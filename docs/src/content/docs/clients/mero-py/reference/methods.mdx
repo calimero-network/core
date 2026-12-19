@@ -30,47 +30,47 @@ Generated from core's `docs/public/openapi.json`.
 | --- | --- | --- |
 | `abi(app)` | `GET /apps/{app}/abi` | An app's ABI |
 | `access(app, grants)` | `POST /apps/{app}/access` | Set who may reach an app. *Refusals:* `415 UNSUPPORTED_MEDIA_TYPE` |
-| `approve_upgrade(app, version, unit=…, confirm=None)` | `POST /apps/{app}/upgrade-approvals` | Approve a red update first, for a second approver to apply. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 APPROVAL_PENDING`, `409 CONFLICT`, `409 FEATURE_NOT_ACTIVE`, `409 NOT_INSTALLED`, `409 ONE_APPROVAL`, `409 OUTSIDE_DEPLOYMENT`, `415 UNSUPPORTED_MEDIA_TYPE` |
+| `approve_upgrade(app, package=…, version, unit=…, confirm=None)` | `POST /apps/{app}/upgrade-approvals` | Approve a red update first, for a second approver to apply. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 APPROVAL_PENDING`, `409 CONFLICT`, `409 FEATURE_NOT_ACTIVE`, `409 NOT_INSTALLED`, `409 ONE_APPROVAL`, `409 OUTSIDE_DEPLOYMENT`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `attestation(app, nonce)` | `GET /apps/{app}/attestation` | Every replica's receipt-key attestation |
-| `bytes_egress_log(app)` | `GET /apps/{app}/egress/bytes/log` | An app's bytes egress log |
+| `bytes_egress_log(app, cursor=…, limit=…)` | `GET /apps/{app}/egress/bytes/log` | An app's bytes egress log |
 | `bytes_egress_read(app)` | `GET /apps/{app}/egress/bytes` | Whether an app allows public file links |
 | `bytes_egress_set(app, on, confirm=None)` | `POST /apps/{app}/egress/bytes` | Allow or stop public file links for an app. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 BYTES_EGRESS_NOT_DECLARED`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `call(app, method, args=…, idempotency_key=…, max_usage=…, confirm=None)` | `POST /apps/{app}/intents` | Call a method. **passkey** (the method is a `confirm` method of the app's ABI). *Refusals:* `400 EGRESS_NOT_LOGGABLE`, `400 RESERVED_IDEMPOTENCY_KEY`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `409 RELEASE_DEADLINE`, `413 ARGS_TOO_LARGE`, `415 UNSUPPORTED_MEDIA_TYPE`, `422 APP_ERROR`, `422 TRAP`, `429 QUOTA_EXCEEDED`, `503 TIMEOUT` |
 | `create(name=…, bundle=…, package=…, version=…, service=…, org=…, new_org=…, grants=…, init_args=…, metadata=…, deployment=…)` | `POST /apps` | Create an app instance. *Refusals:* `400 ACCESS_REMOVED`, `400 AMBIGUOUS_COMPUTE`, `400 NOT_OFFERED`, `400 NO_SUCH_SERVICE`, `400 ORG_INSTANCE`, `400 ORG_REQUIRED`, `400 STANDALONE_INSTANCE`, `400 VERSION_REQUIRED`, `403 ACCOUNT_NOT_LINKED`, `409 FEATURE_NOT_ACTIVE`, `409 NO_ORGANIZATION`, `409 RELEASE_DEADLINE`, `409 RUNTIME_TOO_OLD`, `422 INIT_FAILED`, `429 QUOTA_EXCEEDED` |
 | `delegate(app, target, confirm=None)` | `PUT /apps/{app}/delegations/{target}` | Let an app call another as you. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `409 NOTHING_TO_DELEGATE`, `415 UNSUPPORTED_MEDIA_TYPE` |
-| `delegations(app)` | `GET /apps/{app}/delegations` | What you let an app do as you |
+| `delegations(app, cursor=…, limit=…)` | `GET /apps/{app}/delegations` | What you let an app do as you |
 | `delete(app)` | `DELETE /apps/{app}` | Delete an app. *Refusals:* `409 FEATURE_NOT_ACTIVE`, `409 UNIT_MEMBER` |
 | `egress(app)` | `GET /apps/{app}/egress` | Where an app's unit may send data |
 | `export_app(app, confirm=None)` | `POST /apps/{app}/export` | Export the whole app. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 NOT_SUPPORTED`, `415 UNSUPPORTED_MEDIA_TYPE`, `429 TOO_MANY_EXPORTS`, `503 BUSY` |
-| `export_log(app)` | `GET /apps/{app}/export/log` | An app's export log |
+| `export_log(app, cursor=…, limit=…)` | `GET /apps/{app}/export/log` | An app's export log |
 | `export_ref(app, reference)` | `POST /apps/{app}/export/{reference}` | Export one file of the app. *Refusals:* `429 TOO_MANY_EXPORTS`, `503 BUSY` |
 | `get(app)` | `GET /apps/{app}` | One app |
 | `invite_create(app, ttl_secs=…, uses=…, scope=…, confirm=None)` | `POST /apps/{app}/invites` | Invite someone to an instance. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE`, `429 QUOTA_EXCEEDED` |
-| `invite_list(app)` | `GET /apps/{app}/invites` | An instance's invites |
+| `invite_list(app, cursor=…, limit=…)` | `GET /apps/{app}/invites` | An instance's invites |
 | `invite_revoke(app, key, confirm=None)` | `DELETE /apps/{app}/invites/{key}` | Revoke an instance invite. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `job_receipt_receipt(app, job, version=…)` | `GET /apps/{app}/jobs/{job}/receipt` | A job's receipt. *Refusals:* `400 BAD_VERSION`, `404 NO_SUCH_JOB`, `409 JOB_NOT_ENDED`, `409 NO_RECEIPT`, `413 RECEIPT_TOO_LARGE` |
 | `jobs_cancel(app, job)` | `POST /apps/{app}/jobs/{job}/cancel` | Cancel a job. *Refusals:* `404 NO_SUCH_JOB`, `409 JOB_ENDED` |
 | `link(app, name, body_app, confirm=None)` | `PUT /apps/{app}/links/{name}` | Attach an app to one of an app's references. **passkey**. *Refusals:* `400 NOT_ATTACHABLE`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `409 NOT_AN_ATTACH_REFERENCE`, `409 WRONG_PACKAGE`, `415 UNSUPPORTED_MEDIA_TYPE` |
-| `links(app)` | `GET /apps/{app}/links` | List an app's links to the apps its release uses |
-| `list(package=…, bundle=…)` | `GET /apps` | Apps the caller reaches |
+| `links(app, cursor=…, limit=…)` | `GET /apps/{app}/links` | List an app's links to the apps its release uses |
+| `list(package=…, bundle=…, cursor=…, limit=…)` | `GET /apps` | Apps the caller reaches |
 | `metadata(app, metadata)` | `POST /apps/{app}/metadata` | Set an app's metadata. *Refusals:* `415 UNSUPPORTED_MEDIA_TYPE` |
 | `method(app, method, args=…, idempotency_key=…, consistency=…, min_index=…, max_usage=…, confirm=None)` | `POST /apps/{app}/methods/{method}` | Call a method by its path. **passkey** (the method is a `confirm` method of the app's ABI). *Refusals:* `400 BAD_ARGS_HEADER`, `400 BAD_BODY`, `400 EGRESS_NOT_LOGGABLE`, `400 NO_BODY_EXPECTED`, `400 RESERVED_IDEMPOTENCY_KEY`, `400 RESERVED_METHOD`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `409 KEY_BODY_MISMATCH`, `409 RELEASE_DEADLINE`, `413 ARGS_TOO_LARGE`, `422 APP_ERROR`, `422 STREAM_TOO_SPARSE`, `422 TRAP`, `429 QUOTA_EXCEEDED`, `429 TOO_MANY_BODIES`, `429 TOO_MANY_UNUSED_BODIES`, `503 BYTES_UNAVAILABLE`, `503 NOT_CAUGHT_UP`, `503 TIMEOUT` |
 | `move(app, to_org, bring_members=…, confirm=None)` | `POST /apps/{app}/move` | Move an app to another organization. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `openapi(app)` | `GET /apps/{app}/openapi.json` | An app's OpenAPI document. *Refusals:* `410 UNSUPPORTED_ENGINE`, `422 BAD_ABI` |
-| `origin_add(app, origin, rp_id=…, confirm=None)` | `POST /apps/{app}/origins` | Register a web origin for an instance. **passkey**. *Refusals:* `400 BAD_ORIGIN`, `400 BAD_RP_ID`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `409 ORIGIN_TAKEN`, `415 UNSUPPORTED_MEDIA_TYPE`, `429 QUOTA_EXCEEDED` |
+| `origin_add(app, origin, rp_id=…, confirm=None)` | `POST /apps/{app}/origins` | Register a web origin for an instance. **passkey**. *Refusals:* `400 BAD_ORIGIN`, `400 BAD_RP_ID`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `409 ORIGIN_TAKEN`, `415 UNSUPPORTED_MEDIA_TYPE`, `422 ORIGIN_NOT_PROVEN`, `429 QUOTA_EXCEEDED`, `503 ORIGIN_PROOF_UNAVAILABLE` |
 | `origin_remove(app, origin, confirm=None)` | `DELETE /apps/{app}/origins` | Remove an instance's web origin. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
-| `origins(app)` | `GET /apps/{app}/origins` | An instance's web origins |
-| `outbound_log(app)` | `GET /apps/{app}/outbound-log` | An app's outbound requests |
+| `origins(app, cursor=…, limit=…)` | `GET /apps/{app}/origins` | An instance's web origins |
+| `outbound_log(app, cursor=…, limit=…)` | `GET /apps/{app}/outbound-log` | An app's outbound requests |
 | `policy(app)` | `GET /apps/{app}/upgrade-policy` | The update policy an app follows |
 | `policy_set(app, policy=…, confirm=None)` | `POST /apps/{app}/upgrade-policy` | Set an app's own update policy. **passkey**. *Refusals:* `400 BAD_UPGRADE_POLICY`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `presence_get(app)` | `GET /apps/{app}/presence` | Who is present |
 | `presence_publish(app, seq, state=…)` | `POST /apps/{app}/presence` | Publish presence. *Refusals:* `400 BAD_STATE`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `public_link_create(app, label=…, expires_at=…, rate_per_minute=…, confirm=None)` | `POST /apps/{app}/public-links` | Make a public link of an instance. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `409 PUBLIC_LINKS_OFF`, `415 UNSUPPORTED_MEDIA_TYPE`, `429 QUOTA_EXCEEDED` |
-| `public_link_list(app)` | `GET /apps/{app}/public-links` | An instance's public links |
+| `public_link_list(app, cursor=…, limit=…)` | `GET /apps/{app}/public-links` | An instance's public links |
 | `public_link_revoke(app, link, confirm=None)` | `DELETE /apps/{app}/public-links/{link}` | Revoke a public link. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `public_view_read(app, method, args=…, min_index=…)` | `GET /apps/{app}/public/{method}` | Read a public view. *Refusals:* `400 BAD_QUERY`, `429 TOO_MANY_READS`, `503 NOT_CAUGHT_UP` |
 | `run(app, run)` | `GET /apps/{app}/runs/{run}` | One compute run |
-| `runs(app, limit=…, before=…)` | `GET /apps/{app}/runs` | An app's compute runs. *Refusals:* `400 BAD_CURSOR`, `400 BAD_LIMIT` |
+| `runs(app, cursor=…, limit=…)` | `GET /apps/{app}/runs` | An app's compute runs. *Refusals:* `400 BAD_CURSOR`, `400 BAD_LIMIT` |
 | `secret_clear(app, name, confirm=None)` | `DELETE /apps/{app}/secrets/{name}` | Remove an app's own value of a secret. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 CLUSTER_NOT_UPGRADED`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `secret_set(app, name, value, confirm=None)` | `PUT /apps/{app}/secrets/{name}` | Set an app's own value of a declared secret. **passkey**. *Refusals:* `400 BAD_SECRET`, `403 ASSERTION_REFUSED`, `403 SECRET_MANAGED`, `403 SIGN_COUNT_REPLAYED`, `409 CLUSTER_NOT_UPGRADED`, `409 CONFLICT`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `secrets(app)` | `GET /apps/{app}/secrets` | The secrets an app's release declares |
@@ -82,32 +82,34 @@ Generated from core's `docs/public/openapi.json`.
 | `undo_view(app)` | `GET /apps/{app}/undo` | The upgrade an app may undo |
 | `unlink(app, name, confirm=None)` | `DELETE /apps/{app}/links/{name}` | Detach an app attached to an app. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `404 NOT_ATTACHED`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `update(app)` | `GET /apps/{app}/update` | Whether an update is available for an app |
-| `upgrade(app, bundle=…, package=…, version=…, service=…, migrate=…, confirm=None)` | `POST /apps/{app}/upgrade` | Upgrade an app instance. **passkey**. *Refusals:* `400 AMBIGUOUS_COMPUTE`, `400 BAD_BUNDLE`, `400 VERSION_REQUIRED`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 CONFLICT`, `409 FEATURE_NOT_ACTIVE`, `409 LINEAGE_OLDER_RELEASE`, `409 OUTSIDE_DEPLOYMENT`, `409 OUTSIDE_LINEAGE`, `409 OUTSIDE_UNIT_RANGE`, `409 RELEASE_DEADLINE`, `409 RUNTIME_TOO_OLD`, `415 UNSUPPORTED_MEDIA_TYPE`, `422 UPGRADE_FAILED` |
-| `upgrade_unit(app, version, confirm=None)` | `POST /apps/{app}/upgrade-unit` | Upgrade an app and the apps it created, in one consent. **passkey**. *Refusals:* `400 NOT_A_UNIT`, `400 NO_REGISTRY`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 CONFLICT`, `409 FEATURE_NOT_ACTIVE`, `409 OUTSIDE_DEPLOYMENT`, `409 USES_NOT_INSTALLED`, `415 UNSUPPORTED_MEDIA_TYPE` |
+| `upgrade(app, bundle=…, package=…, version=…, service=…, migrate=…, move_lineage=…, confirm=None)` | `POST /apps/{app}/upgrade` | Upgrade an app instance. **passkey**. *Refusals:* `400 AMBIGUOUS_COMPUTE`, `400 BAD_BUNDLE`, `400 UNIT_TOO_DEEP`, `400 VERSION_REQUIRED`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 CONFLICT`, `409 FEATURE_NOT_ACTIVE`, `409 LINEAGE_OLDER_RELEASE`, `409 OUTSIDE_DEPLOYMENT`, `409 OUTSIDE_LINEAGE`, `409 OUTSIDE_UNIT_RANGE`, `409 RELEASE_DEADLINE`, `409 RUNTIME_TOO_OLD`, `409 USES_NOT_INSTALLED`, `415 UNSUPPORTED_MEDIA_TYPE`, `422 INIT_FAILED`, `422 UPGRADE_FAILED`, `429 QUOTA_EXCEEDED` |
+| `upgrade_unit(app, version, confirm=None)` | `POST /apps/{app}/upgrade-unit` | Upgrade an app and the apps it created, in one consent. **passkey**. *Refusals:* `400 NOT_A_UNIT`, `400 NO_REGISTRY`, `400 UNIT_TOO_DEEP`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 CONFLICT`, `409 FEATURE_NOT_ACTIVE`, `409 OUTSIDE_DEPLOYMENT`, `409 RELEASE_DEADLINE`, `409 RUNTIME_TOO_OLD`, `409 USES_NOT_INSTALLED`, `415 UNSUPPORTED_MEDIA_TYPE`, `422 INIT_FAILED`, `429 QUOTA_EXCEEDED` |
 | `usage(app)` | `GET /apps/{app}/usage` | An app's runs per day |
 | `view(app, method, args=…, consistency=…, min_index=…)` | `POST /apps/{app}/views` | Read with a view method. *Refusals:* `415 UNSUPPORTED_MEDIA_TYPE`, `422 APP_ERROR`, `422 STREAM_TOO_SPARSE`, `422 TRAP`, `503 BUSY`, `503 NOT_CAUGHT_UP`, `503 TIMEOUT` |
 | `watch_add(app, stream, view, args=…, interval_ms=…)` | `POST /apps/{app}/watches` | Watch a subscribable view. *Refusals:* `400 NOT_A_VIEW`, `400 NOT_SUBSCRIBABLE`, `404 UNKNOWN_STREAM`, `413 ARGS_TOO_LARGE`, `415 UNSUPPORTED_MEDIA_TYPE`, `422 APP_ERROR`, `422 READ_SET_UNBOUNDED`, `422 TRAP`, `429 TOO_MANY_WATCHES`, `503 TIMEOUT` |
 | `watch_remove(app, sub)` | `DELETE /apps/{app}/watches/{sub}` | Stop watching a view. *Refusals:* `404 UNKNOWN_WATCH` |
-| `xcalls(app)` | `GET /apps/{app}/xcalls` | An app's cross-app calls |
+| `xcalls(app, cursor=…, limit=…)` | `GET /apps/{app}/xcalls` | An app's cross-app calls |
 
 ## `client.auth`
 
 | Method | Route | What it does |
 | --- | --- | --- |
-| `account_apps(after=…, limit=…)` | `GET /auth/apps` | The account's own apps |
+| `account_apps(cursor=…, limit=…)` | `GET /auth/apps` | The account's own apps |
 | `account_proof_prove(nonce, audience, org=…, confirm=None)` | `POST /auth/account-proof` | Prove the account to another party. **passkey** (the body names `org`). *Refusals:* `400 BAD_AUDIENCE`, `400 BAD_NONCE`, `400 BAD_ORG`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `account_recovery_begin(code)` | `POST /auth/recovery/begin` | Start an account recovery. *Refusals:* `415 UNSUPPORTED_MEDIA_TYPE` |
 | `account_recovery_cancel(confirm=None)` | `POST /auth/recovery/cancel` | Cancel an account recovery. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `account_recovery_finish(account_id=…, confirm=None)` | `POST /auth/recovery/finish` | Finish an account recovery. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 RECOVERY_NOT_READY`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `account_recovery_start(challenge_id, code, registration)` | `POST /auth/recovery/start` | Spend the recovery code. *Refusals:* `400 BAD_REGISTRATION`, `409 RECOVERY_PENDING`, `415 UNSUPPORTED_MEDIA_TYPE` |
-| `activity_list(after=…)` | `GET /auth/activity` | What the account's passkeys did |
+| `activity_list(cursor=…, limit=…)` | `GET /auth/activity` | What the account's passkeys did |
 | `alias_delete(alias)` | `DELETE /auth/aliases/{alias}` | Remove an alias |
 | `alias_get(alias)` | `GET /auth/aliases/{alias}` | Resolve an alias |
-| `alias_list()` | `GET /auth/aliases` | The account's aliases |
+| `alias_list(cursor=…, limit=…)` | `GET /auth/aliases` | The account's aliases |
 | `alias_set(alias, app)` | `PUT /auth/aliases/{alias}` | Set an alias. *Refusals:* `415 UNSUPPORTED_MEDIA_TYPE` |
 | `apikey_create(label=…, apps=…, methods=…, read_only=…, allow_confirm=…, ttl_secs=…, upgrades=…, then=…, confirm=None)` | `POST /auth/apikeys` | Make an API key. **passkey**. *Refusals:* `400 BAD_FOLLOW_UP`, `400 BAD_UPGRADE_KEY`, `400 RESERVED_METHOD`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `413 ARGS_TOO_LARGE`, `422 FOLLOW_UP_FAILED`, `429 QUOTA_EXCEEDED` |
-| `apikey_list()` | `GET /auth/apikeys` | The account's API keys |
+| `apikey_list(cursor=…, limit=…)` | `GET /auth/apikeys` | The account's API keys |
 | `apikey_revoke(key, confirm=None)` | `DELETE /auth/apikeys/{key}` | Revoke an API key. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
+| `change_cancel(change, confirm=None)` | `POST /auth/changes/cancel` | Cancel a change that waits. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 PASSKEY_TOO_NEW`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
+| `change_finish(change)` | `POST /auth/changes/finish` | Finish a change that waited. *Refusals:* `409 CHANGE_NOT_READY`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `login_begin(origin=…, holder_key=…, then=…)` | `POST /auth/passkey/login/begin` | Start a sign-in. *Refusals:* `400 BAD_FOLLOW_UP`, `400 BAD_HOLDER_KEY`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `login_finish(challenge_id, assertion)` | `POST /auth/passkey/login/finish` | Finish a sign-in. *Refusals:* `401 PASSKEY_UNKNOWN_HERE`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `logout()` | `POST /auth/logout` | End this session |
@@ -116,44 +118,47 @@ Generated from core's `docs/public/openapi.json`.
 | `passkey_add_begin()` | `POST /auth/passkeys/add/begin` | Start adding a passkey |
 | `passkey_add_finish(challenge_id, registration, confirm=None)` | `POST /auth/passkeys/add/finish` | Finish adding a passkey. **passkey**. *Refusals:* `400 BAD_REGISTRATION`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `passkey_label(cred, label)` | `POST /auth/passkeys/{cred}` | Name a passkey. *Refusals:* `415 UNSUPPORTED_MEDIA_TYPE` |
-| `passkey_remove(cred, confirm=None)` | `DELETE /auth/passkeys/{cred}` | Remove a passkey. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
+| `passkey_remove(cred, confirm=None)` | `DELETE /auth/passkeys/{cred}` | Remove a passkey. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 CHANGE_PENDING`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `recovery_create(confirm=None)` | `POST /auth/recovery` | Make a recovery code. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
-| `recovery_remove(confirm=None)` | `DELETE /auth/recovery` | Remove the recovery code. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
+| `recovery_remove(confirm=None)` | `DELETE /auth/recovery` | Remove the recovery code. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 CHANGE_PENDING`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `refresh(refresh_token, holder_proof=…)` | `POST /auth/refresh` | Refresh a session. *Refusals:* `401 BAD_HOLDER_PROOF`, `401 HOLDER_PROOF_REQUIRED`, `415 UNSUPPORTED_MEDIA_TYPE` |
-| `register_begin(name=…, origin=…, invite=…)` | `POST /auth/passkey/register/begin` | Start a sign-up. *Refusals:* `403 SIGN_UP_REFUSED`, `415 UNSUPPORTED_MEDIA_TYPE` |
-| `register_finish(challenge_id, registration, invite=…, holder_key=…, confirm=None)` | `POST /auth/passkey/register/finish` | Finish a sign-up. **passkey**. *Refusals:* `400 BAD_HOLDER_KEY`, `400 BAD_REGISTRATION`, `401 PASSKEY_UNKNOWN_HERE`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `403 SIGN_UP_REFUSED`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
+| `register_begin(name=…, origin=…, invite=…, deployment=…)` | `POST /auth/passkey/register/begin` | Start a sign-up. *Refusals:* `403 SIGN_UP_REFUSED`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE`, `429 QUOTA_EXCEEDED` |
+| `register_finish(challenge_id, registration, invite=…, deployment=…, holder_key=…, confirm=None)` | `POST /auth/passkey/register/finish` | Finish a sign-up. **passkey**. *Refusals:* `400 BAD_HOLDER_KEY`, `400 BAD_REGISTRATION`, `400 WRONG_DEPLOYMENT`, `401 PASSKEY_UNKNOWN_HERE`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `403 SIGN_UP_REFUSED`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE`, `429 QUOTA_EXCEEDED` |
 | `session_revoke(session)` | `DELETE /auth/sessions/{session}` | End one session |
-| `sessions_list()` | `GET /auth/sessions` | The account's live sessions |
+| `sessions_list(cursor=…, limit=…)` | `GET /auth/sessions` | The account's live sessions |
 | `usage()` | `GET /auth/usage` | The account's usage against its quotas |
 
 ## `client.consent`
 
 | Method | Route | What it does |
 | --- | --- | --- |
-| `page_create(body)` | `POST /consent/requests` | Ask the account's owner to approve. *Refusals:* `400 UNKNOWN_CAPABILITIES`, `403 CANNOT_GRANT_UNHELD`, `409 FEATURE_NOT_ACTIVE` |
+| `page_create(body)` | `POST /consent/requests` | Ask the account's owner to approve. *Refusals:* `400 UNKNOWN_CAPABILITIES`, `403 CANNOT_GRANT_UNHELD`, `409 FEATURE_NOT_ACTIVE`, `429 QUOTA_EXCEEDED` |
 | `page_result(request)` | `GET /consent/{request}/result` | What became of a consent request |
 
 ## `client.deployments`
 
 | Method | Route | What it does |
 | --- | --- | --- |
+| `account_page_create(package, return_to, holder_key, seal_key, mode, invite=…, name=…, deployment=…)` | `POST /account/requests` | Send a person to the account page. *Refusals:* `400 BAD_HOLDER_KEY`, `400 BAD_SEAL_KEY`, `400 DEPLOYMENT_NOT_FOR_PACKAGE`, `400 NAME_TOO_LONG`, `400 RETURN_TO_NOT_ALLOWED`, `403 SIGN_UP_REFUSED` |
 | `create(name, owner, confirm=None)` | `POST /deployments` | Create a deployment. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 RECOVERY_KEY_REQUIRED`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `delete(id, confirm=None)` | `DELETE /deployments/{id}` | Delete a deployment. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `deployer_grant(deployer, until=…, confirm=None)` | `POST /deployers` | Grant a deployer. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
-| `deployer_list()` | `GET /deployers` | The deployers |
+| `deployer_list(cursor=…, limit=…)` | `GET /deployers` | The deployers. *Refusals:* `400 BAD_CURSOR` |
 | `deployer_revoke(key, confirm=None)` | `DELETE /deployers/{key}` | Revoke a deployer. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
+| `gate_set(id, gate=…, confirm=None)` | `PUT /deployments/{id}/gate` | Name a deployment's sign-up gate. **passkey**. *Refusals:* `400 REJECTED`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `get(id)` | `GET /deployments/{id}` | One deployment |
-| `list()` | `GET /deployments` | Deployments |
+| `list(cursor=…, limit=…)` | `GET /deployments` | Deployments |
 | `offer(id, app, package, version, confirm=None)` | `POST /deployments/{id}/apps` | Offer a release in a deployment. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
-| `orgs(id)` | `GET /deployments/{id}/orgs` | The organizations a deployment serves |
+| `orgs(id, cursor=…, limit=…)` | `GET /deployments/{id}/orgs` | The organizations a deployment serves |
 | `secret_clear(id, name, confirm=None)` | `DELETE /deployments/{id}/secrets/{name}` | Remove a deployment's value of a secret. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `secret_set(id, name, value, confirm=None)` | `PUT /deployments/{id}/secrets/{name}` | Set a deployment's value of a secret. **passkey**. *Refusals:* `400 BAD_SECRET`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `404 UNDECLARED_SECRET`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE`, `429 QUOTA_EXCEEDED` |
 | `secrets(id)` | `GET /deployments/{id}/secrets` | A deployment's secrets |
 | `sign_up_invite_create(uses=…, ttl_secs=…, confirm=None)` | `POST /sign-up/invites` | Issue a cluster sign-up invite. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
-| `sign_up_invite_list()` | `GET /sign-up/invites` | Cluster sign-up invites |
+| `sign_up_invite_list(cursor=…, limit=…)` | `GET /sign-up/invites` | Cluster sign-up invites. *Refusals:* `400 BAD_CURSOR` |
 | `sign_up_invite_revoke(key, confirm=None)` | `DELETE /sign-up/invites/{key}` | Withdraw a cluster sign-up invite. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `sign_up_public()` | `GET /sign-up` | The sign-up policy |
 | `sign_up_set(policy, confirm=None)` | `POST /sign-up` | Set the sign-up policy. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
+| `sign_up_setting_set(id, policy, per_minute=…, total=…, confirm=None)` | `PUT /deployments/{id}/sign-up` | Set who may sign up through a deployment. **passkey**. *Refusals:* `400 REJECTED`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `transfer_accept(id, to, confirm=None)` | `POST /deployments/{id}/transfer/accept` | Accept a deployment offered to an owner. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 DEPLOY_NOT_GRANTED`, `403 SIGN_COUNT_REPLAYED`, `404 NO_TRANSFER`, `409 FEATURE_NOT_ACTIVE`, `409 OFFERS_NOT_USABLE`, `409 RECOVERY_KEY_REQUIRED`, `409 TRANSFER_LAPSED`, `409 TRANSFER_STALE`, `415 UNSUPPORTED_MEDIA_TYPE`, `429 QUOTA_EXCEEDED` |
 | `transfer_cancel(id, confirm=None)` | `DELETE /deployments/{id}/transfer` | Cancel the offer of a deployment. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `404 NO_TRANSFER`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `transfer_offer(id, to, confirm=None)` | `POST /deployments/{id}/transfer` | Offer a deployment to another owner. **passkey**. *Refusals:* `400 SAME_OWNER`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `409 TRANSFER_PENDING`, `415 UNSUPPORTED_MEDIA_TYPE` |
@@ -163,7 +168,7 @@ Generated from core's `docs/public/openapi.json`.
 
 | Method | Route | What it does |
 | --- | --- | --- |
-| `apps(after=…, limit=…)` | `GET /ops/apps` | What each app runs |
+| `apps(cursor=…, limit=…)` | `GET /ops/apps` | What each app runs |
 | `backup(all_=…)` | `POST /ops/backup` | Snapshot the apps this node leads |
 | `backup_key()` | `GET /ops/backup-key` | The operator's backup key |
 | `cluster()` | `GET /ops/cluster` | The cluster's identity |
@@ -173,16 +178,20 @@ Generated from core's `docs/public/openapi.json`.
 | `deployer_revoke_post(key, operator_proof=None)` | `POST /ops/deployers/{key}/revoke` | Revoke a deployer (POST). **operator** |
 | `deployment(id)` | `GET /ops/deployments/{id}` | Whose deployment it is |
 | `deployments_granted(operator_proof=None)` | `POST /ops/deployments/granted` | Require deployer grants. **operator**. *Refusals:* `409 CONFLICT` |
-| `groups(after=…, limit=…)` | `GET /ops/groups` | The control-plane groups on this node |
+| `groups(cursor=…, limit=…)` | `GET /ops/groups` | The control-plane groups on this node. *Refusals:* `400 BAD_CURSOR` |
+| `instance_cap_get(id)` | `GET /ops/deployments/{id}/instance-cap` | A deployment's instance cap |
+| `instance_cap_set(id, total=…, per_minute=…, operator_proof=None)` | `PUT /ops/deployments/{id}/instance-cap` | Cap the instances made from a deployment. **operator**. *Refusals:* `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `job_node_attestation(id)` | `GET /ops/job-nodes/{id}/attestation` | Whether the cluster accepts a job node |
 | `managed_package_set(package, signer, managed=…, operator_proof=None)` | `POST /ops/managed-packages` | Manage a package. **operator**. *Refusals:* `400 REJECTED`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
-| `managed_packages()` | `GET /ops/managed-packages` | The packages the operator manages |
+| `managed_packages(cursor=…, limit=…)` | `GET /ops/managed-packages` | The packages the operator manages. *Refusals:* `400 BAD_CURSOR` |
 | `metrics()` | `GET /ops/metrics` | Prometheus metrics |
 | `org_upgrade(org, package, version, team=…, cascade=…, migrate=…, operator_proof=None)` | `POST /ops/orgs/{org}/upgrade` | An operator's upgrade run. **operator**. *Refusals:* `415 UNSUPPORTED_MEDIA_TYPE` |
-| `orgs(after=…, limit=…)` | `GET /ops/orgs` | Each organization's approved releases |
+| `org_upgrade_status(org, run, cursor=…, limit=…)` | `GET /ops/orgs/{org}/upgrades/{run}` | An operator's upgrade run's progress |
+| `orgs(cursor=…, limit=…)` | `GET /ops/orgs` | Each organization's approved releases |
 | `outbound(package, prefixes=…, replace=…, operator_proof=None)` | `POST /ops/outbound` | Approve outbound prefixes. **operator**. *Refusals:* `415 UNSUPPORTED_MEDIA_TYPE` |
+| `package_get(package, cursor=…, limit=…)` | `GET /ops/packages/{package}` | One package the operator installed |
 | `package_install(package, version)` | `POST /ops/packages/install` | Install a release from the registry as the operator. *Refusals:* `400 BAD_BUNDLE`, `400 COMPUTE_ABI_MISMATCH`, `400 PUBLIC_VIEW_NEEDS_EGRESS`, `400 UNSUPPORTED_BUNDLE`, `415 UNSUPPORTED_MEDIA_TYPE`, `422 COMPILE_TIMEOUT`, `429 TOO_MANY_COMPILES`, `503 BUSY` |
-| `package_list()` | `GET /ops/packages` | The releases the operator installed |
+| `package_list(cursor=…, limit=…)` | `GET /ops/packages` | The releases the operator installed |
 | `package_uninstall(package)` | `DELETE /ops/packages/{package}` | Uninstall what the operator installed |
 | `package_upload(body)` | `POST /ops/packages` | Install an uploaded release as the operator. *Refusals:* `400 BAD_BUNDLE`, `400 BAD_PACKAGE`, `400 COMPUTE_ABI_MISMATCH`, `400 PUBLIC_VIEW_NEEDS_EGRESS`, `400 UNSUPPORTED_BUNDLE`, `422 COMPILE_TIMEOUT`, `429 TOO_MANY_COMPILES`, `503 BUSY` |
 | `package_version_uninstall(package, version)` | `DELETE /ops/packages/{package}/{version}` | Uninstall one operator-installed version |
@@ -192,7 +201,7 @@ Generated from core's `docs/public/openapi.json`.
 | `prices_get()` | `GET /ops/prices` | The price table |
 | `prices_set(table, operator_proof=None)` | `POST /ops/prices` | Set the price table. **operator**. *Refusals:* `400 BAD_PRICES`, `409 PRICE_VERSION`, `409 UPGRADE_PENDING`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `quotas_get()` | `GET /ops/quotas` | The quotas |
-| `quotas_set(org=…, orgs=…, max_apps_per_account=…, max_bundle_bytes_per_account=…, max_api_keys_per_account=…, max_orgs_per_account=…, max_accounts=…, max_file_bytes_per_org=…, max_concurrent_runs_per_org=…, compute_fuel_per_org=…, max_fuel_per_developer_per_day=…, max_teams_per_org=…, max_metadata_bytes_per_org=…, max_metadata_bytes_per_account=…, max_bodies_per_account=…, max_view_streams_per_node=…, max_view_streams_per_account=…, max_view_streams_per_app=…, max_anonymous_view_streams_per_app=…, max_anonymous_view_streams_per_node=…, max_egress_starts_per_minute=…, max_export_streams_per_node=…, max_ref_export_streams_per_node=…, max_concurrent_runs=…, compute_fuel=…, max_file_bytes=…, operator_proof=None)` | `POST /ops/quotas` | Change quotas. **operator**. *Refusals:* `400 UNKNOWN_QUOTA`, `409 UPGRADE_PENDING`, `415 UNSUPPORTED_MEDIA_TYPE` |
+| `quotas_set(org=…, orgs=…, max_apps_per_account=…, max_bundle_bytes_per_account=…, max_api_keys_per_account=…, max_orgs_per_account=…, max_accounts=…, max_file_bytes_per_org=…, max_concurrent_runs_per_org=…, compute_fuel_per_org=…, max_fuel_per_developer_per_day=…, max_teams_per_org=…, max_metadata_bytes_per_org=…, max_metadata_bytes_per_account=…, max_bodies_per_account=…, max_view_streams_per_node=…, max_view_streams_per_account=…, max_view_streams_per_app=…, max_anonymous_view_streams_per_app=…, max_anonymous_view_streams_per_node=…, max_egress_starts_per_minute=…, max_export_streams_per_node=…, max_ref_export_streams_per_node=…, max_concurrent_runs=…, compute_fuel=…, max_file_bytes=…, max_orgs=…, operator_proof=None)` | `POST /ops/quotas` | Change quotas. **operator**. *Refusals:* `400 UNKNOWN_QUOTA`, `409 UPGRADE_PENDING`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `receipt_key(id)` | `GET /ops/nodes/{id}/receipt-key` | A node's receipt key |
 | `recover(system, code=…)` | `POST /ops/recover` | Found the cluster again from its recovery disk. *Refusals:* `400 BAD_RECOVERY_FILE`, `400 BAD_RECOVERY_KEY`, `400 TOO_MANY_FILES`, `400 UNATTESTED_RECOVERY_FILE`, `409 NOT_RECOVERING`, `409 OLD_CLUSTER_ANSWERS`, `409 OTHER_DEPLOYMENT`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `recovery_files(holder=…)` | `GET /ops/recovery-files` | The recovery files a node reads. *Refusals:* `409 NO_BACKUP_DIR` |
@@ -205,20 +214,20 @@ Generated from core's `docs/public/openapi.json`.
 | `secret(name)` | `GET /ops/secrets/{name}` | One of the operator's secrets |
 | `secret_clear(name, version=…, operator_proof=None)` | `DELETE /ops/secrets/{name}` | Remove an operator's secret. **operator**. *Refusals:* `409 FEATURE_NOT_ACTIVE`, `409 OPERATOR_SECRET_VERSION` |
 | `secret_grant(name, grantee, version=…, operator_proof=None)` | `PUT /ops/secrets/{name}/grants/{grantee}` | Grant an operator's secret. **operator**. *Refusals:* `400 REJECTED`, `409 FEATURE_NOT_ACTIVE`, `409 OPERATOR_SECRET_VERSION`, `429 QUOTA_EXCEEDED` |
-| `secret_grants(name)` | `GET /ops/secrets/{name}/grants` | Whom an operator's secret is granted to |
+| `secret_grants(name, cursor=…, limit=…)` | `GET /ops/secrets/{name}/grants` | Whom an operator's secret is granted to. *Refusals:* `400 BAD_CURSOR` |
 | `secret_revoke(name, grantee, version=…, operator_proof=None)` | `DELETE /ops/secrets/{name}/grants/{grantee}` | Revoke a grant of an operator's secret. **operator**. *Refusals:* `400 REJECTED`, `409 FEATURE_NOT_ACTIVE`, `409 OPERATOR_SECRET_VERSION` |
 | `secret_set(name, value, packages, signers, hosts, limits=…, version=…, operator_proof=None)` | `PUT /ops/secrets/{name}` | Set an operator's secret. **operator**. *Refusals:* `400 BAD_SECRET`, `400 REJECTED`, `409 FEATURE_NOT_ACTIVE`, `409 OPERATOR_SECRET_VERSION`, `415 UNSUPPORTED_MEDIA_TYPE`, `429 QUOTA_EXCEEDED` |
-| `secret_usage(name)` | `GET /ops/secrets/{name}/usage` | What each grantee spent with an operator's secret this month |
-| `secrets()` | `GET /ops/secrets` | The operator's secrets |
-| `served()` | `GET /ops/served-origins` | Custom domains to serve |
+| `secret_usage(name, cursor=…, limit=…)` | `GET /ops/secrets/{name}/usage` | What each grantee spent with an operator's secret this month. *Refusals:* `400 BAD_CURSOR` |
+| `secrets(cursor=…, limit=…)` | `GET /ops/secrets` | The operator's secrets. *Refusals:* `400 BAD_CURSOR` |
+| `served(cursor=…, limit=…)` | `GET /ops/served-origins` | Custom domains to serve. *Refusals:* `400 BAD_CURSOR` |
 | `set_backup_key(public_key, operator_proof=None)` | `POST /ops/backup-key` | Set the operator's backup key. **operator**. *Refusals:* `400 BAD_BACKUP_KEY`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `set_replicas(app, replicas, operator_proof=None)` | `POST /ops/apps/{app}/replicas` | Move an app's replicas. **operator**. *Refusals:* `400 DUPLICATE_REPLICA`, `400 JOB_NODE`, `400 TOO_FEW`, `400 UNKNOWN_NODE`, `409 MOVE_IN_PROGRESS`, `409 RUNTIME_TOO_OLD`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `sign_up_invite_create(token, uses=…, expires_at, operator_proof=None)` | `POST /ops/sign-up/invites` | Issue a cluster sign-up invite. **operator**. *Refusals:* `415 UNSUPPORTED_MEDIA_TYPE` |
-| `sign_up_invite_list()` | `GET /ops/sign-up/invites` | Cluster sign-up invites |
+| `sign_up_invite_list(cursor=…, limit=…)` | `GET /ops/sign-up/invites` | Cluster sign-up invites. *Refusals:* `400 BAD_CURSOR` |
 | `sign_up_invite_revoke_delete(key, operator_proof=None)` | `DELETE /ops/sign-up/invites/{key}` | Withdraw a cluster sign-up invite. **operator** |
 | `sign_up_invite_revoke_post(key, operator_proof=None)` | `POST /ops/sign-up/invites/{key}/revoke` | Withdraw a cluster sign-up invite (POST). **operator** |
 | `sign_up_set(policy, operator_proof=None)` | `POST /ops/sign-up` | Set the sign-up policy. **operator**. *Refusals:* `415 UNSUPPORTED_MEDIA_TYPE` |
-| `status()` | `GET /ops/status` | The node and the cluster |
+| `status(cursor=…, limit=…)` | `GET /ops/status` | The node and the cluster |
 | `upgrade(app, bundle=…, package=…, version=…, service=…, migrate=…, operator_proof=None)` | `POST /ops/apps/{app}/upgrade` | Upgrade an app as the operator. **operator**. *Refusals:* `400 AMBIGUOUS_COMPUTE`, `409 LINEAGE_OLDER_RELEASE`, `409 NOT_INSTALLED`, `409 OUTSIDE_LINEAGE`, `409 RELEASE_DEADLINE`, `409 RUNTIME_TOO_OLD`, `415 UNSUPPORTED_MEDIA_TYPE`, `422 UPGRADE_FAILED` |
 
 ## `client.orgs`
@@ -226,23 +235,23 @@ Generated from core's `docs/public/openapi.json`.
 | Method | Route | What it does |
 | --- | --- | --- |
 | `all_apps(org, account, all_apps, confirm=None)` | `POST /orgs/{org}/all-apps` | Give a member every app added later. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
-| `app_team_list(org)` | `GET /orgs/{org}/app-teams` | The organization's app teams |
+| `app_team_list(org, cursor=…, limit=…)` | `GET /orgs/{org}/app-teams` | The organization's app teams |
 | `app_teams_scope(org, apps=…, shared=…, confirm=None)` | `POST /orgs/{org}/app-teams` | Give apps app teams, or open or close one. **passkey**. *Refusals:* `400 TOO_MANY_PACKAGES`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
-| `apps(org, after=…, limit=…)` | `GET /orgs/{org}/apps` | The organization's apps |
+| `apps(org, cursor=…, limit=…)` | `GET /orgs/{org}/apps` | The organization's apps |
 | `backup_key(org)` | `GET /orgs/{org}/backup-key` | The organization's backup key |
 | `capabilities(org, account=…, team=…, capabilities, confirm=None)` | `POST /orgs/{org}/capabilities` | Set capabilities. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `create(name, recovery_key=…, capabilities=…)` | `POST /orgs` | Create an organization. *Refusals:* `400 UNKNOWN_CAPABILITIES`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE`, `429 QUOTA_EXCEEDED` |
 | `delete(org, confirm=None)` | `DELETE /orgs/{org}` | Delete an organization. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `egress(org, egress, confirm=None)` | `POST /orgs/{org}/egress` | Turn the organization's egress off or on. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 CONSENT_PAGE_REQUIRED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
-| `get(org, limit=…, teams_after=…, members_after=…)` | `GET /orgs/{org}` | One organization |
+| `get(org, cursor=…, limit=…)` | `GET /orgs/{org}` | One organization |
 | `invite_create(org, role, teams=…, ttl_secs=…, uses=…, all_apps=…, capabilities=…, confirm=None)` | `POST /orgs/{org}/invites` | Make an invite. **passkey**. *Refusals:* `400 UNKNOWN_CAPABILITIES`, `403 ASSERTION_REFUSED`, `403 CANNOT_GRANT_UNHELD`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
-| `invite_list(org)` | `GET /orgs/{org}/invites` | The organization's invites |
+| `invite_list(org, cursor=…, limit=…)` | `GET /orgs/{org}/invites` | The organization's invites |
 | `invite_redeem(token)` | `POST /invites/{token}/redeem` | Join with an invite. *Refusals:* `409 GUESTS_NOT_ALLOWED` |
 | `invite_revoke(org, key, confirm=None)` | `DELETE /orgs/{org}/invites/{key}` | Revoke an invite. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `member_metadata(org, account, metadata)` | `POST /orgs/{org}/members/{account}/metadata` | Set a member's metadata. *Refusals:* `415 UNSUPPORTED_MEDIA_TYPE` |
 | `member_remove_teams(org, account, teams, confirm=None)` | `DELETE /orgs/{org}/members/{account}/teams` | Remove a member from several teams, or leave them. **passkey**. *Refusals:* `400 BAD_TEAMS`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `member_set_teams(org, account, teams, confirm=None)` | `POST /orgs/{org}/members/{account}/teams` | Set a member's rows in several teams. **passkey**. *Refusals:* `400 BAD_TEAMS`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
-| `members(org, detail=…)` | `GET /orgs/{org}/members` | Members' lockout risk |
+| `members(org, detail=…, cursor=…, limit=…)` | `GET /orgs/{org}/members` | Members' lockout risk |
 | `metadata(org, metadata)` | `POST /orgs/{org}/metadata` | Set an organization's metadata. *Refusals:* `415 UNSUPPORTED_MEDIA_TYPE` |
 | `outbound_approval(org, package, prefixes=…, replace=…, confirm=None)` | `POST /orgs/{org}/outbound` | Approve outbound prefixes for the organization's apps. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `policy(org)` | `GET /orgs/{org}/upgrade-policy` | The organization's update policy |
@@ -265,10 +274,10 @@ Generated from core's `docs/public/openapi.json`.
 | `team_remove_member(org, team, account, confirm=None)` | `DELETE /orgs/{org}/teams/{team}/members/{account}` | Remove a team member, or leave. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `team_set_member(org, team, account, lead=…, role=…, capabilities=…, confirm=None)` | `POST /orgs/{org}/teams/{team}/members` | Add or change a team member. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `team_update(org, team, name=…, join=…, parent=…, metadata=…)` | `POST /orgs/{org}/teams/{team}` | Update a team. *Refusals:* `415 UNSUPPORTED_MEDIA_TYPE` |
-| `updates(org, after=…)` | `GET /orgs/{org}/updates` | Updates waiting across an organization's apps |
+| `updates(org, cursor=…, limit=…)` | `GET /orgs/{org}/updates` | Updates waiting across an organization's apps |
 | `upgrade(org, package, version, team=…, cascade=…, migrate=…, confirm=None)` | `POST /orgs/{org}/upgrade` | Start an upgrade run. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `upgrade_retry(org, run, confirm=None, operator_proof=None)` | `POST /orgs/{org}/upgrades/{run}/retry` | Retry an upgrade run's failed apps. **passkey**, **operator**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
-| `upgrade_status(org, run)` | `GET /orgs/{org}/upgrades/{run}` | An upgrade run's progress |
+| `upgrade_status(org, run, cursor=…, limit=…)` | `GET /orgs/{org}/upgrades/{run}` | An upgrade run's progress |
 | `usage(org)` | `GET /orgs/{org}/usage` | An organization's usage |
 
 ## `client.packages`
@@ -277,12 +286,14 @@ Generated from core's `docs/public/openapi.json`.
 | --- | --- | --- |
 | `bundle_put(body)` | `POST /bundles` | Upload a raw component. *Refusals:* `400 BAD_BUNDLE`, `400 UNSUPPORTED_BUNDLE`, `422 COMPILE_TIMEOUT`, `429 QUOTA_EXCEEDED`, `429 TOO_MANY_COMPILES`, `503 BUSY` |
 | `capabilities(package, version, service=…)` | `GET /packages/{package}/{version}/capabilities` | A release's capabilities. *Refusals:* `400 NO_SUCH_SERVICE` |
-| `frontend(package, version)` | `GET /packages/{package}/{version}/frontend` | A release's frontend files |
-| `get(package)` | `GET /packages/{package}` | One package |
+| `frontend(package, version, cursor=…, limit=…)` | `GET /packages/{package}/{version}/frontend` | A release's frontend files |
+| `get(package, cursor=…, limit=…)` | `GET /packages/{package}` | One package |
+| `handover(package, to, public_key, signature, to_public_key, to_signature)` | `POST /packages/{package}/handover` | Hand a package to a new signing key. *Refusals:* `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
+| `handover_state(package)` | `GET /packages/{package}/handover` | Who signs a package and what its next handover signs |
 | `install(package, version, org=…)` | `POST /packages/install` | Install a release from the registry. *Refusals:* `400 BAD_BUNDLE`, `400 BAD_PACKAGE`, `400 COMPUTE_ABI_MISMATCH`, `400 NO_REGISTRY`, `400 ORG_REQUIRED`, `400 PUBLIC_VIEW_NEEDS_EGRESS`, `400 UNSUPPORTED_BUNDLE`, `403 ACCOUNT_NOT_LINKED`, `403 DEPLOY_NOT_GRANTED`, `415 UNSUPPORTED_MEDIA_TYPE`, `422 COMPILE_TIMEOUT`, `429 TOO_MANY_COMPILES`, `503 BUSY` |
-| `list()` | `GET /packages` | Installed packages |
-| `origins_add(package, origin, rp_id=…, served=…, confirm=None)` | `POST /package-origins/{package}` | Register a frontend origin. **passkey**. *Refusals:* `400 BAD_RP_ID`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE`, `429 QUOTA_EXCEEDED` |
-| `origins_list(package)` | `GET /package-origins/{package}` | A package's frontend origins |
+| `list(cursor=…, limit=…)` | `GET /packages` | Installed packages |
+| `origins_add(package, origin, rp_id=…, served=…, confirm=None)` | `POST /package-origins/{package}` | Register a frontend origin. **passkey**. *Refusals:* `400 BAD_RP_ID`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE`, `422 ORIGIN_NOT_PROVEN`, `429 QUOTA_EXCEEDED`, `503 ORIGIN_PROOF_UNAVAILABLE` |
+| `origins_list(package, cursor=…, limit=…)` | `GET /package-origins/{package}` | A package's frontend origins |
 | `origins_remove(package, origin, confirm=None)` | `DELETE /package-origins/{package}` | Remove a frontend origin. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `recipes(package, version)` | `GET /packages/{package}/{version}/recipes` | A release's recipes |
 | `uninstall(package)` | `DELETE /packages/{package}` | Uninstall a package |

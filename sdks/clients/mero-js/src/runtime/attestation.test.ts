@@ -27,6 +27,7 @@ const CURRENT = current as DcapCollateral;
 
 // The quote's collateral source, seen from the library: no test reaches Intel or the mirror.
 const dcapCalls = vi.hoisted(() => ({ getCollateral: [] as unknown[][], getCollateralFromPcs: 0, unbundled: false }));
+
 vi.mock('@phala/dcap-qvl', () => ({
   default: undefined,
   verify: () => {

@@ -39,7 +39,7 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from rv2 import BIN, MEROD, ORIGIN, ROOT, Client, Cluster, HttpError, PackageRegistry, http  # noqa: E402
+from rv2 import BIN, MEROD, ORIGIN, ROOT, Client, Cluster, HttpError, PackageRegistry, http, items  # noqa: E402
 
 BASE_PORT = 7660  # replicas 1-3, job nodes 4 and 5 (+ WORKFLOW_PORT_OFFSET); kv-soak holds 7650
 PACKAGE = "com.calimero.compute-fixture"
@@ -411,7 +411,8 @@ def killed_mid_run(cl, member, app):
     """Kills the job node of the first `redact` run seen running, `KILL_AFTER` seconds in: its run and node."""
     deadline = time.time() + WAIT
     while time.time() < deadline:
-        runs = http("GET", cl.url(1) + f"apps/{app}/runs?limit=100", headers=member.h)["runs"]
+        runs = http("GET", cl.url(1) + f"apps/{app}/runs?limit=100", headers=member.h)
+        runs = items(runs, "runs")
         for r in runs:
             if r["method"] == "redact" and r["state"] == "running" and r["attempts"]:
                 time.sleep(KILL_AFTER)

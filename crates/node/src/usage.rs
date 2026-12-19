@@ -27,7 +27,7 @@
 //!   replica's own state ([`crate::app::AppMachine::storage_stats`]); every
 //!   replica reports the same app, so a scraper takes one, never the sum.
 //!
-//! Labels are opaque ids only: `app`, its payer `org` ([`payer`]), the
+//! Labels are opaque ids only: `app`, its customer `org` ([`app_org`]), the
 //! `developer` billed for it ([`developer`]), and `kind`; and `unit`, a name an
 //! app's action reported usage under (`env::usage`), at most
 //! `MAX_USAGE_UNITS` (32) per app and 128 bytes of `[a-z0-9_:./-]` each. `org` and
@@ -110,7 +110,7 @@ impl Kind {
     }
 }
 
-pub use calimero_control_plane::usage::payer;
+pub use calimero_control_plane::usage::app_org;
 
 /// An account as a developer billed for its deployments' instances:
 /// `account:{account}` (`:` is not base64url, so it never collides with an
@@ -122,22 +122,20 @@ pub fn account_payer(account: &str) -> String {
 
 /// Who is billed for an app's usage on Calimero Cloud: the owner of the
 /// deployment it was created from (`AppRecord::deployment`, a developer's
-/// offer a customer instantiated), in [`payer`]'s form (an org's id, or
-/// `account:{id}`); for an app made from a release directly, its [`payer`].
+/// offer a customer instantiated), in [`app_org`]'s form (an org's id, or
+/// `account:{id}`); for an app made from a release directly, its [`app_org`].
 /// `deployment` is the [`Deployment`] the app names, if it still exists.
 ///
-/// Unlike [`payer`] this moves no quota but one: file bytes and limits stay
-/// the owning organization's or account's, while the daily fuel cap
-/// (`Quotas::max_fuel_per_developer_per_day`) follows the developer.
+/// The daily fuel cap (`Quotas::max_fuel_per_developer_per_day`) always follows the developer;
+/// the per-payer quotas do from `Feature::DeploymentQuotaPayer` (`SystemState::quota_payer`).
 ///
 /// [`Deployment`]: crate::system::Deployment
 #[must_use]
 pub fn developer(app: &AppRecord, deployment: Option<&crate::system::Deployment>) -> String {
-    match deployment.map(|d| &d.owner) {
-        Some(crate::system::Deployer::Org(org)) => org.clone(),
-        Some(crate::system::Deployer::Account(account)) => format!("account:{account}"),
-        None => payer(app),
-    }
+    deployment.map_or_else(
+        || app_org(app),
+        |d| calimero_control_plane::usage::deployer_payer(&d.owner),
+    )
 }
 
 pub use calimero_app_engine_wasmtime::{measure, Measured as Run, THREAD_CPU};
@@ -164,7 +162,7 @@ pub fn declared_memory(wasm: &[u8]) -> u64 {
     bytes
 }
 
-/// Who an app's usage is billed to: its [`payer`] and its [`developer`].
+/// Who an app's usage is billed to: its [`app_org`] and its [`developer`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Billed {
     pub payer: String,
@@ -180,7 +178,7 @@ impl Billed {
             .as_ref()
             .and_then(|d| s.deployments.records.get(d));
         Self {
-            payer: payer(app),
+            payer: app_org(app),
             developer: developer(app, deployment),
         }
     }

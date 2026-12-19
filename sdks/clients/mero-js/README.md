@@ -30,6 +30,8 @@ What you can do with it:
 
 > **Before committing, titling a pull request, or releasing**, read [RELEASING.md](RELEASING.md): the PR title is the release commit, and the rules are shared by every Calimero repository that ships releases.
 
+Works with the Calimero node release it ships with and every later one until the next major release; the single source for that promise is [Compatibility and versioning](https://calimero-network.github.io/core/operate/compatibility/).
+
 ## Documentation
 
 **<https://calimero-network.github.io/core/clients/mero-js/>**: quickstart, guides, and the
@@ -295,7 +297,7 @@ generated method now, which takes one argument object and answers the route's
 payload (pick the field the old method answered: `(await client.orgs.create({
 name })).orgId`). A step-up takes `{ confirm: passkeyConfirm(passkey) }` as the
 second argument. `client.packages` and `client.deployments` are groups, no longer
-callable (`(await client.packages.list()).packages`).
+callable (`(await client.packages.list()).items`).
 
 | 29.x | 30.0 |
 | --- | --- |
@@ -317,10 +319,10 @@ callable (`(await client.packages.list()).packages`).
 | `uploadBundle(wasm)` | `(await client.packages.bundlePut({ body: wasm, contentType: 'application/wasm' })).hash` |
 | `uploadPackage(mpk)` | `client.packages.upload({ body: mpk, contentType: 'application/octet-stream' })` |
 | `installPackage(pkg, version)` | `client.packages.install({ package: pkg, version })` |
-| `packages()` | `(await client.packages.list()).packages` |
+| `packages()` | `(await client.packages.list()).items` |
 | `package(pkg)` | `client.packages.get({ package: pkg })` |
 | `uninstallPackage(pkg, version)` | `client.packages.uninstall({ package: pkg })` or `client.packages.versionUninstall({ package: pkg, version })` |
-| `listApps(filter)` | `(await client.apps.list({ ...filter })).apps` |
+| `listApps(filter)` | `(await client.apps.list({ ...filter })).items` |
 | `getApp(app)` | `client.apps.get({ app })` |
 | `deleteApp(app)` | `client.apps.delete({ app })` |
 | `setAccess(app, access)` | `client.apps.access({ app, access })` |
@@ -391,7 +393,7 @@ callable (`(await client.packages.list()).packages`).
 | `deployers()` | `client.deployments.deployerList()` |
 | `revokeDeployer(deployer, passkey)` | `client.deployments.deployerRevoke({ key: deployerKey(deployer) }, { confirm: passkeyConfirm(passkey) })` (or the key string itself) |
 | `createDeployment(name, owner, passkey)` | `(await client.deployments.create({ name, owner }, { confirm: passkeyConfirm(passkey) })).id` |
-| `deployments()` | `(await client.deployments.list()).deployments` |
+| `deployments()` | `(await client.deployments.list()).items` |
 | `deployment(id)` | `client.deployments.get({ id })` |
 | `deleteDeployment(id, passkey)` | `client.deployments.delete({ id }, { confirm: passkeyConfirm(passkey) })` |
 | `offerApp(id, offer, passkey)` | `client.deployments.offer({ id, ...offer }, { confirm: passkeyConfirm(passkey) })` |
@@ -450,4 +452,6 @@ the same suite against core's own tree.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+Licensed under the Apache License, Version 2.0 ([LICENSE](LICENSE)).
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in the work by you, as defined in the Apache-2.0 license, shall be licensed as above, without any additional terms or conditions.

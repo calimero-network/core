@@ -60,7 +60,7 @@ async fn a_refused_stream_slot_spends_no_budget_and_writes_no_row() {
         let body: serde_json::Value = resp.json().await.unwrap();
         assert_eq!(body["error"], "RATE_LIMITED", "attempt {n}");
     }
-    let rows = |log: serde_json::Value| log["rows"].as_array().unwrap().len();
+    let rows = |log: serde_json::Value| log["items"].as_array().unwrap().len();
     assert_eq!(
         rows(export_log(&w.alice, &w.app).await.unwrap()),
         4,

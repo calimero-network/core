@@ -27,6 +27,8 @@ import java.io.IOException
 import okhttp3.Call
 import okhttp3.HttpUrl
 
+import com.calimero.mero.api.models.AccountPageCreateRequest
+import com.calimero.mero.api.models.AccountRequestMade
 import com.calimero.mero.api.models.AppOffered
 import com.calimero.mero.api.models.AppWithdrawn
 import com.calimero.mero.api.models.ConfirmOnly
@@ -38,6 +40,8 @@ import com.calimero.mero.api.models.DeploymentAccepted
 import com.calimero.mero.api.models.DeploymentBody
 import com.calimero.mero.api.models.DeploymentCreated
 import com.calimero.mero.api.models.DeploymentDeleted
+import com.calimero.mero.api.models.DeploymentGateBody
+import com.calimero.mero.api.models.DeploymentGateSet
 import com.calimero.mero.api.models.DeploymentList
 import com.calimero.mero.api.models.DeploymentOffered
 import com.calimero.mero.api.models.DeploymentOrgs
@@ -45,6 +49,8 @@ import com.calimero.mero.api.models.DeploymentSecretBody
 import com.calimero.mero.api.models.DeploymentSecretCleared
 import com.calimero.mero.api.models.DeploymentSecretSet
 import com.calimero.mero.api.models.DeploymentSecrets
+import com.calimero.mero.api.models.DeploymentSignUpBody
+import com.calimero.mero.api.models.DeploymentSignUpSet
 import com.calimero.mero.api.models.DeploymentTransferAcceptRequest
 import com.calimero.mero.api.models.DeploymentTransferCancelled
 import com.calimero.mero.api.models.DeploymentTransferOfferRequest
@@ -85,6 +91,80 @@ open class SignUpAndDeploymentsApi(basePath: kotlin.String = defaultBasePath, cl
         val defaultBasePath: String by lazy {
             System.getProperties().getProperty(ApiClient.BASE_URL_KEY, "https://localhost:2428")
         }
+    }
+
+    /**
+     * POST /account/requests
+     * Send a person to the account page
+     * An app&#39;s page, with no session, asks the node to sign its user up (&#x60;signUp&#x60;) or in (&#x60;signIn&#x60;) on the node&#39;s own account page (&#x60;url&#x60;, at &#x60;/account/{request}&#x60;), where the passkey is made or used under the cluster&#39;s rp-id and held to no site, so it also approves on the consent page. &#x60;returnTo&#x60; must be an origin the cluster serves &#x60;package&#x60; on (its package or deployment host, a served custom domain) or one registered for it: no other site collects the session, an origin its manifest merely names included (&#x60;400 RETURN_TO_NOT_ALLOWED&#x60;). &#x60;holderKey&#x60; (base64url of an uncompressed P-256 point, the app&#39;s non-extractable key) binds the session the page opens, which is bound to &#x60;package&#x60; (and to &#x60;returnTo&#x60;&#39;s origin when it is a registered one), as a sign-in on the app&#39;s own page is. &#x60;sealKey&#x60; (the same shape, a one-time key) is what the page seals the answer to: it sends the person to &#x60;returnTo#state&#x3D;{requestId}&amp;box&#x3D;{sealed}&#x60;, where &#x60;sealed&#x60; is &#x60;base64url(epk ‖ iv ‖ ciphertext)&#x60; of &#x60;{ v: 1, accountId, sessionToken, expiresAt, refreshToken, nodeUrl, nodes, package, mode }&#x60;, ECDH P-256, HKDF-SHA256 (empty salt, info &#x60;calimero.account-page.v1&#x60;), AES-256-GCM with the request id as additional data; a cancel sends &#x60;returnTo#state&#x3D;{requestId}&amp;cancelled&#x3D;1&#x60;. A sign-up is judged by the cluster&#39;s sign-up policy (with &#x60;invite&#x60;) and this node&#39;s pace of sign-ups first (&#x60;403 SIGN_UP_REFUSED&#x60;, &#x60;429 RATE_LIMITED&#x60;); &#x60;name&#x60; is the account&#39;s name the page starts with. &#x60;deployment&#x60; is the deployment the page comes through: on a deployment&#39;s host, that deployment (one named must be it); elsewhere one that offers &#x60;package&#x60; (&#x60;400 DEPLOYMENT_NOT_FOR_PACKAGE&#x60;). The request lives 10 minutes in this node&#39;s memory and is used once. 64 KiB at most.  **Who:** anyone.
+     * @param accountPageCreateRequest 
+     * @return AccountRequestMade
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun accountPageCreate(accountPageCreateRequest: AccountPageCreateRequest) : AccountRequestMade = withContext(Dispatchers.IO) {
+        val localVarResponse = accountPageCreateWithHttpInfo(accountPageCreateRequest = accountPageCreateRequest)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as AccountRequestMade
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * POST /account/requests
+     * Send a person to the account page
+     * An app&#39;s page, with no session, asks the node to sign its user up (&#x60;signUp&#x60;) or in (&#x60;signIn&#x60;) on the node&#39;s own account page (&#x60;url&#x60;, at &#x60;/account/{request}&#x60;), where the passkey is made or used under the cluster&#39;s rp-id and held to no site, so it also approves on the consent page. &#x60;returnTo&#x60; must be an origin the cluster serves &#x60;package&#x60; on (its package or deployment host, a served custom domain) or one registered for it: no other site collects the session, an origin its manifest merely names included (&#x60;400 RETURN_TO_NOT_ALLOWED&#x60;). &#x60;holderKey&#x60; (base64url of an uncompressed P-256 point, the app&#39;s non-extractable key) binds the session the page opens, which is bound to &#x60;package&#x60; (and to &#x60;returnTo&#x60;&#39;s origin when it is a registered one), as a sign-in on the app&#39;s own page is. &#x60;sealKey&#x60; (the same shape, a one-time key) is what the page seals the answer to: it sends the person to &#x60;returnTo#state&#x3D;{requestId}&amp;box&#x3D;{sealed}&#x60;, where &#x60;sealed&#x60; is &#x60;base64url(epk ‖ iv ‖ ciphertext)&#x60; of &#x60;{ v: 1, accountId, sessionToken, expiresAt, refreshToken, nodeUrl, nodes, package, mode }&#x60;, ECDH P-256, HKDF-SHA256 (empty salt, info &#x60;calimero.account-page.v1&#x60;), AES-256-GCM with the request id as additional data; a cancel sends &#x60;returnTo#state&#x3D;{requestId}&amp;cancelled&#x3D;1&#x60;. A sign-up is judged by the cluster&#39;s sign-up policy (with &#x60;invite&#x60;) and this node&#39;s pace of sign-ups first (&#x60;403 SIGN_UP_REFUSED&#x60;, &#x60;429 RATE_LIMITED&#x60;); &#x60;name&#x60; is the account&#39;s name the page starts with. &#x60;deployment&#x60; is the deployment the page comes through: on a deployment&#39;s host, that deployment (one named must be it); elsewhere one that offers &#x60;package&#x60; (&#x60;400 DEPLOYMENT_NOT_FOR_PACKAGE&#x60;). The request lives 10 minutes in this node&#39;s memory and is used once. 64 KiB at most.  **Who:** anyone.
+     * @param accountPageCreateRequest 
+     * @return ApiResponse<AccountRequestMade?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun accountPageCreateWithHttpInfo(accountPageCreateRequest: AccountPageCreateRequest) : ApiResponse<AccountRequestMade?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = accountPageCreateRequestConfig(accountPageCreateRequest = accountPageCreateRequest)
+
+        return@withContext request<AccountPageCreateRequest, AccountRequestMade>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation accountPageCreate
+     *
+     * @param accountPageCreateRequest 
+     * @return RequestConfig
+     */
+    fun accountPageCreateRequestConfig(accountPageCreateRequest: AccountPageCreateRequest) : RequestConfig<AccountPageCreateRequest> {
+        val localVariableBody = accountPageCreateRequest
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.POST,
+            path = "/account/requests",
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = false,
+            body = localVariableBody
+        )
     }
 
     /**
@@ -165,6 +245,8 @@ open class SignUpAndDeploymentsApi(basePath: kotlin.String = defaultBasePath, cl
      * GET /deployers
      * The deployers
      * The operator, or the cluster&#39;s owner: the deployments and deployers governance, the owner (&#x60;null&#x60; until named), and every grant (&#x60;until&#x60; RFC 3339 and &#x60;untilSecs&#x60;, &#x60;null&#x60; for none; &#x60;grantedAt&#x60; RFC 3339; &#x60;deployer&#x60; &#x60;null&#x60; for a key it cannot read).  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return DeployerList
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -174,8 +256,8 @@ open class SignUpAndDeploymentsApi(basePath: kotlin.String = defaultBasePath, cl
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun deployerList() : DeployerList = withContext(Dispatchers.IO) {
-        val localVarResponse = deployerListWithHttpInfo()
+    suspend fun deployerList(cursor: kotlin.String? = null, limit: kotlin.Long? = null) : DeployerList = withContext(Dispatchers.IO) {
+        val localVarResponse = deployerListWithHttpInfo(cursor = cursor, limit = limit)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as DeployerList
@@ -196,14 +278,16 @@ open class SignUpAndDeploymentsApi(basePath: kotlin.String = defaultBasePath, cl
      * GET /deployers
      * The deployers
      * The operator, or the cluster&#39;s owner: the deployments and deployers governance, the owner (&#x60;null&#x60; until named), and every grant (&#x60;until&#x60; RFC 3339 and &#x60;untilSecs&#x60;, &#x60;null&#x60; for none; &#x60;grantedAt&#x60; RFC 3339; &#x60;deployer&#x60; &#x60;null&#x60; for a key it cannot read).  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return ApiResponse<DeployerList?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun deployerListWithHttpInfo() : ApiResponse<DeployerList?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = deployerListRequestConfig()
+    suspend fun deployerListWithHttpInfo(cursor: kotlin.String?, limit: kotlin.Long?) : ApiResponse<DeployerList?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = deployerListRequestConfig(cursor = cursor, limit = limit)
 
         return@withContext request<Unit, DeployerList>(
             localVariableConfig
@@ -213,11 +297,21 @@ open class SignUpAndDeploymentsApi(basePath: kotlin.String = defaultBasePath, cl
     /**
      * To obtain the request config of the operation deployerList
      *
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return RequestConfig
      */
-    fun deployerListRequestConfig() : RequestConfig<Unit> {
+    fun deployerListRequestConfig(cursor: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
         val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
+            .apply {
+                if (cursor != null) {
+                    put("cursor", listOf(cursor.toString()))
+                }
+                if (limit != null) {
+                    put("limit", listOf(limit.toString()))
+                }
+            }
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Accept"] = "application/json"
 
@@ -460,9 +554,86 @@ open class SignUpAndDeploymentsApi(basePath: kotlin.String = defaultBasePath, cl
     }
 
     /**
+     * PUT /deployments/{id}/gate
+     * Name a deployment&#39;s sign-up gate
+     * A sign-up through the deployment on the node&#39;s account page goes to the gate first, before any passkey is made: the page sends the person to &#x60;url&#x60; with &#x60;request&#x60;, &#x60;deployment&#x60; and &#x60;return&#x60; (the page) added, and goes on only with the gate&#39;s Ed25519 signature over &#x60;calimero.admission.v1\\0 || deployment || 0 || request || 0 || expiresAt&#x60; (decimal Unix seconds, at most 15 minutes ahead), checked against &#x60;key&#x60;. &#x60;gate: null&#x60; drops it. A manager, with a step-up over &#x60;deployment:{id} / __set_gate / { gate }&#x60;; &#x60;400 REJECTED&#x60; for a URL that is not https (http on a localhost name), carries a fragment or is past 512 bytes, or a key that is not 32 bytes; &#x60;404&#x60; dropping a gate the deployment does not name.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param id 
+     * @param deploymentGateBody 
+     * @return DeploymentGateSet
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun deploymentGateSet(id: kotlin.String, deploymentGateBody: DeploymentGateBody) : DeploymentGateSet = withContext(Dispatchers.IO) {
+        val localVarResponse = deploymentGateSetWithHttpInfo(id = id, deploymentGateBody = deploymentGateBody)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as DeploymentGateSet
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * PUT /deployments/{id}/gate
+     * Name a deployment&#39;s sign-up gate
+     * A sign-up through the deployment on the node&#39;s account page goes to the gate first, before any passkey is made: the page sends the person to &#x60;url&#x60; with &#x60;request&#x60;, &#x60;deployment&#x60; and &#x60;return&#x60; (the page) added, and goes on only with the gate&#39;s Ed25519 signature over &#x60;calimero.admission.v1\\0 || deployment || 0 || request || 0 || expiresAt&#x60; (decimal Unix seconds, at most 15 minutes ahead), checked against &#x60;key&#x60;. &#x60;gate: null&#x60; drops it. A manager, with a step-up over &#x60;deployment:{id} / __set_gate / { gate }&#x60;; &#x60;400 REJECTED&#x60; for a URL that is not https (http on a localhost name), carries a fragment or is past 512 bytes, or a key that is not 32 bytes; &#x60;404&#x60; dropping a gate the deployment does not name.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param id 
+     * @param deploymentGateBody 
+     * @return ApiResponse<DeploymentGateSet?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun deploymentGateSetWithHttpInfo(id: kotlin.String, deploymentGateBody: DeploymentGateBody) : ApiResponse<DeploymentGateSet?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = deploymentGateSetRequestConfig(id = id, deploymentGateBody = deploymentGateBody)
+
+        return@withContext request<DeploymentGateBody, DeploymentGateSet>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation deploymentGateSet
+     *
+     * @param id 
+     * @param deploymentGateBody 
+     * @return RequestConfig
+     */
+    fun deploymentGateSetRequestConfig(id: kotlin.String, deploymentGateBody: DeploymentGateBody) : RequestConfig<DeploymentGateBody> {
+        val localVariableBody = deploymentGateBody
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.PUT,
+            path = "/deployments/{id}/gate".replace("{"+"id"+"}", encodeURIComponent(id.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
      * GET /deployments/{id}
      * One deployment
-     * As anyone may read it: its name, its owner&#39;s kind and name (&#x60;null&#x60; when unknown), and the releases it offers; never its managers or customers.  **Who:** signed in (a session or an API key).
+     * As anyone may read it: its name, its owner&#39;s kind and name (&#x60;null&#x60; when unknown), and the releases it offers (at most &#x60;MAX_APPS_PER_DEPLOYMENT&#x60;, 64, so not paged); never its managers or customers.  **Who:** signed in (a session or an API key).
      * @param id 
      * @return PublicDeployment
      * @throws IllegalStateException If the request is not correctly configured
@@ -494,7 +665,7 @@ open class SignUpAndDeploymentsApi(basePath: kotlin.String = defaultBasePath, cl
     /**
      * GET /deployments/{id}
      * One deployment
-     * As anyone may read it: its name, its owner&#39;s kind and name (&#x60;null&#x60; when unknown), and the releases it offers; never its managers or customers.  **Who:** signed in (a session or an API key).
+     * As anyone may read it: its name, its owner&#39;s kind and name (&#x60;null&#x60; when unknown), and the releases it offers (at most &#x60;MAX_APPS_PER_DEPLOYMENT&#x60;, 64, so not paged); never its managers or customers.  **Who:** signed in (a session or an API key).
      * @param id 
      * @return ApiResponse<PublicDeployment?>
      * @throws IllegalStateException If the request is not correctly configured
@@ -536,6 +707,8 @@ open class SignUpAndDeploymentsApi(basePath: kotlin.String = defaultBasePath, cl
      * GET /deployments
      * Deployments
      * The deployments the caller manages, and in &#x60;offered&#x60; those offered to an owner it acts for, waiting for its acceptance (&#x60;POST /deployments/{id}/transfer/accept&#x60;).  **Who:** signed in (a session or an API key).
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return DeploymentList
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -545,8 +718,8 @@ open class SignUpAndDeploymentsApi(basePath: kotlin.String = defaultBasePath, cl
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun deploymentList() : DeploymentList = withContext(Dispatchers.IO) {
-        val localVarResponse = deploymentListWithHttpInfo()
+    suspend fun deploymentList(cursor: kotlin.String? = null, limit: kotlin.Long? = null) : DeploymentList = withContext(Dispatchers.IO) {
+        val localVarResponse = deploymentListWithHttpInfo(cursor = cursor, limit = limit)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as DeploymentList
@@ -567,14 +740,16 @@ open class SignUpAndDeploymentsApi(basePath: kotlin.String = defaultBasePath, cl
      * GET /deployments
      * Deployments
      * The deployments the caller manages, and in &#x60;offered&#x60; those offered to an owner it acts for, waiting for its acceptance (&#x60;POST /deployments/{id}/transfer/accept&#x60;).  **Who:** signed in (a session or an API key).
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return ApiResponse<DeploymentList?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun deploymentListWithHttpInfo() : ApiResponse<DeploymentList?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = deploymentListRequestConfig()
+    suspend fun deploymentListWithHttpInfo(cursor: kotlin.String?, limit: kotlin.Long?) : ApiResponse<DeploymentList?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = deploymentListRequestConfig(cursor = cursor, limit = limit)
 
         return@withContext request<Unit, DeploymentList>(
             localVariableConfig
@@ -584,11 +759,21 @@ open class SignUpAndDeploymentsApi(basePath: kotlin.String = defaultBasePath, cl
     /**
      * To obtain the request config of the operation deploymentList
      *
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return RequestConfig
      */
-    fun deploymentListRequestConfig() : RequestConfig<Unit> {
+    fun deploymentListRequestConfig(cursor: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
         val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
+            .apply {
+                if (cursor != null) {
+                    put("cursor", listOf(cursor.toString()))
+                }
+                if (limit != null) {
+                    put("limit", listOf(limit.toString()))
+                }
+            }
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Accept"] = "application/json"
 
@@ -684,6 +869,8 @@ open class SignUpAndDeploymentsApi(basePath: kotlin.String = defaultBasePath, cl
      * The organizations a deployment serves
      * For its managers: each organization with instances from it, its name (&#x60;null&#x60; when unknown), member counts (&#x60;activeMembers30d&#x60;: active in the last 30 days), its instances and the releases they run, and when its first was created (RFC 3339); instances outside an organization are only counted (&#x60;outsideOrgs&#x60;). Never who the members are.  **Who:** signed in (a session or an API key).
      * @param id 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return DeploymentOrgs
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -693,8 +880,8 @@ open class SignUpAndDeploymentsApi(basePath: kotlin.String = defaultBasePath, cl
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun deploymentOrgs(id: kotlin.String) : DeploymentOrgs = withContext(Dispatchers.IO) {
-        val localVarResponse = deploymentOrgsWithHttpInfo(id = id)
+    suspend fun deploymentOrgs(id: kotlin.String, cursor: kotlin.String? = null, limit: kotlin.Long? = null) : DeploymentOrgs = withContext(Dispatchers.IO) {
+        val localVarResponse = deploymentOrgsWithHttpInfo(id = id, cursor = cursor, limit = limit)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as DeploymentOrgs
@@ -716,14 +903,16 @@ open class SignUpAndDeploymentsApi(basePath: kotlin.String = defaultBasePath, cl
      * The organizations a deployment serves
      * For its managers: each organization with instances from it, its name (&#x60;null&#x60; when unknown), member counts (&#x60;activeMembers30d&#x60;: active in the last 30 days), its instances and the releases they run, and when its first was created (RFC 3339); instances outside an organization are only counted (&#x60;outsideOrgs&#x60;). Never who the members are.  **Who:** signed in (a session or an API key).
      * @param id 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return ApiResponse<DeploymentOrgs?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun deploymentOrgsWithHttpInfo(id: kotlin.String) : ApiResponse<DeploymentOrgs?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = deploymentOrgsRequestConfig(id = id)
+    suspend fun deploymentOrgsWithHttpInfo(id: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : ApiResponse<DeploymentOrgs?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = deploymentOrgsRequestConfig(id = id, cursor = cursor, limit = limit)
 
         return@withContext request<Unit, DeploymentOrgs>(
             localVariableConfig
@@ -734,11 +923,21 @@ open class SignUpAndDeploymentsApi(basePath: kotlin.String = defaultBasePath, cl
      * To obtain the request config of the operation deploymentOrgs
      *
      * @param id 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return RequestConfig
      */
-    fun deploymentOrgsRequestConfig(id: kotlin.String) : RequestConfig<Unit> {
+    fun deploymentOrgsRequestConfig(id: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
         val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
+            .apply {
+                if (cursor != null) {
+                    put("cursor", listOf(cursor.toString()))
+                }
+                if (limit != null) {
+                    put("limit", listOf(limit.toString()))
+                }
+            }
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Accept"] = "application/json"
 
@@ -915,7 +1114,7 @@ open class SignUpAndDeploymentsApi(basePath: kotlin.String = defaultBasePath, cl
     /**
      * GET /deployments/{id}/secrets
      * A deployment&#39;s secrets
-     * For its managers, on fresh state: every secret a release the deployment offers declares, or a release one of those references (&#x60;uses&#x60;, for the apps it creates), and every one it holds a value of. Each row names the deployment&#39;s apps whose release declares it or references one that does (&#x60;apps&#x60;, empty when none does any more: the value is kept, unused, until cleared), the releases that declare it (&#x60;declaredBy&#x60;) and &#x60;set&#x60;; a set one adds its &#x60;fingerprint&#x60; (the first 16 hex digits of the value&#39;s SHA-256), &#x60;setBy&#x60; (&#x60;account:&lt;id&gt;&#x60;) and &#x60;setAt&#x60; (Unix seconds). Never a value.  **Who:** signed in (a session or an API key).
+     * At most &#x60;MAX_APPS_PER_DEPLOYMENT&#x60; (64) apps times the secrets a release declares (&#x60;MAX_SECRETS&#x60;, 16) rows, so not paged. For its managers, on fresh state: every secret a release the deployment offers declares, or a release one of those references (&#x60;uses&#x60;, for the apps it creates), and every one it holds a value of. Each row names the deployment&#39;s apps whose release declares it or references one that does (&#x60;apps&#x60;, empty when none does any more: the value is kept, unused, until cleared), the releases that declare it (&#x60;declaredBy&#x60;) and &#x60;set&#x60;; a set one adds its &#x60;fingerprint&#x60; (the first 16 hex digits of the value&#39;s SHA-256), &#x60;setBy&#x60; (&#x60;account:&lt;id&gt;&#x60;) and &#x60;setAt&#x60; (Unix seconds). Never a value.  **Who:** signed in (a session or an API key).
      * @param id 
      * @return DeploymentSecrets
      * @throws IllegalStateException If the request is not correctly configured
@@ -947,7 +1146,7 @@ open class SignUpAndDeploymentsApi(basePath: kotlin.String = defaultBasePath, cl
     /**
      * GET /deployments/{id}/secrets
      * A deployment&#39;s secrets
-     * For its managers, on fresh state: every secret a release the deployment offers declares, or a release one of those references (&#x60;uses&#x60;, for the apps it creates), and every one it holds a value of. Each row names the deployment&#39;s apps whose release declares it or references one that does (&#x60;apps&#x60;, empty when none does any more: the value is kept, unused, until cleared), the releases that declare it (&#x60;declaredBy&#x60;) and &#x60;set&#x60;; a set one adds its &#x60;fingerprint&#x60; (the first 16 hex digits of the value&#39;s SHA-256), &#x60;setBy&#x60; (&#x60;account:&lt;id&gt;&#x60;) and &#x60;setAt&#x60; (Unix seconds). Never a value.  **Who:** signed in (a session or an API key).
+     * At most &#x60;MAX_APPS_PER_DEPLOYMENT&#x60; (64) apps times the secrets a release declares (&#x60;MAX_SECRETS&#x60;, 16) rows, so not paged. For its managers, on fresh state: every secret a release the deployment offers declares, or a release one of those references (&#x60;uses&#x60;, for the apps it creates), and every one it holds a value of. Each row names the deployment&#39;s apps whose release declares it or references one that does (&#x60;apps&#x60;, empty when none does any more: the value is kept, unused, until cleared), the releases that declare it (&#x60;declaredBy&#x60;) and &#x60;set&#x60;; a set one adds its &#x60;fingerprint&#x60; (the first 16 hex digits of the value&#39;s SHA-256), &#x60;setBy&#x60; (&#x60;account:&lt;id&gt;&#x60;) and &#x60;setAt&#x60; (Unix seconds). Never a value.  **Who:** signed in (a session or an API key).
      * @param id 
      * @return ApiResponse<DeploymentSecrets?>
      * @throws IllegalStateException If the request is not correctly configured
@@ -986,9 +1185,86 @@ open class SignUpAndDeploymentsApi(basePath: kotlin.String = defaultBasePath, cl
     }
 
     /**
+     * PUT /deployments/{id}/sign-up
+     * Set who may sign up through a deployment
+     * A manager of the deployment, with a step-up over &#x60;deployment:{id} / __set_sign_up / { signUp }&#x60; (the whole setting): its policy (&#x60;open&#x60; or &#x60;none&#x60;), the accounts a minute it takes in the cluster (&#x60;perMinute&#x60;, 1 to 600, default 10) and in all (&#x60;total&#x60;, at least 1, default 10,000). Judged where each sign-up through it without an invite applies (&#x60;register/begin { deployment }&#x60;), so a leader cannot let anyone else in; until it is set, the deployment takes no sign-ups under the cluster&#39;s &#x60;deployments&#x60; policy. The accounts made through it so far still count against a new total. &#x60;400 REJECTED&#x60; out of bounds; &#x60;409 FEATURE_NOT_ACTIVE&#x60; below the cluster version that brings it.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param id 
+     * @param deploymentSignUpBody 
+     * @return DeploymentSignUpSet
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun deploymentSignUpSettingSet(id: kotlin.String, deploymentSignUpBody: DeploymentSignUpBody) : DeploymentSignUpSet = withContext(Dispatchers.IO) {
+        val localVarResponse = deploymentSignUpSettingSetWithHttpInfo(id = id, deploymentSignUpBody = deploymentSignUpBody)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as DeploymentSignUpSet
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * PUT /deployments/{id}/sign-up
+     * Set who may sign up through a deployment
+     * A manager of the deployment, with a step-up over &#x60;deployment:{id} / __set_sign_up / { signUp }&#x60; (the whole setting): its policy (&#x60;open&#x60; or &#x60;none&#x60;), the accounts a minute it takes in the cluster (&#x60;perMinute&#x60;, 1 to 600, default 10) and in all (&#x60;total&#x60;, at least 1, default 10,000). Judged where each sign-up through it without an invite applies (&#x60;register/begin { deployment }&#x60;), so a leader cannot let anyone else in; until it is set, the deployment takes no sign-ups under the cluster&#39;s &#x60;deployments&#x60; policy. The accounts made through it so far still count against a new total. &#x60;400 REJECTED&#x60; out of bounds; &#x60;409 FEATURE_NOT_ACTIVE&#x60; below the cluster version that brings it.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param id 
+     * @param deploymentSignUpBody 
+     * @return ApiResponse<DeploymentSignUpSet?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun deploymentSignUpSettingSetWithHttpInfo(id: kotlin.String, deploymentSignUpBody: DeploymentSignUpBody) : ApiResponse<DeploymentSignUpSet?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = deploymentSignUpSettingSetRequestConfig(id = id, deploymentSignUpBody = deploymentSignUpBody)
+
+        return@withContext request<DeploymentSignUpBody, DeploymentSignUpSet>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation deploymentSignUpSettingSet
+     *
+     * @param id 
+     * @param deploymentSignUpBody 
+     * @return RequestConfig
+     */
+    fun deploymentSignUpSettingSetRequestConfig(id: kotlin.String, deploymentSignUpBody: DeploymentSignUpBody) : RequestConfig<DeploymentSignUpBody> {
+        val localVariableBody = deploymentSignUpBody
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.PUT,
+            path = "/deployments/{id}/sign-up".replace("{"+"id"+"}", encodeURIComponent(id.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
      * POST /deployments/{id}/transfer/accept
      * Accept a deployment offered to an owner
-     * A manager of &#x60;to&#x60; (the account itself, or &#x60;MANAGE_APPLICATION&#x60; org-wide in the organization) accepts the offer to &#x60;to&#x60;, with a step-up over &#x60;deployment:{id} / __accept_deployment / { to, offeredAt }&#x60; (the offer it accepts): &#x60;to&#x60; becomes the owner, and the deployment&#39;s offers and customers&#39; instances stay with it. The previous owner&#39;s secret values are dropped (&#x60;secretsDropped&#x60; names them): the new owner sets its own. Until a person approves an update of a customer&#39;s instance on a sheet that names the new owner, none applies on its own. Refused before the step-up: &#x60;404 NO_TRANSFER&#x60; when it is not offered to &#x60;to&#x60;, &#x60;409 TRANSFER_STALE&#x60; once whoever offered it may no longer hand it over, &#x60;409 TRANSFER_LAPSED&#x60; 7 days after the offer, &#x60;403 DEPLOY_NOT_GRANTED&#x60; where deployments are granted and &#x60;to&#x60; holds no live deployer grant of its own, &#x60;409 RECOVERY_KEY_REQUIRED&#x60; for an organization without a recovery key, &#x60;429&#x60; past the receiver&#39;s 16 deployments. Each customer&#39;s next update sheet names the new owner.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * A manager of &#x60;to&#x60; (the account itself, or &#x60;MANAGE_PACKAGE&#x60; org-wide in the organization) accepts the offer to &#x60;to&#x60;, with a step-up over &#x60;deployment:{id} / __accept_deployment / { to, offeredAt }&#x60; (the offer it accepts): &#x60;to&#x60; becomes the owner, and the deployment&#39;s offers and customers&#39; instances stay with it. The previous owner&#39;s secret values and sign-up gate are dropped (&#x60;secretsDropped&#x60; names the secrets, &#x60;gateDropped&#x60; says whether a gate went): the new owner sets its own. Until a person approves an update of a customer&#39;s instance on a sheet that names the new owner, none applies on its own. Refused before the step-up: &#x60;404 NO_TRANSFER&#x60; when it is not offered to &#x60;to&#x60;, &#x60;409 TRANSFER_STALE&#x60; once whoever offered it may no longer hand it over, &#x60;409 TRANSFER_LAPSED&#x60; 7 days after the offer, &#x60;403 DEPLOY_NOT_GRANTED&#x60; where deployments are granted and &#x60;to&#x60; holds no live deployer grant of its own, &#x60;409 RECOVERY_KEY_REQUIRED&#x60; for an organization without a recovery key, &#x60;429&#x60; past the receiver&#39;s 16 deployments. Each customer&#39;s next update sheet names the new owner.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param id 
      * @param deploymentTransferAcceptRequest 
      * @return DeploymentAccepted
@@ -1021,7 +1297,7 @@ open class SignUpAndDeploymentsApi(basePath: kotlin.String = defaultBasePath, cl
     /**
      * POST /deployments/{id}/transfer/accept
      * Accept a deployment offered to an owner
-     * A manager of &#x60;to&#x60; (the account itself, or &#x60;MANAGE_APPLICATION&#x60; org-wide in the organization) accepts the offer to &#x60;to&#x60;, with a step-up over &#x60;deployment:{id} / __accept_deployment / { to, offeredAt }&#x60; (the offer it accepts): &#x60;to&#x60; becomes the owner, and the deployment&#39;s offers and customers&#39; instances stay with it. The previous owner&#39;s secret values are dropped (&#x60;secretsDropped&#x60; names them): the new owner sets its own. Until a person approves an update of a customer&#39;s instance on a sheet that names the new owner, none applies on its own. Refused before the step-up: &#x60;404 NO_TRANSFER&#x60; when it is not offered to &#x60;to&#x60;, &#x60;409 TRANSFER_STALE&#x60; once whoever offered it may no longer hand it over, &#x60;409 TRANSFER_LAPSED&#x60; 7 days after the offer, &#x60;403 DEPLOY_NOT_GRANTED&#x60; where deployments are granted and &#x60;to&#x60; holds no live deployer grant of its own, &#x60;409 RECOVERY_KEY_REQUIRED&#x60; for an organization without a recovery key, &#x60;429&#x60; past the receiver&#39;s 16 deployments. Each customer&#39;s next update sheet names the new owner.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * A manager of &#x60;to&#x60; (the account itself, or &#x60;MANAGE_PACKAGE&#x60; org-wide in the organization) accepts the offer to &#x60;to&#x60;, with a step-up over &#x60;deployment:{id} / __accept_deployment / { to, offeredAt }&#x60; (the offer it accepts): &#x60;to&#x60; becomes the owner, and the deployment&#39;s offers and customers&#39; instances stay with it. The previous owner&#39;s secret values and sign-up gate are dropped (&#x60;secretsDropped&#x60; names the secrets, &#x60;gateDropped&#x60; says whether a gate went): the new owner sets its own. Until a person approves an update of a customer&#39;s instance on a sheet that names the new owner, none applies on its own. Refused before the step-up: &#x60;404 NO_TRANSFER&#x60; when it is not offered to &#x60;to&#x60;, &#x60;409 TRANSFER_STALE&#x60; once whoever offered it may no longer hand it over, &#x60;409 TRANSFER_LAPSED&#x60; 7 days after the offer, &#x60;403 DEPLOY_NOT_GRANTED&#x60; where deployments are granted and &#x60;to&#x60; holds no live deployer grant of its own, &#x60;409 RECOVERY_KEY_REQUIRED&#x60; for an organization without a recovery key, &#x60;429&#x60; past the receiver&#39;s 16 deployments. Each customer&#39;s next update sheet names the new owner.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param id 
      * @param deploymentTransferAcceptRequest 
      * @return ApiResponse<DeploymentAccepted?>
@@ -1142,7 +1418,7 @@ open class SignUpAndDeploymentsApi(basePath: kotlin.String = defaultBasePath, cl
     /**
      * POST /deployments/{id}/transfer
      * Offer a deployment to another owner
-     * The deployment&#39;s owner account, or an owner or admin of its organization (managing it, &#x60;MANAGE_APPLICATION&#x60;, is not enough: &#x60;403&#x60;), offers it to &#x60;to&#x60;, another account or organization, with a step-up over &#x60;deployment:{id} / __offer_deployment / { to }&#x60;. It changes hands only when a manager of &#x60;to&#x60; accepts within 7 days. One offer waits at a time: &#x60;409 TRANSFER_PENDING&#x60; until it is cancelled or lapses. &#x60;400 SAME_OWNER&#x60; for its own owner, &#x60;404&#x60; for an unknown receiver.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * The deployment&#39;s owner account, or an owner or admin of its organization (managing it, &#x60;MANAGE_PACKAGE&#x60;, is not enough: &#x60;403&#x60;), offers it to &#x60;to&#x60;, another account or organization, with a step-up over &#x60;deployment:{id} / __offer_deployment / { to }&#x60;. It changes hands only when a manager of &#x60;to&#x60; accepts within 7 days. One offer waits at a time: &#x60;409 TRANSFER_PENDING&#x60; until it is cancelled or lapses. &#x60;400 SAME_OWNER&#x60; for its own owner, &#x60;404&#x60; for an unknown receiver.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param id 
      * @param deploymentTransferOfferRequest 
      * @return DeploymentOffered
@@ -1175,7 +1451,7 @@ open class SignUpAndDeploymentsApi(basePath: kotlin.String = defaultBasePath, cl
     /**
      * POST /deployments/{id}/transfer
      * Offer a deployment to another owner
-     * The deployment&#39;s owner account, or an owner or admin of its organization (managing it, &#x60;MANAGE_APPLICATION&#x60;, is not enough: &#x60;403&#x60;), offers it to &#x60;to&#x60;, another account or organization, with a step-up over &#x60;deployment:{id} / __offer_deployment / { to }&#x60;. It changes hands only when a manager of &#x60;to&#x60; accepts within 7 days. One offer waits at a time: &#x60;409 TRANSFER_PENDING&#x60; until it is cancelled or lapses. &#x60;400 SAME_OWNER&#x60; for its own owner, &#x60;404&#x60; for an unknown receiver.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * The deployment&#39;s owner account, or an owner or admin of its organization (managing it, &#x60;MANAGE_PACKAGE&#x60;, is not enough: &#x60;403&#x60;), offers it to &#x60;to&#x60;, another account or organization, with a step-up over &#x60;deployment:{id} / __offer_deployment / { to }&#x60;. It changes hands only when a manager of &#x60;to&#x60; accepts within 7 days. One offer waits at a time: &#x60;409 TRANSFER_PENDING&#x60; until it is cancelled or lapses. &#x60;400 SAME_OWNER&#x60; for its own owner, &#x60;404&#x60; for an unknown receiver.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param id 
      * @param deploymentTransferOfferRequest 
      * @return ApiResponse<DeploymentOffered?>
@@ -1374,6 +1650,8 @@ open class SignUpAndDeploymentsApi(basePath: kotlin.String = defaultBasePath, cl
      * GET /sign-up/invites
      * Cluster sign-up invites
      * **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return SignUpInviteList
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -1383,8 +1661,8 @@ open class SignUpAndDeploymentsApi(basePath: kotlin.String = defaultBasePath, cl
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun signUpInviteList() : SignUpInviteList = withContext(Dispatchers.IO) {
-        val localVarResponse = signUpInviteListWithHttpInfo()
+    suspend fun signUpInviteList(cursor: kotlin.String? = null, limit: kotlin.Long? = null) : SignUpInviteList = withContext(Dispatchers.IO) {
+        val localVarResponse = signUpInviteListWithHttpInfo(cursor = cursor, limit = limit)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as SignUpInviteList
@@ -1405,14 +1683,16 @@ open class SignUpAndDeploymentsApi(basePath: kotlin.String = defaultBasePath, cl
      * GET /sign-up/invites
      * Cluster sign-up invites
      * **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return ApiResponse<SignUpInviteList?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun signUpInviteListWithHttpInfo() : ApiResponse<SignUpInviteList?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = signUpInviteListRequestConfig()
+    suspend fun signUpInviteListWithHttpInfo(cursor: kotlin.String?, limit: kotlin.Long?) : ApiResponse<SignUpInviteList?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = signUpInviteListRequestConfig(cursor = cursor, limit = limit)
 
         return@withContext request<Unit, SignUpInviteList>(
             localVariableConfig
@@ -1422,11 +1702,21 @@ open class SignUpAndDeploymentsApi(basePath: kotlin.String = defaultBasePath, cl
     /**
      * To obtain the request config of the operation signUpInviteList
      *
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return RequestConfig
      */
-    fun signUpInviteListRequestConfig() : RequestConfig<Unit> {
+    fun signUpInviteListRequestConfig(cursor: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
         val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
+            .apply {
+                if (cursor != null) {
+                    put("cursor", listOf(cursor.toString()))
+                }
+                if (limit != null) {
+                    put("limit", listOf(limit.toString()))
+                }
+            }
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Accept"] = "application/json"
 

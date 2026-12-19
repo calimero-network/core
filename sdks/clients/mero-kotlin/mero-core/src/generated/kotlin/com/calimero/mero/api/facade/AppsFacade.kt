@@ -83,10 +83,11 @@ class AppsFacade internal constructor(
     suspend fun approveUpgrade(
         app: kotlin.String,
         version: kotlin.String,
+        `package`: kotlin.String? = null,
         unit: kotlin.Boolean? = null,
         passkey: PasskeyProvider? = null,
     ): ApprovalLogged =
-        api(passkey, null, emptySet()).apps.appApproveUpgrade(app = app, appApproveUpgradeRequest = AppApproveUpgradeRequest(version = version, unit = unit))
+        api(passkey, null, emptySet()).apps.appApproveUpgrade(app = app, appApproveUpgradeRequest = AppApproveUpgradeRequest(version = version, `package` = `package`, unit = unit))
 
     /**
      * Every replica's receipt-key attestation
@@ -108,7 +109,7 @@ class AppsFacade internal constructor(
     /**
      * Create an app instance
      *
-     * From a release (`package`, `version`, `service`), a deployment's offer (`deployment`), or an uploaded `bundle`. Every app is in an organization, chosen by the release's signed `instanceOrg` (a raw bundle: `either`): `standalone` makes a new organization with the instance (its name `newOrg.name`, else the instance's), and naming `org` is `400 STANDALONE_INSTANCE`; `org` goes into `org`, else the caller's only organization (`400 ORG_REQUIRED` with several, `409 NO_ORGANIZATION` with none; `newOrg` is `400 ORG_INSTANCE`); `either` goes into `org`, a new one when `newOrg` asks, else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. `grants` say who reaches it (#Grant; absent: the organization; empty: the owner alone; the single `access` mode of earlier releases is `400 ACCESS_REMOVED`, never read as no grants). `initArgs` go to the app's `init` and `metadata` is kept as given (both free-form JSON). Answers once `init` committed; `compute` says whether the app has a compute component.
+     * From a release (`package`, `version`, `service`), a deployment's offer (`deployment`), or an uploaded `bundle`. Every app is in an organization, chosen by the release's signed `instanceOrg` (a raw bundle: `either`): `standalone` makes a new organization with the instance (its name `newOrg.name`, else the instance's), and naming `org` is `400 STANDALONE_INSTANCE`; `org` goes into `org`, else the caller's only organization (`400 ORG_REQUIRED` with several, `409 NO_ORGANIZATION` with none; `newOrg` is `400 ORG_INSTANCE`); `either` goes into `org`, a new one when `newOrg` asks, else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. `grants` say who reaches it (#Grant; absent: the organization; empty: the owner alone; the single `access` mode of earlier releases is `400 ACCESS_REMOVED`, never read as no grants). `initArgs` go to the app's `init` and `metadata` is kept as given (both free-form JSON; `unit` in an instance from a deployment's `metadata` is `400 BAD_REQUEST`, the node's mark on the apps a release creates). An instance from a deployment past the cap the operator set on it is refused `429 QUOTA_EXCEEDED` before its organization or any app is made. Answers once `init` committed; `compute` says whether the app has a compute component.
      *
      * **Who:** an installer (an account holder, or an unscoped API key that is not read-only).
      *
@@ -134,7 +135,7 @@ class AppsFacade internal constructor(
     /**
      * Let an app call another as you
      *
-     * The methods of `target` that the release `app` runs lists for `target`'s package in its signed `uses` (`methods`), with your passkey over exactly those. You must reach both apps, which are in one organization. From then on, when `app` calls one of those methods while serving you, `target` runs it with you as the caller and reads `env::via()` = `app`; without the grant it runs as `app`, and `target` never learns who `app` was serving. A method that needs your passkey confirmation is still refused there. `409 NOTHING_TO_DELEGATE` when the release lists none. A session opened on an app's frontend is refused (`403`): the app asks on the consent page instead (`POST /consent/requests { kind: "delegate" }`).
+     * The methods of `target` that the release `app` runs lists for `target`'s package in its signed `uses` (`methods`), with your passkey over exactly those. You must reach both apps, which are in one organization. From then on, when `app` calls one of those methods while serving you, `target` runs it with you as the caller and reads `env::via()` = `app`; without the grant a call of a listed method is refused `DELEGATION_REQUIRED`, never run as `app`; a method not listed runs as `app`. A method that needs your passkey confirmation is still refused there. `409 NOTHING_TO_DELEGATE` when the release lists none. A session opened on an app's frontend is refused (`403`): the app asks on the consent page instead (`POST /consent/requests { kind: "delegate" }`).
      *
      * **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
      *
@@ -164,13 +165,15 @@ class AppsFacade internal constructor(
      */
     suspend fun delegations(
         app: kotlin.String,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): Delegations =
-        api(null, null, emptySet()).apps.appDelegations(app = app)
+        api(null, null, emptySet()).apps.appDelegations(app = app, cursor = cursor, limit = limit)
 
     /**
      * Delete an app
      *
-     * The owner or an organization admin. An instance whose release created apps with it (`uses` with `mode: create`, its `links`) is deleted with every one of them, theirs included, listed in `members`; a member is not deleted alone while its instance stands (`409 UNIT_MEMBER`).
+     * The owner or an organization admin. An instance whose release created apps with it (`uses` with `mode: create`, its `links`) is deleted with every one of them, theirs included, listed in `members`; a member is not deleted alone while its instance stands (`409 UNIT_MEMBER`), unless the release the instance runs does not use it (an upgrade made it and then failed, or a newer release dropped it): then it goes alone, its link with it, from cluster version 1.0.2, for one who may delete the instance too.
      *
      * **Who:** a passkey session (an API key is refused).
      *
@@ -250,8 +253,10 @@ class AppsFacade internal constructor(
      */
     suspend fun inviteList(
         app: kotlin.String,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): AppInviteList =
-        api(null, null, emptySet()).apps.appInviteList(app = app)
+        api(null, null, emptySet()).apps.appInviteList(app = app, cursor = cursor, limit = limit)
 
     /**
      * Revoke an instance invite
@@ -307,13 +312,15 @@ class AppsFacade internal constructor(
      */
     suspend fun links(
         app: kotlin.String,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): AppLinkList =
-        api(null, null, emptySet()).apps.appLinks(app = app)
+        api(null, null, emptySet()).apps.appLinks(app = app, cursor = cursor, limit = limit)
 
     /**
      * Apps the caller reaches
      *
-     * The instances the caller reaches; one an `anyone` grant admits is listed only to its owner.
+     * The instances the caller reaches; one an `anyone` grant admits is listed only to its owner. On a node without a copy of an organization the listing can trail a membership change by the mirror's lag.
      *
      * **Who:** signed in (a session or an API key).
      *
@@ -324,8 +331,10 @@ class AppsFacade internal constructor(
     suspend fun list(
         `package`: kotlin.String? = null,
         bundle: kotlin.String? = null,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): AppList =
-        api(null, null, emptySet()).apps.appList(`package` = `package`, bundle = bundle)
+        api(null, null, emptySet()).apps.appList(`package` = `package`, bundle = bundle, cursor = cursor, limit = limit)
 
     /**
      * Set an app's metadata
@@ -409,7 +418,7 @@ class AppsFacade internal constructor(
     /**
      * Register a web origin for an instance
      *
-     * By whoever manages the instance (its owner or an admin of its organization), with a passkey step-up over `{ origin, rpId }`. A passkey ceremony there opens a session bound to the instance's package that reaches this instance alone; what the account may do in it is the instance's grants'. Answers the origin as registered (the one already there, when the same origin is registered again).
+     * By whoever manages the instance (its owner or an admin of its organization), with a passkey step-up over `{ origin, rpId }`. The origin's domain must publish the TXT record `_calimero.{host}` = `calimero-origin=org:{org}`, which the `422 ORIGIN_NOT_PROVEN` names (a `localhost` name needs none; a development node asks for none). A passkey ceremony there opens a session bound to the instance's package that reaches this instance alone; what the account may do in it is the instance's grants'. Answers the origin as registered (the one already there, when the same origin is registered again).
      *
      * **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
      *
@@ -460,8 +469,10 @@ class AppsFacade internal constructor(
      */
     suspend fun origins(
         app: kotlin.String,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): AppOriginList =
-        api(null, null, emptySet()).apps.appOrigins(app = app)
+        api(null, null, emptySet()).apps.appOrigins(app = app, cursor = cursor, limit = limit)
 
     /**
      * An app's outbound requests
@@ -476,8 +487,10 @@ class AppsFacade internal constructor(
      */
     suspend fun outboundLog(
         app: kotlin.String,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): OutboundLog =
-        api(null, null, emptySet()).apps.appOutboundLog(app = app)
+        api(null, null, emptySet()).apps.appOutboundLog(app = app, cursor = cursor, limit = limit)
 
     /**
      * The update policy an app follows
@@ -535,7 +548,7 @@ class AppsFacade internal constructor(
     /**
      * An app's compute runs
      *
-     * Newest first, `limit` (1 to 100, default 20) at a time; `next` is the `before` of the next page, `null` on the last.
+     * Newest first.
      *
      * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
      *
@@ -545,10 +558,10 @@ class AppsFacade internal constructor(
      */
     suspend fun runs(
         app: kotlin.String,
-        limit: kotlin.String? = null,
-        before: kotlin.String? = null,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): RunList =
-        api(null, null, emptySet()).apps.appRuns(app = app, limit = limit, before = before)
+        api(null, null, emptySet()).apps.appRuns(app = app, cursor = cursor, limit = limit)
 
     /**
      * Remove an app's own value of a secret
@@ -594,7 +607,7 @@ class AppsFacade internal constructor(
     /**
      * The secrets an app's release declares
      *
-     * For each secret the release the instance runs declares (its signed manifest's `secrets`): its binding, the one `host`, the path prefixes there it is attached under (`paths`, on whole segments; `/` for every path) and the one place the node attaches it (`header` with its `format`, or `bodyField`), with `binding` saying it in one line ("sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/"), its description and whether it is required, and `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from holds one (`deployment_secret_set`; nothing more of it), else `operator` when the cluster operator's value of it is granted to the instance or its organization and scoped to its package, signer and the binding's host (`ops_secret_set`, `ops_secret_grant`; nothing more of it), else `cluster` (a node's operator value, if it bound one). `managed: true` when a secret of the cluster operator's of that name is scoped to the release's package and signer: then no value of the instance's own or its deployment's is used, `source` is `operator` while the secret is granted to the instance and bound to the binding's host, else `cluster`. Never a value. The owner, or whoever manages the organization's apps.
+     * At most `MAX_SECRETS` (16) rows, the most a release declares, so not paged. For each secret the release the instance runs declares (its signed manifest's `secrets`): its binding, the one `host`, the path prefixes there it is attached under (`paths`, on whole segments; `/` for every path) and the one place the node attaches it (`header` with its `format`, or `bodyField`), with `binding` saying it in one line ("sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/"), its description and whether it is required, and `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from holds one (`deployment_secret_set`; nothing more of it), else `operator` when the cluster operator's value of it is granted to the instance or its organization and scoped to its package, signer and the binding's host (`ops_secret_set`, `ops_secret_grant`; nothing more of it), else `cluster` (a node's operator value, if it bound one). `managed: true` when a secret of the cluster operator's of that name is scoped to the release's package and signer: then no value of the instance's own or its deployment's is used, `source` is `operator` while the secret is granted to the instance and bound to the binding's host, else `cluster`. Never a value. The owner, or whoever manages the organization's apps.
      *
      * **Who:** signed in (a session or an API key).
      *
@@ -697,12 +710,12 @@ class AppsFacade internal constructor(
         app: kotlin.String,
         passkey: PasskeyProvider? = null,
     ): UndoDone =
-        api(passkey, null, emptySet()).apps.appUndo(app = app, appUnlinkRequest = AppUnlinkRequest())
+        api(passkey, null, emptySet()).apps.appUndo(app = app, exportAppRequest = ExportAppRequest())
 
     /**
      * The upgrade an app may undo
      *
-     * For whoever may read the app. `available`: whether an owner or admin may undo its last upgrade now (within a week of it, while it runs what the upgrade moved it to, its restore point's node answering); else `reason` says why. `apps`: the app, and the members its unit's upgrade moved with it, each with what the undo loses: the restore point is the state just before the upgrade, so whatever the app wrote since is gone.
+     * `apps` is the app and at most `MAX_USES` (16) members, so not paged. For whoever may read the app. `available`: whether an owner or admin may undo its last upgrade now (within a week of it, while it runs what the upgrade moved it to, its restore point's node answering); else `reason` says why. `apps`: the app, and the members its unit's upgrade moved with it, each with what the undo loses: the restore point is the state just before the upgrade, so whatever the app wrote since is gone.
      *
      * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
      *
@@ -733,7 +746,7 @@ class AppsFacade internal constructor(
         name: kotlin.String,
         passkey: PasskeyProvider? = null,
     ): kotlinx.serialization.json.JsonObject =
-        api(passkey, null, emptySet()).apps.appUnlink(app = app, name = name, appUnlinkRequest = AppUnlinkRequest())
+        api(passkey, null, emptySet()).apps.appUnlink(app = app, name = name, exportAppRequest = ExportAppRequest())
 
     /**
      * Whether an update is available for an app
@@ -754,7 +767,7 @@ class AppsFacade internal constructor(
     /**
      * Upgrade an app instance
      *
-     * To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up.
+     * To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. Where the release uses (`mode = "create"`) apps the instance lacks, the statement also names them (`adds`: by name, `{ package, version }`), and each is created and linked first, with organization access only, then the app moves. Every one of them, and what each creates in turn, is judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; `409 USES_NOT_INSTALLED`; placement). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the app stays on its release, and a retry creates only those still missing; an upgrade key creates none (`403 FORBIDDEN`), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`, both before the step-up. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`).
      *
      * **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
      *
@@ -771,14 +784,15 @@ class AppsFacade internal constructor(
         version: kotlin.String? = null,
         service: kotlin.String? = null,
         migrate: kotlin.String? = null,
+        moveLineage: kotlin.Boolean? = null,
         passkey: PasskeyProvider? = null,
     ): UpgradeApplied =
-        api(passkey, null, emptySet()).apps.appUpgrade(app = app, appUpgradeRequest = AppUpgradeRequest(bundle = bundle, `package` = `package`, version = version, service = service, migrate = migrate))
+        api(passkey, null, emptySet()).apps.appUpgrade(app = app, appUpgradeRequest = AppUpgradeRequest(bundle = bundle, `package` = `package`, version = version, service = service, migrate = migrate, moveLineage = moveLineage))
 
     /**
      * Upgrade an app and the apps it created, in one consent
      *
-     * An instance created with apps of its own (`links`): it moves to `version` of its package, and each member the target release's `uses` gives a release other than the one it runs moves to that release (its lock's, else the newest installed one inside the range), all under one step-up over `{ app, package, version, targets }`. Answers the run (`GET /orgs/{org}/upgrades/{run}` follows it); each app is upgraded on its own as an organization's run does. `400 NOT_A_UNIT` for an app with no members; `409 CONFLICT` when the target release creates a member the instance lacks. A version the caller may not use answers as one that is not installed, as `POST /apps` installs one (`404 NOT_FOUND`, `400 NO_REGISTRY`), and for an instance from a deployment anything but its offer that still serves `409 OUTSIDE_DEPLOYMENT`, before anything of it is read.
+     * An instance with apps of its own (`links`), or whose target release creates some: it moves to `version` of its package, and each member the target release's `uses` gives a release other than the one it runs moves to that release (its lock's, else the newest installed one inside the range), all under one step-up over `{ app, package, version, targets, adds }`. Each member the target release creates that the instance lacks (`adds`) is created and linked first, with organization access only, after every one of them and what each creates in turn was judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; placement, `409 RELEASE_DEADLINE`, `409 RUNTIME_TOO_OLD`). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the instance stays on its release, and a retry creates only those still missing (`409 FEATURE_NOT_ACTIVE` before every node supports it). Answers the run (`GET /orgs/{org}/upgrades/{run}` follows it); each app is upgraded on its own as an organization's run does. `400 NOT_A_UNIT` for an app with no members whose target release creates none. A version the caller may not use answers as one that is not installed, as `POST /apps` installs one (`404 NOT_FOUND`, `400 NO_REGISTRY`), and for an instance from a deployment anything but its offer that still serves `409 OUTSIDE_DEPLOYMENT`, before anything of it is read.
      *
      * **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
      *
@@ -792,7 +806,7 @@ class AppsFacade internal constructor(
         app: kotlin.String,
         version: kotlin.String,
         passkey: PasskeyProvider? = null,
-    ): UpgradeRun =
+    ): UpgradeRunPage =
         api(passkey, null, emptySet()).apps.appUpgradeUnit(app = app, appUpgradeUnitRequest = AppUpgradeUnitRequest(version = version))
 
     /**
@@ -824,8 +838,10 @@ class AppsFacade internal constructor(
      */
     suspend fun xcalls(
         app: kotlin.String,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): XcallsReport =
-        api(null, null, emptySet()).apps.appXcalls(app = app)
+        api(null, null, emptySet()).apps.appXcalls(app = app, cursor = cursor, limit = limit)
 
     /**
      * An app's bytes egress log
@@ -840,8 +856,10 @@ class AppsFacade internal constructor(
      */
     suspend fun bytesEgressLog(
         app: kotlin.String,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): BytesEgressLog =
-        api(null, null, emptySet()).apps.bytesEgressLog(app = app)
+        api(null, null, emptySet()).apps.bytesEgressLog(app = app, cursor = cursor, limit = limit)
 
     /**
      * Whether an app allows public file links
@@ -931,8 +949,10 @@ class AppsFacade internal constructor(
      */
     suspend fun exportLog(
         app: kotlin.String,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): BytesEgressLog =
-        api(null, null, emptySet()).apps.exportLog(app = app)
+        api(null, null, emptySet()).apps.exportLog(app = app, cursor = cursor, limit = limit)
 
     /**
      * Export one file of the app
@@ -1092,8 +1112,10 @@ class AppsFacade internal constructor(
      */
     suspend fun publicLinkList(
         app: kotlin.String,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): PublicLinks =
-        api(null, null, emptySet()).apps.publicLinkList(app = app)
+        api(null, null, emptySet()).apps.publicLinkList(app = app, cursor = cursor, limit = limit)
 
     /**
      * Revoke a public link

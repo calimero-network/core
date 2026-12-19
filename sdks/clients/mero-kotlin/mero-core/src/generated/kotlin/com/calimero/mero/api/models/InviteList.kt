@@ -32,14 +32,18 @@ import kotlinx.serialization.Contextual
 /**
  * `GET /orgs/{org}/invites`.
  *
- * @param invites 
+ * @param items 
+ * @param next 
  */
 @Serializable
 
 data class InviteList (
 
-    @SerialName(value = "invites")
-    val invites: kotlin.collections.List<InviteView>
+    @SerialName(value = "items")
+    val items: kotlin.collections.List<InviteView>,
+
+    @SerialName(value = "next")
+    val next: kotlin.String?
 
 ) {
 

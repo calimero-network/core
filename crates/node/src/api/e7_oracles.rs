@@ -45,10 +45,11 @@ fn calls_answer_as_before() {
         { "account": "a", "device": "d", "state": null },
         { "account": "b", "device": "e", "state": "away" },
     ] }));
-    writes_as_before::<crate::node::RunList>(&json!({ "runs": [], "next": null }));
+    writes_as_before::<crate::node::RunList>(&json!({ "items": [], "next": null }));
     writes_as_before::<crate::component::XcallsReport>(&json!({
         "pending": 2,
-        "deadLetters": [{ "seq": 1, "app": "b", "method": "m", "reason": "gone", "atMs": 5 }],
+        "items": [{ "seq": 1, "app": "b", "method": "m", "reason": "gone", "atMs": 5 }],
+        "next": null,
     }));
 }
 
@@ -122,18 +123,18 @@ fn app_answers_answer_as_before() {
         "appId": "a1", "group": 3, "replicas": [1, 2],
         "compute": true, "links": { "kv": "a2" },
     }));
-    writes_as_before::<super::apps::AppList>(&json!({ "apps": [{
+    writes_as_before::<super::apps::AppList>(&json!({ "items": [{
         "appId": "a1", "name": "n", "owner": "o", "org": "g", "bundle": "b",
         "package": null, "version": null, "deployment": null,
-    }] }));
+    }], "next": null }));
     writes_as_before::<super::apps::AppDeleted>(
         &json!({ "appId": "a1", "deleted": true, "members": ["a2"] }),
     );
     writes_as_before::<super::apps::AppInviteMade>(&json!({ "token": "t" }));
-    writes_as_before::<super::apps::AppInviteList>(&json!({ "invites": [{
+    writes_as_before::<super::apps::AppInviteList>(&json!({ "items": [{
         "inviteKey": "k", "usesLeft": 1, "expiresAt": 9, "expired": false,
         "createdBy": "o", "createdAt": 1, "scope": null,
-    }] }));
+    }], "next": null }));
     for at in [Value::Null, json!(12)] {
         writes_as_before::<super::apps::AppStorage>(&json!({
             "keys": 1, "bytes": 2, "blobBytes": 0, "lastWriteAt": at,
@@ -148,7 +149,7 @@ fn app_answers_answer_as_before() {
         &json!({ "source": "a1", "target": "a2", "methods": ["m"] }),
     );
     writes_as_before::<super::apps::Delegations>(
-        &json!({ "source": "a1", "delegations": { "a2": ["m"] } }),
+        &json!({ "source": "a1", "items": [{ "target": "a2", "methods": ["m"] }], "next": null }),
     );
     // The row as the handler built it: the declared fields, the optional ones appended, then
     // the instance's own value's.
@@ -171,7 +172,9 @@ fn app_answers_answer_as_before() {
         "app": "a2", "version": "1.0.0", "inRange": true });
     let gone = json!({ "name": "old", "package": null, "range": null, "mode": null,
         "app": "a3", "version": null, "inRange": null });
-    writes_as_before::<super::apps::AppLinkList>(&json!({ "app": "a1", "links": [link, gone] }));
+    writes_as_before::<super::apps::AppLinkList>(
+        &json!({ "app": "a1", "items": [link, gone], "next": null }),
+    );
     writes_as_before::<crate::system::AppMoved>(&json!({
         "appId": "a1", "from": "o1", "org": "o2", "grants": [{ "kind": "org" }],
         "created": true, "added": ["b"], "revokedInvites": 0,
@@ -235,7 +238,8 @@ fn ops_answers_answer_as_before() {
         "node": 1,
         "system": status(),
         "governance": { "releases": "owner", "appUpgrades": "owner", "outbound": "owner" },
-        "groups": [{ "app": "a1", "status": status() }],
+        "items": [{ "app": "a1", "status": status() }],
+        "next": null,
         "nodes": [{ "id": 1, "addr": "http://n1", "zone": "", "role": "replica" }],
         "apps": 1,
         "accounts": 2,
@@ -247,7 +251,8 @@ fn ops_answers_answer_as_before() {
         "node": 1,
         "system": status(),
         "governance": { "releases": "owner", "appUpgrades": "owner", "outbound": "owner" },
-        "groups": [],
+        "items": [],
+        "next": null,
         "nodes": [],
         "apps": 0,
         "accounts": 0,
@@ -261,12 +266,12 @@ fn ops_answers_answer_as_before() {
     }));
     let governance = json!({ "releases": "owner", "appUpgrades": "owner", "outbound": "owner" });
     writes_as_before::<super::ops::OpsApps>(&json!({
-        "fresh": true, "governance": governance, "apps": [{ "app": "a1" }], "next": null,
+        "fresh": true, "governance": governance, "items": [{ "app": "a1" }], "next": null,
     }));
     writes_as_before::<super::ops::OpsOrgs>(&json!({
         "fresh": true,
         "governance": governance,
-        "orgs": [{ "org": "o", "approvedReleases": null }, { "org": "p", "approvedReleases": ["1"] }],
+        "items": [{ "org": "o", "approvedReleases": null }, { "org": "p", "approvedReleases": ["1"] }],
         "next": "p",
     }));
     writes_as_before::<super::ops::NodeRemoved>(&json!({ "status": status() }));
@@ -287,7 +292,8 @@ fn ops_answers_answer_as_before() {
     writes_as_before::<super::ops::BackupWritten>(&json!({ "written": 3 }));
     writes_as_before::<super::origins::ServedOrigins>(&json!({
         "fresh": true,
-        "origins": [{ "origin": "https://a.b", "host": "a.b", "label": "p", "addedAt": "2026-11-25T00:00:00Z" }],
+        "items": [{ "origin": "https://a.b", "host": "a.b", "label": "p", "addedAt": "2026-11-25T00:00:00Z" }],
+        "next": null,
     }));
     writes_as_before::<super::account_proof::ReceiptKey>(
         &json!({ "node": 2, "key": "ab", "release": null, "attestedAt": 5 }),
@@ -308,7 +314,7 @@ fn report_and_restore_answers_answer_as_before() {
             "governance": { "releases": "owner", "appUpgrades": "owner", "outbound": "owner" },
             "approvedReleases": null,
             "clusterReleases": [{ "release": "1.0.0", "nodes": 3, "approved": true }],
-            "apps": [{ "app": "a1", "lastWriteAt": null }],
+            "items": [{ "app": "a1", "lastWriteAt": null }],
             "next": null,
         }));
     }
@@ -346,8 +352,10 @@ fn outbound_log_answers_as_before() {
     writes_as_before::<calimero_outbound::AuditEntry>(&refused);
     for partial in [false, true] {
         writes_as_before::<crate::node::OutboundLog>(
-            &json!({ "entries": [refused.clone(), sent.clone()], "partial": partial }),
+            &json!({ "items": [refused.clone(), sent.clone()], "next": null, "partial": partial }),
         );
-        writes_as_before::<crate::node::OutboundLog>(&json!({ "entries": [], "partial": partial }));
+        writes_as_before::<crate::node::OutboundLog>(
+            &json!({ "items": [], "next": null, "partial": partial }),
+        );
     }
 }

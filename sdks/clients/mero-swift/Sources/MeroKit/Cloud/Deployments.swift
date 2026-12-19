@@ -23,7 +23,7 @@ public struct DeadLetter: Codable, Sendable, Equatable {
 public struct AppXcalls: Codable, Sendable, Equatable {
     /// Messages waiting in the outbox.
     public var pending: Int
-    public var deadLetters: [DeadLetter]
+    public var items: [DeadLetter]
 }
 
 /// An account or an organization, as a deployer, a deployment's owner or the
@@ -100,7 +100,7 @@ public struct DeployersInfo: Codable, Sendable, Equatable {
     public var deployments: DeploymentsRule?
     public var deployers: DeployersRule?
     public var owner: Deployer?
-    public var grants: [DeployerGrant]
+    public var items: [DeployerGrant]
 }
 
 /// One app a deployment offers, as its managers read it. (== mero-js `DeploymentOffer`.)
@@ -166,7 +166,7 @@ public struct DeploymentOrgs: Codable, Sendable, Equatable {
     }
 
     public var deployment: String
-    public var orgs: [Org]
+    public var items: [Org]
     /// Instances outside any organization, counted only.
     public var outsideOrgs: Int
 }

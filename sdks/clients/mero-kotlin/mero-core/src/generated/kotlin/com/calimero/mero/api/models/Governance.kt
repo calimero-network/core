@@ -115,13 +115,14 @@ data class Governance (
     /**
      * 
      *
-     * Values: INVITE,CLOSED,OPEN
+     * Values: INVITE,CLOSED,OPEN,DEPLOYMENTS
      */
     @Serializable
     enum class SignUp(val value: kotlin.String) {
         @SerialName(value = "invite") INVITE("invite"),
         @SerialName(value = "closed") CLOSED("closed"),
-        @SerialName(value = "open") OPEN("open");
+        @SerialName(value = "open") OPEN("open"),
+        @SerialName(value = "deployments") DEPLOYMENTS("deployments");
     }
 
 }

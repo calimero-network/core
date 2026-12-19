@@ -176,7 +176,7 @@ async fn instance(c: &Client, org: &str, package: &str, grants: Value) -> Result
 /// The apps of `org` that `c` reaches, as `GET /orgs/{org}/apps` lists them.
 async fn reaches(c: &Client, org: &str) -> Vec<String> {
     let v = c.orgs().apps(org, None, None).await.map(wire).unwrap();
-    v["apps"]
+    v["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -186,7 +186,7 @@ async fn reaches(c: &Client, org: &str) -> Vec<String> {
 
 /// The accounts `c` sees in `org`'s member directory (`GET /orgs/{org}`).
 async fn directory(c: &Client, org: &str) -> Vec<String> {
-    let v = c.orgs().get(org, None, None, None).await.map(wire).unwrap();
+    let v = c.orgs().get(org, None, None).await.map(wire).unwrap();
     v["members"].as_object().unwrap().keys().cloned().collect()
 }
 
@@ -200,7 +200,11 @@ async fn new_team(c: &Client, org: &str, name: &str) -> String {
 
 /// The invites of `org` that `c` sees (`GET /orgs/{org}/invites`).
 async fn invites_of(c: &Client, org: &str) -> Vec<Value> {
-    c.orgs().invite_list(org).await.map(wire).unwrap()["invites"]
+    c.orgs()
+        .invite_list(org, None, None)
+        .await
+        .map(wire)
+        .unwrap()["items"]
         .as_array()
         .unwrap()
         .clone()
@@ -222,8 +226,13 @@ async fn scope(
 
 /// The app team of `package` in `org`, as `GET /orgs/{org}/app-teams` lists it.
 async fn app_team(c: &Client, org: &str, package: &str) -> Value {
-    let v = c.orgs().app_team_list(org).await.map(wire).unwrap();
-    v["appTeams"]
+    let v = c
+        .orgs()
+        .app_team_list(org, None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    v["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -233,7 +242,7 @@ async fn app_team(c: &Client, org: &str, package: &str) -> Value {
 }
 
 /// An app's access is changed by its owner, an organization admin, or
-/// whoever manages its team's apps (`MANAGE_APPLICATION` there, a lead) and,
+/// whoever manages its team's apps (`MANAGE_PACKAGE` there, a lead) and,
 /// for another team, that team's too; organization-wide access needs it
 /// organization-wide. A plain member never.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -284,7 +293,7 @@ async fn an_admin_and_the_apps_team_manager_change_its_access_not_only_its_owner
     // A plain member is refused; an admin (not the app's owner) is not.
     refused(
         &carol.apps().access(&app, access(&t1)).await.unwrap_err(),
-        "MANAGE_APPLICATION",
+        "MANAGE_PACKAGE",
     );
     let _ok = alice.apps().access(&app, access(&t1)).await.unwrap();
 
@@ -303,7 +312,7 @@ async fn an_admin_and_the_apps_team_manager_change_its_access_not_only_its_owner
         .unwrap();
     refused(
         &carol.apps().access(&app, access(&t2)).await.unwrap_err(),
-        "MANAGE_APPLICATION",
+        "MANAGE_PACKAGE",
     );
     refused(
         &carol
@@ -311,7 +320,7 @@ async fn an_admin_and_the_apps_team_manager_change_its_access_not_only_its_owner
             .access(&app, vec![typed(json!({ "kind": "org" }))])
             .await
             .unwrap_err(),
-        "MANAGE_APPLICATION",
+        "MANAGE_PACKAGE",
     );
     let _ok = alice
         .orgs()
@@ -468,7 +477,7 @@ async fn invites_are_listed_and_revoked_by_whoever_may_see_them() {
     assert_eq!(bob_sees.len(), 1, "{bob_sees:?}");
     assert_eq!(bob_sees[0]["createdBy"], bob_id);
     assert!(invites_of(&carol, &org).await.is_empty());
-    let outside = dave.orgs().invite_list(&org).await.unwrap_err();
+    let outside = dave.orgs().invite_list(&org, None, None).await.unwrap_err();
     assert!(outside.to_string().starts_with("404"), "{outside}");
 
     // Carol may not revoke Bob's (it reads as no invite); Bob may, with his
@@ -533,12 +542,7 @@ async fn scoping_apps_keeps_everyone_in_and_separates_the_apps() {
     let chat = instance(&alice, &org, CHAT, Value::Null).await.unwrap();
     let blocks = instance(&alice, &org, BLOCKS, Value::Null).await.unwrap();
     assert_eq!(
-        alice
-            .orgs()
-            .get(&org, None, None, None)
-            .await
-            .map(wire)
-            .unwrap()["mode"],
+        alice.orgs().get(&org, None, None).await.map(wire).unwrap()["mode"],
         "legacy"
     );
     for p in [&bob, &carol] {
@@ -613,12 +617,7 @@ async fn scoping_apps_keeps_everyone_in_and_separates_the_apps() {
     assert!(!seen.contains(&carol_id), "{seen:?}");
     assert!(!directory(&carol, &org).await.contains(&dave_id));
     assert_eq!(directory(&alice, &org).await.len(), 4);
-    let full = dave
-        .orgs()
-        .get(&org, None, None, None)
-        .await
-        .map(wire)
-        .unwrap();
+    let full = dave.orgs().get(&org, None, None).await.map(wire).unwrap();
     assert!(
         !serde_json::to_string(&full).unwrap().contains(&carol_id),
         "{full}"
@@ -853,8 +852,13 @@ async fn members_invite_to_a_standalone_app_and_guests_get_only_their_apps() {
     join(&eve, &eve_chat).await;
     assert_eq!(reaches(&eve, &org).await, vec![chat.clone()]);
     assert!(directory(&eve, &org).await.contains(&bob_id));
-    let teams = eve.orgs().app_team_list(&org).await.map(wire).unwrap();
-    assert_eq!(teams["appTeams"].as_array().unwrap().len(), 1, "{teams}");
+    let teams = eve
+        .orgs()
+        .app_team_list(&org, None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    assert_eq!(teams["items"].as_array().unwrap().len(), 1, "{teams}");
 }
 
 /// `c` writes `app` (the kv fixture's `set`): `Ok` when it reaches it.
@@ -1403,12 +1407,7 @@ async fn an_all_apps_member_gets_every_app_added_later() {
     assert!(listed.iter().any(|i| i["allApps"] == true), "{listed:?}");
     join(&bob, &s(&token)).await;
     let bob_id = id(&bob).await;
-    let o = alice
-        .orgs()
-        .get(&org, None, None, None)
-        .await
-        .map(wire)
-        .unwrap();
+    let o = alice.orgs().get(&org, None, None).await.map(wire).unwrap();
     assert_eq!(o["allApps"], json!([bob_id]), "{o}");
     // Chat was there before: Bob is not in it.
     assert!(!reaches(&bob, &org).await.contains(&chat));
@@ -1454,12 +1453,7 @@ async fn an_all_apps_member_gets_every_app_added_later() {
         .await
         .map(wire)
         .unwrap();
-    let o = alice
-        .orgs()
-        .get(&org, None, None, None)
-        .await
-        .map(wire)
-        .unwrap();
+    let o = alice.orgs().get(&org, None, None).await.map(wire).unwrap();
     assert_eq!(o["allApps"], json!([carol_id]), "{o}");
 }
 
@@ -2052,11 +2046,11 @@ async fn a_frontend_session_reads_only_the_organizations_and_teams_of_its_packag
     };
     missing(
         "an organization without chat",
-        site.orgs().get(&other, None, None, None).await.map(wire),
+        site.orgs().get(&other, None, None).await.map(wire),
     );
     missing(
         "its invites",
-        site.orgs().invite_list(&other).await.map(wire),
+        site.orgs().invite_list(&other, None, None).await.map(wire),
     );
     missing(
         "its team",
@@ -2064,7 +2058,10 @@ async fn a_frontend_session_reads_only_the_organizations_and_teams_of_its_packag
     );
     missing(
         "its app teams",
-        site.orgs().app_team_list(&other).await.map(wire),
+        site.orgs()
+            .app_team_list(&other, None, None)
+            .await
+            .map(wire),
     );
     missing(
         "another package's app team",
@@ -2075,12 +2072,7 @@ async fn a_frontend_session_reads_only_the_organizations_and_teams_of_its_packag
         site.orgs().team_get(&org, &org_wide).await.map(wire),
     );
 
-    let v = site
-        .orgs()
-        .get(&org, None, None, None)
-        .await
-        .map(wire)
-        .unwrap();
+    let v = site.orgs().get(&org, None, None).await.map(wire).unwrap();
     let teams: Vec<&String> = v["teams"].as_object().unwrap().keys().collect();
     assert_eq!(teams, vec![&chat_team], "{v}");
     assert!(
@@ -2088,8 +2080,13 @@ async fn a_frontend_session_reads_only_the_organizations_and_teams_of_its_packag
         "{v}"
     );
     let _t = site.orgs().team_get(&org, &chat_team).await.unwrap();
-    let rows = site.orgs().app_team_list(&org).await.map(wire).unwrap();
-    let packages: Vec<&Value> = rows["appTeams"]
+    let rows = site
+        .orgs()
+        .app_team_list(&org, None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    let packages: Vec<&Value> = rows["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -2102,7 +2099,7 @@ async fn a_frontend_session_reads_only_the_organizations_and_teams_of_its_packag
 
     // On the cluster's own page she reads all of both.
     assert_eq!(invites_of(&alice, &org).await.len(), 2);
-    let _all = alice.orgs().get(&other, None, None, None).await.unwrap();
+    let _all = alice.orgs().get(&other, None, None).await.unwrap();
     let _team = alice.orgs().team_get(&org, &blocks_team).await.unwrap();
 }
 
@@ -2147,6 +2144,11 @@ async fn an_app_team_of_a_private_package_answers_as_a_missing_package() {
         .await
         .unwrap_err();
     assert_eq!(unsigned.to_string(), missing.to_string());
-    let teams = mal.orgs().app_team_list(&malco).await.map(wire).unwrap();
-    assert_eq!(teams["appTeams"], json!([]), "{teams}");
+    let teams = mal
+        .orgs()
+        .app_team_list(&malco, None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    assert_eq!(teams["items"], json!([]), "{teams}");
 }

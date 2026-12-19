@@ -1,6 +1,6 @@
 {
   "name": "@calimero-network/mero-js",
-  "version": "1.0.0-rc.45",
+  "version": "1.0.0-rc.47",
   "description": "JavaScript client for Calimero 1.0: attested TEE nodes, a sealed channel, passkeys and API keys",
   "type": "module",
   "exports": {
@@ -45,7 +45,7 @@
     "esbuild": "^0.28.1",
     "eslint": "^8.57.0",
     "openapi-typescript": "7.13.0",
-    "rimraf": "^3.0.0",
+    "rimraf": "^6.1.5",
     "typescript": "5.6.3",
     "vite": "^7.3.7",
     "vitest": "^4.1.12"
@@ -83,7 +83,7 @@
     "passkeys",
     "sdk"
   ],
-  "license": "MIT",
+  "license": "Apache-2.0",
   "author": "Calimero Ltd",
   "repository": {
     "type": "git",

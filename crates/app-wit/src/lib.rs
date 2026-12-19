@@ -11,7 +11,7 @@
 /// The `calimero:app` package version, as in `package calimero:app@…;` of the WIT.
 macro_rules! app_version {
     () => {
-        "1.0.8"
+        "1.1.0"
     };
 }
 
@@ -67,6 +67,9 @@ pub const WORLD: &str = app!("app");
 
 /// The world of a component holding only an app's compute methods, run on job nodes.
 pub const COMPUTE_WORLD: &str = app!("compute");
+
+/// The last patch of the 1.0 minor; a 1.1 host still links its components, but not `rebuild`.
+pub const LAST_1_0_PATCH: u32 = 8;
 
 /// Most bytes one `wasi:random` call returns; the host refuses more and the SDK asks in pieces.
 pub const MAX_RANDOM_BYTES_PER_CALL: usize = 1024 * 1024;
@@ -128,6 +131,13 @@ const STUBBED_IMPORTS: &[&str] = &[
     wasi!("cli/terminal-stderr"),
     wasi!("filesystem/types"),
     wasi!("filesystem/preopens"),
+    wasi!("sockets/network"),
+    wasi!("sockets/instance-network"),
+    wasi!("sockets/tcp"),
+    wasi!("sockets/tcp-create-socket"),
+    wasi!("sockets/udp"),
+    wasi!("sockets/udp-create-socket"),
+    wasi!("sockets/ip-name-lookup"),
 ];
 
 /// Interfaces the app world imports; the host implements all of them.
@@ -142,28 +152,41 @@ pub fn compute_allowed_imports() -> &'static [&'static str] {
     COMPUTE_ALLOWED_IMPORTS
 }
 
-/// WASI interfaces Rust's std imports that are no part of either world: accepted at install
-/// and served by stubs that refuse every call.
+/// WASI interfaces a toolchain's libc imports that are no part of either world: accepted at
+/// install and served by stubs that refuse every call. `wasi:cli` and `wasi:filesystem` are
+/// imported by Rust's std whatever the app does; `wasi:sockets` by any code that can reach for
+/// the network (a dependency's socket or name lookup) and by CPython's libc, and no socket is
+/// ever opened.
 #[must_use]
 pub fn stubbed_imports() -> &'static [&'static str] {
     STUBBED_IMPORTS
 }
 
-/// Whether an ABI's `world` names the compute world at this crate's patch or an older one.
+/// Whether an ABI's `world` names the compute world at this crate's patch or an older one,
+/// or at any patch of the 1.0 minor.
 ///
-/// A patch only adds to the world, so a compute component built against an older `1.0` patch
-/// still runs; a newer patch, another minor, or a release candidate's `0.y.z` world
-/// (`calimero:app/compute@0.7.0`) does not.
+/// A patch only adds to the world, and the 1.1 minor changed only `rebuild`, which the compute
+/// world lacks, so an older compute component still runs; a newer patch, a later minor, or a
+/// release candidate's `0.y.z` world (`calimero:app/compute@0.7.0`) does not.
 #[must_use]
 pub fn names_compute_world(world: &str) -> bool {
-    let (minor, newest) = COMPUTE_WORLD
-        .rsplit_once('.')
-        .expect("COMPUTE_WORLD ends in a patch number");
-    let patch = |p: &str| p.parse::<u32>().ok();
-    world
-        .strip_prefix(minor)
-        .and_then(|rest| rest.strip_prefix('.'))
-        .and_then(patch)
-        .zip(patch(newest))
-        .is_some_and(|(patch, newest)| patch <= newest)
+    let triple = |version: &str| {
+        let mut parts = version.splitn(3, '.').map(|p| p.parse::<u32>().ok());
+        Some((parts.next()??, parts.next()??, parts.next()??))
+    };
+    let (name, current) = COMPUTE_WORLD
+        .split_once('@')
+        .expect("COMPUTE_WORLD has a version");
+    let Some((major, minor, newest)) = triple(current) else {
+        return false;
+    };
+    let Some((w_major, w_minor, w_patch)) = world
+        .strip_prefix(name)
+        .and_then(|v| v.strip_prefix('@'))
+        .and_then(triple)
+    else {
+        return false;
+    };
+    (w_major, w_minor) == (major, minor) && w_patch <= newest
+        || (w_major, w_minor) == (1, 0) && w_patch <= LAST_1_0_PATCH
 }

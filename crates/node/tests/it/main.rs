@@ -7,8 +7,8 @@
 //! the same under nextest.
 //!
 //! Two stay binaries of their own. `auto_updates.rs` sets hooks that are the whole
-//! process's (`testing::shift_update_clock`, `fail_restore_points` and the count of
-//! automatic-update passes), and `scenarios.rs` has a main of its own (`harness = false`).
+//! process's (`fail_restore_points` and the count of automatic-update passes), and
+//! `scenarios.rs` has a main of its own (`harness = false`).
 //!
 //! Tests here share one process under `cargo test` (nextest runs each in its own), so
 //! a hook a test sets is keyed to its own nodes (a data directory or a public URL),
@@ -29,6 +29,7 @@ mod harness;
 
 mod access_gate;
 mod account_proofs;
+mod account_waits;
 mod action_streams;
 mod activity;
 mod app_egress;
@@ -67,7 +68,10 @@ mod org_app_teams;
 mod org_member_security;
 mod org_recovery;
 mod org_rename;
+mod origin_proof;
 mod package_origins;
+mod paging;
+mod paging_ops;
 mod peer_tls;
 mod public_links;
 mod public_views;

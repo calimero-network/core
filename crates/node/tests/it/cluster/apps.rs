@@ -116,7 +116,7 @@ async fn the_client_creates_from_a_package_deletes_confirmed_and_signs_out_every
         calimero_client::Error::Transport(e) => panic!("{e}"),
     };
     assert_eq!(
-        status(alice.orgs().get(&org, None, None, None).await.unwrap_err()),
+        status(alice.orgs().get(&org, None, None).await.unwrap_err()),
         404
     );
 

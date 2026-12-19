@@ -415,7 +415,7 @@ struct ChannelView: View {
         .toolbar(.hidden, for: .tabBar)
         .task(id: channel.id) {
             // Live updates over SSE — reload messages on each node event for this
-            // context (no polling). Cancelling the task closes the SSE stream.
+            // instance (no polling). Cancelling the task closes the SSE stream.
             await service.loadMessages(channel)
             do {
                 for try await _ in service.eventStream(channel) {

@@ -79,7 +79,9 @@ async fn ops_job_node_attestation(
 async fn ops_status(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
+    Query(q): Query<PageQuery>,
 ) -> ApiResult<Json<OpsStatus>> {
+    let (limit, after) = (q.limit()?, q.after()?);
     operator(&node, &headers)?;
     let groups: Vec<HostedGroup> = node
         .sys(|s| {
@@ -97,6 +99,7 @@ async fn ops_status(
             })
         })
         .collect();
+    let (groups, next) = report::page_of(groups, after.as_deref(), limit, |g| g.app.clone());
     let (nodes, apps, accounts) = node.sys(|s| {
         (
             s.fleet.nodes.values().cloned().collect::<Vec<_>>(),
@@ -110,7 +113,8 @@ async fn ops_status(
         node: node.config.node_id,
         system: node.system.status(),
         governance: node.sys(crate::system::SystemState::governance),
-        groups,
+        items: groups,
+        next,
         nodes,
         apps: apps as u64,
         accounts: accounts as u64,
@@ -207,11 +211,11 @@ async fn ops_apps(
     Query(q): Query<PageQuery>,
 ) -> ApiResult {
     operator(&node, &headers)?;
-    let limit = q.limit()?;
+    let (limit, after) = (q.limit()?, q.after()?);
     let fresh = node.sys_fresh().await;
     let releases = attested_releases(&node).await;
     let (mut apps, next, governance) = node.sys(|s| {
-        let (page, next) = report::page(s, q.after.as_deref(), limit, |_| true);
+        let (page, next) = report::page(s, after.as_deref(), limit, |_| true);
         let apps: Vec<Value> = page
             .into_iter()
             .map(|a| report::app_json(s, a, &releases, &BTreeMap::new(), Reader::Operator))
@@ -222,7 +226,7 @@ async fn ops_apps(
     Ok(Json(json!(OpsApps {
         fresh,
         governance,
-        apps,
+        items: apps,
         next,
     })))
 }
@@ -235,20 +239,11 @@ async fn ops_orgs(
     Query(q): Query<PageQuery>,
 ) -> ApiResult {
     operator(&node, &headers)?;
-    let limit = q.limit()?;
+    let (limit, after) = (q.limit()?, q.after()?);
     let fresh = node.sys_fresh().await;
     let (orgs, next, governance) = node.sys(|s| {
-        let start = q.after.clone().map_or(Bound::Unbounded, Bound::Excluded);
-        let mut ids: Vec<&String> = s
-            .orgs
-            .records
-            .range((start, Bound::Unbounded))
-            .map(|(id, _)| id)
-            .take(limit.saturating_add(1))
-            .collect();
-        let next = (ids.len() > limit).then(|| {
-            ids.truncate(limit);
-            ids.last().map(|id| (*id).clone())
+        let (ids, next) = report::page_of(s.orgs.records.keys(), after.as_deref(), limit, |id| {
+            (*id).clone()
         });
         let orgs: Vec<OrgApprovals> = ids
             .into_iter()
@@ -257,12 +252,12 @@ async fn ops_orgs(
                 approved_releases: report::approved_releases(s.approved_for(id)),
             })
             .collect();
-        (orgs, next.flatten(), s.governance())
+        (orgs, next, s.governance())
     });
     Ok(Json(json!(OpsOrgs {
         fresh,
         governance,
-        orgs,
+        items: orgs,
         next,
     })))
 }
@@ -279,11 +274,11 @@ async fn ops_groups(
 ) -> ApiResult<Json<OpsGroups>> {
     operator(&node, &headers)?;
     let limit = q.limit()?;
-    let after = match q.after.as_deref() {
+    let after = match q.after()? {
         None => None,
         Some(a) => Some(
             a.parse::<u64>()
-                .map_err(|_| ApiError::bad_request("BAD_REQUEST", "`after` is a group id"))?,
+                .map_err(|_| ApiError::bad_request("BAD_CURSOR", "not a cursor of this list"))?,
         ),
     };
     let me = node.config.node_id;
@@ -319,8 +314,8 @@ async fn ops_groups(
         .collect();
     Ok(Json(OpsGroups {
         node: me,
-        groups,
-        next: next.map(|g| g.to_string()),
+        items: groups,
+        next: next.map(|g| report::cursor_of(&g.to_string())),
     }))
 }
 
@@ -417,6 +412,7 @@ async fn ops_register_node(
                 zone: b.zone,
                 role: b.role,
                 pool: b.pool,
+                slots: 0,
             },
             proof,
         })
@@ -931,7 +927,14 @@ async fn ops_org_quotas_set(
         .as_object_mut()
         .ok_or_else(|| ApiError::internal("quotas are not an object"))?;
     for (k, v) in changes {
-        if !["maxConcurrentRuns", "computeFuel", "maxFileBytes"].contains(&k.as_str()) {
+        if ![
+            "maxConcurrentRuns",
+            "computeFuel",
+            "maxFileBytes",
+            "maxOrgs",
+        ]
+        .contains(&k.as_str())
+        {
             return Err(ApiError::bad_request(
                 "UNKNOWN_QUOTA",
                 &format!("no org quota named {k}"),
@@ -1030,6 +1033,93 @@ async fn ops_quotas_set(
     Ok(Json(json!({})))
 }
 
+/// `PUT /ops/deployments/{id}/instance-cap`: the cap, whole; a bound left out is none.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct InstanceCapBody {
+    #[serde(default)]
+    total: Option<u32>,
+    #[serde(default)]
+    per_minute: Option<u32>,
+    #[serde(default)]
+    operator_proof: Option<OperatorProofBody>,
+}
+
+/// A deployment's instance cap (`{}`: none), the instances counted against it (those made
+/// from it, with the places installs underway hold), and those made in the current minute.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct InstanceCapView {
+    deployment: String,
+    cap: crate::system::InstanceCap,
+    instances: u64,
+    made_this_minute: u64,
+}
+
+fn instance_cap_view(node: &Node, deployment: &str) -> Result<InstanceCapView, ApiError> {
+    let at = now_secs();
+    node.sys(|s| {
+        s.deployments
+            .records
+            .contains_key(deployment)
+            .then(|| InstanceCapView {
+                deployment: deployment.to_owned(),
+                cap: s
+                    .deployments
+                    .instance_caps
+                    .get(deployment)
+                    .cloned()
+                    .unwrap_or_default(),
+                instances: s.instances_from(deployment, at),
+                made_this_minute: u64::from(s.admitted_in_minute(deployment, at)),
+            })
+    })
+    .ok_or_else(|| ApiError::not_found("no such deployment"))
+}
+
+/// `GET /ops/deployments/{id}/instance-cap`: on fresh state.
+async fn ops_instance_cap_get(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> ApiResult {
+    operator(&node, &headers)?;
+    let _caught_up = node.sys_fresh().await;
+    Ok(Json(json!(instance_cap_view(&node, &id)?)))
+}
+
+/// `PUT /ops/deployments/{id}/instance-cap`: set the cap, signed over `cluster / __set_instance_cap /
+/// { deployment, cap }`, judged against the cluster version before the operator signs.
+async fn ops_instance_cap_set(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(b): Json<InstanceCapBody>,
+) -> ApiResult {
+    operator(&node, &headers)?;
+    let cap = crate::system::InstanceCap {
+        total: b.total,
+        per_minute: b.per_minute,
+    };
+    let cmd = |proof| SystemCmd::SetInstanceCap {
+        deployment: id.clone(),
+        cap: cap.clone(),
+        proof,
+    };
+    node.require_features(&cmd(Value::Null).features()).await?;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
+    let _exists = instance_cap_view(&node, &id)?;
+    let proof = operator_proof(
+        &node,
+        "cluster",
+        "__set_instance_cap",
+        &crate::system::instance_cap_args(&id, &cap),
+        b.operator_proof,
+    )?;
+    let _ok = node.sys_write(&cmd(proof)).await?;
+    Ok(Json(json!(instance_cap_view(&node, &id)?)))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct BackupQuery {
@@ -1090,24 +1180,23 @@ pub(super) struct OperatorSecretChange {
 async fn ops_secrets(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
+    Query(q): Query<PageQuery>,
 ) -> ApiResult<Json<OperatorSecretList>> {
     operator(&node, &headers)?;
+    let (limit, after) = (q.limit()?, q.after()?);
     let _caught_up = node.sys_fresh().await;
-    Ok(Json(node.sys(|s| {
-        OperatorSecretList {
-            secrets: s
-                .deployments
+    let (items, next) = node.sys(|s| {
+        report::page_of(
+            s.deployments
                 .operator_secrets
                 .iter()
-                .map(|(name, secret)| {
-                    (
-                        name.clone(),
-                        crate::system::OperatorSecretView::of(name, secret),
-                    )
-                })
-                .collect(),
-        }
-    })))
+                .map(|(name, secret)| crate::system::OperatorSecretView::of(name, secret)),
+            after.as_deref(),
+            limit,
+            |v: &crate::system::OperatorSecretView| v.name.clone(),
+        )
+    });
+    Ok(Json(OperatorSecretList { items, next }))
 }
 
 /// One of the operator's secrets: its fingerprint and scope, never its value.
@@ -1146,7 +1235,7 @@ async fn ops_secret_set(
     crate::node::require_caught_up(node.sys_fresh().await)?;
     node.sys(|s| s.operator_secret_room(&name))
         .map_err(crate::node::rejected)?;
-    let at = now_secs();
+    let at = command_time(&node);
     let signed = OperatorSecretChange {
         operator_proof: body.operator_proof,
         version: body.version,
@@ -1196,19 +1285,21 @@ async fn ops_secret_grants(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path(name): Path<String>,
+    Query(q): Query<PageQuery>,
 ) -> ApiResult<Json<OperatorSecretGrants>> {
     operator(&node, &headers)?;
+    let (limit, after) = (q.limit()?, q.after()?);
     let _caught_up = node.sys_fresh().await;
-    node.sys(|s| {
-        s.deployments
-            .operator_secrets
-            .get(&name)
-            .map(|o| OperatorSecretGrants {
-                grants: o.grants.iter().cloned().map(String::from).collect(),
-            })
-    })
-    .map(Json)
-    .ok_or_else(|| crate::node::rejected(crate::system::NO_OPERATOR_SECRET))
+    let grants: BTreeSet<String> = node
+        .sys(|s| {
+            s.deployments
+                .operator_secrets
+                .get(&name)
+                .map(|o| o.grants.iter().cloned().map(String::from).collect())
+        })
+        .ok_or_else(|| crate::node::rejected(crate::system::NO_OPERATOR_SECRET))?;
+    let (items, next) = report::page_of(grants, after.as_deref(), limit, String::clone);
+    Ok(Json(OperatorSecretGrants { items, next }))
 }
 
 /// What each grantee of the operator's secret `name`, and every run that carried it in all
@@ -1221,42 +1312,41 @@ async fn ops_secret_usage(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path(name): Path<String>,
+    Query(q): Query<PageQuery>,
 ) -> ApiResult<Json<OperatorSecretUsage>> {
     operator(&node, &headers)?;
+    let (limit, after) = (q.limit()?, q.after()?);
     let _caught_up = node.sys_fresh().await;
     let month = crate::system::utc_month(now_secs());
-    node.sys(|s| {
-        s.deployments
-            .operator_secrets
-            .get(&name)
-            .map(|o| OperatorSecretUsage {
-                month,
-                limits: o.limits.clone(),
-                total: {
-                    let used = s.secret_use(&name, None, month);
-                    GranteeUsage {
-                        requests: used.requests,
-                        units: used.units,
-                    }
-                },
-                grantees: o
-                    .grants
-                    .iter()
-                    .map(|g| {
-                        let used = s.secret_use(&name, Some(g), month);
-                        (
-                            String::from(g.clone()),
-                            GranteeUsage {
-                                requests: used.requests,
-                                units: used.units,
-                            },
-                        )
-                    })
-                    .collect(),
-            })
-    })
-    .map(Json)
-    .ok_or_else(|| crate::node::rejected(crate::system::NO_OPERATOR_SECRET))
+    let (limits, total, grantees) = node
+        .sys(|s| {
+            let o = s.deployments.operator_secrets.get(&name)?;
+            let spent = |grantee: Option<&_>| {
+                let used = s.secret_use(&name, grantee, month);
+                GranteeUsage {
+                    requests: used.requests,
+                    units: used.units,
+                }
+            };
+            let grantees: Vec<GranteeUsageItem> = o
+                .grants
+                .iter()
+                .map(|g| (String::from(g.clone()), spent(Some(g))))
+                .collect::<BTreeMap<_, _>>()
+                .into_iter()
+                .map(|(grantee, usage)| GranteeUsageItem { grantee, usage })
+                .collect();
+            Some((o.limits.clone(), spent(None), grantees))
+        })
+        .ok_or_else(|| crate::node::rejected(crate::system::NO_OPERATOR_SECRET))?;
+    let (items, next) = report::page_of(grantees, after.as_deref(), limit, |g| g.grantee.clone());
+    Ok(Json(OperatorSecretUsage {
+        month,
+        limits,
+        total,
+        items,
+        next,
+    }))
 }
 
 /// Grant the operator's secret `name` to `grantee` (`app:<id>`, `org:<id>`, which need not
@@ -1369,6 +1459,10 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route("/ops/backup", post(ops_backup))
         .route("/ops/quotas", get(ops_quotas_get).post(ops_quotas_set))
         .route("/ops/pools", get(ops_pools_get).post(ops_pools_set))
+        .route(
+            "/ops/deployments/{id}/instance-cap",
+            get(ops_instance_cap_get).put(ops_instance_cap_set),
+        )
         .route("/ops/prices", get(ops_prices_get).post(ops_prices_set))
         .route("/ops/secrets", get(ops_secrets))
         .route(
@@ -1409,14 +1503,16 @@ pub(super) enum JobNodeVerdict {
 }
 
 /// `GET /ops/status`: this node's view of the cluster: its system group, governance, the app
-/// groups it hosts, the registered nodes, counts, its rollback counter (`null`: unprotected)
+/// groups it hosts (a page, by app id), the registered nodes, counts, its rollback counter (`null`: unprotected)
 /// and its outbound service (absent on a node of an earlier release).
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct OpsStatus {
     node: u64,
     system: calimero_log::Status,
     governance: crate::system::Governance,
-    groups: Vec<HostedGroup>,
+    items: Vec<HostedGroup>,
+    #[serde(default)]
+    next: Option<String>,
     nodes: Vec<crate::types::NodeRecord>,
     apps: u64,
     accounts: u64,
@@ -1476,7 +1572,7 @@ pub(super) struct PlacedNode {
 pub(super) struct OpsApps {
     fresh: bool,
     governance: crate::system::Governance,
-    apps: Vec<Value>,
+    items: Vec<Value>,
     next: Option<String>,
 }
 
@@ -1485,7 +1581,7 @@ pub(super) struct OpsApps {
 pub(super) struct OpsOrgs {
     fresh: bool,
     governance: crate::system::Governance,
-    orgs: Vec<OrgApprovals>,
+    items: Vec<OrgApprovals>,
     next: Option<String>,
 }
 
@@ -1494,8 +1590,7 @@ pub(super) struct OpsOrgs {
 #[serde(rename_all = "camelCase")]
 pub(super) struct OpsGroups {
     node: u64,
-    groups: Vec<ControlGroup>,
-    /// The `after` of the next page; `None` on the last.
+    items: Vec<ControlGroup>,
     next: Option<String>,
 }
 
@@ -1580,16 +1675,18 @@ impl PriceTableView {
     }
 }
 
-/// `GET /ops/secrets`: the operator's secrets by name, never a value.
+/// `GET /ops/secrets`: a page of the operator's secrets by name, never a value.
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct OperatorSecretList {
-    secrets: BTreeMap<String, crate::system::OperatorSecretView>,
+    items: Vec<crate::system::OperatorSecretView>,
+    next: Option<String>,
 }
 
 /// `GET /ops/secrets/{name}/grants`: whom it is granted to.
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct OperatorSecretGrants {
-    grants: BTreeSet<String>,
+    items: Vec<String>,
+    next: Option<String>,
 }
 
 /// `GET /ops/secrets/{name}/usage`: what each grantee spent this month, and the limits.
@@ -1601,7 +1698,16 @@ pub(super) struct OperatorSecretUsage {
     limits: crate::system::SecretLimits,
     /// What every run that carried the secret spent, whatever grant reached it.
     total: GranteeUsage,
-    grantees: BTreeMap<String, GranteeUsage>,
+    items: Vec<GranteeUsageItem>,
+    next: Option<String>,
+}
+
+/// One grantee of [`OperatorSecretUsage`] and what it spent.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct GranteeUsageItem {
+    grantee: String,
+    #[serde(flatten)]
+    usage: GranteeUsage,
 }
 
 /// What one grantee spent with an operator's secret in a month.

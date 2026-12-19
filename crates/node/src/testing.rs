@@ -629,6 +629,27 @@ pub(crate) fn restore_points_fail() -> bool {
     FAIL_RESTORE_POINTS.load(std::sync::atomic::Ordering::SeqCst)
 }
 
+/// The packages whose new instances get `init` arguments it cannot read ([`break_init`]).
+static BROKEN_INIT: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Make every instance of `package` created in this process from now on fail its `init`
+/// (`INIT_FAILED`), as a release whose `init` refuses would; `false` puts it back.
+pub fn break_init(package: &str, broken: bool) {
+    if let Ok(mut b) = BROKEN_INIT.lock() {
+        b.retain(|p| p != package);
+        if broken {
+            b.push(package.to_owned());
+        }
+    }
+}
+
+/// Whether [`break_init`] holds for `package`.
+pub(crate) fn init_broken(package: &str) -> bool {
+    BROKEN_INIT
+        .lock()
+        .is_ok_and(|b| b.iter().any(|p| p == package))
+}
+
 /// How many of the automatic-update passes in this process run now, and the most that
 /// ever ran at once ([`most_auto_update_passes_at_once`]).
 static AUTO_UPDATE_PASSES: Mutex<(usize, usize)> = Mutex::new((0, 0));
@@ -687,22 +708,6 @@ pub(crate) fn misled_read_round(public_url: &str) -> Option<(String, Duration)> 
         .iter()
         .find(|(u, ..)| u == public_url)
         .map(|(_, l, d)| (l.clone(), *d))
-}
-
-/// How far update decisions' times run ahead of the clock ([`shift_update_clock`]).
-static UPDATE_CLOCK_SHIFT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// Make every update decision logged from now on in this process (an upgrade's `at`, an
-/// undo's, the automatic pass's: `crate::types::update_now`) carry a time `secs` ahead
-/// of the clock, so a test sees a hold or the undo window pass.
-/// `0` puts it back.
-pub fn shift_update_clock(secs: u64) {
-    UPDATE_CLOCK_SHIFT.store(secs, std::sync::atomic::Ordering::SeqCst);
-}
-
-/// The shift [`shift_update_clock`] set.
-pub(crate) fn update_clock_shift() -> u64 {
-    UPDATE_CLOCK_SHIFT.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 /// Raft groups a node refuses every Raft message for, by its public URL.
@@ -834,6 +839,11 @@ pub(crate) fn unplaced(cluster: &str, id: u64) -> bool {
     UNPLACED
         .lock()
         .is_ok_and(|u| u.iter().any(|(c, ids)| c == cluster && ids.contains(&id)))
+}
+
+/// The organizations the node's updates page lists for `account`, as it reads them now.
+pub async fn updates_page_orgs(node: &crate::node::Node, account: &str) -> Vec<String> {
+    crate::consent_page::updates_page_orgs(node, account).await
 }
 
 #[cfg(test)]

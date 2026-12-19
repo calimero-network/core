@@ -68,9 +68,8 @@ pub async fn start(
 #[derive(Clone, Debug)]
 pub struct Options {
     /// The address the nodes listen on: `0.0.0.0` inside a container, so the host reaches
-    /// them through published ports. Each node still calls itself and its peers
-    /// `http://127.0.0.1:<port>/`, which works inside the container and, with each port
-    /// published as itself, from the host.
+    /// them through published ports. Each node is public at `http://localhost:<port>/` (the
+    /// passkey RP id's host, so its own pages can make passkeys), inside the container and out.
     pub bind: std::net::IpAddr,
     /// How many nodes.
     pub nodes: u64,
@@ -138,7 +137,7 @@ fn node_configs(dir: &Path, ops_token: &str, options: &Options) -> eyre::Result<
         .collect();
     let urls: Vec<String> = ports
         .iter()
-        .map(|p| format!("http://127.0.0.1:{p}/"))
+        .map(|p| format!("http://localhost:{p}/"))
         .collect();
     let peers: BTreeMap<u64, String> = (1..=options.nodes).zip(urls.iter().cloned()).collect();
     let mut configs = Vec::new();
@@ -194,6 +193,7 @@ fn node_configs(dir: &Path, ops_token: &str, options: &Options) -> eyre::Result<
             outbound: None,
             governance: Default::default(),
             apps_domain: Some(options.apps_domain.clone()),
+            origin_dns: None,
             attestation_verifier_url: None,
             operator_key: None,
         };
@@ -225,5 +225,21 @@ mod tests {
             assert_eq!(c.raft.snapshot_every, 50, "node {}", c.node_id);
             assert_eq!(c.raft.snapshot_scale_bytes, None, "node {}", c.node_id);
         }
+    }
+
+    /// A browser makes passkeys only on its RP id's host, so the node's own pages must be on `localhost`.
+    #[test]
+    fn every_node_is_public_on_the_passkey_host() {
+        let options = Options::new(3, 2500, vec!["http://localhost:3000".into()], None);
+        let configs = node_configs(Path::new(".merod-local"), "token", &options).unwrap();
+        let urls: Vec<&str> = configs.iter().map(|c| c.public_url.as_str()).collect();
+        assert_eq!(
+            urls,
+            [
+                "http://localhost:2501/",
+                "http://localhost:2502/",
+                "http://localhost:2503/"
+            ]
+        );
     }
 }

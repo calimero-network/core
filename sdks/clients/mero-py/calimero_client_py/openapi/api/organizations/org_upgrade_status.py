@@ -8,14 +8,27 @@ from ...types import Response, UNSET
 from ... import errors
 
 from ...models.error import Error
-from ...models.upgrade_run import UpgradeRun
+from ...models.upgrade_run_page import UpgradeRunPage
+from ...types import UNSET, Unset
 from typing import cast
+from typing import Union
 
 
 def _get_kwargs(
     org: str,
     run: str,
+    *,
+    cursor: Union[Unset, str] = UNSET,
+    limit: Union[Unset, int] = UNSET,
 ) -> dict[str, Any]:
+
+    params: dict[str, Any] = {}
+
+    params["cursor"] = cursor
+
+    params["limit"] = limit
+
+    params = {k: v for k, v in params.items() if v is not UNSET and v is not None}
 
     _kwargs: dict[str, Any] = {
         "method": "get",
@@ -23,6 +36,7 @@ def _get_kwargs(
             org=org,
             run=run,
         ),
+        "params": params,
     }
 
     return _kwargs
@@ -30,9 +44,9 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Optional[Union[Error, UpgradeRun]]:
+) -> Optional[Union[Error, UpgradeRunPage]]:
     if response.status_code == 200:
-        response_200 = UpgradeRun.from_dict(response.json())
+        response_200 = UpgradeRunPage.from_dict(response.json())
 
         return response_200
 
@@ -64,7 +78,7 @@ def _parse_response(
 
 def _build_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Response[Union[Error, UpgradeRun]]:
+) -> Response[Union[Error, UpgradeRunPage]]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -78,28 +92,35 @@ def sync_detailed(
     run: str,
     *,
     client: AuthenticatedClient,
-) -> Response[Union[Error, UpgradeRun]]:
+    cursor: Union[Unset, str] = UNSET,
+    limit: Union[Unset, int] = UNSET,
+) -> Response[Union[Error, UpgradeRunPage]]:
     """An upgrade run's progress
 
-     A member of the organization.
+     A member of the organization. The run's apps come `limit` at a time, by app id, each with its
+    status.
 
     **Who:** signed in (a session or an API key).
 
     Args:
         org (str):
         run (str):
+        cursor (Union[Unset, str]):
+        limit (Union[Unset, int]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[Error, UpgradeRun]]
+        Response[Union[Error, UpgradeRunPage]]
     """
 
     kwargs = _get_kwargs(
         org=org,
         run=run,
+        cursor=cursor,
+        limit=limit,
     )
 
     response = client.get_httpx_client().request(
@@ -114,29 +135,36 @@ def sync(
     run: str,
     *,
     client: AuthenticatedClient,
-) -> Optional[Union[Error, UpgradeRun]]:
+    cursor: Union[Unset, str] = UNSET,
+    limit: Union[Unset, int] = UNSET,
+) -> Optional[Union[Error, UpgradeRunPage]]:
     """An upgrade run's progress
 
-     A member of the organization.
+     A member of the organization. The run's apps come `limit` at a time, by app id, each with its
+    status.
 
     **Who:** signed in (a session or an API key).
 
     Args:
         org (str):
         run (str):
+        cursor (Union[Unset, str]):
+        limit (Union[Unset, int]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[Error, UpgradeRun]
+        Union[Error, UpgradeRunPage]
     """
 
     return sync_detailed(
         org=org,
         run=run,
         client=client,
+        cursor=cursor,
+        limit=limit,
     ).parsed
 
 
@@ -145,28 +173,35 @@ async def asyncio_detailed(
     run: str,
     *,
     client: AuthenticatedClient,
-) -> Response[Union[Error, UpgradeRun]]:
+    cursor: Union[Unset, str] = UNSET,
+    limit: Union[Unset, int] = UNSET,
+) -> Response[Union[Error, UpgradeRunPage]]:
     """An upgrade run's progress
 
-     A member of the organization.
+     A member of the organization. The run's apps come `limit` at a time, by app id, each with its
+    status.
 
     **Who:** signed in (a session or an API key).
 
     Args:
         org (str):
         run (str):
+        cursor (Union[Unset, str]):
+        limit (Union[Unset, int]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[Error, UpgradeRun]]
+        Response[Union[Error, UpgradeRunPage]]
     """
 
     kwargs = _get_kwargs(
         org=org,
         run=run,
+        cursor=cursor,
+        limit=limit,
     )
 
     response = await client.get_async_httpx_client().request(**kwargs)
@@ -179,23 +214,28 @@ async def asyncio(
     run: str,
     *,
     client: AuthenticatedClient,
-) -> Optional[Union[Error, UpgradeRun]]:
+    cursor: Union[Unset, str] = UNSET,
+    limit: Union[Unset, int] = UNSET,
+) -> Optional[Union[Error, UpgradeRunPage]]:
     """An upgrade run's progress
 
-     A member of the organization.
+     A member of the organization. The run's apps come `limit` at a time, by app id, each with its
+    status.
 
     **Who:** signed in (a session or an API key).
 
     Args:
         org (str):
         run (str):
+        cursor (Union[Unset, str]):
+        limit (Union[Unset, int]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[Error, UpgradeRun]
+        Union[Error, UpgradeRunPage]
     """
 
     return (
@@ -203,5 +243,7 @@ async def asyncio(
             org=org,
             run=run,
             client=client,
+            cursor=cursor,
+            limit=limit,
         )
     ).parsed

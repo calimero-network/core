@@ -15,6 +15,7 @@ use calimero_node::attest::Mode;
 use calimero_node::{run, run_job, Config, JobConfig, Running, RunningJob};
 
 pub mod egress;
+pub mod paging;
 
 /// The app `apps/<name>` (e.g. "fixture-kv" or "team-space") as a component, built on first use and cached
 /// by source hash under `target/app-components` (the fixture, the SDK crates, the toolchain and
@@ -64,6 +65,8 @@ pub const ORIGIN: &str = "http://localhost:3000";
 
 /// The operator key test clusters start with (`Config::operator_key`).
 pub const OPERATOR_SEED: [u8; 32] = [9; 32];
+/// How long an upgrade run may take: each step's compile takes up to 5 s under a full `it` run.
+pub const RUN_FINISHES: Duration = Duration::from_secs(20);
 
 /// [`OPERATOR_SEED`]'s public key, hex, as `--operator-key` takes it.
 pub fn operator_public() -> String {
@@ -226,6 +229,7 @@ impl Cluster {
                     outbound: None,
                     governance: Default::default(),
                     apps_domain: None,
+                    origin_dns: None,
                     attestation_verifier_url: None,
                     operator_key: Some(operator_public()),
                 };
@@ -426,6 +430,18 @@ impl Cluster {
             crate::harness::poll::EVENTUALLY,
             &format!("node 1 applied job node {id}"),
             || node.sys(|s| s.job_nodes().any(|n| n.id == id)),
+        )
+        .await;
+    }
+
+    /// Waits until the leader's admission of job node `id` put its reported slots in node 1's
+    /// directory: a run is granted nothing before.
+    pub async fn wait_job_slots(&self, id: u64) {
+        let node = &self.nodes[0].as_ref().unwrap().node;
+        crate::harness::poll::until(
+            crate::harness::poll::EVENTUALLY,
+            &format!("node 1 holds job node {id}'s reported slots"),
+            || node.sys(|s| s.job_nodes().any(|n| n.id == id && n.slots > 0)),
         )
         .await;
     }
@@ -756,4 +772,52 @@ pub async fn drain(mut resp: reqwest::Response) -> (usize, bool) {
             Err(_) => return (bytes, false),
         }
     }
+}
+
+/// `who`'s upgrade run `run` of `org`, once it finished.
+pub async fn finished_run(who: &Client, org: &str, run: &str) -> serde_json::Value {
+    crate::harness::poll::eventually(RUN_FINISHES, &format!("run {run} finished"), || async {
+        let r = who
+            .orgs()
+            .upgrade_status(org, run, None, None)
+            .await
+            .map(wire)
+            .unwrap();
+        if r["finished"] == serde_json::json!(true) {
+            Ok(r)
+        } else {
+            Err(r)
+        }
+    })
+    .await
+}
+
+/// Sets the cluster's `maxAppsPerAccount` to `cap`, as its operator.
+pub async fn set_app_cap(ops: &Client, cap: u32) {
+    let mut quotas = ops.ops().quotas_get().await.map(wire).unwrap();
+    quotas["maxAppsPerAccount"] = serde_json::json!(cap);
+    let _ok = ops
+        .ops()
+        .quotas_set(typed(quotas), Some(&operator_sign))
+        .await
+        .unwrap();
+}
+
+/// The apps of an upgrade run's page that have `status` (`pending`, `done` or `failed`).
+pub fn run_apps(run: &serde_json::Value, status: &str) -> Vec<serde_json::Value> {
+    run["items"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no items: {run}"))
+        .iter()
+        .filter(|i| i["status"] == status)
+        .map(|i| i["app"].clone())
+        .collect()
+}
+
+/// The `error` of `app` in an upgrade run's page.
+pub fn run_error(run: &serde_json::Value, app: &str) -> serde_json::Value {
+    run["items"]
+        .as_array()
+        .and_then(|items| items.iter().find(|i| i["app"] == app))
+        .map_or(serde_json::Value::Null, |i| i["error"].clone())
 }

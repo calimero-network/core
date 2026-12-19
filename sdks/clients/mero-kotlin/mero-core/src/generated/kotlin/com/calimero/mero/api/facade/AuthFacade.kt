@@ -20,7 +20,7 @@ class AuthFacade internal constructor(
     /**
      * The account's own apps
      *
-     * The apps the account owns, in any organization (a package-bound session: its package's), with its only organization's `approvedReleases`: each app's release, the newer releases it may upgrade to, its last upgrade, its replicas' releases and `lastWriteAt`.
+     * The apps the account owns, in any organization (a package-bound session: its package's), with its only organization's `approvedReleases`: each app's release, the newer releases it may upgrade to, its last upgrade, its replicas' releases and `lastWriteAt`. On a node without a copy of an organization the listing can trail a membership change by the mirror's lag, and an owner or admin of an organization is judged from root's mirror on every node.
      *
      * **Who:** signed in (a session or an API key).
      *
@@ -29,10 +29,10 @@ class AuthFacade internal constructor(
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
     suspend fun accountApps(
-        after: kotlin.String? = null,
+        cursor: kotlin.String? = null,
         limit: kotlin.Long? = null,
     ): AppsReport =
-        api(null, null, emptySet()).accounts.accountApps(after = after, limit = limit)
+        api(null, null, emptySet()).accounts.accountApps(cursor = cursor, limit = limit)
 
     /**
      * Prove the account to another party
@@ -129,7 +129,7 @@ class AuthFacade internal constructor(
     /**
      * What the account's passkeys did
      *
-     * Newest first, the last 100: sign-ins (`app`, `origin`) and approvals (`method`, `subject`); `after` keeps the entries after that Unix second.
+     * Newest first, the last 100: sign-ins (`app`, `origin`), approvals (`method`, `subject`) and, from cluster version 1.0.2, changes to the account's security (passkeys added, changes that wait started, cancelled or applied, recoveries started); there is no email: an account has no contact address, so clients show these. `next` is the `cursor` of the next page.
      *
      * **Who:** an account holder (a passkey session not bound to an app's frontend).
      *
@@ -138,9 +138,10 @@ class AuthFacade internal constructor(
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
     suspend fun activityList(
-        after: kotlin.Long? = null,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): ActivityList =
-        api(null, null, emptySet()).accounts.activityList(after = after)
+        api(null, null, emptySet()).accounts.activityList(cursor = cursor, limit = limit)
 
     /**
      * Remove an alias
@@ -179,8 +180,11 @@ class AuthFacade internal constructor(
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
-    suspend fun aliasList(): AliasList =
-        api(null, null, emptySet()).accounts.aliasList()
+    suspend fun aliasList(
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
+    ): AliasList =
+        api(null, null, emptySet()).accounts.aliasList(cursor = cursor, limit = limit)
 
     /**
      * Set an alias
@@ -232,8 +236,11 @@ class AuthFacade internal constructor(
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
-    suspend fun apikeyList(): ApiKeyList =
-        api(null, null, emptySet()).accounts.apikeyList()
+    suspend fun apikeyList(
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
+    ): ApiKeyList =
+        api(null, null, emptySet()).accounts.apikeyList(cursor = cursor, limit = limit)
 
     /**
      * Revoke an API key
@@ -251,6 +258,41 @@ class AuthFacade internal constructor(
         passkey: PasskeyProvider? = null,
     ): kotlinx.serialization.json.JsonObject =
         api(passkey, null, emptySet()).accounts.apikeyRevoke(key = key)
+
+    /**
+     * Cancel a change that waits
+     *
+     * With a passkey of the account other than one the change removes; `412` first. `403 PASSKEY_TOO_NEW` for a passkey added within the last 24 hours or after the change started; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
+     *
+     * **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+     *
+     * `POST /auth/changes/cancel` (`change_cancel`).
+     *
+     * Answers `412 CONFIRM_REQUIRED` first: approved with [passkey], else the client's ([CalimeroClient.passkey]); with neither, [com.calimero.mero.ConfirmRequired] reaches the caller.
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun changeCancel(
+        change: kotlinx.serialization.json.JsonElement?,
+        passkey: PasskeyProvider? = null,
+    ): kotlinx.serialization.json.JsonObject =
+        api(passkey, null, emptySet()).accounts.changeCancel(changeCancelRequest = ChangeCancelRequest(change = change))
+
+    /**
+     * Finish a change that waited
+     *
+     * Once its `readyAt` passed, with no passkey: the passkey goes with its sessions, or the code is replaced or removed. `409 CHANGE_NOT_READY` (with `details.readyAt`) before then.
+     *
+     * **Who:** an account holder (a passkey session not bound to an app's frontend).
+     *
+     * `POST /auth/changes/finish` (`change_finish`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun changeFinish(
+        change: kotlinx.serialization.json.JsonElement?,
+    ): kotlinx.serialization.json.JsonObject =
+        api(null, null, emptySet()).accounts.changeFinish(changeFinishRequest = ChangeFinishRequest(change = change))
 
     /**
      * Start a sign-in
@@ -314,7 +356,7 @@ class AuthFacade internal constructor(
     /**
      * The caller's account
      *
-     * The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (a sign-up makes none; `personal` is always false, kept for older clients), recovery state, and how the caller came (`via`). A session opened on an instance's own site reads the account's id and name and that instance's organization alone: `passkeys` empty, no recovery state.
+     * The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (a sign-up makes none; `personal` is always false, kept for older clients), recovery state, and how the caller came (`via`). A session opened on an instance's own site reads the account's id and name and that instance's organization alone: `passkeys` empty, no recovery state. The listing is read from root's mirror of each organization on every node, one that holds a copy included, so it can trail a membership change by the mirror's lag.
      *
      * **Who:** signed in (a session or an API key).
      *
@@ -377,7 +419,7 @@ class AuthFacade internal constructor(
     /**
      * Remove a passkey
      *
-     * Its sessions end. `412` first; the retry's JSON body is `{ confirm }`.
+     * Its sessions end. `412` first; the retry's JSON body is `{ confirm }`. From cluster version 1.0.2 the removal waits 24 hours (`pending`), unless a passkey added earlier removes one added within the last 24 hours, which goes at once (`{}`); `409 CHANGE_PENDING` while its removal is under way.
      *
      * **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
      *
@@ -390,13 +432,13 @@ class AuthFacade internal constructor(
     suspend fun passkeyRemove(
         cred: kotlin.String,
         passkey: PasskeyProvider? = null,
-    ): kotlinx.serialization.json.JsonObject =
+    ): ChangeStarted =
         api(passkey, null, emptySet()).accounts.passkeyRemove(cred = cred)
 
     /**
      * Make a recovery code
      *
-     * Shown once, replacing any; `412` first.
+     * Shown once, replacing any; `412` first. From cluster version 1.0.2 replacing a code waits 24 hours (`pending`); `409 CHANGE_PENDING` while a code change is under way.
      *
      * **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
      *
@@ -414,6 +456,8 @@ class AuthFacade internal constructor(
     /**
      * Remove the recovery code
      *
+     * From cluster version 1.0.2 it waits 24 hours (`pending`); `409 CHANGE_PENDING` while a code change is under way.
+     *
      * **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
      *
      * `DELETE /auth/recovery` (`recovery_remove`).
@@ -424,7 +468,7 @@ class AuthFacade internal constructor(
      */
     suspend fun recoveryRemove(
         passkey: PasskeyProvider? = null,
-    ): kotlinx.serialization.json.JsonObject =
+    ): ChangeStarted =
         api(passkey, null, emptySet()).accounts.recoveryRemove()
 
     /**
@@ -447,7 +491,7 @@ class AuthFacade internal constructor(
     /**
      * Start a sign-up
      *
-     * Creation options for a new passkey. `invite` is an organization or cluster sign-up invite token, which the policy may require; `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up; `429 RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
+     * Creation options for a new passkey. `invite` is an organization or cluster sign-up invite token, which the policy may require; `deployment` the deployment the person signs up through (a frontend on its host names it), whose sign-up setting is judged too unless `invite` admits it (an invite admits on its own and is not counted against the deployment): `403 SIGN_UP_REFUSED` for one that takes no new accounts, does not exist or, under the `deployments` policy, never set its sign-up, `429 QUOTA_EXCEEDED` past its allowance this minute or its total, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it. `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up (`deployments` without a deployment or an invite); `429 RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
      *
      * **Who:** anyone.
      *
@@ -459,13 +503,14 @@ class AuthFacade internal constructor(
         name: kotlin.String? = null,
         origin: kotlin.String? = null,
         invite: kotlin.String? = null,
+        deployment: kotlin.String? = null,
     ): PasskeyChallenge =
-        api(null, null, emptySet()).accounts.registerBegin(registerBeginRequest = RegisterBeginRequest(name = name, origin = origin, invite = invite))
+        api(null, null, emptySet()).accounts.registerBegin(registerBeginRequest = RegisterBeginRequest(name = name, origin = origin, invite = invite, deployment = deployment))
 
     /**
      * Finish a sign-up
      *
-     * The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates; the retry with `confirm` (and the same `invite`) opens a session, and redeems `invite` for the new account. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`.
+     * The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates, the `deployment` it is created through among it; the retry with `confirm` (and the same `invite` and `deployment`: `400 WRONG_DEPLOYMENT` for another) opens a session, and redeems `invite` for the new account. The deployment's sign-up setting is judged on both halves, as on `register/begin`, and again where the account applies, which records the deployment. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`.
      *
      * **Who:** anyone. **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
      *
@@ -479,10 +524,11 @@ class AuthFacade internal constructor(
         challengeId: kotlin.String,
         registration: Registration,
         invite: kotlin.String? = null,
+        deployment: kotlin.String? = null,
         holderKey: kotlin.String? = null,
         passkey: PasskeyProvider? = null,
     ): Session =
-        api(passkey, null, emptySet()).accounts.registerFinish(registerFinishRequest = RegisterFinishRequest(challengeId = challengeId, registration = registration, invite = invite, holderKey = holderKey))
+        api(passkey, null, emptySet()).accounts.registerFinish(registerFinishRequest = RegisterFinishRequest(challengeId = challengeId, registration = registration, invite = invite, deployment = deployment, holderKey = holderKey))
 
     /**
      * End one session
@@ -511,8 +557,11 @@ class AuthFacade internal constructor(
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
-    suspend fun sessionsList(): SessionList =
-        api(null, null, emptySet()).accounts.sessionsList()
+    suspend fun sessionsList(
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
+    ): SessionList =
+        api(null, null, emptySet()).accounts.sessionsList(cursor = cursor, limit = limit)
 
     /**
      * The account's usage against its quotas

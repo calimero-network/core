@@ -4,6 +4,7 @@ import com.calimero.mero.crypto.Hex
 import com.calimero.mero.crypto.concat
 import com.calimero.mero.crypto.sha256
 import com.calimero.mero.http.PlainJsonHttp
+import com.calimero.mero.refusalFields
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -67,6 +68,9 @@ import java.util.concurrent.atomic.AtomicLong
 /** Where a session is opened, relative to the node's base URL (nodes from 1.0.0-rc.25 on). */
 const val HANDSHAKE_PATH: String = "/sealed/handshake"
 
+/** Where a session is renewed from inside itself: a sealed request carrying a handshake body. */
+internal const val RENEW_PATH: String = "/sealed/renew"
+
 /** Where sealed requests are posted, relative to the node's base URL (nodes from 1.0.0-rc.25 on). */
 const val SEALED_PATH: String = "/sealed"
 
@@ -98,6 +102,10 @@ private const val MAX_HANDSHAKE_REPLY = 1024L
 private const val RENEW_BEFORE_MS = 60_000L
 private const val DEFAULT_BUSY_WAIT_MS = 1_000L
 private const val MAX_RETRY_AFTER_SECS = 5.0
+
+/** The opaque cookie a node under load hands out with its `503 busy` to an anonymous handshake; echoed on one resend. */
+internal const val HANDSHAKE_COOKIE_HEADER = "x-calimero-handshake-cookie"
+private val COOKIE_SHAPE = Regex("^[0-9]{1,20}\\.[0-9a-f]{64}$")
 
 /**
  * The inner header that marks a resend after `unknown_session` and names the request it
@@ -289,8 +297,9 @@ class SealedTransport private constructor(
     private fun currentSession(carrier: OkHttpClient): Session =
         synchronized(lock) {
             val existing = session
-            if (existing != null && System.currentTimeMillis() < existing.renewAt) return existing
-            openSession(carrier).also { session = it }
+            val now = System.currentTimeMillis()
+            if (existing != null && now < existing.renewAt) return existing
+            openSession(carrier, existing?.takeIf { now < it.expiresAt }).also { session = it }
         }
 
     /** Replace the session only if it is still the one found stale, so concurrent requests open one between them. */
@@ -304,14 +313,39 @@ class SealedTransport private constructor(
             openSession(carrier).also { session = it }
         }
 
-    private fun openSession(carrier: OkHttpClient): Session =
-        try {
+    /** Renew from inside [via], a session still alive, when there is one; a handshake opens one if that fails. */
+    private fun openSession(
+        carrier: OkHttpClient,
+        via: Session? = null,
+    ): Session {
+        via?.let { runCatching { renewIn(carrier, it) }.getOrNull() }?.let { return it }
+        return try {
             handshake(carrier, key())
         } catch (e: StaleTransportKeyException) {
             if (attest == null) throw e
             transportKey = null
             handshake(carrier, key())
         }
+    }
+
+    /** A fresh handshake carried as a sealed request in [open]; the new keys come only from it. */
+    @Suppress("ThrowsCount")
+    private fun renewIn(
+        carrier: OkHttpClient,
+        open: Session,
+    ): Session {
+        val transportKey = key()
+        val noise = NoiseInitiator.initiate(transportKey, PROLOGUE)
+        val sentAt = System.currentTimeMillis()
+        val body = concat(byteArrayOf(VERSION.toByte()), transportKey, noise.message1)
+        val sealed = sealRequest(open, head("POST", RENEW_PATH, emptyList()), body)
+        send(carrier, open, sealed, Request.Builder().url("$nodeUrl$RENEW_PATH").build()).use { response ->
+            if (response.code != 200) throw SealedTransportException("The renewal was refused", status = response.code)
+            val source = response.body?.source() ?: throw SealedTransportException("The renewal reply has no body")
+            if (source.request(MAX_HANDSHAKE_REPLY + 1)) throw SealedTransportException("The handshake reply is malformed: it is too long")
+            return sessionFrom(noise, source.readByteArray(), sentAt = sentAt)
+        }
+    }
 
     @Suppress("ThrowsCount")
     private fun key(): ByteArray {
@@ -352,19 +386,31 @@ class SealedTransport private constructor(
         if (transportKey.size != 32) throw SealedTransportException("transportPublicKey must be 32 bytes")
         val noise = NoiseInitiator.initiate(transportKey, PROLOGUE)
         val sentAt = System.currentTimeMillis()
-        val request =
-            Request
-                .Builder()
-                .url("$nodeUrl$HANDSHAKE_PATH")
-                .post(concat(byteArrayOf(VERSION.toByte()), transportKey, noise.message1).toRequestBody(SEALED_MEDIA))
-                .build()
-        carrier.newCall(request).execute().use { response ->
+        val body = concat(byteArrayOf(VERSION.toByte()), transportKey, noise.message1)
+        val post = { sent: String? ->
+            val builder = Request.Builder().url("$nodeUrl$HANDSHAKE_PATH").post(body.toRequestBody(SEALED_MEDIA))
+            if (sent != null) builder.header(HANDSHAKE_COOKIE_HEADER, sent)
+            carrier.newCall(builder.build()).execute()
+        }
+        // A node under load answers 503 busy with a cookie: the same message goes again at once, once.
+        val first = post(null)
+        val cookie = first.header(HANDSHAKE_COOKIE_HEADER)?.takeIf { first.code == 503 && COOKIE_SHAPE.matches(it) }
+        if (cookie == null) return readHandshake(first, noise, sentAt)
+        first.close()
+        return readHandshake(post(cookie), noise, sentAt)
+    }
+
+    private fun readHandshake(
+        response: Response,
+        noise: NoiseInitiator,
+        sentAt: Long,
+    ): Session =
+        response.use {
             if (response.header("content-type") != SEALED_CONTENT_TYPE) throw envelopeRefusal(response)
             val source = response.body?.source() ?: return sessionFrom(noise, ByteArray(0), sentAt = sentAt)
             if (source.request(MAX_HANDSHAKE_REPLY + 1)) throw SealedTransportException("The handshake reply is malformed: it is too long")
             return sessionFrom(noise, source.readByteArray(), sentAt = sentAt)
         }
-    }
 
     internal companion object {
         /** The request's head as the node reads it: `{method, path, headers: [[name, value], …]}`, names in lower case. */
@@ -658,9 +704,9 @@ private fun envelopeRefusal(response: Response): IOException =
             // a refusal ever is, so it cannot make the client buffer an unbounded body.
             val source = response.body?.source()
             val text = source?.let { if (it.request(MAX_REFUSAL_BYTES + 1)) null else it.readUtf8() }.orEmpty()
-            val error = (sealedJson.parseToJsonElement(text) as JsonObject)["error"] as? JsonObject
-            code = error.string("code")
-            error.string("message")?.let { message = "Sealed request refused: $it" }
+            val refusal = refusalFields(sealedJson.parseToJsonElement(text))
+            code = refusal.code
+            refusal.message?.let { message = "Sealed request refused: $it" }
         }
         // Not the node's JSON refusal — a proxy's page, most likely: the status is all that can
         // honestly be reported.

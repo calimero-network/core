@@ -702,7 +702,7 @@ async fn a_former_owner_does_not_manage_the_app_on_a_follower_behind_the_transfe
         .access(&app, vec![typed(json!({ "kind": "org" }))])
         .await
         .unwrap();
-    let xcalls = bob.apps().xcalls(&app).await;
+    let xcalls = bob.apps().xcalls(&app, None, None).await;
     assert!(xcalls.is_ok(), "the owner reads them: {:?}", xcalls.err());
 
     // Hold the follower; Bob hands the app to Alice through the leader.
@@ -725,7 +725,7 @@ async fn a_former_owner_does_not_manage_the_app_on_a_follower_behind_the_transfe
     );
     let read = tokio::spawn({
         let app = app.clone();
-        async move { bob.apps().xcalls(&app).await }
+        async move { bob.apps().xcalls(&app, None, None).await }
     });
     tokio::time::sleep(Duration::from_millis(300)).await;
     c.hold[follower].send_replace(false);

@@ -156,6 +156,7 @@ pub fn effect_of(cmd: &SystemCmd) -> SysEffect {
         | C::RemoveAccountRecoveryKey { .. }
         | C::StartAccountRecovery { .. }
         | C::CancelAccountRecovery { .. }
+        | C::CancelAccountChange { .. }
         | C::PutSession { .. }
         | C::NoteSignIn { .. }
         // Routing and group topology: where records live, not what they say.
@@ -170,7 +171,9 @@ pub fn effect_of(cmd: &SystemCmd) -> SysEffect {
         | C::GrantOperatorSecret { .. }
         | C::RevokeOperatorSecret { .. }
         // What runs spent with a limited secret: read by the outbound gate, never a view.
-        | C::NoteOperatorSecretUse { .. } => SysEffect::Quiet,
+        | C::NoteOperatorSecretUse { .. }
+        // Who may sign up through a deployment: read by sign-up alone, never a view.
+        | C::SetDeploymentSignUp { .. } => SysEffect::Quiet,
         C::RevokeSession { .. }
         | C::RevokeAllSessions { .. }
         | C::RevokeShardSessions { .. }
@@ -179,7 +182,8 @@ pub fn effect_of(cmd: &SystemCmd) -> SysEffect {
         | C::RevokeApiKey { .. }
         | C::RevokePublicLink { .. }
         | C::RevokeAppInvite { .. }
-        | C::FinishAccountRecovery { .. } => SysEffect::Access,
+        | C::FinishAccountRecovery { .. }
+        | C::FinishAccountChange { .. } => SysEffect::Access,
         C::SetOrgRole { org, account, .. } | C::RemoveOrgMember { org, account, .. } => {
             one(T::Member {
                 org: Some(org.clone()),

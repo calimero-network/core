@@ -23,7 +23,7 @@
 
 package com.calimero.mero.api.models
 
-import com.calimero.mero.api.models.BytesEgressLogRowsInner
+import com.calimero.mero.api.models.BytesEgressLogItemsInner
 import com.calimero.mero.api.models.BytesEgressLogTotals
 
 import kotlinx.serialization.Serializable
@@ -31,17 +31,21 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * `GET /apps/{app}/egress/bytes/log`: the last 1,000 rows of streams to callers outside the instance (neither the owner, a member, nor a caller its grants admit), oldest first (`GET /apps/{app}/export/log` answers the same shape for the exports of the owner and members, each row one export, with `whole` set on a whole-app export's): `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`), `bytes`, `atMs` and `count` (the identical streams of that caller within a minute of the first that the row folds, `bytes` their sum); `totals` count every stream ever logged, which the trimming of `rows` does not lower.
+ * `GET /apps/{app}/egress/bytes/log`: a page of the last 1,000 rows of streams to callers outside the instance (neither the owner, a member, nor a caller its grants admit), oldest first (`GET /apps/{app}/export/log` answers the same shape for the exports of the owner and members, each row one export, with `whole` set on a whole-app export's): `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`), `bytes`, `atMs` and `count` (the identical streams of that caller within a minute of the first that the row folds, `bytes` their sum); `totals` count every stream ever logged, which the trimming of the rows does not lower.
  *
- * @param rows 
+ * @param items 
+ * @param next 
  * @param totals 
  */
 @Serializable
 
 data class BytesEgressLog (
 
-    @SerialName(value = "rows")
-    val rows: kotlin.collections.List<BytesEgressLogRowsInner>,
+    @SerialName(value = "items")
+    val items: kotlin.collections.List<BytesEgressLogItemsInner>,
+
+    @SerialName(value = "next")
+    val next: kotlin.String?,
 
     @SerialName(value = "totals")
     val totals: BytesEgressLogTotals

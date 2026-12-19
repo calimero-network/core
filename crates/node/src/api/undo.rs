@@ -213,7 +213,7 @@ async fn app_undo_view(
     Path(app_id): Path<String>,
 ) -> ApiResult<Json<UndoView>> {
     let (app, _p) = super::upgrades::readable_app(&node, &headers, &app_id).await?;
-    let now = crate::types::update_now();
+    let now = super::command_time(&node);
     let parts = match plan(&node, &app, now).await {
         Ok(parts) => parts,
         Err(e) => {
@@ -269,7 +269,7 @@ async fn app_undo(
     if !node.sys_with_org(&app.org, |s, o| s.approves_upgrades_at(o, &actor)) {
         return Err(ApiError::forbidden(crate::system::NOT_AN_UPGRADE_APPROVER));
     }
-    let now = crate::types::update_now();
+    let now = super::command_time(&node);
     let parts = plan(&node, &app, now).await?;
     // Each restore point is on its node and whole, and every node that will hold the
     // restored state may hold the app, before the passkey is asked for.

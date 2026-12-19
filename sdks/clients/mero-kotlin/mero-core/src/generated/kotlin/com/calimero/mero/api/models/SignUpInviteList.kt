@@ -35,7 +35,8 @@ import kotlinx.serialization.Contextual
  *
  * @param signUp 
  * @param runBy 
- * @param invites 
+ * @param items 
+ * @param next 
  */
 @Serializable
 
@@ -47,8 +48,11 @@ data class SignUpInviteList (
     @SerialName(value = "runBy")
     val runBy: SignUpInviteList.RunBy,
 
-    @SerialName(value = "invites")
-    val invites: kotlin.collections.List<SignUpInvite>
+    @SerialName(value = "items")
+    val items: kotlin.collections.List<SignUpInvite>,
+
+    @SerialName(value = "next")
+    val next: kotlin.String?
 
 ) {
 

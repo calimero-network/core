@@ -624,12 +624,7 @@ pub fn apply_mirror(
                     a.org.clone_from(&to);
                 }
                 s.set_app_file_bytes(&id, held);
-                if let Some(slots) = s.compute.runs.get_mut(&id) {
-                    for slot in slots.values_mut() {
-                        slot.payer.clone_from(&to);
-                    }
-                    s.grant_runs();
-                }
+                s.repay_slots(&id);
                 s.forget_app_origins(&id);
                 s.forget_operator_grants(&Grantee::App(id.clone()));
             }
@@ -659,6 +654,11 @@ pub fn apply_mirror(
                     (_, None) => true,
                     (None, Some(_)) => false,
                 };
+                // An instance root holds now counts itself against its deployment's cap: the
+                // place its install held goes (`ReserveInstance`).
+                if record.is_some() {
+                    let _held = s.deployments.instance_reservations.remove(&id);
+                }
                 put(&mut s.apps.records, id.clone(), record.map(|a| *a));
                 if handed_on {
                     s.forget_app_origins(&id);

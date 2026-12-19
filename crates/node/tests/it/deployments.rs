@@ -18,11 +18,12 @@ use calimero_identity::testing::SoftAuthenticator;
 use calimero_node::system::Deployments;
 use serde_json::{json, Value};
 
+use crate::common::{finished_run, run_apps};
 use crate::harness;
 
 use harness::{home_org, kv_wasm, ops_signed, signed_up, typed, wire, Cluster};
 
-const MANAGE_APPLICATION: u32 = 1 << 4;
+const MANAGE_PACKAGE: u32 = 1 << 4;
 
 /// A signed single-service `.mpk` shipping `frontend` files (paths under
 /// `frontend/`, the first is the entry).
@@ -293,6 +294,56 @@ fn forbidden(e: &calimero_client::Error) {
     assert_eq!(e.code(), Some("FORBIDDEN"), "{e}");
 }
 
+/// Two customer organizations of one deployment, listed a page at a time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_customer_list_pages_by_cursor() {
+    let c = Cluster::start(3).await;
+    let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let alice_id = account_of(&alice).await;
+    let (carol, _carol_pk) = signed_up(&c, 1, "carol").await;
+    let (erin, _erin_pk) = signed_up(&c, 2, "erin").await;
+    let _ok = alice
+        .packages()
+        .upload(release("com.test.notes", "1.0.0"), None)
+        .await
+        .unwrap();
+    let da = deploy(
+        &alice,
+        &mut alice_pk,
+        "alpha",
+        json!({ "account": alice_id }),
+    )
+    .await;
+    let _ok = offer(
+        &alice,
+        &mut alice_pk,
+        &da,
+        "notes",
+        "com.test.notes",
+        "1.0.0",
+    )
+    .await
+    .unwrap();
+    for (who, name) in [(&carol, "Globex"), (&erin, "Initech")] {
+        let org = org(who, name).await;
+        let _id = instance(who, &da, "com.test.notes", None, Some(&org))
+            .await
+            .unwrap();
+    }
+
+    let listed = crate::common::paging::check(|cursor, limit| {
+        let (deployments, id) = (alice.deployments(), da.clone());
+        async move {
+            deployments
+                .orgs(&id, cursor.as_deref(), limit)
+                .await
+                .map(wire)
+        }
+    })
+    .await;
+    assert_eq!(listed.len(), 2);
+}
+
 /// An organization creates a deployment only holding a recovery key, so a lost passkey
 /// never locks its deployment, and keeps the key while it owns one: rotating it is
 /// allowed, removing it is not. An account's deployment needs none. Each refusal comes
@@ -332,12 +383,7 @@ async fn an_organization_deploys_only_holding_a_recovery_key() {
             .unwrap_err(),
     );
     recoverable(&alice, &mut alice_pk, &acme, [6; 32]).await;
-    let o = alice
-        .orgs()
-        .get(&acme, None, None, None)
-        .await
-        .map(wire)
-        .unwrap();
+    let o = alice.orgs().get(&acme, None, None).await.map(wire).unwrap();
     assert_eq!(
         o["recovery"]["publicKey"],
         json!(calimero_identity::recovery::recovery_public(&[6; 32])),
@@ -468,9 +514,9 @@ async fn a_deployment_changes_hands_when_its_receiver_accepts() {
         .transfer_offer(&d, to_bee(), Some(&mut alice_pk))
         .await
         .unwrap();
-    let listed = bob.deployments().list().await.map(wire).unwrap();
+    let listed = bob.deployments().list(None, None).await.map(wire).unwrap();
     assert_eq!(listed["offered"][0]["id"], json!(d), "{listed}");
-    assert_eq!(listed["deployments"], json!([]), "{listed}");
+    assert_eq!(listed["items"], json!([]), "{listed}");
     forbidden(
         &carol
             .deployments()
@@ -523,10 +569,10 @@ async fn a_deployment_changes_hands_when_its_receiver_accepts() {
         .await
         .unwrap_err(),
     );
-    let listed = bob.deployments().list().await.map(wire).unwrap();
-    assert_eq!(listed["deployments"][0]["id"], json!(d), "{listed}");
+    let listed = bob.deployments().list(None, None).await.map(wire).unwrap();
+    assert_eq!(listed["items"][0]["id"], json!(d), "{listed}");
     assert_eq!(
-        listed["deployments"][0]["transferred"]["from"],
+        listed["items"][0]["transferred"]["from"],
         json!({ "account": alice_id }),
         "{listed}"
     );
@@ -549,12 +595,17 @@ async fn a_deployment_changes_hands_when_its_receiver_accepts() {
         .transfer_offer(&d, typed(json!({ "account": alice_id })), Some(&mut bob_pk))
         .await
         .unwrap();
-    let listed = alice.deployments().list().await.map(wire).unwrap();
+    let listed = alice
+        .deployments()
+        .list(None, None)
+        .await
+        .map(wire)
+        .unwrap();
     assert_eq!(listed["offered"][0]["id"], json!(d), "{listed}");
 }
 
 /// An account owns a deployment it alone changes; an organization owns one
-/// its `MANAGE_APPLICATION` holders change, each with their own passkey.
+/// its `MANAGE_PACKAGE` holders change, each with their own passkey.
 /// Anyone else, a member without the capability, and a manager whose
 /// capability was withdrawn are refused at the API and, logged anyway with
 /// their own valid consent, where the command applies. Its offers are public
@@ -654,10 +705,15 @@ async fn accounts_and_organizations_own_deployments_their_managers_change() {
         json!([{ "app": "notes", "package": "com.test.notes", "version": "1.0.0" }])
     );
     // The managers' listing.
-    let listed = alice.deployments().list().await.map(wire).unwrap();
-    assert_eq!(listed["deployments"][0]["id"], json!(mine), "{listed}");
-    let listed = bob.deployments().list().await.map(wire).unwrap();
-    assert_eq!(listed["deployments"], json!([]), "{listed}");
+    let listed = alice
+        .deployments()
+        .list(None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    assert_eq!(listed["items"][0]["id"], json!(mine), "{listed}");
+    let listed = bob.deployments().list(None, None).await.map(wire).unwrap();
+    assert_eq!(listed["items"], json!([]), "{listed}");
 
     // Withdrawn, then deleted once it offers nothing.
     let e = alice
@@ -680,11 +736,11 @@ async fn accounts_and_organizations_own_deployments_their_managers_change() {
     assert_eq!(e.code(), Some("NOT_FOUND"), "{e}");
 
     // An organization's deployment: alice owns the org, carol holds
-    // MANAGE_APPLICATION org-wide, bob is a plain member.
+    // MANAGE_PACKAGE org-wide, bob is a plain member.
     let acme = org(&alice, "Acme").await;
     join(&alice, &mut alice_pk, &acme, &bob).await;
     join(&alice, &mut alice_pk, &acme, &carol).await;
-    set_caps(&alice, &mut alice_pk, &acme, &carol_id, MANAGE_APPLICATION).await;
+    set_caps(&alice, &mut alice_pk, &acme, &carol_id, MANAGE_PACKAGE).await;
     recoverable(&alice, &mut alice_pk, &acme, [3; 32]).await;
     // carol needs to see the release to offer it: alice installs it for Acme too.
     let _ok = alice
@@ -710,8 +766,13 @@ async fn accounts_and_organizations_own_deployments_their_managers_change() {
     .await
     .unwrap();
     // The org's owner manages it too.
-    let listed = alice.deployments().list().await.map(wire).unwrap();
-    assert_eq!(listed["deployments"][0]["id"], json!(theirs), "{listed}");
+    let listed = alice
+        .deployments()
+        .list(None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    assert_eq!(listed["items"][0]["id"], json!(theirs), "{listed}");
     assert_eq!(
         anon.deployments().get(&theirs).await.map(wire).unwrap()["owner"],
         json!({ "kind": "org", "name": "Acme" })
@@ -768,7 +829,7 @@ async fn accounts_and_organizations_own_deployments_their_managers_change() {
     .unwrap_err();
     assert!(e.contains("manage"), "a withdrawn capability: {e}");
     // Granted again, then removed from the organization: refused the same.
-    set_caps(&alice, &mut alice_pk, &acme, &carol_id, MANAGE_APPLICATION).await;
+    set_caps(&alice, &mut alice_pk, &acme, &carol_id, MANAGE_PACKAGE).await;
     let _ok = alice
         .orgs()
         .remove_member(&acme, &carol_id, Some(&mut alice_pk))
@@ -895,8 +956,13 @@ async fn deployments_of_one_release_are_independent() {
     assert_eq!(e.code(), Some("NOT_FOUND"), "{e}");
 
     // Each deployment lists its own customers only, for its managers only.
-    let listed = alice.deployments().orgs(&da).await.map(wire).unwrap();
-    let orgs = listed["orgs"].as_array().unwrap();
+    let listed = alice
+        .deployments()
+        .orgs(&da, None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    let orgs = listed["items"].as_array().unwrap();
     assert_eq!(orgs.len(), 1, "{listed}");
     assert_eq!(orgs[0]["orgId"], json!(globex));
     assert_eq!(orgs[0]["name"], "Globex");
@@ -913,12 +979,17 @@ async fn deployments_of_one_release_are_independent() {
         !listed.to_string().contains(&account_of(&carol).await),
         "no member's account: {listed}"
     );
-    let listed = dave.deployments().orgs(&db).await.map(wire).unwrap();
-    let orgs = listed["orgs"].as_array().unwrap();
+    let listed = dave
+        .deployments()
+        .orgs(&db, None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    let orgs = listed["items"].as_array().unwrap();
     assert_eq!(orgs.len(), 1, "{listed}");
     assert_eq!(orgs[0]["orgId"], json!(initech));
-    forbidden(&bob.deployments().orgs(&da).await.unwrap_err());
-    forbidden(&dave.deployments().orgs(&da).await.unwrap_err());
+    forbidden(&bob.deployments().orgs(&da, None, None).await.unwrap_err());
+    forbidden(&dave.deployments().orgs(&da, None, None).await.unwrap_err());
 
     // A withdraw waits for the deployment's own instances.
     let e = alice
@@ -1986,6 +2057,96 @@ async fn an_instances_usage_is_billed_to_its_deployments_developer() {
     }
 }
 
+/// The per-payer quotas follow the deployment's owner: on five nodes (more than a
+/// replica quorum), an instance's file bytes count against the developer, whose override
+/// refuses a charge though the customer's organization is far under its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_instances_quotas_count_against_its_deployments_developer() {
+    use calimero_node::system::cluster_version::Feature;
+    use calimero_node::system::SystemCmd;
+
+    let c = Cluster::start(5).await;
+    let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let alice_id = account_of(&alice).await;
+    let (carol, _carol_pk) = signed_up(&c, 1, "carol").await;
+    let _ok = alice
+        .packages()
+        .upload(release("com.test.notes", "1.0.0"), None)
+        .await
+        .unwrap();
+    let d = deploy(
+        &alice,
+        &mut alice_pk,
+        "alpha",
+        json!({ "account": alice_id }),
+    )
+    .await;
+    let _ok = offer(
+        &alice,
+        &mut alice_pk,
+        &d,
+        "notes",
+        "com.test.notes",
+        "1.0.0",
+    )
+    .await
+    .unwrap();
+    let globex = org(&carol, "Globex").await;
+    let inst = instance(&carol, &d, "com.test.notes", None, Some(&globex))
+        .await
+        .unwrap();
+    let developer = format!("account:{alice_id}");
+
+    let nodes: Vec<_> = c.nodes.iter().flatten().map(|r| &r.node).collect();
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while !nodes
+        .iter()
+        .all(|n| n.sys(|s| s.cluster_brings(Feature::DeploymentQuotaPayer)))
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the feature never came"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // The operator caps the developer's pool with an override for its payer key.
+    let ops = c.client(1);
+    ops.use_api_key("ops-secret").await;
+    let _ok = ops
+        .ops()
+        .quotas_set(
+            typed(json!({ "org": developer, "maxFileBytes": 100 })),
+            Some(&harness::operator_sign),
+        )
+        .await
+        .unwrap();
+    // The customer's own limit caps its share of that pool.
+    let _ok = ops
+        .ops()
+        .quotas_set(
+            typed(json!({ "org": globex, "maxFileBytes": 60 })),
+            Some(&harness::operator_sign),
+        )
+        .await
+        .unwrap();
+
+    let charge = |app: &str, delta: i64| SystemCmd::ChargeFileBytes {
+        app_id: app.to_owned(),
+        delta,
+    };
+    let _ok = nodes[0].sys_write(&charge(&inst, 60)).await.unwrap();
+    let refused = nodes[0].sys_write(&charge(&inst, 1)).await.unwrap_err();
+    assert_eq!(refused.code, "QUOTA_EXCEEDED");
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while !nodes
+        .iter()
+        .all(|n| n.sys(|s| (s.file_bytes(&developer), s.file_bytes(&globex))) == (60, 0))
+    {
+        assert!(std::time::Instant::now() < deadline, "a replica disagrees");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 /// A unit from a deployment is the developer's whole: a customer creating an instance of a
 /// release that creates the apps it uses (`uses`, `mode: create`) gets each member with the
 /// instance's deployment, though the deployment offers only the instance's release (the
@@ -2224,40 +2385,13 @@ async fn a_unit_from_a_deployment_moves_only_to_its_offer() {
         .map(wire)
         .unwrap();
     let run_id = run["runId"].as_str().unwrap().to_owned();
-    let status = finished(&carol, &globex, &run_id).await;
-    assert_eq!(status["failed"], json!({}), "{status}");
+    let status = finished_run(&carol, &globex, &run_id).await;
+    assert!(run_apps(&status, "failed").is_empty(), "{status}");
     for (app, version) in [(&notes, "1.1.0"), (&kv, "0.1.1")] {
         let record = carol.apps().get(app).await.map(wire).unwrap();
         assert_eq!(record["release"]["version"], json!(version), "{record}");
         assert_eq!(record["deployment"], json!(da), "{record}");
     }
-}
-
-/// How long a unit's upgrade run of two apps may take. The run upgrades its apps one
-/// after another, with no wait between them, and each step compiles the app's target
-/// component on its group's leader before `__upgrade` runs (`Node::prepared_for`). That
-/// compile is CPU-bound: about 0.1 s alone, but up to 5 s each while the `it` binary runs
-/// hundreds of cluster tests at once (measured), so two steps outlast
-/// `EVENTUALLY`. Still under nextest's 30 s kill (docs: contribute/testing, "No test runs
-/// past 15 seconds"), so a run that never finishes fails with its own message.
-const UNIT_RUN: std::time::Duration = std::time::Duration::from_secs(20);
-
-/// An organization's upgrade run, once it finished.
-async fn finished(client: &Client, org: &str, run: &str) -> Value {
-    crate::harness::poll::eventually(UNIT_RUN, "the upgrade run finished", || async {
-        let status = client
-            .orgs()
-            .upgrade_status(org, run)
-            .await
-            .map(wire)
-            .unwrap();
-        if status["finished"] == json!(true) {
-            Ok(status)
-        } else {
-            Err(status)
-        }
-    })
-    .await
 }
 
 /// The daily fuel cap follows the developer, the identity an
@@ -2472,7 +2606,7 @@ async fn an_instance_shows_its_update_and_who_may_approve_it() {
     .unwrap();
 
     // Carol's organization, with bob a member who may create apps and holds
-    // MANAGE_APPLICATION there; bob creates the instance.
+    // MANAGE_PACKAGE there; bob creates the instance.
     let globex = org(&carol, "Globex").await;
     join(&carol, &mut carol_pk, &globex, &bob).await;
     let bob_id = account_of(&bob).await;
@@ -2481,7 +2615,7 @@ async fn an_instance_shows_its_update_and_who_may_approve_it() {
         &mut carol_pk,
         &globex,
         &bob_id,
-        MANAGE_APPLICATION | CREATE_APP,
+        MANAGE_PACKAGE | CREATE_APP,
     )
     .await;
     let inst = instance(&bob, &d, "com.test.notes", None, Some(&globex))
@@ -2636,7 +2770,7 @@ async fn a_customer_creates_from_an_offered_private_release_and_reads_its_name()
         .await
         .map(wire)
         .unwrap();
-    let entry = report["apps"]
+    let entry = report["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -2648,7 +2782,11 @@ async fn a_customer_creates_from_an_offered_private_release_and_reads_its_name()
         json!({ "package": "com.test.notes", "version": "1.0.0", "service": null }),
         "{report}"
     );
-    let e = carol.packages().get("com.test.notes").await.unwrap_err();
+    let e = carol
+        .packages()
+        .get("com.test.notes", None, None)
+        .await
+        .unwrap_err();
     assert_eq!(e.code(), Some("NOT_FOUND"), "{e}");
     let e = carol
         .apps()
@@ -2854,4 +2992,432 @@ async fn served_pages_count_their_bytes_under_whoever_the_request_names() {
         4,
         "{text}"
     );
+}
+
+/// `PUT /deployments/{id}/sign-up` by `manager`, with its passkey: the answer.
+async fn sign_up_setting(
+    manager: &Client,
+    pk: &mut SoftAuthenticator,
+    deployment: &str,
+    policy: calimero_client::types::DeploymentSignUpPolicy,
+    total: Option<u64>,
+) -> Value {
+    manager
+        .deployments()
+        .sign_up_setting_set(deployment, policy, None, total, Some(pk))
+        .await
+        .map(wire)
+        .unwrap()
+}
+
+/// A cluster of three that serves frontends under `localhost`.
+async fn frontend_cluster() -> Cluster {
+    Cluster::start_with(3, |cfg| cfg.apps_domain = Some("localhost".into())).await
+}
+
+/// `owner`'s deployment `name`, offering `package`'s frontend (uploaded here): its id and the
+/// origin of its host on `c`, where a page signs people up through it.
+async fn site_deployment(
+    c: &Cluster,
+    owner: &Client,
+    pk: &mut SoftAuthenticator,
+    name: &str,
+    package: &str,
+) -> (String, String) {
+    let release = mpk(
+        package,
+        "1.0.0",
+        &variant(&kv_wasm(), package),
+        &[("frontend/index.html", b"<p>site")],
+    );
+    let _ok = owner.packages().upload(release, None).await.unwrap();
+    let owner_id = account_of(owner).await;
+    let d = deploy(owner, pk, name, json!({ "account": owner_id })).await;
+    let _ok = offer(owner, pk, &d, "site", package, "1.0.0")
+        .await
+        .unwrap();
+    let port = url::Url::parse(&c.urls[0]).unwrap().port().unwrap();
+    let host = calimero_node::app_host::deployment_label(&d);
+    (d, format!("http://{host}.localhost:{port}"))
+}
+
+/// A new person signs up as `name` on node `i`, on a page at `origin` (its passkey made
+/// there; the begin names the origin when `at_begin`), naming `deployment`.
+#[allow(
+    clippy::result_large_err,
+    reason = "the client's own error type, as its route methods return it"
+)]
+async fn sign_up_from(
+    c: &Cluster,
+    i: usize,
+    name: &str,
+    origin: &str,
+    at_begin: bool,
+    invite: Option<&str>,
+    deployment: Option<&str>,
+) -> Result<(), calimero_client::Error> {
+    let mut pk = SoftAuthenticator::new("localhost", origin);
+    c.client(i)
+        .sign_up_through(
+            &mut pk,
+            name,
+            at_begin.then_some(origin),
+            invite,
+            deployment,
+        )
+        .await
+        .map(|_| ())
+}
+
+/// A deployment's managers set who may sign up through it; the node refuses what the setting
+/// refuses before any passkey is made, and counts the accounts that come through.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_deployment_admits_only_the_sign_ups_its_setting_allows() {
+    use calimero_client::types::DeploymentSignUpPolicy as Policy;
+    let c = frontend_cluster().await;
+    let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let (d, origin) = site_deployment(&c, &alice, &mut alice_pk, "labs", "com.test.labs").await;
+    let through =
+        |i: usize, name: &'static str| sign_up_from(&c, i, name, &origin, true, None, Some(&d));
+    let code = |r: Result<(), calimero_client::Error>| r.unwrap_err().code().map(str::to_owned);
+
+    // Someone else does not set it.
+    let (bob, mut bob_pk) = signed_up(&c, 1, "bob").await;
+    let e = bob
+        .deployments()
+        .sign_up_setting_set(&d, Policy::None, None, None, Some(&mut bob_pk))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("FORBIDDEN"), "{e}");
+
+    let answer = sign_up_setting(&alice, &mut alice_pk, &d, Policy::None, None).await;
+    assert_eq!(
+        answer["signUp"],
+        json!({ "policy": "none", "perMinute": 10, "total": 10_000 })
+    );
+    assert_eq!(
+        code(through(1, "carol").await).as_deref(),
+        Some("SIGN_UP_REFUSED")
+    );
+    let public = alice.deployments().get(&d).await.map(wire).unwrap();
+    assert_eq!(public["signUp"], "none");
+
+    let _open = sign_up_setting(&alice, &mut alice_pk, &d, Policy::Open, Some(1)).await;
+    through(1, "carol").await.unwrap();
+    assert_eq!(
+        code(through(2, "dave").await).as_deref(),
+        Some("QUOTA_EXCEEDED")
+    );
+    let listed = alice
+        .deployments()
+        .list(None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    let mine = &listed["items"][0];
+    assert_eq!(
+        (mine["id"].as_str(), &mine["signedUp"]),
+        (Some(d.as_str()), &json!(1))
+    );
+    // An invite admits on its own: through a deployment past its total, or one that takes
+    // no one, a sign-up with a valid invite is taken and not counted against it.
+    let ops = c.client(0);
+    ops.use_api_key("ops-secret").await;
+    let _i = crate::sign_up::operator_invite(&ops, "sup_through_000000", 2).await;
+    let invited = |i: usize, name: &'static str| {
+        sign_up_from(
+            &c,
+            i,
+            name,
+            &origin,
+            true,
+            Some("sup_through_000000"),
+            Some(&d),
+        )
+    };
+    invited(2, "dave").await.unwrap();
+    let _none = sign_up_setting(&alice, &mut alice_pk, &d, Policy::None, None).await;
+    invited(1, "frank").await.unwrap();
+    let listed = alice
+        .deployments()
+        .list(None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    assert_eq!(
+        listed["items"][0]["signedUp"],
+        json!(1),
+        "invited: not counted"
+    );
+    // A deployment the cluster does not have admits no one.
+    let e = sign_up_from(
+        &c,
+        0,
+        "erin",
+        &origin,
+        true,
+        None,
+        Some("no-such-deployment"),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(e.code(), Some("SIGN_UP_REFUSED"), "{e}");
+}
+
+/// A sign-up names only a deployment that offers the app of its page; another's is refused on
+/// the begin and the finish with nothing counted, and so is one from the cluster's own page.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_sign_up_names_only_a_deployment_that_offers_its_pages_app() {
+    let c = frontend_cluster().await;
+    let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let (labs, labs_origin) =
+        site_deployment(&c, &alice, &mut alice_pk, "labs", "com.test.labs").await;
+    let (other, other_origin) =
+        site_deployment(&c, &alice, &mut alice_pk, "other", "com.test.other").await;
+    let refused = |e: calimero_client::Error, needle: &str| {
+        assert_eq!(e.code(), Some("SIGN_UP_REFUSED"), "{e}");
+        assert!(e.to_string().contains(needle), "{e}");
+    };
+    // Another app's deployment, from labs's host: on the begin, then on the finish alone.
+    for at_begin in [true, false] {
+        let e = sign_up_from(&c, 1, "carol", &labs_origin, at_begin, None, Some(&other))
+            .await
+            .unwrap_err();
+        refused(e, "does not offer the app");
+    }
+    // A page of the cluster's own names no deployment.
+    let e = sign_up_from(&c, 2, "carol", harness::ORIGIN, true, None, Some(&labs))
+        .await
+        .unwrap_err();
+    refused(e, "only from a page of an app");
+    let counted = || async {
+        let listed = alice
+            .deployments()
+            .list(None, None)
+            .await
+            .map(wire)
+            .unwrap();
+        listed["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| {
+                (
+                    d["id"].as_str().unwrap().to_owned(),
+                    d["signedUp"].as_u64().unwrap_or(0),
+                )
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    assert!(counted().await.values().all(|n| *n == 0), "nothing counted");
+    // Its own deployment, from its host: admitted and counted there alone.
+    sign_up_from(&c, 1, "carol", &labs_origin, true, None, Some(&labs))
+        .await
+        .unwrap();
+    sign_up_from(&c, 2, "dave", &other_origin, false, None, Some(&other))
+        .await
+        .unwrap();
+    let n = counted().await;
+    assert_eq!((n[&labs], n[&other]), (1, 1), "{n:?}");
+    // No deployment named: as before, from the cluster's page or an app's.
+    sign_up_from(&c, 0, "erin", harness::ORIGIN, true, None, None)
+        .await
+        .unwrap();
+    sign_up_from(&c, 0, "frank", &labs_origin, true, None, None)
+        .await
+        .unwrap();
+    let n = counted().await;
+    assert_eq!((n[&labs], n[&other]), (1, 1), "{n:?}");
+}
+
+/// Under the `deployments` policy a deployment with no sign-up set takes no one (`403 SIGN_UP_REFUSED`);
+/// once set `open`, it takes people.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn under_the_deployments_policy_an_unset_deployment_takes_no_one() {
+    use calimero_client::types::DeploymentSignUpPolicy as Policy;
+    let c = frontend_cluster().await;
+    let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let (d, origin) = site_deployment(&c, &alice, &mut alice_pk, "labs", "com.test.labs").await;
+    let listed = alice
+        .deployments()
+        .list(None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    assert!(
+        listed["items"][0].get("signUp").is_none(),
+        "unset: {listed}"
+    );
+    let ops = c.client(0);
+    ops.use_api_key("ops-secret").await;
+    let _set = ops_signed(&ops, "ops/sign-up", json!({ "policy": "deployments" }))
+        .await
+        .unwrap();
+    let public = alice.deployments().get(&d).await.map(wire).unwrap();
+    assert_eq!(public["signUp"], "none", "{public}");
+    let through = |name: &'static str| sign_up_from(&c, 1, name, &origin, true, None, Some(&d));
+    let e = through("carol").await.unwrap_err();
+    assert_eq!(e.code(), Some("SIGN_UP_REFUSED"), "{e}");
+    assert!(e.to_string().contains("has not opened sign-up"), "{e}");
+    let _open = sign_up_setting(&alice, &mut alice_pk, &d, Policy::Open, None).await;
+    through("carol").await.unwrap();
+}
+
+/// An install past a deployment's cap is refused `429 QUOTA_EXCEEDED` before anything is made
+/// for it, new organization included; raising the cap lets the next one through.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_install_past_a_deployments_cap_makes_nothing() {
+    let c = Cluster::start(3).await;
+    let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let alice_id = account_of(&alice).await;
+    let (carol, _carol_pk) = signed_up(&c, 1, "carol").await;
+    let _ok = alice
+        .packages()
+        .upload(release("com.test.notes", "1.0.0"), None)
+        .await
+        .unwrap();
+    let d = deploy(
+        &alice,
+        &mut alice_pk,
+        "alpha",
+        json!({ "account": alice_id }),
+    )
+    .await;
+    let _ok = offer(
+        &alice,
+        &mut alice_pk,
+        &d,
+        "notes",
+        "com.test.notes",
+        "1.0.0",
+    )
+    .await
+    .unwrap();
+    let ops = c.client(2);
+    ops.use_api_key("ops-secret").await;
+    let path = format!("ops/deployments/{d}/instance-cap");
+    let set_cap = |cap: Value| {
+        let req = calimero_client::Request::new(reqwest::Method::PUT, &path).json(cap);
+        let ops = &ops;
+        async move {
+            ops.transport()
+                .approved(req, None, Some(&harness::operator_sign))
+                .await
+        }
+    };
+    // Once the cluster version that brings it is logged.
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let set = loop {
+        match set_cap(json!({ "total": 1 })).await {
+            Ok(set) => break set,
+            Err(e) if e.code() == Some("FEATURE_NOT_ACTIVE") => {
+                assert!(std::time::Instant::now() < deadline, "{e}");
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            Err(e) => panic!("{e}"),
+        }
+    };
+    assert_eq!(set["cap"], json!({ "total": 1 }), "{set}");
+    assert_eq!(set["instances"], json!(0), "{set}");
+
+    let install = |name: &str| AppCreateRequest {
+        name: Some(name.to_owned()),
+        deployment: Some(d.clone()),
+        package: Some("com.test.notes".to_owned()),
+        new_org: Some(calimero_client::types::AppCreateRequestNewOrg {
+            name: name.to_owned(),
+        }),
+        ..AppCreateRequest::default()
+    };
+    // No caller marks an instance as a unit's member, which the cap does not count.
+    let marked = carol
+        .apps()
+        .create(AppCreateRequest {
+            metadata: Some(json!({ "unit": { "of": "x", "as": "y" } })),
+            ..install("marked")
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(marked.code(), Some("BAD_REQUEST"), "{marked}");
+    // An install refused after its place was held gives the place back: it does not hold
+    // the deployment full until the place expires.
+    let broken = carol
+        .apps()
+        .create(AppCreateRequest {
+            org: Some("nope".to_owned()),
+            ..install("broken")
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(broken.code(), Some("BAD_REQUEST"), "{broken}");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let _first = loop {
+        match carol.apps().create(install("first")).await {
+            Ok(made) => break made,
+            Err(e) if e.code() == Some("QUOTA_EXCEEDED") => {
+                assert!(std::time::Instant::now() < deadline, "{e}");
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            Err(e) => panic!("{e}"),
+        }
+    };
+    let orgs = carol.auth().me().await.map(wire).unwrap()["orgs"].clone();
+    let apps = carol
+        .apps()
+        .list(None, None, None, None)
+        .await
+        .map(wire)
+        .unwrap();
+
+    let refused = carol.apps().create(install("second")).await.unwrap_err();
+    assert_eq!(refused.code(), Some("QUOTA_EXCEEDED"), "{refused}");
+    assert!(
+        matches!(refused, calimero_client::Error::Api { status: 429, .. }),
+        "{refused}"
+    );
+    let sheet = carol
+        .transport()
+        .json(
+            calimero_client::Request::new(reqwest::Method::POST, "consent/requests").json(json!({
+                "kind": "install",
+                "returnTo": "http://localhost:3000/",
+                "subject": {
+                    "package": "com.test.notes",
+                    "deployment": d,
+                    "name": "third",
+                    "newOrg": { "name": "third" },
+                },
+            })),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(sheet.code(), Some("QUOTA_EXCEEDED"), "{sheet}");
+    assert_eq!(
+        carol.auth().me().await.map(wire).unwrap()["orgs"],
+        orgs,
+        "a refused install made an organization"
+    );
+    assert_eq!(
+        carol
+            .apps()
+            .list(None, None, None, None)
+            .await
+            .map(wire)
+            .unwrap(),
+        apps
+    );
+
+    let read = ops
+        .transport()
+        .json(calimero_client::Request::new(reqwest::Method::GET, &path))
+        .await
+        .unwrap();
+    assert_eq!(read["instances"], json!(1), "{read}");
+    let _raised = set_cap(json!({ "total": 2, "perMinute": 10 }))
+        .await
+        .unwrap();
+    let _second = carol.apps().create(install("second")).await.unwrap();
+    let read = set_cap(json!({})).await.unwrap();
+    assert_eq!(read["cap"], json!({}), "{read}");
+    assert_eq!(read["instances"], json!(2), "{read}");
 }

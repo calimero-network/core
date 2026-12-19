@@ -20,11 +20,14 @@ import okio.Buffer
 import okio.Source
 import okio.Timeout
 import okio.buffer
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+
+private val COOKIE = "7." + "ab".repeat(32)
 
 /** Port of mero-js `src/sealed/sealed.test.ts`, pinned to core's published vectors. */
 class SealedTransportTest {
@@ -213,6 +216,60 @@ class SealedTransportTest {
         assertNull(resendOf(node.requests[3].first))
     }
 
+    private fun JsonObject.text(key: String) = getValue(key).jsonPrimitive.content
+
+    private fun JsonObject.headerCount() = getValue("headers").jsonArray.size
+
+    private fun paths(node: StandInNode) = node.requests.map { it.first.text("path") }
+
+    @Test
+    fun `renews a session from inside itself without another handshake`() {
+        val node = StandInNode { _, _ -> ok() }
+        // A 60 s session is due for renewal as soon as it opens, so its second request renews it.
+        node.lifetimeSecs = 60
+        val sealed = SealedTransport(base, node.transportKey, FakeNet(node::handle).client)
+
+        repeat(3) { get(sealed.client, "/admin-api/health").close() }
+
+        val health = "/admin-api/health"
+        assertEquals(listOf(health, RENEW_PATH, health, RENEW_PATH, health), paths(node))
+        assertEquals("POST", node.requests[1].first.text("method"))
+        assertEquals(0, node.requests[1].first.headerCount())
+        assertEquals(1, node.handshakes)
+    }
+
+    @Test
+    fun `falls back to the anonymous handshake when the renewal is refused`() {
+        val node = StandInNode { _, _ -> ok("\"fine\"") }
+        node.refusesRenewal = true
+        node.lifetimeSecs = 60
+        val sealed = SealedTransport(base, node.transportKey, FakeNet(node::handle).client)
+
+        get(sealed.client, "/admin-api/health").close()
+        val response = get(sealed.client, "/admin-api/health")
+
+        assertEquals("\"fine\"", response.body!!.string())
+        val health = "/admin-api/health"
+        assertEquals(listOf(health, RENEW_PATH, health), paths(node))
+        assertEquals(2, node.handshakes)
+    }
+
+    @Test
+    fun `falls back to the anonymous handshake when the renewal reply is garbage`() {
+        val node = StandInNode { _, _ -> ok("\"fine\"") }
+        node.garbageRenewal = true
+        node.lifetimeSecs = 60
+        val sealed = SealedTransport(base, node.transportKey, FakeNet(node::handle).client)
+
+        get(sealed.client, "/admin-api/health").close()
+        val response = get(sealed.client, "/admin-api/health")
+
+        assertEquals("\"fine\"", response.body!!.string())
+        val health = "/admin-api/health"
+        assertEquals(listOf(health, RENEW_PATH, health), paths(node))
+        assertEquals(2, node.handshakes)
+    }
+
     @Test
     fun `does not send a request again once its session may have lapsed`() {
         val node = StandInNode { _, _ -> ok() }
@@ -305,6 +362,58 @@ class SealedTransportTest {
     }
 
     @Test
+    fun `answers a handshake cookie by sending the same handshake again with it`() {
+        val node = StandInNode { _, _ -> ok() }
+        node.handshakeCookie = COOKIE
+        val net = FakeNet(node::handle)
+        val sealed = SealedTransport(base, node.transportKey, net.client)
+
+        get(sealed.client, "/admin-api/health").use { assertEquals(200, it.code) }
+
+        assertEquals(listOf(null, COOKIE), node.handshakeCookies.toList())
+        assertArrayEquals(net.bodies[0], net.bodies[1])
+        assertEquals(listOf("$base$HANDSHAKE_PATH", "$base$HANDSHAKE_PATH", "$base$SEALED_PATH"), net.requests.toList())
+    }
+
+    @Test
+    fun `falls to the busy retry when the node refuses the cookie resend`() {
+        val node = StandInNode { _, _ -> ok() }
+        node.handshakeCookie = COOKIE
+        node.refuseCookieResend = true
+        val net = FakeNet(node::handle)
+        val sealed = SealedTransport(base, node.transportKey, net.client)
+
+        get(sealed.client, "/admin-api/health").use { assertEquals(200, it.code) }
+
+        assertEquals(listOf(null, COOKIE, null), node.handshakeCookies.toList())
+        assertFalse(net.bodies[0].contentEquals(net.bodies[2]))
+        assertEquals(1, node.handshakes)
+    }
+
+    @Test
+    fun `never echoes a cookie of the wrong shape`() {
+        for (bad in listOf("opaque-cookie", "12." + "A".repeat(64), "1".repeat(21) + "." + "a".repeat(64))) {
+            val node = StandInNode { _, _ -> ok() }
+            node.handshakeCookie = bad
+            val sealed = SealedTransport(base, node.transportKey, FakeNet(node::handle).client)
+
+            get(sealed.client, "/admin-api/health").use { assertEquals(200, it.code) }
+
+            assertEquals(listOf<String?>(null, null), node.handshakeCookies.toList())
+        }
+    }
+
+    @Test
+    fun `sends no cookie header when the node sent none`() {
+        val node = StandInNode { _, _ -> ok() }
+        val sealed = SealedTransport(base, node.transportKey, FakeNet(node::handle).client)
+
+        get(sealed.client, "/admin-api/health").use { assertEquals(200, it.code) }
+
+        assertEquals(listOf<String?>(null), node.handshakeCookies.toList())
+    }
+
+    @Test
     fun `reports a 404 at the handshake without trying another path`() {
         // A node from before 1.0.0-rc.25 serves no /sealed/handshake; it is not supported.
         val net = FakeNet { request, _ -> FakeNet.respond(request, 404, "Not Found", "text/plain") }
@@ -370,6 +479,39 @@ class SealedTransportTest {
             val sealed = SealedTransport(base, transportKey, net.client)
             assertRefuses("") { get(sealed.client, "/admin-api/health") }
             assertEquals("$status", listOf("$base$HANDSHAKE_PATH"), net.requests.toList())
+        }
+    }
+
+    @Test
+    fun `attests again when a restarted node refuses in either envelope`() {
+        for (legacy in listOf(false, true)) {
+            val node = StandInNode { _, _ -> ok("\"fine\"") }
+            node.legacyRefusals = legacy
+            var attested = 0
+            val sealed =
+                SealedTransport(base, FakeNet(node::handle).client) {
+                    attested += 1
+                    node.transportKey
+                }
+            get(sealed.client, "/admin-api/health").close()
+            node.restart()
+            assertEquals("legacy=$legacy", "\"fine\"", get(sealed.client, "/admin-api/health").body!!.string())
+            assertEquals("legacy=$legacy", 2, attested)
+        }
+    }
+
+    @Test
+    fun `reads a refusal in either envelope as the same exception`() {
+        for (legacy in listOf(false, true)) {
+            val stale = FakeNet { request, _ -> refusal(request, 409, "stale_transport_key", legacy) }
+            val fixed = SealedTransport(base, transportKey, stale.client)
+            val error = runCatching { get(fixed.client, "/admin-api/health") }.exceptionOrNull()
+            assertTrue("legacy=$legacy: $error", error is StaleTransportKeyException)
+
+            val malformed = FakeNet { request, _ -> refusal(request, 400, "malformed", legacy) }
+            val refused = SealedTransport(base, transportKey, malformed.client)
+            val refusal = assertRefuses("Sealed request refused: malformed") { get(refused.client, "/admin-api/health") }
+            assertEquals("legacy=$legacy", "malformed", (refusal as SealedTransportException).code)
         }
     }
 

@@ -31,6 +31,9 @@ use crate::{
 /// checked, and the manifest must appear within it or the archive is refused.
 const MAX_MANIFEST_SCAN_BYTES: u64 = 8 * 1024 * 1024;
 
+/// The longest package name, in bytes: a list cursor keyed by it stays under its cap.
+pub const MAX_PACKAGE_NAME_BYTES: usize = 255;
+
 /// How far any one archive walk may decompress. Every read walks the whole
 /// archive, so this bounds a bundle's total decompressed size.
 pub const MAX_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024;
@@ -198,6 +201,9 @@ fn validate_manifest(manifest: &BundleManifest, runtime_version: &Version) -> ey
     }
     if manifest.app_version.is_empty() {
         bail!("bundle manifest 'appVersion' field is empty");
+    }
+    if manifest.package.len() > MAX_PACKAGE_NAME_BYTES {
+        bail!("bundle manifest 'package' is longer than {MAX_PACKAGE_NAME_BYTES} bytes");
     }
     validate_path_component(&manifest.package, "package")?;
     validate_path_component(&manifest.app_version, "appVersion")?;

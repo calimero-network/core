@@ -8,6 +8,7 @@ from ..types import UNSET, Unset
 
 from ..models.sign_up_invite_list_run_by import SignUpInviteListRunBy
 from typing import cast
+from typing import cast, Union
 
 if TYPE_CHECKING:
     from ..models.sign_up_state import SignUpState
@@ -24,14 +25,18 @@ class SignUpInviteList:
 
         Attributes:
             sign_up (SignUpState): The sign-up policy and what it implies: whether organization invites and cluster sign-up
-                invites admit a new account, and whether one is required.
+                invites admit a new account, and whether one is required. `deploymentRequired` (`deployments` only, left out
+                otherwise): a sign-up names a deployment whose sign-up setting admits it (`register/begin { deployment }`), or
+                carries an invite.
             run_by (SignUpInviteListRunBy):
-            invites (list['SignUpInvite']):
+            items (list['SignUpInvite']):
+            next_ (Union[None, str]):
     """
 
     sign_up: "SignUpState"
     run_by: SignUpInviteListRunBy
-    invites: list["SignUpInvite"]
+    items: list["SignUpInvite"]
+    next_: Union[None, str]
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -42,10 +47,13 @@ class SignUpInviteList:
 
         run_by = self.run_by.value
 
-        invites = []
-        for invites_item_data in self.invites:
-            invites_item = invites_item_data.to_dict()
-            invites.append(invites_item)
+        items = []
+        for items_item_data in self.items:
+            items_item = items_item_data.to_dict()
+            items.append(items_item)
+
+        next_: Union[None, str]
+        next_ = self.next_
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
@@ -53,7 +61,8 @@ class SignUpInviteList:
             {
                 "signUp": sign_up,
                 "runBy": run_by,
-                "invites": invites,
+                "items": items,
+                "next": next_,
             }
         )
 
@@ -69,17 +78,25 @@ class SignUpInviteList:
 
         run_by = SignUpInviteListRunBy(d.pop("runBy"))
 
-        invites = []
-        _invites = d.pop("invites")
-        for invites_item_data in _invites:
-            invites_item = SignUpInvite.from_dict(invites_item_data)
+        items = []
+        _items = d.pop("items")
+        for items_item_data in _items:
+            items_item = SignUpInvite.from_dict(items_item_data)
 
-            invites.append(invites_item)
+            items.append(items_item)
+
+        def _parse_next_(data: object) -> Union[None, str]:
+            if data is None:
+                return data
+            return cast(Union[None, str], data)
+
+        next_ = _parse_next_(d.pop("next"))
 
         sign_up_invite_list = cls(
             sign_up=sign_up,
             run_by=run_by,
-            invites=invites,
+            items=items,
+            next_=next_,
         )
 
         sign_up_invite_list.additional_properties = d

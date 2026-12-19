@@ -8,24 +8,25 @@
 
 use std::sync::Arc;
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use axum::Json;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tracing::{debug, info};
 
-use super::{consent, holder, operator, ApiResult, ConfirmBody};
+use super::command_time;
+use super::{consent, holder, operator, ApiResult, ConfirmBody, PageQuery};
 use crate::app_host::label;
 use crate::error::ApiError;
 use crate::node::Node;
+use crate::origin_proof;
 use crate::origins::{
     add_args, covers_cluster, new_registration, origin_host, origin_json, resolve_rp_id,
     served_host, within, INSTANCE_HOLDS_ORIGIN, MAX_ORIGINS_PER_PACKAGE, MAX_SERVED_ORIGINS,
     MAX_SERVED_ORIGINS_PER_PACKAGE,
 };
 use crate::system::SystemCmd;
-use crate::types::now_secs;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -68,7 +69,7 @@ async fn managed(node: &Node, account: &str, package: &str) -> Result<(), ApiErr
         }
         if s.package_used(package, account, false).is_some() {
             return Err(ApiError::forbidden(
-                "only the package's manager handles its origins: its publisher's MANAGE_APPLICATION holders, or whoever installed it first",
+                "only the package's manager handles its origins: its publisher's MANAGE_PACKAGE holders, or whoever installed it first",
             ));
         }
         Err(ApiError::not_found("no such package"))
@@ -80,22 +81,32 @@ pub(super) async fn list(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path(package): Path<String>,
+    Query(q): Query<PageQuery>,
 ) -> ApiResult {
+    let (limit, after) = (q.limit()?, q.after()?);
     let account = holder(&node, &headers).await?.account()?;
     managed(&node, &account, &package).await?;
-    let origins: Vec<crate::origins::OriginView> = node.sys(|s| {
+    let mut origins: Vec<crate::origins::OriginView> = node.sys(|s| {
         s.origins_of(&package)
             .map(|(origin, o)| origin_json(origin, o))
             .collect()
     });
-    Ok(Json(json!(OriginList { package, origins })))
+    origins.sort_by(|a, b| a.origin.cmp(&b.origin));
+    let (items, next) =
+        crate::report::page_of(origins, after.as_deref(), limit, |o| o.origin.clone());
+    Ok(Json(json!(OriginList {
+        package,
+        items,
+        next
+    })))
 }
 
 /// `GET /package-origins/{package}`: the origins registered for a package.
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct OriginList {
     package: String,
-    origins: Vec<crate::origins::OriginView>,
+    items: Vec<crate::origins::OriginView>,
+    next: Option<String>,
 }
 
 /// Register an origin for `package`, with the manager's passkey assertion
@@ -116,7 +127,7 @@ pub(super) async fn add(
     }
     managed(&node, &account, &package).await?;
     let served = body.served;
-    node.sys(|s| {
+    let new = node.sys(|s| {
         match s.packages.package_origins.get(&origin) {
             Some(o) if o.package != package => {
                 return Err(taken("another package or app registered that origin"))
@@ -129,7 +140,7 @@ pub(super) async fn add(
                     "that origin is registered with the other `served`; remove it first",
                 ))
             }
-            Some(_) => return Ok(()),
+            Some(_) => return Ok(false),
             None => {}
         }
         if s.origins_of(&package).count() >= MAX_ORIGINS_PER_PACKAGE {
@@ -165,8 +176,11 @@ pub(super) async fn add(
                 "this cluster holds as many origins as it takes",
             ));
         }
-        Ok(())
+        Ok(true)
     })?;
+    if new {
+        proven(&node, &origin, &format!("package:{package}")).await?;
+    }
     if served {
         // No node that would read the record without `served`, and so hold
         // other state than the rest, may be in the cluster.
@@ -190,7 +204,7 @@ pub(super) async fn add(
             served,
             registration,
             actor: account.clone(),
-            at: now_secs(),
+            at: command_time(&node),
             consent,
         })
         .await?;
@@ -198,6 +212,17 @@ pub(super) async fn add(
     info!(%package, %origin, %rp_id, served, "registered an origin for a package");
     debug!(%package, %origin, %account, "the origin's registrant");
     Ok(Json(out))
+}
+
+/// Refuse unless `origin`'s domain names `subject` in a TXT record (a node with no `origin_dns`
+/// asks none). `internal/system` proposals come from attested nodes and skip this edge check.
+pub(super) async fn proven(node: &Node, origin: &str, subject: &str) -> Result<(), ApiError> {
+    let Some(dns) = &node.config.origin_dns else {
+        return Ok(());
+    };
+    dns.verify(origin, subject)
+        .await
+        .map_err(|why| origin_proof::refusal(&why, origin, subject))
 }
 
 /// The rp-id `origin` is registered with: `rp_id`, or the origin's host. Refused: an
@@ -285,8 +310,10 @@ fn served_fits(node: &Node, origin: &str) -> Result<(), ApiError> {
 pub(super) async fn ops_served(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
+    Query(q): Query<PageQuery>,
 ) -> ApiResult<Json<ServedOrigins>> {
     operator(&node, &headers)?;
+    let (limit, after) = (q.limit()?, q.after()?);
     let fresh = node.sys_fresh().await;
     let served: Vec<ServedOrigin> = node.sys(|s| {
         s.packages
@@ -303,10 +330,9 @@ pub(super) async fn ops_served(
             })
             .collect()
     });
-    Ok(Json(ServedOrigins {
-        fresh,
-        origins: served,
-    }))
+    let (items, next) =
+        crate::report::page_of(served, after.as_deref(), limit, |o| o.origin.clone());
+    Ok(Json(ServedOrigins { fresh, items, next }))
 }
 
 /// Remove an origin of `package`, with the manager's passkey assertion over
@@ -360,7 +386,8 @@ pub(super) async fn remove(
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct ServedOrigins {
     fresh: bool,
-    origins: Vec<ServedOrigin>,
+    items: Vec<ServedOrigin>,
+    next: Option<String>,
 }
 
 /// An origin the operator serves a package's frontend on.

@@ -3,13 +3,13 @@ version = "0.0.0" # managed by cargo-workspaces; see RELEASING.md
 authors = ["Calimero Limited <info@calimero.network>"]
 edition = "2021"
 repository = "https://github.com/calimero-network/core"
-license = "MIT OR Apache-2.0"
+license = "Apache-2.0"
 description = "Core Calimero infrastructure and tools"
 
 # Update workspace metadata (see RELEASING.md, "How a release is cut", for versioning and release)
 [workspace.metadata.workspaces]
 # Shared version of all public crates; bump this when cutting a release.
-version = "1.0.0-rc.45"
+version = "1.0.0-rc.47"
 exclude = [
     "./crates/git-hooks",
     "./crates/build-utils",
@@ -94,6 +94,7 @@ hex = "0.4.3"
 hpke = { version = "0.13", default-features = false, features = ["alloc", "x25519"] }
 html5ever = "0.40"
 http = "1"
+hickory-resolver = "0.26.4"
 http-body = "1.0.1"
 # A persistent ordered map: a component's state, shared by structure with the runs reading it.
 imbl = "7.0.2"
@@ -114,7 +115,7 @@ ring = "0.17.8"
 rocksdb = { version = "0.25.0", default-features = false, features = ["bindgen-runtime", "lz4", "zstd"] }
 semver = "1.0.22"
 serde = "1.0.196"
-serde_json = "1.0.113"
+serde_json = "1.0.157"
 serde_norway = "0.9.42"
 serde_path_to_error = "0.1.20"
 serde_json_canonicalizer = "0.4.1"
@@ -138,12 +139,12 @@ tower-http = "0.7.0"
 tracing = "0.1.37"
 tracing-subscriber = "0.3.17"
 trybuild = "1.0"
-url = "2.5.2"
+url = "2.5.9"
 # Trial only (review finding E7): a test generates one route group's OpenAPI paths from
 # its handlers and types and compares them with the hand-written registry.
 utoipa = { version = "6.0.0", default-features = false, features = ["macros"] }
-wasmtime = { version = "51.0.1", default-features = false }
-wasmtime-wasi = { version = "51.0.1", default-features = false }
+wasmtime = { version = "51.0.2", default-features = false }
+wasmtime-wasi = { version = "51.0.2", default-features = false }
 wasmparser = "0.263"
 wat = "1.263.0"
 wit-bindgen = "0.63.0"

@@ -16,7 +16,7 @@ trust: quote genuine (or an allowed mock), report data =
 A real quote also needs a measurement policy (`Measurements`): `None` (the default)
 refuses every real quote, `Pinned` checks fixed allowlists, `Release` fetches the
 Sigstore-verified `published-mrtds.json` of the release the node names and requires a
-matching allowed profile; then `policy_valid` (TCB status, debug TD, app-hash binding).
+matching allowed profile; then `policy_valid` (TCB status, debug TD, app-hash binding). The TCB list is the release profile's signed `allowed_tcb_statuses` (`["uptodate"]` or `["uptodate","outofdate"]`, any other shape refused), else `UpToDate` and `OutOfDate` (`effective_tcb_statuses`); `Revoked` never passes. mero-js, mero-kotlin and mero-swift default the same.
 mero-js `src/runtime/attestation.ts` implements the same check; change both or neither.
 Node-only helpers beside it (no client or mero-js counterpart): `configured_min_release`
 refuses a node's `--peer-min-release` below `DEFAULT_MIN_RELEASE`, and `check_own_profile` /
@@ -65,7 +65,7 @@ its cluster still runs such a node, and a client never takes it
 
 `verify_job_key` (`purpose=jobs`, a job node's attestation, `AttestationDoc::job_key`,
 absent from every other document) shares `verify_report`: report data =
-`nonce || SHA-256("calimero.tee-attest.job-key.v1" || x25519 transport key || ed25519 job key || release || cluster || node id)`
+`nonce || SHA-256("calimero.tee-attest.job-key.v2" || x25519 transport key || ed25519 job key || release || cluster || node id || cluster identity || slots u32 BE)`
 (text length-prefixed), so swapping any of them breaks it. It answers `(transport_key, job_key)`; the leader checks a job node with it, and
 a caller verifying a job receipt checks each job key it names (via `job_run_attestation`) (mero-js `jobKeyBinding` mirrors the binding).
 
@@ -109,6 +109,8 @@ restart keeps its key, and a stopped node's sessions verify on the others
 (node `AGENTS.md`, "Sessions are node-signed"). Test:
 `a_removed_nodes_sessions_are_refused` (node `tests/it/cluster/sessions.rs`).
 
+A node under load answers a handshake `503 busy` with `x-calimero-handshake-cookie`: the client sends the same handshake again at once, once, with it
+(`calimero_sealed::client`, `send_handshake`; test `a_client_answers_a_cookie_at_once`), and a cookie of the wrong shape is not echoed; only a resend that is refused too goes on to the retries below.
 A sealed handshake the node refuses `busy` (its rate of new sessions,
 merod's `--sealed-handshakes-per-second`) is tried again up to five times, after
 the longer of the `Retry-After` it names and a backoff doubling from 1 s to 4 s, plus up
@@ -171,7 +173,7 @@ It refuses an id the answer does not name, and against a node of a release witho
 `verify_signed_job_receipt` answers the receipt parsed from the canonical bytes it verified: JCS writes every number as an f64, so a number past 2^53 has two spellings that verify, and only the canonical one was signed.
 Version 2 also proves each run's report: `verify_job_runs` requires each run to be one of the job's own (`<job>:t<tick>` or `<job>:s<tick>.<index>`), listed once in start order, rebuilds the message the job signed (`report_message`, the one encoder; the node's `job_wire::report_message` calls it) from the proof and its `job` evidence (result hash, message, each output's segment hashes, the log), checks its SHA-256 against `reportSha256` and the job key's Ed25519 signature over it (strict), and refuses a leader-ended proof (`failed:` one of `LEADER_FAIL_REASONS`, or `cancelled` without a report) that names a report, outputs or usage; an outcome in neither list is refused.
 Each job key is then held to `jobAttestations[key]` (`job_run_attestation`): the job node's `purpose=jobs` quote the leader admitted it on, checked with `verify_job_key` under this client's policy and required to name that key, the proof's node, the cluster the caller attested and the receipt's cluster identity. Without the attestation a job signature proves only what the replica already signed.
-What a job signed is proven this way; the rest (a leader-ended run's node and key, the delivered files, the usage in all and the end state) is the signing replica's word, and a job quote is judged under today's policy, so a platform whose TCB has since fallen out of date fails it.
+What a job signed is proven this way; the rest (a leader-ended run's node and key, the delivered files, the usage in all and the end state) is the signing replica's word, and a job quote is judged under today's policy, so a platform whose TCB has since become `Revoked`, or `OutOfDate` under a release that lists `["uptodate"]`, fails it.
 A receipt of version 1 (the default answer) or a proof written before job evidence existed is refused where a caller asks for version 2, never passed. mero-js `src/client/receipts.ts` implements the same checks; change both or neither.
 Core owns the vectors every SDK tests that against (mero-js, mero-kotlin, mero-swift and mero-py read `tests/fixtures/receipt-vectors.json` in place, and a refused job receipt is stored as its edits to the accepted answer, `[pointer, value]` sets and `[pointer]` removals, with a re-signed case carrying its new signature): `tests/receipt_vectors.rs` builds `tests/fixtures/receipt-vectors.json` from these functions and fails while the file differs; `UPDATE_RECEIPT_VECTORS=1 cargo test -p calimero-client --test receipt_vectors` rewrites it.
 The same holds for streamed views: `tests/stream_vectors.rs` builds `tests/fixtures/stream-vectors.json` (valid, bad segment hash, bad trailer, truncated, ...) and `UPDATE_STREAM_VECTORS=1 cargo test -p calimero-client --test stream_vectors` rewrites it; mero-js's `viewStream` reads the same file.

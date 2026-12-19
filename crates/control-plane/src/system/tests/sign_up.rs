@@ -3,8 +3,9 @@
 use serde_json::json;
 
 use super::super::{
-    Governance, Rejection, RejectionKind, SignUp, SignUpInvite, SignUpRedemption, SystemCmd,
-    SystemMachine, SystemState, OPERATOR, SIGN_UP_PREFIX,
+    DeploymentSignUp, DeploymentSignUpPolicy, Governance, Rejection, RejectionKind, SignUp,
+    SignUpInvite, SignUpRedemption, SystemCmd, SystemMachine, SystemState, OPERATOR,
+    SIGN_UP_PREFIX,
 };
 use super::{account_with, operator_signed};
 
@@ -391,4 +392,457 @@ fn an_invited_account_records_its_invite_for_the_unbind() {
         m.state.orgs.unbinding.is_empty(),
         "a cluster invite has no entry"
     );
+}
+
+// Sign-up through a deployment: its own setting judges what comes through it, where the
+// account applies.
+
+/// `id`'s account through `deployment`, taken at `at`, with its passkey's consent over the
+/// account (the deployment among it).
+fn through(id: &str, deployment: Option<&str>, at: u64) -> SystemCmd {
+    through_invited(id, deployment, None, at)
+}
+
+/// [`through`], presenting invite `token` (signed for `id` at `at`).
+fn through_invited(id: &str, deployment: Option<&str>, token: Option<&str>, at: u64) -> SystemCmd {
+    through_from(id, deployment, None, token, at)
+}
+
+/// [`through_invited`], its passkey held to `site` (`None`: the cluster's own).
+fn through_from(
+    id: &str,
+    deployment: Option<&str>,
+    site: Option<&str>,
+    token: Option<&str>,
+    at: u64,
+) -> SystemCmd {
+    let mut pk =
+        calimero_identity::testing::SoftAuthenticator::new("localhost", "http://localhost:3000");
+    let SystemCmd::CreateAccount { mut account, .. } = account_with(id, &mut pk) else {
+        unreachable!()
+    };
+    account.deployment = deployment.map(str::to_owned);
+    if let (Some(site), Some(passkey)) = (site, account.passkeys.first()) {
+        let _prev = account
+            .passkey_sites
+            .insert(passkey.id.clone(), site.to_owned());
+    }
+    let args = super::super::account_args(&account, None);
+    SystemCmd::CreateAccount {
+        at,
+        consent: super::consent(&mut pk, &format!("account:{id}"), "__create_account", &args),
+        account,
+        invite: token.map(|t| SignUpRedemption {
+            invite_key: crate::proof::invite_key(t),
+            now: at,
+            signature: crate::proof::sign_invite_redeem(t, id, at),
+        }),
+        refresh: None,
+    }
+}
+
+/// Deployment `id` of alice's, with `sign_up` as its setting (`None`: the defaults).
+fn deployment(m: &mut SystemMachine, id: &str, sign_up: Option<DeploymentSignUp>) {
+    let mut d: super::super::Deployment = serde_json::from_value(json!({
+        "id": id, "name": id, "owner": { "account": "alice" }, "apps": {},
+        "createdBy": "alice", "createdAt": 0
+    }))
+    .unwrap();
+    d.sign_up = sign_up;
+    let _prev = m.state.deployments.records.insert(id.into(), d);
+}
+
+fn setting(policy: DeploymentSignUpPolicy, per_minute: u32, total: u64) -> DeploymentSignUp {
+    DeploymentSignUp {
+        policy,
+        per_minute,
+        total,
+    }
+}
+
+/// A deployment that takes no new accounts refuses every sign-up through it and leaves no
+/// account or count behind; a deployment the cluster does not have admits no one.
+#[test]
+fn a_none_deployment_refuses_sign_up_through_it() {
+    let mut m = machine(SignUp::Open);
+    deployment(
+        &mut m,
+        "shut",
+        Some(setting(DeploymentSignUpPolicy::None, 10, 100)),
+    );
+    let e = m.run(through("a", Some("shut"), 60)).unwrap_err();
+    assert_eq!(e.kind(), RejectionKind::SignUpRefused, "{e}");
+    assert!(e.message().contains("takes no new accounts"), "{e}");
+    let e = m.run(through("c", Some("gone"), 60)).unwrap_err();
+    assert_eq!(e.kind(), RejectionKind::SignUpRefused, "{e}");
+    assert!(m.state.accounts.records.is_empty());
+    assert!(m.state.sign_up.deployments.is_empty());
+    // On an open cluster, a sign-up through no deployment is the cluster policy's alone.
+    let _ok = m.run(through("d", None, 60)).unwrap();
+}
+
+/// Past its allowance in a minute a deployment refuses (`429 QUOTA_EXCEEDED`) while another still
+/// signs people up; the next minute it takes them again.
+#[test]
+fn past_its_allowance_a_deployment_refuses_while_another_still_signs_people_up() {
+    let mut m = machine(SignUp::Open);
+    deployment(
+        &mut m,
+        "busy",
+        Some(setting(DeploymentSignUpPolicy::Open, 2, 100)),
+    );
+    deployment(&mut m, "calm", None);
+    // Minute 1 (60..120): two through `busy`, then a refusal.
+    let _ok = m.run(through("a", Some("busy"), 60)).unwrap();
+    let _ok = m.run(through("b", Some("busy"), 119)).unwrap();
+    let e = m.run(through("c", Some("busy"), 100)).unwrap_err();
+    assert_eq!(e.kind(), RejectionKind::QuotaExceeded, "{e}");
+    assert!(!m.state.accounts.records.contains_key("c"));
+    // An earlier time counts in the minute already counted: no fresh allowance.
+    let _e = m.run(through("c", Some("busy"), 0)).unwrap_err();
+    // Another deployment, in the same minute.
+    let _ok = m.run(through("d", Some("calm"), 100)).unwrap();
+    assert_eq!(
+        m.state
+            .accounts
+            .records
+            .get("d")
+            .unwrap()
+            .deployment
+            .as_deref(),
+        Some("calm")
+    );
+    // The next minute.
+    let _ok = m.run(through("c", Some("busy"), 120)).unwrap();
+    let made = &m.state.sign_up.deployments["busy"];
+    assert_eq!((made.total, made.minute, made.in_minute), (3, 2, 1));
+}
+
+/// The allowance is the cluster's: how many nodes it has does not change how many sign-ups
+/// the log admits in a minute.
+#[test]
+fn the_allowance_is_the_clusters_whatever_its_node_count() {
+    let mut m = machine(SignUp::Open);
+    super::register(&mut m, 1, "replica");
+    super::register(&mut m, 2, "replica");
+    super::register(&mut m, 3, "job");
+    deployment(
+        &mut m,
+        "busy",
+        Some(setting(DeploymentSignUpPolicy::Open, 1, 100)),
+    );
+    let _ok = m.run(through("a", Some("busy"), 60)).unwrap();
+    let e = m.run(through("b", Some("busy"), 60)).unwrap_err();
+    assert_eq!(e.kind(), RejectionKind::QuotaExceeded, "{e}");
+    super::register(&mut m, 4, "replica");
+    let e = m.run(through("b", Some("busy"), 61)).unwrap_err();
+    assert_eq!(e.kind(), RejectionKind::QuotaExceeded, "{e}");
+    let _ok = m.run(through("b", Some("busy"), 120)).unwrap();
+    let e = m.run(through("c", Some("busy"), 120)).unwrap_err();
+    assert_eq!(e.kind(), RejectionKind::QuotaExceeded, "{e}");
+}
+
+/// Past its total a deployment refuses for good, whatever the minute; a lowered total
+/// counts the accounts made through it already.
+#[test]
+fn past_its_total_a_deployment_refuses() {
+    let mut m = machine(SignUp::Open);
+    deployment(
+        &mut m,
+        "d",
+        Some(setting(DeploymentSignUpPolicy::Open, 10, 2)),
+    );
+    let _ok = m.run(through("a", Some("d"), 60)).unwrap();
+    let _ok = m.run(through("b", Some("d"), 600)).unwrap();
+    let e = m.run(through("c", Some("d"), 6_000)).unwrap_err();
+    assert_eq!(e.kind(), RejectionKind::QuotaExceeded, "{e}");
+    assert!(
+        e.message().contains("sign-ups through this deployment"),
+        "{e}"
+    );
+    assert_eq!(m.state.sign_up.deployments["d"].total, 2);
+}
+
+/// The cluster's `deployments` policy takes a sign-up through a deployment that allows it,
+/// or an invite as `invite` does; a sign-up through none and with no invite is refused.
+#[test]
+fn the_deployments_policy_refuses_a_sign_up_through_no_deployment() {
+    let mut m = machine(SignUp::Deployments);
+    deployment(
+        &mut m,
+        "d",
+        Some(setting(DeploymentSignUpPolicy::Open, 10, 100)),
+    );
+    let e = m.run(through("a", None, 60)).unwrap_err();
+    assert_eq!(e.kind(), RejectionKind::SignUpRefused, "{e}");
+    assert!(e.message().contains("through a deployment"), "{e}");
+    assert!(m.state.accounts.records.is_empty());
+    let _ok = m.run(through("a", Some("d"), 60)).unwrap();
+    org_invite(&mut m, "inv_org");
+    let _ok = m.run(signing_up("b", Some("inv_org"), 10)).unwrap();
+    // The policy reads and writes as `deployments`.
+    let v = serde_json::to_value(m.state.governance()).unwrap();
+    assert_eq!(v["signUp"], "deployments");
+}
+
+/// An account made before records no deployment, reads and writes as it did, and keeps
+/// working whatever the deployments' settings: they judge only a new sign-up.
+#[test]
+fn accounts_from_before_name_no_deployment() {
+    let old = json!({ "accountId": "old", "name": "old", "createdAt": 0, "passkeys": [],
+        "passkeyLabels": {}, "aliases": {} });
+    let account: crate::types::Account = serde_json::from_value(old.clone()).unwrap();
+    assert!(account.deployment.is_none());
+    assert_eq!(serde_json::to_value(&account).unwrap(), old);
+    // A deployment from before has no setting, and writes none.
+    let d: super::super::Deployment = serde_json::from_value(json!({
+        "id": "d", "name": "d", "owner": { "account": "alice" }, "apps": {},
+        "createdBy": "alice", "createdAt": 0
+    }))
+    .unwrap();
+    assert!(d.sign_up.is_none());
+    assert!(serde_json::to_value(&d).unwrap().get("signUp").is_none());
+
+    let mut m = machine(SignUp::Open);
+    let _ok = m.run(through("old", None, 60)).unwrap();
+    deployment(
+        &mut m,
+        "shut",
+        Some(setting(DeploymentSignUpPolicy::None, 10, 1)),
+    );
+    let state = serde_json::to_value(&m.state).unwrap();
+    assert!(state.get("deploymentSignUps").is_none(), "{state}");
+    assert!(state["accounts"]["old"].get("deployment").is_none());
+    // The old account still signs in, adds a passkey, and so on: nothing of it is judged
+    // against a deployment.
+    assert!(m
+        .state
+        .accounts
+        .records
+        .get("old")
+        .unwrap()
+        .deployment
+        .is_none());
+}
+
+/// Under the `deployments` policy a deployment opts in: one with no setting takes no one and
+/// writes no count; under `open` the cluster's policy alone judges it.
+#[test]
+fn a_deployment_with_no_setting_takes_no_one_under_the_deployments_policy() {
+    let mut m = machine(SignUp::Deployments);
+    deployment(&mut m, "unset", None);
+    let e = refused(m.run(through("a", Some("unset"), 60)));
+    assert!(e.message().contains("has not opened sign-up"), "{e}");
+    assert!(m.state.accounts.records.is_empty());
+    assert!(m.state.sign_up.deployments.is_empty());
+
+    let mut m = machine(SignUp::Open);
+    deployment(&mut m, "unset", None);
+    let _ok = m.run(through("a", Some("unset"), 60)).unwrap();
+}
+
+/// An invite admits on its own: a sign-up through a deployment that takes no one, never set
+/// its sign-up or used up its total is taken with a valid invite and is not counted.
+#[test]
+fn an_invite_admits_through_any_deployment_and_is_not_counted() {
+    let mut m = machine(SignUp::Deployments);
+    deployment(
+        &mut m,
+        "shut",
+        Some(setting(DeploymentSignUpPolicy::None, 10, 100)),
+    );
+    deployment(&mut m, "unset", None);
+    deployment(
+        &mut m,
+        "full",
+        Some(setting(DeploymentSignUpPolicy::Open, 10, 1)),
+    );
+    let _ok = m.run(through("first", Some("full"), 60)).unwrap();
+    let _e = m.run(through("second", Some("full"), 60)).unwrap_err();
+    org_invite(&mut m, "inv_org");
+    let _ok = m.run(sign_up_invite("sup_many", 10, 1_000)).unwrap();
+    let mut n = 0;
+    for d in ["shut", "unset", "full"] {
+        for token in ["sup_many", "inv_org"] {
+            if token == "inv_org" && d != "full" {
+                continue; // one use
+            }
+            n += 1;
+            let id = format!("a{n}");
+            let _ok = m
+                .run(through_invited(&id, Some(d), Some(token), 60))
+                .unwrap_or_else(|e| panic!("{d} with {token}: {e}"));
+            assert_eq!(
+                m.state
+                    .accounts
+                    .records
+                    .get(&id)
+                    .unwrap()
+                    .deployment
+                    .as_deref(),
+                Some(d)
+            );
+        }
+    }
+    assert_eq!(m.state.sign_up.deployments["full"].total, 1, "not counted");
+    for d in ["shut", "unset"] {
+        assert!(!m.state.sign_up.deployments.contains_key(d), "{d}");
+    }
+}
+
+/// A sign-up stamped behind the minute counted, by however much, counts in that minute: no
+/// stamp restarts the allowance or moves the window back.
+#[test]
+fn a_backdated_sign_up_does_not_restart_the_allowance() {
+    let mut m = machine(SignUp::Open);
+    deployment(
+        &mut m,
+        "d",
+        Some(setting(DeploymentSignUpPolicy::Open, 2, 100)),
+    );
+    let now = 1_000 * 60;
+    let _ok = m.run(through("a", Some("d"), now)).unwrap();
+    let _ok = m.run(through("b", Some("d"), now)).unwrap();
+    for (i, behind) in [60, 3 * 60, 3_600, now].into_iter().enumerate() {
+        let e = m
+            .run(through(&format!("c{i}"), Some("d"), now - behind))
+            .unwrap_err();
+        assert_eq!(
+            e.kind(),
+            RejectionKind::QuotaExceeded,
+            "{behind}s behind: {e}"
+        );
+    }
+    let made = &m.state.sign_up.deployments["d"];
+    assert_eq!((made.minute, made.in_minute), (1_000, 2));
+    let _ok = m.run(through("later", Some("d"), now + 60)).unwrap();
+}
+
+/// A sign-up stamped ahead moves the window to its minute, and the sign-ups after it count in
+/// that window whatever their own stamps say.
+#[test]
+fn a_sign_up_stamped_ahead_moves_the_window_for_the_ones_after_it() {
+    let mut m = machine(SignUp::Open);
+    deployment(
+        &mut m,
+        "d",
+        Some(setting(DeploymentSignUpPolicy::Open, 2, 100)),
+    );
+    let now = 1_000 * 60;
+    let _ok = m.run(through("a", Some("d"), now)).unwrap();
+    let _ok = m.run(through("ahead", Some("d"), now + 86_400)).unwrap();
+    let _ok = m.run(through("ahead2", Some("d"), now + 86_400)).unwrap();
+    let e = m.run(through("b", Some("d"), now + 1)).unwrap_err();
+    assert_eq!(e.kind(), RejectionKind::QuotaExceeded, "{e}");
+}
+
+/// Package `name` signed by `signer`, with one release.
+fn package(m: &mut SystemMachine, name: &str, signer: &str) {
+    let _prev = m.state.packages.records.insert(
+        name.into(),
+        serde_json::from_value(json!({
+            "name": name, "signerId": signer, "owner": "alice",
+            "versions": { "1.0.0": {
+                "version": "1.0.0", "mpk": "00", "mpkSize": 1, "source": "upload",
+                "services": { "": "b1" }, "installedBy": "alice", "installedAt": 0
+            } }
+        }))
+        .unwrap(),
+    );
+}
+
+/// Deployment `id`, open, offering `package`.
+fn offering(m: &mut SystemMachine, id: &str, package: &str) {
+    deployment(m, id, Some(setting(DeploymentSignUpPolicy::Open, 10, 100)));
+    let offer = serde_json::from_value(json!({
+        "package": package, "version": "1.0.0", "addedBy": "alice", "addedAt": 0
+    }))
+    .unwrap();
+    let d = m.state.deployments.records.get_mut(id).unwrap();
+    let _prev = d.apps.insert("app".into(), offer);
+}
+
+/// A sign-up names only a deployment that offers the package of its passkey's site; any other
+/// is refused where the account applies, invited or not, with no account and no count.
+#[test]
+fn a_sign_up_names_only_a_deployment_that_offers_its_sites_package() {
+    use crate::origins::Site;
+    let mut m = machine(SignUp::Open);
+    package(&mut m, "com.a", "did:key:zA");
+    package(&mut m, "com.b", "did:key:zB");
+    offering(&mut m, "da", "com.a");
+    offering(&mut m, "da2", "com.a");
+    offering(&mut m, "db", "com.b");
+    let origin = |package: &str| crate::origins::PackageOrigin {
+        package: package.into(),
+        rp_id: "example.com".into(),
+        added_by: "alice".into(),
+        added_at: 0,
+        served: false,
+        app: None,
+        registration: "r1".into(),
+    };
+    let _prev = m
+        .state
+        .packages
+        .package_origins
+        .insert("https://a.example.com".into(), origin("com.a"));
+    let site = |m: &SystemMachine, package: &str, deployment: Option<&str>| {
+        m.state
+            .served_site(&Site {
+                package: package.into(),
+                deployment: deployment.map(str::to_owned),
+            })
+            .unwrap()
+    };
+    let b_host = site(&m, "com.b", None);
+    let db_host = site(&m, "com.b", Some("db"));
+    let da2_host = site(&m, "com.a", Some("da2"));
+    for (who, from) in [("x1", &b_host), ("x2", &db_host), ("x3", &da2_host)] {
+        let e = m
+            .run(through_from(who, Some("da"), Some(from), None, 60))
+            .unwrap_err();
+        assert_eq!(e.kind(), RejectionKind::SignUpRefused, "{from}: {e}");
+        assert!(
+            e.message().contains(super::super::DEPLOYMENT_NOT_OFFERED),
+            "{e}"
+        );
+    }
+    // Invited, too: the account would record a deployment that is not its app's.
+    let _ok = m
+        .run(sign_up_invite("sup_mismatch_000000", 1, 1_000))
+        .unwrap();
+    let e = m
+        .run(through_from(
+            "x4",
+            Some("da"),
+            Some(&b_host),
+            Some("sup_mismatch_000000"),
+            60,
+        ))
+        .unwrap_err();
+    assert_eq!(e.kind(), RejectionKind::SignUpRefused, "{e}");
+    assert!(m.state.accounts.records.is_empty());
+    assert!(m.state.sign_up.deployments.is_empty());
+
+    let a_host = site(&m, "com.a", None);
+    let da_host = site(&m, "com.a", Some("da"));
+    let registered = crate::origins::origin_site("https://a.example.com", "r1");
+    for (who, from) in [
+        ("a1", Some(&a_host)),
+        ("a2", Some(&da_host)),
+        ("a3", Some(&registered)),
+        ("a4", None),
+    ] {
+        let _ok = m
+            .run(through_from(
+                who,
+                Some("da"),
+                from.map(String::as_str),
+                None,
+                60,
+            ))
+            .unwrap();
+    }
+    assert_eq!(m.state.sign_up.deployments["da"].total, 4);
 }

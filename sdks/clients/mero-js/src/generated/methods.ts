@@ -55,8 +55,8 @@ export function createRoutes(api: RouteClient) {
        * `GET /apps/{app}/egress/bytes/log` (`bytes_egress_log`). **Who:** an account holder (a passkey session not bound to an app's frontend).
        * A `421 WRONG_NODE` moves the client to the next node of the cluster.
        */
-      bytesEgressLog: (args: operations['bytes_egress_log']['parameters']['path'], options?: MethodOptions): Promise<operations['bytes_egress_log']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/apps/{app}/egress/bytes/log","pathParams":["app"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['bytes_egress_log']['responses'][200]['content']['application/json']>,
+      bytesEgressLog: (args: operations['bytes_egress_log']['parameters']['path'] & NonNullable<operations['bytes_egress_log']['parameters']['query']>, options?: MethodOptions): Promise<operations['bytes_egress_log']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/apps/{app}/egress/bytes/log","pathParams":["app"],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['bytes_egress_log']['responses'][200]['content']['application/json']>,
       /**
        * Whether an app allows public file links.
        *
@@ -107,8 +107,8 @@ export function createRoutes(api: RouteClient) {
        * `GET /apps/{app}/delegations` (`app_delegations`). **Who:** signed in (a session or an API key).
        * A `421 WRONG_NODE` moves the client to the next node of the cluster.
        */
-      delegations: (args: operations['app_delegations']['parameters']['path'], options?: MethodOptions): Promise<operations['app_delegations']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/apps/{app}/delegations","pathParams":["app"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['app_delegations']['responses'][200]['content']['application/json']>,
+      delegations: (args: operations['app_delegations']['parameters']['path'] & NonNullable<operations['app_delegations']['parameters']['query']>, options?: MethodOptions): Promise<operations['app_delegations']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/apps/{app}/delegations","pathParams":["app"],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['app_delegations']['responses'][200]['content']['application/json']>,
       /**
        * Delete an app.
        *
@@ -140,8 +140,8 @@ export function createRoutes(api: RouteClient) {
        * `GET /apps/{app}/export/log` (`export_log`). **Who:** an account holder (a passkey session not bound to an app's frontend).
        * A `421 WRONG_NODE` moves the client to the next node of the cluster.
        */
-      exportLog: (args: operations['export_log']['parameters']['path'], options?: MethodOptions): Promise<operations['export_log']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/apps/{app}/export/log","pathParams":["app"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['export_log']['responses'][200]['content']['application/json']>,
+      exportLog: (args: operations['export_log']['parameters']['path'] & NonNullable<operations['export_log']['parameters']['query']>, options?: MethodOptions): Promise<operations['export_log']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/apps/{app}/export/log","pathParams":["app"],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['export_log']['responses'][200]['content']['application/json']>,
       /**
        * Export one file of the app.
        *
@@ -173,8 +173,8 @@ export function createRoutes(api: RouteClient) {
        * `GET /apps/{app}/invites` (`app_invite_list`). **Who:** a passkey session (an API key is refused).
        * A `421 WRONG_NODE` moves the client to the next node of the cluster.
        */
-      inviteList: (args: operations['app_invite_list']['parameters']['path'], options?: MethodOptions): Promise<operations['app_invite_list']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/apps/{app}/invites","pathParams":["app"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['app_invite_list']['responses'][200]['content']['application/json']>,
+      inviteList: (args: operations['app_invite_list']['parameters']['path'] & NonNullable<operations['app_invite_list']['parameters']['query']>, options?: MethodOptions): Promise<operations['app_invite_list']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/apps/{app}/invites","pathParams":["app"],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['app_invite_list']['responses'][200]['content']['application/json']>,
       /**
        * Revoke an instance invite.
        *
@@ -215,8 +215,8 @@ export function createRoutes(api: RouteClient) {
        * `GET /apps/{app}/links` (`app_links`). **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
        * A `421 WRONG_NODE` moves the client to the next node of the cluster.
        */
-      links: (args: operations['app_links']['parameters']['path'], options?: MethodOptions): Promise<operations['app_links']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/apps/{app}/links","pathParams":["app"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['app_links']['responses'][200]['content']['application/json']>,
+      links: (args: operations['app_links']['parameters']['path'] & NonNullable<operations['app_links']['parameters']['query']>, options?: MethodOptions): Promise<operations['app_links']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/apps/{app}/links","pathParams":["app"],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['app_links']['responses'][200]['content']['application/json']>,
       /**
        * Apps the caller reaches.
        *
@@ -224,7 +224,7 @@ export function createRoutes(api: RouteClient) {
        * A `421 WRONG_NODE` moves the client to the next node of the cluster.
        */
       list: (args: NonNullable<operations['app_list']['parameters']['query']> = {}, options?: MethodOptions): Promise<operations['app_list']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/apps","pathParams":[],"query":["package","bundle"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['app_list']['responses'][200]['content']['application/json']>,
+        route(api, {"method":"GET","path":"/apps","pathParams":[],"query":["package","bundle","cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['app_list']['responses'][200]['content']['application/json']>,
       /**
        * Set an app's metadata.
        *
@@ -284,16 +284,16 @@ export function createRoutes(api: RouteClient) {
        * `GET /apps/{app}/origins` (`app_origins`). **Who:** an account holder (a passkey session not bound to an app's frontend).
        * A `421 WRONG_NODE` moves the client to the next node of the cluster.
        */
-      origins: (args: operations['app_origins']['parameters']['path'], options?: MethodOptions): Promise<operations['app_origins']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/apps/{app}/origins","pathParams":["app"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['app_origins']['responses'][200]['content']['application/json']>,
+      origins: (args: operations['app_origins']['parameters']['path'] & NonNullable<operations['app_origins']['parameters']['query']>, options?: MethodOptions): Promise<operations['app_origins']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/apps/{app}/origins","pathParams":["app"],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['app_origins']['responses'][200]['content']['application/json']>,
       /**
        * An app's outbound requests.
        *
        * `GET /apps/{app}/outbound-log` (`app_outbound_log`). **Who:** signed in (a session or an API key).
        * A `421 WRONG_NODE` moves the client to the next node of the cluster.
        */
-      outboundLog: (args: operations['app_outbound_log']['parameters']['path'], options?: MethodOptions): Promise<operations['app_outbound_log']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/apps/{app}/outbound-log","pathParams":["app"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['app_outbound_log']['responses'][200]['content']['application/json']>,
+      outboundLog: (args: operations['app_outbound_log']['parameters']['path'] & NonNullable<operations['app_outbound_log']['parameters']['query']>, options?: MethodOptions): Promise<operations['app_outbound_log']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/apps/{app}/outbound-log","pathParams":["app"],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['app_outbound_log']['responses'][200]['content']['application/json']>,
       /**
        * The update policy an app follows.
        *
@@ -342,8 +342,8 @@ export function createRoutes(api: RouteClient) {
        * `GET /apps/{app}/public-links` (`public_link_list`). **Who:** a passkey session (an API key is refused).
        * A `421 WRONG_NODE` moves the client to the next node of the cluster.
        */
-      publicLinkList: (args: operations['public_link_list']['parameters']['path'], options?: MethodOptions): Promise<operations['public_link_list']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/apps/{app}/public-links","pathParams":["app"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['public_link_list']['responses'][200]['content']['application/json']>,
+      publicLinkList: (args: operations['public_link_list']['parameters']['path'] & NonNullable<operations['public_link_list']['parameters']['query']>, options?: MethodOptions): Promise<operations['public_link_list']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/apps/{app}/public-links","pathParams":["app"],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['public_link_list']['responses'][200]['content']['application/json']>,
       /**
        * Revoke a public link.
        *
@@ -375,7 +375,7 @@ export function createRoutes(api: RouteClient) {
        * A `421 WRONG_NODE` moves the client to the next node of the cluster.
        */
       runs: (args: operations['app_runs']['parameters']['path'] & NonNullable<operations['app_runs']['parameters']['query']>, options?: MethodOptions): Promise<operations['app_runs']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/apps/{app}/runs","pathParams":["app"],"query":["limit","before"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['app_runs']['responses'][200]['content']['application/json']>,
+        route(api, {"method":"GET","path":"/apps/{app}/runs","pathParams":["app"],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['app_runs']['responses'][200]['content']['application/json']>,
       /**
        * Remove an app's own value of a secret.
        *
@@ -527,8 +527,8 @@ export function createRoutes(api: RouteClient) {
        * `GET /apps/{app}/xcalls` (`app_xcalls`). **Who:** signed in (a session or an API key).
        * A `421 WRONG_NODE` moves the client to the next node of the cluster.
        */
-      xcalls: (args: operations['app_xcalls']['parameters']['path'], options?: MethodOptions): Promise<operations['app_xcalls']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/apps/{app}/xcalls","pathParams":["app"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['app_xcalls']['responses'][200]['content']['application/json']>,
+      xcalls: (args: operations['app_xcalls']['parameters']['path'] & NonNullable<operations['app_xcalls']['parameters']['query']>, options?: MethodOptions): Promise<operations['app_xcalls']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/apps/{app}/xcalls","pathParams":["app"],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['app_xcalls']['responses'][200]['content']['application/json']>,
     },
     auth: {
       /**
@@ -538,7 +538,7 @@ export function createRoutes(api: RouteClient) {
        * A `421 WRONG_NODE` moves the client to the next node of the cluster.
        */
       accountApps: (args: NonNullable<operations['account_apps']['parameters']['query']> = {}, options?: MethodOptions): Promise<operations['account_apps']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/auth/apps","pathParams":[],"query":["after","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['account_apps']['responses'][200]['content']['application/json']>,
+        route(api, {"method":"GET","path":"/auth/apps","pathParams":[],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['account_apps']['responses'][200]['content']['application/json']>,
       /**
        * Prove the account to another party.
        *
@@ -588,7 +588,7 @@ export function createRoutes(api: RouteClient) {
        * A `421 WRONG_NODE` moves the client to the next node of the cluster.
        */
       activityList: (args: NonNullable<operations['activity_list']['parameters']['query']> = {}, options?: MethodOptions): Promise<operations['activity_list']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/auth/activity","pathParams":[],"query":["after"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['activity_list']['responses'][200]['content']['application/json']>,
+        route(api, {"method":"GET","path":"/auth/activity","pathParams":[],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['activity_list']['responses'][200]['content']['application/json']>,
       /**
        * Remove an alias.
        *
@@ -611,8 +611,8 @@ export function createRoutes(api: RouteClient) {
        * `GET /auth/aliases` (`alias_list`). **Who:** signed in (a session or an API key).
        * A `421 WRONG_NODE` moves the client to the next node of the cluster.
        */
-      aliasList: (args: Record<string, never> = {}, options?: MethodOptions): Promise<operations['alias_list']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/auth/aliases","pathParams":[],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['alias_list']['responses'][200]['content']['application/json']>,
+      aliasList: (args: NonNullable<operations['alias_list']['parameters']['query']> = {}, options?: MethodOptions): Promise<operations['alias_list']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/auth/aliases","pathParams":[],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['alias_list']['responses'][200]['content']['application/json']>,
       /**
        * Set an alias.
        *
@@ -636,8 +636,8 @@ export function createRoutes(api: RouteClient) {
        * `GET /auth/apikeys` (`apikey_list`). **Who:** an account holder (a passkey session not bound to an app's frontend).
        * A `421 WRONG_NODE` moves the client to the next node of the cluster.
        */
-      apikeyList: (args: Record<string, never> = {}, options?: MethodOptions): Promise<operations['apikey_list']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/auth/apikeys","pathParams":[],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['apikey_list']['responses'][200]['content']['application/json']>,
+      apikeyList: (args: NonNullable<operations['apikey_list']['parameters']['query']> = {}, options?: MethodOptions): Promise<operations['apikey_list']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/auth/apikeys","pathParams":[],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['apikey_list']['responses'][200]['content']['application/json']>,
       /**
        * Revoke an API key.
        *
@@ -647,6 +647,23 @@ export function createRoutes(api: RouteClient) {
        */
       apikeyRevoke: (args: operations['apikey_revoke']['parameters']['path'] & Partial<NonNullable<operations['apikey_revoke']['requestBody']>['content']['application/json']>, options?: MethodOptions): Promise<operations['apikey_revoke']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"DELETE","path":"/auth/apikeys/{key}","pathParams":["key"],"query":[],"body":"fields","optionalBody":true,"reply":"json","stepUp":true,"userVerification":"required"}, args as unknown as Record<string, unknown>, options) as Promise<operations['apikey_revoke']['responses'][200]['content']['application/json']>,
+      /**
+       * Cancel a change that waits.
+       *
+       * `POST /auth/changes/cancel` (`change_cancel`). **Who:** an account holder (a passkey session not bound to an app's frontend).
+       * Answers `412 CONFIRM_REQUIRED` first: give `confirm` (here or on the client); the passkey must verify the user `required`.
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      changeCancel: (args: operations['change_cancel']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['change_cancel']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"POST","path":"/auth/changes/cancel","pathParams":[],"query":[],"body":"fields","optionalBody":false,"reply":"json","stepUp":true,"userVerification":"required"}, args as unknown as Record<string, unknown>, options) as Promise<operations['change_cancel']['responses'][200]['content']['application/json']>,
+      /**
+       * Finish a change that waited.
+       *
+       * `POST /auth/changes/finish` (`change_finish`). **Who:** an account holder (a passkey session not bound to an app's frontend).
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      changeFinish: (args: operations['change_finish']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['change_finish']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"POST","path":"/auth/changes/finish","pathParams":[],"query":[],"body":"fields","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['change_finish']['responses'][200]['content']['application/json']>,
       /**
        * Start a sign-in.
        *
@@ -776,8 +793,8 @@ export function createRoutes(api: RouteClient) {
        * `GET /auth/sessions` (`sessions_list`). **Who:** an account holder (a passkey session not bound to an app's frontend).
        * A `421 WRONG_NODE` moves the client to the next node of the cluster.
        */
-      sessionsList: (args: Record<string, never> = {}, options?: MethodOptions): Promise<operations['sessions_list']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/auth/sessions","pathParams":[],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['sessions_list']['responses'][200]['content']['application/json']>,
+      sessionsList: (args: NonNullable<operations['sessions_list']['parameters']['query']> = {}, options?: MethodOptions): Promise<operations['sessions_list']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/auth/sessions","pathParams":[],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['sessions_list']['responses'][200]['content']['application/json']>,
       /**
        * The account's usage against its quotas.
        *
@@ -806,6 +823,13 @@ export function createRoutes(api: RouteClient) {
         route(api, {"method":"GET","path":"/consent/{request}/result","pathParams":["request"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['consent_page_result']['responses'][200]['content']['application/json']>,
     },
     deployments: {
+      /**
+       * Send a person to the account page.
+       *
+       * `POST /account/requests` (`account_page_create`). **Who:** anyone.
+       */
+      accountPageCreate: (args: operations['account_page_create']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['account_page_create']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"POST","path":"/account/requests","pathParams":[],"query":[],"body":"fields","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['account_page_create']['responses'][200]['content']['application/json']>,
       /**
        * Create a deployment.
        *
@@ -839,8 +863,8 @@ export function createRoutes(api: RouteClient) {
        * `GET /deployers` (`deployer_list`). **Who:** an account holder (a passkey session not bound to an app's frontend).
        * A `421 WRONG_NODE` moves the client to the next node of the cluster.
        */
-      deployerList: (args: Record<string, never> = {}, options?: MethodOptions): Promise<operations['deployer_list']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/deployers","pathParams":[],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['deployer_list']['responses'][200]['content']['application/json']>,
+      deployerList: (args: NonNullable<operations['deployer_list']['parameters']['query']> = {}, options?: MethodOptions): Promise<operations['deployer_list']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/deployers","pathParams":[],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['deployer_list']['responses'][200]['content']['application/json']>,
       /**
        * Revoke a deployer.
        *
@@ -850,6 +874,15 @@ export function createRoutes(api: RouteClient) {
        */
       deployerRevoke: (args: operations['deployer_revoke']['parameters']['path'] & Partial<NonNullable<operations['deployer_revoke']['requestBody']>['content']['application/json']>, options?: MethodOptions): Promise<operations['deployer_revoke']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"DELETE","path":"/deployers/{key}","pathParams":["key"],"query":[],"body":"fields","optionalBody":true,"reply":"json","stepUp":true,"userVerification":"required"}, args as unknown as Record<string, unknown>, options) as Promise<operations['deployer_revoke']['responses'][200]['content']['application/json']>,
+      /**
+       * Name a deployment's sign-up gate.
+       *
+       * `PUT /deployments/{id}/gate` (`deployment_gate_set`). **Who:** an account holder (a passkey session not bound to an app's frontend).
+       * Answers `412 CONFIRM_REQUIRED` first: give `confirm` (here or on the client); the passkey must verify the user `required`.
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      gateSet: (args: operations['deployment_gate_set']['parameters']['path'] & operations['deployment_gate_set']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['deployment_gate_set']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"PUT","path":"/deployments/{id}/gate","pathParams":["id"],"query":[],"body":"fields","optionalBody":false,"reply":"json","stepUp":true,"userVerification":"required"}, args as unknown as Record<string, unknown>, options) as Promise<operations['deployment_gate_set']['responses'][200]['content']['application/json']>,
       /**
        * One deployment.
        *
@@ -864,8 +897,8 @@ export function createRoutes(api: RouteClient) {
        * `GET /deployments` (`deployment_list`). **Who:** signed in (a session or an API key).
        * A `421 WRONG_NODE` moves the client to the next node of the cluster.
        */
-      list: (args: Record<string, never> = {}, options?: MethodOptions): Promise<operations['deployment_list']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/deployments","pathParams":[],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['deployment_list']['responses'][200]['content']['application/json']>,
+      list: (args: NonNullable<operations['deployment_list']['parameters']['query']> = {}, options?: MethodOptions): Promise<operations['deployment_list']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/deployments","pathParams":[],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['deployment_list']['responses'][200]['content']['application/json']>,
       /**
        * Offer a release in a deployment.
        *
@@ -881,8 +914,8 @@ export function createRoutes(api: RouteClient) {
        * `GET /deployments/{id}/orgs` (`deployment_orgs`). **Who:** signed in (a session or an API key).
        * A `421 WRONG_NODE` moves the client to the next node of the cluster.
        */
-      orgs: (args: operations['deployment_orgs']['parameters']['path'], options?: MethodOptions): Promise<operations['deployment_orgs']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/deployments/{id}/orgs","pathParams":["id"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['deployment_orgs']['responses'][200]['content']['application/json']>,
+      orgs: (args: operations['deployment_orgs']['parameters']['path'] & NonNullable<operations['deployment_orgs']['parameters']['query']>, options?: MethodOptions): Promise<operations['deployment_orgs']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/deployments/{id}/orgs","pathParams":["id"],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['deployment_orgs']['responses'][200]['content']['application/json']>,
       /**
        * Remove a deployment's value of a secret.
        *
@@ -924,8 +957,8 @@ export function createRoutes(api: RouteClient) {
        * `GET /sign-up/invites` (`sign_up_invite_list`). **Who:** an account holder (a passkey session not bound to an app's frontend).
        * A `421 WRONG_NODE` moves the client to the next node of the cluster.
        */
-      signUpInviteList: (args: Record<string, never> = {}, options?: MethodOptions): Promise<operations['sign_up_invite_list']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/sign-up/invites","pathParams":[],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['sign_up_invite_list']['responses'][200]['content']['application/json']>,
+      signUpInviteList: (args: NonNullable<operations['sign_up_invite_list']['parameters']['query']> = {}, options?: MethodOptions): Promise<operations['sign_up_invite_list']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/sign-up/invites","pathParams":[],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['sign_up_invite_list']['responses'][200]['content']['application/json']>,
       /**
        * Withdraw a cluster sign-up invite.
        *
@@ -951,6 +984,15 @@ export function createRoutes(api: RouteClient) {
        */
       signUpSet: (args: operations['sign_up_set']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['sign_up_set']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"POST","path":"/sign-up","pathParams":[],"query":[],"body":"fields","optionalBody":false,"reply":"json","stepUp":true,"userVerification":"required"}, args as unknown as Record<string, unknown>, options) as Promise<operations['sign_up_set']['responses'][200]['content']['application/json']>,
+      /**
+       * Set who may sign up through a deployment.
+       *
+       * `PUT /deployments/{id}/sign-up` (`deployment_sign_up_setting_set`). **Who:** an account holder (a passkey session not bound to an app's frontend).
+       * Answers `412 CONFIRM_REQUIRED` first: give `confirm` (here or on the client); the passkey must verify the user `required`.
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      signUpSettingSet: (args: operations['deployment_sign_up_setting_set']['parameters']['path'] & operations['deployment_sign_up_setting_set']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['deployment_sign_up_setting_set']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"PUT","path":"/deployments/{id}/sign-up","pathParams":["id"],"query":[],"body":"fields","optionalBody":false,"reply":"json","stepUp":true,"userVerification":"required"}, args as unknown as Record<string, unknown>, options) as Promise<operations['deployment_sign_up_setting_set']['responses'][200]['content']['application/json']>,
       /**
        * Accept a deployment offered to an owner.
        *
@@ -995,7 +1037,7 @@ export function createRoutes(api: RouteClient) {
        * `GET /ops/apps` (`ops_apps`). **Who:** the ops token.
        */
       apps: (args: NonNullable<operations['ops_apps']['parameters']['query']> = {}, options?: MethodOptions): Promise<operations['ops_apps']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/ops/apps","pathParams":[],"query":["after","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_apps']['responses'][200]['content']['application/json']>,
+        route(api, {"method":"GET","path":"/ops/apps","pathParams":[],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_apps']['responses'][200]['content']['application/json']>,
       /**
        * Snapshot the apps this node leads.
        *
@@ -1070,7 +1112,22 @@ export function createRoutes(api: RouteClient) {
        * `GET /ops/groups` (`ops_groups`). **Who:** the ops token.
        */
       groups: (args: NonNullable<operations['ops_groups']['parameters']['query']> = {}, options?: MethodOptions): Promise<operations['ops_groups']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/ops/groups","pathParams":[],"query":["after","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_groups']['responses'][200]['content']['application/json']>,
+        route(api, {"method":"GET","path":"/ops/groups","pathParams":[],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_groups']['responses'][200]['content']['application/json']>,
+      /**
+       * A deployment's instance cap.
+       *
+       * `GET /ops/deployments/{id}/instance-cap` (`ops_instance_cap_get`). **Who:** the ops token.
+       */
+      instanceCapGet: (args: operations['ops_instance_cap_get']['parameters']['path'], options?: MethodOptions): Promise<operations['ops_instance_cap_get']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/ops/deployments/{id}/instance-cap","pathParams":["id"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_instance_cap_get']['responses'][200]['content']['application/json']>,
+      /**
+       * Cap the instances made from a deployment.
+       *
+       * `PUT /ops/deployments/{id}/instance-cap` (`ops_instance_cap_set`). **Who:** the ops token.
+       * Answers `428 OPERATOR_SIGNATURE_REQUIRED` first: give `operatorProof` (here or on the client).
+       */
+      instanceCapSet: (args: operations['ops_instance_cap_set']['parameters']['path'] & operations['ops_instance_cap_set']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['ops_instance_cap_set']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"PUT","path":"/ops/deployments/{id}/instance-cap","pathParams":["id"],"query":[],"body":"fields","optionalBody":false,"reply":"json","operator":true}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_instance_cap_set']['responses'][200]['content']['application/json']>,
       /**
        * Whether the cluster accepts a job node.
        *
@@ -1083,8 +1140,8 @@ export function createRoutes(api: RouteClient) {
        *
        * `GET /ops/managed-packages` (`ops_managed_packages`). **Who:** the ops token.
        */
-      managedPackages: (args: Record<string, never> = {}, options?: MethodOptions): Promise<operations['ops_managed_packages']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/ops/managed-packages","pathParams":[],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_managed_packages']['responses'][200]['content']['application/json']>,
+      managedPackages: (args: NonNullable<operations['ops_managed_packages']['parameters']['query']> = {}, options?: MethodOptions): Promise<operations['ops_managed_packages']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/ops/managed-packages","pathParams":[],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_managed_packages']['responses'][200]['content']['application/json']>,
       /**
        * Manage a package.
        *
@@ -1106,7 +1163,7 @@ export function createRoutes(api: RouteClient) {
        * `GET /ops/orgs` (`ops_orgs`). **Who:** the ops token.
        */
       orgs: (args: NonNullable<operations['ops_orgs']['parameters']['query']> = {}, options?: MethodOptions): Promise<operations['ops_orgs']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/ops/orgs","pathParams":[],"query":["after","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_orgs']['responses'][200]['content']['application/json']>,
+        route(api, {"method":"GET","path":"/ops/orgs","pathParams":[],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_orgs']['responses'][200]['content']['application/json']>,
       /**
        * An operator's upgrade run.
        *
@@ -1116,6 +1173,13 @@ export function createRoutes(api: RouteClient) {
       orgUpgrade: (args: operations['ops_org_upgrade']['parameters']['path'] & operations['ops_org_upgrade']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['ops_org_upgrade']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"POST","path":"/ops/orgs/{org}/upgrade","pathParams":["org"],"query":[],"body":"fields","optionalBody":false,"reply":"json","operator":true}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_org_upgrade']['responses'][200]['content']['application/json']>,
       /**
+       * An operator's upgrade run's progress.
+       *
+       * `GET /ops/orgs/{org}/upgrades/{run}` (`ops_org_upgrade_status`). **Who:** the ops token.
+       */
+      orgUpgradeStatus: (args: operations['ops_org_upgrade_status']['parameters']['path'] & NonNullable<operations['ops_org_upgrade_status']['parameters']['query']>, options?: MethodOptions): Promise<operations['ops_org_upgrade_status']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/ops/orgs/{org}/upgrades/{run}","pathParams":["org","run"],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_org_upgrade_status']['responses'][200]['content']['application/json']>,
+      /**
        * Approve outbound prefixes.
        *
        * `POST /ops/outbound` (`ops_outbound`). **Who:** the ops token.
@@ -1123,6 +1187,13 @@ export function createRoutes(api: RouteClient) {
        */
       outbound: (args: operations['ops_outbound']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['ops_outbound']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"POST","path":"/ops/outbound","pathParams":[],"query":[],"body":"fields","optionalBody":false,"reply":"json","operator":true}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_outbound']['responses'][200]['content']['application/json']>,
+      /**
+       * One package the operator installed.
+       *
+       * `GET /ops/packages/{package}` (`ops_package_get`). **Who:** the ops token.
+       */
+      packageGet: (args: operations['ops_package_get']['parameters']['path'] & NonNullable<operations['ops_package_get']['parameters']['query']>, options?: MethodOptions): Promise<operations['ops_package_get']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/ops/packages/{package}","pathParams":["package"],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_package_get']['responses'][200]['content']['application/json']>,
       /**
        * Install a release from the registry as the operator.
        *
@@ -1135,8 +1206,8 @@ export function createRoutes(api: RouteClient) {
        *
        * `GET /ops/packages` (`ops_package_list`). **Who:** the ops token.
        */
-      packageList: (args: Record<string, never> = {}, options?: MethodOptions): Promise<operations['ops_package_list']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/ops/packages","pathParams":[],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_package_list']['responses'][200]['content']['application/json']>,
+      packageList: (args: NonNullable<operations['ops_package_list']['parameters']['query']> = {}, options?: MethodOptions): Promise<operations['ops_package_list']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/ops/packages","pathParams":[],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_package_list']['responses'][200]['content']['application/json']>,
       /**
        * Uninstall what the operator installed.
        *
@@ -1307,8 +1378,8 @@ export function createRoutes(api: RouteClient) {
        *
        * `GET /ops/secrets/{name}/grants` (`ops_secret_grants`). **Who:** the ops token.
        */
-      secretGrants: (args: operations['ops_secret_grants']['parameters']['path'], options?: MethodOptions): Promise<operations['ops_secret_grants']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/ops/secrets/{name}/grants","pathParams":["name"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_secret_grants']['responses'][200]['content']['application/json']>,
+      secretGrants: (args: operations['ops_secret_grants']['parameters']['path'] & NonNullable<operations['ops_secret_grants']['parameters']['query']>, options?: MethodOptions): Promise<operations['ops_secret_grants']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/ops/secrets/{name}/grants","pathParams":["name"],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_secret_grants']['responses'][200]['content']['application/json']>,
       /**
        * Revoke a grant of an operator's secret.
        *
@@ -1322,8 +1393,8 @@ export function createRoutes(api: RouteClient) {
        *
        * `GET /ops/secrets` (`ops_secrets`). **Who:** the ops token.
        */
-      secrets: (args: Record<string, never> = {}, options?: MethodOptions): Promise<operations['ops_secrets']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/ops/secrets","pathParams":[],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_secrets']['responses'][200]['content']['application/json']>,
+      secrets: (args: NonNullable<operations['ops_secrets']['parameters']['query']> = {}, options?: MethodOptions): Promise<operations['ops_secrets']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/ops/secrets","pathParams":[],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_secrets']['responses'][200]['content']['application/json']>,
       /**
        * Set an operator's secret.
        *
@@ -1337,15 +1408,15 @@ export function createRoutes(api: RouteClient) {
        *
        * `GET /ops/secrets/{name}/usage` (`ops_secret_usage`). **Who:** the ops token.
        */
-      secretUsage: (args: operations['ops_secret_usage']['parameters']['path'], options?: MethodOptions): Promise<operations['ops_secret_usage']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/ops/secrets/{name}/usage","pathParams":["name"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_secret_usage']['responses'][200]['content']['application/json']>,
+      secretUsage: (args: operations['ops_secret_usage']['parameters']['path'] & NonNullable<operations['ops_secret_usage']['parameters']['query']>, options?: MethodOptions): Promise<operations['ops_secret_usage']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/ops/secrets/{name}/usage","pathParams":["name"],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_secret_usage']['responses'][200]['content']['application/json']>,
       /**
        * Custom domains to serve.
        *
        * `GET /ops/served-origins` (`ops_served`). **Who:** the ops token.
        */
-      served: (args: Record<string, never> = {}, options?: MethodOptions): Promise<operations['ops_served']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/ops/served-origins","pathParams":[],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_served']['responses'][200]['content']['application/json']>,
+      served: (args: NonNullable<operations['ops_served']['parameters']['query']> = {}, options?: MethodOptions): Promise<operations['ops_served']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/ops/served-origins","pathParams":[],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_served']['responses'][200]['content']['application/json']>,
       /**
        * Set the operator's backup key.
        *
@@ -1375,8 +1446,8 @@ export function createRoutes(api: RouteClient) {
        *
        * `GET /ops/sign-up/invites` (`ops_sign_up_invite_list`). **Who:** the ops token.
        */
-      signUpInviteList: (args: Record<string, never> = {}, options?: MethodOptions): Promise<operations['ops_sign_up_invite_list']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/ops/sign-up/invites","pathParams":[],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_sign_up_invite_list']['responses'][200]['content']['application/json']>,
+      signUpInviteList: (args: NonNullable<operations['ops_sign_up_invite_list']['parameters']['query']> = {}, options?: MethodOptions): Promise<operations['ops_sign_up_invite_list']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/ops/sign-up/invites","pathParams":[],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_sign_up_invite_list']['responses'][200]['content']['application/json']>,
       /**
        * Withdraw a cluster sign-up invite.
        *
@@ -1406,8 +1477,8 @@ export function createRoutes(api: RouteClient) {
        *
        * `GET /ops/status` (`ops_status`). **Who:** the ops token.
        */
-      status: (args: Record<string, never> = {}, options?: MethodOptions): Promise<operations['ops_status']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/ops/status","pathParams":[],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_status']['responses'][200]['content']['application/json']>,
+      status: (args: NonNullable<operations['ops_status']['parameters']['query']> = {}, options?: MethodOptions): Promise<operations['ops_status']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/ops/status","pathParams":[],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_status']['responses'][200]['content']['application/json']>,
       /**
        * Upgrade an app as the operator.
        *
@@ -1434,15 +1505,15 @@ export function createRoutes(api: RouteClient) {
        * A `421 WRONG_NODE` moves the client to the next node of the cluster.
        */
       apps: (args: operations['org_apps']['parameters']['path'] & NonNullable<operations['org_apps']['parameters']['query']>, options?: MethodOptions): Promise<operations['org_apps']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/orgs/{org}/apps","pathParams":["org"],"query":["after","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['org_apps']['responses'][200]['content']['application/json']>,
+        route(api, {"method":"GET","path":"/orgs/{org}/apps","pathParams":["org"],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['org_apps']['responses'][200]['content']['application/json']>,
       /**
        * The organization's app teams.
        *
        * `GET /orgs/{org}/app-teams` (`app_team_list`). **Who:** signed in (a session or an API key).
        * A `421 WRONG_NODE` moves the client to the next node of the cluster.
        */
-      appTeamList: (args: operations['app_team_list']['parameters']['path'], options?: MethodOptions): Promise<operations['app_team_list']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/orgs/{org}/app-teams","pathParams":["org"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['app_team_list']['responses'][200]['content']['application/json']>,
+      appTeamList: (args: operations['app_team_list']['parameters']['path'] & NonNullable<operations['app_team_list']['parameters']['query']>, options?: MethodOptions): Promise<operations['app_team_list']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/orgs/{org}/app-teams","pathParams":["org"],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['app_team_list']['responses'][200]['content']['application/json']>,
       /**
        * Give apps app teams, or open or close one.
        *
@@ -1502,7 +1573,7 @@ export function createRoutes(api: RouteClient) {
        * A `421 WRONG_NODE` moves the client to the next node of the cluster.
        */
       get: (args: operations['org_get']['parameters']['path'] & NonNullable<operations['org_get']['parameters']['query']>, options?: MethodOptions): Promise<operations['org_get']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/orgs/{org}","pathParams":["org"],"query":["limit","teamsAfter","membersAfter"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['org_get']['responses'][200]['content']['application/json']>,
+        route(api, {"method":"GET","path":"/orgs/{org}","pathParams":["org"],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['org_get']['responses'][200]['content']['application/json']>,
       /**
        * Make an invite.
        *
@@ -1518,8 +1589,8 @@ export function createRoutes(api: RouteClient) {
        * `GET /orgs/{org}/invites` (`invite_list`). **Who:** a passkey session (an API key is refused).
        * A `421 WRONG_NODE` moves the client to the next node of the cluster.
        */
-      inviteList: (args: operations['invite_list']['parameters']['path'], options?: MethodOptions): Promise<operations['invite_list']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/orgs/{org}/invites","pathParams":["org"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['invite_list']['responses'][200]['content']['application/json']>,
+      inviteList: (args: operations['invite_list']['parameters']['path'] & NonNullable<operations['invite_list']['parameters']['query']>, options?: MethodOptions): Promise<operations['invite_list']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/orgs/{org}/invites","pathParams":["org"],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['invite_list']['responses'][200]['content']['application/json']>,
       /**
        * Join with an invite.
        *
@@ -1561,7 +1632,7 @@ export function createRoutes(api: RouteClient) {
        * A `421 WRONG_NODE` moves the client to the next node of the cluster.
        */
       members: (args: operations['org_members']['parameters']['path'] & NonNullable<operations['org_members']['parameters']['query']>, options?: MethodOptions): Promise<operations['org_members']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/orgs/{org}/members","pathParams":["org"],"query":["detail"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['org_members']['responses'][200]['content']['application/json']>,
+        route(api, {"method":"GET","path":"/orgs/{org}/members","pathParams":["org"],"query":["detail","cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['org_members']['responses'][200]['content']['application/json']>,
       /**
        * Set a member's rows in several teams.
        *
@@ -1770,7 +1841,7 @@ export function createRoutes(api: RouteClient) {
        * A `421 WRONG_NODE` moves the client to the next node of the cluster.
        */
       updates: (args: operations['org_updates']['parameters']['path'] & NonNullable<operations['org_updates']['parameters']['query']>, options?: MethodOptions): Promise<operations['org_updates']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/orgs/{org}/updates","pathParams":["org"],"query":["after"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['org_updates']['responses'][200]['content']['application/json']>,
+        route(api, {"method":"GET","path":"/orgs/{org}/updates","pathParams":["org"],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['org_updates']['responses'][200]['content']['application/json']>,
       /**
        * Start an upgrade run.
        *
@@ -1796,8 +1867,8 @@ export function createRoutes(api: RouteClient) {
        * `GET /orgs/{org}/upgrades/{run}` (`org_upgrade_status`). **Who:** signed in (a session or an API key).
        * A `421 WRONG_NODE` moves the client to the next node of the cluster.
        */
-      upgradeStatus: (args: operations['org_upgrade_status']['parameters']['path'], options?: MethodOptions): Promise<operations['org_upgrade_status']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/orgs/{org}/upgrades/{run}","pathParams":["org","run"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['org_upgrade_status']['responses'][200]['content']['application/json']>,
+      upgradeStatus: (args: operations['org_upgrade_status']['parameters']['path'] & NonNullable<operations['org_upgrade_status']['parameters']['query']>, options?: MethodOptions): Promise<operations['org_upgrade_status']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/orgs/{org}/upgrades/{run}","pathParams":["org","run"],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['org_upgrade_status']['responses'][200]['content']['application/json']>,
       /**
        * An organization's usage.
        *
@@ -1829,16 +1900,32 @@ export function createRoutes(api: RouteClient) {
        *
        * `GET /packages/{package}/{version}/frontend` (`package_frontend`). **Who:** anyone.
        */
-      frontend: (args: operations['package_frontend']['parameters']['path'], options?: MethodOptions): Promise<operations['package_frontend']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/packages/{package}/{version}/frontend","pathParams":["package","version"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['package_frontend']['responses'][200]['content']['application/json']>,
+      frontend: (args: operations['package_frontend']['parameters']['path'] & NonNullable<operations['package_frontend']['parameters']['query']>, options?: MethodOptions): Promise<operations['package_frontend']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/packages/{package}/{version}/frontend","pathParams":["package","version"],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['package_frontend']['responses'][200]['content']['application/json']>,
       /**
        * One package.
        *
        * `GET /packages/{package}` (`package_get`). **Who:** signed in (a session or an API key).
        * A `421 WRONG_NODE` moves the client to the next node of the cluster.
        */
-      get: (args: operations['package_get']['parameters']['path'], options?: MethodOptions): Promise<operations['package_get']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/packages/{package}","pathParams":["package"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['package_get']['responses'][200]['content']['application/json']>,
+      get: (args: operations['package_get']['parameters']['path'] & NonNullable<operations['package_get']['parameters']['query']>, options?: MethodOptions): Promise<operations['package_get']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/packages/{package}","pathParams":["package"],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['package_get']['responses'][200]['content']['application/json']>,
+      /**
+       * Hand a package to a new signing key.
+       *
+       * `POST /packages/{package}/handover` (`package_handover`). **Who:** signed in (a session or an API key).
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      handover: (args: operations['package_handover']['parameters']['path'] & operations['package_handover']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['package_handover']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"POST","path":"/packages/{package}/handover","pathParams":["package"],"query":[],"body":"fields","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['package_handover']['responses'][200]['content']['application/json']>,
+      /**
+       * Who signs a package and what its next handover signs.
+       *
+       * `GET /packages/{package}/handover` (`package_handover_state`). **Who:** signed in (a session or an API key).
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      handoverState: (args: operations['package_handover_state']['parameters']['path'], options?: MethodOptions): Promise<operations['package_handover_state']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/packages/{package}/handover","pathParams":["package"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['package_handover_state']['responses'][200]['content']['application/json']>,
       /**
        * Install a release from the registry.
        *
@@ -1853,8 +1940,8 @@ export function createRoutes(api: RouteClient) {
        * `GET /packages` (`package_list`). **Who:** signed in (a session or an API key).
        * A `421 WRONG_NODE` moves the client to the next node of the cluster.
        */
-      list: (args: Record<string, never> = {}, options?: MethodOptions): Promise<operations['package_list']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/packages","pathParams":[],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['package_list']['responses'][200]['content']['application/json']>,
+      list: (args: NonNullable<operations['package_list']['parameters']['query']> = {}, options?: MethodOptions): Promise<operations['package_list']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/packages","pathParams":[],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['package_list']['responses'][200]['content']['application/json']>,
       /**
        * Register a frontend origin.
        *
@@ -1870,8 +1957,8 @@ export function createRoutes(api: RouteClient) {
        * `GET /package-origins/{package}` (`origins_list`). **Who:** signed in (a session or an API key).
        * A `421 WRONG_NODE` moves the client to the next node of the cluster.
        */
-      originsList: (args: operations['origins_list']['parameters']['path'], options?: MethodOptions): Promise<operations['origins_list']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/package-origins/{package}","pathParams":["package"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['origins_list']['responses'][200]['content']['application/json']>,
+      originsList: (args: operations['origins_list']['parameters']['path'] & NonNullable<operations['origins_list']['parameters']['query']>, options?: MethodOptions): Promise<operations['origins_list']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/package-origins/{package}","pathParams":["package"],"query":["cursor","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['origins_list']['responses'][200]['content']['application/json']>,
       /**
        * Remove a frontend origin.
        *

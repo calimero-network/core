@@ -32,6 +32,7 @@ const NODE_1_SEED: u8 = 11; // signs as node 1 (its receipt key is in `nodes`)
 const NODE_2_SEED: u8 = 22;
 const CLUSTER: &str = "eu-shared-1";
 const RELEASE: &str = "2.3.109";
+const JOB_SLOTS: u32 = 3; // the slots every job binding vector reports
 
 fn hx(bytes: impl AsRef<[u8]>) -> String {
     hex::encode(bytes)
@@ -53,7 +54,7 @@ fn governance(value: Value) -> Governance {
     serde_json::from_value(value).unwrap()
 }
 
-fn governances() -> [Governance; 3] {
+fn governances() -> [Governance; 4] {
     [
         governance(json!({"releases": "owner", "appUpgrades": "owner", "outbound": "owner"})),
         governance(json!({
@@ -62,6 +63,10 @@ fn governances() -> [Governance; 3] {
         })),
         governance(json!({
             "releases": "owner", "appUpgrades": "operator", "outbound": "owner", "signUp": "closed"
+        })),
+        governance(json!({
+            "releases": "owner", "appUpgrades": "owner", "outbound": "owner",
+            "deployers": "owner", "signUp": "deployments"
         })),
     ]
 }
@@ -98,6 +103,7 @@ fn receipt_doc(binding: [u8; 32]) -> AttestationDoc {
         kms: None,
         job_key: None,
         cluster_identity: None,
+        slots: None,
         interval: None,
         scratch: None,
     }
@@ -304,6 +310,7 @@ fn job_binding_vectors() -> Vec<Value> {
                 c.cluster,
                 c.node,
                 c.identity.as_ref(),
+                JOB_SLOTS,
             );
             json!({
                 "transportKey": hx(c.transport),
@@ -312,6 +319,7 @@ fn job_binding_vectors() -> Vec<Value> {
                 "cluster": c.cluster,
                 "node": c.node,
                 "clusterIdentity": c.identity.map(hx),
+                "slots": JOB_SLOTS,
                 "binding": hx(binding),
             })
         })
@@ -328,6 +336,7 @@ fn job_scratch_vectors() -> Vec<Value> {
         CLUSTER,
         4,
         Some(&[0x21; 32]),
+        JOB_SLOTS,
     );
     let evidence = |host: &str| {
         json!({
@@ -381,7 +390,15 @@ fn job_scratch_vectors() -> Vec<Value> {
 
 fn job_doc(job: [u8; 32], identity: [u8; 32], node: u64) -> AttestationDoc {
     let transport = [0x31; 32];
-    let binding = job_key_binding(&transport, &job, RELEASE, CLUSTER, node, Some(&identity));
+    let binding = job_key_binding(
+        &transport,
+        &job,
+        RELEASE,
+        CLUSTER,
+        node,
+        Some(&identity),
+        JOB_SLOTS,
+    );
     AttestationDoc {
         quote: mock_quote(&JOB_NONCE, binding),
         transport_key: hx(transport),
@@ -396,6 +413,7 @@ fn job_doc(job: [u8; 32], identity: [u8; 32], node: u64) -> AttestationDoc {
         kms: None,
         job_key: Some(hx(job)),
         cluster_identity: Some(hx(identity)),
+        slots: Some(JOB_SLOTS),
         interval: None,
         scratch: None,
     }

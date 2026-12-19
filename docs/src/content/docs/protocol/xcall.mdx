@@ -9,7 +9,7 @@ import SeqDiagram from '../../../components/SeqDiagram.astro';
 
 A run may send messages to other apps (`env::xcall(app, method, &args)`). The
 message is a **follow-up**: it runs after the sending entry commits. The guest
-API is in [Cross-app calls](/build/guides/cross-context/); this page is how the
+API is in [Cross-app calls](/build/guides/cross-instance/); this page is how the
 cluster runs them (`crates/node/src/component/xcall.rs`).
 
 ```rust
@@ -115,8 +115,25 @@ person's events works unchanged under a scheduling plugin.
   view of a granted method runs on the target with the person as the caller and
   `env::via()` (WIT `context.via`, `calimero:app` 0.5.2) naming the source. A
   message is judged when it is delivered, so a grant taken back meanwhile stops it.
-  Anything else (no grant, another method, a person who no longer reaches the
-  target, a timer or an action, a run another app called) runs as the source app.
+  A method the release lists that the person has not granted, or whose target the person no longer reaches, is refused.
+  The call does not run as the source app instead.
+  A message is judged by the release that sent it, as its leader recorded when it logged the run.
+  A message queued by an earlier release, or by a node before the cluster version brings that record, is judged by the release running at its delivery.
+  Below cluster version 1.0.2 (`declaredXcalls`) nothing is refused and a call without a grant runs as the source app, whichever node leads it.
+  A listed method, a grant, or a release the state cannot tie to the run is judged at a read index, root and the organization's group: a replica that cannot catch up answers `503` (a message is retried), and never refuses or runs as the person on a stale state.
+  A method the run's own release does not list needs no such read: the record of the release whose bundle ran, or the row a message carries, says so alone, and the call runs as the app.
+  The leader records a row's answer only when the release record it reads names the bundle that ran.
+  A release recorded before it kept its methods is judged by its manifest, and one whose manifest cannot be read refuses the call.
+  A grant follows the release that runs: a method it no longer lists runs as the source app whatever was granted, and the grant, the person's reach and an API key's expiry are read after the state has caught up.
+  A synchronous call, view or batch request fails with `XcallFailed`, whose fields are `{ "error": "DELEGATION_REQUIRED", "message": ..., "details": { "target": ..., "method": ... } }`.
+  A message is dead-lettered at its delivery with the same code, and the source's `onXcallFailed` hears it.
+  Each request of a batch is judged alone.
+- **Anonymous callers hold no grant.**
+  A caller without an account (public, or a visitor through a public link) is served as a person is: a method the release lists is refused them with the same `DELEGATION_REQUIRED`, never run as the source app.
+  An action serves whoever started it, so its calls are judged the same way.
+- **Everything else runs as the source app.**
+  A method the release does not list, and a run that serves no one (a timer, a run another app called, the platform's own), call as `Caller::App(<source>)`.
+  Only a method listed under `methods` is held to the person's grant.
 - **The target's checks apply to the person.** A method that needs the person's
   passkey confirmation is refused (`ConfirmRequired`); a plugin never confirms for
   them. A target that wants less for a call through an app reads `env::via()`.

@@ -1358,6 +1358,7 @@ fn auto_unit_fixture() -> SystemMachine {
                 package: "q".into(),
                 range: "^0.1".into(),
                 version: Some(kv.into()),
+                methods: None,
             },
         );
     }

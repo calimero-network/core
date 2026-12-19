@@ -3,8 +3,12 @@
 
 // A test below names `super::apps::RELEASE_NOT_USABLE`, as it did in `system/tests.rs`; from here
 // `super::apps` is this module, which imports it.
-use super::super::apps::RELEASE_NOT_USABLE;
+use super::super::apps::{
+    JOIN_NAME_TAKEN, JOIN_OTHER_OWNER, JOIN_TOO_DEEP, NOT_A_REFERENCE_NAME, RELEASE_NOT_USABLE,
+};
 use super::*;
+use crate::limits::MAX_UNIT_DEPTH;
+use crate::types::UnitJoin;
 
 /// An organization-wide run is consented to once; each app's upgrade
 /// is then judged by the run, never by a consent of its own.
@@ -1220,6 +1224,7 @@ fn a_move_is_judged_by_the_targets_own_quota() {
             max_concurrent_runs: Some(4),
             compute_fuel: None,
             max_file_bytes: Some(1_000),
+            max_orgs: None,
         },
     );
     m.state.set_app_file_bytes("na", 0);
@@ -1237,6 +1242,7 @@ fn a_move_is_judged_by_the_targets_own_quota() {
             max_concurrent_runs: None,
             compute_fuel: None,
             max_file_bytes: Some(50),
+            max_orgs: None,
         },
     );
     let e = m.run_unproven(cmd).unwrap_err();
@@ -1847,11 +1853,11 @@ fn a_restore_is_signed_over_its_backup_and_ends_in_its_own_group() {
 /// the same WASM first.
 #[test]
 fn an_instance_is_upgraded_as_the_release_it_runs_says() {
-    use crate::types::caps::MANAGE_APPLICATION;
+    use crate::types::caps::MANAGE_PACKAGE;
     let (key, signer) = publisher_key(10);
     let mut m = publishing(&signer, "publisher");
     if let Some(o) = m.state.orgs.records.get_mut("pub") {
-        let _prev = o.capabilities.insert("bob".into(), MANAGE_APPLICATION);
+        let _prev = o.capabilities.insert("bob".into(), MANAGE_PACKAGE);
     }
     let _ok = m
         .run_unproven(bind(&key, &signer, ("pub", "pub"), 0, "pam"))
@@ -1902,14 +1908,14 @@ fn an_instance_is_upgraded_as_the_release_it_runs_says() {
 
 /// Only an owner or admin of an app's
 /// organization approves its upgrades, whatever its package declares: not the app's
-/// creator as a member, a team's lead or a member holding `MANAGE_APPLICATION`, nor
+/// creator as a member, a team's lead or a member holding `MANAGE_PACKAGE`, nor
 /// the publisher's organization for an instance elsewhere; a `publisher` package's
 /// instance is its organization's to upgrade, its key bound or not. Judged at apply.
 /// Runs and upgrade keys follow the same rule.
 #[test]
 fn only_an_organizations_owner_and_admins_approve_its_upgrades() {
     use super::NOT_AN_UPGRADE_APPROVER;
-    use crate::types::caps::MANAGE_APPLICATION;
+    use crate::types::caps::MANAGE_PACKAGE;
     let (key, signer) = publisher_key(14);
     let mut m = publishing(&signer, "owner");
     for who in ["eve", "lee", "mia"] {
@@ -1923,7 +1929,7 @@ fn only_an_organizations_owner_and_admins_approve_its_upgrades() {
         ] {
             let _prev = o.members.insert(who.into(), role);
         }
-        let _prev = o.capabilities.insert("mia".into(), MANAGE_APPLICATION);
+        let _prev = o.capabilities.insert("mia".into(), MANAGE_PACKAGE);
         let _prev = o.teams.insert(
             "t".into(),
             serde_json::from_value(json!({
@@ -2712,6 +2718,20 @@ fn an_import_keeps_a_pinned_instance_on_its_lineage() {
             "{why}, another signer here"
         );
         assert!(!m.state.apps.records.contains_key("kv"));
+        let mut m = fresh(Some("did:key:new"));
+        m.state
+            .packages
+            .records
+            .get_mut("p")
+            .unwrap()
+            .previous_signers = vec!["did:key:z".into()];
+        let _ok = m.run_unproven(import(slice)).unwrap();
+        let moved = m.state.apps.records["kv"].lineage.clone().unwrap();
+        assert_eq!(
+            (moved.package, moved.signer_id),
+            ("p".into(), "did:key:new".into()),
+            "{why}, the package was handed over here: the pin follows"
+        );
     }
     let mut m = fresh(None);
     assert_eq!(
@@ -3069,6 +3089,144 @@ fn an_app_is_attached_with_its_managers_consent_and_detached_with_it() {
     );
 }
 
+/// A member an upgrade adds joins its instance in the entry that creates it: same org and owner,
+/// a reference's name no link or attachment holds, no deeper than a unit nests.
+#[test]
+fn a_member_an_upgrade_adds_joins_its_instance_in_the_entry_that_creates_it() {
+    let mut m = deploying(super::Deployments::Open);
+    let _ok = m.run_unproven(install_at("alice", "1.0.0", 5)).unwrap();
+    for (id, owner) in [
+        ("ws", "alice"),
+        ("pad", "alice"),
+        ("bobs", "bob"),
+        ("away", "alice"),
+    ] {
+        let _ok = m
+            .run_unproven(instance(id, owner, "b-1.0.0", None))
+            .unwrap();
+    }
+    "acme".clone_into(&mut m.state.apps.records.get_mut("away").unwrap().org);
+    let _prev = m
+        .state
+        .apps
+        .records
+        .get_mut("ws")
+        .unwrap()
+        .attached
+        .insert("calendar".into(), "pad".into());
+    let joining = |id: &str, owner: &str, to: &str, name: &str| {
+        let mut cmd = instance(id, owner, "b-1.0.0", None);
+        if let SystemCmd::CreateApp { join, .. } = &mut cmd {
+            *join = Some(UnitJoin {
+                app: to.into(),
+                name: name.into(),
+            });
+        }
+        cmd
+    };
+
+    let _ok = m
+        .run_unproven(joining("docs", "alice", "ws", "docs"))
+        .unwrap();
+    assert_eq!(m.state.apps.records["ws"].links["docs"], "docs");
+    assert_eq!(m.state.unit_parent("docs"), Some("ws"));
+
+    let refused = [
+        ("d1", "ws", "docs", JOIN_NAME_TAKEN),
+        ("d2", "ws", "calendar", JOIN_NAME_TAKEN),
+        ("d3", "ws", "Bad Name", NOT_A_REFERENCE_NAME),
+        ("d4", "gone", "docs", crate::system::NO_SUCH_APP),
+        ("d5", "bobs", "docs", JOIN_OTHER_OWNER),
+        ("d6", "away", "docs", JOIN_OTHER_OWNER),
+    ];
+    for (id, to, name, why) in refused {
+        let e = m.run_unproven(joining(id, "alice", to, name)).unwrap_err();
+        assert_eq!(e, why, "{id}");
+    }
+    for id in ["d1", "d2", "d3", "d4", "d5", "d6"] {
+        assert!(!m.state.apps.records.contains_key(id), "{id} was created");
+    }
+    assert_eq!(m.state.apps.records["ws"].links.len(), 1);
+
+    // Each joins the one before it, down to the deepest a unit nests.
+    let mut parent = "docs".to_owned();
+    for depth in 2..=MAX_UNIT_DEPTH {
+        let id = format!("n{depth}");
+        let _ok = m
+            .run_unproven(joining(&id, "alice", &parent, "inner"))
+            .unwrap();
+        parent = id;
+    }
+    let e = m
+        .run_unproven(joining("deeper", "alice", &parent, "inner"))
+        .unwrap_err();
+    assert_eq!(e, JOIN_TOO_DEEP);
+}
+
+/// From `unitJoin` on, a member its instance's release does not use is deleted alone with its
+/// link; one the release uses, or any below `unitJoin`, goes only with its instance.
+#[test]
+fn a_spare_member_is_deleted_alone_with_its_link() {
+    let mut m = deploying(super::Deployments::Open);
+    let _ok = m.run_unproven(install_at("alice", "1.0.0", 5)).unwrap();
+    let _ok = m
+        .run_unproven(instance("ws", "alice", "b-1.0.0", None))
+        .unwrap();
+    for name in ["docs", "kv", "notes"] {
+        let mut cmd = instance(name, "alice", "b-1.0.0", None);
+        if let SystemCmd::CreateApp { join, .. } = &mut cmd {
+            *join = Some(UnitJoin {
+                app: "ws".into(),
+                name: name.into(),
+            });
+        }
+        let _ok = m.run_unproven(cmd).unwrap();
+    }
+    let used: super::ReleaseUse =
+        serde_json::from_value(json!({ "package": "p", "range": "^1" })).unwrap();
+    let mut package = m.state.packages.records.get("p").unwrap().clone();
+    let _prev = package
+        .versions
+        .get_mut("1.0.0")
+        .unwrap()
+        .uses
+        .insert("kv".into(), used);
+    let _prev = m.state.packages.records.insert("p".into(), package);
+    let delete = |id: &str| SystemCmd::DeleteApp {
+        app_id: id.into(),
+        actor: "alice".into(),
+        members: Vec::new(),
+    };
+
+    *m.state.cluster_version = Some("1.0.1".into());
+    assert_eq!(m.run_unproven(delete("docs")).unwrap_err(), UNIT_MEMBER);
+    *m.state.cluster_version = Some("1.0.2".into());
+    assert_eq!(m.run_unproven(delete("kv")).unwrap_err(), UNIT_MEMBER);
+    let _ok = m.run_unproven(delete("docs")).unwrap();
+    assert!(!m.state.apps.records.contains_key("docs"));
+    let links: Vec<&String> = m.state.apps.records["ws"].links.keys().collect();
+    assert_eq!(links, ["kv", "notes"]);
+
+    // Its link is the instance's: one who may not delete the instance may not drop it.
+    for id in ["ws", "notes"] {
+        "org".clone_into(&mut m.state.apps.records.get_mut(id).unwrap().org);
+    }
+    "bob".clone_into(&mut m.state.apps.records.get_mut("notes").unwrap().owner);
+    let by_bob = SystemCmd::DeleteApp {
+        app_id: "notes".into(),
+        actor: "bob".into(),
+        members: Vec::new(),
+    };
+    let e = m.run_unproven(by_bob).unwrap_err();
+    assert_eq!(e, super::super::apps::ONLY_OWNER_OR_ADMIN_DELETES);
+
+    // A release the log no longer holds says nothing of its uses: kv stays.
+    m.state.apps.records.get_mut("ws").unwrap().release =
+        Some(serde_json::from_value(json!({ "package": "p", "version": "1.0.0" })).unwrap());
+    let _gone = m.state.packages.records.remove("p");
+    assert_eq!(m.run_unproven(delete("kv")).unwrap_err(), UNIT_MEMBER);
+}
+
 /// A deployment's offer moves an instance only while it serves: once the release it names is
 /// one nobody who acts for the deployment's owner may use, an upgrade to it is refused
 /// `OUTSIDE_DEPLOYMENT`.
@@ -3353,4 +3511,799 @@ fn an_instance_invite_gives_nothing_once_its_creator_no_longer_manages_the_insta
     );
     let _ok = m.run(redeem("inv_alice", "carol")).unwrap();
     assert!(m.state.apps.records["oa"].access.names("carol"));
+}
+
+/// `q@version`, signed by `did:key:q`, installed by alice (WASM `b-q-<version>`).
+fn install_q(version: &str) -> SystemCmd {
+    SystemCmd::InstallPackage {
+        package: "q".into(),
+        signer_id: "did:key:q".into(),
+        release: serde_json::from_value(json!({
+            "version": version, "mpk": format!("q{version}"), "mpkSize": 1, "source": "upload",
+            "services": { "": format!("b-q-{version}") }, "installedBy": "alice", "installedAt": 5
+        }))
+        .unwrap(),
+    }
+}
+
+/// `lineage_fixture` (kv pinned on `p@1.1.0`, floor 1.1.0) with `q@1.0.0`, `1.2.0` and `1.3.0`,
+/// alice's passkey, and the cluster version that brings the owner's move.
+fn moving_lineage_fixture() -> (SystemMachine, Soft) {
+    let mut alice = Soft::new("localhost", "http://localhost:3000");
+    let mut m = lineage_fixture_as(Some(&mut alice));
+    for version in ["1.2.0", "1.3.0"] {
+        let _ok = m.run_unproven(install_q(version)).unwrap();
+    }
+    *m.state.cluster_version = Some("1.0.2".into());
+    (m, alice)
+}
+
+/// The class an owner's move of `kv` to `q` carries: red, naming both signers.
+fn moves_class() -> crate::types::UpgradeClass {
+    use calimero_bundle::update::{Class, Reason};
+    crate::types::UpgradeClass {
+        class: Class::Red,
+        reasons: vec![Reason::MovesLineage {
+            member: None,
+            from_package: "p".into(),
+            from_signer: "did:key:z".into(),
+            to_package: "q".into(),
+            to_signer: "did:key:q".into(),
+        }],
+    }
+}
+
+/// `actor`'s move of `kv` to `q@version`, carrying the red class that names it.
+fn move_kv_to_q(actor: &str, version: &str) -> SystemCmd {
+    // The fixture installs `q@1.0.0` with WASM `b-q`.
+    let bundle = if version == "1.0.0" {
+        "b-q".to_owned()
+    } else {
+        format!("b-q-{version}")
+    };
+    let mut cmd = upgrade_to("kv", actor, &bundle, Some(("q", version)));
+    if let SystemCmd::UpgradeApp { class, .. } = &mut cmd {
+        *class = Some(moves_class());
+    }
+    cmd
+}
+
+/// The owner of a pinned instance moves it to a release of another package and signer: it stays
+/// pinned, now to the new lineage, from the version it moved to, and only forward from there.
+#[test]
+fn an_owner_moves_a_pinned_instance_to_a_new_lineage() {
+    let (mut m, _alice) = moving_lineage_fixture();
+    let _ok = m.run_unproven(move_kv_to_q("alice", "1.2.0")).unwrap();
+    let kv = &m.state.apps.records["kv"];
+    assert_eq!(kv.bundle, "b-q-1.2.0");
+    assert_eq!(
+        kv.lineage,
+        Some(crate::types::AppLineage {
+            package: "q".into(),
+            signer_id: "did:key:q".into(),
+            floor: "1.2.0".into(),
+        })
+    );
+    let last = kv.last_upgrade.as_ref().unwrap();
+    assert_eq!(last.class, Some(calimero_bundle::update::Class::Red));
+
+    // Forward along the new lineage with no move; back to the old one is a move off it again.
+    let _ok = m
+        .run_unproven(upgrade_to("kv", "alice", "b-q-1.3.0", Some(("q", "1.3.0"))))
+        .unwrap();
+    for refused in [
+        upgrade_to("kv", "alice", "b-q-1.2.0", Some(("q", "1.2.0"))),
+        upgrade_to("kv", "alice", "b-1.2.0", Some(("p", "1.2.0"))),
+    ] {
+        assert!(m.run_unproven(refused).is_err());
+    }
+    assert_eq!(m.state.apps.records["kv"].bundle, "b-q-1.3.0");
+}
+
+/// Version numbers of unrelated packages are not compared: a move to a package whose releases
+/// start below the old package's floor goes through, and the new lineage's floor is its own,
+/// so an older release of that package is refused after.
+#[test]
+fn a_move_to_another_package_starts_its_own_version_line() {
+    use super::LINEAGE_OLDER_RELEASE;
+    let (mut m, _alice) = moving_lineage_fixture();
+    let _ok = m.run_unproven(move_kv_to_q("alice", "1.0.0")).unwrap();
+    let kv = &m.state.apps.records["kv"];
+    assert_eq!(kv.lineage.as_ref().unwrap().floor, "1.0.0");
+    assert_eq!(kv.lineage.as_ref().unwrap().package, "q");
+    let _ok = m
+        .run_unproven(upgrade_to("kv", "alice", "b-q-1.3.0", Some(("q", "1.3.0"))))
+        .unwrap();
+    assert_eq!(
+        m.run_unproven(upgrade_to("kv", "alice", "b-q", Some(("q", "1.0.0"))))
+            .unwrap_err(),
+        LINEAGE_OLDER_RELEASE
+    );
+}
+
+/// A move off a lineage is refused without the owner's confirmation, for anyone but an
+/// organization's owner or admin, for the operator, a run, an update on its own or an API key,
+/// to a raw bundle, before the cluster version brings it, and where the
+/// class does not say it; the instance stays where it was each time.
+#[test]
+fn a_move_off_a_lineage_is_refused_unless_its_owner_makes_it_with_the_class_that_says_so() {
+    use super::OUTSIDE_LINEAGE;
+    let (mut m, _alice) = moving_lineage_fixture();
+    let refuse = |m: &mut SystemMachine, why: &str, cmd: SystemCmd, refused: Rejection| {
+        assert_eq!(m.run_unproven(cmd).unwrap_err(), refused, "{why}");
+        let kv = &m.state.apps.records["kv"];
+        assert_eq!(kv.bundle, "b-1.1.0", "{why}");
+        assert_eq!(kv.lineage.as_ref().unwrap().package, "p", "{why}");
+    };
+    let with = |mut cmd: SystemCmd, set: &dyn Fn(&mut SystemCmd)| {
+        set(&mut cmd);
+        cmd
+    };
+    let unsaid = || upgrade_to("kv", "alice", "b-q-1.2.0", Some(("q", "1.2.0")));
+    refuse(&mut m, "no class", unsaid(), OUTSIDE_LINEAGE);
+    let silent = with(unsaid(), &|c| {
+        if let SystemCmd::UpgradeApp { class, .. } = c {
+            *class = Some(crate::types::UpgradeClass {
+                class: calimero_bundle::update::Class::Red,
+                reasons: Vec::new(),
+            });
+        }
+    });
+    assert!(
+        m.run_unproven(silent).is_err(),
+        "a red class with no reason"
+    );
+    assert_eq!(m.state.apps.records["kv"].bundle, "b-1.1.0");
+
+    refuse(
+        &mut m,
+        "a member, not an admin",
+        move_kv_to_q("bob", "1.2.0"),
+        NOT_AN_UPGRADE_APPROVER.into(),
+    );
+    refuse(
+        &mut m,
+        "a manager of applications, not an admin",
+        move_kv_to_q("carol", "1.2.0"),
+        NOT_AN_UPGRADE_APPROVER.into(),
+    );
+    let raw = with(upgrade_to("kv", "alice", "raw", None), &|c| {
+        if let SystemCmd::UpgradeApp { class, .. } = c {
+            *class = Some(moves_class());
+        }
+    });
+    assert!(m.run_unproven(raw).is_err(), "a raw bundle");
+    assert_eq!(m.state.apps.records["kv"].bundle, "b-1.1.0");
+    let _ok = m.run_unproven(raw_bundle("alice", "raw", 5)).unwrap();
+
+    let run = with(move_kv_to_q("alice", "1.2.0"), &|c| {
+        if let SystemCmd::UpgradeApp { run, .. } = c {
+            *run = Some("r1".into());
+        }
+    });
+    refuse(&mut m, "a run", run, OUTSIDE_LINEAGE);
+    let by_key = with(move_kv_to_q("alice", "1.2.0"), &|c| {
+        if let SystemCmd::UpgradeApp { consent, .. } = c {
+            *consent = json!({ "apiKey": "k1" });
+        }
+    });
+    refuse(&mut m, "an API key", by_key, OUTSIDE_LINEAGE);
+    let on_its_own = with(move_kv_to_q("alice", "1.2.0"), &|c| {
+        if let SystemCmd::UpgradeApp { auto, actor, .. } = c {
+            *auto = true;
+            *actor = super::AUTO_UPDATE.into();
+        }
+    });
+    assert!(m.run_unproven(on_its_own).is_err(), "an update on its own");
+    assert_eq!(m.state.apps.records["kv"].bundle, "b-1.1.0");
+
+    let owners = m.state.governance.clone();
+    *m.state.governance = Some(Governance {
+        app_upgrades: Authority::Operator,
+        ..m.state.governance()
+    });
+    let by_operator = with(move_kv_to_q("alice", "1.2.0"), &|c| {
+        if let SystemCmd::UpgradeApp { by_operator, .. } = c {
+            *by_operator = true;
+        }
+    });
+    refuse(&mut m, "the operator", by_operator, OUTSIDE_LINEAGE);
+    *m.state.governance = owners;
+
+    *m.state.cluster_version = Some("1.0.0".into());
+    refuse(
+        &mut m,
+        "before the cluster version brings it",
+        move_kv_to_q("alice", "1.2.0"),
+        OUTSIDE_LINEAGE,
+    );
+    *m.state.cluster_version = Some("1.0.2".into());
+
+    // The same package under a key its instances were never handed to is no new lineage.
+    m.state.packages.records.get_mut("p").unwrap().signer_id = "did:key:other".into();
+    let mut same_package = upgrade_to("kv", "alice", "b-1.2.0", Some(("p", "1.2.0")));
+    if let SystemCmd::UpgradeApp { class, .. } = &mut same_package {
+        *class = Some(moves_class());
+    }
+    refuse(
+        &mut m,
+        "the same package, re-signed",
+        same_package,
+        OUTSIDE_LINEAGE,
+    );
+    m.state.packages.records.get_mut("p").unwrap().signer_id = "did:key:z".into();
+
+    let _ok = m.run_unproven(move_kv_to_q("alice", "1.2.0")).unwrap();
+}
+
+/// The move needs the owner's passkey over a statement that says it: a consent for the upgrade
+/// alone does not move an instance off its lineage, and the same consent moves an instance that
+/// stays on it.
+#[test]
+fn a_move_off_a_lineage_needs_the_owners_confirmation_to_say_so() {
+    let (m, mut alice) = moving_lineage_fixture();
+    let to = |cmd: &mut SystemCmd, c: serde_json::Value| {
+        if let SystemCmd::UpgradeApp { consent, .. } = cmd {
+            *consent = c;
+        }
+    };
+    let stating =
+        |alice: &mut Soft, args: serde_json::Value| consent(alice, "kv", "__upgrade", &args);
+
+    let mut plain = move_kv_to_q("alice", "1.2.0");
+    to(
+        &mut plain,
+        stating(
+            &mut alice,
+            json!({ "bundle": "b-q-1.2.0", "migrate": null }),
+        ),
+    );
+    assert!(
+        super::authorize(&m.state, &plain).is_err(),
+        "no word of a move"
+    );
+
+    let mut said = move_kv_to_q("alice", "1.2.0");
+    let target = |package: &str, version: &str, signer: &str| {
+        json!({ "bundle": "b-q-1.2.0", "migrate": null,
+            "moveLineage": { "package": package, "version": version, "signer": signer } })
+    };
+    to(
+        &mut said,
+        stating(&mut alice, target("q", "1.2.0", "did:key:q")),
+    );
+    assert!(super::authorize(&m.state, &said).unwrap().is_some());
+    for (why, args) in [
+        ("another package", target("p", "1.2.0", "did:key:q")),
+        ("another version", target("q", "1.3.0", "did:key:q")),
+        ("another signer", target("q", "1.2.0", "did:key:z")),
+        (
+            "a bare yes",
+            json!({ "bundle": "b-q-1.2.0", "migrate": null, "moveLineage": true }),
+        ),
+    ] {
+        let mut other = move_kv_to_q("alice", "1.2.0");
+        to(&mut other, stating(&mut alice, args));
+        assert!(super::authorize(&m.state, &other).is_err(), "{why}");
+    }
+
+    let mut along = upgrade_to("kv", "alice", "b-1.2.0", Some(("p", "1.2.0")));
+    to(
+        &mut along,
+        stating(&mut alice, json!({ "bundle": "b-1.2.0", "migrate": null })),
+    );
+    assert!(
+        super::authorize(&m.state, &along).unwrap().is_some(),
+        "an update along the lineage needs no word of a move"
+    );
+}
+
+/// An instance pinned to nothing moves to any package as before, and one that is pinned and
+/// stays on its lineage is judged as before.
+#[test]
+fn an_unpinned_instance_and_a_move_along_the_lineage_are_judged_as_before() {
+    let (mut m, _alice) = moving_lineage_fixture();
+    let _ok = m
+        .run_unproven(upgrade_to(
+            "plain",
+            "alice",
+            "b-q-1.2.0",
+            Some(("q", "1.2.0")),
+        ))
+        .unwrap();
+    assert!(m.state.apps.records["plain"].lineage.is_none());
+    let _ok = m
+        .run_unproven(upgrade_to("kv", "alice", "b-1.2.0", Some(("p", "1.2.0"))))
+        .unwrap();
+    assert_eq!(
+        m.state.apps.records["kv"].lineage.as_ref().unwrap().package,
+        "p"
+    );
+}
+
+/// A first approval of a move off a lineage is gated like the move: an older node cannot
+/// decode `Reason::MovesLineage` in either entry.
+#[test]
+fn an_approval_of_a_lineage_move_needs_the_feature_the_move_does() {
+    use crate::system::cluster_version::Feature;
+    let approval = SystemCmd::ApproveUpgrade {
+        app_id: "kv".into(),
+        package: "q".into(),
+        version: "1.2.0".into(),
+        targets: Default::default(),
+        class: moves_class(),
+        actor: "alice".into(),
+        at: 10,
+        consent: Value::Null,
+        standing: None,
+    };
+    assert_eq!(approval.features(), vec![Feature::LineageMove]);
+    let SystemCmd::ApproveUpgrade { mut class, .. } = approval.clone() else {
+        unreachable!()
+    };
+    class.reasons.clear();
+    let SystemCmd::ApproveUpgrade {
+        app_id,
+        package,
+        version,
+        at,
+        ..
+    } = approval
+    else {
+        unreachable!()
+    };
+    let plain = SystemCmd::ApproveUpgrade {
+        app_id,
+        package,
+        version,
+        targets: Default::default(),
+        class,
+        actor: "alice".into(),
+        at,
+        consent: Value::Null,
+        standing: None,
+    };
+    assert!(plain.features().is_empty());
+}
+
+/// Where the app's policy asks for a second approver, a move off a lineage is approved first
+/// for the exact target package and version (its class names both signers), and then applied by
+/// another admin; an approval for another package than the pin leaves, below the cluster
+/// version, or for a class that does not say the move is refused.
+#[test]
+fn a_move_under_a_second_approver_policy_is_approved_then_applied() {
+    use super::{ONE_APPROVAL, SECOND_APPROVAL_REQUIRED};
+    use crate::system::updates::{RELEASE_NOT_INSTALLED, RUNS_ANOTHER_PACKAGE};
+    let (mut m, _alice) = moving_lineage_fixture();
+    let _ok = m.run_unproven(account("eve")).unwrap();
+    if let Some(o) = m.state.orgs.records.get_mut("org") {
+        let _prev = o.members.insert("eve".into(), crate::types::OrgRole::Admin);
+        let _prev = o.app_upgrade_policies.insert(
+            "kv".into(),
+            crate::types::UpgradePolicy {
+                second_approver: true,
+                ..crate::types::UpgradePolicy::default()
+            },
+        );
+    }
+    let approve = |actor: &str, package: &str, version: &str, class| SystemCmd::ApproveUpgrade {
+        app_id: "kv".into(),
+        package: package.into(),
+        version: version.into(),
+        targets: std::collections::BTreeMap::new(),
+        class,
+        actor: actor.into(),
+        at: 5,
+        consent: Value::Null,
+        standing: None,
+    };
+    assert_eq!(
+        m.run_unproven(move_kv_to_q("alice", "1.2.0")).unwrap_err(),
+        SECOND_APPROVAL_REQUIRED,
+        "no approval yet"
+    );
+    assert_eq!(
+        m.run_unproven(approve("alice", "q", "1.2.0", red(&["https://x.example/"])))
+            .unwrap_err(),
+        UPGRADE_CLASS_MISMATCH,
+        "a class that does not say the move"
+    );
+    assert_eq!(
+        m.run_unproven(approve("alice", "q", "1.2.0", green()))
+            .unwrap_err(),
+        ONE_APPROVAL
+    );
+    *m.state.cluster_version = Some("1.0.0".into());
+    assert_eq!(
+        m.run_unproven(approve("alice", "q", "1.2.0", moves_class()))
+            .unwrap_err(),
+        crate::system::OUTSIDE_LINEAGE,
+        "below the cluster version"
+    );
+    *m.state.cluster_version = Some("1.0.2".into());
+    assert_eq!(
+        m.run_unproven(approve("alice", "plain-other", "1.0.0", moves_class()))
+            .unwrap_err(),
+        RELEASE_NOT_INSTALLED
+    );
+
+    let pending = m
+        .run_unproven(approve("alice", "q", "1.2.0", moves_class()))
+        .unwrap();
+    assert_eq!(pending["by"], "alice", "{pending}");
+    assert_eq!(
+        m.run_unproven(move_kv_to_q("alice", "1.2.0")).unwrap_err(),
+        SECOND_APPROVAL_REQUIRED,
+        "not by the first approver"
+    );
+    assert_eq!(
+        m.run_unproven(move_kv_to_q("eve", "1.3.0")).unwrap_err(),
+        SECOND_APPROVAL_REQUIRED,
+        "another version than the approved one"
+    );
+    let _ok = m.run_unproven(move_kv_to_q("eve", "1.2.0")).unwrap();
+    let kv = &m.state.apps.records["kv"];
+    assert_eq!(kv.lineage.as_ref().unwrap().package, "q");
+    let last = kv.last_upgrade.as_ref().unwrap();
+    assert_eq!(
+        (last.by.as_str(), last.approved_by.as_deref()),
+        ("eve", Some("alice"))
+    );
+
+    // An instance that is not pinned has no move to approve for another package.
+    let _ok = m.run_unproven(install_q("2.0.0")).unwrap();
+    if let Some(o) = m.state.orgs.records.get_mut("org") {
+        let _prev = o.app_upgrade_policies.insert(
+            "plain".into(),
+            crate::types::UpgradePolicy {
+                second_approver: true,
+                ..crate::types::UpgradePolicy::default()
+            },
+        );
+    }
+    assert_eq!(
+        m.run_unproven(SystemCmd::ApproveUpgrade {
+            app_id: "plain".into(),
+            package: "p".into(),
+            version: "1.2.0".into(),
+            targets: std::collections::BTreeMap::new(),
+            class: moves_class(),
+            actor: "alice".into(),
+            at: 5,
+            consent: Value::Null,
+            standing: None,
+        })
+        .unwrap_err(),
+        RUNS_ANOTHER_PACKAGE
+    );
+}
+
+/// A move lands the new lineage on a floor that parses: a target whose version is not semver
+/// is refused, and the instance stays pinned where it was.
+#[test]
+fn a_move_to_a_version_that_is_not_semver_is_refused() {
+    let (mut m, _alice) = moving_lineage_fixture();
+    let _ok = m.run_unproven(install_q("nightly")).unwrap();
+    assert_eq!(
+        m.run_unproven(move_kv_to_q("alice", "nightly"))
+            .unwrap_err(),
+        super::OUTSIDE_LINEAGE
+    );
+    assert_eq!(
+        m.state.apps.records["kv"].lineage.as_ref().unwrap().package,
+        "p"
+    );
+}
+
+/// Only a current owner or admin of the instance's organization moves it: one removed from it
+/// or an owner of another organization is refused, and so is a move into a release private to
+/// another organization, which the instance's owner may not use.
+#[test]
+fn a_move_is_refused_for_admins_outside_the_org_and_into_another_orgs_private_package() {
+    let (mut m, _alice) = moving_lineage_fixture();
+    for who in ["eve", "zed"] {
+        let _ok = m.run_unproven(account(who)).unwrap();
+    }
+    own_org(&mut m, "zed");
+    if let Some(o) = m.state.orgs.records.get_mut("org") {
+        let _prev = o.members.insert("eve".into(), crate::types::OrgRole::Admin);
+    }
+    let _ok = m.run_unproven(install_private_q("1.4.0", "zed")).unwrap();
+    let refuse = |m: &mut SystemMachine, why: &str, cmd: SystemCmd| {
+        assert!(m.run_unproven(cmd).is_err(), "{why}");
+        let kv = &m.state.apps.records["kv"];
+        assert_eq!(kv.lineage.as_ref().unwrap().package, "p", "{why}");
+    };
+    refuse(
+        &mut m,
+        "an owner of another organization",
+        move_kv_to_q("zed", "1.2.0"),
+    );
+    refuse(
+        &mut m,
+        "a release private to another organization",
+        move_kv_to_q("alice", "1.4.0"),
+    );
+    own_org(&mut m, "eve");
+    let _ok = m.run_unproven(install_private_q("1.5.0", "eve")).unwrap();
+    refuse(
+        &mut m,
+        "a release only the admin moving it may use, not the instance's owner",
+        move_kv_to_q("eve", "1.5.0"),
+    );
+    if let Some(o) = m.state.orgs.records.get_mut("org") {
+        let _gone = o.members.remove("eve");
+    }
+    refuse(&mut m, "an admin who left", move_kv_to_q("eve", "1.2.0"));
+    if let Some(o) = m.state.orgs.records.get_mut("org") {
+        let _prev = o.members.insert("eve".into(), crate::types::OrgRole::Admin);
+    }
+    let _ok = m.run_unproven(move_kv_to_q("eve", "1.2.0")).unwrap();
+    assert_eq!(
+        m.state.apps.records["kv"].lineage.as_ref().unwrap().package,
+        "q"
+    );
+}
+
+/// `kv`'s policy asks a second approver; eve is an admin of its organization.
+fn second_approver_with_eve(m: &mut SystemMachine) {
+    let _ok = m.run_unproven(account("eve")).unwrap();
+    if let Some(o) = m.state.orgs.records.get_mut("org") {
+        let _prev = o.members.insert("eve".into(), crate::types::OrgRole::Admin);
+        let _prev = o.app_upgrade_policies.insert(
+            "kv".into(),
+            crate::types::UpgradePolicy {
+                second_approver: true,
+                ..crate::types::UpgradePolicy::default()
+            },
+        );
+    }
+}
+
+/// `actor`'s first approval of the move of `kv` to `q@version`.
+fn approve_move_to_q(actor: &str, version: &str) -> SystemCmd {
+    SystemCmd::ApproveUpgrade {
+        app_id: "kv".into(),
+        package: "q".into(),
+        version: version.into(),
+        targets: std::collections::BTreeMap::new(),
+        class: moves_class(),
+        actor: actor.into(),
+        at: 5,
+        consent: Value::Null,
+        standing: None,
+    }
+}
+
+/// Hands `q` to `new` as a handover leaves it: its versions keep the key that signed them.
+fn hand_q_to(m: &mut SystemMachine, new: &str) {
+    let record = m.state.packages.records.get_mut("q").unwrap();
+    let old = std::mem::replace(&mut record.signer_id, new.to_owned());
+    for version in record.versions.keys() {
+        let _kept = record
+            .version_signers
+            .entry(version.clone())
+            .or_insert_with(|| old.clone());
+    }
+    record.previous_signers.push(old);
+    record.handovers = 1;
+}
+
+/// An approval of a move is refused while the instance's owner may not use the release, so it
+/// cannot sit in the pending slot.
+#[test]
+fn a_move_is_not_approved_onto_a_release_its_owner_may_not_use() {
+    let (mut m, _alice) = moving_lineage_fixture();
+    second_approver_with_eve(&mut m);
+    own_org(&mut m, "eve");
+    let _ok = m.run_unproven(install_private_q("1.5.0", "eve")).unwrap();
+    assert_eq!(
+        m.run_unproven(approve_move_to_q("eve", "1.5.0"))
+            .unwrap_err(),
+        super::apps::RELEASE_NOT_USABLE
+    );
+    let _ok = m.run_unproven(approve_move_to_q("eve", "1.2.0")).unwrap();
+}
+
+/// The statement of a move names the release's own signer when a handover made it another key
+/// than the one the instance is pinned to.
+#[test]
+fn a_move_statement_names_both_keys_after_a_handover() {
+    let (mut m, _alice) = moving_lineage_fixture();
+    let release = |version: &str| crate::system::PackageRef {
+        package: "q".into(),
+        version: version.into(),
+        service: None,
+        compute: false,
+    };
+    let before = m.state.lineage_move_args(&release("1.2.0")).unwrap();
+    assert!(before.get("releaseSigner").is_none(), "{before}");
+    hand_q_to(&mut m, "did:key:q2");
+    let after = m.state.lineage_move_args(&release("1.2.0")).unwrap();
+    assert_eq!(after["signer"], "did:key:q2");
+    assert_eq!(after["releaseSigner"], "did:key:q");
+}
+
+/// A handover of the target package between the first approval and the move leaves the approved
+/// class as the log derives it, and the instance is pinned to the key signing the package now.
+#[test]
+fn a_handover_between_approval_and_move_leaves_the_class_and_pins_the_new_key() {
+    let (mut m, _alice) = moving_lineage_fixture();
+    second_approver_with_eve(&mut m);
+    let _ok = m.run_unproven(approve_move_to_q("alice", "1.2.0")).unwrap();
+    hand_q_to(&mut m, "did:key:q2");
+    let _ok = m.run_unproven(move_kv_to_q("eve", "1.2.0")).unwrap();
+    let lineage = m.state.apps.records["kv"].lineage.clone().unwrap();
+    assert_eq!(
+        (lineage.package.as_str(), lineage.signer_id.as_str()),
+        ("q", "did:key:q2")
+    );
+}
+
+/// `q@version` installed by `by` for their own organization alone.
+fn install_private_q(version: &str, by: &str) -> SystemCmd {
+    SystemCmd::InstallPackage {
+        package: "q".into(),
+        signer_id: "did:key:q".into(),
+        release: serde_json::from_value(json!({
+            "version": version, "mpk": format!("q{version}"), "mpkSize": 1, "source": "registry",
+            "services": { "": format!("b-q-{version}") }, "installedBy": by, "installedAt": 5,
+            "visibility": "private", "orgs": [p(by)]
+        }))
+        .unwrap(),
+    }
+}
+
+/// `oa`, an instance of deployment `d` owned by org `dev`, holding 100 file bytes and a granted
+/// run (payer `stale`, for a move to set), on cluster version `version`; `new` allows 10 bytes.
+fn moving_instance(version: &str) -> SystemMachine {
+    let (mut m, _alice, _bob) = moving();
+    let _prev = m
+        .state
+        .orgs
+        .records
+        .get_mut("new")
+        .unwrap()
+        .members
+        .insert("bob".into(), OrgRole::Member);
+    m.state.apps.records.get_mut("oa").unwrap().deployment = Some("d".into());
+    let _prev = m.state.deployments.records.insert(
+        "d".into(),
+        serde_json::from_value(json!({
+            "id": "d", "name": "labs", "owner": { "org": "dev" }, "apps": {},
+            "createdBy": "alice", "createdAt": 0
+        }))
+        .unwrap(),
+    );
+    *m.state.cluster_version = Some(version.into());
+    let ten = crate::system::OrgQuotas {
+        max_file_bytes: Some(10),
+        ..crate::system::OrgQuotas::default()
+    };
+    let _prev = m.state.fleet.org_quotas.insert("new".into(), ten);
+    m.state.set_app_file_bytes("oa", 100);
+    let _prev = m
+        .state
+        .compute
+        .runs
+        .insert("oa".into(), granted_run("stale"));
+    m
+}
+
+fn allow_new(m: &mut SystemMachine, bytes: u64) {
+    let quotas = crate::system::OrgQuotas {
+        max_file_bytes: Some(bytes),
+        ..crate::system::OrgQuotas::default()
+    };
+    let _prev = m.state.fleet.org_quotas.insert("new".into(), quotas);
+}
+
+/// A move changes no payer of a deployment's instance: its bytes and runs stay with the
+/// developer, within the target's own limit for its share of the pool.
+#[test]
+fn moving_an_instance_leaves_its_bytes_and_runs_with_the_developer() {
+    let mut m = moving_instance("1.0.2");
+    allow_new(&mut m, 100);
+    let _ok = m
+        .run_unproven(move_app("oa", "new", "alice", false, Value::Null))
+        .unwrap();
+    let s = &m.state;
+    assert_eq!(s.apps.records["oa"].org.as_str(), "new");
+    assert_eq!((s.file_bytes("dev"), s.file_bytes("new")), (100, 0));
+    assert_eq!(s.compute.runs["oa"]["r"].payer, "dev");
+}
+
+/// The target customer's cap judges the instance's bytes though its payer stays the developer.
+#[test]
+fn an_instance_over_the_target_customers_cap_does_not_move() {
+    let mut m = moving_instance("1.0.2");
+    let e = m
+        .run_unproven(move_app("oa", "new", "alice", false, Value::Null))
+        .unwrap_err();
+    assert!(e.is_quota(), "{e}");
+    assert_eq!(m.state.apps.records["oa"].org.as_str(), "org");
+}
+
+/// Before the feature (or on a tenant that has not seen it yet) the target judges the move
+/// by its own quota: the stricter answer, never a looser one.
+#[test]
+fn without_the_feature_the_target_judges_an_instances_move() {
+    let mut m = moving_instance("1.0.1");
+    let e = m
+        .run_unproven(move_app("oa", "new", "alice", false, Value::Null))
+        .unwrap_err();
+    assert!(e.is_quota(), "{e}");
+    assert_eq!(m.state.apps.records["oa"].org.as_str(), "org");
+}
+
+/// An app made from a release directly changes payer with its org: its bytes and runs go to the
+/// target, which judges them.
+#[test]
+fn moving_a_direct_app_takes_its_bytes_and_runs_to_the_target() {
+    let mut m = moving_instance("1.0.2");
+    m.state.set_app_file_bytes("oa", 0);
+    m.state.apps.records.get_mut("oa").unwrap().deployment = None;
+    m.state.set_app_file_bytes("oa", 5);
+    let _ok = m
+        .run_unproven(move_app("oa", "new", "alice", false, Value::Null))
+        .unwrap();
+    let s = &m.state;
+    assert_eq!((s.file_bytes("org"), s.file_bytes("new")), (0, 5));
+    assert_eq!(
+        s.file_bytes("dev"),
+        0,
+        "the instance's bytes were reset before it became direct"
+    );
+    assert_eq!(s.compute.runs["oa"]["r"].payer, "new");
+}
+
+/// The accounting a sharded move carries from root is loaded for the judgment and put back: an
+/// instance the developer pays for passes the target's own cap, and the tenant keeps none of it.
+#[test]
+fn a_moved_instance_is_judged_by_roots_accounting_and_the_tenant_keeps_none() {
+    for (version, moves) in [("1.0.2", true), ("1.0.1", false)] {
+        let mut m = moving_instance(version);
+        if moves {
+            allow_new(&mut m, 100);
+        }
+        m.state.set_app_file_bytes("oa", 0);
+        let _gone = m.state.compute.runs.remove("oa");
+        let payer = if moves { "dev" } else { "org" };
+        let baked = crate::system::MovePayer {
+            app_file_bytes: [("oa".to_owned(), 100)].into(),
+            payer_file_bytes: [(payer.to_owned(), 100)].into(),
+            compute: [("oa".to_owned(), granted_run(payer))].into(),
+        };
+        let SystemCmd::MoveApp {
+            app_id,
+            to_org,
+            actor,
+            consent,
+            bring_members,
+            nonce,
+            app,
+            source,
+            accounts,
+            ..
+        } = move_app("oa", "new", "alice", false, Value::Null)
+        else {
+            unreachable!("move_app makes a MoveApp");
+        };
+        let cmd = SystemCmd::MoveApp {
+            app_id,
+            to_org,
+            actor,
+            consent,
+            bring_members,
+            nonce,
+            app,
+            source,
+            accounts,
+            payer: Some(Box::new(baked)),
+        };
+        let moved = m.run_unproven(cmd);
+        assert_eq!(moved.is_ok(), moves, "{version}: {moved:?}");
+        assert!(m.state.apps.app_file_bytes.is_empty(), "{version}");
+        assert!(m.state.compute.runs.is_empty(), "{version}");
+    }
 }

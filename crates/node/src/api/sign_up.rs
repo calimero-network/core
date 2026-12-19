@@ -113,7 +113,8 @@ pub(super) struct SignUpPublic {
 pub(super) struct SignUpInviteList {
     sign_up: SignUpState,
     run_by: String,
-    invites: Vec<SignUpInviteView>,
+    items: Vec<SignUpInviteView>,
+    next: Option<String>,
 }
 
 pub(super) fn sign_up_json(policy: SignUp) -> SignUpState {
@@ -121,7 +122,8 @@ pub(super) fn sign_up_json(policy: SignUp) -> SignUpState {
         policy,
         org_invites: policy != SignUp::Closed,
         sign_up_invites: true,
-        invite_required: policy != SignUp::Open,
+        invite_required: matches!(policy, SignUp::Invite | SignUp::Closed),
+        deployment_required: policy == SignUp::Deployments,
     }
 }
 
@@ -133,6 +135,10 @@ pub(super) struct SignUpState {
     org_invites: bool,
     sign_up_invites: bool,
     invite_required: bool,
+    /// `deployments`: a sign-up names a deployment whose setting admits it, or carries an
+    /// invite. Left out under every other policy, so their answers read as before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    deployment_required: bool,
 }
 
 /// What setting the sign-up policy answers (`#SignUpSet`): the governance the log answered,
@@ -324,7 +330,7 @@ async fn ops_sign_up_invite_create(
         ));
     }
     let uses = sign_up_uses(body.uses)?;
-    let now = now_secs();
+    let now = command_time(&node);
     let expires_at = unix_secs(Some(&body.expires_at), "expiresAt")?.unwrap_or_default();
     if expires_at <= now || expires_at > now + MAX_SIGN_UP_INVITE_TTL {
         return Err(ApiError::bad_request(
@@ -377,7 +383,7 @@ async fn sign_up_invite_create(
     let p = owner_runs_sign_up(&node, &headers).await?;
     let actor = p.account()?;
     let token = format!("sup_{}", b64url(&random::<24>()));
-    let now = now_secs();
+    let now = command_time(&node);
     let invite = SignUpInvite {
         expires_at: now + ttl,
         uses_left: uses,
@@ -515,7 +521,9 @@ async fn sign_up_invite_revoke(
 async fn sign_up_invite_list(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
+    Query(q): Query<PageQuery>,
 ) -> ApiResult<Json<SignUpInviteList>> {
+    let (limit, after) = (q.limit()?, q.after()?);
     if operator(&node, &headers).is_err() {
         let p = signed_in(&node, &headers).await?;
         p.beyond_instance(&node)?;
@@ -536,12 +544,15 @@ async fn sign_up_invite_list(
         let _caught_up = node.sys_fresh().await;
     }
     Ok(Json(node.sys(|s| {
-        let invites: Vec<SignUpInviteView> = s
-            .sign_up
-            .invites
-            .iter()
-            .map(|(k, i)| sign_up_invite_json(k, i))
-            .collect();
+        let (items, next) = report::page_of(
+            s.sign_up
+                .invites
+                .iter()
+                .map(|(k, i)| sign_up_invite_json(k, i)),
+            after.as_deref(),
+            limit,
+            |i: &SignUpInviteView| i.invite_key.clone(),
+        );
         SignUpInviteList {
             sign_up: sign_up_json(s.governance().sign_up),
             run_by: if s.deployers_owner().is_some() {
@@ -550,7 +561,8 @@ async fn sign_up_invite_list(
                 "operator"
             }
             .to_owned(),
-            invites,
+            items,
+            next,
         }
     })))
 }

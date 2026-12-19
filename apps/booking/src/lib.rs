@@ -7,15 +7,16 @@
 //! calls of those methods reach the calendar **as that person**, so a booking lands in their
 //! own calendar and the free slots are read from it. The calendar is not changed for this: it
 //! sees its own user, and reads `env::via()` to keep their private events to themselves.
-//! Without a grant the same calls run as booking itself, on booking's own events there.
+//! Without a grant the node refuses them (`DELEGATION_REQUIRED`): booking is never run as
+//! itself for a method it lists.
 //!
 //! The calendar is called through `uses::calendar`, the client `build.rs` generates from its
 //! vendored ABI: typed methods (futures, awaited in `async fn` methods), and the calendar's
 //! own errors as an enum
 //! (`uses::calendar::Error::PrivateThroughApp`).
 //!
-//! The grant covers a person's own calls of `book` and `busy`: a timer or another app's call
-//! offers no one onward, so it would run as booking.
+//! The grant covers a person's own calls of `book` and `freeSlots`: a timer or another app's
+//! call offers no one onward, so it would run as booking.
 
 use calimero_sdk::prelude::*;
 
@@ -41,8 +42,8 @@ pub enum Error {
     PrivateNotAllowed,
 }
 
-/// When the person (or, without a grant, booking itself) already has something: the
-/// calendar's events, typed from its ABI (`uses::calendar::Event`).
+/// When the person already has something: the calendar's events, typed from its ABI
+/// (`uses::calendar::Event`).
 async fn busy_times(calendar: &uses::calendar::Client) -> app::Result<Vec<String>> {
     Ok(calendar
         .my_events()

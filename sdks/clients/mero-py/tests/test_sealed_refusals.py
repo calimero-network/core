@@ -39,7 +39,9 @@ class StandInNode(BaseHTTPRequestHandler):
     def do_GET(self):
         url = urlparse(self.path)
         if url.path != "/attestation":
-            return self.answer(404, {"error": {"code": "not_found"}})
+            return self.answer(
+                404, {"status": 404, "error": "not_found", "message": "no route"}
+            )
         nonce = bytes.fromhex(parse_qs(url.query)["nonce"][0])
         app_hash = bytes(32)
         binding = hashlib.sha256(
@@ -63,23 +65,85 @@ class StandInNode(BaseHTTPRequestHandler):
     def do_POST(self):
         length = int(self.headers.get("content-length") or 0)
         self.rfile.read(length)
-        self.answer(413, {"error": {"code": "too_large", "message": TOO_LARGE}})
+        self.answer(413, {"status": 413, "error": "too_large", "message": TOO_LARGE})
+
+
+def serve(handler):
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, f"http://127.0.0.1:{server.server_address[1]}"
 
 
 @pytest.fixture
 def node():
-    server = ThreadingHTTPServer(("127.0.0.1", 0), StandInNode)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    yield f"http://127.0.0.1:{server.server_address[1]}"
+    server, url = serve(StandInNode)
+    yield url
     server.shutdown()
     server.server_close()
 
 
-def test_a_request_past_the_sealed_cap_is_413_too_large(node):
-    client = CloudClient(node, allow_mock=True)
-    with pytest.raises(CloudError) as e:
-        client.json.packages.bundle_put(body=b"x" * 16)
-    message, status, code, _details = e.value.args
-    assert (status, code) == (413, "TOO_LARGE")
-    assert message == f"413 TOO_LARGE: {TOO_LARGE}"
+# A cluster upgrades a node at a time, so a client hears both envelopes: the
+# common one, and the one nodes released before it refuse with.
+ENVELOPES = {
+    "common": lambda status, code: {"status": status, "error": code, "message": code},
+    "older": lambda _status, code: {"error": {"code": code, "message": code}},
+}
+
+
+@pytest.mark.parametrize("envelope", sorted(ENVELOPES))
+def test_a_stale_transport_key_is_attested_again_in_either_envelope(envelope):
+    attested = []
+
+    class StaleNode(StandInNode):
+        def do_GET(self):
+            attested.append(self.path)
+            super().do_GET()
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("content-length") or 0))
+            self.answer(409, ENVELOPES[envelope](409, "stale_transport_key"))
+
+    server, url = serve(StaleNode)
+    try:
+        client = CloudClient(url, allow_mock=True)
+        with pytest.raises(CloudError):
+            client.json.packages.bundle_put(body=b"x")
+    finally:
+        server.shutdown()
+        server.server_close()
+    # Read as a stale key, the refusal makes the client attest the node again
+    # before it gives up; read as any other refusal, it attests once.
+    assert len(attested) == 2, attested
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {
+            "status": 401,
+            "error": "UNAUTHENTICATED",
+            "message": "m",
+            "details": {"r": 1},
+        },
+        {"error": {"code": "UNAUTHENTICATED", "message": "m", "details": {"r": 1}}},
+    ],
+)
+def test_an_error_answer_is_the_same_in_either_envelope(body):
+    from calimero_client_py.sealed import error_from
+
+    e = error_from(401, json.dumps(body).encode())
+    assert type(e).__name__ == "LoginRequired"
+    assert e.args == ("401 UNAUTHENTICATED: m", 401, "UNAUTHENTICATED", '{"r":1}')
+
+
+@pytest.mark.parametrize(
+    "content",
+    [b"[" * 100_000, b'{"error":' * 100_000, b"\xff\xfe not json", b""],
+)
+def test_an_error_answer_in_no_envelope_is_a_plain_error(content):
+    from calimero_client_py.sealed import error_from
+
+    e = error_from(502, content)
+    assert type(e) is CloudError
+    assert e.args[1:3] == (502, "ERROR")

@@ -514,6 +514,63 @@ pub fn verify_refresh_holder(
         .map_err(|_| "the holder proof is not signed with the session's holder key")
 }
 
+/// What a sign-up gate's admission signs before its fields.
+const ADMISSION_DOMAIN: &[u8] = b"calimero.admission.v1\0";
+
+/// The bytes a deployment's sign-up gate signs to admit one sign-up on the node's sign-in page:
+/// `"calimero.admission.v1\0" || deployment || 0 || request || 0 || expires_at`, `request` the
+/// account request's id the page sent the person to the gate with, `expires_at` in decimal Unix
+/// seconds. Neither id holds a 0 byte (the node refuses one that does), so each ends where its 0
+/// does. Bound to the request, an admission admits that request's sign-up alone.
+///
+/// Spec: [Sign-up gates](https://calimero-network.github.io/core/protocol/consent-page/#sign-up-gates)
+#[must_use]
+pub fn admission_message(deployment: &str, request: &str, expires_at: u64) -> Vec<u8> {
+    let mut m = ADMISSION_DOMAIN.to_vec();
+    for part in [deployment, request] {
+        m.extend_from_slice(part.as_bytes());
+        m.push(0);
+    }
+    m.extend_from_slice(expires_at.to_string().as_bytes());
+    m
+}
+
+/// Check that `signature` (base64url, 64 bytes) over [`admission_message`] is the gate key
+/// `gate_key`'s (base64url of a 32-byte Ed25519 public key).
+///
+/// # Errors
+/// A key or signature that is not base64url, or a signature the key did not make.
+pub fn verify_admission_signature(
+    gate_key: &str,
+    message: &[u8],
+    signature: &str,
+) -> Result<(), &'static str> {
+    let public = from_b64url(gate_key).map_err(|_| "the gate key is not base64url")?;
+    let signature =
+        from_b64url(signature).map_err(|_| "the admission's signature is not base64url")?;
+    UnparsedPublicKey::new(&ED25519, &public)
+        .verify(message, &signature)
+        .map_err(|_| "the admission is not signed with the deployment's gate key")
+}
+
+/// Sign an admission with the Ed25519 key whose seed is `seed`, as a gate does: its gate key
+/// and the signature over [`admission_message`], both base64url.
+#[cfg(any(test, feature = "testing"))]
+#[must_use]
+pub fn sign_admission(
+    seed: &[u8; 32],
+    deployment: &str,
+    request: &str,
+    expires_at: u64,
+) -> (String, String) {
+    use ed25519_dalek::Signer;
+    let key = ed25519_dalek::SigningKey::from_bytes(seed);
+    let public = calimero_identity::b64url(key.verifying_key().as_bytes());
+    let message = admission_message(deployment, request, expires_at);
+    let signature = calimero_identity::b64url(&key.sign(&message).to_bytes());
+    (public, signature)
+}
+
 /// What an account recovery code's key is derived from, before the code.
 pub const RECOVERY_CODE_DOMAIN: &[u8] = b"calimero.account-recovery-code.v1\0";
 

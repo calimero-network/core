@@ -3,8 +3,8 @@ import Foundation
 
 /// Turning a signed invitation into something a person can send, and back.
 ///
-/// `AdminApi` already mints invitations (`createNamespaceInvitation`) and
-/// redeems them (`joinNamespace`). What was missing is the bit in between: the
+/// `AdminApi` already mints invitations (`createOrgInvite`) and
+/// redeems them (`joinOrganization`). What was missing is the bit in between: the
 /// wire format the rest of the Calimero apps share, so an invitation created on
 /// a phone can be redeemed by the desktop or the web build, and vice versa.
 ///

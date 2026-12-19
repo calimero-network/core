@@ -7,8 +7,8 @@ use serde_json::json;
 
 use super::{
     OrgQuotas, PoolConfig, Quotas, Rejection, RunSlot, SystemCmd, SystemMachine, SystemState,
-    RUNS_PER_JOB_NODE,
 };
+use crate::limits::{MAX_JOB_SLOTS, RUNS_PER_JOB_NODE};
 
 /// Apps `a1`, `a2`, `a3` of org `x`, `b1`, `b2` of org `y` and `p` (personal, owner alice).
 fn machine() -> SystemMachine {
@@ -41,6 +41,21 @@ fn machine() -> SystemMachine {
 }
 
 fn job_node(m: &mut SystemMachine, id: u64) {
+    job_node_with_slots(m, id, RUNS_PER_JOB_NODE as u32);
+}
+
+/// Registers job node `id` and records that it reported `slots`.
+fn job_node_with_slots(m: &mut SystemMachine, id: u64, slots: u32) {
+    register_job_node(m, id);
+    m.run(SystemCmd::SetJobNodeSlots {
+        id,
+        epoch: m.state.fleet.node_epoch[&id],
+        slots,
+    })
+    .unwrap();
+}
+
+fn register_job_node(m: &mut SystemMachine, id: u64) {
     let node =
         serde_json::from_value(json!({ "id": id, "addr": format!("http://j{id}"), "role": "job" }))
             .unwrap();
@@ -97,6 +112,13 @@ fn pool_node(m: &mut SystemMachine, id: u64, pool: &str) {
     m.run_authorized(SystemCmd::RegisterNode {
         node,
         proof: serde_json::Value::Null,
+    })
+    .unwrap();
+    // Roomy enough that a pool's `runsPerNode` is the cap.
+    m.run(SystemCmd::SetJobNodeSlots {
+        id,
+        epoch: m.state.fleet.node_epoch[&id],
+        slots: 8,
     })
     .unwrap();
 }
@@ -1160,4 +1182,317 @@ fn export_stream_caps_are_stored_only_when_they_differ_from_the_defaults() {
     let old: Quotas = serde_json::from_value(json!({ "maxAccounts": 7 })).unwrap();
     assert_eq!(old.max_export_streams_per_node, 32);
     assert_eq!(old.max_ref_export_streams_per_node, 24);
+}
+
+#[test]
+fn capacity_follows_the_slots_each_job_node_reported() {
+    let mut m = machine();
+    job_node_with_slots(&mut m, 5, 3);
+    job_node_with_slots(&mut m, 6, 1);
+    assert_eq!(m.state.pool_capacity(""), 4);
+    register_job_node(&mut m, 7);
+    assert_eq!(
+        m.state.pool_capacity(""),
+        4,
+        "a node that has not reported takes none"
+    );
+    for (i, app) in ["a1", "a2", "a3", "b1", "b2", "p"].iter().enumerate() {
+        m.run(acquire(app, &format!("r{i}"), 1)).unwrap();
+    }
+    assert_eq!(granted(&m).len(), 4);
+}
+
+#[test]
+fn a_pool_grants_a_node_no_more_than_its_own_slots() {
+    let mut m = machine();
+    m.run_authorized(SystemCmd::SetPools {
+        pools: BTreeMap::from([(
+            "standard".to_owned(),
+            PoolConfig {
+                runs_per_node: 4,
+                max_memory_mib: 4096,
+            },
+        )]),
+        proof: serde_json::Value::Null,
+    })
+    .unwrap();
+    job_node_with_slots(&mut m, 5, 1);
+    job_node_with_slots(&mut m, 6, 6);
+    assert_eq!(m.state.pool_capacity("standard"), 1 + 4);
+}
+
+#[test]
+fn reported_slots_are_bounded_and_belong_to_the_current_registration() {
+    let mut m = machine();
+    register_job_node(&mut m, 5);
+    let epoch = m.state.fleet.node_epoch[&5];
+    let set = |m: &mut SystemMachine, epoch, slots| {
+        m.run(SystemCmd::SetJobNodeSlots {
+            id: 5,
+            epoch,
+            slots,
+        })
+    };
+    assert!(set(&mut m, epoch, 0).is_err());
+    assert!(set(&mut m, epoch, MAX_JOB_SLOTS as u32 + 1).is_err());
+    assert!(set(&mut m, epoch, MAX_JOB_SLOTS as u32).is_ok());
+    register_job_node(&mut m, 5);
+    assert_eq!(
+        m.state.pool_capacity(""),
+        0,
+        "a new registration reports again"
+    );
+    assert!(
+        set(&mut m, epoch, 2).is_err(),
+        "a report of the earlier registration"
+    );
+    assert!(m
+        .run(SystemCmd::SetJobNodeSlots {
+            id: 9,
+            epoch: 0,
+            slots: 2
+        })
+        .is_err());
+}
+
+#[test]
+fn a_registration_or_genesis_cannot_carry_slots() {
+    let mut m = machine();
+    let with_slots = |id| {
+        serde_json::from_value(json!({
+            "id": id, "addr": format!("http://j{id}"), "role": "job", "slots": 4_294_967_295u64
+        }))
+        .unwrap()
+    };
+    let err = m
+        .run_authorized(SystemCmd::RegisterNode {
+            node: with_slots(5),
+            proof: serde_json::Value::Null,
+        })
+        .unwrap_err();
+    assert!(format!("{err:?}").contains("slots"), "{err:?}");
+    assert_eq!(m.state.pool_capacity(""), 0);
+    let mut fresh = SystemMachine::default();
+    let err = fresh
+        .run_authorized(SystemCmd::Genesis {
+            governance: Default::default(),
+            release: None,
+            operator_key: None,
+            nodes: vec![with_slots(1)],
+        })
+        .unwrap_err();
+    assert!(format!("{err:?}").contains("slots"), "{err:?}");
+}
+
+#[test]
+fn a_later_report_replaces_the_slots_a_node_reported_before() {
+    let mut m = machine();
+    job_node_with_slots(&mut m, 5, 4);
+    assert_eq!(m.state.pool_capacity(""), 4);
+    let epoch = m.state.fleet.node_epoch[&5];
+    m.run(SystemCmd::SetJobNodeSlots {
+        id: 5,
+        epoch,
+        slots: 1,
+    })
+    .unwrap();
+    assert_eq!(m.state.pool_capacity(""), 1);
+}
+
+/// Instances `a1` (org x) and `b1` (org y) of deployment `d` owned by org `dev`, which
+/// may hold one run; `a3` (org x) is made from a release.
+fn deployment_runs(version: &str) -> SystemMachine {
+    let mut m = machine();
+    for id in ["a1", "b1"] {
+        m.state.apps.records.get_mut(id).unwrap().deployment = Some("d".into());
+    }
+    let _prev = m.state.deployments.records.insert(
+        "d".into(),
+        serde_json::from_value(json!({
+            "id": "d", "name": "labs", "owner": { "org": "dev" }, "apps": {},
+            "createdBy": "alice", "createdAt": 0
+        }))
+        .unwrap(),
+    );
+    *m.state.cluster_version = Some(version.into());
+    set_org(&mut m, "dev", runs_cap(1));
+    job_node(&mut m, 5);
+    job_node(&mut m, 6);
+    m
+}
+
+fn acquire_as(app: &str, run: &str, payer: &str) -> SystemCmd {
+    SystemCmd::AcquireRun {
+        app: app.into(),
+        run: run.into(),
+        payer: payer.into(),
+        fuel: 1,
+        memory_mib: 0,
+        pool: None,
+    }
+}
+
+#[test]
+fn instances_of_one_deployment_share_the_developers_run_quota() {
+    let mut m = deployment_runs("1.0.2");
+    m.run(acquire_as("a1", "r1", "dev")).unwrap();
+    m.run(acquire_as("b1", "r2", "dev")).unwrap();
+    m.run(acquire("a3", "r3", 1)).unwrap();
+    // The customers' orgs have no override; the developer's one run is taken.
+    assert_eq!(granted(&m), pairs(&[("a1", "r1"), ("a3", "r3")]));
+    m.run(release("a1", "r1")).unwrap();
+    assert_eq!(granted(&m), pairs(&[("a3", "r3"), ("b1", "r2")]));
+}
+
+#[test]
+fn a_run_of_an_instance_names_the_developer_as_its_payer() {
+    let mut m = deployment_runs("1.0.2");
+    assert_eq!(
+        refusal(m.run(acquire_as("a1", "r", "x"))),
+        ("NOT_PAYER".into(), true)
+    );
+    m.run(acquire_as("a1", "r", "dev")).unwrap();
+}
+
+#[test]
+fn without_the_feature_a_run_counts_against_the_customer_org() {
+    let mut m = deployment_runs("1.0.1");
+    assert_eq!(
+        refusal(m.run(acquire_as("a1", "r", "dev"))),
+        ("NOT_PAYER".into(), true)
+    );
+    m.run(acquire_as("a1", "r1", "x")).unwrap();
+    m.run(acquire_as("b1", "r2", "y")).unwrap();
+    assert_eq!(granted(&m), pairs(&[("a1", "r1"), ("b1", "r2")]));
+}
+
+#[test]
+fn a_customer_at_its_run_cap_waits_while_another_customer_of_the_developer_runs() {
+    let mut m = deployment_runs("1.0.2");
+    set_org(&mut m, "dev", runs_cap(3));
+    set_org(&mut m, "x", runs_cap(1));
+    m.run(acquire_as("a1", "r1", "dev")).unwrap();
+    m.run(acquire_as("a1", "r2", "dev")).unwrap();
+    m.run(acquire_as("b1", "r3", "dev")).unwrap();
+    assert_eq!(granted(&m), pairs(&[("a1", "r1"), ("b1", "r3")]));
+    assert_eq!(m.state.wait_reason("a1", "r2"), Some("PAYER_AT_RUN_QUOTA"));
+    m.run(release("a1", "r1")).unwrap();
+    assert_eq!(granted(&m), pairs(&[("a1", "r2"), ("b1", "r3")]));
+}
+
+#[test]
+fn a_customers_own_apps_do_not_count_against_its_cap_in_the_pool() {
+    let mut m = deployment_runs("1.0.2");
+    set_org(&mut m, "dev", runs_cap(3));
+    set_org(&mut m, "x", runs_cap(1));
+    m.run(acquire("a3", "r3", 1)).unwrap();
+    m.run(acquire_as("a1", "r1", "dev")).unwrap();
+    assert_eq!(granted(&m), pairs(&[("a1", "r1"), ("a3", "r3")]));
+}
+
+fn replicas(m: &mut SystemMachine, n: u64) {
+    for id in 1..=n {
+        m.run_authorized(SystemCmd::RegisterNode {
+            node: serde_json::from_value(
+                json!({ "id": id, "addr": format!("http://n{id}"), "role": "replica" }),
+            )
+            .unwrap(),
+            proof: serde_json::Value::Null,
+        })
+        .unwrap();
+    }
+}
+
+fn log_version(
+    m: &mut SystemMachine,
+    version: &str,
+    nodes: u64,
+) -> Result<serde_json::Value, Rejection> {
+    m.run_authorized(SystemCmd::SetClusterVersion {
+        version: version.into(),
+        nodes: (1..=nodes).map(|id| (id, version.to_owned())).collect(),
+    })
+}
+
+#[test]
+fn logging_the_version_counts_held_runs_against_the_developer() {
+    let mut m = deployment_runs("1.0.1");
+    replicas(&mut m, 4);
+    m.run(acquire_as("a1", "r1", "x")).unwrap();
+    m.run(acquire_as("b1", "r2", "y")).unwrap();
+    assert_eq!(granted(&m), pairs(&[("a1", "r1"), ("b1", "r2")]));
+
+    let _ok = log_version(&mut m, "1.0.2", 4).unwrap();
+    assert_eq!(m.state.compute.runs["a1"]["r1"].payer, "dev");
+    assert_eq!(m.state.compute.runs["b1"]["r2"].payer, "dev");
+    // Granted runs stay; the operator then lowers the developer's pool, which holds the next back.
+    set_org(&mut m, "dev", runs_cap(1));
+    m.run(acquire_as("a1", "r3", "dev")).unwrap();
+    assert_eq!(granted(&m), pairs(&[("a1", "r1"), ("b1", "r2")]));
+    m.run(release("a1", "r1")).unwrap();
+    m.run(release("b1", "r2")).unwrap();
+    assert_eq!(granted(&m), pairs(&[("a1", "r3")]));
+}
+
+/// A version logged after the feature is on counts nothing again.
+#[test]
+fn a_later_version_leaves_the_counts_as_they_are() {
+    let mut m = deployment_runs("1.0.1");
+    replicas(&mut m, 4);
+    let _ok = log_version(&mut m, "1.0.2", 4).unwrap();
+    m.run(acquire_as("a1", "r1", "dev")).unwrap();
+    m.state
+        .compute
+        .runs
+        .get_mut("a1")
+        .unwrap()
+        .get_mut("r1")
+        .unwrap()
+        .payer = "marked".into();
+    let _ok = log_version(&mut m, "1.0.3", 4).unwrap();
+    assert_eq!(m.state.compute.runs["a1"]["r1"].payer, "marked");
+}
+
+#[test]
+fn logging_the_version_counts_a_queued_run_against_the_developer_too() {
+    let mut m = deployment_runs("1.0.1");
+    m.state.apps.records.get_mut("a2").unwrap().deployment = Some("d".into());
+    set_org(&mut m, "x", runs_cap(1));
+    replicas(&mut m, 4);
+    m.run(acquire_as("a1", "r1", "x")).unwrap();
+    m.run(acquire_as("a2", "r2", "x")).unwrap();
+    assert_eq!(granted(&m), pairs(&[("a1", "r1")]));
+
+    // The queued run is the developer's now; x's own cap of one and the developer's override of
+    // one both still hold it back.
+    let _ok = log_version(&mut m, "1.0.2", 4).unwrap();
+    assert_eq!(m.state.compute.runs["a2"]["r2"].payer, "dev");
+    assert_eq!(granted(&m), pairs(&[("a1", "r1")]));
+    set_org(&mut m, "x", runs_cap(2));
+    assert_eq!(granted(&m), pairs(&[("a1", "r1")]));
+    set_org(&mut m, "dev", runs_cap(2));
+    assert_eq!(granted(&m), pairs(&[("a1", "r1"), ("a2", "r2")]));
+    m.run(acquire_as("b1", "r3", "dev")).unwrap();
+    assert_eq!(granted(&m), pairs(&[("a1", "r1"), ("a2", "r2")]));
+    m.run(release("a1", "r1")).unwrap();
+    assert_eq!(granted(&m), pairs(&[("a2", "r2"), ("b1", "r3")]));
+}
+
+/// The version already logged is refused (`NOT_FORWARD`) before anything is counted again.
+#[test]
+fn logging_the_same_version_again_changes_nothing() {
+    let mut m = deployment_runs("1.0.1");
+    replicas(&mut m, 4);
+    let _ok = log_version(&mut m, "1.0.2", 4).unwrap();
+    m.run(acquire_as("a1", "r1", "dev")).unwrap();
+    m.state
+        .compute
+        .runs
+        .get_mut("a1")
+        .unwrap()
+        .get_mut("r1")
+        .unwrap()
+        .payer = "marked".into();
+    assert!(log_version(&mut m, "1.0.2", 4).is_err());
+    assert_eq!(m.state.compute.runs["a1"]["r1"].payer, "marked");
 }

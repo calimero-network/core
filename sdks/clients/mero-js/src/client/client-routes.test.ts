@@ -9,6 +9,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import { StandInNode } from '../../tests/support/stand-in-node.js';
 import {
+  AdmissionRequired,
   CalimeroClient,
   ConfirmCancelled,
   ConfirmRequired,
@@ -25,6 +26,7 @@ import {
   recoveryPublicKey,
   recoverySeedText,
   signRecovery,
+  type OrgCapability,
   type UpgradeRun,
 } from './index.js';
 import type { PasskeyProvider } from '../runtime/passkey.js';
@@ -244,6 +246,18 @@ describe("the console's passkey actions", () => {
       ['POST', '/auth/passkey/login/finish'],
     ]);
     expect(c.session).toBeUndefined();
+  });
+
+  it('a gate that has not admitted the sign-up is refused as such, with where the gate is', async () => {
+    const c = client();
+    const gate = 'https://gate.example/?request=1.x';
+    node.answer = () => ({
+      status: 403,
+      json: { error: 'ADMISSION_REQUIRED', message: 'a gate first', details: { gate } },
+    });
+    const error = await c.signIn(passkey).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(AdmissionRequired);
+    expect(error).toMatchObject({ status: 403, code: 'ADMISSION_REQUIRED', details: { gate } });
   });
 
   it('upgrades an org with one passkey approval, follows the run and retries it', async () => {
@@ -525,7 +539,8 @@ describe('app teams, the invite list and team default capabilities', () => {
   it('lists the app teams and the mode, with no approval', async () => {
     const listed = {
       mode: 'shared',
-      appTeams: [
+      next: null,
+      items: [
         {
           package: 'com.example.chat',
           teamId: 't-1',
@@ -597,8 +612,8 @@ describe('app teams, the invite list and team default capabilities', () => {
       },
       { inviteKey: 'k-0', role: 'guest', teams: [], usesLeft: 2, expiresAt: 1, expired: true, createdBy: null, createdAt: null },
     ];
-    node.answer = () => ({ status: 200, json: { invites } });
-    expect(await (await client().orgs.inviteList({ org: 'org-1' })).invites).toEqual(invites);
+    node.answer = () => ({ status: 200, json: { items: invites, next: null } });
+    expect(await (await client().orgs.inviteList({ org: 'org-1' })).items).toEqual(invites);
     expect(sent()).toEqual([['GET', '/orgs/org-1/invites']]);
   });
 
@@ -759,7 +774,7 @@ describe('the rest of the node API', () => {
           },
         };
       }
-      if (head.path === '/auth/sessions') return { status: 200, json: { sessions: SESSIONS } };
+      if (head.path === '/auth/sessions') return { status: 200, json: { items: SESSIONS, next: null } };
       if (head.path === '/auth/sessions/gone') return { status: 404, json: { error: 'NOT_FOUND', message: 'no such session' } };
       return { status: 200, json: {} };
     };
@@ -770,7 +785,7 @@ describe('the rest of the node API', () => {
       ['cred', 10, 30],
       ['old', null, null],
     ]);
-    const sessions = await (await c.auth.sessionsList()).sessions;
+    const sessions = await (await c.auth.sessionsList()).items;
     expect(sessions).toEqual(SESSIONS);
     expect(sessions.find((s) => s.current)?.session).toBe('s-2');
     await c.auth.sessionRevoke({ session: 's/1' });
@@ -857,8 +872,8 @@ describe('the rest of the node API', () => {
       { account: 'acc-2', name: null, role: 'guest', teams: [], passkeys: 1, recoveryCode: false, lastActiveDay: null, sessions: 0 },
     ];
     node.answer = (head) =>
-      head.path.startsWith('/orgs/o%2F1/members') ? { status: 200, json: { orgId: 'o/1', members: MEMBERS } } : { status: 200, json: {} };
-    expect(await (await c.orgs.members({ org: 'o/1', detail: 'security' })).members).toEqual(MEMBERS);
+      head.path.startsWith('/orgs/o%2F1/members') ? { status: 200, json: { orgId: 'o/1', items: MEMBERS, next: null } } : { status: 200, json: {} };
+    expect(await (await c.orgs.members({ org: 'o/1', detail: 'security' })).items).toEqual(MEMBERS);
     expect(sent()).toEqual([['GET', '/orgs/o%2F1/members?detail=security']]);
   });
 
@@ -869,12 +884,12 @@ describe('the rest of the node API', () => {
       { at: 10, passkey: 'cred', kind: 'signIn', app: 'com.example.kv', origin: 'https://kv.example', method: null, subject: null },
     ];
     node.answer = (head) =>
-      head.path.startsWith('/auth/activity') ? { status: 200, json: { activity: ACTIVITY } } : { status: 200, json: {} };
-    expect(await (await c.auth.activityList({})).activity).toEqual(ACTIVITY);
-    await (await c.auth.activityList({ after: 20 })).activity;
+      head.path.startsWith('/auth/activity') ? { status: 200, json: { items: ACTIVITY, next: null } } : { status: 200, json: {} };
+    expect(await (await c.auth.activityList({})).items).toEqual(ACTIVITY);
+    await c.auth.activityList({ cursor: 'c-1', limit: 20 });
     expect(sent()).toEqual([
       ['GET', '/auth/activity'],
-      ['GET', '/auth/activity?after=20'],
+      ['GET', '/auth/activity?cursor=c-1&limit=20'],
     ]);
   });
 
@@ -1025,11 +1040,11 @@ describe('core 1.0.0-rc.7+ routes', () => {
     await c.deployments.withdraw({ id: 'd-1', app: 'notes' }, { confirm: passkeyConfirm(passkey) });
     await c.deployments.delete({ id: 'd-1' }, { confirm: passkeyConfirm(passkey) });
     node.answer = (head) => {
-      if (head.path === '/deployments') return { status: 200, json: { deployments: [{ id: 'd-1' }] } };
+      if (head.path === '/deployments') return { status: 200, json: { items: [{ id: 'd-1' }], next: null, offered: [] } };
       if (head.path.endsWith('/orgs')) return { status: 200, json: { deployment: 'd-1', orgs: [], outsideOrgs: 1 } };
       return { status: 200, json: { id: 'd-1', name: 'Acme Labs', owner: { kind: 'org', name: 'Acme' }, apps: [] } };
     };
-    expect((await c.deployments.list()).deployments).toEqual([{ id: 'd-1' }]);
+    expect((await c.deployments.list()).items).toEqual([{ id: 'd-1' }]);
     expect((await c.deployments.get({ id: 'd-1' })).owner).toEqual({ kind: 'org', name: 'Acme' });
     expect((await c.deployments.orgs({ id: 'd-1' })).outsideOrgs).toBe(1);
     expect(sent()).toEqual([
@@ -1074,7 +1089,8 @@ const CORE_DEFINED_CAPABILITIES = ((1 << 9) - 1) | (1 << 10) | (1 << 11);
 
 describe('ORG_CAPABILITIES', () => {
   it('covers exactly the bits core defines, each once', () => {
-    const bits = Object.values(ORG_CAPABILITIES);
+    const { MANAGE_APPLICATION: _alias, ...current } = ORG_CAPABILITIES;
+    const bits = Object.values(current);
     expect(new Set(bits).size).toBe(bits.length);
     expect(bits.reduce((mask, bit) => mask | bit, 0)).toBe(CORE_DEFINED_CAPABILITIES);
   });
@@ -1085,6 +1101,7 @@ describe('ORG_CAPABILITIES', () => {
       INVITE_MEMBERS: 2,
       JOIN_OPEN_TEAMS: 4,
       MANAGE_MEMBERS: 8,
+      MANAGE_PACKAGE: 16,
       MANAGE_APPLICATION: 16,
       CREATE_TEAM: 32,
       DELETE_TEAM: 64,
@@ -1093,6 +1110,15 @@ describe('ORG_CAPABILITIES', () => {
       APPROVE_RELEASES: 1024,
       CREATE_CHILD_TEAM: 2048,
     });
+    expect(orgCapabilities('CREATE_APP', 'MANAGE_PACKAGE')).toBe(17);
+  });
+
+  it('keeps the old name MANAGE_APPLICATION as the same bit', () => {
+    expect(ORG_CAPABILITIES.MANAGE_APPLICATION).toBe(ORG_CAPABILITIES.MANAGE_PACKAGE);
     expect(orgCapabilities('CREATE_APP', 'MANAGE_APPLICATION')).toBe(17);
+  });
+
+  it('throws on a name that is not a capability instead of dropping the bit', () => {
+    expect(() => orgCapabilities('MANAGE_APPLICATIONS' as OrgCapability)).toThrow('unknown capability');
   });
 });

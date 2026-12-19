@@ -4,6 +4,28 @@
  */
 
 export interface paths {
+    "/account/requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send a person to the account page
+         * @description An app's page, with no session, asks the node to sign its user up (`signUp`) or in (`signIn`) on the node's own account page (`url`, at `/account/{request}`), where the passkey is made or used under the cluster's rp-id and held to no site, so it also approves on the consent page. `returnTo` must be an origin the cluster serves `package` on (its package or deployment host, a served custom domain) or one registered for it: no other site collects the session, an origin its manifest merely names included (`400 RETURN_TO_NOT_ALLOWED`). `holderKey` (base64url of an uncompressed P-256 point, the app's non-extractable key) binds the session the page opens, which is bound to `package` (and to `returnTo`'s origin when it is a registered one), as a sign-in on the app's own page is. `sealKey` (the same shape, a one-time key) is what the page seals the answer to: it sends the person to `returnTo#state={requestId}&box={sealed}`, where `sealed` is `base64url(epk ‖ iv ‖ ciphertext)` of `{ v: 1, accountId, sessionToken, expiresAt, refreshToken, nodeUrl, nodes, package, mode }`, ECDH P-256, HKDF-SHA256 (empty salt, info `calimero.account-page.v1`), AES-256-GCM with the request id as additional data; a cancel sends `returnTo#state={requestId}&cancelled=1`. A sign-up is judged by the cluster's sign-up policy (with `invite`) and this node's pace of sign-ups first (`403 SIGN_UP_REFUSED`, `429 RATE_LIMITED`); `name` is the account's name the page starts with. `deployment` is the deployment the page comes through: on a deployment's host, that deployment (one named must be it); elsewhere one that offers `package` (`400 DEPLOYMENT_NOT_FOR_PACKAGE`). The request lives 10 minutes in this node's memory and is used once. 64 KiB at most.
+         *
+         *     **Who:** anyone.
+         */
+        post: operations["account_page_create"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/apps": {
         parameters: {
             query?: never;
@@ -13,7 +35,7 @@ export interface paths {
         };
         /**
          * Apps the caller reaches
-         * @description The instances the caller reaches; one an `anyone` grant admits is listed only to its owner.
+         * @description The instances the caller reaches; one an `anyone` grant admits is listed only to its owner. On a node without a copy of an organization the listing can trail a membership change by the mirror's lag.
          *
          *     **Who:** signed in (a session or an API key).
          */
@@ -21,7 +43,7 @@ export interface paths {
         put?: never;
         /**
          * Create an app instance
-         * @description From a release (`package`, `version`, `service`), a deployment's offer (`deployment`), or an uploaded `bundle`. Every app is in an organization, chosen by the release's signed `instanceOrg` (a raw bundle: `either`): `standalone` makes a new organization with the instance (its name `newOrg.name`, else the instance's), and naming `org` is `400 STANDALONE_INSTANCE`; `org` goes into `org`, else the caller's only organization (`400 ORG_REQUIRED` with several, `409 NO_ORGANIZATION` with none; `newOrg` is `400 ORG_INSTANCE`); `either` goes into `org`, a new one when `newOrg` asks, else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. `grants` say who reaches it (#Grant; absent: the organization; empty: the owner alone; the single `access` mode of earlier releases is `400 ACCESS_REMOVED`, never read as no grants). `initArgs` go to the app's `init` and `metadata` is kept as given (both free-form JSON). Answers once `init` committed; `compute` says whether the app has a compute component.
+         * @description From a release (`package`, `version`, `service`), a deployment's offer (`deployment`), or an uploaded `bundle`. Every app is in an organization, chosen by the release's signed `instanceOrg` (a raw bundle: `either`): `standalone` makes a new organization with the instance (its name `newOrg.name`, else the instance's), and naming `org` is `400 STANDALONE_INSTANCE`; `org` goes into `org`, else the caller's only organization (`400 ORG_REQUIRED` with several, `409 NO_ORGANIZATION` with none; `newOrg` is `400 ORG_INSTANCE`); `either` goes into `org`, a new one when `newOrg` asks, else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. `grants` say who reaches it (#Grant; absent: the organization; empty: the owner alone; the single `access` mode of earlier releases is `400 ACCESS_REMOVED`, never read as no grants). `initArgs` go to the app's `init` and `metadata` is kept as given (both free-form JSON; `unit` in an instance from a deployment's `metadata` is `400 BAD_REQUEST`, the node's mark on the apps a release creates). An instance from a deployment past the cap the operator set on it is refused `429 QUOTA_EXCEEDED` before its organization or any app is made. Answers once `init` committed; `compute` says whether the app has a compute component.
          *
          *     **Who:** an installer (an account holder, or an unscoped API key that is not read-only).
          */
@@ -50,7 +72,7 @@ export interface paths {
         post?: never;
         /**
          * Delete an app
-         * @description The owner or an organization admin. An instance whose release created apps with it (`uses` with `mode: create`, its `links`) is deleted with every one of them, theirs included, listed in `members`; a member is not deleted alone while its instance stands (`409 UNIT_MEMBER`).
+         * @description The owner or an organization admin. An instance whose release created apps with it (`uses` with `mode: create`, its `links`) is deleted with every one of them, theirs included, listed in `members`; a member is not deleted alone while its instance stands (`409 UNIT_MEMBER`), unless the release the instance runs does not use it (an upgrade made it and then failed, or a newer release dropped it): then it goes alone, its link with it, from cluster version 1.0.2, for one who may delete the instance too.
          *
          *     **Who:** a passkey session (an API key is refused).
          */
@@ -180,7 +202,7 @@ export interface paths {
         get?: never;
         /**
          * Let an app call another as you
-         * @description The methods of `target` that the release `app` runs lists for `target`'s package in its signed `uses` (`methods`), with your passkey over exactly those. You must reach both apps, which are in one organization. From then on, when `app` calls one of those methods while serving you, `target` runs it with you as the caller and reads `env::via()` = `app`; without the grant it runs as `app`, and `target` never learns who `app` was serving. A method that needs your passkey confirmation is still refused there. `409 NOTHING_TO_DELEGATE` when the release lists none. A session opened on an app's frontend is refused (`403`): the app asks on the consent page instead (`POST /consent/requests { kind: "delegate" }`).
+         * @description The methods of `target` that the release `app` runs lists for `target`'s package in its signed `uses` (`methods`), with your passkey over exactly those. You must reach both apps, which are in one organization. From then on, when `app` calls one of those methods while serving you, `target` runs it with you as the caller and reads `env::via()` = `app`; without the grant a call of a listed method is refused `DELEGATION_REQUIRED`, never run as `app`; a method not listed runs as `app`. A method that needs your passkey confirmation is still refused there. `409 NOTHING_TO_DELEGATE` when the release lists none. A session opened on an app's frontend is refused (`403`): the app asks on the consent page instead (`POST /consent/requests { kind: "delegate" }`).
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -635,7 +657,7 @@ export interface paths {
         put?: never;
         /**
          * Register a web origin for an instance
-         * @description By whoever manages the instance (its owner or an admin of its organization), with a passkey step-up over `{ origin, rpId }`. A passkey ceremony there opens a session bound to the instance's package that reaches this instance alone; what the account may do in it is the instance's grants'. Answers the origin as registered (the one already there, when the same origin is registered again).
+         * @description By whoever manages the instance (its owner or an admin of its organization), with a passkey step-up over `{ origin, rpId }`. The origin's domain must publish the TXT record `_calimero.{host}` = `calimero-origin=org:{org}`, which the `422 ORIGIN_NOT_PROVEN` names (a `localhost` name needs none; a development node asks for none). A passkey ceremony there opens a session bound to the instance's package that reaches this instance alone; what the account may do in it is the instance's grants'. Answers the origin as registered (the one already there, when the same origin is registered again).
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -803,7 +825,7 @@ export interface paths {
         };
         /**
          * An app's compute runs
-         * @description Newest first, `limit` (1 to 100, default 20) at a time; `next` is the `before` of the next page, `null` on the last.
+         * @description Newest first.
          *
          *     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
          */
@@ -847,7 +869,7 @@ export interface paths {
         };
         /**
          * The secrets an app's release declares
-         * @description For each secret the release the instance runs declares (its signed manifest's `secrets`): its binding, the one `host`, the path prefixes there it is attached under (`paths`, on whole segments; `/` for every path) and the one place the node attaches it (`header` with its `format`, or `bodyField`), with `binding` saying it in one line ("sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/"), its description and whether it is required, and `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from holds one (`deployment_secret_set`; nothing more of it), else `operator` when the cluster operator's value of it is granted to the instance or its organization and scoped to its package, signer and the binding's host (`ops_secret_set`, `ops_secret_grant`; nothing more of it), else `cluster` (a node's operator value, if it bound one). `managed: true` when a secret of the cluster operator's of that name is scoped to the release's package and signer: then no value of the instance's own or its deployment's is used, `source` is `operator` while the secret is granted to the instance and bound to the binding's host, else `cluster`. Never a value. The owner, or whoever manages the organization's apps.
+         * @description At most `MAX_SECRETS` (16) rows, the most a release declares, so not paged. For each secret the release the instance runs declares (its signed manifest's `secrets`): its binding, the one `host`, the path prefixes there it is attached under (`paths`, on whole segments; `/` for every path) and the one place the node attaches it (`header` with its `format`, or `bodyField`), with `binding` saying it in one line ("sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/"), its description and whether it is required, and `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from holds one (`deployment_secret_set`; nothing more of it), else `operator` when the cluster operator's value of it is granted to the instance or its organization and scoped to its package, signer and the binding's host (`ops_secret_set`, `ops_secret_grant`; nothing more of it), else `cluster` (a node's operator value, if it bound one). `managed: true` when a secret of the cluster operator's of that name is scoped to the release's package and signer: then no value of the instance's own or its deployment's is used, `source` is `operator` while the secret is granted to the instance and bound to the binding's host, else `cluster`. Never a value. The owner, or whoever manages the organization's apps.
          *
          *     **Who:** signed in (a session or an API key).
          */
@@ -941,7 +963,7 @@ export interface paths {
         };
         /**
          * The upgrade an app may undo
-         * @description For whoever may read the app. `available`: whether an owner or admin may undo its last upgrade now (within a week of it, while it runs what the upgrade moved it to, its restore point's node answering); else `reason` says why. `apps`: the app, and the members its unit's upgrade moved with it, each with what the undo loses: the restore point is the state just before the upgrade, so whatever the app wrote since is gone.
+         * @description `apps` is the app and at most `MAX_USES` (16) members, so not paged. For whoever may read the app. `available`: whether an owner or admin may undo its last upgrade now (within a week of it, while it runs what the upgrade moved it to, its restore point's node answering); else `reason` says why. `apps`: the app, and the members its unit's upgrade moved with it, each with what the undo loses: the restore point is the state just before the upgrade, so whatever the app wrote since is gone.
          *
          *     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
          */
@@ -993,7 +1015,7 @@ export interface paths {
         put?: never;
         /**
          * Upgrade an app instance
-         * @description To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up.
+         * @description To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. Where the release uses (`mode = "create"`) apps the instance lacks, the statement also names them (`adds`: by name, `{ package, version }`), and each is created and linked first, with organization access only, then the app moves. Every one of them, and what each creates in turn, is judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; `409 USES_NOT_INSTALLED`; placement). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the app stays on its release, and a retry creates only those still missing; an upgrade key creates none (`403 FORBIDDEN`), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`, both before the step-up. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`).
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -1065,7 +1087,7 @@ export interface paths {
         put?: never;
         /**
          * Upgrade an app and the apps it created, in one consent
-         * @description An instance created with apps of its own (`links`): it moves to `version` of its package, and each member the target release's `uses` gives a release other than the one it runs moves to that release (its lock's, else the newest installed one inside the range), all under one step-up over `{ app, package, version, targets }`. Answers the run (`GET /orgs/{org}/upgrades/{run}` follows it); each app is upgraded on its own as an organization's run does. `400 NOT_A_UNIT` for an app with no members; `409 CONFLICT` when the target release creates a member the instance lacks. A version the caller may not use answers as one that is not installed, as `POST /apps` installs one (`404 NOT_FOUND`, `400 NO_REGISTRY`), and for an instance from a deployment anything but its offer that still serves `409 OUTSIDE_DEPLOYMENT`, before anything of it is read.
+         * @description An instance with apps of its own (`links`), or whose target release creates some: it moves to `version` of its package, and each member the target release's `uses` gives a release other than the one it runs moves to that release (its lock's, else the newest installed one inside the range), all under one step-up over `{ app, package, version, targets, adds }`. Each member the target release creates that the instance lacks (`adds`) is created and linked first, with organization access only, after every one of them and what each creates in turn was judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; placement, `409 RELEASE_DEADLINE`, `409 RUNTIME_TOO_OLD`). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the instance stays on its release, and a retry creates only those still missing (`409 FEATURE_NOT_ACTIVE` before every node supports it). Answers the run (`GET /orgs/{org}/upgrades/{run}` follows it); each app is upgraded on its own as an organization's run does. `400 NOT_A_UNIT` for an app with no members whose target release creates none. A version the caller may not use answers as one that is not installed, as `POST /apps` installs one (`404 NOT_FOUND`, `400 NO_REGISTRY`), and for an instance from a deployment anything but its offer that still serves `409 OUTSIDE_DEPLOYMENT`, before anything of it is read.
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -1239,7 +1261,7 @@ export interface paths {
         };
         /**
          * What the account's passkeys did
-         * @description Newest first, the last 100: sign-ins (`app`, `origin`) and approvals (`method`, `subject`); `after` keeps the entries after that Unix second.
+         * @description Newest first, the last 100: sign-ins (`app`, `origin`), approvals (`method`, `subject`) and, from cluster version 1.0.2, changes to the account's security (passkeys added, changes that wait started, cancelled or applied, recoveries started); there is no email: an account has no contact address, so clients show these. `next` is the `cursor` of the next page.
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend).
          */
@@ -1355,13 +1377,57 @@ export interface paths {
         };
         /**
          * The account's own apps
-         * @description The apps the account owns, in any organization (a package-bound session: its package's), with its only organization's `approvedReleases`: each app's release, the newer releases it may upgrade to, its last upgrade, its replicas' releases and `lastWriteAt`.
+         * @description The apps the account owns, in any organization (a package-bound session: its package's), with its only organization's `approvedReleases`: each app's release, the newer releases it may upgrade to, its last upgrade, its replicas' releases and `lastWriteAt`. On a node without a copy of an organization the listing can trail a membership change by the mirror's lag, and an owner or admin of an organization is judged from root's mirror on every node.
          *
          *     **Who:** signed in (a session or an API key).
          */
         get: operations["account_apps"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/changes/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel a change that waits
+         * @description With a passkey of the account other than one the change removes; `412` first. `403 PASSKEY_TOO_NEW` for a passkey added within the last 24 hours or after the change started; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
+         *
+         *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+         */
+        post: operations["change_cancel"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/changes/finish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Finish a change that waited
+         * @description Once its `readyAt` passed, with no passkey: the passkey goes with its sessions, or the code is replaced or removed. `409 CHANGE_NOT_READY` (with `details.readyAt`) before then.
+         *
+         *     **Who:** an account holder (a passkey session not bound to an app's frontend).
+         */
+        post: operations["change_finish"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1419,7 +1485,7 @@ export interface paths {
         };
         /**
          * The caller's account
-         * @description The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (a sign-up makes none; `personal` is always false, kept for older clients), recovery state, and how the caller came (`via`). A session opened on an instance's own site reads the account's id and name and that instance's organization alone: `passkeys` empty, no recovery state.
+         * @description The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (a sign-up makes none; `personal` is always false, kept for older clients), recovery state, and how the caller came (`via`). A session opened on an instance's own site reads the account's id and name and that instance's organization alone: `passkeys` empty, no recovery state. The listing is read from root's mirror of each organization on every node, one that holds a copy included, so it can trail a membership change by the mirror's lag.
          *
          *     **Who:** signed in (a session or an API key).
          */
@@ -1485,7 +1551,7 @@ export interface paths {
         put?: never;
         /**
          * Start a sign-up
-         * @description Creation options for a new passkey. `invite` is an organization or cluster sign-up invite token, which the policy may require; `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up; `429 RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
+         * @description Creation options for a new passkey. `invite` is an organization or cluster sign-up invite token, which the policy may require; `deployment` the deployment the person signs up through (a frontend on its host names it), whose sign-up setting is judged too unless `invite` admits it (an invite admits on its own and is not counted against the deployment): `403 SIGN_UP_REFUSED` for one that takes no new accounts, does not exist or, under the `deployments` policy, never set its sign-up, `429 QUOTA_EXCEEDED` past its allowance this minute or its total, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it. `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up (`deployments` without a deployment or an invite); `429 RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
          *
          *     **Who:** anyone.
          */
@@ -1507,7 +1573,7 @@ export interface paths {
         put?: never;
         /**
          * Finish a sign-up
-         * @description The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates; the retry with `confirm` (and the same `invite`) opens a session, and redeems `invite` for the new account. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`.
+         * @description The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates, the `deployment` it is created through among it; the retry with `confirm` (and the same `invite` and `deployment`: `400 WRONG_DEPLOYMENT` for another) opens a session, and redeems `invite` for the new account. The deployment's sign-up setting is judged on both halves, as on `register/begin`, and again where the account applies, which records the deployment. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`.
          *
          *     **Who:** anyone. **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -1578,7 +1644,7 @@ export interface paths {
         post: operations["passkey_label"];
         /**
          * Remove a passkey
-         * @description Its sessions end. `412` first; the retry's JSON body is `{ confirm }`.
+         * @description Its sessions end. `412` first; the retry's JSON body is `{ confirm }`. From cluster version 1.0.2 the removal waits 24 hours (`pending`), unless a passkey added earlier removes one added within the last 24 hours, which goes at once (`{}`); `409 CHANGE_PENDING` while its removal is under way.
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -1599,14 +1665,16 @@ export interface paths {
         put?: never;
         /**
          * Make a recovery code
-         * @description Shown once, replacing any; `412` first.
+         * @description Shown once, replacing any; `412` first. From cluster version 1.0.2 replacing a code waits 24 hours (`pending`); `409 CHANGE_PENDING` while a code change is under way.
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
         post: operations["recovery_create"];
         /**
          * Remove the recovery code
-         * @description **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+         * @description From cluster version 1.0.2 it waits 24 hours (`pending`); `409 CHANGE_PENDING` while a code change is under way.
+         *
+         *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
         delete: operations["recovery_remove"];
         options?: never;
@@ -1823,7 +1891,7 @@ export interface paths {
         put?: never;
         /**
          * Ask the account's owner to approve
-         * @description From an app's frontend: an instance of a release or a deployment's offer (`install`: the install sheet, what gets created, where data can go and that updates wait for an approval; `outcome` names the `appId` and its `links`), an update policy (`updatePolicy`, an owner or admin of the organization), the node's updates page (`updates`, at `/updates/{request}`: the person unlocks it with their passkey, then it lists the updates waiting across the apps they approve and their organizations' policies), a release approval, an upgrade of its instance, outbound prefixes, a new organization, a new invite or joining with one, leaving an organization, a member's removal, role, teams or capabilities, an invite's revocation, an organization's name, its deletion, defaults or all-apps grants, approved on the node's own consent page (`url`), which takes the passkey. What the approval made (`orgId`, an invite's `token`, the `org` joined, a rename's `{ orgId, name }`, a deletion's `apps`) is in `/consent/{request}/result`'s `outcome`. 64 KiB at most.
+         * @description From an app's frontend: an instance of a release or a deployment's offer (`install`: the install sheet, what gets created, where data can go and that updates wait for an approval; `outcome` names the `appId` and its `links`), an update policy (`updatePolicy`, an owner or admin of the organization), the node's updates page (`updates`, at `/updates/{request}`: the person unlocks it with their passkey, then it lists the updates waiting across the apps they approve and their organizations' policies), a release approval, an upgrade of its instance, outbound prefixes, a new organization, a new invite or joining with one, leaving an organization, a member's removal, role, teams or capabilities, an invite's revocation, an organization's name, its deletion, defaults or all-apps grants, approved on the node's own consent page (`url`), which takes the passkey. What the approval made (`orgId`, an invite's `token`, the `org` joined, a rename's `{ orgId, name }`, a deletion's `apps`) is in `/consent/{request}/result`'s `outcome`. 64 KiB at most. The node's updates page reads root's mirror of each organization on every node, one that holds a copy included, so it can trail a membership change by the mirror's lag.
          *
          *     **Who:** a passkey session (an API key is refused).
          */
@@ -1941,7 +2009,7 @@ export interface paths {
         };
         /**
          * One deployment
-         * @description As anyone may read it: its name, its owner's kind and name (`null` when unknown), and the releases it offers; never its managers or customers.
+         * @description As anyone may read it: its name, its owner's kind and name (`null` when unknown), and the releases it offers (at most `MAX_APPS_PER_DEPLOYMENT`, 64, so not paged); never its managers or customers.
          *
          *     **Who:** signed in (a session or an API key).
          */
@@ -1998,6 +2066,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/deployments/{id}/gate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Name a deployment's sign-up gate
+         * @description A sign-up through the deployment on the node's account page goes to the gate first, before any passkey is made: the page sends the person to `url` with `request`, `deployment` and `return` (the page) added, and goes on only with the gate's Ed25519 signature over `calimero.admission.v1\0 || deployment || 0 || request || 0 || expiresAt` (decimal Unix seconds, at most 15 minutes ahead), checked against `key`. `gate: null` drops it. A manager, with a step-up over `deployment:{id} / __set_gate / { gate }`; `400 REJECTED` for a URL that is not https (http on a localhost name), carries a fragment or is past 512 bytes, or a key that is not 32 bytes; `404` dropping a gate the deployment does not name.
+         *
+         *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+         */
+        put: operations["deployment_gate_set"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/deployments/{id}/orgs": {
         parameters: {
             query?: never;
@@ -2029,7 +2119,7 @@ export interface paths {
         };
         /**
          * A deployment's secrets
-         * @description For its managers, on fresh state: every secret a release the deployment offers declares, or a release one of those references (`uses`, for the apps it creates), and every one it holds a value of. Each row names the deployment's apps whose release declares it or references one that does (`apps`, empty when none does any more: the value is kept, unused, until cleared), the releases that declare it (`declaredBy`) and `set`; a set one adds its `fingerprint` (the first 16 hex digits of the value's SHA-256), `setBy` (`account:<id>`) and `setAt` (Unix seconds). Never a value.
+         * @description At most `MAX_APPS_PER_DEPLOYMENT` (64) apps times the secrets a release declares (`MAX_SECRETS`, 16) rows, so not paged. For its managers, on fresh state: every secret a release the deployment offers declares, or a release one of those references (`uses`, for the apps it creates), and every one it holds a value of. Each row names the deployment's apps whose release declares it or references one that does (`apps`, empty when none does any more: the value is kept, unused, until cleared), the releases that declare it (`declaredBy`) and `set`; a set one adds its `fingerprint` (the first 16 hex digits of the value's SHA-256), `setBy` (`account:<id>`) and `setAt` (Unix seconds). Never a value.
          *
          *     **Who:** signed in (a session or an API key).
          */
@@ -2070,6 +2160,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/deployments/{id}/sign-up": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set who may sign up through a deployment
+         * @description A manager of the deployment, with a step-up over `deployment:{id} / __set_sign_up / { signUp }` (the whole setting): its policy (`open` or `none`), the accounts a minute it takes in the cluster (`perMinute`, 1 to 600, default 10) and in all (`total`, at least 1, default 10,000). Judged where each sign-up through it without an invite applies (`register/begin { deployment }`), so a leader cannot let anyone else in; until it is set, the deployment takes no sign-ups under the cluster's `deployments` policy. The accounts made through it so far still count against a new total. `400 REJECTED` out of bounds; `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it.
+         *
+         *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+         */
+        put: operations["deployment_sign_up_setting_set"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/deployments/{id}/transfer": {
         parameters: {
             query?: never;
@@ -2081,7 +2193,7 @@ export interface paths {
         put?: never;
         /**
          * Offer a deployment to another owner
-         * @description The deployment's owner account, or an owner or admin of its organization (managing it, `MANAGE_APPLICATION`, is not enough: `403`), offers it to `to`, another account or organization, with a step-up over `deployment:{id} / __offer_deployment / { to }`. It changes hands only when a manager of `to` accepts within 7 days. One offer waits at a time: `409 TRANSFER_PENDING` until it is cancelled or lapses. `400 SAME_OWNER` for its own owner, `404` for an unknown receiver.
+         * @description The deployment's owner account, or an owner or admin of its organization (managing it, `MANAGE_PACKAGE`, is not enough: `403`), offers it to `to`, another account or organization, with a step-up over `deployment:{id} / __offer_deployment / { to }`. It changes hands only when a manager of `to` accepts within 7 days. One offer waits at a time: `409 TRANSFER_PENDING` until it is cancelled or lapses. `400 SAME_OWNER` for its own owner, `404` for an unknown receiver.
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -2109,7 +2221,7 @@ export interface paths {
         put?: never;
         /**
          * Accept a deployment offered to an owner
-         * @description A manager of `to` (the account itself, or `MANAGE_APPLICATION` org-wide in the organization) accepts the offer to `to`, with a step-up over `deployment:{id} / __accept_deployment / { to, offeredAt }` (the offer it accepts): `to` becomes the owner, and the deployment's offers and customers' instances stay with it. The previous owner's secret values are dropped (`secretsDropped` names them): the new owner sets its own. Until a person approves an update of a customer's instance on a sheet that names the new owner, none applies on its own. Refused before the step-up: `404 NO_TRANSFER` when it is not offered to `to`, `409 TRANSFER_STALE` once whoever offered it may no longer hand it over, `409 TRANSFER_LAPSED` 7 days after the offer, `403 DEPLOY_NOT_GRANTED` where deployments are granted and `to` holds no live deployer grant of its own, `409 RECOVERY_KEY_REQUIRED` for an organization without a recovery key, `429` past the receiver's 16 deployments. Each customer's next update sheet names the new owner.
+         * @description A manager of `to` (the account itself, or `MANAGE_PACKAGE` org-wide in the organization) accepts the offer to `to`, with a step-up over `deployment:{id} / __accept_deployment / { to, offeredAt }` (the offer it accepts): `to` becomes the owner, and the deployment's offers and customers' instances stay with it. The previous owner's secret values and sign-up gate are dropped (`secretsDropped` names the secrets, `gateDropped` says whether a gate went): the new owner sets its own. Until a person approves an update of a customer's instance on a sheet that names the new owner, none applies on its own. Refused before the step-up: `404 NO_TRANSFER` when it is not offered to `to`, `409 TRANSFER_STALE` once whoever offered it may no longer hand it over, `409 TRANSFER_LAPSED` 7 days after the offer, `403 DEPLOY_NOT_GRANTED` where deployments are granted and `to` holds no live deployer grant of its own, `409 RECOVERY_KEY_REQUIRED` for an organization without a recovery key, `429` past the receiver's 16 deployments. Each customer's next update sheet names the new owner.
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -2454,6 +2566,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/ops/deployments/{id}/instance-cap": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * A deployment's instance cap
+         * @description On fresh state: its cap, the instances counted against it (those made from it, with the places installs underway hold) and the installs admitted this minute; `404` for no such deployment.
+         *
+         *     **Who:** the ops token.
+         */
+        get: operations["ops_instance_cap_get"];
+        /**
+         * Cap the instances made from a deployment
+         * @description Sets the whole cap: `total`, the instances made from it that exist at once (the apps a unit creates with one not counted), and `perMinute`, the installs the whole cluster admits in one minute of the commands' own times; a bound left out is none, and neither removes the cap. Past either, an install from it is refused `429 QUOTA_EXCEEDED` before anything is made, judged where root logs the place it holds, so two installs racing for the last place make one instance; instances that exist are kept. Signed over `cluster / __set_instance_cap / { deployment, cap }`; `404` for no such deployment, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it.
+         *
+         *     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+         */
+        put: operations["ops_instance_cap_set"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/ops/groups": {
         parameters: {
             query?: never;
@@ -2643,9 +2783,33 @@ export interface paths {
         put?: never;
         /**
          * An operator's upgrade run
-         * @description **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+         * @description The run's first apps come with the answer; `GET /ops/orgs/{org}/upgrades/{run}` follows it page by page.
+         *
+         *     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
          */
         post: operations["ops_org_upgrade"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ops/orgs/{org}/upgrades/{run}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * An operator's upgrade run's progress
+         * @description The run's apps come `limit` at a time, by app id, each with its status, as `GET /orgs/{org}/upgrades/{run}` answers a member.
+         *
+         *     **Who:** the ops token.
+         */
+        get: operations["ops_org_upgrade_status"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2725,7 +2889,13 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * One package the operator installed
+         * @description The releases the operator installed, oldest first and `limit` at a time, each with its `.mpk` digest, service bundles, outbound prefixes and installer, in the shape `GET /packages/{package}` answers an account; `404` when the operator installed none of it.
+         *
+         *     **Who:** the ops token.
+         */
+        get: operations["ops_package_get"];
         put?: never;
         post?: never;
         /**
@@ -2845,7 +3015,7 @@ export interface paths {
         };
         /**
          * The quotas
-         * @description The per-account quotas, and the per-payer overrides under `orgs`.
+         * @description The per-account quotas, and the per-payer overrides under `orgs`, at most `MAX_ORG_QUOTAS` (10 000), so the answer is not paged.
          *
          *     **Who:** the ops token.
          */
@@ -2853,7 +3023,7 @@ export interface paths {
         put?: never;
         /**
          * Change quotas
-         * @description Changes the limits the body names, the others keep their value; signed over `cluster / __set_quotas / { quotas }` with every limit after the change. Without `org`, the cluster's limits (`GET /ops/quotas` names them); `orgs`, which that answer carries, is ignored, so its answer may be sent back changed. With `org`: one payer's `maxConcurrentRuns`, `computeFuel` (decimal string) and `maxFileBytes` (`null` clears one, back to the cluster's), and no other limit. A property that is no limit (of the cluster's, or with `org` of a payer's) is refused `400 UNKNOWN_QUOTA`.
+         * @description Changes the limits the body names, the others keep their value; signed over `cluster / __set_quotas / { quotas }` with every limit after the change. Without `org`, the cluster's limits (`GET /ops/quotas` names them); `orgs`, which that answer carries, is ignored, so its answer may be sent back changed. With `org`: one payer's `maxConcurrentRuns`, `computeFuel` (decimal string), `maxFileBytes` and `maxOrgs` (the organizations an `account:{id}` payer owns, in place of `maxOrgsPerAccount`) (`null` clears one, back to the cluster's), and no other limit. A deployment owner's payer id holds one pool for its instances, and each customer organization's own limits cap its share of it. A property that is no limit (of the cluster's, or with `org` of a payer's) is refused `400 UNKNOWN_QUOTA`.
          *
          *     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
          */
@@ -3203,7 +3373,7 @@ export interface paths {
         };
         /**
          * The node and the cluster
-         * @description Counts, Raft status and governance; never app state, names or credentials. `groups`: the app groups this node hosts; `apps` and `accounts` are counts; `rollback` is this node's rollback counter, `null` on a node without one.
+         * @description Counts, Raft status and governance; never app state, names or credentials. `items`: the app groups this node hosts, by app id and `limit` at a time; `apps` and `accounts` are counts; `rollback` is this node's rollback counter, `null` on a node without one.
          *
          *     **Who:** the ops token.
          */
@@ -3247,7 +3417,7 @@ export interface paths {
         };
         /**
          * One organization
-         * @description As the directory records it, with only the teams the caller reaches or manages and the people they see; and its `mode` (from its app teams), the accounts that may approve its releases (`releaseApprovers`), the keys it publishes under (`publishes`), and `newWorkStopped`: the release whose passed deadline stops new work in it (`after`, RFC 3339), `null` when none does. Teams and members come in pages of `limit` (1 to 1000, default 1000), by id after `teamsAfter` and by account after `membersAfter`; `nextTeamsAfter` and `nextMembersAfter` are the cursors of the next pages, `null` on the last.
+         * @description As the directory records it, with only the teams the caller reaches or manages and the people they see; and its `mode` (from its app teams), the accounts that may approve its releases (`releaseApprovers`), the keys it publishes under (`publishes`), and `newWorkStopped`: the release whose passed deadline stops new work in it (`after`, RFC 3339), `null` when none does. All its teams (at most `MAX_TEAMS_PER_ORG`) are in every page; its people (`members`, `capabilities`, `memberMetadata`, `allApps`) come `limit` at a time, by account (the caller's own rows are in every page), and `next` is the `cursor` of the next page, `null` on the last.
          *
          *     **Who:** signed in (a session or an API key).
          */
@@ -3355,7 +3525,7 @@ export interface paths {
         put?: never;
         /**
          * Set the organization's backup key
-         * @description `publicKey`: 64 lowercase hex, an X25519 public key whose private half its holder keeps (never a node). Those who upgrade all the organization's apps (org-wide `MANAGE_APPLICATION`), where owners upgrade apps; replaces the key before. `412` first.
+         * @description `publicKey`: 64 lowercase hex, an X25519 public key whose private half its holder keeps (never a node). Those who upgrade all the organization's apps (org-wide `MANAGE_PACKAGE`), where owners upgrade apps; replaces the key before. `412` first.
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -3657,7 +3827,7 @@ export interface paths {
         put?: never;
         /**
          * Bind a package signing key
-         * @description The key's signature over the binding proves the organization holds it; then its `MANAGE_APPLICATION` holders upgrade the apps of packages that name `publisher`. Answers the key's binding generation now.
+         * @description The key's signature over the binding proves the organization holds it; then its `MANAGE_PACKAGE` holders upgrade the apps of packages that name `publisher`. Answers the key's binding generation now.
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -3907,7 +4077,7 @@ export interface paths {
         };
         /**
          * Updates waiting across an organization's apps
-         * @description For its owner and admins (`403` to other members, `404` to anyone else): its apps, by id, at most 50 read per page, that have an update available or a first approval waiting, each as `GET /apps/{app}/update` answers it with the app's `name`; `policy` is the organization's; `next` is the `after` of the next page, `null` at the end.
+         * @description For its owner and admins (`403` to other members, `404` to anyone else): its apps, by id, at most 50 read per page, that have an update available or a first approval waiting, each as `GET /apps/{app}/update` answers it with the app's `name`; `policy` is the organization's; a page ends at `limit` updates or the apps read, so it may hold fewer than `limit` with a `next`.
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend).
          */
@@ -3979,7 +4149,7 @@ export interface paths {
         };
         /**
          * An upgrade run's progress
-         * @description A member of the organization.
+         * @description A member of the organization. The run's apps come `limit` at a time, by app id, each with its status.
          *
          *     **Who:** signed in (a session or an API key).
          */
@@ -4053,7 +4223,7 @@ export interface paths {
         put?: never;
         /**
          * Register a frontend origin
-         * @description By whoever manages the package, with a passkey step-up over the change. Answers the origin as registered (the one already there, when the same origin is registered again).
+         * @description By whoever manages the package, with a passkey step-up over the change, once the origin's domain publishes the TXT record `_calimero.{host}` = `calimero-origin=package:{package}` (a `localhost` name needs none; a development node asks for none). Answers the origin as registered (the one already there, when the same origin is registered again).
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -4077,7 +4247,7 @@ export interface paths {
         };
         /**
          * Installed packages
-         * @description Only the releases the caller may see.
+         * @description Only the releases the caller may see. A private release's organizations are read from root's mirror of each organization on every node, one that holds a copy included, so the listing can trail a membership change by the mirror's lag.
          *
          *     **Who:** signed in (a session or an API key).
          */
@@ -4127,7 +4297,7 @@ export interface paths {
         };
         /**
          * One package
-         * @description The versions the caller may see; `404` when none.
+         * @description The versions the caller may see, oldest first and `limit` at a time; `404` when none.
          *
          *     **Who:** signed in (a session or an API key).
          */
@@ -4141,6 +4311,34 @@ export interface paths {
          *     **Who:** an account holder (a passkey session not bound to an app's frontend).
          */
         delete: operations["package_uninstall"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/packages/{package}/handover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Who signs a package and what its next handover signs
+         * @description For anyone who sees the package: the cluster's name, the package's current signing key (`did:key`) and the handover generation. The current key signs `calimero-package-handover/v1`, the cluster, the package, the current key, the new key and the generation, each on its own line.
+         *
+         *     **Who:** signed in (a session or an API key).
+         */
+        get: operations["package_handover_state"];
+        put?: never;
+        /**
+         * Hand a package to a new signing key
+         * @description The current signing key's Ed25519 signature over the handover statement (`GET /packages/{package}/handover` has the generation) and the new key's (`toPublicKey`, `toSignature`: it holds the key it takes), carried by anyone who may install packages, or by an `APPROVE_RELEASES` holder of the organization that governs the package when one does (refused otherwise, like binding a key). Afterwards releases signed by `to` are accepted and the old key's are not, and the package's pinned instances keep taking its updates (crossing from the old key's releases to the new key's is red and needs the owner). Refused `403` unless the current key signed it, `409` when it names the current key, a key that is not a `did:key`, or the development key. The old key's organization keeps governing the package until it binds the new key, and no other organization may, whatever the old key is bound to later; refused `409` for a key bound to an organization other than the one governing the package (an ungoverned package included) and for a package the operator manages. A package takes any number of handovers. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
+         *
+         *     **Who:** signed in (a session or an API key).
+         */
+        post: operations["package_handover"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -4197,7 +4395,7 @@ export interface paths {
         };
         /**
          * A release's frontend files
-         * @description Every file the node serves for the release's frontend (at `/{version}/{path}` on the package's origin), with its SHA-256 and size, and the entry. The node verified each against the publisher's signature at install; a client that attested this node checks the page it was served against this list, so a TLS terminator or a certificate holder cannot swap the page unseen. Public, as the files are. `404` for a release that ships no frontend or that the cluster does not hold.
+         * @description The files, by path and `limit` at a time, the node serves for the release's frontend (at `/{version}/{path}` on the package's origin), with each SHA-256 and size, and the entry. The node verified each against the publisher's signature at install; a client that attested this node checks the page it was served against this list, so a TLS terminator or a certificate holder cannot swap the page unseen. Public, as the files are. `404` for a release that ships no frontend or that the cluster does not hold.
          *
          *     **Who:** anyone.
          */
@@ -4411,6 +4609,30 @@ export interface components {
             value: string;
             confirm?: components["schemas"]["Confirm"];
         };
+        /** @description The request body of `PUT /deployments/{id}/sign-up`: `perMinute` and `total` are their defaults (10 and 10,000) when left out. */
+        DeploymentSignUpBody: {
+            policy: components["schemas"]["DeploymentSignUpPolicy"];
+            /** Format: int64 */
+            perMinute?: number;
+            /** Format: int64 */
+            total?: number;
+            confirm?: components["schemas"]["Confirm"];
+        };
+        /** @description The request body of `PUT /deployments/{id}/gate`: the sign-up gate to name, or `null` to drop it. */
+        DeploymentGateBody: {
+            gate?: components["schemas"]["SignUpGate"] | null;
+            confirm?: components["schemas"]["Confirm"];
+        };
+        /** @description A deployment's sign-up gate: where the node's sign-in page sends a person signing up through the deployment before their passkey is made (`url`: https, or http on a localhost name, no fragment, at most 512 bytes), and the Ed25519 public key (`key`, base64url of 32 bytes) whose signed admission for that account request the node accepts. */
+        SignUpGate: {
+            url: string;
+            key: string;
+        };
+        /** @description What `SetDeploymentGate` answers: the deployment's sign-up gate after (`null`: dropped). */
+        DeploymentGateSet: {
+            deployment: string;
+            gate: components["schemas"]["SignUpGate"] | null;
+        };
         /** @description The request body of `POST /orgs/{org}/invites`. */
         InviteBody: {
             role: components["schemas"]["OrgRole"];
@@ -4471,6 +4693,14 @@ export interface components {
             publicKey: string;
             signature: string;
             confirm?: components["schemas"]["Confirm"];
+        };
+        /** @description The request body of `POST /packages/{package}/handover`. */
+        HandoverBody: {
+            to: string;
+            publicKey: string;
+            signature: string;
+            toPublicKey: string;
+            toSignature: string;
         };
         /** @description The request body of `POST /orgs/{org}/packages/{package}/upgrade`. */
         PublisherUpgradeBody: {
@@ -4611,7 +4841,8 @@ export interface components {
         };
         /** @description `GET /apps/{app}/invites`: the instance's invites. */
         AppInviteList: {
-            invites: components["schemas"]["AppInviteView"][];
+            items: components["schemas"]["AppInviteView"][];
+            next: string | null;
         };
         /** @description What `POST /apps/{app}/invites` answers: the invite's token, shown once. */
         AppInviteMade: {
@@ -4633,11 +4864,13 @@ export interface components {
         /** @description `GET /apps/{app}/links`: each reference of the release the instance runs and what is linked. */
         AppLinkList: {
             app: string;
-            links: components["schemas"]["LinkRow"][];
+            items: components["schemas"]["LinkRow"][];
+            next: string | null;
         };
         /** @description `GET /apps`: the instances the caller reaches. */
         AppList: {
-            apps: components["schemas"]["AppEntry"][];
+            items: components["schemas"]["AppEntry"][];
+            next: string | null;
         };
         /** @description What `POST /apps/{app}/move` answers: where the app went, its access there, whether an app team was made, the accounts brought in and the invites revoked. */
         AppMoved: {
@@ -4721,7 +4954,7 @@ export interface components {
             governance: components["schemas"]["Governance"];
             approvedReleases: string[] | null;
             clusterReleases: components["schemas"]["ClusterRelease"][];
-            apps: components["schemas"]["ReportApp"][];
+            items: components["schemas"]["ReportApp"][];
             next: string | null;
         };
         /** @description What `POST /ops/backup` answers: how many backups were written (`written`), the subjects (an app id, `system`, a session or tenant group's subject) whose backup the directory now holds (`backedUp`), the groups the node stopped holding while the backup ran and so skipped (`skipped`), and the groups backed up from a snapshot behind what the node applied, or with none (`behind`). Each list is left out when empty, as a node before 1.0.0-rc.43 leaves all three. */
@@ -4785,9 +5018,11 @@ export interface components {
         /** @description `GET /apps/{app}/delegations`: what the caller lets `source` do as them, by target. */
         Delegations: {
             source: string;
-            delegations: {
-                [key: string]: string[];
-            };
+            items: {
+                target: string;
+                methods: string[];
+            }[];
+            next: string | null;
         };
         /** @description `GET /apps/{app}/egress`: where the instance's unit may send data now (`destinations`, `members`), and whether its egress switch is on. */
         EgressView: {
@@ -4818,6 +5053,20 @@ export interface components {
             result: unknown;
             events: components["schemas"]["AppEvent"][];
             receipt: components["schemas"]["Receipt"];
+        };
+        /** @description A deployment's instance cap (`cap`: `total`, the instances made from it that exist at once, a unit's apps not counted, and `perMinute`, the installs the whole cluster admits in one minute; a bound absent is none, `{}` no cap), the instances counted against it (`instances`: those made from it, with the places installs underway hold) and the installs admitted this minute (`madeThisMinute`). */
+        InstanceCapView: {
+            deployment: string;
+            cap: {
+                /** Format: int64 */
+                total?: number;
+                /** Format: int64 */
+                perMinute?: number;
+            };
+            /** Format: int64 */
+            instances: number;
+            /** Format: int64 */
+            madeThisMinute: number;
         };
         /** @description `GET /ops/job-nodes/{id}/attestation`: the leader's check of a job node. */
         JobNodeVerdict: {
@@ -4873,14 +5122,14 @@ export interface components {
         OpsApps: {
             fresh: boolean;
             governance: components["schemas"]["Governance"];
-            apps: components["schemas"]["ReportApp"][];
+            items: components["schemas"]["ReportApp"][];
             next: string | null;
         };
         /** @description `GET /ops/orgs`: a page of organizations and the releases approved to hold their apps. */
         OpsOrgs: {
             fresh: boolean;
             governance: components["schemas"]["Governance"];
-            orgs: {
+            items: {
                 org: string;
                 approvedReleases: string[] | null;
             }[];
@@ -4899,7 +5148,7 @@ export interface components {
         OpsGroups: {
             /** Format: int64 */
             node: number;
-            groups: {
+            items: {
                 family: string;
                 key: string;
                 /** Format: int64 */
@@ -4937,11 +5186,10 @@ export interface components {
                 [key: string]: number;
             };
         };
-        /** @description `GET /ops/secrets`: the operator's secrets by name, never a value. */
+        /** @description `GET /ops/secrets`: a page of the operator's secrets by name, never a value. */
         OperatorSecretList: {
-            secrets: {
-                [key: string]: components["schemas"]["OperatorSecretView"];
-            };
+            items: components["schemas"]["OperatorSecretView"][];
+            next: string | null;
         };
         /** @description An operator's secret, never its value: its fingerprint (the first 16 hex digits of the value's SHA-256), when it was set (Unix seconds), the packages, signers and hosts it is scoped to, and the instances it is granted to (`app:<id>`, `org:<id>`, `deployment:<id>`; none: no instance gets it). */
         OperatorSecretView: {
@@ -4970,7 +5218,7 @@ export interface components {
                 };
             };
         };
-        /** @description `GET /ops/secrets/{name}/usage`: the UTC month (`yyyymm`), the secret's limits, what every run that carried it spent that month (`total`) and what each grantee spent, as the system log holds them. */
+        /** @description `GET /ops/secrets/{name}/usage`: the UTC month (`yyyymm`), the secret's limits, what every run that carried it spent that month (`total`) and a page of what each grantee spent, as the system log holds them. */
         OperatorSecretUsage: {
             /** Format: int64 */
             month: number;
@@ -4982,34 +5230,36 @@ export interface components {
                     [key: string]: number;
                 };
             };
-            grantees: {
-                [key: string]: {
-                    /** Format: int64 */
-                    requests: number;
-                    units: {
-                        [key: string]: number;
-                    };
+            items: {
+                grantee: string;
+                /** Format: int64 */
+                requests: number;
+                units: {
+                    [key: string]: number;
                 };
-            };
+            }[];
+            next: string | null;
         };
-        /** @description `GET /ops/secrets/{name}/grants`: the instances, organizations and deployments it is granted to (`app:<id>`, `org:<id>`, `deployment:<id>`). */
+        /** @description `GET /ops/secrets/{name}/grants`: a page of the instances, organizations and deployments it is granted to (`app:<id>`, `org:<id>`, `deployment:<id>`). */
         OperatorSecretGrants: {
-            grants: string[];
+            items: string[];
+            next: string | null;
         };
         /** @description What `ClearOperatorSecret` answers. */
         OperatorSecretCleared: {
             name: string;
         };
-        /** @description `GET /ops/status`: this node's view of the cluster: its system group, governance, the app groups it hosts, the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret. */
+        /** @description `GET /ops/status`: this node's view of the cluster: its system group, governance, a page of the app groups it hosts (`next` is the `cursor` of the next page, `null` on the last), the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret. */
         OpsStatus: {
             /** Format: int64 */
             node: number;
             system: components["schemas"]["GroupStatus"];
             governance: components["schemas"]["Governance"];
-            groups: {
+            items: {
                 app: string;
                 status: components["schemas"]["GroupStatus"];
             }[];
+            next: string | null;
             nodes: components["schemas"]["NodeRecord"][];
             /** Format: int64 */
             apps: number;
@@ -5085,7 +5335,8 @@ export interface components {
         };
         /** @description `GET /apps/{app}/public-links`. */
         PublicLinks: {
-            links: components["schemas"]["LinkView"][];
+            items: components["schemas"]["LinkView"][];
+            next: string | null;
         };
         /** @description `GET /ops/nodes/{id}/receipt-key`: the receipt key this node holds for node `id`, the release it attested (`null`: unknown) and when. */
         ReceiptKey: {
@@ -5132,7 +5383,7 @@ export interface components {
         };
         /** @description `GET /apps/{app}/runs`: a page of the app's compute runs, newest first, and the cursor of the next page (`null`: none). */
         RunList: {
-            runs: components["schemas"]["Run"][];
+            items: components["schemas"]["Run"][];
             next: string | null;
         };
         /** @description What `DELETE /apps/{app}/secrets/{name}` answers: the app log's entry. */
@@ -5148,15 +5399,16 @@ export interface components {
             /** Format: int64 */
             index: number;
         };
-        /** @description `GET /ops/served-origins`: the origins the operator serves frontends on, each with its host, its package's label and when it was added (RFC 3339). */
+        /** @description `GET /ops/served-origins`: a page of the origins the operator serves frontends on, each with its host, its package's label and when it was added (RFC 3339). */
         ServedOrigins: {
             fresh: boolean;
-            origins: {
+            items: {
                 origin: string;
                 host: string;
                 label: string;
                 addedAt: string;
             }[];
+            next: string | null;
         };
         /** @description `GET /apps/{app}/jobs/{job}/receipt`: a job's receipt (`calimero_client::receipt::JobReceipt`) with the signature of the answering node's receipt key over it, under its own signature domain. */
         SignedJobReceipt: {
@@ -5268,11 +5520,12 @@ export interface components {
             /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
             answer: unknown;
         };
-        /** @description `GET /apps/{app}/xcalls`: messages waiting, and those never delivered. */
+        /** @description `GET /apps/{app}/xcalls`: messages waiting, and a page of those never delivered, oldest first. */
         XcallsReport: {
             /** Format: int64 */
             pending: number;
-            deadLetters: components["schemas"]["DeadLetter"][];
+            items: components["schemas"]["DeadLetter"][];
+            next: string | null;
         };
         /** @description `GET /apps/{app}/egress/bytes`: whether the app's release declares `bytes.egress` and whether "Allow public file links" is on: whether callers outside the instance's grants may receive the app's bytes (declared and switched on; callers its grants admit stream regardless), and the switch as last set (absent while it never was: off, and for a member), and `canChange`: whether the caller may change it (the owner or an admin), which `switch` cannot say while it never was set. */
         BytesEgress: {
@@ -5288,9 +5541,9 @@ export interface components {
             } | null;
             canChange?: boolean;
         };
-        /** @description `GET /apps/{app}/egress/bytes/log`: the last 1,000 rows of streams to callers outside the instance (neither the owner, a member, nor a caller its grants admit), oldest first (`GET /apps/{app}/export/log` answers the same shape for the exports of the owner and members, each row one export, with `whole` set on a whole-app export's): `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`), `bytes`, `atMs` and `count` (the identical streams of that caller within a minute of the first that the row folds, `bytes` their sum); `totals` count every stream ever logged, which the trimming of `rows` does not lower. */
+        /** @description `GET /apps/{app}/egress/bytes/log`: a page of the last 1,000 rows of streams to callers outside the instance (neither the owner, a member, nor a caller its grants admit), oldest first (`GET /apps/{app}/export/log` answers the same shape for the exports of the owner and members, each row one export, with `whole` set on a whole-app export's): `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`), `bytes`, `atMs` and `count` (the identical streams of that caller within a minute of the first that the row folds, `bytes` their sum); `totals` count every stream ever logged, which the trimming of the rows does not lower. */
         BytesEgressLog: {
-            rows: {
+            items: {
                 /** Format: int64 */
                 seq: number;
                 refs: string[];
@@ -5305,6 +5558,7 @@ export interface components {
                 count: number;
                 whole?: boolean;
             }[];
+            next: string | null;
             totals: {
                 /** Format: int64 */
                 rows: number;
@@ -5332,6 +5586,13 @@ export interface components {
         ClusterReleases: {
             governance: components["schemas"]["Governance"];
             deadlines: components["schemas"]["VersionDeadline"][];
+        };
+        /** @description `POST /account/requests`: the request, the account page to send the person to and when it lapses. */
+        AccountRequestMade: {
+            requestId: string;
+            url: string;
+            /** Format: int64 */
+            expiresAt: number;
         };
         /** @description `POST /consent/requests`: the request, the page to send the person to, when it lapses and the code the page shows. */
         ConsentRequestMade: {
@@ -5387,12 +5648,14 @@ export interface components {
         /** @description `GET /package-origins/{package}`: the origins registered for a package. */
         OriginList: {
             package: string;
-            origins: components["schemas"]["PackageOrigin"][];
+            items: components["schemas"]["PackageOrigin"][];
+            next: string | null;
         };
         /** @description `GET /apps/{app}/origins`: the origins registered for an instance. */
         AppOriginList: {
             app: string;
-            origins: components["schemas"]["PackageOrigin"][];
+            items: components["schemas"]["PackageOrigin"][];
+            next: string | null;
         };
         /** @description What removing an origin answers. */
         OriginRemoved: {
@@ -5411,7 +5674,16 @@ export interface components {
         };
         /** @description The packages the caller may see. */
         PackageList: {
-            packages: components["schemas"]["Package"][];
+            items: components["schemas"]["PackageSummary"][];
+            next: string | null;
+        };
+        /** @description Who signs a package now and the generation the next handover signs. */
+        PackageHandover: {
+            package: string;
+            cluster: string;
+            signerId: string;
+            /** Format: int64 */
+            generation: number;
         };
         /** @description Which organization publishes the packages a signing key signs. */
         PublisherBinding: {
@@ -5426,7 +5698,8 @@ export interface components {
             signUp: components["schemas"]["SignUpState"];
             /** @enum {string} */
             runBy: "owner" | "operator";
-            invites: components["schemas"]["SignUpInvite"][];
+            items: components["schemas"]["SignUpInvite"][];
+            next: string | null;
         };
         /** @description A sign-up invite the owner just made: its terms, then its token, answered this once. */
         SignUpInviteMade: {
@@ -5440,12 +5713,13 @@ export interface components {
             createdAt: string;
             token: string;
         };
-        /** @description `GET /packages/{package}/{version}/frontend`: the release's frontend entry and every file, by path relative to the frontend root, with its SHA-256 (lowercase hex) and size in bytes. */
+        /** @description `GET /packages/{package}/{version}/frontend`: the release's frontend entry and a page of its files, by path relative to the frontend root, with each SHA-256 (lowercase hex) and size in bytes. */
         FrontendDigests: {
             package: string;
             version: string;
             entry: string;
-            files: components["schemas"]["FrontendFileDigest"][];
+            items: components["schemas"]["FrontendFileDigest"][];
+            next: string | null;
         };
         /** @description One frontend file: its path relative to the frontend root (served at `/{version}/{path}`), its SHA-256 (lowercase hex) and its size in bytes. */
         FrontendFileDigest: {
@@ -5460,6 +5734,7 @@ export interface components {
             orgInvites: boolean;
             signUpInvites: boolean;
             inviteRequired: boolean;
+            deploymentRequired?: boolean;
             cluster: string;
             passkeyTag: string;
         };
@@ -5522,28 +5797,55 @@ export interface components {
             origin: string | null;
             recoveryCode: boolean;
             recoveryPending: components["schemas"]["AccountRecoveryPending"] | null;
+            pendingChanges?: components["schemas"]["PendingChange"][];
+        };
+        /** @description A change of the account under way, which finishes once `readyAt` passed (`POST /auth/changes/finish`) unless another passkey cancels it (`POST /auth/changes/cancel`): `change` names it (`removePasskey` with `credentialId`, or `recoveryCode`, replaced or removed); `by` is the passkey that started it; times are Unix seconds. */
+        PendingChange: {
+            change: components["schemas"]["AccountChange"];
+            by: string;
+            /** Format: int64 */
+            startedAt: number;
+            /** Format: int64 */
+            readyAt: number;
+        };
+        /** @description A change of the account that waits: removing a passkey, or replacing or removing the recovery code. */
+        AccountChange: {
+            /** @enum {string} */
+            kind: "removePasskey";
+            credentialId: string;
+        } | {
+            /** @enum {string} */
+            kind: "recoveryCode";
+        };
+        /** @description What a change that may wait answers: the change under way, left out when it applied at once (`{}`). */
+        ChangeStarted: {
+            pending?: components["schemas"]["PendingChange"];
         };
         /** @description `GET /auth/activity`: what the account's passkeys did, newest first. */
         ActivityList: {
-            activity: components["schemas"]["ActivityView"][];
+            items: components["schemas"]["ActivityView"][];
+            next: string | null;
         };
-        /** @description One activity entry: a sign-in (its package and origin) or an approval (its method and subject), every key present, those its kind does not have `null`. */
+        /** @description One activity entry: a sign-in (its package and origin), an approval (its method and subject) or, from cluster version 1.0.2, a change to the account's security: `passkeyAdded` (`credentialId`, the passkey added; `passkey` approved it), `changeStarted` (`change`, `readyAt`), `changeCancelled` and `changeApplied` (`change`; for one that waited, `passkey` is the one that started it), `recoveryStarted` (`readyAt`; `passkey` is the one it would add). Every key present, those its kind does not have `null`. */
         ActivityView: {
             /** Format: int64 */
             at: number;
             passkey: string;
             /** @enum {string} */
-            kind: "signIn" | "approval";
+            kind: "signIn" | "approval" | "passkeyAdded" | "changeStarted" | "changeCancelled" | "changeApplied" | "recoveryStarted";
             app: string | null;
             origin: string | null;
             method: string | null;
             subject: string | null;
+            credentialId: string | null;
+            change: components["schemas"]["AccountChange"] | null;
+            /** Format: int64 */
+            readyAt: number | null;
         };
         /** @description `GET /auth/aliases`: the account's names for apps. */
         AliasList: {
-            aliases: {
-                [key: string]: string;
-            };
+            items: components["schemas"]["AliasView"][];
+            next: string | null;
         };
         /** @description `GET /auth/aliases/{alias}`. */
         AliasView: {
@@ -5552,7 +5854,8 @@ export interface components {
         };
         /** @description `GET /auth/apikeys`: the account's keys, never a key itself. */
         ApiKeyList: {
-            keys: components["schemas"]["ApiKey"][];
+            items: components["schemas"]["ApiKey"][];
+            next: string | null;
         };
         /** @description `POST /auth/apikeys`: the key, answered once, and what the calls made with it answered. */
         ApiKeyMade: {
@@ -5576,13 +5879,15 @@ export interface components {
             /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
             options: unknown;
         };
-        /** @description `POST /auth/recovery`: the account's recovery code, shown once. */
+        /** @description `POST /auth/recovery`: the account's recovery code, shown once; `pending` is the replacement under way when it waits (the code works once it finishes), left out when the code works now. */
         RecoveryCode: {
             code: string;
+            pending?: components["schemas"]["PendingChange"];
         };
-        /** @description `GET /auth/sessions`: the account's live sessions, latest active first. */
+        /** @description `GET /auth/sessions`: the account's live sessions, newest opened first. */
         SessionList: {
-            sessions: components["schemas"]["SessionView"][];
+            items: components["schemas"]["SessionView"][];
+            next: string | null;
         };
         /** @description One live session: its passkey, the package and origin it is bound to, when it opened (`null`: before the node kept it), when it was last active and whether it is the caller's. */
         SessionView: {
@@ -5611,7 +5916,8 @@ export interface components {
         AppTeamList: {
             /** @enum {string} */
             mode: "legacy" | "standalone" | "shared";
-            appTeams: components["schemas"]["AppTeamRow"][];
+            items: components["schemas"]["AppTeamRow"][];
+            next: string | null;
         };
         /** @description What `ScopeApps` answers: the organization's mode after, and each package's app team. */
         AppTeamsScoped: {
@@ -5630,14 +5936,15 @@ export interface components {
             deployer: components["schemas"]["Deployer"];
             grant: components["schemas"]["DeployerGrant"];
         };
-        /** @description `GET /deployers`: the cluster's deployment rules, its owner and every grant. */
+        /** @description `GET /deployers`: the cluster's deployment rules, its owner and a page of its grants. */
         DeployerList: {
             /** @enum {string} */
             deployments: "open" | "granted";
             /** @enum {string} */
             deployers: "operator" | "owner";
             owner: components["schemas"]["Deployer"] | null;
-            grants: components["schemas"]["DeployerGrantView"][];
+            items: components["schemas"]["DeployerGrantView"][];
+            next: string | null;
         };
         /** @description What `RevokeDeployer` answers: the key of the grant withdrawn. */
         DeployerRevoked: {
@@ -5669,6 +5976,7 @@ export interface components {
             owner: components["schemas"]["Deployer"];
             from: components["schemas"]["Deployer"];
             secretsDropped: string[];
+            gateDropped: boolean;
         };
         /** @description `DELETE /deployments/{id}/transfer`. */
         DeploymentTransferCancelled: {
@@ -5676,7 +5984,8 @@ export interface components {
         };
         /** @description `GET /deployments`. */
         DeploymentList: {
-            deployments: components["schemas"]["Deployment"][];
+            items: components["schemas"]["Deployment"][];
+            next: string | null;
             offered: {
                 id: string;
                 name: string;
@@ -5696,7 +6005,8 @@ export interface components {
         /** @description `GET /deployments/{id}/orgs`: the customer organizations, by counts only. */
         DeploymentOrgs: {
             deployment: string;
-            orgs: components["schemas"]["DeploymentCustomer"][];
+            items: components["schemas"]["DeploymentCustomer"][];
+            next: string | null;
             /** Format: int64 */
             outsideOrgs: number;
         };
@@ -5730,7 +6040,8 @@ export interface components {
         };
         /** @description `GET /orgs/{org}/invites`. */
         InviteList: {
-            invites: components["schemas"]["InviteView"][];
+            items: components["schemas"]["InviteView"][];
+            next: string | null;
         };
         /** @description `POST /orgs/{org}/invites`: the invite's token, answered once. */
         InviteMade: {
@@ -5748,7 +6059,8 @@ export interface components {
         /** @description `GET /orgs/{org}/members?detail=security`: each member the caller sees, with what tells whether their account is safe. */
         MemberSecurityList: {
             orgId: string;
-            members: components["schemas"]["MemberSecurity"][];
+            items: components["schemas"]["MemberSecurity"][];
+            next: string | null;
         };
         /** @description What `RenameOrg` answers. */
         OrgRenamed: {
@@ -5765,7 +6077,7 @@ export interface components {
         OrgUpdates: {
             org: string;
             policy: components["schemas"]["UpgradePolicy"];
-            updates: unknown[];
+            items: unknown[];
             next: string | null;
         };
         /** @description `GET /orgs/{org}/usage`: the apps billed to it, its developer usage today (decimal strings) and the cluster's quotas. */
@@ -5778,13 +6090,14 @@ export interface components {
             developerWritesToday: string;
             quotas: components["schemas"]["Quotas"];
         };
-        /** @description `GET /deployments/{id}`, public: its name, whose it is, and what it offers. */
+        /** @description `GET /deployments/{id}`, public: its name, whose it is, what it offers, and who may sign up through it (`signUp`: its setting's policy; `none` under the cluster's `deployments` policy when it set none; left out when the cluster's policy alone judges sign-ups through it, and by nodes from before sign-up through a deployment). */
         PublicDeployment: {
             id: string;
             host: string | null;
             name: string;
             owner: components["schemas"]["DeploymentOwner"];
             apps: components["schemas"]["PublicDeploymentApp"][];
+            signUp?: components["schemas"]["DeploymentSignUpPolicy"];
         };
         /** @description What `BindPublisher` answers: the key's binding generation now. */
         PublisherBound: {
@@ -6123,7 +6436,7 @@ export interface components {
             /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
             error: unknown;
         };
-        /** @description `details` of a `409 RECOVERY_NOT_READY`: when the recovery may finish (Unix seconds). */
+        /** @description `details` of a `409 RECOVERY_NOT_READY` or `409 CHANGE_NOT_READY`: when the recovery or the change may finish (Unix seconds). */
         RecoveryNotReady: {
             /** Format: int64 */
             readyAt: number;
@@ -6133,7 +6446,7 @@ export interface components {
             /** Format: int64 */
             next: number;
         };
-        /** @description `details` of a `503 TIMEOUT`, `503 FILES_UNAVAILABLE`, `503 BYTES_UNAVAILABLE`, `429 TOO_MANY_BODIES` or a `429 RATE_LIMITED` that carries `Retry-After`: the seconds to wait before sending the same request (with the same idempotency key) again. */
+        /** @description `details` of a `503 TIMEOUT`, `503 FILES_UNAVAILABLE`, `503 BYTES_UNAVAILABLE`, `503 ORIGIN_PROOF_UNAVAILABLE`, `429 TOO_MANY_BODIES` or a `429 RATE_LIMITED` that carries `Retry-After`: the seconds to wait before sending the same request (with the same idempotency key) again. */
         RetryAfter: {
             /** Format: int64 */
             retryAfter: number;
@@ -6142,13 +6455,6 @@ export interface components {
         ServiceRefused: {
             service: string;
             compute?: boolean;
-        };
-        /** @description The sealed channel's own refusal, outside the envelope and in the clear: not an `Error`. `busy` (`503`, with `Retry-After: 1`): too many sealed requests or sessions at once, send it again; `resent_request_may_have_run` (`409`): a resend after `unknown_session` whose original request this node may already have run, so it is not run again; the other codes (`400`, `malformed` and the like) say the envelope could not be opened. */
-        SealedRefusal: {
-            error: {
-                code: string;
-                message: string;
-            };
         };
         /** @description The answering node's signature (receipt key, hex) over `(app, index, SHA-256(JCS(result)), node)`. */
         Receipt: {
@@ -6218,11 +6524,29 @@ export interface components {
             org: string;
         };
         /**
-         * @description The cluster's sign-up policy.
+         * @description The cluster's sign-up policy. `deployments`: a sign-up through a deployment whose own setting admits it, or with an invite.
          * @enum {string}
          */
-        SignUp: "open" | "invite" | "closed";
-        /** @description A page of a list: `next` is the `after` of the next page, `null` on the last. */
+        SignUp: "open" | "deployments" | "invite" | "closed";
+        /**
+         * @description Who may sign up through a deployment: `open` anyone, within its allowance and total; `none` no one, existing accounts only.
+         * @enum {string}
+         */
+        DeploymentSignUpPolicy: "open" | "none";
+        /** @description A deployment's sign-up setting: its policy, the accounts a minute it takes in the cluster (`perMinute`, whatever its node count) and the accounts it takes in all (`total`). A deployment that never set one has none: under the cluster's `deployments` policy it takes no sign-ups (a deployment opts in), under any other the cluster's policy alone judges sign-ups through it. */
+        DeploymentSignUp: {
+            policy: components["schemas"]["DeploymentSignUpPolicy"];
+            /** Format: int64 */
+            perMinute: number;
+            /** Format: int64 */
+            total: number;
+        };
+        /** @description What `SetDeploymentSignUp` answers: the setting now in force. */
+        DeploymentSignUpSet: {
+            deployment: string;
+            signUp: components["schemas"]["DeploymentSignUp"];
+        };
+        /** @description A page of a list: `next` is the `cursor` of the next page, `null` on the last. */
         Page: {
             next: string | null;
         };
@@ -6231,7 +6555,7 @@ export interface components {
             version: string;
             profile: string;
         };
-        /** @description A node's attestation: the TDX quote (base64), the key it binds (hex) and what it was asked for. `receiptKey` and `governance` with `purpose=receipts`, `kms` with `purpose=kms` on a node with a KMS record, `clusterIdentity` with `purpose=orchestrator`, `interval` with `form=interval` (the quote is then the node's interval quote); `jobKey` and `scratch` (where it keeps its runs' files: `kms-disk` with `kms.disk`, `memory`, or `sealed` under a key it holds in memory) only from a job node, never from this API. */
+        /** @description A node's attestation: the TDX quote (base64), the key it binds (hex) and what it was asked for. `receiptKey` and `governance` with `purpose=receipts`, `kms` with `purpose=kms` on a node with a KMS record, `clusterIdentity` with `purpose=orchestrator`, `interval` with `form=interval` (the quote is then the node's interval quote); `jobKey`, `slots` (the runs it takes at once, which its quote binds) and `scratch` (where it keeps its runs' files: `kms-disk` with `kms.disk`, `memory`, or `sealed` under a key it holds in memory) only from a job node, never from this API. */
         AttestationDoc: {
             quote: string;
             transportKey: string;
@@ -6247,6 +6571,8 @@ export interface components {
             kms?: components["schemas"]["KmsKeys"];
             jobKey?: string;
             clusterIdentity?: string;
+            /** Format: int64 */
+            slots?: number;
             interval?: components["schemas"]["IntervalProof"];
             scratch?: string;
         };
@@ -6312,7 +6638,7 @@ export interface components {
          * @enum {string}
          */
         NodeRole: "replica" | "job";
-        /** @description A registered node: its id, address, zone, role and (a job node's) compute pool, absent for none. */
+        /** @description A registered node: its id, address, zone, role and (a job node's) compute pool, absent for none, and the runs a job node reported taking at once (absent until the leader admitted it). */
         NodeRecord: {
             /** Format: int64 */
             id: number;
@@ -6320,6 +6646,8 @@ export interface components {
             zone: string;
             role: components["schemas"]["NodeRole"];
             pool?: string;
+            /** Format: int64 */
+            slots?: number;
         };
         /** @description The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state. `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares, `maxExportStreamsPerNode`, `maxRefExportStreamsPerNode` (the single-file exports, at most `maxExportStreamsPerNode`) and `maxEgressStartsPerMinute` cap the byte bodies, view streams, export streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap is not its default). */
         Quotas: {
@@ -6366,7 +6694,7 @@ export interface components {
             /** Format: int64 */
             maxRefExportStreamsPerNode: number;
         };
-        /** @description One payer's limits in place of the cluster's; a limit left out is the cluster's. */
+        /** @description One payer's limits in place of the cluster's; a limit left out is the cluster's. `maxOrgs`, read for an `account:{id}` payer, is the organizations that account owns, in place of `maxOrgsPerAccount`. */
         OrgQuotas: {
             /** Format: int64 */
             maxConcurrentRuns?: number;
@@ -6374,6 +6702,8 @@ export interface components {
             computeFuel?: string;
             /** Format: int64 */
             maxFileBytes?: number;
+            /** Format: int64 */
+            maxOrgs?: number;
         };
         /** @description `GET /ops/quotas`: the cluster's limits and, under `orgs`, each payer's overrides by payer id. */
         QuotaSettings: {
@@ -6468,7 +6798,7 @@ export interface components {
             signer: string;
             destinations: string[];
         };
-        /** @description Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher. `bytesEgress`: the part moves into a release of `package` declaring `bytes.egress` from one that does not, so its views may stream bytes to callers outside the organization once the owner turns that on. */
+        /** @description Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `movesLineage`: a pinned part moves to a release of another package (`toPackage`, signed by `toSigner`) from `fromPackage` (signed by `fromSigner`), so its pin follows the new package from then on. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher. `bytesEgress`: the part moves into a release of `package` declaring `bytes.egress` from one that does not, so its views may stream bytes to callers outside the organization once the owner turns that on. */
         UpdateReason: {
             /** @enum {string} */
             code: "signerChanged";
@@ -6517,6 +6847,14 @@ export interface components {
             code: "pinsLineage";
             member: string | null;
             package: string;
+        } | {
+            /** @enum {string} */
+            code: "movesLineage";
+            member: string | null;
+            fromPackage: string;
+            fromSigner: string;
+            toPackage: string;
+            toSigner: string;
         } | {
             /** @enum {string} */
             code: "bytesEgress";
@@ -6606,9 +6944,10 @@ export interface components {
             /** Format: int64 */
             responseBytes: number;
         };
-        /** @description An instance's outbound requests, newest first (`entries`), merged from every replica; `partial`: a replica did not answer, so its runs' requests may be missing. */
+        /** @description An instance's outbound requests, newest first (`items`), merged from every replica; `partial`: a replica did not answer, so its runs' requests may be missing. */
         OutboundLog: {
-            entries: components["schemas"]["OutboundAuditEntry"][];
+            items: components["schemas"]["OutboundAuditEntry"][];
+            next: string | null;
             partial: boolean;
         };
         /** @description What an app's runs used on one UTC day (`date`, `YYYY-MM-DD`), each figure a decimal string; `wallMs` is information only. */
@@ -6734,12 +7073,13 @@ export interface components {
             served: boolean;
             app?: string;
         };
-        /** @description The sign-up policy and what it implies: whether organization invites and cluster sign-up invites admit a new account, and whether one is required. */
+        /** @description The sign-up policy and what it implies: whether organization invites and cluster sign-up invites admit a new account, and whether one is required. `deploymentRequired` (`deployments` only, left out otherwise): a sign-up names a deployment whose sign-up setting admits it (`register/begin { deployment }`), or carries an invite. */
         SignUpState: {
             policy: components["schemas"]["SignUp"];
             orgInvites: boolean;
             signUpInvites: boolean;
             inviteRequired: boolean;
+            deploymentRequired?: boolean;
         };
         /** @description The mero-tee releases the scope approves now, after the change. */
         ApprovedReleases: {
@@ -6750,11 +7090,19 @@ export interface components {
             signer: string;
             approval: components["schemas"]["OutboundApproval"];
         };
-        /** @description The packages the operator manages, by name, with the signer (`did:key`) it manages each as. */
+        /** @description What `POST /ops/managed-packages` answers: the packages the operator manages, by name, with the signer (`did:key`) it manages each as. */
         ManagedPackages: {
             managedPackages: {
                 [key: string]: string;
             };
+        };
+        /** @description `GET /ops/managed-packages`: a page of the packages the operator manages, by name, with the signer (`did:key`) it manages each as. */
+        ManagedPackageList: {
+            items: {
+                package: string;
+                signer: string;
+            }[];
+            next: string | null;
         };
         /** @description The versions an uninstall removed. */
         Uninstalled: {
@@ -6795,6 +7143,30 @@ export interface components {
                     version: string;
                 };
             };
+        };
+        /** @description An organization-wide upgrade run: its terms, and a page of the apps it targets by app id, each `pending`, `done` or `failed` (with its `error`), and in a unit's run the `target` release of its own; `next` is the `cursor` of the next page (`null` on the last). */
+        UpgradeRunPage: {
+            runId: string;
+            package: string;
+            version: string;
+            team?: string;
+            cascade: boolean;
+            by: string;
+            /** Format: int64 */
+            startedAt: number;
+            finished: boolean;
+            items: {
+                app: string;
+                /** @enum {string} */
+                status: "pending" | "done" | "failed";
+                /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
+                error?: unknown;
+                target?: {
+                    package: string;
+                    version: string;
+                };
+            }[];
+            next: string | null;
         };
         /** @description An app instance as the directory records it. `initArgs` and the grants that name another person are its managers' to see: a member who does not manage its grants is answered neither (`grants` holds the others and their own). `executor` is absent for an SDK 0.12 app (wasmer), which this node lists but does not run; `release` is the package release it runs, absent for a record from before or a raw upload; `restore` is a restore from a backup under way; `restorePoint` the restore point of its last upgrade, which an owner or admin may undo for a week (`POST /apps/{app}/undo`); `egressEpoch` counts what ends the owner's bytes egress switch (a move, a release that does not declare it, an undo, a restore), absent at zero; `egressOff`: the instance's own egress switch is off (`POST /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned` pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to releases of that package, never one older than `floor`. */
         App: {
@@ -6889,36 +7261,49 @@ export interface components {
             auto?: boolean;
             undo?: boolean;
         };
-        /** @description A package and the releases of it the caller may see, oldest first; `latest` is the newest of those. A release's `visibility`: `public` (everyone here uses it; a release the operator installed, the cluster's catalog, is always), `private` (members of the organizations it was installed for; none: the accounts that installed it), absent for one recorded before the node kept it. `orgs`: of a private release's organizations, only those the caller is a member of. */
+        /** @description A package and a page of the releases of it the caller may see, oldest first by version; `latest` is the newest of all of those, `next` the `cursor` of the next page (`null` on the last). A release's `visibility`: `public` (everyone here uses it; a release the operator installed, the cluster's catalog, is always), `private` (members of the organizations it was installed for; none: the accounts that installed it), absent for one recorded before the node kept it. `orgs`: of a private release's organizations, only those the caller is a member of. */
         Package: {
             package: string;
             signerId: string;
             owner: string;
             latest: string;
-            versions: {
-                version: string;
-                mpk: string;
-                /** Format: int64 */
-                size: number;
-                /** @enum {string} */
-                source: "registry" | "upload";
-                services: {
-                    [key: string]: string;
-                };
-                /** @enum {string} */
-                components: "app" | "computeOnly";
-                /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
-                metadata: unknown;
-                outbound: string[];
-                installedBy: string;
-                /** Format: int64 */
-                installedAt: number;
-                /** @enum {string} */
-                visibility?: "public" | "private";
-                orgs?: {
-                    orgId: string;
-                    name: string;
-                }[];
+            items: components["schemas"]["PackageRelease"][];
+            next: string | null;
+        };
+        /** @description A package in the list: the newest release the caller sees (`latestRelease`, which is `latest`) and how many releases they see (`versionCount`); `GET /packages/{package}` pages them. */
+        PackageSummary: {
+            package: string;
+            signerId: string;
+            owner: string;
+            latest: string;
+            latestRelease: components["schemas"]["PackageRelease"];
+            /** Format: int64 */
+            versionCount: number;
+        };
+        /** @description One release of a package the caller sees. */
+        PackageRelease: {
+            version: string;
+            mpk: string;
+            /** Format: int64 */
+            size: number;
+            /** @enum {string} */
+            source: "registry" | "upload";
+            services: {
+                [key: string]: string;
+            };
+            /** @enum {string} */
+            components: "app" | "computeOnly";
+            /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
+            metadata: unknown;
+            outbound: string[];
+            installedBy: string;
+            /** Format: int64 */
+            installedAt: number;
+            /** @enum {string} */
+            visibility?: "public" | "private";
+            orgs: {
+                orgId: string;
+                name: string;
             }[];
         };
         /** @description An API key as the account's list shows it (never its secret): `apps` and `methods` are `null` for every one; `upgrades` makes it an upgrade key; `pipelines`, only on a key made on 1.0.0-rc.45 or earlier, holds it to its `methods` (none when `null`). */
@@ -7016,8 +7401,7 @@ export interface components {
                 release: string;
                 after: string;
             } | null;
-            nextTeamsAfter?: string | null;
-            nextMembersAfter?: string | null;
+            next?: string | null;
         };
         /** @description A team as its organization records it: `members` maps each direct row to whether it is a lead; `capabilities` are capability bits per row; `defaultCapabilities` is absent when unset. */
         Team: {
@@ -7063,7 +7447,7 @@ export interface components {
             myRole: components["schemas"]["TeamRole"] | null;
             member: boolean;
         };
-        /** @description A deployment as its managers list it. `host` is its frontend host, `null` on a node with no apps domain; times are RFC 3339. `transfer`: the offer of it to another owner waiting for acceptance (`expiresAt`: 7 days after `offeredAt`), else `null`; `transferred`: whom it came from at its last hand-over, else `null`. */
+        /** @description A deployment as its managers list it. `host` is its frontend host, `null` on a node with no apps domain; times are RFC 3339. `transfer`: the offer of it to another owner waiting for acceptance (`expiresAt`: 7 days after `offeredAt`), else `null`; `transferred`: whom it came from at its last hand-over, else `null`. `signUp`: who may sign up through it, left out until its managers set it (then under the cluster's `deployments` policy it takes no sign-ups, under any other the cluster's policy alone judges them); `signedUp` the accounts made through it so far without an invite, which its total counts. Both are left out by nodes from before sign-up through a deployment. */
         Deployment: {
             id: string;
             host: string | null;
@@ -7082,6 +7466,9 @@ export interface components {
                 from: components["schemas"]["Deployer"];
                 at: string;
             } | null;
+            signUp?: components["schemas"]["DeploymentSignUp"];
+            /** Format: int64 */
+            signedUp?: number;
         };
         /** @description The deployment an instance comes from, as its customers are shown it: names are not unique, so always with its id and its owner's kind and name (`null` once the owner is gone); once it changed hands, whom it came from and when (`transferred`, RFC 3339). */
         DeploymentShown: {
@@ -7125,7 +7512,7 @@ export interface components {
             /** @enum {string} */
             deployers?: "owner" | "operator";
             /** @enum {string} */
-            signUp?: "invite" | "closed" | "open";
+            signUp?: "invite" | "closed" | "open" | "deployments";
         };
         /** @description What an owner approved for one publisher's apps to call out to: the approved URL prefixes, and every prefix it was shown. */
         OutboundApproval: {
@@ -7223,7 +7610,7 @@ export interface components {
                 }[];
             };
         };
-        /** @description A deployment as the directory records it: the release it offers by app name (`addedAt` Unix seconds), who created it and when (Unix seconds). */
+        /** @description A deployment as the directory records it: the release it offers by app name (`addedAt` Unix seconds), who created it and when (Unix seconds), and its sign-up setting once its managers set one (`signUp`). */
         DeploymentRecord: {
             id: string;
             name: string;
@@ -7251,6 +7638,7 @@ export interface components {
                 /** Format: int64 */
                 at: number;
             };
+            signUp?: components["schemas"]["DeploymentSignUp"];
         };
         /** @description A grant to install where deployments are granted: until when (Unix seconds; absent: it does not end), when and by whom it was granted. */
         DeployerGrant: {
@@ -7285,7 +7673,7 @@ export interface components {
         ConfirmOnly: {
             confirm?: components["schemas"]["Confirm"];
         };
-        /** @description The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`. */
+        /** @description The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`. */
         QuotaChanges: {
             org?: string;
             operatorProof?: components["schemas"]["OperatorProof"];
@@ -7339,6 +7727,8 @@ export interface components {
             computeFuel?: string | null;
             /** Format: int64 */
             maxFileBytes?: number | null;
+            /** Format: int64 */
+            maxOrgs?: number | null;
         };
     };
     responses: never;
@@ -7349,11 +7739,92 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    account_page_create: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    package: string;
+                    returnTo: string;
+                    holderKey: string;
+                    sealKey: string;
+                    /** @enum {string} */
+                    mode: "signUp" | "signIn";
+                    invite?: string;
+                    name?: string;
+                    deployment?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountRequestMade"];
+                };
+            };
+            /** @description `BAD_HOLDER_KEY`; `BAD_REQUEST`: the request is malformed; `BAD_SEAL_KEY`; `DEPLOYMENT_NOT_FOR_PACKAGE`; `NAME_TOO_LONG`; `RETURN_TO_NOT_ALLOWED` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `SIGN_UP_REFUSED` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     app_list: {
         parameters: {
             query?: {
                 package?: string;
                 bundle?: string;
+                cursor?: string;
+                limit?: number;
             };
             header?: never;
             path?: never;
@@ -7924,7 +8395,10 @@ export interface operations {
     };
     app_delegations: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
             header?: never;
             path: {
                 app: string;
@@ -8496,7 +8970,10 @@ export interface operations {
     };
     bytes_egress_log: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
             header?: never;
             path: {
                 app: string;
@@ -8762,7 +9239,10 @@ export interface operations {
     };
     export_log: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
             header?: never;
             path: {
                 app: string;
@@ -9061,7 +9541,10 @@ export interface operations {
     };
     app_invite_list: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
             header?: never;
             path: {
                 app: string;
@@ -9517,7 +10000,10 @@ export interface operations {
     };
     app_links: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
             header?: never;
             path: {
                 app: string;
@@ -10202,7 +10688,10 @@ export interface operations {
     };
     app_origins: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
             header?: never;
             path: {
                 app: string;
@@ -10376,8 +10865,26 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            /** @description `ORIGIN_NOT_PROVEN` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             /** @description `QUOTA_EXCEEDED` */
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `ORIGIN_PROOF_UNAVAILABLE`. `details` of `ORIGIN_PROOF_UNAVAILABLE`: a `RetryAfter`. */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10499,7 +11006,10 @@ export interface operations {
     };
     app_outbound_log: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
             header?: never;
             path: {
                 app: string;
@@ -10730,7 +11240,10 @@ export interface operations {
     };
     public_link_list: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
             header?: never;
             path: {
                 app: string;
@@ -11092,8 +11605,8 @@ export interface operations {
     app_runs: {
         parameters: {
             query?: {
-                limit?: string;
-                before?: string;
+                cursor?: string;
+                limit?: number;
             };
             header?: never;
             path: {
@@ -11889,6 +12402,7 @@ export interface operations {
                     service?: string;
                     confirm?: components["schemas"]["Confirm"];
                     migrate?: string;
+                    moveLineage?: boolean;
                 };
             };
         };
@@ -11902,7 +12416,7 @@ export interface operations {
                     "application/json": components["schemas"]["UpgradeApplied"];
                 };
             };
-            /** @description `AMBIGUOUS_COMPUTE`; `BAD_BUNDLE`; `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE`; `VERSION_REQUIRED`. `details` of `BAD_BUNDLE`: a `ServiceRefused`, `VERSION_REQUIRED`: a `VersionRequired`. */
+            /** @description `AMBIGUOUS_COMPUTE`; `BAD_BUNDLE`; `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNIT_TOO_DEEP`; `UNKNOWN_CHALLENGE`; `VERSION_REQUIRED`. `details` of `BAD_BUNDLE`: a `ServiceRefused`, `VERSION_REQUIRED`: a `VersionRequired`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -11938,7 +12452,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `CONFLICT`: the state does not allow it now; `FEATURE_NOT_ACTIVE`; `LINEAGE_OLDER_RELEASE`; `OUTSIDE_DEPLOYMENT`; `OUTSIDE_LINEAGE`; `OUTSIDE_UNIT_RANGE`; `RELEASE_DEADLINE`; `RUNTIME_TOO_OLD`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`, `RELEASE_DEADLINE`: a `ReleaseDeadline`, `RUNTIME_TOO_OLD`: a `RuntimeTooOld`. */
+            /** @description `CONFLICT`: the state does not allow it now; `FEATURE_NOT_ACTIVE`; `LINEAGE_OLDER_RELEASE`; `OUTSIDE_DEPLOYMENT`; `OUTSIDE_LINEAGE`; `OUTSIDE_UNIT_RANGE`; `RELEASE_DEADLINE`; `RUNTIME_TOO_OLD`; `USES_NOT_INSTALLED`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`, `RELEASE_DEADLINE`: a `ReleaseDeadline`, `RUNTIME_TOO_OLD`: a `RuntimeTooOld`. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -11983,8 +12497,26 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `UPGRADE_FAILED`. `details` of `UPGRADE_FAILED`: a `Applied`. */
+            /** @description `INIT_FAILED`; `UPGRADE_FAILED`. `details` of `INIT_FAILED`: a `InitFailed`, `UPGRADE_FAILED`: a `Applied`. */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `QUOTA_EXCEEDED` */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAVAILABLE`: the cluster cannot answer now */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12006,6 +12538,7 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
+                    package?: string;
                     version: string;
                     unit?: boolean;
                     confirm?: components["schemas"]["Confirm"];
@@ -12294,10 +12827,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["UpgradeRun"];
+                    "application/json": components["schemas"]["UpgradeRunPage"];
                 };
             };
-            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `NOT_A_UNIT`; `NO_REGISTRY`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `NOT_A_UNIT`; `NO_REGISTRY`; `UNIT_TOO_DEEP`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -12333,7 +12866,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `CONFLICT`: the state does not allow it now; `FEATURE_NOT_ACTIVE`; `OUTSIDE_DEPLOYMENT`; `USES_NOT_INSTALLED`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
+            /** @description `CONFLICT`: the state does not allow it now; `FEATURE_NOT_ACTIVE`; `OUTSIDE_DEPLOYMENT`; `RELEASE_DEADLINE`; `RUNTIME_TOO_OLD`; `USES_NOT_INSTALLED`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`, `RELEASE_DEADLINE`: a `ReleaseDeadline`, `RUNTIME_TOO_OLD`: a `RuntimeTooOld`. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -12371,6 +12904,33 @@ export interface operations {
             };
             /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
             421: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `INIT_FAILED`. `details` of `INIT_FAILED`: a `InitFailed`. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `QUOTA_EXCEEDED` */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAVAILABLE`: the cluster cannot answer now */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12720,7 +13280,10 @@ export interface operations {
     };
     app_xcalls: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
             header?: never;
             path: {
                 app: string;
@@ -12942,7 +13505,8 @@ export interface operations {
     activity_list: {
         parameters: {
             query?: {
-                after?: number;
+                cursor?: string;
+                limit?: number;
             };
             header?: never;
             path?: never;
@@ -12999,7 +13563,10 @@ export interface operations {
     };
     alias_list: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -13013,6 +13580,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AliasList"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -13226,7 +13802,10 @@ export interface operations {
     };
     apikey_list: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -13240,6 +13819,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiKeyList"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -13497,7 +14085,7 @@ export interface operations {
     account_apps: {
         parameters: {
             query?: {
-                after?: string;
+                cursor?: string;
                 limit?: number;
             };
             header?: never;
@@ -13526,6 +14114,212 @@ export interface operations {
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
+            421: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    change_cancel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    change: components["schemas"]["AccountChange"];
+                    confirm?: components["schemas"]["Confirm"];
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `PASSKEY_TOO_NEW`; `SIGN_COUNT_REPLAYED` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FEATURE_NOT_ACTIVE`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
+            421: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    change_finish: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    change: components["schemas"]["AccountChange"];
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `CHANGE_NOT_READY`; `FEATURE_NOT_ACTIVE`. `details` of `CHANGE_NOT_READY`: a `RecoveryNotReady`, `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -13861,6 +14655,7 @@ export interface operations {
                     name?: string;
                     origin?: string;
                     invite?: string;
+                    deployment?: string;
                 };
             };
         };
@@ -13892,6 +14687,15 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            /** @description `FEATURE_NOT_ACTIVE`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
             413: {
                 headers: {
@@ -13910,7 +14714,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`. */
+            /** @description `QUOTA_EXCEEDED`; `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -13934,6 +14738,7 @@ export interface operations {
                     challengeId: string;
                     registration: components["schemas"]["Registration"];
                     invite?: string;
+                    deployment?: string;
                     confirm?: components["schemas"]["Confirm"];
                     holderKey?: string;
                 };
@@ -13949,7 +14754,7 @@ export interface operations {
                     "application/json": components["schemas"]["Session"];
                 };
             };
-            /** @description `BAD_HOLDER_KEY`; `BAD_REGISTRATION`; `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE`; `WRONG_CHALLENGE` */
+            /** @description `BAD_HOLDER_KEY`; `BAD_REGISTRATION`; `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE`; `WRONG_CHALLENGE`; `WRONG_DEPLOYMENT` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -14021,7 +14826,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`. */
+            /** @description `QUOTA_EXCEEDED`; `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -14274,7 +15079,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": Record<string, never>;
+                    "application/json": components["schemas"]["ChangeStarted"];
                 };
             };
             /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
@@ -14297,6 +15102,15 @@ export interface operations {
             };
             /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `CHANGE_PENDING` */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -14450,7 +15264,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": Record<string, never>;
+                    "application/json": components["schemas"]["ChangeStarted"];
                 };
             };
             /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
@@ -14473,6 +15287,15 @@ export interface operations {
             };
             /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `CHANGE_PENDING` */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -14936,7 +15759,10 @@ export interface operations {
     };
     sessions_list: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -14950,6 +15776,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SessionList"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -15505,6 +16340,15 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            /** @description `QUOTA_EXCEEDED` */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
         };
     };
     consent_page_result: {
@@ -15585,7 +16429,10 @@ export interface operations {
     };
     deployer_list: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -15599,6 +16446,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DeployerList"];
+                };
+            };
+            /** @description `BAD_CURSOR`; `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -15809,7 +16665,10 @@ export interface operations {
     };
     deployment_list: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -15823,6 +16682,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DeploymentList"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -16287,9 +17155,119 @@ export interface operations {
             };
         };
     };
-    deployment_orgs: {
+    deployment_gate_set: {
         parameters: {
             query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeploymentGateBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeploymentGateSet"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `REJECTED`: the system log refused the command when it applied; `message` says why; `UNKNOWN_CHALLENGE` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FEATURE_NOT_ACTIVE`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
+            421: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    deployment_orgs: {
+        parameters: {
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
             header?: never;
             path: {
                 id: string;
@@ -16547,6 +17525,113 @@ export interface operations {
                 };
             };
             /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FEATURE_NOT_ACTIVE`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
+            421: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    deployment_sign_up_setting_set: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeploymentSignUpBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeploymentSignUpSet"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `REJECTED`: the system log refused the command when it applied; `message` says why; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -17056,7 +18141,7 @@ export interface operations {
     ops_apps: {
         parameters: {
             query?: {
-                after?: string;
+                cursor?: string;
                 limit?: number;
             };
             header?: never;
@@ -18078,10 +19163,172 @@ export interface operations {
             };
         };
     };
+    ops_instance_cap_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstanceCapView"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    ops_instance_cap_set: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: int64 */
+                    total?: number;
+                    /** Format: int64 */
+                    perMinute?: number;
+                    operatorProof?: components["schemas"]["OperatorProof"];
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstanceCapView"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `BAD_OPERATOR_SIGNATURE`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FEATURE_NOT_ACTIVE`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `OPERATOR_SIGNATURE_REQUIRED`: the operator key must sign the decision; `details` names the statement. `details` of `OPERATOR_SIGNATURE_REQUIRED`: a `OperatorSignatureRequired`. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     ops_groups: {
         parameters: {
             query?: {
-                after?: string;
+                cursor?: string;
                 limit?: number;
             };
             header?: never;
@@ -18099,7 +19346,7 @@ export interface operations {
                     "application/json": components["schemas"]["OpsGroups"];
                 };
             };
-            /** @description `BAD_REQUEST`: the request is malformed */
+            /** @description `BAD_CURSOR`; `BAD_REQUEST`: the request is malformed */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -18197,7 +19444,10 @@ export interface operations {
     };
     ops_managed_packages: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -18210,7 +19460,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ManagedPackages"];
+                    "application/json": components["schemas"]["ManagedPackageList"];
+                };
+            };
+            /** @description `BAD_CURSOR`; `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -18610,7 +19869,7 @@ export interface operations {
     ops_orgs: {
         parameters: {
             query?: {
-                after?: string;
+                cursor?: string;
                 limit?: number;
             };
             header?: never;
@@ -18678,7 +19937,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["UpgradeRun"];
+                    "application/json": components["schemas"]["UpgradeRunPage"];
                 };
             };
             /** @description `BAD_REQUEST`: the request is malformed */
@@ -18737,6 +19996,68 @@ export interface operations {
             };
             /** @description `OPERATOR_SIGNATURE_REQUIRED`: the operator key must sign the decision; `details` names the statement. `details` of `OPERATOR_SIGNATURE_REQUIRED`: a `OperatorSignatureRequired`. */
             428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    ops_org_upgrade_status: {
+        parameters: {
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                org: string;
+                run: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpgradeRunPage"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -18831,7 +20152,10 @@ export interface operations {
     };
     ops_package_list: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -18845,6 +20169,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PackageList"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -19045,6 +20378,67 @@ export interface operations {
             };
             /** @description `BUSY` */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    ops_package_get: {
+        parameters: {
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                package: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Package"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -19978,7 +21372,10 @@ export interface operations {
     };
     ops_secrets: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -19992,6 +21389,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OperatorSecretList"];
+                };
+            };
+            /** @description `BAD_CURSOR`; `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -20271,7 +21677,10 @@ export interface operations {
     };
     ops_secret_grants: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
             header?: never;
             path: {
                 name: string;
@@ -20289,7 +21698,7 @@ export interface operations {
                     "application/json": components["schemas"]["OperatorSecretGrants"];
                 };
             };
-            /** @description `BAD_REQUEST`: the request is malformed */
+            /** @description `BAD_CURSOR`; `BAD_REQUEST`: the request is malformed */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -20520,7 +21929,10 @@ export interface operations {
     };
     ops_secret_usage: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
             header?: never;
             path: {
                 name: string;
@@ -20538,7 +21950,7 @@ export interface operations {
                     "application/json": components["schemas"]["OperatorSecretUsage"];
                 };
             };
-            /** @description `BAD_REQUEST`: the request is malformed */
+            /** @description `BAD_CURSOR`; `BAD_REQUEST`: the request is malformed */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -20578,7 +21990,10 @@ export interface operations {
     };
     ops_served: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -20592,6 +22007,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ServedOrigins"];
+                };
+            };
+            /** @description `BAD_CURSOR`; `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -20698,7 +22122,10 @@ export interface operations {
     };
     ops_sign_up_invite_list: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -20712,6 +22139,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SignUpInviteList"];
+                };
+            };
+            /** @description `BAD_CURSOR`; `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -20964,7 +22400,10 @@ export interface operations {
     };
     ops_status: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -20978,6 +22417,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OpsStatus"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -21099,9 +22547,8 @@ export interface operations {
     org_get: {
         parameters: {
             query?: {
+                cursor?: string;
                 limit?: number;
-                teamsAfter?: string;
-                membersAfter?: string;
             };
             header?: never;
             path: {
@@ -21357,7 +22804,10 @@ export interface operations {
     };
     app_team_list: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
             header?: never;
             path: {
                 org: string;
@@ -21514,7 +22964,7 @@ export interface operations {
     org_apps: {
         parameters: {
             query?: {
-                after?: string;
+                cursor?: string;
                 limit?: number;
             };
             header?: never;
@@ -21929,7 +23379,10 @@ export interface operations {
     };
     invite_list: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
             header?: never;
             path: {
                 org: string;
@@ -22196,6 +23649,8 @@ export interface operations {
         parameters: {
             query?: {
                 detail?: "security";
+                cursor?: string;
+                limit?: number;
             };
             header?: never;
             path: {
@@ -23023,7 +24478,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["UpgradeRun"];
+                    "application/json": components["schemas"]["UpgradeRunPage"];
                 };
             };
             /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
@@ -24324,7 +25779,8 @@ export interface operations {
     org_updates: {
         parameters: {
             query?: {
-                after?: string;
+                cursor?: string;
+                limit?: number;
             };
             header?: never;
             path: {
@@ -24411,7 +25867,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["UpgradeRun"];
+                    "application/json": components["schemas"]["UpgradeRunPage"];
                 };
             };
             /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
@@ -24655,7 +26111,10 @@ export interface operations {
     };
     org_upgrade_status: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
             header?: never;
             path: {
                 org: string;
@@ -24671,7 +26130,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["UpgradeRun"];
+                    "application/json": components["schemas"]["UpgradeRunPage"];
                 };
             };
             /** @description `BAD_REQUEST`: the request is malformed */
@@ -24738,7 +26197,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["UpgradeRun"];
+                    "application/json": components["schemas"]["UpgradeRunPage"];
                 };
             };
             /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
@@ -24893,7 +26352,10 @@ export interface operations {
     };
     origins_list: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
             header?: never;
             path: {
                 package: string;
@@ -25032,8 +26494,26 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            /** @description `ORIGIN_NOT_PROVEN` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             /** @description `QUOTA_EXCEEDED` */
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `ORIGIN_PROOF_UNAVAILABLE`. `details` of `ORIGIN_PROOF_UNAVAILABLE`: a `RetryAfter`. */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -25146,7 +26626,10 @@ export interface operations {
     };
     package_list: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -25160,6 +26643,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PackageList"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -25410,7 +26902,10 @@ export interface operations {
     };
     package_get: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
             header?: never;
             path: {
                 package: string;
@@ -25506,6 +27001,162 @@ export interface operations {
             };
             /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
+            421: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    package_handover_state: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                package: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PackageHandover"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
+            421: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    package_handover: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                package: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HandoverBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PackageHandover"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FEATURE_NOT_ACTIVE`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -25646,7 +27297,10 @@ export interface operations {
     };
     package_frontend: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
             header?: never;
             path: {
                 package: string;
@@ -26019,7 +27673,10 @@ export interface operations {
     };
     sign_up_invite_list: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -26033,6 +27690,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SignUpInviteList"];
+                };
+            };
+            /** @description `BAD_CURSOR`; `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */

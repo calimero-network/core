@@ -10,7 +10,7 @@ fn account_deployer(id: &str) -> super::Deployer {
 /// Where deployments are granted, an account installs a package or
 /// uploads a raw bundle only with a live deployer grant, judged at the
 /// install's own time; an organization's grant reaches only its
-/// `MANAGE_APPLICATION` holders; the operator always installs. Revoking
+/// `MANAGE_PACKAGE` holders; the operator always installs. Revoking
 /// stops new installs and keeps what is installed.
 #[test]
 fn on_a_granted_cluster_only_deployers_install() {
@@ -44,7 +44,7 @@ fn on_a_granted_cluster_only_deployers_install() {
         "the same release again is still an install"
     );
 
-    // An organization's grant: its MANAGE_APPLICATION holders only.
+    // An organization's grant: its MANAGE_PACKAGE holders only.
     let _ok = m
         .run_unproven(grant(Deployer::Org("org".into()), None, OPERATOR))
         .unwrap();
@@ -457,7 +457,7 @@ fn delete_deployment(deployment: &str, actor: &str) -> SystemCmd {
 }
 
 /// An account's deployment is its own; an organization's is its
-/// org-wide `MANAGE_APPLICATION` holders'. Offers name installed
+/// org-wide `MANAGE_PACKAGE` holders'. Offers name installed
 /// releases the manager sees; an instance from a deployment runs exactly
 /// an offered release; a withdraw waits for the deployment's own
 /// instances; an offered release is not uninstalled; a deployment is
@@ -472,7 +472,7 @@ fn deployments_are_their_managers_and_keep_what_they_offer() {
         .unwrap();
     let alice = || Deployer::Account("alice".into());
     let org = || Deployer::Org("org".into());
-    // alice, alone, for herself; carol (MANAGE_APPLICATION) for the org.
+    // alice, alone, for herself; carol (MANAGE_PACKAGE) for the org.
     assert!(m
         .run_unproven(create_deployment("a", alice(), "bob"))
         .is_err());
@@ -1963,6 +1963,13 @@ fn a_deployment_changes_hands_when_its_receiver_accepts() {
     let _ok = m
         .run_unproven(set_secret("d", "API_KEY", "dave-key", "dave"))
         .unwrap();
+    let _old = m.state.deployments.deployment_gates.insert(
+        "d".to_owned(),
+        crate::system::SignUpGate {
+            url: "https://gate.example/".to_owned(),
+            key: "A".repeat(43),
+        },
+    );
     let _ok = m
         .run_unproven(instance("i1", "bob", "b-1.0.0", Some("d")))
         .unwrap();
@@ -2076,6 +2083,8 @@ fn a_deployment_changes_hands_when_its_receiver_accepts() {
         .unwrap();
     assert_eq!(done["secretsDropped"], json!(["API_KEY"]), "{done}");
     assert!(!m.state.deployments.deployment_secrets.contains_key("d"));
+    assert_eq!(done["gateDropped"], json!(true), "{done}");
+    assert!(!m.state.deployments.deployment_gates.contains_key("d"));
     let d = &m.state.deployments.records["d"];
     assert_eq!(d.owner, org());
     assert_eq!(d.transfer, None);
@@ -2104,7 +2113,7 @@ fn a_deployment_changes_hands_when_its_receiver_accepts() {
     );
 
     // Managing an organization's deployment is not handing it over: carol, who holds
-    // MANAGE_APPLICATION, cannot move it to her own account; an owner or admin can.
+    // MANAGE_PACKAGE, cannot move it to her own account; an owner or admin can.
     let now = at + TRANSFER_TTL_SECS + 1;
     let carol = || Deployer::Account("carol".into());
     let _ok = m.run_unproven(grant(carol())).unwrap();
@@ -2118,7 +2127,7 @@ fn a_deployment_changes_hands_when_its_receiver_accepts() {
     if let Some(o) = m.state.orgs.records.get_mut("org") {
         let _prev = o
             .capabilities
-            .insert("bob".into(), crate::types::caps::MANAGE_APPLICATION);
+            .insert("bob".into(), crate::types::caps::MANAGE_PACKAGE);
     }
     let role = |m: &mut SystemMachine, r: OrgRole| {
         if let Some(o) = m.state.orgs.records.get_mut("org") {
@@ -2277,6 +2286,7 @@ fn an_org_deployment_serves_a_private_release_of_its_own_org_alone() {
         created_at: 0,
         transfer: None,
         transferred: None,
+        sign_up: None,
     };
     let release = |extra: Value| -> super::PackageVersion {
         let mut v = json!({
@@ -3369,4 +3379,744 @@ fn a_deployment_grant_reaches_the_instances_made_from_it_until_it_is_deleted() {
         serde_json::from_value::<Grantee>(json!(format!("deployment:{D}"))).unwrap(),
         Grantee::Deployment(D.into())
     );
+}
+
+/// Accepting a deployment counts its instances' files and runs against the new owner: the old
+/// owner holds none of them, and the new owner's quota refuses the next byte.
+#[test]
+fn accepting_a_deployment_counts_its_instances_against_the_new_owner() {
+    use super::{Deployer, Deployments};
+    let mut m = deploying(Deployments::Granted);
+    let _ok = m.run_unproven(account("dave")).unwrap();
+    let org = || Deployer::Org("org".into());
+    let dave = || Deployer::Account("dave".into());
+    let grant = |who: Deployer| SystemCmd::GrantDeployer {
+        deployer: who,
+        until: None,
+        at: 1,
+        actor: super::OPERATOR.into(),
+        proof: None,
+        consent: None,
+        standings: Vec::new(),
+    };
+    for who in [dave(), org()] {
+        let _ok = m.run_unproven(grant(who)).unwrap();
+    }
+    let _ok = m
+        .run_unproven(create_deployment("d", dave(), "dave"))
+        .unwrap();
+    let _ok = m.run_unproven(install_declaring("dave", "1.0.0")).unwrap();
+    let _ok = m
+        .run_unproven(offer_app("d", "notes", "1.0.0", "dave"))
+        .unwrap();
+    let _ok = m
+        .run_unproven(instance("i1", "bob", "b-1.0.0", Some("d")))
+        .unwrap();
+    *m.state.cluster_version = Some("1.0.2".into());
+    m.state.set_app_file_bytes("i1", 100);
+    let slot = crate::system::RunSlot {
+        payer: "account:dave".into(),
+        fuel: 1,
+        seq: 1,
+        granted: true,
+        refused: false,
+        pool: String::new(),
+    };
+    let _prev = m
+        .state
+        .compute
+        .runs
+        .entry("i1".into())
+        .or_default()
+        .insert("r".into(), slot);
+    let cap = crate::system::OrgQuotas {
+        max_file_bytes: Some(100),
+        ..crate::system::OrgQuotas::default()
+    };
+    let _prev = m.state.fleet.org_quotas.insert("org".into(), cap);
+    assert_eq!(m.state.file_bytes("account:dave"), 100);
+
+    let _ok = m
+        .run_unproven(offer_deployment("d", org(), "dave", 100))
+        .unwrap();
+    let _ok = m
+        .run_unproven(set_key(Some(public(&SEED)), "alice", Value::Null))
+        .unwrap();
+    let _ok = m.run_unproven(install_declaring("carol", "1.0.0")).unwrap();
+    let _ok = m
+        .run_unproven(accept_deployment("d", org(), 100, "carol", 110))
+        .unwrap();
+    let s = &m.state;
+    assert_eq!(
+        (s.file_bytes("account:dave"), s.file_bytes("org")),
+        (0, 100)
+    );
+    assert_eq!(s.compute.runs["i1"]["r"].payer, "org");
+    let refused = m
+        .run_unproven(SystemCmd::ChargeFileBytes {
+            app_id: "i1".into(),
+            delta: 1,
+        })
+        .unwrap_err();
+    assert!(refused.is_quota(), "{refused}");
+}
+
+/// A deployment's sign-up gate is named and dropped by its managers alone, each change under
+/// a passkey consent over exactly that gate, once; a gate whose URL the sign-in page may not
+/// send a person to, or whose key is not an Ed25519 key, is refused; it goes with the
+/// deployment.
+#[test]
+fn a_deployments_managers_name_its_sign_up_gate() {
+    let (mut m, mut alice, mut bob) = two_accounts();
+    let _ok = m
+        .run_unproven(create_deployment(
+            "d",
+            super::Deployer::Account("alice".into()),
+            "alice",
+        ))
+        .unwrap();
+    let key = calimero_identity::b64url(&[7; 32]);
+    let gate = |url: &str, key: &str| crate::system::SignUpGate {
+        url: url.into(),
+        key: key.into(),
+    };
+    let set = |actor: &str, gate: Option<crate::system::SignUpGate>, consent: serde_json::Value| {
+        SystemCmd::SetDeploymentGate {
+            deployment: "d".into(),
+            gate,
+            actor: actor.into(),
+            at: 20,
+            consent,
+            standings: Vec::new(),
+        }
+    };
+    let good = gate("https://gate.example/check", &key);
+    let args = crate::system::gate_args(Some(&good));
+    assert!(m
+        .run(set("alice", Some(good.clone()), serde_json::Value::Null))
+        .is_err());
+    let c = consent(&mut bob, "deployment:d", "__set_gate", &args);
+    assert!(
+        m.run(set("bob", Some(good.clone()), c)).is_err(),
+        "bob manages nothing"
+    );
+    let other = gate("https://other.example/", &key);
+    let c = consent(&mut alice, "deployment:d", "__set_gate", &args);
+    assert!(
+        m.run(set("alice", Some(other), c)).is_err(),
+        "another gate under the consent"
+    );
+    for bad in [
+        gate("http://gate.example/", &key),
+        gate("https://gate.example/#x", &key),
+        gate("javascript:alert(1)", &key),
+        gate(
+            &format!(
+                "https://gate.example/{}",
+                "a".repeat(crate::system::MAX_GATE_URL_BYTES)
+            ),
+            &key,
+        ),
+        gate(
+            "https://gate.example/",
+            &calimero_identity::b64url(&[7; 16]),
+        ),
+    ] {
+        let c = consent(
+            &mut alice,
+            "deployment:d",
+            "__set_gate",
+            &crate::system::gate_args(Some(&bad)),
+        );
+        assert!(
+            m.run(set("alice", Some(bad.clone()), c)).is_err(),
+            "{bad:?}"
+        );
+    }
+    let local = gate("http://localhost:9000/gate", &key);
+    let c = consent(
+        &mut alice,
+        "deployment:d",
+        "__set_gate",
+        &crate::system::gate_args(Some(&local)),
+    );
+    let _ok = m.run(set("alice", Some(local), c)).unwrap();
+    let c = consent(&mut alice, "deployment:d", "__set_gate", &args);
+    let _ok = m.run(set("alice", Some(good.clone()), c.clone())).unwrap();
+    assert!(
+        m.run(set("alice", Some(good.clone()), c)).is_err(),
+        "used once"
+    );
+    assert_eq!(m.state.deployments.deployment_gates.get("d"), Some(&good));
+
+    let none = crate::system::gate_args(None);
+    let c = consent(&mut alice, "deployment:d", "__set_gate", &none);
+    let _ok = m.run(set("alice", None, c)).unwrap();
+    assert!(m.state.deployments.deployment_gates.is_empty());
+    let c = consent(&mut alice, "deployment:d", "__set_gate", &none);
+    assert!(m.run(set("alice", None, c)).is_err(), "no gate to drop");
+
+    let c = consent(&mut alice, "deployment:d", "__set_gate", &args);
+    let _ok = m.run(set("alice", Some(good), c)).unwrap();
+    let _ok = m.run_unproven(delete_deployment("d", "alice")).unwrap();
+    assert!(m.state.deployments.deployment_gates.is_empty());
+}
+
+/// A deployment's managers set its sign-up with their own passkey; out-of-bounds settings are
+/// refused, and deleting the deployment drops its count.
+#[test]
+fn a_deployments_managers_set_its_sign_up() {
+    use crate::system::{
+        deployment_sign_up_args, DeploymentSignUp, DeploymentSignUpPolicy,
+        MAX_DEPLOYMENT_SIGN_UPS_PER_MINUTE,
+    };
+    let (mut m, mut alice, mut bob) = two_accounts();
+    let _ok = m
+        .run_unproven(create_deployment(
+            "d",
+            super::Deployer::Account("alice".into()),
+            "alice",
+        ))
+        .unwrap();
+    let shut = DeploymentSignUp {
+        policy: DeploymentSignUpPolicy::None,
+        per_minute: 5,
+        total: 50,
+    };
+    let set = |actor: &str, sign_up: &DeploymentSignUp, consent: serde_json::Value| {
+        SystemCmd::SetDeploymentSignUp {
+            deployment: "d".into(),
+            sign_up: sign_up.clone(),
+            actor: actor.into(),
+            consent,
+            standings: Vec::new(),
+        }
+    };
+    let args = deployment_sign_up_args(&shut);
+    assert!(
+        m.run(set("alice", &shut, Value::Null)).is_err(),
+        "no passkey"
+    );
+    let c = consent(&mut bob, "deployment:d", "__set_sign_up", &args);
+    assert!(m.run(set("bob", &shut, c)).is_err(), "bob manages nothing");
+    let c = consent(&mut alice, "deployment:d", "__set_sign_up", &args);
+    let open = DeploymentSignUp::default();
+    assert!(
+        m.run(set("alice", &open, c)).is_err(),
+        "another setting under the consent"
+    );
+    for bad in [
+        DeploymentSignUp {
+            per_minute: 0,
+            ..shut.clone()
+        },
+        DeploymentSignUp {
+            per_minute: MAX_DEPLOYMENT_SIGN_UPS_PER_MINUTE + 1,
+            ..shut.clone()
+        },
+        DeploymentSignUp {
+            total: 0,
+            ..shut.clone()
+        },
+    ] {
+        let c = consent(
+            &mut alice,
+            "deployment:d",
+            "__set_sign_up",
+            &deployment_sign_up_args(&bad),
+        );
+        let e = m.run(set("alice", &bad, c)).unwrap_err();
+        assert_eq!(e.kind(), RejectionKind::Rejected, "{bad:?}: {e}");
+    }
+    assert!(m.state.deployments.records["d"].sign_up.is_none());
+    let c = consent(&mut alice, "deployment:d", "__set_sign_up", &args);
+    let v = m.run(set("alice", &shut, c.clone())).unwrap();
+    assert_eq!(v["signUp"]["policy"], "none");
+    assert_eq!(
+        m.state.deployments.records["d"].sign_up.as_ref(),
+        Some(&shut)
+    );
+    assert!(m.run(set("alice", &shut, c)).is_err(), "used once");
+
+    m.state
+        .count_sign_up(Some("d"), crate::system::Admission::Open, 60);
+    let _ok = m.run_unproven(delete_deployment("d", "alice")).unwrap();
+    assert!(m.state.sign_up.deployments.is_empty());
+}
+
+/// A window a far-future sign-up pinned refuses honest ones; the manager's next setting starts
+/// the allowance's minute afresh and keeps the total.
+#[test]
+fn a_sign_up_setting_change_restarts_the_allowance_minute() {
+    use crate::system::{
+        deployment_sign_up_args, Admission, DeploymentSignUp, DeploymentSignUpPolicy,
+    };
+    let (mut m, mut alice, _bob) = two_accounts();
+    let _ok = m
+        .run_unproven(create_deployment(
+            "d",
+            super::Deployer::Account("alice".into()),
+            "alice",
+        ))
+        .unwrap();
+    let setting = DeploymentSignUp {
+        policy: DeploymentSignUpPolicy::Open,
+        per_minute: 1,
+        total: 50,
+    };
+    let set = |m: &mut SystemMachine, alice: &mut _| {
+        let c = consent(
+            alice,
+            "deployment:d",
+            "__set_sign_up",
+            &deployment_sign_up_args(&setting),
+        );
+        m.run(SystemCmd::SetDeploymentSignUp {
+            deployment: "d".into(),
+            sign_up: setting.clone(),
+            actor: "alice".into(),
+            consent: c,
+            standings: Vec::new(),
+        })
+        .unwrap()
+    };
+    let _v = set(&mut m, &mut alice);
+    let now = 1_000 * 60;
+    m.state
+        .count_sign_up(Some("d"), Admission::Open, now + 365 * 86_400);
+    let e = m
+        .state
+        .admits_through(Some("d"), Admission::Open, now)
+        .unwrap_err();
+    assert!(e.is_quota(), "{e}");
+    let _v = set(&mut m, &mut alice);
+    m.state
+        .admits_through(Some("d"), Admission::Open, now)
+        .unwrap();
+    assert_eq!(m.state.sign_up.deployments["d"].total, 1);
+}
+
+/// `SetInstanceCap` on `deployment`, `total` and `per_minute` its bounds.
+fn instance_cap(deployment: &str, total: Option<u32>, per_minute: Option<u32>) -> SystemCmd {
+    SystemCmd::SetInstanceCap {
+        deployment: deployment.into(),
+        cap: super::super::InstanceCap { total, per_minute },
+        proof: Value::Null,
+    }
+}
+
+/// bob's instance `id` of `notes@1.0.0` from `deployment`, made at `at`.
+fn instance_at(id: &str, deployment: &str, at: u64) -> SystemCmd {
+    SystemCmd::CreateApp {
+        app: Box::new(
+            serde_json::from_value(json!({
+                "appId": id, "name": id, "group": 0, "bundle": "b-1.0.0", "owner": "bob",
+                "org": p("bob"), "replicas": [1], "createdAt": at, "deployment": deployment,
+            }))
+            .unwrap(),
+        ),
+        org: None,
+        unit_offer: None,
+        join: None,
+    }
+}
+
+/// The place an install of instance `app` from `deployment` holds at `at` (`ReserveInstance`),
+/// written before its organization and its unit's apps.
+fn reserve(app: &str, deployment: &str, at: u64) -> SystemCmd {
+    SystemCmd::ReserveInstance {
+        deployment: deployment.into(),
+        app: app.into(),
+        at,
+    }
+}
+
+/// An install that failed before its instance was made gives its place back; a release naming
+/// another deployment, or an instance made, changes nothing.
+#[test]
+fn a_failed_install_gives_its_place_back() {
+    const T: u64 = 6_000;
+    let release = |app: &str, deployment: &str| SystemCmd::ReleaseInstance {
+        deployment: deployment.into(),
+        app: app.into(),
+    };
+    let mut m = offering();
+    let _ok = m.run_unproven(instance_cap("a", Some(1), None)).unwrap();
+    let _ok = m.run_unproven(reserve("i1", "a", T)).unwrap();
+    assert!(m
+        .run_unproven(reserve("i2", "a", T))
+        .unwrap_err()
+        .is_quota());
+    // Naming another deployment frees nothing.
+    let _ok = m.run_unproven(release("i1", "zz")).unwrap();
+    assert!(m
+        .run_unproven(reserve("i2", "a", T))
+        .unwrap_err()
+        .is_quota());
+    let _ok = m.run_unproven(release("i1", "a")).unwrap();
+    assert!(m.state.deployments.instance_reservations.is_empty());
+    let _ok = m.run_unproven(reserve("i2", "a", T)).unwrap();
+    let _ok = m.run_unproven(instance_at("i2", "a", T)).unwrap();
+    // A made instance counts itself: releasing its place does not free it.
+    let _ok = m.run_unproven(release("i2", "a")).unwrap();
+    assert!(m
+        .run_unproven(reserve("i3", "a", T))
+        .unwrap_err()
+        .is_quota());
+}
+
+/// bob's new organization `id`, made at `at`.
+fn new_org(id: &str, at: u64) -> SystemCmd {
+    SystemCmd::CreateOrg {
+        org_id: id.into(),
+        name: id.into(),
+        actor: "bob".into(),
+        release: None,
+        recovery_key: None,
+        at,
+        app_team: None,
+        capabilities: None,
+    }
+}
+
+/// A cluster where alice's deployment `a` offers `notes@1.0.0`.
+fn offering() -> SystemMachine {
+    let mut m = deploying(super::Deployments::Open);
+    let alice = super::Deployer::Account("alice".into());
+    let _ok = m
+        .run_unproven(create_deployment("a", alice, "alice"))
+        .unwrap();
+    let _ok = m.run_unproven(install_at("alice", "1.0.0", 5)).unwrap();
+    let _ok = m
+        .run_unproven(offer_app("a", "notes", "1.0.0", "alice"))
+        .unwrap();
+    m
+}
+
+/// An install past a deployment's total is refused `429 QUOTA_EXCEEDED` at its reservation;
+/// deleting an instance frees its place, and lowering the cap removes nothing.
+#[test]
+fn an_install_past_a_deployments_total_is_refused_its_place() {
+    const T: u64 = 6_000;
+    let mut m = offering();
+    let _ok = m.run_unproven(instance_cap("a", Some(2), None)).unwrap();
+    for i in ["i1", "i2"] {
+        let _ok = m.run_unproven(reserve(i, "a", T)).unwrap();
+        let _ok = m.run_unproven(instance_at(i, "a", T)).unwrap();
+    }
+    assert_eq!(m.state.instances_from("a", T), 2);
+
+    let e = m.run_unproven(reserve("i3", "a", T)).unwrap_err();
+    assert!(e.is_quota(), "{e}");
+    assert_eq!(e.status(), 429);
+    assert_eq!(e.code(), "QUOTA_EXCEEDED");
+    assert!(m.state.instance_room("a", T).unwrap_err().is_quota());
+    // None for a deployment that does not exist, nor twice for one instance.
+    assert!(m.run_unproven(reserve("i4", "zz", T)).is_err());
+    let _gone = m.state.apps.records.remove("i2");
+    assert!(m.run_unproven(reserve("i1", "a", T)).is_err());
+
+    // Lowered under what exists: nothing is removed, nothing new is made.
+    let _ok = m.run_unproven(instance_cap("a", Some(1), None)).unwrap();
+    assert_eq!(m.state.instances_from("a", T), 1);
+    assert!(m
+        .run_unproven(reserve("i3", "a", T))
+        .unwrap_err()
+        .is_quota());
+    let _gone = m.state.apps.records.remove("i1");
+    let _ok = m.run_unproven(reserve("i3", "a", T)).unwrap();
+
+    // No cap: no bound.
+    let _ok = m.run_unproven(instance_cap("a", None, None)).unwrap();
+    assert!(m.state.deployments.instance_caps.is_empty());
+    let _ok = m.run_unproven(instance_at("i3", "a", T)).unwrap();
+    let _ok = m.run_unproven(reserve("i5", "a", T)).unwrap();
+    let _ok = m.run_unproven(reserve("i6", "a", T)).unwrap();
+}
+
+/// An install reserved before its deployment had a cap still holds its place once a cap is
+/// set, so the first cap is not exceeded by installs underway.
+#[test]
+fn an_install_underway_when_a_cap_comes_holds_its_place() {
+    const T: u64 = 6_000;
+    let mut m = offering();
+    let _ok = m.run_unproven(reserve("i1", "a", T)).unwrap();
+    let _ok = m.run_unproven(instance_cap("a", Some(1), None)).unwrap();
+    assert_eq!(m.state.instances_from("a", T), 1);
+    assert!(m
+        .run_unproven(reserve("i2", "a", T))
+        .unwrap_err()
+        .is_quota());
+    let _ok = m.run_unproven(instance_at("i1", "a", T)).unwrap();
+    assert_eq!(m.state.instances_from("a", T), 1);
+    assert!(m.state.deployments.instance_reservations.is_empty());
+}
+
+/// Two installs racing for the last place are reserved on root one after the other: the second
+/// is refused though no instance exists yet, and the rate of one minute is judged the same.
+#[test]
+fn two_installs_racing_for_the_last_place_make_one_instance() {
+    const T: u64 = 6_000;
+    let mut m = offering();
+    let _ok = m.run_unproven(instance_cap("a", Some(2), None)).unwrap();
+    let _ok = m.run_unproven(reserve("i0", "a", T)).unwrap();
+    let _ok = m.run_unproven(instance_at("i0", "a", T)).unwrap();
+    // Into an organization that exists: both read one place free; the first holds it.
+    assert_eq!(m.state.instance_room("a", T), Ok(()));
+    let _ok = m.run_unproven(reserve("i1", "a", T)).unwrap();
+    assert!(m
+        .run_unproven(reserve("i2", "a", T))
+        .unwrap_err()
+        .is_quota());
+    let _ok = m.run_unproven(instance_at("i1", "a", T)).unwrap();
+    assert_eq!(m.state.instances_from("a", T), 2);
+    assert!(m.state.instance_room("a", T).unwrap_err().is_quota());
+
+    // Into new organizations: the place comes before the organization, so the refused
+    // install makes none.
+    let _ok = m.run_unproven(instance_cap("a", Some(3), None)).unwrap();
+    let _ok = m.run_unproven(reserve("n1", "a", T)).unwrap();
+    assert!(m
+        .run_unproven(reserve("n2", "a", T))
+        .unwrap_err()
+        .is_quota());
+    let _ok = m.run_unproven(new_org("o1", T)).unwrap();
+    assert_eq!(m.state.instances_from("a", T), 3);
+
+    // The rate: two installs in one minute against a rate of one.
+    let _ok = m.run_unproven(instance_cap("a", None, Some(1))).unwrap();
+    const NEXT: u64 = T + 60;
+    let _ok = m.run_unproven(reserve("r1", "a", NEXT)).unwrap();
+    assert!(m
+        .run_unproven(reserve("r2", "a", NEXT + 1))
+        .unwrap_err()
+        .is_quota());
+}
+
+/// A place whose instance is never made expires after [`INSTANCE_RESERVATION_SECS`]; one whose
+/// instance root holds goes as the instance comes.
+#[test]
+fn a_place_whose_instance_is_never_made_expires() {
+    use super::super::INSTANCE_RESERVATION_SECS as HOLD;
+    const T: u64 = 6_000;
+    let mut m = offering();
+    let _ok = m.run_unproven(instance_cap("a", Some(1), None)).unwrap();
+    let _ok = m.run_unproven(reserve("lost", "a", T)).unwrap();
+    assert_eq!(m.state.instances_from("a", T + HOLD - 1), 1);
+    assert!(m
+        .run_unproven(reserve("i1", "a", T + HOLD - 1))
+        .unwrap_err()
+        .is_quota());
+    assert_eq!(m.state.instances_from("a", T + HOLD), 0);
+    let _ok = m.run_unproven(reserve("i1", "a", T + HOLD)).unwrap();
+    assert!(!m
+        .state
+        .deployments
+        .instance_reservations
+        .contains_key("lost"));
+
+    // Made: the instance takes its place; deleted, both are gone.
+    let _ok = m.run_unproven(instance_at("i1", "a", T + HOLD)).unwrap();
+    assert!(m.state.deployments.instance_reservations.is_empty());
+    let _gone = m.state.apps.records.remove("i1");
+    assert_eq!(m.state.instances_from("a", T + HOLD), 0);
+    let _ok = m.run_unproven(reserve("i2", "a", T + HOLD)).unwrap();
+}
+
+/// A deployment's rate counts installs admitted in a minute by the time each command carries;
+/// a stamp behind the minute counted counts in it.
+#[test]
+fn an_install_past_a_deployments_rate_waits_for_the_next_minute() {
+    const MINUTE: u64 = 100 * 60;
+    let mut m = offering();
+    let _ok = m.run_unproven(instance_cap("a", None, Some(2))).unwrap();
+    let _ok = m.run_unproven(reserve("i0", "a", MINUTE - 1)).unwrap();
+    let _ok = m.run_unproven(reserve("i1", "a", MINUTE)).unwrap();
+    let _ok = m.run_unproven(reserve("i2", "a", MINUTE + 59)).unwrap();
+    assert_eq!(m.state.admitted_in_minute("a", MINUTE + 30), 2);
+    let refused = m.run_unproven(reserve("i3", "a", MINUTE + 1)).unwrap_err();
+    assert!(refused.is_quota(), "{refused}");
+    // An earlier minute's stamp (a proposer's clock behind) is no way around it.
+    let refused = m.run_unproven(reserve("i3", "a", MINUTE - 60)).unwrap_err();
+    assert!(refused.is_quota(), "{refused}");
+    // The next minute starts again.
+    let _ok = m.run_unproven(reserve("i3", "a", MINUTE + 60)).unwrap();
+}
+
+/// The rate counts installs admitted, not instances that still exist: an instance made and
+/// deleted in the minute still holds its place in it.
+#[test]
+fn a_deleted_instance_still_counts_in_its_minute() {
+    const MINUTE: u64 = 100 * 60;
+    let mut m = offering();
+    let _ok = m.run_unproven(instance_cap("a", None, Some(1))).unwrap();
+    let _ok = m.run_unproven(reserve("i1", "a", MINUTE)).unwrap();
+    let _ok = m.run_unproven(instance_at("i1", "a", MINUTE)).unwrap();
+    let _gone = m.state.apps.records.remove("i1");
+    let refused = m.run_unproven(reserve("i2", "a", MINUTE + 1)).unwrap_err();
+    assert!(refused.is_quota(), "{refused}");
+    let _ok = m.run_unproven(reserve("i2", "a", MINUTE + 60)).unwrap();
+}
+
+/// `owner`'s app `id` of `kv@0.1.0` from `deployment`, a member of a unit as the node marks
+/// one it creates (`metadata.unit`).
+fn marked_member(id: &str, deployment: &str) -> SystemCmd {
+    serde_json::from_value(json!({ "op": "createApp", "args": {
+        "app": {
+            "appId": id, "name": id, "group": 0, "bundle": "kv-0.1.0", "owner": "bob",
+            "org": p("bob"), "replicas": [1], "createdAt": 10, "deployment": deployment,
+            "release": { "package": "kv", "version": "0.1.0" },
+            "metadata": { "unit": { "of": "i1", "as": "kv" } },
+        },
+        "unit_offer": { "package": "p", "version": "1.0.0" },
+    }}))
+    .unwrap()
+}
+
+/// The apps a unit creates with an instance are marked as members and not counted, so a unit
+/// is one instance; nor are members whose instance was never made.
+#[test]
+fn a_units_apps_count_as_their_instance() {
+    let mut m = offering();
+    let _ok = m.run_unproven(install_member_release("alice")).unwrap();
+    let _ok = m.run_unproven(instance_cap("a", Some(2), None)).unwrap();
+    let _ok = m.run_unproven(marked_member("d1", "a")).unwrap();
+    let _ok = m
+        .run_unproven(notes_instance("i1", Some("a"), json!({ "kv": "d1" })))
+        .unwrap();
+    assert_eq!(m.state.instances_from("a", 10), 1);
+    // Orphans: their instance's install failed after making them.
+    let _ok = m.run_unproven(marked_member("o1", "a")).unwrap();
+    let _ok = m.run_unproven(marked_member("o2", "a")).unwrap();
+    assert_eq!(m.state.instances_from("a", 10), 1);
+    assert_eq!(m.state.instance_room("a", 10), Ok(()));
+    let _ok = m.run_unproven(instance_at("i2", "a", 10)).unwrap();
+    assert!(m.state.instance_room("a", 10).unwrap_err().is_quota());
+}
+
+/// The operator alone sets a deployment's cap: its signature over `{ deployment, cap }`,
+/// that cap and no other, on a deployment that exists; deleting the deployment drops it.
+#[test]
+fn an_instance_cap_carries_the_operators_signature() {
+    use super::super::{instance_cap_args, InstanceCap};
+    let mut m = SystemMachine::default();
+    let _ok = m
+        .run_unproven(SystemCmd::Genesis {
+            governance: Governance::default(),
+            release: Some("1.0.0".into()),
+            operator_key: Some(operator_signer().1),
+            nodes: Vec::new(),
+        })
+        .unwrap();
+    let _ok = m.run_unproven(account("alice")).unwrap();
+    let _ok = m
+        .run_unproven(create_deployment(
+            "a",
+            super::Deployer::Account("alice".into()),
+            "alice",
+        ))
+        .unwrap();
+    let cap = InstanceCap {
+        total: Some(10),
+        per_minute: Some(2),
+    };
+    let set = |deployment: &str, cap: &InstanceCap, proof: Value| SystemCmd::SetInstanceCap {
+        deployment: deployment.into(),
+        cap: cap.clone(),
+        proof,
+    };
+    let over = |deployment: &str, cap: &InstanceCap| {
+        signed(
+            "cluster",
+            "__set_instance_cap",
+            &instance_cap_args(deployment, cap),
+        )
+    };
+    assert!(m.run(set("a", &cap, Value::Null)).is_err(), "unsigned");
+    let other = InstanceCap {
+        total: Some(1_000),
+        ..cap.clone()
+    };
+    assert!(
+        m.run(set("a", &other, over("a", &cap))).is_err(),
+        "another cap"
+    );
+    assert!(
+        m.run(set("zz", &cap, over("zz", &cap))).is_err(),
+        "no such deployment"
+    );
+    let _ok = m.run(set("a", &cap, over("a", &cap))).unwrap();
+    assert_eq!(m.state.deployments.instance_caps["a"], cap);
+
+    // The minute's count goes with the rate, and with the deployment.
+    let _ok = m.run_unproven(reserve("i1", "a", 600)).unwrap();
+    assert_eq!(m.state.admitted_in_minute("a", 600), 1);
+    let no_rate = InstanceCap {
+        per_minute: None,
+        ..cap.clone()
+    };
+    let _ok = m.run(set("a", &no_rate, over("a", &no_rate))).unwrap();
+    assert!(m.state.deployments.instance_windows.is_empty());
+    let _ok = m.run(set("a", &cap, over("a", &cap))).unwrap();
+    let _ok = m.run_unproven(reserve("i2", "a", 600)).unwrap();
+    assert_eq!(m.state.admitted_in_minute("a", 600), 1);
+
+    let _ok = m.run_unproven(delete_deployment("a", "alice")).unwrap();
+    assert!(m.state.deployments.instance_caps.is_empty());
+    assert!(m.state.deployments.instance_windows.is_empty());
+}
+
+/// State from before instance caps reads with none and writes as it was: deployment tables
+/// holding no cap and no place; a place held writes under its own name and reads back.
+#[test]
+fn state_from_before_instance_caps_reads_and_writes_as_before() {
+    let mut m = offering();
+    let before = serde_json::to_value(&m.state).unwrap();
+    assert!(before.get("instanceCaps").is_none(), "{before}");
+    assert!(before.get("instanceReservations").is_none(), "{before}");
+    let restored: SystemState = serde_json::from_value(before.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&restored).unwrap(), before);
+
+    let _ok = m.run_unproven(instance_cap("a", Some(1), None)).unwrap();
+    let _ok = m.run_unproven(reserve("i1", "a", 7)).unwrap();
+    let held = serde_json::to_value(&m.state).unwrap();
+    assert_eq!(
+        held["instanceReservations"],
+        json!({ "i1": { "deployment": "a", "at": 7 } })
+    );
+    let restored: SystemState = serde_json::from_value(held.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&restored).unwrap(), held);
+}
+
+/// An instance's owner neither adds nor changes `unit` in its metadata, which marks the apps
+/// a release creates and is not counted; its other metadata is set as before.
+#[test]
+fn an_owner_does_not_mark_an_instance_out_of_its_cap() {
+    const T: u64 = 6_000;
+    let set = |metadata: Value| SystemCmd::SetAppMetadata {
+        app_id: "i1".into(),
+        metadata,
+        actor: "bob".into(),
+        org: None,
+    };
+    let mut m = offering();
+    let _ok = m.run_unproven(instance_at("i1", "a", T)).unwrap();
+    // Below the version that brings caps, metadata is as free as it was.
+    let _ok = m
+        .run_unproven(set(json!({ "unit": { "of": "x", "as": "y" } })))
+        .unwrap();
+    let _ok = m.run_unproven(set(json!({}))).unwrap();
+
+    *m.state.cluster_version = Some("1.0.2".into());
+    let _ok = m.run_unproven(instance_cap("a", Some(1), None)).unwrap();
+    assert!(m
+        .run_unproven(set(json!({ "unit": { "of": "x", "as": "y" } })))
+        .is_err());
+    assert_eq!(m.state.instances_from("a", T), 1);
+    assert!(m
+        .run_unproven(reserve("i2", "a", T))
+        .unwrap_err()
+        .is_quota());
+    let _ok = m.run_unproven(set(json!({ "title": "mine" }))).unwrap();
+    assert_eq!(m.state.apps.records["i1"].metadata["title"], "mine");
 }

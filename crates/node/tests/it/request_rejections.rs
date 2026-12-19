@@ -83,7 +83,7 @@ async fn every_extractor_and_router_refusal_answers_the_json_error() {
         "a bad query",
         &answer(&alice, query).await,
         400,
-        "BAD_REQUEST",
+        "BAD_LIMIT",
     );
 
     // A path parameter.

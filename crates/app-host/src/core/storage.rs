@@ -215,15 +215,23 @@ impl HostCore {
         Err(self.rebuild_denied())
     }
 
-    pub fn rebuild_put(&mut self, _key: &[u8], _value: &[u8]) -> Result<(), HostDenied> {
+    pub fn rebuild_put(
+        &mut self,
+        _key: &[u8],
+        _value: &[u8],
+    ) -> Result<Result<(), RunLimit>, HostDenied> {
         Err(self.rebuild_denied())
     }
 
-    pub fn rebuild_delete(&mut self, _key: &[u8]) -> Result<(), HostDenied> {
+    pub fn rebuild_delete(&mut self, _key: &[u8]) -> Result<Result<(), RunLimit>, HostDenied> {
         Err(self.rebuild_denied())
     }
 
-    pub fn rebuild_add(&mut self, _key: &[u8], _delta: i64) -> Result<(), HostDenied> {
+    pub fn rebuild_add(
+        &mut self,
+        _key: &[u8],
+        _delta: i64,
+    ) -> Result<Result<(), RunLimit>, HostDenied> {
         Err(self.rebuild_denied())
     }
 

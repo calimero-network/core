@@ -80,7 +80,7 @@ import com.calimero.mero.api.models.TeamRowsBody
 import com.calimero.mero.api.models.TeamUpdateBody
 import com.calimero.mero.api.models.TeamView
 import com.calimero.mero.api.models.UpgradePolicyBody
-import com.calimero.mero.api.models.UpgradeRun
+import com.calimero.mero.api.models.UpgradeRunPage
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -115,6 +115,8 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
      * The organization&#39;s app teams
      * A member: each app team&#39;s package, id, name, &#x60;join&#x60;, member count, default capabilities, and whether the caller is in it or manages it (a guest: only their own).  **Who:** signed in (a session or an API key).
      * @param org 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return AppTeamList
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -124,8 +126,8 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun appTeamList(org: kotlin.String) : AppTeamList = withContext(Dispatchers.IO) {
-        val localVarResponse = appTeamListWithHttpInfo(org = org)
+    suspend fun appTeamList(org: kotlin.String, cursor: kotlin.String? = null, limit: kotlin.Long? = null) : AppTeamList = withContext(Dispatchers.IO) {
+        val localVarResponse = appTeamListWithHttpInfo(org = org, cursor = cursor, limit = limit)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as AppTeamList
@@ -147,14 +149,16 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
      * The organization&#39;s app teams
      * A member: each app team&#39;s package, id, name, &#x60;join&#x60;, member count, default capabilities, and whether the caller is in it or manages it (a guest: only their own).  **Who:** signed in (a session or an API key).
      * @param org 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return ApiResponse<AppTeamList?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun appTeamListWithHttpInfo(org: kotlin.String) : ApiResponse<AppTeamList?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = appTeamListRequestConfig(org = org)
+    suspend fun appTeamListWithHttpInfo(org: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : ApiResponse<AppTeamList?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = appTeamListRequestConfig(org = org, cursor = cursor, limit = limit)
 
         return@withContext request<Unit, AppTeamList>(
             localVariableConfig
@@ -165,11 +169,21 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
      * To obtain the request config of the operation appTeamList
      *
      * @param org 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return RequestConfig
      */
-    fun appTeamListRequestConfig(org: kotlin.String) : RequestConfig<Unit> {
+    fun appTeamListRequestConfig(org: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
         val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
+            .apply {
+                if (cursor != null) {
+                    put("cursor", listOf(cursor.toString()))
+                }
+                if (limit != null) {
+                    put("limit", listOf(limit.toString()))
+                }
+            }
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Accept"] = "application/json"
 
@@ -342,6 +356,8 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
      * The organization&#39;s invites
      * Their keys and terms, never a token: &#x60;expiresAt&#x60; Unix seconds; &#x60;createdBy&#x60; and &#x60;createdAt&#x60; are &#x60;null&#x60; on an invite from before they were kept.  **Who:** a passkey session (an API key is refused).
      * @param org 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return InviteList
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -351,8 +367,8 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun inviteList(org: kotlin.String) : InviteList = withContext(Dispatchers.IO) {
-        val localVarResponse = inviteListWithHttpInfo(org = org)
+    suspend fun inviteList(org: kotlin.String, cursor: kotlin.String? = null, limit: kotlin.Long? = null) : InviteList = withContext(Dispatchers.IO) {
+        val localVarResponse = inviteListWithHttpInfo(org = org, cursor = cursor, limit = limit)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as InviteList
@@ -374,14 +390,16 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
      * The organization&#39;s invites
      * Their keys and terms, never a token: &#x60;expiresAt&#x60; Unix seconds; &#x60;createdBy&#x60; and &#x60;createdAt&#x60; are &#x60;null&#x60; on an invite from before they were kept.  **Who:** a passkey session (an API key is refused).
      * @param org 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return ApiResponse<InviteList?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun inviteListWithHttpInfo(org: kotlin.String) : ApiResponse<InviteList?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = inviteListRequestConfig(org = org)
+    suspend fun inviteListWithHttpInfo(org: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : ApiResponse<InviteList?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = inviteListRequestConfig(org = org, cursor = cursor, limit = limit)
 
         return@withContext request<Unit, InviteList>(
             localVariableConfig
@@ -392,11 +410,21 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
      * To obtain the request config of the operation inviteList
      *
      * @param org 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return RequestConfig
      */
-    fun inviteListRequestConfig(org: kotlin.String) : RequestConfig<Unit> {
+    fun inviteListRequestConfig(org: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
         val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
+            .apply {
+                if (cursor != null) {
+                    put("cursor", listOf(cursor.toString()))
+                }
+                if (limit != null) {
+                    put("limit", listOf(limit.toString()))
+                }
+            }
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Accept"] = "application/json"
 
@@ -885,7 +913,7 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
      * The organization&#39;s apps
      * As &#x60;GET /auth/apps&#x60;, for the apps the caller reaches or manages; &#x60;404&#x60; to a non-member.  **Who:** signed in (a session or an API key).
      * @param org 
-     * @param after  (optional)
+     * @param cursor  (optional)
      * @param limit  (optional)
      * @return AppsReport
      * @throws IllegalStateException If the request is not correctly configured
@@ -896,8 +924,8 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun orgApps(org: kotlin.String, after: kotlin.String? = null, limit: kotlin.Long? = null) : AppsReport = withContext(Dispatchers.IO) {
-        val localVarResponse = orgAppsWithHttpInfo(org = org, after = after, limit = limit)
+    suspend fun orgApps(org: kotlin.String, cursor: kotlin.String? = null, limit: kotlin.Long? = null) : AppsReport = withContext(Dispatchers.IO) {
+        val localVarResponse = orgAppsWithHttpInfo(org = org, cursor = cursor, limit = limit)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as AppsReport
@@ -919,7 +947,7 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
      * The organization&#39;s apps
      * As &#x60;GET /auth/apps&#x60;, for the apps the caller reaches or manages; &#x60;404&#x60; to a non-member.  **Who:** signed in (a session or an API key).
      * @param org 
-     * @param after  (optional)
+     * @param cursor  (optional)
      * @param limit  (optional)
      * @return ApiResponse<AppsReport?>
      * @throws IllegalStateException If the request is not correctly configured
@@ -927,8 +955,8 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun orgAppsWithHttpInfo(org: kotlin.String, after: kotlin.String?, limit: kotlin.Long?) : ApiResponse<AppsReport?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = orgAppsRequestConfig(org = org, after = after, limit = limit)
+    suspend fun orgAppsWithHttpInfo(org: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : ApiResponse<AppsReport?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = orgAppsRequestConfig(org = org, cursor = cursor, limit = limit)
 
         return@withContext request<Unit, AppsReport>(
             localVariableConfig
@@ -939,16 +967,16 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
      * To obtain the request config of the operation orgApps
      *
      * @param org 
-     * @param after  (optional)
+     * @param cursor  (optional)
      * @param limit  (optional)
      * @return RequestConfig
      */
-    fun orgAppsRequestConfig(org: kotlin.String, after: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
+    fun orgAppsRequestConfig(org: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
         val localVariableBody = null
         val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
             .apply {
-                if (after != null) {
-                    put("after", listOf(after.toString()))
+                if (cursor != null) {
+                    put("cursor", listOf(cursor.toString()))
                 }
                 if (limit != null) {
                     put("limit", listOf(limit.toString()))
@@ -1348,11 +1376,10 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
     /**
      * GET /orgs/{org}
      * One organization
-     * As the directory records it, with only the teams the caller reaches or manages and the people they see; and its &#x60;mode&#x60; (from its app teams), the accounts that may approve its releases (&#x60;releaseApprovers&#x60;), the keys it publishes under (&#x60;publishes&#x60;), and &#x60;newWorkStopped&#x60;: the release whose passed deadline stops new work in it (&#x60;after&#x60;, RFC 3339), &#x60;null&#x60; when none does. Teams and members come in pages of &#x60;limit&#x60; (1 to 1000, default 1000), by id after &#x60;teamsAfter&#x60; and by account after &#x60;membersAfter&#x60;; &#x60;nextTeamsAfter&#x60; and &#x60;nextMembersAfter&#x60; are the cursors of the next pages, &#x60;null&#x60; on the last.  **Who:** signed in (a session or an API key).
+     * As the directory records it, with only the teams the caller reaches or manages and the people they see; and its &#x60;mode&#x60; (from its app teams), the accounts that may approve its releases (&#x60;releaseApprovers&#x60;), the keys it publishes under (&#x60;publishes&#x60;), and &#x60;newWorkStopped&#x60;: the release whose passed deadline stops new work in it (&#x60;after&#x60;, RFC 3339), &#x60;null&#x60; when none does. All its teams (at most &#x60;MAX_TEAMS_PER_ORG&#x60;) are in every page; its people (&#x60;members&#x60;, &#x60;capabilities&#x60;, &#x60;memberMetadata&#x60;, &#x60;allApps&#x60;) come &#x60;limit&#x60; at a time, by account (the caller&#39;s own rows are in every page), and &#x60;next&#x60; is the &#x60;cursor&#x60; of the next page, &#x60;null&#x60; on the last.  **Who:** signed in (a session or an API key).
      * @param org 
+     * @param cursor  (optional)
      * @param limit  (optional)
-     * @param teamsAfter  (optional)
-     * @param membersAfter  (optional)
      * @return Org
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -1362,8 +1389,8 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun orgGet(org: kotlin.String, limit: kotlin.Long? = null, teamsAfter: kotlin.String? = null, membersAfter: kotlin.String? = null) : Org = withContext(Dispatchers.IO) {
-        val localVarResponse = orgGetWithHttpInfo(org = org, limit = limit, teamsAfter = teamsAfter, membersAfter = membersAfter)
+    suspend fun orgGet(org: kotlin.String, cursor: kotlin.String? = null, limit: kotlin.Long? = null) : Org = withContext(Dispatchers.IO) {
+        val localVarResponse = orgGetWithHttpInfo(org = org, cursor = cursor, limit = limit)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as Org
@@ -1383,19 +1410,18 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
     /**
      * GET /orgs/{org}
      * One organization
-     * As the directory records it, with only the teams the caller reaches or manages and the people they see; and its &#x60;mode&#x60; (from its app teams), the accounts that may approve its releases (&#x60;releaseApprovers&#x60;), the keys it publishes under (&#x60;publishes&#x60;), and &#x60;newWorkStopped&#x60;: the release whose passed deadline stops new work in it (&#x60;after&#x60;, RFC 3339), &#x60;null&#x60; when none does. Teams and members come in pages of &#x60;limit&#x60; (1 to 1000, default 1000), by id after &#x60;teamsAfter&#x60; and by account after &#x60;membersAfter&#x60;; &#x60;nextTeamsAfter&#x60; and &#x60;nextMembersAfter&#x60; are the cursors of the next pages, &#x60;null&#x60; on the last.  **Who:** signed in (a session or an API key).
+     * As the directory records it, with only the teams the caller reaches or manages and the people they see; and its &#x60;mode&#x60; (from its app teams), the accounts that may approve its releases (&#x60;releaseApprovers&#x60;), the keys it publishes under (&#x60;publishes&#x60;), and &#x60;newWorkStopped&#x60;: the release whose passed deadline stops new work in it (&#x60;after&#x60;, RFC 3339), &#x60;null&#x60; when none does. All its teams (at most &#x60;MAX_TEAMS_PER_ORG&#x60;) are in every page; its people (&#x60;members&#x60;, &#x60;capabilities&#x60;, &#x60;memberMetadata&#x60;, &#x60;allApps&#x60;) come &#x60;limit&#x60; at a time, by account (the caller&#39;s own rows are in every page), and &#x60;next&#x60; is the &#x60;cursor&#x60; of the next page, &#x60;null&#x60; on the last.  **Who:** signed in (a session or an API key).
      * @param org 
+     * @param cursor  (optional)
      * @param limit  (optional)
-     * @param teamsAfter  (optional)
-     * @param membersAfter  (optional)
      * @return ApiResponse<Org?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun orgGetWithHttpInfo(org: kotlin.String, limit: kotlin.Long?, teamsAfter: kotlin.String?, membersAfter: kotlin.String?) : ApiResponse<Org?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = orgGetRequestConfig(org = org, limit = limit, teamsAfter = teamsAfter, membersAfter = membersAfter)
+    suspend fun orgGetWithHttpInfo(org: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : ApiResponse<Org?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = orgGetRequestConfig(org = org, cursor = cursor, limit = limit)
 
         return@withContext request<Unit, Org>(
             localVariableConfig
@@ -1406,23 +1432,19 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
      * To obtain the request config of the operation orgGet
      *
      * @param org 
+     * @param cursor  (optional)
      * @param limit  (optional)
-     * @param teamsAfter  (optional)
-     * @param membersAfter  (optional)
      * @return RequestConfig
      */
-    fun orgGetRequestConfig(org: kotlin.String, limit: kotlin.Long?, teamsAfter: kotlin.String?, membersAfter: kotlin.String?) : RequestConfig<Unit> {
+    fun orgGetRequestConfig(org: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
         val localVariableBody = null
         val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
             .apply {
+                if (cursor != null) {
+                    put("cursor", listOf(cursor.toString()))
+                }
                 if (limit != null) {
                     put("limit", listOf(limit.toString()))
-                }
-                if (teamsAfter != null) {
-                    put("teamsAfter", listOf(teamsAfter.toString()))
-                }
-                if (membersAfter != null) {
-                    put("membersAfter", listOf(membersAfter.toString()))
                 }
             }
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
@@ -1460,6 +1482,8 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
      * &#x60;detail&#x3D;security&#x60; (the only listing: without it, or with another value, &#x60;400 BAD_REQUEST&#x60;), the owner or an admin: each member&#39;s passkeys (&#x60;1&#x60;, &#x60;2&#x60; or &#x60;\&quot;3+\&quot;&#x60;), recovery code, last active UTC day and sessions. &#x60;403&#x60; below admin, &#x60;404&#x60; outside the organization.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
      * @param org 
      * @param detail  (optional)
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return MemberSecurityList
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -1469,8 +1493,8 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun orgMembers(org: kotlin.String, detail: DetailOrgMembers? = null) : MemberSecurityList = withContext(Dispatchers.IO) {
-        val localVarResponse = orgMembersWithHttpInfo(org = org, detail = detail)
+    suspend fun orgMembers(org: kotlin.String, detail: DetailOrgMembers? = null, cursor: kotlin.String? = null, limit: kotlin.Long? = null) : MemberSecurityList = withContext(Dispatchers.IO) {
+        val localVarResponse = orgMembersWithHttpInfo(org = org, detail = detail, cursor = cursor, limit = limit)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as MemberSecurityList
@@ -1493,14 +1517,16 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
      * &#x60;detail&#x3D;security&#x60; (the only listing: without it, or with another value, &#x60;400 BAD_REQUEST&#x60;), the owner or an admin: each member&#39;s passkeys (&#x60;1&#x60;, &#x60;2&#x60; or &#x60;\&quot;3+\&quot;&#x60;), recovery code, last active UTC day and sessions. &#x60;403&#x60; below admin, &#x60;404&#x60; outside the organization.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
      * @param org 
      * @param detail  (optional)
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return ApiResponse<MemberSecurityList?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun orgMembersWithHttpInfo(org: kotlin.String, detail: DetailOrgMembers?) : ApiResponse<MemberSecurityList?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = orgMembersRequestConfig(org = org, detail = detail)
+    suspend fun orgMembersWithHttpInfo(org: kotlin.String, detail: DetailOrgMembers?, cursor: kotlin.String?, limit: kotlin.Long?) : ApiResponse<MemberSecurityList?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = orgMembersRequestConfig(org = org, detail = detail, cursor = cursor, limit = limit)
 
         return@withContext request<Unit, MemberSecurityList>(
             localVariableConfig
@@ -1512,14 +1538,22 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
      *
      * @param org 
      * @param detail  (optional)
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return RequestConfig
      */
-    fun orgMembersRequestConfig(org: kotlin.String, detail: DetailOrgMembers?) : RequestConfig<Unit> {
+    fun orgMembersRequestConfig(org: kotlin.String, detail: DetailOrgMembers?, cursor: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
         val localVariableBody = null
         val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
             .apply {
                 if (detail != null) {
                     put("detail", listOf(detail.value))
+                }
+                if (cursor != null) {
+                    put("cursor", listOf(cursor.toString()))
+                }
+                if (limit != null) {
+                    put("limit", listOf(limit.toString()))
                 }
             }
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
@@ -1842,7 +1876,7 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
     /**
      * POST /orgs/{org}/publishers
      * Bind a package signing key
-     * The key&#39;s signature over the binding proves the organization holds it; then its &#x60;MANAGE_APPLICATION&#x60; holders upgrade the apps of packages that name &#x60;publisher&#x60;. Answers the key&#39;s binding generation now.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * The key&#39;s signature over the binding proves the organization holds it; then its &#x60;MANAGE_PACKAGE&#x60; holders upgrade the apps of packages that name &#x60;publisher&#x60;. Answers the key&#39;s binding generation now.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param org 
      * @param publisherBody 
      * @return PublisherBound
@@ -1875,7 +1909,7 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
     /**
      * POST /orgs/{org}/publishers
      * Bind a package signing key
-     * The key&#39;s signature over the binding proves the organization holds it; then its &#x60;MANAGE_APPLICATION&#x60; holders upgrade the apps of packages that name &#x60;publisher&#x60;. Answers the key&#39;s binding generation now.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * The key&#39;s signature over the binding proves the organization holds it; then its &#x60;MANAGE_PACKAGE&#x60; holders upgrade the apps of packages that name &#x60;publisher&#x60;. Answers the key&#39;s binding generation now.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param org 
      * @param publisherBody 
      * @return ApiResponse<PublisherBound?>
@@ -2153,7 +2187,7 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
     /**
      * POST /orgs/{org}/backup-key
      * Set the organization&#39;s backup key
-     * &#x60;publicKey&#x60;: 64 lowercase hex, an X25519 public key whose private half its holder keeps (never a node). Those who upgrade all the organization&#39;s apps (org-wide &#x60;MANAGE_APPLICATION&#x60;), where owners upgrade apps; replaces the key before. &#x60;412&#x60; first.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * &#x60;publicKey&#x60;: 64 lowercase hex, an X25519 public key whose private half its holder keeps (never a node). Those who upgrade all the organization&#39;s apps (org-wide &#x60;MANAGE_PACKAGE&#x60;), where owners upgrade apps; replaces the key before. &#x60;412&#x60; first.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param org 
      * @param backupKeyBody 
      * @return BackupKeyAnswer
@@ -2186,7 +2220,7 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
     /**
      * POST /orgs/{org}/backup-key
      * Set the organization&#39;s backup key
-     * &#x60;publicKey&#x60;: 64 lowercase hex, an X25519 public key whose private half its holder keeps (never a node). Those who upgrade all the organization&#39;s apps (org-wide &#x60;MANAGE_APPLICATION&#x60;), where owners upgrade apps; replaces the key before. &#x60;412&#x60; first.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * &#x60;publicKey&#x60;: 64 lowercase hex, an X25519 public key whose private half its holder keeps (never a node). Those who upgrade all the organization&#39;s apps (org-wide &#x60;MANAGE_PACKAGE&#x60;), where owners upgrade apps; replaces the key before. &#x60;412&#x60; first.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param org 
      * @param backupKeyBody 
      * @return ApiResponse<BackupKeyAnswer?>
@@ -2384,9 +2418,10 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
     /**
      * GET /orgs/{org}/updates
      * Updates waiting across an organization&#39;s apps
-     * For its owner and admins (&#x60;403&#x60; to other members, &#x60;404&#x60; to anyone else): its apps, by id, at most 50 read per page, that have an update available or a first approval waiting, each as &#x60;GET /apps/{app}/update&#x60; answers it with the app&#39;s &#x60;name&#x60;; &#x60;policy&#x60; is the organization&#39;s; &#x60;next&#x60; is the &#x60;after&#x60; of the next page, &#x60;null&#x60; at the end.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * For its owner and admins (&#x60;403&#x60; to other members, &#x60;404&#x60; to anyone else): its apps, by id, at most 50 read per page, that have an update available or a first approval waiting, each as &#x60;GET /apps/{app}/update&#x60; answers it with the app&#39;s &#x60;name&#x60;; &#x60;policy&#x60; is the organization&#39;s; a page ends at &#x60;limit&#x60; updates or the apps read, so it may hold fewer than &#x60;limit&#x60; with a &#x60;next&#x60;.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
      * @param org 
-     * @param after  (optional)
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return OrgUpdates
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -2396,8 +2431,8 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun orgUpdates(org: kotlin.String, after: kotlin.String? = null) : OrgUpdates = withContext(Dispatchers.IO) {
-        val localVarResponse = orgUpdatesWithHttpInfo(org = org, after = after)
+    suspend fun orgUpdates(org: kotlin.String, cursor: kotlin.String? = null, limit: kotlin.Long? = null) : OrgUpdates = withContext(Dispatchers.IO) {
+        val localVarResponse = orgUpdatesWithHttpInfo(org = org, cursor = cursor, limit = limit)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as OrgUpdates
@@ -2417,17 +2452,18 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
     /**
      * GET /orgs/{org}/updates
      * Updates waiting across an organization&#39;s apps
-     * For its owner and admins (&#x60;403&#x60; to other members, &#x60;404&#x60; to anyone else): its apps, by id, at most 50 read per page, that have an update available or a first approval waiting, each as &#x60;GET /apps/{app}/update&#x60; answers it with the app&#39;s &#x60;name&#x60;; &#x60;policy&#x60; is the organization&#39;s; &#x60;next&#x60; is the &#x60;after&#x60; of the next page, &#x60;null&#x60; at the end.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * For its owner and admins (&#x60;403&#x60; to other members, &#x60;404&#x60; to anyone else): its apps, by id, at most 50 read per page, that have an update available or a first approval waiting, each as &#x60;GET /apps/{app}/update&#x60; answers it with the app&#39;s &#x60;name&#x60;; &#x60;policy&#x60; is the organization&#39;s; a page ends at &#x60;limit&#x60; updates or the apps read, so it may hold fewer than &#x60;limit&#x60; with a &#x60;next&#x60;.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
      * @param org 
-     * @param after  (optional)
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return ApiResponse<OrgUpdates?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun orgUpdatesWithHttpInfo(org: kotlin.String, after: kotlin.String?) : ApiResponse<OrgUpdates?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = orgUpdatesRequestConfig(org = org, after = after)
+    suspend fun orgUpdatesWithHttpInfo(org: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : ApiResponse<OrgUpdates?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = orgUpdatesRequestConfig(org = org, cursor = cursor, limit = limit)
 
         return@withContext request<Unit, OrgUpdates>(
             localVariableConfig
@@ -2438,15 +2474,19 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
      * To obtain the request config of the operation orgUpdates
      *
      * @param org 
-     * @param after  (optional)
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return RequestConfig
      */
-    fun orgUpdatesRequestConfig(org: kotlin.String, after: kotlin.String?) : RequestConfig<Unit> {
+    fun orgUpdatesRequestConfig(org: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
         val localVariableBody = null
         val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
             .apply {
-                if (after != null) {
-                    put("after", listOf(after.toString()))
+                if (cursor != null) {
+                    put("cursor", listOf(cursor.toString()))
+                }
+                if (limit != null) {
+                    put("limit", listOf(limit.toString()))
                 }
             }
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
@@ -2468,7 +2508,7 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
      * Upgrade every app of the organization (or of &#x60;team&#x60;, with &#x60;cascade&#x60; its subtree) that runs &#x60;package&#x60; to &#x60;version&#x60;, with one passkey assertion over the whole run; the organization&#39;s owner or an admin. Each app is upgraded as &#x60;POST /apps/{app}/upgrade&#x60; would; &#x60;GET /orgs/{org}/upgrades/{run}&#x60; follows it.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param org 
      * @param orgUpgradeBody 
-     * @return UpgradeRun
+     * @return UpgradeRunPage
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      * @throws UnsupportedOperationException If the API returns an informational or redirection response
@@ -2477,11 +2517,11 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun orgUpgrade(org: kotlin.String, orgUpgradeBody: OrgUpgradeBody) : UpgradeRun = withContext(Dispatchers.IO) {
+    suspend fun orgUpgrade(org: kotlin.String, orgUpgradeBody: OrgUpgradeBody) : UpgradeRunPage = withContext(Dispatchers.IO) {
         val localVarResponse = orgUpgradeWithHttpInfo(org = org, orgUpgradeBody = orgUpgradeBody)
 
         return@withContext when (localVarResponse.responseType) {
-            ResponseType.Success -> (localVarResponse as Success<*>).data as UpgradeRun
+            ResponseType.Success -> (localVarResponse as Success<*>).data as UpgradeRunPage
             ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
             ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
             ResponseType.ClientError -> {
@@ -2501,16 +2541,16 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
      * Upgrade every app of the organization (or of &#x60;team&#x60;, with &#x60;cascade&#x60; its subtree) that runs &#x60;package&#x60; to &#x60;version&#x60;, with one passkey assertion over the whole run; the organization&#39;s owner or an admin. Each app is upgraded as &#x60;POST /apps/{app}/upgrade&#x60; would; &#x60;GET /orgs/{org}/upgrades/{run}&#x60; follows it.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param org 
      * @param orgUpgradeBody 
-     * @return ApiResponse<UpgradeRun?>
+     * @return ApiResponse<UpgradeRunPage?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun orgUpgradeWithHttpInfo(org: kotlin.String, orgUpgradeBody: OrgUpgradeBody) : ApiResponse<UpgradeRun?> = withContext(Dispatchers.IO) {
+    suspend fun orgUpgradeWithHttpInfo(org: kotlin.String, orgUpgradeBody: OrgUpgradeBody) : ApiResponse<UpgradeRunPage?> = withContext(Dispatchers.IO) {
         val localVariableConfig = orgUpgradeRequestConfig(org = org, orgUpgradeBody = orgUpgradeBody)
 
-        return@withContext request<OrgUpgradeBody, UpgradeRun>(
+        return@withContext request<OrgUpgradeBody, UpgradeRunPage>(
             localVariableConfig
         )
     }
@@ -2546,7 +2586,7 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
      * @param org 
      * @param run 
      * @param orgUpgradeRetryRequest May be absent. (optional)
-     * @return UpgradeRun
+     * @return UpgradeRunPage
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      * @throws UnsupportedOperationException If the API returns an informational or redirection response
@@ -2555,11 +2595,11 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun orgUpgradeRetry(org: kotlin.String, run: kotlin.String, orgUpgradeRetryRequest: OrgUpgradeRetryRequest? = null) : UpgradeRun = withContext(Dispatchers.IO) {
+    suspend fun orgUpgradeRetry(org: kotlin.String, run: kotlin.String, orgUpgradeRetryRequest: OrgUpgradeRetryRequest? = null) : UpgradeRunPage = withContext(Dispatchers.IO) {
         val localVarResponse = orgUpgradeRetryWithHttpInfo(org = org, run = run, orgUpgradeRetryRequest = orgUpgradeRetryRequest)
 
         return@withContext when (localVarResponse.responseType) {
-            ResponseType.Success -> (localVarResponse as Success<*>).data as UpgradeRun
+            ResponseType.Success -> (localVarResponse as Success<*>).data as UpgradeRunPage
             ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
             ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
             ResponseType.ClientError -> {
@@ -2580,16 +2620,16 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
      * @param org 
      * @param run 
      * @param orgUpgradeRetryRequest May be absent. (optional)
-     * @return ApiResponse<UpgradeRun?>
+     * @return ApiResponse<UpgradeRunPage?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun orgUpgradeRetryWithHttpInfo(org: kotlin.String, run: kotlin.String, orgUpgradeRetryRequest: OrgUpgradeRetryRequest?) : ApiResponse<UpgradeRun?> = withContext(Dispatchers.IO) {
+    suspend fun orgUpgradeRetryWithHttpInfo(org: kotlin.String, run: kotlin.String, orgUpgradeRetryRequest: OrgUpgradeRetryRequest?) : ApiResponse<UpgradeRunPage?> = withContext(Dispatchers.IO) {
         val localVariableConfig = orgUpgradeRetryRequestConfig(org = org, run = run, orgUpgradeRetryRequest = orgUpgradeRetryRequest)
 
-        return@withContext request<OrgUpgradeRetryRequest, UpgradeRun>(
+        return@withContext request<OrgUpgradeRetryRequest, UpgradeRunPage>(
             localVariableConfig
         )
     }
@@ -2622,10 +2662,12 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
     /**
      * GET /orgs/{org}/upgrades/{run}
      * An upgrade run&#39;s progress
-     * A member of the organization.  **Who:** signed in (a session or an API key).
+     * A member of the organization. The run&#39;s apps come &#x60;limit&#x60; at a time, by app id, each with its status.  **Who:** signed in (a session or an API key).
      * @param org 
      * @param run 
-     * @return UpgradeRun
+     * @param cursor  (optional)
+     * @param limit  (optional)
+     * @return UpgradeRunPage
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      * @throws UnsupportedOperationException If the API returns an informational or redirection response
@@ -2634,11 +2676,11 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun orgUpgradeStatus(org: kotlin.String, run: kotlin.String) : UpgradeRun = withContext(Dispatchers.IO) {
-        val localVarResponse = orgUpgradeStatusWithHttpInfo(org = org, run = run)
+    suspend fun orgUpgradeStatus(org: kotlin.String, run: kotlin.String, cursor: kotlin.String? = null, limit: kotlin.Long? = null) : UpgradeRunPage = withContext(Dispatchers.IO) {
+        val localVarResponse = orgUpgradeStatusWithHttpInfo(org = org, run = run, cursor = cursor, limit = limit)
 
         return@withContext when (localVarResponse.responseType) {
-            ResponseType.Success -> (localVarResponse as Success<*>).data as UpgradeRun
+            ResponseType.Success -> (localVarResponse as Success<*>).data as UpgradeRunPage
             ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
             ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
             ResponseType.ClientError -> {
@@ -2655,19 +2697,21 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
     /**
      * GET /orgs/{org}/upgrades/{run}
      * An upgrade run&#39;s progress
-     * A member of the organization.  **Who:** signed in (a session or an API key).
+     * A member of the organization. The run&#39;s apps come &#x60;limit&#x60; at a time, by app id, each with its status.  **Who:** signed in (a session or an API key).
      * @param org 
      * @param run 
-     * @return ApiResponse<UpgradeRun?>
+     * @param cursor  (optional)
+     * @param limit  (optional)
+     * @return ApiResponse<UpgradeRunPage?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun orgUpgradeStatusWithHttpInfo(org: kotlin.String, run: kotlin.String) : ApiResponse<UpgradeRun?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = orgUpgradeStatusRequestConfig(org = org, run = run)
+    suspend fun orgUpgradeStatusWithHttpInfo(org: kotlin.String, run: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : ApiResponse<UpgradeRunPage?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = orgUpgradeStatusRequestConfig(org = org, run = run, cursor = cursor, limit = limit)
 
-        return@withContext request<Unit, UpgradeRun>(
+        return@withContext request<Unit, UpgradeRunPage>(
             localVariableConfig
         )
     }
@@ -2677,11 +2721,21 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
      *
      * @param org 
      * @param run 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return RequestConfig
      */
-    fun orgUpgradeStatusRequestConfig(org: kotlin.String, run: kotlin.String) : RequestConfig<Unit> {
+    fun orgUpgradeStatusRequestConfig(org: kotlin.String, run: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
         val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
+            .apply {
+                if (cursor != null) {
+                    put("cursor", listOf(cursor.toString()))
+                }
+                if (limit != null) {
+                    put("limit", listOf(limit.toString()))
+                }
+            }
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Accept"] = "application/json"
 
@@ -2775,7 +2829,7 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
      * @param org 
      * @param `package` 
      * @param publisherUpgradeBody 
-     * @return UpgradeRun
+     * @return UpgradeRunPage
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      * @throws UnsupportedOperationException If the API returns an informational or redirection response
@@ -2784,11 +2838,11 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun publisherUpgrade(org: kotlin.String, `package`: kotlin.String, publisherUpgradeBody: PublisherUpgradeBody) : UpgradeRun = withContext(Dispatchers.IO) {
+    suspend fun publisherUpgrade(org: kotlin.String, `package`: kotlin.String, publisherUpgradeBody: PublisherUpgradeBody) : UpgradeRunPage = withContext(Dispatchers.IO) {
         val localVarResponse = publisherUpgradeWithHttpInfo(org = org, `package` = `package`, publisherUpgradeBody = publisherUpgradeBody)
 
         return@withContext when (localVarResponse.responseType) {
-            ResponseType.Success -> (localVarResponse as Success<*>).data as UpgradeRun
+            ResponseType.Success -> (localVarResponse as Success<*>).data as UpgradeRunPage
             ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
             ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
             ResponseType.ClientError -> {
@@ -2809,16 +2863,16 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
      * @param org 
      * @param `package` 
      * @param publisherUpgradeBody 
-     * @return ApiResponse<UpgradeRun?>
+     * @return ApiResponse<UpgradeRunPage?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun publisherUpgradeWithHttpInfo(org: kotlin.String, `package`: kotlin.String, publisherUpgradeBody: PublisherUpgradeBody) : ApiResponse<UpgradeRun?> = withContext(Dispatchers.IO) {
+    suspend fun publisherUpgradeWithHttpInfo(org: kotlin.String, `package`: kotlin.String, publisherUpgradeBody: PublisherUpgradeBody) : ApiResponse<UpgradeRunPage?> = withContext(Dispatchers.IO) {
         val localVariableConfig = publisherUpgradeRequestConfig(org = org, `package` = `package`, publisherUpgradeBody = publisherUpgradeBody)
 
-        return@withContext request<PublisherUpgradeBody, UpgradeRun>(
+        return@withContext request<PublisherUpgradeBody, UpgradeRunPage>(
             localVariableConfig
         )
     }

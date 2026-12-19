@@ -81,6 +81,54 @@ pub struct DeploymentSecretBody {
     pub confirm: Option<Confirm>,
 }
 
+/// The request body of `PUT /deployments/{id}/sign-up`: `perMinute` and `total` are their defaults (10 and 10,000) when left out.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeploymentSignUpBody {
+    pub policy: DeploymentSignUpPolicy,
+    #[serde(rename = "perMinute")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub per_minute: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<Confirm>,
+}
+
+/// The request body of `PUT /deployments/{id}/gate`: the sign-up gate to name, or `null` to drop it.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeploymentGateBody {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::route::present"
+    )]
+    pub gate: Option<Option<SignUpGate>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<Confirm>,
+}
+
+/// A deployment's sign-up gate: where the node's sign-in page sends a person signing up through the deployment before their passkey is made (`url`: https, or http on a localhost name, no fragment, at most 512 bytes), and the Ed25519 public key (`key`, base64url of 32 bytes) whose signed admission for that account request the node accepts.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SignUpGate {
+    pub url: String,
+    pub key: String,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// What `SetDeploymentGate` answers: the deployment's sign-up gate after (`null`: dropped).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DeploymentGateSet {
+    pub deployment: String,
+    pub gate: Option<SignUpGate>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 /// The request body of `POST /orgs/{org}/invites`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct InviteBody {
@@ -183,6 +231,20 @@ pub struct PublisherBody {
     pub signature: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirm: Option<Confirm>,
+}
+
+/// The request body of `POST /packages/{package}/handover`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HandoverBody {
+    pub to: String,
+    #[serde(rename = "publicKey")]
+    pub public_key: String,
+    pub signature: String,
+    #[serde(rename = "toPublicKey")]
+    pub to_public_key: String,
+    #[serde(rename = "toSignature")]
+    pub to_signature: String,
 }
 
 /// The request body of `POST /orgs/{org}/packages/{package}/upgrade`.
@@ -519,7 +581,8 @@ pub struct AppEvent {
 /// `GET /apps/{app}/invites`: the instance's invites.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AppInviteList {
-    pub invites: Vec<AppInviteView>,
+    pub items: Vec<AppInviteView>,
+    pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -558,7 +621,8 @@ pub struct AppInviteView {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AppLinkList {
     pub app: String,
-    pub links: Vec<LinkRow>,
+    pub items: Vec<LinkRow>,
+    pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -567,7 +631,8 @@ pub struct AppLinkList {
 /// `GET /apps`: the instances the caller reaches.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AppList {
-    pub apps: Vec<AppEntry>,
+    pub items: Vec<AppEntry>,
+    pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -746,7 +811,7 @@ pub struct AppsReport {
     pub approved_releases: Option<Vec<String>>,
     #[serde(rename = "clusterReleases")]
     pub cluster_releases: Vec<ClusterRelease>,
-    pub apps: Vec<ReportApp>,
+    pub items: Vec<ReportApp>,
     pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
@@ -847,11 +912,21 @@ pub struct DelegationMade {
     pub extra: Map<String, Value>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DelegationsItemsItem {
+    pub target: String,
+    pub methods: Vec<String>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 /// `GET /apps/{app}/delegations`: what the caller lets `source` do as them, by target.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Delegations {
     pub source: String,
-    pub delegations: BTreeMap<String, Vec<String>>,
+    pub items: Vec<DelegationsItemsItem>,
+    pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -976,6 +1051,31 @@ pub struct IntentResult {
     pub result: Value,
     pub events: Vec<AppEvent>,
     pub receipt: Receipt,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct InstanceCapViewCap {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<u64>,
+    #[serde(rename = "perMinute")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub per_minute: Option<u64>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// A deployment's instance cap (`cap`: `total`, the instances made from it that exist at once, a unit's apps not counted, and `perMinute`, the installs the whole cluster admits in one minute; a bound absent is none, `{}` no cap), the instances counted against it (`instances`: those made from it, with the places installs underway hold) and the installs admitted this minute (`madeThisMinute`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct InstanceCapView {
+    pub deployment: String,
+    pub cap: InstanceCapViewCap,
+    pub instances: u64,
+    #[serde(rename = "madeThisMinute")]
+    pub made_this_minute: u64,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1133,7 +1233,7 @@ pub struct NodeRemoved {
 pub struct OpsApps {
     pub fresh: bool,
     pub governance: Governance,
-    pub apps: Vec<ReportApp>,
+    pub items: Vec<ReportApp>,
     pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
@@ -1141,7 +1241,7 @@ pub struct OpsApps {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct OpsOrgsOrgsItem {
+pub struct OpsOrgsItemsItem {
     pub org: String,
     #[serde(rename = "approvedReleases")]
     pub approved_releases: Option<Vec<String>>,
@@ -1155,7 +1255,7 @@ pub struct OpsOrgsOrgsItem {
 pub struct OpsOrgs {
     pub fresh: bool,
     pub governance: Governance,
-    pub orgs: Vec<OpsOrgsOrgsItem>,
+    pub items: Vec<OpsOrgsItemsItem>,
     pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
@@ -1220,7 +1320,7 @@ pub struct OpsDeployment {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct OpsGroupsGroupsItem {
+pub struct OpsGroupsItemsItem {
     pub family: String,
     pub key: String,
     pub group: u64,
@@ -1245,7 +1345,7 @@ pub struct OpsGroupsGroupsItem {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct OpsGroups {
     pub node: u64,
-    pub groups: Vec<OpsGroupsGroupsItem>,
+    pub items: Vec<OpsGroupsItemsItem>,
     pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
@@ -1273,10 +1373,11 @@ pub struct OpsPools {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /ops/secrets`: the operator's secrets by name, never a value.
+/// `GET /ops/secrets`: a page of the operator's secrets by name, never a value.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct OperatorSecretList {
-    pub secrets: BTreeMap<String, OperatorSecretView>,
+    pub items: Vec<OperatorSecretView>,
+    pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1335,7 +1436,8 @@ pub struct OperatorSecretUsageTotal {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct OperatorSecretUsageGranteesValue {
+pub struct OperatorSecretUsageItemsItem {
+    pub grantee: String,
     pub requests: u64,
     pub units: BTreeMap<String, u64>,
     /// The fields this client does not name, as the node sent them.
@@ -1343,22 +1445,24 @@ pub struct OperatorSecretUsageGranteesValue {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /ops/secrets/{name}/usage`: the UTC month (`yyyymm`), the secret's limits, what every run that carried it spent that month (`total`) and what each grantee spent, as the system log holds them.
+/// `GET /ops/secrets/{name}/usage`: the UTC month (`yyyymm`), the secret's limits, what every run that carried it spent that month (`total`) and a page of what each grantee spent, as the system log holds them.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct OperatorSecretUsage {
     pub month: u64,
     pub limits: SecretLimits,
     pub total: OperatorSecretUsageTotal,
-    pub grantees: BTreeMap<String, OperatorSecretUsageGranteesValue>,
+    pub items: Vec<OperatorSecretUsageItemsItem>,
+    pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
 
-/// `GET /ops/secrets/{name}/grants`: the instances, organizations and deployments it is granted to (`app:<id>`, `org:<id>`, `deployment:<id>`).
+/// `GET /ops/secrets/{name}/grants`: a page of the instances, organizations and deployments it is granted to (`app:<id>`, `org:<id>`, `deployment:<id>`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct OperatorSecretGrants {
-    pub grants: Vec<String>,
+    pub items: Vec<String>,
+    pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1374,7 +1478,7 @@ pub struct OperatorSecretCleared {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct OpsStatusGroupsItem {
+pub struct OpsStatusItemsItem {
     pub app: String,
     pub status: GroupStatus,
     /// The fields this client does not name, as the node sent them.
@@ -1393,13 +1497,14 @@ pub struct OpsStatusOutbound {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /ops/status`: this node's view of the cluster: its system group, governance, the app groups it hosts, the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret.
+/// `GET /ops/status`: this node's view of the cluster: its system group, governance, a page of the app groups it hosts (`next` is the `cursor` of the next page, `null` on the last), the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OpsStatus {
     pub node: u64,
     pub system: GroupStatus,
     pub governance: Governance,
-    pub groups: Vec<OpsStatusGroupsItem>,
+    pub items: Vec<OpsStatusItemsItem>,
+    pub next: Option<String>,
     pub nodes: Vec<NodeRecord>,
     pub apps: u64,
     pub accounts: u64,
@@ -1518,7 +1623,8 @@ pub struct PublicLinkMade {
 /// `GET /apps/{app}/public-links`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PublicLinks {
-    pub links: Vec<LinkView>,
+    pub items: Vec<LinkView>,
+    pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1594,7 +1700,7 @@ pub struct ReplicasSet {
 /// `GET /apps/{app}/runs`: a page of the app's compute runs, newest first, and the cursor of the next page (`null`: none).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RunList {
-    pub runs: Vec<Run>,
+    pub items: Vec<Run>,
     pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
@@ -1623,7 +1729,7 @@ pub struct SecretSet {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct ServedOriginsOriginsItem {
+pub struct ServedOriginsItemsItem {
     pub origin: String,
     pub host: String,
     pub label: String,
@@ -1634,11 +1740,12 @@ pub struct ServedOriginsOriginsItem {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /ops/served-origins`: the origins the operator serves frontends on, each with its host, its package's label and when it was added (RFC 3339).
+/// `GET /ops/served-origins`: a page of the origins the operator serves frontends on, each with its host, its package's label and when it was added (RFC 3339).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ServedOrigins {
     pub fresh: bool,
-    pub origins: Vec<ServedOriginsOriginsItem>,
+    pub items: Vec<ServedOriginsItemsItem>,
+    pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -2088,12 +2195,12 @@ pub struct WatchAdded {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /apps/{app}/xcalls`: messages waiting, and those never delivered.
+/// `GET /apps/{app}/xcalls`: messages waiting, and a page of those never delivered, oldest first.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct XcallsReport {
     pub pending: u64,
-    #[serde(rename = "deadLetters")]
-    pub dead_letters: Vec<DeadLetter>,
+    pub items: Vec<DeadLetter>,
+    pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -2127,7 +2234,7 @@ pub struct BytesEgress {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct BytesEgressLogRowsItem {
+pub struct BytesEgressLogItemsItem {
     pub seq: u64,
     pub refs: Vec<String>,
     #[serde(rename = "refCount")]
@@ -2153,10 +2260,11 @@ pub struct BytesEgressLogTotals {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /apps/{app}/egress/bytes/log`: the last 1,000 rows of streams to callers outside the instance (neither the owner, a member, nor a caller its grants admit), oldest first (`GET /apps/{app}/export/log` answers the same shape for the exports of the owner and members, each row one export, with `whole` set on a whole-app export's): `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`), `bytes`, `atMs` and `count` (the identical streams of that caller within a minute of the first that the row folds, `bytes` their sum); `totals` count every stream ever logged, which the trimming of `rows` does not lower.
+/// `GET /apps/{app}/egress/bytes/log`: a page of the last 1,000 rows of streams to callers outside the instance (neither the owner, a member, nor a caller its grants admit), oldest first (`GET /apps/{app}/export/log` answers the same shape for the exports of the owner and members, each row one export, with `whole` set on a whole-app export's): `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`), `bytes`, `atMs` and `count` (the identical streams of that caller within a minute of the first that the row folds, `bytes` their sum); `totals` count every stream ever logged, which the trimming of the rows does not lower.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct BytesEgressLog {
-    pub rows: Vec<BytesEgressLogRowsItem>,
+    pub items: Vec<BytesEgressLogItemsItem>,
+    pub next: Option<String>,
     pub totals: BytesEgressLogTotals,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
@@ -2198,6 +2306,19 @@ pub struct BundleStored {
 pub struct ClusterReleases {
     pub governance: Governance,
     pub deadlines: Vec<VersionDeadline>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `POST /account/requests`: the request, the account page to send the person to and when it lapses.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AccountRequestMade {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub url: String,
+    #[serde(rename = "expiresAt")]
+    pub expires_at: u64,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -2471,7 +2592,8 @@ pub struct InviteRedeemed {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct OriginList {
     pub package: String,
-    pub origins: Vec<PackageOrigin>,
+    pub items: Vec<PackageOrigin>,
+    pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -2481,7 +2603,8 @@ pub struct OriginList {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AppOriginList {
     pub app: String,
-    pub origins: Vec<PackageOrigin>,
+    pub items: Vec<PackageOrigin>,
+    pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -2514,7 +2637,21 @@ pub struct PackageInstalled {
 /// The packages the caller may see.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PackageList {
-    pub packages: Vec<Package>,
+    pub items: Vec<PackageSummary>,
+    pub next: Option<String>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// Who signs a package now and the generation the next handover signs.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PackageHandover {
+    pub package: String,
+    pub cluster: String,
+    #[serde(rename = "signerId")]
+    pub signer_id: String,
+    pub generation: u64,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -2578,7 +2715,8 @@ pub struct SignUpInviteList {
     pub sign_up: SignUpState,
     #[serde(rename = "runBy")]
     pub run_by: SignUpInviteListRunBy,
-    pub invites: Vec<SignUpInvite>,
+    pub items: Vec<SignUpInvite>,
+    pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -2604,13 +2742,14 @@ pub struct SignUpInviteMade {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /packages/{package}/{version}/frontend`: the release's frontend entry and every file, by path relative to the frontend root, with its SHA-256 (lowercase hex) and size in bytes.
+/// `GET /packages/{package}/{version}/frontend`: the release's frontend entry and a page of its files, by path relative to the frontend root, with each SHA-256 (lowercase hex) and size in bytes.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct FrontendDigests {
     pub package: String,
     pub version: String,
     pub entry: String,
-    pub files: Vec<FrontendFileDigest>,
+    pub items: Vec<FrontendFileDigest>,
+    pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -2637,6 +2776,9 @@ pub struct SignUpPublic {
     pub sign_up_invites: bool,
     #[serde(rename = "inviteRequired")]
     pub invite_required: bool,
+    #[serde(rename = "deploymentRequired")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deployment_required: Option<bool>,
     pub cluster: String,
     #[serde(rename = "passkeyTag")]
     pub passkey_tag: String,
@@ -2770,6 +2912,46 @@ pub struct AccountView {
     pub recovery_code: bool,
     #[serde(rename = "recoveryPending")]
     pub recovery_pending: Option<AccountRecoveryPending>,
+    #[serde(rename = "pendingChanges")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_changes: Option<Vec<PendingChange>>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// A change of the account under way, which finishes once `readyAt` passed (`POST /auth/changes/finish`) unless another passkey cancels it (`POST /auth/changes/cancel`): `change` names it (`removePasskey` with `credentialId`, or `recoveryCode`, replaced or removed); `by` is the passkey that started it; times are Unix seconds.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PendingChange {
+    pub change: AccountChange,
+    pub by: String,
+    #[serde(rename = "startedAt")]
+    pub started_at: u64,
+    #[serde(rename = "readyAt")]
+    pub ready_at: u64,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// A change of the account that waits: removing a passkey, or replacing or removing the recovery code.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind")]
+pub enum AccountChange {
+    #[serde(rename = "removePasskey")]
+    RemovePasskey {
+        #[serde(rename = "credentialId")]
+        credential_id: String,
+    },
+    #[serde(rename = "recoveryCode")]
+    RecoveryCode,
+}
+
+/// What a change that may wait answers: the change under way, left out when it applied at once (`{}`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ChangeStarted {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending: Option<PendingChange>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -2778,7 +2960,8 @@ pub struct AccountView {
 /// `GET /auth/activity`: what the account's passkeys did, newest first.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ActivityList {
-    pub activity: Vec<ActivityView>,
+    pub items: Vec<ActivityView>,
+    pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -2790,6 +2973,16 @@ pub enum ActivityViewKind {
     SignIn,
     /// `approval`.
     Approval,
+    /// `passkeyAdded`.
+    PasskeyAdded,
+    /// `changeStarted`.
+    ChangeStarted,
+    /// `changeCancelled`.
+    ChangeCancelled,
+    /// `changeApplied`.
+    ChangeApplied,
+    /// `recoveryStarted`.
+    RecoveryStarted,
     /// A value this client does not know yet.
     Other(String),
 }
@@ -2801,6 +2994,11 @@ impl ActivityViewKind {
         match self {
             Self::SignIn => "signIn",
             Self::Approval => "approval",
+            Self::PasskeyAdded => "passkeyAdded",
+            Self::ChangeStarted => "changeStarted",
+            Self::ChangeCancelled => "changeCancelled",
+            Self::ChangeApplied => "changeApplied",
+            Self::RecoveryStarted => "recoveryStarted",
             Self::Other(s) => s,
         }
     }
@@ -2817,12 +3015,17 @@ impl<'de> Deserialize<'de> for ActivityViewKind {
         Ok(match String::deserialize(d)?.as_str() {
             "signIn" => Self::SignIn,
             "approval" => Self::Approval,
+            "passkeyAdded" => Self::PasskeyAdded,
+            "changeStarted" => Self::ChangeStarted,
+            "changeCancelled" => Self::ChangeCancelled,
+            "changeApplied" => Self::ChangeApplied,
+            "recoveryStarted" => Self::RecoveryStarted,
             other => Self::Other(other.to_owned()),
         })
     }
 }
 
-/// One activity entry: a sign-in (its package and origin) or an approval (its method and subject), every key present, those its kind does not have `null`.
+/// One activity entry: a sign-in (its package and origin), an approval (its method and subject) or, from cluster version 1.0.2, a change to the account's security: `passkeyAdded` (`credentialId`, the passkey added; `passkey` approved it), `changeStarted` (`change`, `readyAt`), `changeCancelled` and `changeApplied` (`change`; for one that waited, `passkey` is the one that started it), `recoveryStarted` (`readyAt`; `passkey` is the one it would add). Every key present, those its kind does not have `null`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ActivityView {
     pub at: u64,
@@ -2832,6 +3035,11 @@ pub struct ActivityView {
     pub origin: Option<String>,
     pub method: Option<String>,
     pub subject: Option<String>,
+    #[serde(rename = "credentialId")]
+    pub credential_id: Option<String>,
+    pub change: Option<AccountChange>,
+    #[serde(rename = "readyAt")]
+    pub ready_at: Option<u64>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -2840,7 +3048,8 @@ pub struct ActivityView {
 /// `GET /auth/aliases`: the account's names for apps.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AliasList {
-    pub aliases: BTreeMap<String, String>,
+    pub items: Vec<AliasView>,
+    pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -2860,7 +3069,8 @@ pub struct AliasView {
 /// `GET /auth/apikeys`: the account's keys, never a key itself.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ApiKeyList {
-    pub keys: Vec<ApiKey>,
+    pub items: Vec<ApiKey>,
+    pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -2911,19 +3121,22 @@ pub struct PasskeyChallenge {
     pub extra: Map<String, Value>,
 }
 
-/// `POST /auth/recovery`: the account's recovery code, shown once.
+/// `POST /auth/recovery`: the account's recovery code, shown once; `pending` is the replacement under way when it waits (the code works once it finishes), left out when the code works now.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RecoveryCode {
     pub code: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending: Option<PendingChange>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
 
-/// `GET /auth/sessions`: the account's live sessions, latest active first.
+/// `GET /auth/sessions`: the account's live sessions, newest opened first.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SessionList {
-    pub sessions: Vec<SessionView>,
+    pub items: Vec<SessionView>,
+    pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -3012,8 +3225,8 @@ impl<'de> Deserialize<'de> for AppTeamListMode {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AppTeamList {
     pub mode: AppTeamListMode,
-    #[serde(rename = "appTeams")]
-    pub app_teams: Vec<AppTeamRow>,
+    pub items: Vec<AppTeamRow>,
+    pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -3168,13 +3381,14 @@ impl<'de> Deserialize<'de> for DeployerListDeployers {
     }
 }
 
-/// `GET /deployers`: the cluster's deployment rules, its owner and every grant.
+/// `GET /deployers`: the cluster's deployment rules, its owner and a page of its grants.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DeployerList {
     pub deployments: DeployerListDeployments,
     pub deployers: DeployerListDeployers,
     pub owner: Option<Deployer>,
-    pub grants: Vec<DeployerGrantView>,
+    pub items: Vec<DeployerGrantView>,
+    pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -3239,6 +3453,8 @@ pub struct DeploymentAccepted {
     pub from: Deployer,
     #[serde(rename = "secretsDropped")]
     pub secrets_dropped: Vec<String>,
+    #[serde(rename = "gateDropped")]
+    pub gate_dropped: bool,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -3322,7 +3538,8 @@ pub struct DeploymentListOfferedItem {
 /// `GET /deployments`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DeploymentList {
-    pub deployments: Vec<Deployment>,
+    pub items: Vec<Deployment>,
+    pub next: Option<String>,
     pub offered: Vec<DeploymentListOfferedItem>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
@@ -3333,7 +3550,8 @@ pub struct DeploymentList {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DeploymentOrgs {
     pub deployment: String,
-    pub orgs: Vec<DeploymentCustomer>,
+    pub items: Vec<DeploymentCustomer>,
+    pub next: Option<String>,
     #[serde(rename = "outsideOrgs")]
     pub outside_orgs: u64,
     /// The fields this client does not name, as the node sent them.
@@ -3393,7 +3611,8 @@ pub struct EgressSet {
 /// `GET /orgs/{org}/invites`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct InviteList {
-    pub invites: Vec<InviteView>,
+    pub items: Vec<InviteView>,
+    pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -3435,7 +3654,8 @@ pub struct OrgDeleted {
 pub struct MemberSecurityList {
     #[serde(rename = "orgId")]
     pub org_id: String,
-    pub members: Vec<MemberSecurity>,
+    pub items: Vec<MemberSecurity>,
+    pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -3470,7 +3690,7 @@ pub struct OrgSettingsSet {
 pub struct OrgUpdates {
     pub org: String,
     pub policy: UpgradePolicy,
-    pub updates: Vec<Value>,
+    pub items: Vec<Value>,
     pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
@@ -3493,7 +3713,7 @@ pub struct OrgUsage {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /deployments/{id}`, public: its name, whose it is, and what it offers.
+/// `GET /deployments/{id}`, public: its name, whose it is, what it offers, and who may sign up through it (`signUp`: its setting's policy; `none` under the cluster's `deployments` policy when it set none; left out when the cluster's policy alone judges sign-ups through it, and by nodes from before sign-up through a deployment).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PublicDeployment {
     pub id: String,
@@ -3501,6 +3721,9 @@ pub struct PublicDeployment {
     pub name: String,
     pub owner: DeploymentOwner,
     pub apps: Vec<PublicDeploymentApp>,
+    #[serde(rename = "signUp")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_up: Option<DeploymentSignUpPolicy>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -4177,7 +4400,7 @@ pub struct InitFailed {
     pub error: Value,
 }
 
-/// `details` of a `409 RECOVERY_NOT_READY`: when the recovery may finish (Unix seconds).
+/// `details` of a `409 RECOVERY_NOT_READY` or `409 CHANGE_NOT_READY`: when the recovery or the change may finish (Unix seconds).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RecoveryNotReady {
     #[serde(rename = "readyAt")]
@@ -4190,7 +4413,7 @@ pub struct UploadPosition {
     pub next: u64,
 }
 
-/// `details` of a `503 TIMEOUT`, `503 FILES_UNAVAILABLE`, `503 BYTES_UNAVAILABLE`, `429 TOO_MANY_BODIES` or a `429 RATE_LIMITED` that carries `Retry-After`: the seconds to wait before sending the same request (with the same idempotency key) again.
+/// `details` of a `503 TIMEOUT`, `503 FILES_UNAVAILABLE`, `503 BYTES_UNAVAILABLE`, `503 ORIGIN_PROOF_UNAVAILABLE`, `429 TOO_MANY_BODIES` or a `429 RATE_LIMITED` that carries `Retry-After`: the seconds to wait before sending the same request (with the same idempotency key) again.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RetryAfter {
     #[serde(rename = "retryAfter")]
@@ -4203,18 +4426,6 @@ pub struct ServiceRefused {
     pub service: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compute: Option<bool>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct SealedRefusalError {
-    pub code: String,
-    pub message: String,
-}
-
-/// The sealed channel's own refusal, outside the envelope and in the clear: not an `Error`. `busy` (`503`, with `Retry-After: 1`): too many sealed requests or sessions at once, send it again; `resent_request_may_have_run` (`409`): a resend after `unknown_session` whose original request this node may already have run, so it is not run again; the other codes (`400`, `malformed` and the like) say the envelope could not be opened.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct SealedRefusal {
-    pub error: SealedRefusalError,
 }
 
 pub use crate::attest::Receipt;
@@ -4412,11 +4623,13 @@ pub enum Deployer {
     Org { org: String },
 }
 
-/// The cluster's sign-up policy.
+/// The cluster's sign-up policy. `deployments`: a sign-up through a deployment whose own setting admits it, or with an invite.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum SignUp {
     /// `open`.
     Open,
+    /// `deployments`.
+    Deployments,
     /// `invite`.
     Invite,
     /// `closed`.
@@ -4431,6 +4644,7 @@ impl SignUp {
     pub fn as_str(&self) -> &str {
         match self {
             Self::Open => "open",
+            Self::Deployments => "deployments",
             Self::Invite => "invite",
             Self::Closed => "closed",
             Self::Other(s) => s,
@@ -4448,6 +4662,7 @@ impl<'de> Deserialize<'de> for SignUp {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         Ok(match String::deserialize(d)?.as_str() {
             "open" => Self::Open,
+            "deployments" => Self::Deployments,
             "invite" => Self::Invite,
             "closed" => Self::Closed,
             other => Self::Other(other.to_owned()),
@@ -4455,7 +4670,69 @@ impl<'de> Deserialize<'de> for SignUp {
     }
 }
 
-/// A page of a list: `next` is the `after` of the next page, `null` on the last.
+/// Who may sign up through a deployment: `open` anyone, within its allowance and total; `none` no one, existing accounts only.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum DeploymentSignUpPolicy {
+    /// `open`.
+    Open,
+    /// `none`.
+    None,
+    /// A value this client does not know yet.
+    Other(String),
+}
+
+impl DeploymentSignUpPolicy {
+    /// The value on the wire.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Open => "open",
+            Self::None => "none",
+            Self::Other(s) => s,
+        }
+    }
+}
+
+impl Serialize for DeploymentSignUpPolicy {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for DeploymentSignUpPolicy {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(match String::deserialize(d)?.as_str() {
+            "open" => Self::Open,
+            "none" => Self::None,
+            other => Self::Other(other.to_owned()),
+        })
+    }
+}
+
+/// A deployment's sign-up setting: its policy, the accounts a minute it takes in the cluster (`perMinute`, whatever its node count) and the accounts it takes in all (`total`). A deployment that never set one has none: under the cluster's `deployments` policy it takes no sign-ups (a deployment opts in), under any other the cluster's policy alone judges sign-ups through it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DeploymentSignUp {
+    pub policy: DeploymentSignUpPolicy,
+    #[serde(rename = "perMinute")]
+    pub per_minute: u64,
+    pub total: u64,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// What `SetDeploymentSignUp` answers: the setting now in force.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DeploymentSignUpSet {
+    pub deployment: String,
+    #[serde(rename = "signUp")]
+    pub sign_up: DeploymentSignUp,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// A page of a list: `next` is the `cursor` of the next page, `null` on the last.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Page {
     pub next: Option<String>,
@@ -4569,7 +4846,7 @@ impl<'de> Deserialize<'de> for NodeRole {
     }
 }
 
-/// A registered node: its id, address, zone, role and (a job node's) compute pool, absent for none.
+/// A registered node: its id, address, zone, role and (a job node's) compute pool, absent for none, and the runs a job node reported taking at once (absent until the leader admitted it).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NodeRecord {
     pub id: u64,
@@ -4578,6 +4855,8 @@ pub struct NodeRecord {
     pub role: NodeRole,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pool: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slots: Option<u64>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -4634,7 +4913,7 @@ pub struct Quotas {
     pub extra: Map<String, Value>,
 }
 
-/// One payer's limits in place of the cluster's; a limit left out is the cluster's.
+/// One payer's limits in place of the cluster's; a limit left out is the cluster's. `maxOrgs`, read for an `account:{id}` payer, is the organizations that account owns, in place of `maxOrgsPerAccount`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct OrgQuotas {
     #[serde(rename = "maxConcurrentRuns")]
@@ -4647,6 +4926,9 @@ pub struct OrgQuotas {
     #[serde(rename = "maxFileBytes")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_file_bytes: Option<u64>,
+    #[serde(rename = "maxOrgs")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_orgs: Option<u64>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -4891,7 +5173,7 @@ pub struct UnitMember {
     pub extra: Map<String, Value>,
 }
 
-/// Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher. `bytesEgress`: the part moves into a release of `package` declaring `bytes.egress` from one that does not, so its views may stream bytes to callers outside the organization once the owner turns that on.
+/// Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `movesLineage`: a pinned part moves to a release of another package (`toPackage`, signed by `toSigner`) from `fromPackage` (signed by `fromSigner`), so its pin follows the new package from then on. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher. `bytesEgress`: the part moves into a release of `package` declaring `bytes.egress` from one that does not, so its views may stream bytes to callers outside the organization once the owner turns that on.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "code")]
 pub enum UpdateReason {
@@ -4938,6 +5220,18 @@ pub enum UpdateReason {
     PinsLineage {
         package: String,
         member: Option<String>,
+    },
+    #[serde(rename = "movesLineage")]
+    MovesLineage {
+        #[serde(rename = "toSigner")]
+        to_signer: String,
+        member: Option<String>,
+        #[serde(rename = "fromPackage")]
+        from_package: String,
+        #[serde(rename = "fromSigner")]
+        from_signer: String,
+        #[serde(rename = "toPackage")]
+        to_package: String,
     },
     #[serde(rename = "bytesEgress")]
     BytesEgress {
@@ -5142,10 +5436,11 @@ pub struct OutboundAuditEntry {
     pub extra: Map<String, Value>,
 }
 
-/// An instance's outbound requests, newest first (`entries`), merged from every replica; `partial`: a replica did not answer, so its runs' requests may be missing.
+/// An instance's outbound requests, newest first (`items`), merged from every replica; `partial`: a replica did not answer, so its runs' requests may be missing.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct OutboundLog {
-    pub entries: Vec<OutboundAuditEntry>,
+    pub items: Vec<OutboundAuditEntry>,
+    pub next: Option<String>,
     pub partial: bool,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
@@ -5558,7 +5853,7 @@ pub struct PackageOrigin {
     pub extra: Map<String, Value>,
 }
 
-/// The sign-up policy and what it implies: whether organization invites and cluster sign-up invites admit a new account, and whether one is required.
+/// The sign-up policy and what it implies: whether organization invites and cluster sign-up invites admit a new account, and whether one is required. `deploymentRequired` (`deployments` only, left out otherwise): a sign-up names a deployment whose sign-up setting admits it (`register/begin { deployment }`), or carries an invite.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SignUpState {
     pub policy: SignUp,
@@ -5568,6 +5863,9 @@ pub struct SignUpState {
     pub sign_up_invites: bool,
     #[serde(rename = "inviteRequired")]
     pub invite_required: bool,
+    #[serde(rename = "deploymentRequired")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deployment_required: Option<bool>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -5593,11 +5891,30 @@ pub struct OutboundApproved {
     pub extra: Map<String, Value>,
 }
 
-/// The packages the operator manages, by name, with the signer (`did:key`) it manages each as.
+/// What `POST /ops/managed-packages` answers: the packages the operator manages, by name, with the signer (`did:key`) it manages each as.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ManagedPackages {
     #[serde(rename = "managedPackages")]
     pub managed_packages: BTreeMap<String, String>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ManagedPackageListItemsItem {
+    pub package: String,
+    pub signer: String,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `GET /ops/managed-packages`: a page of the packages the operator manages, by name, with the signer (`did:key`) it manages each as.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ManagedPackageList {
+    pub items: Vec<ManagedPackageListItemsItem>,
+    pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -5670,6 +5987,96 @@ pub struct UpgradeRun {
     pub finished: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub targets: Option<BTreeMap<String, UpgradeRunTargetsValue>>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum UpgradeRunPageItemsItemStatus {
+    /// `pending`.
+    Pending,
+    /// `done`.
+    Done,
+    /// `failed`.
+    Failed,
+    /// A value this client does not know yet.
+    Other(String),
+}
+
+impl UpgradeRunPageItemsItemStatus {
+    /// The value on the wire.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Pending => "pending",
+            Self::Done => "done",
+            Self::Failed => "failed",
+            Self::Other(s) => s,
+        }
+    }
+}
+
+impl Serialize for UpgradeRunPageItemsItemStatus {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for UpgradeRunPageItemsItemStatus {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(match String::deserialize(d)?.as_str() {
+            "pending" => Self::Pending,
+            "done" => Self::Done,
+            "failed" => Self::Failed,
+            other => Self::Other(other.to_owned()),
+        })
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct UpgradeRunPageItemsItemTarget {
+    pub package: String,
+    pub version: String,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UpgradeRunPageItemsItem {
+    pub app: String,
+    pub status: UpgradeRunPageItemsItemStatus,
+    /// Free-form JSON: its shape is not this API's (see the description around it for whose it is).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::route::present"
+    )]
+    pub error: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<UpgradeRunPageItemsItemTarget>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// An organization-wide upgrade run: its terms, and a page of the apps it targets by app id, each `pending`, `done` or `failed` (with its `error`), and in a unit's run the `target` release of its own; `next` is the `cursor` of the next page (`null` on the last).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct UpgradeRunPage {
+    #[serde(rename = "runId")]
+    pub run_id: String,
+    pub package: String,
+    pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<String>,
+    pub cascade: bool,
+    pub by: String,
+    #[serde(rename = "startedAt")]
+    pub started_at: u64,
+    pub finished: bool,
+    pub items: Vec<UpgradeRunPageItemsItem>,
+    pub next: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -5955,8 +6362,40 @@ pub struct Upgrade {
     pub extra: Map<String, Value>,
 }
 
+/// A package and a page of the releases of it the caller may see, oldest first by version; `latest` is the newest of all of those, `next` the `cursor` of the next page (`null` on the last). A release's `visibility`: `public` (everyone here uses it; a release the operator installed, the cluster's catalog, is always), `private` (members of the organizations it was installed for; none: the accounts that installed it), absent for one recorded before the node kept it. `orgs`: of a private release's organizations, only those the caller is a member of.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Package {
+    pub package: String,
+    #[serde(rename = "signerId")]
+    pub signer_id: String,
+    pub owner: String,
+    pub latest: String,
+    pub items: Vec<PackageRelease>,
+    pub next: Option<String>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// A package in the list: the newest release the caller sees (`latestRelease`, which is `latest`) and how many releases they see (`versionCount`); `GET /packages/{package}` pages them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PackageSummary {
+    pub package: String,
+    #[serde(rename = "signerId")]
+    pub signer_id: String,
+    pub owner: String,
+    pub latest: String,
+    #[serde(rename = "latestRelease")]
+    pub latest_release: PackageRelease,
+    #[serde(rename = "versionCount")]
+    pub version_count: u64,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum PackageVersionsItemSource {
+pub enum PackageReleaseSource {
     /// `registry`.
     Registry,
     /// `upload`.
@@ -5965,7 +6404,7 @@ pub enum PackageVersionsItemSource {
     Other(String),
 }
 
-impl PackageVersionsItemSource {
+impl PackageReleaseSource {
     /// The value on the wire.
     #[must_use]
     pub fn as_str(&self) -> &str {
@@ -5977,13 +6416,13 @@ impl PackageVersionsItemSource {
     }
 }
 
-impl Serialize for PackageVersionsItemSource {
+impl Serialize for PackageReleaseSource {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         s.serialize_str(self.as_str())
     }
 }
 
-impl<'de> Deserialize<'de> for PackageVersionsItemSource {
+impl<'de> Deserialize<'de> for PackageReleaseSource {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         Ok(match String::deserialize(d)?.as_str() {
             "registry" => Self::Registry,
@@ -5994,7 +6433,7 @@ impl<'de> Deserialize<'de> for PackageVersionsItemSource {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum PackageVersionsItemComponents {
+pub enum PackageReleaseComponents {
     /// `app`.
     App,
     /// `computeOnly`.
@@ -6003,7 +6442,7 @@ pub enum PackageVersionsItemComponents {
     Other(String),
 }
 
-impl PackageVersionsItemComponents {
+impl PackageReleaseComponents {
     /// The value on the wire.
     #[must_use]
     pub fn as_str(&self) -> &str {
@@ -6015,13 +6454,13 @@ impl PackageVersionsItemComponents {
     }
 }
 
-impl Serialize for PackageVersionsItemComponents {
+impl Serialize for PackageReleaseComponents {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         s.serialize_str(self.as_str())
     }
 }
 
-impl<'de> Deserialize<'de> for PackageVersionsItemComponents {
+impl<'de> Deserialize<'de> for PackageReleaseComponents {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         Ok(match String::deserialize(d)?.as_str() {
             "app" => Self::App,
@@ -6032,7 +6471,7 @@ impl<'de> Deserialize<'de> for PackageVersionsItemComponents {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum PackageVersionsItemVisibility {
+pub enum PackageReleaseVisibility {
     /// `public`.
     Public,
     /// `private`.
@@ -6041,7 +6480,7 @@ pub enum PackageVersionsItemVisibility {
     Other(String),
 }
 
-impl PackageVersionsItemVisibility {
+impl PackageReleaseVisibility {
     /// The value on the wire.
     #[must_use]
     pub fn as_str(&self) -> &str {
@@ -6053,13 +6492,13 @@ impl PackageVersionsItemVisibility {
     }
 }
 
-impl Serialize for PackageVersionsItemVisibility {
+impl Serialize for PackageReleaseVisibility {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         s.serialize_str(self.as_str())
     }
 }
 
-impl<'de> Deserialize<'de> for PackageVersionsItemVisibility {
+impl<'de> Deserialize<'de> for PackageReleaseVisibility {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         Ok(match String::deserialize(d)?.as_str() {
             "public" => Self::Public,
@@ -6070,7 +6509,7 @@ impl<'de> Deserialize<'de> for PackageVersionsItemVisibility {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct PackageVersionsItemOrgsItem {
+pub struct PackageReleaseOrgsItem {
     #[serde(rename = "orgId")]
     pub org_id: String,
     pub name: String,
@@ -6079,14 +6518,15 @@ pub struct PackageVersionsItemOrgsItem {
     pub extra: Map<String, Value>,
 }
 
+/// One release of a package the caller sees.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct PackageVersionsItem {
+pub struct PackageRelease {
     pub version: String,
     pub mpk: String,
     pub size: u64,
-    pub source: PackageVersionsItemSource,
+    pub source: PackageReleaseSource,
     pub services: BTreeMap<String, String>,
-    pub components: PackageVersionsItemComponents,
+    pub components: PackageReleaseComponents,
     /// Free-form JSON: its shape is not this API's (see the description around it for whose it is).
     pub metadata: Value,
     pub outbound: Vec<String>,
@@ -6095,23 +6535,8 @@ pub struct PackageVersionsItem {
     #[serde(rename = "installedAt")]
     pub installed_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub visibility: Option<PackageVersionsItemVisibility>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub orgs: Option<Vec<PackageVersionsItemOrgsItem>>,
-    /// The fields this client does not name, as the node sent them.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
-}
-
-/// A package and the releases of it the caller may see, oldest first; `latest` is the newest of those. A release's `visibility`: `public` (everyone here uses it; a release the operator installed, the cluster's catalog, is always), `private` (members of the organizations it was installed for; none: the accounts that installed it), absent for one recorded before the node kept it. `orgs`: of a private release's organizations, only those the caller is a member of.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Package {
-    pub package: String,
-    #[serde(rename = "signerId")]
-    pub signer_id: String,
-    pub owner: String,
-    pub latest: String,
-    pub versions: Vec<PackageVersionsItem>,
+    pub visibility: Option<PackageReleaseVisibility>,
+    pub orgs: Vec<PackageReleaseOrgsItem>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -6359,20 +6784,12 @@ pub struct Org {
         with = "crate::route::present"
     )]
     pub new_work_stopped: Option<Option<OrgNewWorkStopped>>,
-    #[serde(rename = "nextTeamsAfter")]
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         with = "crate::route::present"
     )]
-    pub next_teams_after: Option<Option<String>>,
-    #[serde(rename = "nextMembersAfter")]
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        with = "crate::route::present"
-    )]
-    pub next_members_after: Option<Option<String>>,
+    pub next: Option<Option<String>>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -6468,7 +6885,7 @@ pub struct DeploymentTransferred {
     pub extra: Map<String, Value>,
 }
 
-/// A deployment as its managers list it. `host` is its frontend host, `null` on a node with no apps domain; times are RFC 3339. `transfer`: the offer of it to another owner waiting for acceptance (`expiresAt`: 7 days after `offeredAt`), else `null`; `transferred`: whom it came from at its last hand-over, else `null`.
+/// A deployment as its managers list it. `host` is its frontend host, `null` on a node with no apps domain; times are RFC 3339. `transfer`: the offer of it to another owner waiting for acceptance (`expiresAt`: 7 days after `offeredAt`), else `null`; `transferred`: whom it came from at its last hand-over, else `null`. `signUp`: who may sign up through it, left out until its managers set it (then under the cluster's `deployments` policy it takes no sign-ups, under any other the cluster's policy alone judges them); `signedUp` the accounts made through it so far without an invite, which its total counts. Both are left out by nodes from before sign-up through a deployment.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Deployment {
     pub id: String,
@@ -6482,6 +6899,12 @@ pub struct Deployment {
     pub created_at: String,
     pub transfer: Option<DeploymentTransfer>,
     pub transferred: Option<DeploymentTransferred>,
+    #[serde(rename = "signUp")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_up: Option<DeploymentSignUp>,
+    #[serde(rename = "signedUp")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed_up: Option<u64>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -7048,7 +7471,7 @@ pub struct DeploymentRecordTransferred {
     pub extra: Map<String, Value>,
 }
 
-/// A deployment as the directory records it: the release it offers by app name (`addedAt` Unix seconds), who created it and when (Unix seconds).
+/// A deployment as the directory records it: the release it offers by app name (`addedAt` Unix seconds), who created it and when (Unix seconds), and its sign-up setting once its managers set one (`signUp`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DeploymentRecord {
     pub id: String,
@@ -7063,6 +7486,9 @@ pub struct DeploymentRecord {
     pub transfer: Option<DeploymentRecordTransfer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transferred: Option<DeploymentRecordTransferred>,
+    #[serde(rename = "signUp")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_up: Option<DeploymentSignUp>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -7128,7 +7554,7 @@ pub struct ConfirmOnly {
     pub confirm: Option<Confirm>,
 }
 
-/// The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
+/// The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct QuotaChanges {
@@ -7230,6 +7656,13 @@ pub struct QuotaChanges {
         with = "crate::route::present"
     )]
     pub max_file_bytes: Option<Option<u64>>,
+    #[serde(rename = "maxOrgs")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::route::present"
+    )]
+    pub max_orgs: Option<Option<u64>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -7370,6 +7803,9 @@ pub struct AppUpgradeRequest {
     pub version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service: Option<String>,
+    #[serde(rename = "moveLineage")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub move_lineage: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub migrate: Option<String>,
 }
@@ -8122,6 +8558,63 @@ pub enum ConsentPageCreateRequest {
     },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum AccountPageCreateRequestMode {
+    /// `signUp`.
+    SignUp,
+    /// `signIn`.
+    SignIn,
+    /// A value this client does not know yet.
+    Other(String),
+}
+
+impl AccountPageCreateRequestMode {
+    /// The value on the wire.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::SignUp => "signUp",
+            Self::SignIn => "signIn",
+            Self::Other(s) => s,
+        }
+    }
+}
+
+impl Serialize for AccountPageCreateRequestMode {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for AccountPageCreateRequestMode {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(match String::deserialize(d)?.as_str() {
+            "signUp" => Self::SignUp,
+            "signIn" => Self::SignIn,
+            other => Self::Other(other.to_owned()),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountPageCreateRequest {
+    pub package: String,
+    #[serde(rename = "returnTo")]
+    pub return_to: String,
+    #[serde(rename = "holderKey")]
+    pub holder_key: String,
+    #[serde(rename = "sealKey")]
+    pub seal_key: String,
+    pub mode: AccountPageCreateRequestMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invite: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deployment: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct OpsRestoreRequestRecovery {
     pub file: String,
@@ -8220,19 +8713,19 @@ pub struct OpsPricesSetRequestTable {
     pub egress_gib: u64,
 }
 
-/// The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
+/// The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OpsQuotasSetRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub org: Option<String>,
-    #[serde(rename = "maxFileBytes")]
+    #[serde(rename = "maxOrgs")]
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         with = "crate::route::present"
     )]
-    pub max_file_bytes: Option<Option<u64>>,
+    pub max_orgs: Option<Option<u64>>,
     /// Free-form JSON: its shape is not this API's (see the description around it for whose it is).
     #[serde(
         default,
@@ -8319,6 +8812,13 @@ pub struct OpsQuotasSetRequest {
         with = "crate::route::present"
     )]
     pub compute_fuel: Option<Option<String>>,
+    #[serde(rename = "maxFileBytes")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::route::present"
+    )]
+    pub max_file_bytes: Option<Option<u64>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

@@ -5,9 +5,10 @@ from __future__ import annotations
 import json
 import time
 
-from upgrade_deep import (DeepCase, anyone, check, decisions, eq, fixture, install, kv_wasm, people, person,
+from rv2 import items
+from upgrade_deep import (DeepCase, anyone, check, decisions, eq, fixture, install, kv_wasm, ops, people, person,
                           refused, same_decisions)
-from upgrade_deep import not_covered
+from upgrade_deep import not_covered, until
 from upgrade_path import case
 
 
@@ -76,7 +77,7 @@ class Sessions(DeepCase):
         other = sam.home / "other"
         w.fleet.cli(n[1 % len(n)], "login", "--dev-passkey", str(sam.passkey), home=other)
         gone = json.loads((other / "meroctl" / "sessions.json").read_text())[w.fleet.url(n[1 % len(n)])]
-        listed = sam.http("GET", "auth/sessions", token=_tok(gone, "session_token"))["sessions"]
+        listed = items(sam.http("GET", "auth/sessions", token=_tok(gone, "session_token")), "sessions")
         revoked = next(x["session"] for x in listed if x.get("current"))
         sam.raw("delete", f"auth/sessions/{revoked}")
         lou_session = lou.session(n[0])
@@ -103,7 +104,7 @@ class Sessions(DeepCase):
             refused("UNAUTHENTICATED", lambda n=n: sam.http(
                 "POST", "auth/refresh", {"refreshToken": _tok(s["lou"], "refresh_token")}, node=n),
                 f"a refresh token from before logout --all on node {n}")
-        live = {x["session"] for x in sam.get("auth/sessions")["sessions"]}
+        live = {x["session"] for x in items(sam.get("auth/sessions"), "sessions")}
         check(s["revoked"] not in live, "the revoked session is listed again")
 
     def exercise(self, w, s):
@@ -112,8 +113,8 @@ class Sessions(DeepCase):
         home = sam.home / "on-new"
         w.fleet.cli(n, "login", "--dev-passkey", str(sam.passkey), home=home)
         mine = json.loads((home / "meroctl" / "sessions.json").read_text())[w.fleet.url(n)]
-        sid = next(x["session"] for x in sam.http("GET", "auth/sessions", token=_tok(mine, "session_token"),
-                                                  node=n)["sessions"] if x.get("current"))
+        sid = next(x["session"] for x in items(sam.http("GET", "auth/sessions", token=_tok(mine, "session_token"),
+                                                            node=n), "sessions") if x.get("current"))
         sam.raw("delete", f"auth/sessions/{sid}", node=w.members()[0])
         refused("UNAUTHENTICATED", lambda: sam.http("GET", "auth/me", token=_tok(mine, "session_token"), node=n),
                 "a session revoked on the new release", retry_for=5)
@@ -132,13 +133,13 @@ class Activity(DeepCase):
         ann.cli("account", "api-key", "create", "--label", "ci", "--dev-passkey", str(ann.passkey))
         app = ann.deploy(kv_wasm(w), "activity")
         ann.cli("call", "--instance", app, "clear", "--dev-passkey", str(ann.passkey))
-        log = ann.get("auth/activity")["activity"]
+        log = items(ann.get("auth/activity"), "activity")
         kinds = {e["kind"] for e in log}
         check({"approval", "signIn"} <= kinds, f"activity kinds {kinds}: {log}")
         return {"log": log}
 
     def check(self, w, s):
-        log = person(w, "ann").get("auth/activity")["activity"]
+        log = items(person(w, "ann").get("auth/activity"), "activity")
         have = {json.dumps(e, sort_keys=True) for e in log}
         lost = [e for e in s["log"] if json.dumps(e, sort_keys=True) not in have]
         # A sign-in with the passkey of the newest entry, itself a sign-in, moves that entry's time instead of
@@ -152,12 +153,12 @@ class Activity(DeepCase):
 
     def exercise(self, w, s):
         ann = person(w, "ann")
-        before = ann.get("auth/activity")["activity"]
+        before = items(ann.get("auth/activity"), "activity")
         # An approval, then a sign-in (a sign-in right after another of the same passkey
         # only moves that entry's time).
         ann.cli("account", "api-key", "create", "--label", "on-new", "--dev-passkey", str(ann.passkey))
         ann.sign_in(w.members()[0])
-        after = ann.get("auth/activity")["activity"]
+        after = items(ann.get("auth/activity"), "activity")
         eq([e["kind"] for e in after[:2]], ["signIn", "approval"], "the newest activity on the new release")
         eq(len(after), len(before) + 2, "activity entries after an approval and a sign-in on the new release")
 
@@ -194,8 +195,54 @@ class RecoveryCode(DeepCase):
                 check(begun.get("challengeId"), f"recovery/begin on node {n}: {begun}")
 
     def exercise(self, w, s):
-        person(w, "rita").raw("delete", "auth/recovery")
-        s["removed"] = True
+        gone = person(w, "rita").raw("delete", "auth/recovery")
+        # From cluster version 1.0.2 a removal waits a day (`pending`): the code works until then.
+        s["removed"] = not (isinstance(gone, dict) and gone.get("pending"))
+        self.check(w, s)
+
+
+def _version(v):
+    return tuple(int(x) for x in v.split("-")[0].split("."))
+
+
+@case
+class ChangesThatWait(DeepCase):
+    name = "account-changes-that-wait"
+    since = "1.0.2"
+    area = "Accounts"
+    seeds = ("once the cluster version 1.0.2 is logged: a passkey added and used to remove the account's first "
+             "one, and the recovery code replaced, both waiting their day")
+    verifies = ("`/auth/me` lists both changes under way and keeps both passkeys and the old code; "
+                "`/auth/activity` lists each change; on the new release the first passkey cancels the code change, "
+                "which leaves the removal alone")
+
+    def populate(self, w):
+        until("the cluster version that brings the waits is logged",
+              lambda: check(_version(ops(w, "GET", "ops/placement")["clusterVersion"] or "0.0.0") >= (1, 0, 2),
+                            "cluster version below 1.0.2"), timeout=120)
+        wes = person(w, "wes")
+        first = wes.get("auth/me")["passkeys"][0]["id"]
+        laptop = wes.home / "waits-laptop.json"
+        wes.cli("account", "device", "add", "--dev-passkey", str(laptop), "--approve-with", str(wes.passkey))
+        wes.cli("account", "device", "revoke", first, "--dev-passkey", str(laptop))
+        wes.raw("post", "auth/recovery", {})
+        replaced = wes.raw("post", "auth/recovery", {})
+        check(replaced.get("pending"), f"the second code waits: {replaced}")
+        return {"first": first, "kinds": ["removePasskey", "recoveryCode"]}
+
+    def check(self, w, s):
+        wes = person(w, "wes")
+        me = wes.get("auth/me")
+        eq(sorted(c["change"]["kind"] for c in me.get("pendingChanges", [])), sorted(s["kinds"]), "the changes under way")
+        check(any(p["id"] == s["first"] for p in me["passkeys"]), "the first passkey stays until the removal finishes")
+        eq(me["recoveryCode"], True, "recoveryCode")
+        kinds = {a["kind"] for a in items(wes.get("auth/activity"), "activity")}
+        check({"passkeyAdded", "changeStarted"} <= kinds, f"activity: {kinds}")
+
+    def exercise(self, w, s):
+        wes = person(w, "wes")
+        wes.raw("post", "auth/changes/cancel", {"change": {"kind": "recoveryCode"}})
+        s["kinds"] = ["removePasskey"]
         self.check(w, s)
 
 
@@ -224,7 +271,7 @@ class ApiKeys(DeepCase):
         kim.raw("delete", f"auth/apikeys/{keys['revoked']['keyId']}")
         kim.raw("put", "auth/aliases/main", {"app": a})
         s = {"a": a, "b": b, "keys": {k: v["key"] for k, v in keys.items()},
-             "ids": sorted(x["keyId"] for x in kim.get("auth/apikeys")["keys"])}
+             "ids": sorted(x["keyId"] for x in items(kim.get("auth/apikeys"), "keys"))}
         s["decisions"] = self._decide(w, s)
         return s
 
@@ -250,7 +297,7 @@ class ApiKeys(DeepCase):
     def check(self, w, s):
         kim = person(w, "kim")
         same_decisions(self._decide(w, s), s["decisions"], "API keys")
-        eq(sorted(x["keyId"] for x in kim.get("auth/apikeys")["keys"]), s["ids"], "key ids")
+        eq(sorted(x["keyId"] for x in items(kim.get("auth/apikeys"), "keys")), s["ids"], "key ids")
         eq(kim.get("auth/aliases/main").get("appId"), s["a"], "the alias")
 
     def exercise(self, w, s):
@@ -260,7 +307,7 @@ class ApiKeys(DeepCase):
         eq(kim.result(s["b"], "get", {"key": "k"}, key=made["key"]), "v", "a key made on the new release")
         refused("FORBIDDEN", lambda: kim.call(s["b"], "set", {"key": "k", "value": "x"}, key=made["key"]),
                 "a read-only key made on the new release writes")
-        ttl = next(x["keyId"] for x in kim.get("auth/apikeys")["keys"] if x["label"] == "ttl")
+        ttl = next(x["keyId"] for x in items(kim.get("auth/apikeys"), "keys") if x["label"] == "ttl")
         kim.raw("delete", f"auth/apikeys/{ttl}")
         refused("UNAUTHENTICATED", lambda: kim.view(s["b"], "get", {"key": "k"}, key=s["keys"]["ttl"]),
                 "a key revoked on the new release", retry_for=5)
@@ -368,3 +415,22 @@ not_covered("Accounts", "An account proof naming an organization its owner or an
             "(`POST /auth/account-proof { org }`, a statement with `org`)",
             "a proof is signed on request and never stored or logged, so an upgrade has nothing to carry; "
             "`tests/it/account_proofs.rs` covers it on one build")
+
+not_covered("Accounts", "Signing up or in on the node's account page (`POST /account/requests`, `/account/{id}`): a passkey "
+            "held to no site and a session bound to the asking package and its holder key, sealed to the app's key",
+            "the page's ceremony takes a WebAuthn registration made by a new P-256 passkey on the node's origin and the "
+            "app's P-256 holder and seal keys, which the suite's standard-library Python cannot make; a request lives in "
+            "one node's memory for minutes, and what the page writes is a sign-up's `CreateAccount` or a sign-in's "
+            "`CreateRefresh`, and after a sign-up the recovery code's and second passkey's existing entries, whose stored "
+            "shapes the `account-sessions` case covers. "
+            "`a_passkey_made_on_the_account_page_approves_on_the_consent_page` and "
+            "`the_account_page_offers_a_recovery_code_and_a_second_passkey_after_sign_up` (`consent_page/account_page.rs`) "
+            "cover it on one build")
+
+not_covered("Accounts", "The account screens on the node (`GET /account`, `POST /account/manage/*`): passkeys, the "
+            "recovery code, organizations and apps, and an instance's export, each change approved with a passkey there",
+            "the screens' sign-in is held in one node's memory for minutes and writes nothing; each change writes the "
+            "entry its existing route writes (`RemovePasskey`, `AddPasskey`, `SetAccountRecoveryKey`, an export's log "
+            "row), whose stored shapes the `account-sessions` and export cases cover. "
+            "`the_account_screens_change_what_is_the_persons_with_a_passkey` (`consent_page/account_page.rs`) covers it "
+            "on one build")

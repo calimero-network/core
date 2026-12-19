@@ -12,8 +12,13 @@ from pathlib import Path
 from upgrade_deep import (DeepCase, anyone, check, decision, eq, host, hosts, install, kv_wasm, new_org, ops,
                           ops_text, person, refused, rolled_from, same_read, scrub, signed_ops, snap, subset, until)
 from upgrade_deep import not_covered
-from rv2 import HttpError
+from rv2 import HttpError, items, next_page
 from upgrade_path import case
+
+
+def _keyed(rows, key):
+    """A list route's rows by `key`: a released node answered a map."""
+    return rows if isinstance(rows, dict) else {r[key]: r for r in rows}
 
 
 def _versions(v):
@@ -164,6 +169,41 @@ class OpsState(DeepCase):
               lambda: check(sum(_backup(w, n) for n in w.members()) > 0, "no node wrote a backup"), 60, 2)
 
 
+def _owned(p):
+    return len(p.get("auth/me").get("orgs", []))
+
+
+@case
+class AccountQuotaOverride(DeepCase):
+    name = "account-quota-override"
+    since = "1.0.0-rc.47"
+    area = "Ops"
+    seeds = ("one account's own bound on the organizations it owns (`POST /ops/quotas { org: account:{id}, maxOrgs }`), "
+             "one above what it owns, and an organization made up to it")
+    verifies = ("the override as the operator reads it (`orgs`); one organization past it refused `429 "
+                "QUOTA_EXCEEDED` and none of the account's taken away, on every node of the rolled cluster")
+
+    def populate(self, w):
+        orgo = person(w, "orgo")
+        new_org(orgo, "Orgo One")
+        owned = _owned(orgo)
+        signed_ops(w, "POST", "ops/quotas", {"org": f"account:{orgo.id}", "maxOrgs": owned + 1})
+        new_org(orgo, "Orgo Two")
+        return {"account": orgo.id, "max": owned + 1}
+
+    def check(self, w, s):
+        orgo = person(w, "orgo")
+        eq(ops(w, "GET", "ops/quotas").get("orgs", {}).get(f"account:{s['account']}"), {"maxOrgs": s["max"]},
+           "the account's override")
+        eq(_owned(orgo), s["max"], "the organizations the account owns")
+        refused("QUOTA_EXCEEDED", lambda: new_org(orgo, "Orgo Past"), "an organization past the account's bound")
+        eq(_owned(orgo), s["max"], "the organizations the account owns after the refusal")
+
+    def exercise(self, w, s):
+        # The override stays as set: `ops-state` reads the quotas whole across the roll.
+        self.check(w, s)
+
+
 @case
 class BackupReport(DeepCase):
     name = "ops-backup-report"
@@ -236,12 +276,12 @@ class ControlGroups(DeepCase):
 
 def _ops_groups(w, node):
     """Every control-plane group `node` hosts, `GET /ops/groups` page by page."""
-    groups, after = [], None
+    groups, more = [], None
     while True:
-        page = ops(w, "GET", "ops/groups" + (f"?after={after}" if after else ""), node=node)
-        groups += page["groups"]
-        after = page.get("next")
-        if not after:
+        page = ops(w, "GET", "ops/groups" + (f"?{more}" if more else ""), node=node)
+        groups += items(page, "groups")
+        more = next_page(page, "after")
+        if more is None:
             return groups
 
 
@@ -295,8 +335,9 @@ class OperatorSecrets(DeepCase):
         one = ops(w, "GET", "ops/secrets/API_KEY")
         subset(one, {"name": "API_KEY", "fingerprint": s["fingerprint"], "grants": [OPERATOR_GRANTEE],
                      **OPERATOR_SCOPE}, "the operator's secret")
-        eq(ops(w, "GET", "ops/secrets")["secrets"].get("API_KEY"), one, "the operator's secret, listed")
-        eq(ops(w, "GET", "ops/secrets/API_KEY/grants"), {"grants": [OPERATOR_GRANTEE]}, "its grants")
+        eq(_keyed(items(ops(w, "GET", "ops/secrets"), "secrets"), "name").get("API_KEY"), one,
+           "the operator's secret, listed")
+        eq(items(ops(w, "GET", "ops/secrets/API_KEY/grants"), "grants"), [OPERATOR_GRANTEE], "its grants")
         check("operator-key" not in json.dumps(one), f"an operator secret's value in its answer: {one}")
 
     def exercise(self, w, s):
@@ -330,7 +371,7 @@ class OperatorSecretCeiling(DeepCase):
         eq(one.get("limits"), s["limits"], "the operator's secret's ceiling")
         usage = ops(w, "GET", "ops/secrets/CAPPED_KEY/usage")
         eq(usage.get("limits", {}), s["limits"] or {}, "the ceiling beside its use")
-        eq(sorted(usage["grantees"]), [OPERATOR_GRANTEE], "its grantee's use")
+        eq(sorted(_keyed(items(usage, "grantees"), "grantee")), [OPERATOR_GRANTEE], "its grantee's use")
         eq(sorted(usage["total"]), ["requests", "units"], "its total's use")
         check("capped-key" not in json.dumps([one, usage]), f"an operator secret's value in its answer: {one}")
 
@@ -368,11 +409,13 @@ class ManagedPackages(DeepCase):
     def check(self, w, s):
         moe = person(w, "moe")
         for n in w.members():
-            eq(ops(w, "GET", "ops/managed-packages", node=n), s["managed"], f"the managed packages on node {n}")
+            got = _keyed(items(ops(w, "GET", "ops/managed-packages", node=n), "managedPackages"), "package")
+            eq({"managedPackages": {p: m["signer"] if isinstance(m, dict) else m for p, m in got.items()}},
+               s["managed"], f"the managed packages on node {n}")
         if s["managed"]["managedPackages"]:
             refused("OPERATOR_MANAGED", lambda: moe.raw("post", f"orgs/{s['org']}/outbound", {
                 "package": s["package"], "prefixes": "manifest"}), "an organization's approval of a managed package")
-        eq(ops(w, "GET", "ops/secrets/DEPLOYED_KEY/grants"), {"grants": s["grants"]}, "the deployment's grant")
+        eq(items(ops(w, "GET", "ops/secrets/DEPLOYED_KEY/grants"), "grants"), s["grants"], "the deployment's grant")
 
     def exercise(self, w, s):
         moe = person(w, "moe")

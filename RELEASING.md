@@ -151,8 +151,8 @@ and each cut of it is numbered by CI; the rules above still apply to every title
 ### How a release is cut
 
 - **Version.** The one release of every public crate, `merod` and `meroctl` is `version` under `[workspace.metadata.workspaces]` in the root
-  `Cargo.toml` (`1.0.0-rc.45` at the time of writing). Only its `X.Y.Z` names the
-  release; a candidate suffix the commit still carries (`-rc.45`) is ignored by a cut.
+  `Cargo.toml` (`1.0.0-rc.47` at the time of writing). Only its `X.Y.Z` names the
+  release; a candidate suffix the commit still carries (`-rc.47`) is ignored by a cut.
   The SDKs' root `VERSION` states the same (`python3 scripts/sdks.py version-sync`
   writes it into every SDK's version files; the `SDK scope` job fails while they differ).
 - **The cut's name.** A cut of `X.Y.Z` is named `X.Y.Z-rc.N`, where `N` is one more
@@ -285,7 +285,8 @@ A flag day passes only when the release pull request's body carries both lines
 - `Flag day accepted: <why this release recreates clusters, and who agreed>`
 - `Data: none carried`, or `Data: <the migration that carries the data>`
 
-Once compat.yaml names a `baseline` (after 1.0.0 is final), `Data: none carried`
+Once compat.yaml names a `baseline` (set at the freeze before 1.0.0 is promoted, or
+once from `null` by any pull request: "The compatibility promise", below), `Data: none carried`
 fails outright, as mdma refuses a release that names a baseline with
 `data_handoff: none`: a flag day after a promoted release carries its data
 ("Flag day", below). A hard cutover whose `since` is after the cut's name fails too:
@@ -309,14 +310,16 @@ it reports in the merge queue as skipped, which passes.
 `scripts/release/compat.py` is its only reader in this repository:
 
 - `version`: the line's `X.Y.Z` (the workspace version without `-rc.N`).
-- `baseline`: the last promoted release the line moves from; `null` before 1.0.0.
+- `baseline`: the last promoted release the line moves from; `null` until the freeze
+  before 1.0.0 is promoted sets it, or any pull request sets it once from `null`
+  ("The compatibility promise", below).
 - `upgrade_from`: every build a cluster may roll forward from in place, which is
   every release still inside `support_window_days`. For 1.0.0, the release owners
   write here, at freeze, every rc production clusters run (read from mdma).
   `.github/upgrade-from` names one of them, or declares a cutover and the list is empty.
 - `breaks`: every declared break, oldest first (`since` its first build; `kind`
   `hard-cutover`, `client-visible` or `deprecation`). A deprecation is declared here
-  at least 30 days, and one promoted release, before the removal.
+  at least 3 releases and 90 days before the removal.
 
 Who reads it:
 
@@ -341,6 +344,72 @@ Who reads it:
 
 Versions order on the clean version, then the build counter: `1.0.0-rc.41` and
 `1.0.0+rc.41` are one build.
+
+### The compatibility promise
+
+The rules are in [the compatibility page](docs/src/content/docs/operate/compatibility.mdx), which is their single source.
+
+- The API has no version prefix; it changes only additively between majors.
+- A deprecated route or field lasts at least 3 releases and at least 90 days, whichever is longer.
+  `scripts/check-api-compat.py` refuses a removal before both (`MIN_DEPRECATION_RELEASES`, `MIN_DEPRECATION_DAYS`).
+- A hard cutover ships only in a major release once 1.0.0 is promoted.
+  `compat.py check` refuses a break after `baseline` on a version that does not move the major, and `scripts/check-api-compat.py` refuses a new `[[cutover]]` entry there.
+  A `[[cutover]]` allows a removal after the baseline only if its `since` is after the baseline, so the entries from the release candidates allow nothing.
+  `baseline` is set once, from `null`, by any pull request, to a final version whose major is the version's or above; after that only a release cut changes it, and only forward to a final version.
+- A route, or a `.nest(...)`, under a version prefix (`/v1/...`) is refused by `scripts/check-api-compat.py`.
+- A new or edited `[[deprecated]]` entry is dated the day of the change or up to 7 days before (CI re-dates a PR's merge commit), so the 90 days cannot be backdated far.
+- `Upgrade path` warns on a pin behind the newest published tag, and fails a release cut, as a pull request or a merge-queue entry, until the pin names it.
+  A cut is a change titled `chore(release): cut ...`, or one that moves `Cargo.toml` to a version with no GitHub Release (`scripts/is-release-cut.sh`, shared with `E2E`); the workflow passes the verdict as `PIN_BEHIND_FATAL`.
+  An upgrade that loses data fails on any PR.
+- `Upgrade path` fails on a `hard-cutover:` pin once `compat.yaml` names a `baseline` (unless that line moves the major). On one whose cut is already published (the pin must put a version back) it warns on an ordinary PR and fails a release cut, as a pin behind the newest tag does, so no PR is red between a cut's tag and its pin PR.
+
+The baseline is set at the freeze, in the last pull request before the promotion: `compat.yaml` at `version: "1.0.0"` with `baseline: "1.0.0"`, and `.github/upgrade-from` pinned to a release candidate listed in `upgrade_from`, not to a `hard-cutover:` line.
+`compat.py check` accepts that state, and from then on `Compatibility` and `Upgrade path` hold every change to the rules above.
+Promoting 1.0.0 is a dispatch of `release.yml` with no pull request, so nothing sets the baseline for it.
+If the freeze missed it, `Upgrade path` warns on every PR once a final release 1.0.0 or later is the newest tag, and fails a release cut (`compat.py baseline`); any pull request may then set `baseline: "1.0.0"`.
+A baseline from an earlier major than the newest final release is reported the same way, and only a release cut moves it forward.
+A failed lookup of the newest tag is reported by that check too: a warning, and an error on a release cut.
+
+The freeze, then, does three things:
+
+1. Fill `upgrade_from` with every build production clusters run.
+2. Set `baseline: "1.0.0"` in that pull request.
+3. Pin `.github/upgrade-from` to a version listed there, not a `hard-cutover:` line.
+
+### Pins
+
+`releases/staging.yaml` and `releases/production.yaml` say which core build and which
+mero-tee release (node and KMS images) each environment runs. Production's pins are set
+only from here; the production manager shows them read-only. `scripts/release/pins.py`
+edits and checks them.
+
+- **Staging.** When mero-tee publishes candidate `N`, it opens a PR here that sets
+  staging's `platform:` to `N` and the core rc it bundles (`pins.py stage`). While
+  `frozen:` names a `release/X.Y` branch, only that branch's candidates enter. A dropped
+  candidate puts production's values back. The `rings:` map says which staging ring runs
+  which set: the candidate pair runs `platform`, the production-line and services pairs
+  run production's.
+- **Production.** After core's promotion (`1.0.0` on the commit of `1.0.0-rc.N`) and
+  mero-tee's `promote.yaml`, mero-tee opens a PR here that copies staging's set into
+  production with the clean version (`pins.py promote`). `Release records` fails it
+  unless staging ran that set for the soak time (72 hours; 24 for a hotfix; the
+  `release:expedited-sev1` label uses the `SOAK_HOURS_SEV1` variable), nothing in it is a
+  pre-release, the last `Release drift` run passed, and, across a hard cutover in
+  `compat.yaml`, two people other than the author approved and a backup succeeded in the
+  last 24 hours. The PR's check log lists the breaks it crosses.
+- **The pin job.** On merge, `pin.yml` calls each manager's
+  `POST /api/machine/releases/pin` with a GitHub OIDC token whose audience is the
+  manager's URL; mdma accepts only this workflow on master. Production gets one active
+  pin; staging gets one default per ring. The calls are idempotent, and a ring-less pin
+  older than the active one is refused: roll forward. After a database restore, dispatch
+  `pin.yml` (`dry_run` off) to re-apply the files.
+- **Drift.** `release-drift.yml` runs hourly. It compares production's active pin, the
+  catalog row (KMS and node policy digests) and staging's production-line and services
+  rings with `production.yaml`. Host TCB, microcode and machine shapes are not compared yet.
+- **Rings.** Pinning does not roll anything out. mdma then offers the release ring by
+  ring (0: Calimero's apps; 1: dev apps and opted-in customers; 2: the shared cluster;
+  3: everyone else), each app's approver approves, and the next ring opens when the
+  previous one is healthy.
 
 ### Flag day (a release with a hard cutover)
 
@@ -585,7 +654,7 @@ stay open. Core's own `chore(release): upgrade path from X` pull requests are th
   lockfiles only: it does not regenerate the ABIs or clients, so staging builds
   run the committed (production) ABIs and clients and skip the ABI comparison.
 - `main`'s committed pins move only at `promotion`, and only to the set staging
-  tested: dispatch `fleet-bump.yml` with `mode: promotion`, `only: apps`,
+  tested: dispatch `fleet-bump.yml` with `mode: promotion`, `only: apps,sylence`,
   `surfaces: cargo`, `dry_run: false` and the promoted version `X`. It refuses,
   writing nothing, unless every core-version pin in `pins/staging/pins.toml` is
   `X` (the pins production carries at its core version, as apps'

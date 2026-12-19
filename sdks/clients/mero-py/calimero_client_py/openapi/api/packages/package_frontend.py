@@ -9,13 +9,26 @@ from ... import errors
 
 from ...models.error import Error
 from ...models.frontend_digests import FrontendDigests
+from ...types import UNSET, Unset
 from typing import cast
+from typing import Union
 
 
 def _get_kwargs(
     package: str,
     version: str,
+    *,
+    cursor: Union[Unset, str] = UNSET,
+    limit: Union[Unset, int] = UNSET,
 ) -> dict[str, Any]:
+
+    params: dict[str, Any] = {}
+
+    params["cursor"] = cursor
+
+    params["limit"] = limit
+
+    params = {k: v for k, v in params.items() if v is not UNSET and v is not None}
 
     _kwargs: dict[str, Any] = {
         "method": "get",
@@ -23,6 +36,7 @@ def _get_kwargs(
             package=package,
             version=version,
         ),
+        "params": params,
     }
 
     return _kwargs
@@ -68,20 +82,25 @@ def sync_detailed(
     version: str,
     *,
     client: Union[AuthenticatedClient, Client],
+    cursor: Union[Unset, str] = UNSET,
+    limit: Union[Unset, int] = UNSET,
 ) -> Response[Union[Error, FrontendDigests]]:
     """A release's frontend files
 
-     Every file the node serves for the release's frontend (at `/{version}/{path}` on the package's
-    origin), with its SHA-256 and size, and the entry. The node verified each against the publisher's
-    signature at install; a client that attested this node checks the page it was served against this
-    list, so a TLS terminator or a certificate holder cannot swap the page unseen. Public, as the files
-    are. `404` for a release that ships no frontend or that the cluster does not hold.
+     The files, by path and `limit` at a time, the node serves for the release's frontend (at
+    `/{version}/{path}` on the package's origin), with each SHA-256 and size, and the entry. The node
+    verified each against the publisher's signature at install; a client that attested this node checks
+    the page it was served against this list, so a TLS terminator or a certificate holder cannot swap
+    the page unseen. Public, as the files are. `404` for a release that ships no frontend or that the
+    cluster does not hold.
 
     **Who:** anyone.
 
     Args:
         package (str):
         version (str):
+        cursor (Union[Unset, str]):
+        limit (Union[Unset, int]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -94,6 +113,8 @@ def sync_detailed(
     kwargs = _get_kwargs(
         package=package,
         version=version,
+        cursor=cursor,
+        limit=limit,
     )
 
     response = client.get_httpx_client().request(
@@ -108,20 +129,25 @@ def sync(
     version: str,
     *,
     client: Union[AuthenticatedClient, Client],
+    cursor: Union[Unset, str] = UNSET,
+    limit: Union[Unset, int] = UNSET,
 ) -> Optional[Union[Error, FrontendDigests]]:
     """A release's frontend files
 
-     Every file the node serves for the release's frontend (at `/{version}/{path}` on the package's
-    origin), with its SHA-256 and size, and the entry. The node verified each against the publisher's
-    signature at install; a client that attested this node checks the page it was served against this
-    list, so a TLS terminator or a certificate holder cannot swap the page unseen. Public, as the files
-    are. `404` for a release that ships no frontend or that the cluster does not hold.
+     The files, by path and `limit` at a time, the node serves for the release's frontend (at
+    `/{version}/{path}` on the package's origin), with each SHA-256 and size, and the entry. The node
+    verified each against the publisher's signature at install; a client that attested this node checks
+    the page it was served against this list, so a TLS terminator or a certificate holder cannot swap
+    the page unseen. Public, as the files are. `404` for a release that ships no frontend or that the
+    cluster does not hold.
 
     **Who:** anyone.
 
     Args:
         package (str):
         version (str):
+        cursor (Union[Unset, str]):
+        limit (Union[Unset, int]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -135,6 +161,8 @@ def sync(
         package=package,
         version=version,
         client=client,
+        cursor=cursor,
+        limit=limit,
     ).parsed
 
 
@@ -143,20 +171,25 @@ async def asyncio_detailed(
     version: str,
     *,
     client: Union[AuthenticatedClient, Client],
+    cursor: Union[Unset, str] = UNSET,
+    limit: Union[Unset, int] = UNSET,
 ) -> Response[Union[Error, FrontendDigests]]:
     """A release's frontend files
 
-     Every file the node serves for the release's frontend (at `/{version}/{path}` on the package's
-    origin), with its SHA-256 and size, and the entry. The node verified each against the publisher's
-    signature at install; a client that attested this node checks the page it was served against this
-    list, so a TLS terminator or a certificate holder cannot swap the page unseen. Public, as the files
-    are. `404` for a release that ships no frontend or that the cluster does not hold.
+     The files, by path and `limit` at a time, the node serves for the release's frontend (at
+    `/{version}/{path}` on the package's origin), with each SHA-256 and size, and the entry. The node
+    verified each against the publisher's signature at install; a client that attested this node checks
+    the page it was served against this list, so a TLS terminator or a certificate holder cannot swap
+    the page unseen. Public, as the files are. `404` for a release that ships no frontend or that the
+    cluster does not hold.
 
     **Who:** anyone.
 
     Args:
         package (str):
         version (str):
+        cursor (Union[Unset, str]):
+        limit (Union[Unset, int]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -169,6 +202,8 @@ async def asyncio_detailed(
     kwargs = _get_kwargs(
         package=package,
         version=version,
+        cursor=cursor,
+        limit=limit,
     )
 
     response = await client.get_async_httpx_client().request(**kwargs)
@@ -181,20 +216,25 @@ async def asyncio(
     version: str,
     *,
     client: Union[AuthenticatedClient, Client],
+    cursor: Union[Unset, str] = UNSET,
+    limit: Union[Unset, int] = UNSET,
 ) -> Optional[Union[Error, FrontendDigests]]:
     """A release's frontend files
 
-     Every file the node serves for the release's frontend (at `/{version}/{path}` on the package's
-    origin), with its SHA-256 and size, and the entry. The node verified each against the publisher's
-    signature at install; a client that attested this node checks the page it was served against this
-    list, so a TLS terminator or a certificate holder cannot swap the page unseen. Public, as the files
-    are. `404` for a release that ships no frontend or that the cluster does not hold.
+     The files, by path and `limit` at a time, the node serves for the release's frontend (at
+    `/{version}/{path}` on the package's origin), with each SHA-256 and size, and the entry. The node
+    verified each against the publisher's signature at install; a client that attested this node checks
+    the page it was served against this list, so a TLS terminator or a certificate holder cannot swap
+    the page unseen. Public, as the files are. `404` for a release that ships no frontend or that the
+    cluster does not hold.
 
     **Who:** anyone.
 
     Args:
         package (str):
         version (str):
+        cursor (Union[Unset, str]):
+        limit (Union[Unset, int]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -209,5 +249,7 @@ async def asyncio(
             package=package,
             version=version,
             client=client,
+            cursor=cursor,
+            limit=limit,
         )
     ).parsed

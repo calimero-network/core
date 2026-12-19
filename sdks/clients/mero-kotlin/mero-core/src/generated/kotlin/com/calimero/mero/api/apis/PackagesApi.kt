@@ -31,11 +31,13 @@ import com.calimero.mero.api.models.BundleStored
 import com.calimero.mero.api.models.CapabilityCard
 import com.calimero.mero.api.models.Error
 import com.calimero.mero.api.models.FrontendDigests
+import com.calimero.mero.api.models.HandoverBody
 import com.calimero.mero.api.models.OriginList
 import com.calimero.mero.api.models.OriginRemoved
 import com.calimero.mero.api.models.OriginsAddRequest
 import com.calimero.mero.api.models.OriginsRemoveRequest
 import com.calimero.mero.api.models.Package
+import com.calimero.mero.api.models.PackageHandover
 import com.calimero.mero.api.models.PackageInstallRequest
 import com.calimero.mero.api.models.PackageInstalled
 import com.calimero.mero.api.models.PackageList
@@ -147,7 +149,7 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * POST /package-origins/{package}
      * Register a frontend origin
-     * By whoever manages the package, with a passkey step-up over the change. Answers the origin as registered (the one already there, when the same origin is registered again).  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * By whoever manages the package, with a passkey step-up over the change, once the origin&#39;s domain publishes the TXT record &#x60;_calimero.{host}&#x60; &#x3D; &#x60;calimero-origin&#x3D;package:{package}&#x60; (a &#x60;localhost&#x60; name needs none; a development node asks for none). Answers the origin as registered (the one already there, when the same origin is registered again).  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param `package` 
      * @param originsAddRequest 
      * @return PackageOrigin
@@ -180,7 +182,7 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * POST /package-origins/{package}
      * Register a frontend origin
-     * By whoever manages the package, with a passkey step-up over the change. Answers the origin as registered (the one already there, when the same origin is registered again).  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * By whoever manages the package, with a passkey step-up over the change, once the origin&#39;s domain publishes the TXT record &#x60;_calimero.{host}&#x60; &#x3D; &#x60;calimero-origin&#x3D;package:{package}&#x60; (a &#x60;localhost&#x60; name needs none; a development node asks for none). Answers the origin as registered (the one already there, when the same origin is registered again).  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param `package` 
      * @param originsAddRequest 
      * @return ApiResponse<PackageOrigin?>
@@ -226,6 +228,8 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
      * A package&#39;s frontend origins
      * The custom origins (and rp-ids) the package&#39;s manager registered for its frontend.  **Who:** signed in (a session or an API key).
      * @param `package` 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return OriginList
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -235,8 +239,8 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun originsList(`package`: kotlin.String) : OriginList = withContext(Dispatchers.IO) {
-        val localVarResponse = originsListWithHttpInfo(`package` = `package`)
+    suspend fun originsList(`package`: kotlin.String, cursor: kotlin.String? = null, limit: kotlin.Long? = null) : OriginList = withContext(Dispatchers.IO) {
+        val localVarResponse = originsListWithHttpInfo(`package` = `package`, cursor = cursor, limit = limit)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as OriginList
@@ -258,14 +262,16 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
      * A package&#39;s frontend origins
      * The custom origins (and rp-ids) the package&#39;s manager registered for its frontend.  **Who:** signed in (a session or an API key).
      * @param `package` 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return ApiResponse<OriginList?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun originsListWithHttpInfo(`package`: kotlin.String) : ApiResponse<OriginList?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = originsListRequestConfig(`package` = `package`)
+    suspend fun originsListWithHttpInfo(`package`: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : ApiResponse<OriginList?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = originsListRequestConfig(`package` = `package`, cursor = cursor, limit = limit)
 
         return@withContext request<Unit, OriginList>(
             localVariableConfig
@@ -276,11 +282,21 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
      * To obtain the request config of the operation originsList
      *
      * @param `package` 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return RequestConfig
      */
-    fun originsListRequestConfig(`package`: kotlin.String) : RequestConfig<Unit> {
+    fun originsListRequestConfig(`package`: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
         val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
+            .apply {
+                if (cursor != null) {
+                    put("cursor", listOf(cursor.toString()))
+                }
+                if (limit != null) {
+                    put("limit", listOf(limit.toString()))
+                }
+            }
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Accept"] = "application/json"
 
@@ -458,9 +474,11 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * GET /packages/{package}/{version}/frontend
      * A release&#39;s frontend files
-     * Every file the node serves for the release&#39;s frontend (at &#x60;/{version}/{path}&#x60; on the package&#39;s origin), with its SHA-256 and size, and the entry. The node verified each against the publisher&#39;s signature at install; a client that attested this node checks the page it was served against this list, so a TLS terminator or a certificate holder cannot swap the page unseen. Public, as the files are. &#x60;404&#x60; for a release that ships no frontend or that the cluster does not hold.  **Who:** anyone.
+     * The files, by path and &#x60;limit&#x60; at a time, the node serves for the release&#39;s frontend (at &#x60;/{version}/{path}&#x60; on the package&#39;s origin), with each SHA-256 and size, and the entry. The node verified each against the publisher&#39;s signature at install; a client that attested this node checks the page it was served against this list, so a TLS terminator or a certificate holder cannot swap the page unseen. Public, as the files are. &#x60;404&#x60; for a release that ships no frontend or that the cluster does not hold.  **Who:** anyone.
      * @param `package` 
      * @param version 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return FrontendDigests
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -470,8 +488,8 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun packageFrontend(`package`: kotlin.String, version: kotlin.String) : FrontendDigests = withContext(Dispatchers.IO) {
-        val localVarResponse = packageFrontendWithHttpInfo(`package` = `package`, version = version)
+    suspend fun packageFrontend(`package`: kotlin.String, version: kotlin.String, cursor: kotlin.String? = null, limit: kotlin.Long? = null) : FrontendDigests = withContext(Dispatchers.IO) {
+        val localVarResponse = packageFrontendWithHttpInfo(`package` = `package`, version = version, cursor = cursor, limit = limit)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as FrontendDigests
@@ -491,17 +509,19 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * GET /packages/{package}/{version}/frontend
      * A release&#39;s frontend files
-     * Every file the node serves for the release&#39;s frontend (at &#x60;/{version}/{path}&#x60; on the package&#39;s origin), with its SHA-256 and size, and the entry. The node verified each against the publisher&#39;s signature at install; a client that attested this node checks the page it was served against this list, so a TLS terminator or a certificate holder cannot swap the page unseen. Public, as the files are. &#x60;404&#x60; for a release that ships no frontend or that the cluster does not hold.  **Who:** anyone.
+     * The files, by path and &#x60;limit&#x60; at a time, the node serves for the release&#39;s frontend (at &#x60;/{version}/{path}&#x60; on the package&#39;s origin), with each SHA-256 and size, and the entry. The node verified each against the publisher&#39;s signature at install; a client that attested this node checks the page it was served against this list, so a TLS terminator or a certificate holder cannot swap the page unseen. Public, as the files are. &#x60;404&#x60; for a release that ships no frontend or that the cluster does not hold.  **Who:** anyone.
      * @param `package` 
      * @param version 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return ApiResponse<FrontendDigests?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun packageFrontendWithHttpInfo(`package`: kotlin.String, version: kotlin.String) : ApiResponse<FrontendDigests?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = packageFrontendRequestConfig(`package` = `package`, version = version)
+    suspend fun packageFrontendWithHttpInfo(`package`: kotlin.String, version: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : ApiResponse<FrontendDigests?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = packageFrontendRequestConfig(`package` = `package`, version = version, cursor = cursor, limit = limit)
 
         return@withContext request<Unit, FrontendDigests>(
             localVariableConfig
@@ -513,11 +533,21 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
      *
      * @param `package` 
      * @param version 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return RequestConfig
      */
-    fun packageFrontendRequestConfig(`package`: kotlin.String, version: kotlin.String) : RequestConfig<Unit> {
+    fun packageFrontendRequestConfig(`package`: kotlin.String, version: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
         val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
+            .apply {
+                if (cursor != null) {
+                    put("cursor", listOf(cursor.toString()))
+                }
+                if (limit != null) {
+                    put("limit", listOf(limit.toString()))
+                }
+            }
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Accept"] = "application/json"
 
@@ -534,8 +564,10 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * GET /packages/{package}
      * One package
-     * The versions the caller may see; &#x60;404&#x60; when none.  **Who:** signed in (a session or an API key).
+     * The versions the caller may see, oldest first and &#x60;limit&#x60; at a time; &#x60;404&#x60; when none.  **Who:** signed in (a session or an API key).
      * @param `package` 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return Package
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -545,8 +577,8 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun packageGet(`package`: kotlin.String) : Package = withContext(Dispatchers.IO) {
-        val localVarResponse = packageGetWithHttpInfo(`package` = `package`)
+    suspend fun packageGet(`package`: kotlin.String, cursor: kotlin.String? = null, limit: kotlin.Long? = null) : Package = withContext(Dispatchers.IO) {
+        val localVarResponse = packageGetWithHttpInfo(`package` = `package`, cursor = cursor, limit = limit)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as Package
@@ -566,16 +598,18 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * GET /packages/{package}
      * One package
-     * The versions the caller may see; &#x60;404&#x60; when none.  **Who:** signed in (a session or an API key).
+     * The versions the caller may see, oldest first and &#x60;limit&#x60; at a time; &#x60;404&#x60; when none.  **Who:** signed in (a session or an API key).
      * @param `package` 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return ApiResponse<Package?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun packageGetWithHttpInfo(`package`: kotlin.String) : ApiResponse<Package?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = packageGetRequestConfig(`package` = `package`)
+    suspend fun packageGetWithHttpInfo(`package`: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : ApiResponse<Package?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = packageGetRequestConfig(`package` = `package`, cursor = cursor, limit = limit)
 
         return@withContext request<Unit, Package>(
             localVariableConfig
@@ -586,9 +620,169 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
      * To obtain the request config of the operation packageGet
      *
      * @param `package` 
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return RequestConfig
      */
-    fun packageGetRequestConfig(`package`: kotlin.String) : RequestConfig<Unit> {
+    fun packageGetRequestConfig(`package`: kotlin.String, cursor: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
+        val localVariableBody = null
+        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
+            .apply {
+                if (cursor != null) {
+                    put("cursor", listOf(cursor.toString()))
+                }
+                if (limit != null) {
+                    put("limit", listOf(limit.toString()))
+                }
+            }
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.GET,
+            path = "/packages/{package}".replace("{"+"package"+"}", encodeURIComponent(`package`.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * POST /packages/{package}/handover
+     * Hand a package to a new signing key
+     * The current signing key&#39;s Ed25519 signature over the handover statement (&#x60;GET /packages/{package}/handover&#x60; has the generation) and the new key&#39;s (&#x60;toPublicKey&#x60;, &#x60;toSignature&#x60;: it holds the key it takes), carried by anyone who may install packages, or by an &#x60;APPROVE_RELEASES&#x60; holder of the organization that governs the package when one does (refused otherwise, like binding a key). Afterwards releases signed by &#x60;to&#x60; are accepted and the old key&#39;s are not, and the package&#39;s pinned instances keep taking its updates (crossing from the old key&#39;s releases to the new key&#39;s is red and needs the owner). Refused &#x60;403&#x60; unless the current key signed it, &#x60;409&#x60; when it names the current key, a key that is not a &#x60;did:key&#x60;, or the development key. The old key&#39;s organization keeps governing the package until it binds the new key, and no other organization may, whatever the old key is bound to later; refused &#x60;409&#x60; for a key bound to an organization other than the one governing the package (an ungoverned package included) and for a package the operator manages. A package takes any number of handovers. &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.2.  **Who:** signed in (a session or an API key).
+     * @param `package` 
+     * @param handoverBody 
+     * @return PackageHandover
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun packageHandover(`package`: kotlin.String, handoverBody: HandoverBody) : PackageHandover = withContext(Dispatchers.IO) {
+        val localVarResponse = packageHandoverWithHttpInfo(`package` = `package`, handoverBody = handoverBody)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as PackageHandover
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * POST /packages/{package}/handover
+     * Hand a package to a new signing key
+     * The current signing key&#39;s Ed25519 signature over the handover statement (&#x60;GET /packages/{package}/handover&#x60; has the generation) and the new key&#39;s (&#x60;toPublicKey&#x60;, &#x60;toSignature&#x60;: it holds the key it takes), carried by anyone who may install packages, or by an &#x60;APPROVE_RELEASES&#x60; holder of the organization that governs the package when one does (refused otherwise, like binding a key). Afterwards releases signed by &#x60;to&#x60; are accepted and the old key&#39;s are not, and the package&#39;s pinned instances keep taking its updates (crossing from the old key&#39;s releases to the new key&#39;s is red and needs the owner). Refused &#x60;403&#x60; unless the current key signed it, &#x60;409&#x60; when it names the current key, a key that is not a &#x60;did:key&#x60;, or the development key. The old key&#39;s organization keeps governing the package until it binds the new key, and no other organization may, whatever the old key is bound to later; refused &#x60;409&#x60; for a key bound to an organization other than the one governing the package (an ungoverned package included) and for a package the operator manages. A package takes any number of handovers. &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.2.  **Who:** signed in (a session or an API key).
+     * @param `package` 
+     * @param handoverBody 
+     * @return ApiResponse<PackageHandover?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun packageHandoverWithHttpInfo(`package`: kotlin.String, handoverBody: HandoverBody) : ApiResponse<PackageHandover?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = packageHandoverRequestConfig(`package` = `package`, handoverBody = handoverBody)
+
+        return@withContext request<HandoverBody, PackageHandover>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation packageHandover
+     *
+     * @param `package` 
+     * @param handoverBody 
+     * @return RequestConfig
+     */
+    fun packageHandoverRequestConfig(`package`: kotlin.String, handoverBody: HandoverBody) : RequestConfig<HandoverBody> {
+        val localVariableBody = handoverBody
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.POST,
+            path = "/packages/{package}/handover".replace("{"+"package"+"}", encodeURIComponent(`package`.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * GET /packages/{package}/handover
+     * Who signs a package and what its next handover signs
+     * For anyone who sees the package: the cluster&#39;s name, the package&#39;s current signing key (&#x60;did:key&#x60;) and the handover generation. The current key signs &#x60;calimero-package-handover/v1&#x60;, the cluster, the package, the current key, the new key and the generation, each on its own line.  **Who:** signed in (a session or an API key).
+     * @param `package` 
+     * @return PackageHandover
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun packageHandoverState(`package`: kotlin.String) : PackageHandover = withContext(Dispatchers.IO) {
+        val localVarResponse = packageHandoverStateWithHttpInfo(`package` = `package`)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as PackageHandover
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * GET /packages/{package}/handover
+     * Who signs a package and what its next handover signs
+     * For anyone who sees the package: the cluster&#39;s name, the package&#39;s current signing key (&#x60;did:key&#x60;) and the handover generation. The current key signs &#x60;calimero-package-handover/v1&#x60;, the cluster, the package, the current key, the new key and the generation, each on its own line.  **Who:** signed in (a session or an API key).
+     * @param `package` 
+     * @return ApiResponse<PackageHandover?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun packageHandoverStateWithHttpInfo(`package`: kotlin.String) : ApiResponse<PackageHandover?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = packageHandoverStateRequestConfig(`package` = `package`)
+
+        return@withContext request<Unit, PackageHandover>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation packageHandoverState
+     *
+     * @param `package` 
+     * @return RequestConfig
+     */
+    fun packageHandoverStateRequestConfig(`package`: kotlin.String) : RequestConfig<Unit> {
         val localVariableBody = null
         val localVariableQuery: MultiValueMap = mutableMapOf()
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
@@ -596,7 +790,7 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
 
         return RequestConfig(
             method = RequestMethod.GET,
-            path = "/packages/{package}".replace("{"+"package"+"}", encodeURIComponent(`package`.toString())),
+            path = "/packages/{package}/handover".replace("{"+"package"+"}", encodeURIComponent(`package`.toString())),
             query = localVariableQuery,
             headers = localVariableHeaders,
             requiresAuthentication = true,
@@ -681,7 +875,9 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * GET /packages
      * Installed packages
-     * Only the releases the caller may see.  **Who:** signed in (a session or an API key).
+     * Only the releases the caller may see. A private release&#39;s organizations are read from root&#39;s mirror of each organization on every node, one that holds a copy included, so the listing can trail a membership change by the mirror&#39;s lag.  **Who:** signed in (a session or an API key).
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return PackageList
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -691,8 +887,8 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun packageList() : PackageList = withContext(Dispatchers.IO) {
-        val localVarResponse = packageListWithHttpInfo()
+    suspend fun packageList(cursor: kotlin.String? = null, limit: kotlin.Long? = null) : PackageList = withContext(Dispatchers.IO) {
+        val localVarResponse = packageListWithHttpInfo(cursor = cursor, limit = limit)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as PackageList
@@ -712,15 +908,17 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * GET /packages
      * Installed packages
-     * Only the releases the caller may see.  **Who:** signed in (a session or an API key).
+     * Only the releases the caller may see. A private release&#39;s organizations are read from root&#39;s mirror of each organization on every node, one that holds a copy included, so the listing can trail a membership change by the mirror&#39;s lag.  **Who:** signed in (a session or an API key).
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return ApiResponse<PackageList?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun packageListWithHttpInfo() : ApiResponse<PackageList?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = packageListRequestConfig()
+    suspend fun packageListWithHttpInfo(cursor: kotlin.String?, limit: kotlin.Long?) : ApiResponse<PackageList?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = packageListRequestConfig(cursor = cursor, limit = limit)
 
         return@withContext request<Unit, PackageList>(
             localVariableConfig
@@ -730,11 +928,21 @@ open class PackagesApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * To obtain the request config of the operation packageList
      *
+     * @param cursor  (optional)
+     * @param limit  (optional)
      * @return RequestConfig
      */
-    fun packageListRequestConfig() : RequestConfig<Unit> {
+    fun packageListRequestConfig(cursor: kotlin.String?, limit: kotlin.Long?) : RequestConfig<Unit> {
         val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
+            .apply {
+                if (cursor != null) {
+                    put("cursor", listOf(cursor.toString()))
+                }
+                if (limit != null) {
+                    put("limit", listOf(limit.toString()))
+                }
+            }
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Accept"] = "application/json"
 

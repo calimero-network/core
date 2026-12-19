@@ -64,7 +64,7 @@ is in [Deployments](/protocol/governance/#deployments).
 - **A signed release in the cluster's registry.** Build and sign it as in
   [Packaging & signing](/build/packaging-signing/).
 - **Who owns the deployment.** Your account, or an organization in which you
-  hold `MANAGE_APPLICATION` organization-wide (its owner and admins do).
+  hold `MANAGE_PACKAGE` organization-wide (its owner and admins do).
   Whoever holds that capability there manages the deployment with you.
 - **On a granted cluster, a deployer grant.** Where the cluster's deployments
   are `granted`, installing a release, creating a deployment and offering an
@@ -213,7 +213,7 @@ The release's frontend opens at your deployment's release on two addresses:
 Both keep the query string, so an invite link such as `/?invite=…` reaches
 the page. `GET /deployments/{id}` is public: your frontend reads it to show
 the deployment's name, its owner's name and what it offers, never its
-managers or customers. See [Deployment hosts](/protocol/applications/#deployment-hosts).
+managers or customers. See [Deployment hosts](/protocol/packages/#deployment-hosts).
 
 ## 5. A customer creates an instance
 
@@ -236,6 +236,13 @@ new one made with it). The instance records the deployment, and the
 log checks again, where `CreateApp` applies, that the deployment exists and
 offers that release.
 
+The cluster's operator may cap the instances made from your deployment: how many
+exist at once, and how many installs the cluster admits in a minute. Past it, an install is refused
+`429 QUOTA_EXCEEDED` before anything is made (no instance, and no organization made
+for one), so your frontend can say the app is full and to try again later; the
+instances that exist keep running. See
+[Instance cap](/protocol/governance/#instance-cap).
+
 From then on the instance is the customer's: its owner and organization
 decide who reaches it, and you have no path into its data.
 
@@ -248,13 +255,14 @@ meroctl deployment orgs Chat
 ```json
 {
   "deployment": "3f2a…",
-  "orgs": [{
+  "items": [{
     "orgId": "…", "name": "Globex",
     "memberCount": 14, "activeMembers30d": 9,
     "instances": 2,
     "apps": [{ "app": "chat", "version": "1.0.0" }],
     "firstCreatedAt": "2026-11-02T09:12:44Z"
   }],
+  "next": null,
   "outsideOrgs": 3
 }
 ```
@@ -364,5 +372,5 @@ and until then no update applies on its own.
   yourself.
 - **Keep the deployment manageable.** Every change needs a manager's
   passkey, and nothing stops an organization-owned deployment from being left
-  with no manager able to sign. Keep more than one `MANAGE_APPLICATION`
+  with no manager able to sign. Keep more than one `MANAGE_PACKAGE`
   holder in the owning organization, each with more than one passkey.

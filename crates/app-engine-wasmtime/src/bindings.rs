@@ -220,16 +220,24 @@ impl rebuild::Host for StoreData {
         self.host.rebuild_get(&key).map_err(denied)
     }
 
-    fn put(&mut self, key: Vec<u8>, value: Vec<u8>) -> Result<()> {
-        self.host.rebuild_put(&key, &value).map_err(denied)
+    fn put(
+        &mut self,
+        key: Vec<u8>,
+        value: Vec<u8>,
+    ) -> Result<std::result::Result<(), storage::LimitExceeded>> {
+        checked(self.host.rebuild_put(&key, &value))
     }
 
-    fn delete(&mut self, key: Vec<u8>) -> Result<()> {
-        self.host.rebuild_delete(&key).map_err(denied)
+    fn delete(&mut self, key: Vec<u8>) -> Result<std::result::Result<(), storage::LimitExceeded>> {
+        checked(self.host.rebuild_delete(&key))
     }
 
-    fn add(&mut self, key: Vec<u8>, delta: i64) -> Result<()> {
-        self.host.rebuild_add(&key, delta).map_err(denied)
+    fn add(
+        &mut self,
+        key: Vec<u8>,
+        delta: i64,
+    ) -> Result<std::result::Result<(), storage::LimitExceeded>> {
+        checked(self.host.rebuild_add(&key, delta))
     }
 
     fn range(
@@ -690,9 +698,13 @@ pub(crate) fn charge_calls(linker: &mut Linker<StoreData>) -> Result<()> {
     {
         let mut i = calimero(linker, "rebuild")?;
         charged!(i, "get", |d, key: Vec<u8>| rebuild::Host::get(d, key));
-        charged!(i, "put", |d, key: Vec<u8>, value: Vec<u8>| -> () rebuild::Host::put(d, key, value));
-        charged!(i, "delete", |d, key: Vec<u8>| -> () rebuild::Host::delete(d, key));
-        charged!(i, "add", |d, key: Vec<u8>, delta: i64| -> () rebuild::Host::add(d, key, delta));
+        charged!(i, "put", |d, key: Vec<u8>, value: Vec<u8>| {
+            rebuild::Host::put(d, key, value)
+        });
+        charged!(i, "delete", |d, key: Vec<u8>| rebuild::Host::delete(d, key));
+        charged!(i, "add", |d, key: Vec<u8>, delta: i64| rebuild::Host::add(
+            d, key, delta
+        ));
         charged!(i, "range", |d,
                               start: Vec<u8>,
                               end: Vec<u8>,
@@ -879,4 +891,27 @@ pub(crate) fn charge_files(linker: &mut Linker<StoreData>) -> Result<()> {
         |d, this: Resource<files::Reader>, max: u32| files::HostReader::read(d, this, max)
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rebuild_write_past_a_run_limit_is_the_guests_error_not_a_trap() {
+        for (limit, wit) in [
+            (host::RunLimitKind::Writes, storage::RunLimit::Writes),
+            (host::RunLimitKind::Bytes, storage::RunLimit::Bytes),
+        ] {
+            let over = host::RunLimit {
+                limit,
+                max: 10,
+                attempted: 11,
+            };
+            let out = checked(Ok(Err(over))).expect("a run limit does not trap");
+            let err = out.expect_err("the guest sees limit-exceeded");
+            assert_eq!((err.limit, err.max, err.attempted), (wit, 10, 11));
+        }
+        assert!(checked(Err(host::HostDenied("denied".to_owned()))).is_err());
+    }
 }

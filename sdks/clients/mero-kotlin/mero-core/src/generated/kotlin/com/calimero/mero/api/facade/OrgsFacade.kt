@@ -30,8 +30,10 @@ class OrgsFacade internal constructor(
      */
     suspend fun appTeamList(
         org: kotlin.String,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): AppTeamList =
-        api(null, null, emptySet()).organizations.appTeamList(org = org)
+        api(null, null, emptySet()).organizations.appTeamList(org = org, cursor = cursor, limit = limit)
 
     /**
      * Give apps app teams, or open or close one
@@ -92,8 +94,10 @@ class OrgsFacade internal constructor(
      */
     suspend fun inviteList(
         org: kotlin.String,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): InviteList =
-        api(null, null, emptySet()).organizations.inviteList(org = org)
+        api(null, null, emptySet()).organizations.inviteList(org = org, cursor = cursor, limit = limit)
 
     /**
      * Join with an invite
@@ -223,10 +227,10 @@ class OrgsFacade internal constructor(
      */
     suspend fun apps(
         org: kotlin.String,
-        after: kotlin.String? = null,
+        cursor: kotlin.String? = null,
         limit: kotlin.Long? = null,
     ): AppsReport =
-        api(null, null, emptySet()).organizations.orgApps(org = org, after = after, limit = limit)
+        api(null, null, emptySet()).organizations.orgApps(org = org, cursor = cursor, limit = limit)
 
     /**
      * The organization's backup key
@@ -326,7 +330,7 @@ class OrgsFacade internal constructor(
     /**
      * One organization
      *
-     * As the directory records it, with only the teams the caller reaches or manages and the people they see; and its `mode` (from its app teams), the accounts that may approve its releases (`releaseApprovers`), the keys it publishes under (`publishes`), and `newWorkStopped`: the release whose passed deadline stops new work in it (`after`, RFC 3339), `null` when none does. Teams and members come in pages of `limit` (1 to 1000, default 1000), by id after `teamsAfter` and by account after `membersAfter`; `nextTeamsAfter` and `nextMembersAfter` are the cursors of the next pages, `null` on the last.
+     * As the directory records it, with only the teams the caller reaches or manages and the people they see; and its `mode` (from its app teams), the accounts that may approve its releases (`releaseApprovers`), the keys it publishes under (`publishes`), and `newWorkStopped`: the release whose passed deadline stops new work in it (`after`, RFC 3339), `null` when none does. All its teams (at most `MAX_TEAMS_PER_ORG`) are in every page; its people (`members`, `capabilities`, `memberMetadata`, `allApps`) come `limit` at a time, by account (the caller's own rows are in every page), and `next` is the `cursor` of the next page, `null` on the last.
      *
      * **Who:** signed in (a session or an API key).
      *
@@ -336,11 +340,10 @@ class OrgsFacade internal constructor(
      */
     suspend fun get(
         org: kotlin.String,
+        cursor: kotlin.String? = null,
         limit: kotlin.Long? = null,
-        teamsAfter: kotlin.String? = null,
-        membersAfter: kotlin.String? = null,
     ): Org =
-        api(null, null, emptySet()).organizations.orgGet(org = org, limit = limit, teamsAfter = teamsAfter, membersAfter = membersAfter)
+        api(null, null, emptySet()).organizations.orgGet(org = org, cursor = cursor, limit = limit)
 
     /**
      * Members' lockout risk
@@ -356,8 +359,10 @@ class OrgsFacade internal constructor(
     suspend fun members(
         org: kotlin.String,
         detail: com.calimero.mero.api.apis.OrganizationsApi.DetailOrgMembers? = null,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): MemberSecurityList =
-        api(null, null, emptySet()).organizations.orgMembers(org = org, detail = detail)
+        api(null, null, emptySet()).organizations.orgMembers(org = org, detail = detail, cursor = cursor, limit = limit)
 
     /**
      * Set an organization's metadata
@@ -437,7 +442,7 @@ class OrgsFacade internal constructor(
     /**
      * Bind a package signing key
      *
-     * The key's signature over the binding proves the organization holds it; then its `MANAGE_APPLICATION` holders upgrade the apps of packages that name `publisher`. Answers the key's binding generation now.
+     * The key's signature over the binding proves the organization holds it; then its `MANAGE_PACKAGE` holders upgrade the apps of packages that name `publisher`. Answers the key's binding generation now.
      *
      * **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
      *
@@ -520,7 +525,7 @@ class OrgsFacade internal constructor(
     /**
      * Set the organization's backup key
      *
-     * `publicKey`: 64 lowercase hex, an X25519 public key whose private half its holder keeps (never a node). Those who upgrade all the organization's apps (org-wide `MANAGE_APPLICATION`), where owners upgrade apps; replaces the key before. `412` first.
+     * `publicKey`: 64 lowercase hex, an X25519 public key whose private half its holder keeps (never a node). Those who upgrade all the organization's apps (org-wide `MANAGE_PACKAGE`), where owners upgrade apps; replaces the key before. `412` first.
      *
      * **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
      *
@@ -582,7 +587,7 @@ class OrgsFacade internal constructor(
     /**
      * Updates waiting across an organization's apps
      *
-     * For its owner and admins (`403` to other members, `404` to anyone else): its apps, by id, at most 50 read per page, that have an update available or a first approval waiting, each as `GET /apps/{app}/update` answers it with the app's `name`; `policy` is the organization's; `next` is the `after` of the next page, `null` at the end.
+     * For its owner and admins (`403` to other members, `404` to anyone else): its apps, by id, at most 50 read per page, that have an update available or a first approval waiting, each as `GET /apps/{app}/update` answers it with the app's `name`; `policy` is the organization's; a page ends at `limit` updates or the apps read, so it may hold fewer than `limit` with a `next`.
      *
      * **Who:** an account holder (a passkey session not bound to an app's frontend).
      *
@@ -592,9 +597,10 @@ class OrgsFacade internal constructor(
      */
     suspend fun updates(
         org: kotlin.String,
-        after: kotlin.String? = null,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): OrgUpdates =
-        api(null, null, emptySet()).organizations.orgUpdates(org = org, after = after)
+        api(null, null, emptySet()).organizations.orgUpdates(org = org, cursor = cursor, limit = limit)
 
     /**
      * Start an upgrade run
@@ -617,7 +623,7 @@ class OrgsFacade internal constructor(
         cascade: kotlin.Boolean? = null,
         migrate: kotlin.String? = null,
         passkey: PasskeyProvider? = null,
-    ): UpgradeRun =
+    ): UpgradeRunPage =
         api(passkey, null, emptySet()).organizations.orgUpgrade(org = org, orgUpgradeBody = OrgUpgradeBody(`package` = `package`, version = version, team = team, cascade = cascade, migrate = migrate))
 
     /**
@@ -640,13 +646,13 @@ class OrgsFacade internal constructor(
         run: kotlin.String,
         passkey: PasskeyProvider? = null,
         operator: DeviceSigner? = null,
-    ): UpgradeRun =
+    ): UpgradeRunPage =
         api(passkey, operator, emptySet()).organizations.orgUpgradeRetry(org = org, run = run)
 
     /**
      * An upgrade run's progress
      *
-     * A member of the organization.
+     * A member of the organization. The run's apps come `limit` at a time, by app id, each with its status.
      *
      * **Who:** signed in (a session or an API key).
      *
@@ -657,8 +663,10 @@ class OrgsFacade internal constructor(
     suspend fun upgradeStatus(
         org: kotlin.String,
         run: kotlin.String,
-    ): UpgradeRun =
-        api(null, null, emptySet()).organizations.orgUpgradeStatus(org = org, run = run)
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
+    ): UpgradeRunPage =
+        api(null, null, emptySet()).organizations.orgUpgradeStatus(org = org, run = run, cursor = cursor, limit = limit)
 
     /**
      * An organization's usage
@@ -695,7 +703,7 @@ class OrgsFacade internal constructor(
         version: kotlin.String,
         migrate: kotlin.String? = null,
         passkey: PasskeyProvider? = null,
-    ): UpgradeRun =
+    ): UpgradeRunPage =
         api(passkey, null, emptySet()).organizations.publisherUpgrade(org = org, `package` = `package`, publisherUpgradeBody = PublisherUpgradeBody(version = version, migrate = migrate))
 
     /**

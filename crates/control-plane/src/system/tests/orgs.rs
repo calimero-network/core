@@ -60,13 +60,16 @@ fn leaving_an_open_team_sticks_until_someone_lets_you_back_in() {
     assert!(reaches(&m), "a lead re-adds them");
 }
 
-/// `MANAGE_APPLICATION`: in an organization, a member holding the
+/// `MANAGE_PACKAGE`: in an organization, a member holding the
 /// capability org-wide approves its outbound hosts, as an admin and the
 /// owner do; a team-only grant does not reach them. Upgrades are the
 /// owner's and admins' alone, whatever capability a member holds.
 #[test]
-fn manage_application_lets_a_member_approve_outbound_but_not_upgrade() {
-    const MANAGE_APPLICATION: u32 = 1 << 4;
+fn manage_package_lets_a_member_approve_outbound_but_not_upgrade() {
+    use crate::types::caps::MANAGE_PACKAGE;
+    // A grant written under the old name is the same bit.
+    #[allow(deprecated)]
+    const OLD_NAME: u32 = crate::types::caps::MANAGE_APPLICATION;
     let mut m = SystemMachine::default();
     let _ok = m.run_authorized(genesis(all(Authority::Owner))).unwrap();
     for who in ["alice", "bob", "carol", "dave", "erin", "frank"] {
@@ -80,11 +83,11 @@ fn manage_application_lets_a_member_approve_outbound_but_not_upgrade() {
                 "alice": "owner", "bob": "member", "carol": "member",
                 "dave": "admin", "frank": "member"
             },
-            "capabilities": { "bob": MANAGE_APPLICATION },
+            "capabilities": { "bob": OLD_NAME },
             "teams": { "t": {
                 "teamId": "t", "name": "T", "join": "invite",
                 "members": { "frank": false },
-                "capabilities": { "frank": MANAGE_APPLICATION }
+                "capabilities": { "frank": MANAGE_PACKAGE }
             } }
         }))
         .unwrap(),
@@ -1679,7 +1682,7 @@ fn one_accounts_rows_in_several_teams_are_set_and_taken_at_once() {
     assert!(rows(&m).is_empty());
 }
 
-/// `APPROVE_RELEASES`: the owner and admins hold it (as `MANAGE_APPLICATION`),
+/// `APPROVE_RELEASES`: the owner and admins hold it (as `MANAGE_PACKAGE`),
 /// a member only when granted organization-wide; a team grant, a guest,
 /// someone outside, a revoked grant and a removed member do not.
 #[test]
@@ -1800,8 +1803,9 @@ fn approving_releases_is_a_capability() {
 /// keeps its generation, so the signature that bound it stays spent.
 #[test]
 fn a_deleted_organization_takes_its_publisher_bindings_with_it() {
-    let (key, signer) = publisher_key(7);
-    let mut m = publishing(&signer, "owner");
+    // A key of no package: an organization publishing a package is not deleted.
+    let (key, signer) = publisher_key(9);
+    let mut m = publishing(&publisher_key(7).1, "owner");
     let _ok = m
         .run_unproven(bind(&key, &signer, ("pub", "pub"), 0, "pam"))
         .unwrap();
@@ -1826,13 +1830,6 @@ fn a_deleted_organization_takes_its_publisher_bindings_with_it() {
         })
         .unwrap();
     assert_eq!(m.state.publisher_of_signer(&signer), None);
-    let p1 = PackageRef {
-        package: "p".into(),
-        version: "1.0.0".into(),
-        service: None,
-        compute: false,
-    };
-    assert_eq!(m.state.publisher_of(Some(&p1)), None);
     assert_eq!(m.state.binding_generation(&signer), 1);
     assert!(m
         .run_unproven(bind(&key, &signer, ("pub", "pub"), 0, "dan"))
@@ -2500,7 +2497,7 @@ fn team_default(pk: &mut Soft, team: &str, capabilities: u32, actor: &str) -> Sy
 
 /// Regression: a member holding `MANAGE_MEMBERS` (org-wide, which
 /// `Org::may` falls back to on a team without a row) wrote their own row into
-/// a restricted team they could not see, with `MANAGE_APPLICATION` there, and
+/// a restricted team they could not see, with `MANAGE_PACKAGE` there, and
 /// so managed its apps and could open them to `anyone`. Below admin a row, a
 /// row's capabilities and a team's default are set only on a team the actor
 /// sees and grant only bits the actor holds organization-wide, as an
@@ -2509,7 +2506,7 @@ fn team_default(pk: &mut Soft, team: &str, capabilities: u32, actor: &str) -> Sy
 fn a_team_row_grants_only_what_its_maker_holds_on_a_team_they_see() {
     use crate::types::caps;
 
-    let escalate = caps::MANAGE_MEMBERS | caps::MANAGE_APPLICATION;
+    let escalate = caps::MANAGE_MEMBERS | caps::MANAGE_PACKAGE;
     // Bob, a member, holds MANAGE_MEMBERS organization-wide; team `t` is closed
     // (`join: invite`) and he is not in it.
     let with_manage_members = |m: &mut SystemMachine| {
@@ -2563,7 +2560,7 @@ fn a_team_row_grants_only_what_its_maker_holds_on_a_team_they_see() {
     assert_eq!(
         refused(
             &mut m,
-            team_default(&mut bob, "t", caps::MANAGE_APPLICATION, "bob")
+            team_default(&mut bob, "t", caps::MANAGE_PACKAGE, "bob")
         ),
         super::CANNOT_GRANT_UNHELD
     );
@@ -3044,6 +3041,75 @@ fn an_app_moved_to_a_deleted_organization_is_removed_on_root() {
     );
 }
 
+/// Root's half of a move of the instance `notes`, on cluster version `version`: root, after.
+fn root_after_moving_an_instance(version: &str) -> SystemState {
+    let (mut root, mut tenant) = root_and_acme_tenant();
+    tenant.apps.records.get_mut("notes").unwrap().deployment = Some("d".into());
+    let _prev = root.state.deployments.records.insert(
+        "d".into(),
+        serde_json::from_value(json!({
+            "id": "d", "name": "labs", "owner": { "org": "dev" }, "apps": {},
+            "createdBy": "alice", "createdAt": 0
+        }))
+        .unwrap(),
+    );
+    *root.state.cluster_version = Some(version.into());
+    let mirror = |root: &mut SystemMachine, tenant: &SystemState, base, through| {
+        let records = super::tenant_sync::mirror_diff("acme", &root.state, tenant);
+        root.run_unproven(SystemCmd::MirrorTenant {
+            org: "acme".into(),
+            group: root.state.tenant_groups["acme"],
+            base,
+            through,
+            records,
+        })
+        .unwrap()
+    };
+    let _ok = mirror(&mut root, &tenant, 0, 9);
+    root.state.set_app_file_bytes("notes", 100);
+    let slot = crate::system::RunSlot {
+        payer: "stale".into(),
+        fuel: 1,
+        seq: 1,
+        granted: true,
+        refused: false,
+        pool: String::new(),
+    };
+    let _prev = root
+        .state
+        .compute
+        .runs
+        .entry("notes".into())
+        .or_default()
+        .insert("r".into(), slot);
+
+    let acme = root.state.orgs.records["acme"].clone();
+    let _prev = root.state.orgs.records.insert("other".into(), acme);
+    root.state.orgs.records.get_mut("other").unwrap().org_id = "other".into();
+    super::orgs::bind_tenant_group(&mut root.state, "other");
+    let _gone = tenant.apps.records.remove("notes");
+    let _prev = tenant.apps.moved_out.insert("notes".into(), "other".into());
+    let _ok = mirror(&mut root, &tenant, 9, 12);
+    root.state
+}
+
+/// Root's half of a move leaves a deployment instance's bytes and runs with the developer.
+#[test]
+fn root_keeps_a_moved_instances_runs_with_the_developer() {
+    let s = root_after_moving_an_instance("1.0.2");
+    assert_eq!(s.apps.records["notes"].org.as_str(), "other");
+    assert_eq!((s.file_bytes("dev"), s.file_bytes("other")), (100, 0));
+    assert_eq!(s.compute.runs["notes"]["r"].payer, "dev");
+}
+
+/// Before the feature the target is the payer, as it always was.
+#[test]
+fn without_the_feature_root_moves_an_instances_runs_to_the_target() {
+    let s = root_after_moving_an_instance("1.0.1");
+    assert_eq!((s.file_bytes("dev"), s.file_bytes("other")), (0, 100));
+    assert_eq!(s.compute.runs["notes"]["r"].payer, "other");
+}
+
 /// Creating and deleting organizations in a loop keeps no more tenant groups
 /// alive than the owner's quota: a deleted organization counts against
 /// `maxOrgsPerAccount` for `DELETED_ORG_HOLD_SECS`, while every node drops its
@@ -3200,4 +3266,161 @@ fn a_formed_group_keeps_its_founding_voters_until_root_records_its_voters() {
     let _ok = root.run_unproven(formed(group)).unwrap();
     assert!(root.state.formed_groups.contains(&group));
     assert!(root.state.founding.get(&group).is_none());
+}
+
+/// A cluster founded on 1.0.1 with node 1 registered and the operator's key; `accounts` signed up.
+fn orgs_cluster(accounts: &[&str]) -> SystemMachine {
+    let mut m = SystemMachine::default();
+    let _ok = m
+        .run_unproven(SystemCmd::Genesis {
+            governance: Governance::default(),
+            release: Some("1.0.1".into()),
+            operator_key: Some(operator_signer().1),
+            nodes: Vec::new(),
+        })
+        .unwrap();
+    *m.state.cluster_version = Some("1.0.1".into());
+    register(&mut m, 1, "replica");
+    for who in accounts {
+        let _ok = m.run_unproven(account(who)).unwrap();
+    }
+    m
+}
+
+/// The leader logs cluster version `version`.
+fn log_version(m: &mut SystemMachine, version: &str) {
+    let _ok = m
+        .run_authorized(SystemCmd::SetClusterVersion {
+            version: version.into(),
+            nodes: BTreeMap::from([(1, version.to_owned())]),
+        })
+        .unwrap();
+}
+
+/// `actor`'s organization `id`.
+fn owned_org(id: &str, actor: &str) -> SystemCmd {
+    SystemCmd::CreateOrg {
+        org_id: id.into(),
+        name: id.into(),
+        actor: actor.into(),
+        release: None,
+        recovery_key: None,
+        at: 0,
+        app_team: None,
+        capabilities: None,
+    }
+}
+
+/// Creates organizations for `actor` until one is refused: how many were made.
+fn orgs_until_refused(m: &mut SystemMachine, actor: &str) -> usize {
+    for i in 0.. {
+        let id = format!("{actor}-{}", m.state.orgs.records.len());
+        if let Err(e) = m.run_unproven(owned_org(&id, actor)) {
+            assert!(e.is_quota(), "{e}");
+            return i;
+        }
+    }
+    unreachable!()
+}
+
+fn owns(m: &SystemMachine, actor: &str) -> usize {
+    m.state
+        .orgs
+        .records
+        .values()
+        .filter(|o| o.members.get(actor) == Some(&OrgRole::Owner))
+        .count()
+}
+
+/// No cluster version moves the bound on the organizations one account owns: a log replays
+/// the same whenever the version was raised.
+#[test]
+fn no_cluster_version_moves_the_orgs_per_account_bound() {
+    let mut fresh = orgs_cluster(&[]);
+    log_version(&mut fresh, "1.0.2");
+    assert_eq!(fresh.state.fleet.quotas.max_orgs_per_account, 20);
+    let _ok = fresh.run_unproven(account("carol")).unwrap();
+    assert_eq!(orgs_until_refused(&mut fresh, "carol"), 20);
+
+    let mut held = orgs_cluster(&["carol"]);
+    log_version(&mut held, "1.0.2");
+    assert_eq!(held.state.fleet.quotas.max_orgs_per_account, 20);
+    assert_eq!(orgs_until_refused(&mut held, "carol"), 20);
+}
+
+/// An account over a lowered bound keeps its organizations and makes no more; its payer
+/// override (`account:{id}`) moves its bound alone, and cleared it keeps what it made.
+#[test]
+fn an_accounts_override_raises_its_orgs_alone_and_none_is_cut() {
+    let mut m = orgs_cluster(&["alice", "bob", "carol"]);
+    for i in 0..6 {
+        let _ok = m.run_unproven(owned_org(&format!("b{i}"), "bob")).unwrap();
+    }
+    let _ok = m
+        .run_unproven(SystemCmd::SetQuotas {
+            quotas: super::Quotas {
+                max_orgs_per_account: 5,
+                ..super::Quotas::default()
+            },
+            proof: Value::Null,
+        })
+        .unwrap();
+    // bob, over it, keeps his six and makes none.
+    assert_eq!(owns(&m, "bob"), 6);
+    assert_eq!(orgs_until_refused(&mut m, "bob"), 0);
+    assert_eq!(owns(&m, "bob"), 6);
+
+    let set = |payer: &str, max_orgs: Option<u32>, proof: Value| SystemCmd::SetOrgQuotas {
+        payer: payer.into(),
+        quotas: OrgQuotas {
+            max_orgs,
+            ..OrgQuotas::default()
+        },
+        proof,
+    };
+    let over = |payer: &str, max_orgs: Option<u32>| {
+        signed(
+            "cluster",
+            "__set_org_quotas",
+            &json!({ "payer": payer, "quotas": OrgQuotas { max_orgs, ..OrgQuotas::default() } }),
+        )
+    };
+    assert!(
+        m.run(set("account:alice", Some(8), Value::Null)).is_err(),
+        "unsigned"
+    );
+    assert!(
+        m.run(set(
+            "account:alice",
+            Some(80),
+            over("account:alice", Some(8))
+        ))
+        .is_err(),
+        "another bound"
+    );
+    let _ok = m
+        .run(set(
+            "account:alice",
+            Some(8),
+            over("account:alice", Some(8)),
+        ))
+        .unwrap();
+    assert_eq!(m.state.max_orgs_of("alice"), 8);
+    for payer in ["org:acme", "account:nobody"] {
+        assert!(
+            m.run(set(payer, Some(8), over(payer, Some(8)))).is_err(),
+            "{payer}: maxOrgs is read for an existing account only"
+        );
+    }
+    assert_eq!(m.state.max_orgs_of("carol"), 5);
+    assert_eq!(orgs_until_refused(&mut m, "alice"), 8);
+    assert_eq!(orgs_until_refused(&mut m, "carol"), 5);
+
+    // Cleared: alice keeps her eight, and makes none past the cluster's five.
+    let _ok = m
+        .run(set("account:alice", None, over("account:alice", None)))
+        .unwrap();
+    assert!(m.state.fleet.org_quotas.is_empty());
+    assert_eq!(owns(&m, "alice"), 8);
+    assert_eq!(orgs_until_refused(&mut m, "alice"), 0);
 }

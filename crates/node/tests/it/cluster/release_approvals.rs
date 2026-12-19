@@ -2,6 +2,7 @@
 //! release deadlines and publishers' packages.
 
 use super::*;
+use crate::common::{finished_run, run_apps};
 
 async fn strong_view(cl: &Client, app: &str, method: &str, args: Value) -> Value {
     cl.apps()
@@ -49,12 +50,7 @@ async fn only_releases_the_owner_approved_hold_an_apps_data() {
     // Her organization approves the release of the node she made it through.
     let mine = home_org(&alice).await;
     assert_eq!(
-        alice
-            .orgs()
-            .get(&mine, None, None, None)
-            .await
-            .map(wire)
-            .unwrap()["approvedReleases"],
+        alice.orgs().get(&mine, None, None).await.map(wire).unwrap()["approvedReleases"],
         json!(["1.0.0"])
     );
     let bundle = alice
@@ -259,12 +255,7 @@ async fn approving_an_organizations_releases_needs_approve_releases() {
         .release_approval(&org, "9.2.0", None, Some(&mut alice_pk))
         .await
         .unwrap();
-    let view = alice
-        .orgs()
-        .get(&org, None, None, None)
-        .await
-        .map(wire)
-        .unwrap();
+    let view = alice.orgs().get(&org, None, None).await.map(wire).unwrap();
     let approvers: Vec<String> = serde_json::from_value(view["releaseApprovers"].clone()).unwrap();
     assert!(approvers.contains(&bob_id), "{view}");
     assert_eq!(approvers.len(), 3, "{view}");
@@ -620,7 +611,7 @@ async fn a_publisher_package_is_upgraded_by_its_customers_owner_and_admins() {
         .unwrap();
     let view = pam
         .orgs()
-        .get(&publisher, None, None, None)
+        .get(&publisher, None, None)
         .await
         .map(wire)
         .unwrap();
@@ -656,8 +647,8 @@ async fn a_publisher_package_is_upgraded_by_its_customers_owner_and_admins() {
         .map(wire)
         .unwrap();
     let run = finished_run(&pam, &publisher, run["runId"].as_str().unwrap()).await;
-    assert_eq!(run["done"], json!([own]), "{run}");
-    assert_eq!(run["apps"], json!([own]), "{run}");
+    assert_eq!(run_apps(&run, "done"), [json!(own)], "{run}");
+    assert_eq!(run["items"].as_array().unwrap().len(), 1, "{run}");
     let running = cora.apps().get(&inst).await.map(wire).unwrap();
     assert_eq!(running["release"]["version"], json!("1.0.0"), "{running}");
     // The publisher may not upgrade the customer's instance by itself either: it does not
@@ -763,8 +754,8 @@ async fn a_publisher_run_never_moves_another_orgs_app_onto_a_release_it_may_not_
         .map(wire)
         .unwrap();
     let run = finished_run(&pam, &publisher, run["runId"].as_str().unwrap()).await;
-    assert_eq!(run["done"], json!([]), "{run}");
-    assert!(run["failed"].get(&inst).is_some(), "{run}");
+    assert!(run_apps(&run, "done").is_empty(), "{run}");
+    assert!(run_apps(&run, "failed").contains(&json!(inst)), "{run}");
     let running = cora.apps().get(&inst).await.map(wire).unwrap();
     assert_eq!(running["release"]["version"], json!("1.0.0"), "{running}");
 }

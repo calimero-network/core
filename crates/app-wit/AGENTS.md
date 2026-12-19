@@ -5,7 +5,7 @@ is declared in one WIT file, and this crate tells the engine which of those inte
 component may import.
 
 - **Crate**: `calimero-app-wit` (`publish = false`)
-- **WIT**: `wit/calimero-app.wit` (package `calimero:app@1.0.8`); vendored WASI 0.2.12 in `wit/deps/`
+- **WIT**: `wit/calimero-app.wit` (package `calimero:app@1.1.0`); vendored WASI 0.2.12 in `wit/deps/`
 - **Rust**: `src/lib.rs`, the version constants and the import allow-lists
 - **Spec**: [What the host offers a cloud run](https://calimero-network.github.io/core/protocol/execution/#what-the-host-offers-a-cloud-run), [Kinds of run](https://calimero-network.github.io/core/protocol/execution/#kinds-of-run); the WIT is the authority, the docs explain it
 
@@ -47,11 +47,11 @@ flowchart TB
         C1["types · files · job"]
     end
     G["guest WASI (both worlds)<br/>io · clocks · random · cli stdout/stderr/environment"]
-    S["stubbed WASI (accepted, every call refused)<br/>cli stdin/exit/terminal-* · filesystem"]
+    S["stubbed WASI (accepted, every call refused)<br/>cli stdin/exit/terminal-* · filesystem · sockets"]
     app --- G
     compute --- G
-    app -. "Rust std imports these" .- S
-    compute -. "Rust std imports these" .- S
+    app -. "a toolchain's libc imports these" .- S
+    compute -. "a toolchain's libc imports these" .- S
 ```
 
 | Interface | In `app` | In `compute` | What it is |
@@ -80,20 +80,20 @@ A run cannot start runs: `start` and `cancel` are in `runs`.
 ## How the allow-lists are enforced
 
 `src/lib.rs` exports three lists, spelled the way a component names its imports
-(`calimero:app/storage@1.0.8`, `wasi:io/poll@0.2.12`):
+(`calimero:app/storage@1.1.0`, `wasi:io/poll@0.2.12`):
 
 | Function | Holds |
 | --- | --- |
 | `allowed_imports()` | The 24 interfaces the app world imports |
 | `compute_allowed_imports()` | The 13 interfaces the compute world imports |
-| `stubbed_imports()` | The 9 WASI interfaces Rust's std imports whatever the app does; in neither world |
+| `stubbed_imports()` | The 16 WASI interfaces a toolchain's libc imports: what Rust's std imports whatever the app does (`wasi:cli`'s stdin, exit and terminals, `wasi:filesystem`), and `wasi:sockets`, which code that can reach for the network and CPython import; in neither world |
 
 ```mermaid
 flowchart TD
     I["a component import<br/>name@version"] --> Q{"in its world's list<br/>or stubbed_imports()?"}
     Q -- "yes, same version" --> OK["linked"]
-    Q -- "yes, older patch<br/>(1.0.z / 0.2.z, z ≤ current)" --> OK
-    Q -- "no (wasi:sockets, unknown,<br/>newer patch, other minor)" --> NO["refused at install<br/>400 BAD_BUNDLE"]
+    Q -- "yes, older patch of this or an earlier minor<br/>(1.1.z / 0.2.z, z ≤ current; 1.0.z but rebuild)" --> OK
+    Q -- "no (wasi:random/insecure, unknown,<br/>newer patch, other minor)" --> NO["refused at install<br/>400 BAD_BUNDLE"]
     OK --> R{"stubbed?"}
     R -- "no" --> H["served by the host"]
     R -- "yes" --> X["served by a stub<br/>that refuses every call"]
@@ -112,7 +112,7 @@ is built from them, so a version bump touches one line:
 ```rust
 const COMPUTE_ALLOWED_IMPORTS: &[&str] =
     with_guest_wasi![app!("types"), app!("files"), app!("job")];
-// = ["calimero:app/types@1.0.8", …, "wasi:io/error@0.2.12", …]
+// = ["calimero:app/types@1.1.0", …, "wasi:io/error@0.2.12", …]
 ```
 
 `with_guest_wasi!` appends the WASI set both worlds share, so the two lists cannot drift
@@ -134,6 +134,7 @@ Each patch only adds; nothing existing changes.
 | 1.0.6 | `jobs.reason`: why a job failed or was cancelled (a node code such as `EXPIRED`, or the runner's own reason), in a view only |
 | 1.0.7 | `jobs.resume`: a new job from a failed or cancelled one, its done steps inherited, by its submitter or the app's owner |
 | 1.0.8 | `files.join`: one new file of files the app holds, made without reading a byte; the parts are consumed |
+| 1.1.0 | `rebuild.put`, `delete` and `add` answer `result<_, limit-exceeded>`, as `storage`'s `-checked` writes do; a declared hard cutover, but components built on 1.0.z still install and run; only an import of `rebuild@1.0.z` is refused |
 
 `context.linked`, `unit-of` and `grant-scope` are answered by the host's `Directory`
 (`crates/app-host/src/types.rs`), which answers none by default.
@@ -141,15 +142,15 @@ Each patch only adds; nothing existing changes.
 ## Changing the WIT
 
 - **A patch bump is additive only.** Add interfaces or functions; never change an existing
-  type or function, so a component built against an older 1.0.z still links. **Removing or changing a function is a minor bump** and a hard cutover: components of the earlier minor are refused.
+  type or function, so a component built against an older patch still links. **Removing or changing a function is a minor bump** and a declared hard cutover; the engine still links the earlier minor's components, except those importing the changed interface.
 - **Bump the version** in `package calimero:app@…;` and in `app_version!` (`src/lib.rs`).
   CI's `Compatibility` job fails a WIT change without it (`scripts/check-api-compat.py`).
 - **A new interface** goes in its world's list in `src/lib.rs`; the `wit` tests fail until
   the list and the world agree.
 - **Docs in the same change**: [What the host offers a cloud run](https://calimero-network.github.io/core/protocol/execution/#what-the-host-offers-a-cloud-run)
   and the version history above.
-- `wit/deps/` is vendored WASI. `wit/deps/sockets` exists only because `wasi:cli` and
-  `wasi:http` reference it; no world imports it.
+- `wit/deps/` is vendored WASI. No world imports `wit/deps/sockets`: `wasi:cli` and
+  `wasi:http` reference it, and its interfaces are stubs (`allow_lists.rs` checks every one is).
 
 ## Tests
 
@@ -161,7 +162,7 @@ world with its list:
 | `common.rs` | Helpers: the parsed package (`Wit`), a world's qualified imports, its one export |
 | `app_world.rs` | The app world's name, imports (= `allowed_imports()`), sole export `handle`, no `job` |
 | `compute_world.rs` | The compute world's name, imports (= `compute_allowed_imports()`), sole export `run`, no state, xcall, `runs` or HTTP; `uploader` and `publish` live in `runs` |
-| `allow_lists.rs` | Nine stubs, none `wasi:sockets`, none in either world |
+| `allow_lists.rs` | Sixteen stubs, every `wasi:sockets` interface among them, none in either world |
 | `world_name.rs` | `names_compute_world` on current, older and newer patches |
 
 ## Verify

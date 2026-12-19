@@ -105,7 +105,7 @@ async fn a_job_node_is_listed_but_never_a_member_a_replica_or_a_key_holder() {
         .iter()
         .filter(|n| n["id"] != JOB)
         .all(|n| n["role"] == "replica"));
-    let status = ops.ops().status().await.map(wire).unwrap();
+    let status = ops.ops().status(None, None).await.map(wire).unwrap();
     let record = status["nodes"]
         .as_array()
         .unwrap()
@@ -153,7 +153,7 @@ async fn a_job_node_is_listed_but_never_a_member_a_replica_or_a_key_holder() {
 }
 
 async fn status_voters(ops: &Client) -> Vec<u64> {
-    let v: Value = ops.ops().status().await.map(wire).unwrap();
+    let v: Value = ops.ops().status(None, None).await.map(wire).unwrap();
     let mut voters: Vec<u64> = serde_json::from_value(v["system"]["voters"].clone()).unwrap();
     voters.sort_unstable();
     voters
@@ -740,12 +740,15 @@ async fn a_job_node_attested_under_another_id_is_refused() {
     assert!(e.to_string().contains("cluster elsewhere"), "{e}");
 }
 
-/// An address that counts every request it gets, registered as a job node.
+/// An address that counts every request but an attestation check it gets, registered as a job node.
 async fn spy() -> (String, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
     let hits = Arc::new(AtomicUsize::new(0));
     let seen = Arc::clone(&hits);
-    let app = axum::Router::new().fallback(move || {
-        let _ = seen.fetch_add(1, Ordering::SeqCst);
+    // The leader's admission check asks every registered job node for its attestation.
+    let app = axum::Router::new().fallback(move |uri: axum::http::Uri| {
+        if uri.path() != "/attestation" {
+            let _ = seen.fetch_add(1, Ordering::SeqCst);
+        }
         async { axum::http::StatusCode::NOT_FOUND }
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -33,7 +33,7 @@ class AppsReport:
                 (`open`), `deployers` (`operator`) and `signUp` (`open`).
             approved_releases (Union[None, list[str]]):
             cluster_releases (list['ClusterRelease']):
-            apps (list['ReportApp']):
+            items (list['ReportApp']):
             next_ (Union[None, str]):
     """
 
@@ -41,7 +41,7 @@ class AppsReport:
     governance: "Governance"
     approved_releases: Union[None, list[str]]
     cluster_releases: list["ClusterRelease"]
-    apps: list["ReportApp"]
+    items: list["ReportApp"]
     next_: Union[None, str]
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
@@ -72,10 +72,10 @@ class AppsReport:
             cluster_releases_item = cluster_releases_item_data.to_dict()
             cluster_releases.append(cluster_releases_item)
 
-        apps = []
-        for apps_item_data in self.apps:
-            apps_item = apps_item_data.to_dict()
-            apps.append(apps_item)
+        items = []
+        for items_item_data in self.items:
+            items_item = items_item_data.to_dict()
+            items.append(items_item)
 
         next_: Union[None, str]
         next_ = self.next_
@@ -88,7 +88,7 @@ class AppsReport:
                 "governance": governance,
                 "approvedReleases": approved_releases,
                 "clusterReleases": cluster_releases,
-                "apps": apps,
+                "items": items,
                 "next": next_,
             }
         )
@@ -146,12 +146,12 @@ class AppsReport:
 
             cluster_releases.append(cluster_releases_item)
 
-        apps = []
-        _apps = d.pop("apps")
-        for apps_item_data in _apps:
-            apps_item = ReportApp.from_dict(apps_item_data)
+        items = []
+        _items = d.pop("items")
+        for items_item_data in _items:
+            items_item = ReportApp.from_dict(items_item_data)
 
-            apps.append(apps_item)
+            items.append(items_item)
 
         def _parse_next_(data: object) -> Union[None, str]:
             if data is None:
@@ -165,7 +165,7 @@ class AppsReport:
             governance=governance,
             approved_releases=approved_releases,
             cluster_releases=cluster_releases,
-            apps=apps,
+            items=items,
             next_=next_,
         )
 

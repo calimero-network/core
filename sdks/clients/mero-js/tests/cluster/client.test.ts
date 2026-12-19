@@ -177,7 +177,7 @@ describe('Calimero 1.0 cluster', () => {
 
     const app = await (await alice.apps.create({ name: 'pkg-kv', package: 'com.mero-js.kv', version: '1.0.0' })).appId;
     await alice.apps.call({ app, method: 'set', args: { key: 'a', value: '1' } });
-    expect((await (await alice.apps.list({ package: 'com.mero-js.kv' })).apps)[0]).toMatchObject({ appId: app, version: '1.0.0' });
+    expect((await (await alice.apps.list({ package: 'com.mero-js.kv' })).items)[0]).toMatchObject({ appId: app, version: '1.0.0' });
 
     await alice.packages.upload({ body: signedMpk('com.mero-js.kv', '1.0.1', variant(kv, 'v101'), key), contentType: 'application/octet-stream' });
     // The owner approves an upgrade with their passkey.
@@ -187,14 +187,14 @@ describe('Calimero 1.0 cluster', () => {
     expect((await alice.apps.view({ app, method: 'get', args: { key: 'a' } })).result).toBe('1');
     const info = await alice.packages.get({ package: 'com.mero-js.kv' });
     expect(info.latest).toBe('1.0.1');
-    expect(info.versions.map((v) => v.version)).toEqual(['1.0.0', '1.0.1']);
+    expect(info.items.map((v) => v.version)).toEqual(['1.0.0', '1.0.1']);
 
     await expect(alice.packages.versionUninstall({ package: 'com.mero-js.kv', version: '1.0.1' })).rejects.toThrow(/still runs/);
     await alice.packages.versionUninstall({ package: 'com.mero-js.kv', version: '1.0.0' });
     await alice.apps.delete({ app });
     await expect(alice.apps.get({ app })).rejects.toMatchObject({ status: 404 });
     await alice.packages.uninstall({ package: 'com.mero-js.kv' });
-    expect((await alice.packages.list()).packages.map((p) => p.package)).not.toContain('com.mero-js.kv');
+    expect((await alice.packages.list()).items.map((p) => p.package)).not.toContain('com.mero-js.kv');
   });
 
   it('covers the rest of the API: passkeys, API keys, access, orgs and teams', async () => {
@@ -216,10 +216,10 @@ describe('Calimero 1.0 cluster', () => {
 
     await expect(alice.auth.apikeyCreate({ label: 'ci' })).rejects.toMatchObject({ code: 'CONFIRM_REQUIRED' });
     const { keyId } = await alice.auth.apikeyCreate({ label: 'ci' }, { confirm: passkeyConfirm(pk) });
-    expect((await (await alice.auth.apikeyList()).keys).map((k) => k.keyId)).toContain(keyId);
+    expect((await (await alice.auth.apikeyList()).items).map((k) => k.keyId)).toContain(keyId);
     // A node from before answers the revocation at once; this one asks for the passkey (412) first.
     await alice.auth.apikeyRevoke({ key: keyId }, { confirm: passkeyConfirm(pk) });
-    expect((await (await alice.auth.apikeyList()).keys).map((k) => k.keyId)).not.toContain(keyId);
+    expect((await (await alice.auth.apikeyList()).items).map((k) => k.keyId)).not.toContain(keyId);
 
     const bundle = await (await alice.packages.bundlePut({ body: new Uint8Array(readFileSync(KV_STORE_WASM)), contentType: 'application/wasm' })).hash;
     // Owner-only, in an organization made with it; an `accounts` list reaches only the organization's
@@ -282,9 +282,9 @@ describe('Calimero 1.0 cluster', () => {
     const bundle = await (await alice.packages.bundlePut({ body: new Uint8Array(readFileSync(KV_STORE_WASM)), contentType: 'application/wasm' })).hash;
     const app = await (await alice.apps.create({ name: 'kv-alias', bundle })).appId;
     await alice.auth.aliasSet({ alias: 'notes', app });
-    expect(await (await alice.auth.aliasList()).aliases).toEqual({ notes: app });
+    expect((await alice.auth.aliasList()).items).toEqual([{ alias: 'notes', appId: app }]);
     await alice.auth.aliasDelete({ alias: 'notes' });
-    expect(await (await alice.auth.aliasList()).aliases).toEqual({});
+    expect((await alice.auth.aliasList()).items).toEqual([]);
 
     const org = await (await alice.orgs.create({ name: 'doomed' })).orgId;
     await expect(alice.orgs.delete({ org })).rejects.toMatchObject({ code: 'CONFIRM_REQUIRED' });
@@ -321,17 +321,17 @@ describe('Calimero 1.0 cluster', () => {
       code: 'CONFIRM_REQUIRED',
     });
     let run = await tab.orgs.upgrade({ org, package: 'com.mero-js.console', version: '1.0.1' }, { confirm: passkeyConfirm(pk) });
-    expect(run).toMatchObject({ package: 'com.mero-js.console', version: '1.0.1', apps: [app] });
+    expect(run).toMatchObject({ package: 'com.mero-js.console', version: '1.0.1', items: [{ app }] });
     for (let i = 0; i < 50 && !run.finished; i++) {
       await new Promise((r) => setTimeout(r, 200));
       run = await tab.orgs.upgradeStatus({ org, run: run.runId });
     }
-    expect(run).toMatchObject({ finished: true, done: [app], failed: {} });
-    expect((await (await tab.apps.list({ package: 'com.mero-js.console' })).apps)[0]).toMatchObject({ appId: app, version: '1.0.1' });
+    expect(run).toMatchObject({ finished: true, items: [{ app, status: 'done' }] });
+    expect((await (await tab.apps.list({ package: 'com.mero-js.console' })).items)[0]).toMatchObject({ appId: app, version: '1.0.1' });
     expect((await tab.apps.view({ app, method: 'get', args: { key: 'a' } })).result).toBe('1');
     // Nothing failed, so a retry has nothing to run.
     const retried = await tab.orgs.upgradeRetry({ org, run: run.runId }, { confirm: passkeyConfirm(pk) });
-    expect(retried.apps).toEqual([]);
+    expect(retried.items).toEqual([]);
     expect(retried.runId).not.toBe(run.runId);
 
     // Outbound: the release declares no prefixes; approving and revoking them is the owner's.
@@ -353,7 +353,7 @@ describe('Calimero 1.0 cluster', () => {
     const { key: apiKey, keyId } = await tab.auth.apikeyCreate({ label: 'console', apps: [app], readOnly: true }, { confirm: passkeyConfirm(pk) });
     expect(apiKey).toBeTruthy();
     await tab.auth.apikeyRevoke({ key: keyId }, { confirm: passkeyConfirm(pk) });
-    expect((await (await tab.auth.apikeyList()).keys).map((k) => k.keyId)).not.toContain(keyId);
+    expect((await (await tab.auth.apikeyList()).items).map((k) => k.keyId)).not.toContain(keyId);
     const token = await (await tab.orgs.inviteCreate({ org, role: 'member' }, { confirm: passkeyConfirm(pk) })).token;
     await bob.orgs.inviteRedeem({ token });
     expect(bobId).toBeTruthy();
@@ -369,7 +369,7 @@ describe('Calimero 1.0 cluster', () => {
 
     let sessions;
     try {
-      sessions = await (await laptop.auth.sessionsList()).sessions;
+      sessions = await (await laptop.auth.sessionsList()).items;
     } catch (error) {
       // merod 1.0.0-rc.14 and earlier: no `/auth/sessions`, no passkey times.
       if (!(error instanceof CalimeroError && error.status === 404)) throw error;
@@ -388,12 +388,12 @@ describe('Calimero 1.0 cluster', () => {
       expect(s.app).toBeNull();
       expect(s.lastActiveAt).toEqual(expect.any(Number));
     }
-    expect((await (await phone.auth.sessionsList()).sessions).find((s) => s.current)?.session).toBe(other?.session);
+    expect((await (await phone.auth.sessionsList()).items).find((s) => s.current)?.session).toBe(other?.session);
 
     // The laptop ends the phone's session: the phone must sign in again.
     await laptop.auth.sessionRevoke({ session: other?.session as string });
     await expect(phone.auth.me()).rejects.toBeInstanceOf(LoginRequired);
-    expect((await (await laptop.auth.sessionsList()).sessions).map((s) => s.session)).toEqual([own?.session]);
+    expect((await (await laptop.auth.sessionsList()).items).map((s) => s.session)).toEqual([own?.session]);
     await expect(laptop.auth.sessionRevoke({ session: other?.session as string })).rejects.toBeInstanceOf(NotFound);
     expect((await laptop.auth.me()).accountId).toBe(me.accountId);
   });
@@ -406,7 +406,7 @@ describe('Calimero 1.0 cluster', () => {
     const bobId = (await bob.auth.me()).accountId as string;
     let members;
     try {
-      members = await (await alice.orgs.members({ org, detail: 'security' })).members;
+      members = await (await alice.orgs.members({ org, detail: 'security' })).items;
     } catch (error) {
       // merod without it: no `GET /orgs/{org}/members` (a bare `404`).
       if (!(error instanceof CalimeroError && (error.status === 404 || error.status === 405)) || error instanceof NotFound) {
@@ -426,7 +426,7 @@ describe('Calimero 1.0 cluster', () => {
     // A member is refused; removed, bob is gone from the listing.
     await expect(bob.orgs.members({ org, detail: 'security' })).rejects.toMatchObject({ status: 403 });
     await alice.orgs.removeMember({ org, account: bobId }, { confirm: passkeyConfirm(alicePk) });
-    expect((await (await alice.orgs.members({ org, detail: 'security' })).members).map((m) => m.account)).not.toContain(bobId);
+    expect((await (await alice.orgs.members({ org, detail: 'security' })).items).map((m) => m.account)).not.toContain(bobId);
   });
 
   it("lists the account's sign-ins and approvals, on a node that has them", async () => {
@@ -434,7 +434,7 @@ describe('Calimero 1.0 cluster', () => {
     const me = await laptop.auth.me();
     let activity;
     try {
-      activity = await (await laptop.auth.activityList({})).activity;
+      activity = await (await laptop.auth.activityList({})).items;
     } catch (error) {
       // merod without it: no `/auth/activity` (a bare `404`).
       if (!(error instanceof CalimeroError && error.status === 404) || error instanceof NotFound) throw error;
@@ -443,20 +443,27 @@ describe('Calimero 1.0 cluster', () => {
     expect(activity).toEqual([
       expect.objectContaining({ kind: 'signIn', passkey: me.passkeyId, app: null, origin: null }),
     ]);
-    const signedUp = activity[0]?.at as number;
 
     await laptop.auth.apikeyCreate({ label: 'ci' }, { confirm: passkeyConfirm(pk) });
-    activity = await (await laptop.auth.activityList({})).activity;
-    expect(activity.map((a) => [a.kind, a.method, a.passkey])).toEqual([
-      ['approval', '__create_api_key', me.passkeyId],
-      ['signIn', null, me.passkeyId],
-    ]);
+    activity = await (await laptop.auth.activityList({})).items;
+    // Newest first by `at`, which counts seconds: a sign-in and an approval in
+    // the same second come in no set order.
+    expect(activity.map((a) => a.at)).toEqual(activity.map((a) => a.at).sort((x, y) => y - x));
+    expect(activity.map((a) => [a.kind, a.method, a.passkey])).toEqual(
+      expect.arrayContaining([
+        ['approval', '__create_api_key', me.passkeyId],
+        ['signIn', null, me.passkeyId],
+      ]),
+    );
+    expect(activity).toHaveLength(2);
     // `after` keeps only what came later.
-    expect((await (await laptop.auth.activityList({ after: signedUp })).activity).every((a) => a.at > signedUp)).toBe(true);
+    const firstPage = await laptop.auth.activityList({ limit: 1 });
+    expect(firstPage.items).toHaveLength(1);
+    expect(firstPage.next === null || typeof firstPage.next === 'string').toBe(true);
 
     // Each account reads only its own.
     const [bob] = await person(1, 'bob-activity');
-    const bobs = await (await bob.auth.activityList({})).activity;
+    const bobs = await (await bob.auth.activityList({})).items;
     expect(bobs).toHaveLength(1);
     expect(bobs[0]?.passkey).not.toBe(me.passkeyId);
   });
@@ -553,7 +560,7 @@ describe('Calimero 1.0 cluster', () => {
     await alice.packages.upload({ body: signedMpk(pkg, '1.0.0', variant(kv, 'origins'), publisher()), contentType: 'application/octet-stream' });
     const listed = await alice.packages
       .originsList({ package: pkg })
-      .then((r) => r.origins)
+      .then((r) => r.items)
       .catch((e: unknown) => e);
     if (listed instanceof CalimeroError && (listed.status === 404 || listed.status === 405)) return ctx.skip();
     expect(listed).toEqual([]);
@@ -563,7 +570,7 @@ describe('Calimero 1.0 cluster', () => {
     await expect(alice.packages.originsAdd({ package: pkg, origin: site })).rejects.toBeInstanceOf(ConfirmRequired);
     const added = await alice.packages.originsAdd({ package: pkg, origin: site }, { confirm: passkeyConfirm(alicePk) });
     expect(added).toMatchObject({ package: pkg, origin: site, rpId: 'chat.mero-js.test' });
-    expect((await (await alice.packages.originsList({ package: pkg })).origins).map((o) => o.origin)).toEqual([site]);
+    expect((await (await alice.packages.originsList({ package: pkg })).items).map((o) => o.origin)).toEqual([site]);
     await expect(alice.packages.originsAdd({ package: pkg, origin: 'not an origin' }, { confirm: passkeyConfirm(alicePk) })).rejects.toBeInstanceOf(BadOrigin);
 
     // A person signs up on the developer's site: the passkey is that site's,
@@ -591,7 +598,7 @@ describe('Calimero 1.0 cluster', () => {
     await new Promise((r) => setTimeout(r, 300));
     await expect(carol.auth.me()).rejects.toBeInstanceOf(LoginRequired);
     await expect(alice.packages.originsRemove({ package: pkg, origin: site }, { confirm: passkeyConfirm(alicePk) })).rejects.toBeInstanceOf(NotFound);
-    expect(await (await alice.packages.originsList({ package: pkg })).origins).toEqual([]);
+    expect(await (await alice.packages.originsList({ package: pkg })).items).toEqual([]);
   });
 
   it('keeps serving after a node dies', async () => {

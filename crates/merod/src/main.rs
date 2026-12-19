@@ -213,7 +213,7 @@ struct LocalArgs {
     base_port: u16,
     /// The address the nodes listen on. `0.0.0.0` in a container, so the host reaches them
     /// through the published ports (`-p 2501-2503:2501-2503`); the nodes still call each
-    /// other `http://127.0.0.1:<port>/`.
+    /// other `http://localhost:<port>/`.
     #[arg(long, default_value = "127.0.0.1")]
     bind: std::net::IpAddr,
     /// Where the cluster keeps its state (kept across restarts).
@@ -566,8 +566,13 @@ async fn start_job(home: Option<PathBuf>, args: NodeArgs) -> eyre::Result<()> {
     if !dev && (args.tee_release.is_none() || args.tee_profile.is_none()) {
         eyre::bail!("a TDX job node needs MERO_TEE_VERSION and MERO_TEE_PROFILE to attest itself");
     }
-    if args.job_slots == Some(0) {
-        eyre::bail!("--job-slots must be at least 1");
+    if let Some(slots) = args.job_slots {
+        if !(1..=calimero_node::MAX_JOB_SLOTS).contains(&slots) {
+            eyre::bail!(
+                "--job-slots must be between 1 and {}",
+                calimero_node::MAX_JOB_SLOTS
+            );
+        }
     }
     // A job node holds its runs' files as they are where the host cannot read them: like a
     // replica's store, on a data disk the TD encrypts with a key from mero-kms, or in memory.
@@ -720,6 +725,10 @@ async fn start(home: Option<PathBuf>, args: NodeArgs, accept_rollback: bool) -> 
             .transpose()?
             .flatten(),
         apps_domain,
+        origin_dns: (!dev)
+            .then(calimero_node::origin_proof::OriginDns::system)
+            .transpose()
+            .map_err(|_| eyre::eyre!("the system's DNS configuration could not be read"))?,
         attestation_verifier_url,
         governance: Governance {
             releases: authority(args.release_approvals),

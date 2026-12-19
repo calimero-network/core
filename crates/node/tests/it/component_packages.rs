@@ -1235,7 +1235,7 @@ async fn reported(owner: &Client, app: &str) -> Value {
         .await
         .map(wire)
         .unwrap();
-    report["apps"]
+    report["items"]
         .as_array()
         .unwrap()
         .iter()

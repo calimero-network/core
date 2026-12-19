@@ -14,6 +14,7 @@
     clippy::wildcard_imports,
     reason = "the arms moved here from `system.rs` read its items"
 )]
+use super::cluster_version::Feature;
 use super::*;
 
 /// The packages area's tables. [`SystemState`] holds them flattened (`packages`), so the state's rows
@@ -31,7 +32,7 @@ pub struct Packages {
     /// owners hold release approvals, that organization's approved releases govern every instance
     /// of every package the key signs, whoever owns the instance
     /// ([`SystemState::approved_for_release`]); where a package declares
-    /// `upgrades: publisher`, its `MANAGE_APPLICATION` holders upgrade them
+    /// `upgrades: publisher`, its `MANAGE_PACKAGE` holders upgrade them
     /// ([`SystemState::may_upgrade`]).
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     pub publishers: TrackedMap<String, PublisherBinding>,
@@ -47,6 +48,10 @@ pub struct Packages {
     /// empty, so state from before reads and writes as it did.
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     pub package_origins: TrackedMap<String, crate::origins::PackageOrigin>,
+    /// The handover count of a package removed after one, taken back by its reinstall; kept
+    /// until then, as dropping it would let a spent statement be signed again.
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub retired_handovers: TrackedMap<String, u64>,
 }
 
 impl Packages {
@@ -57,6 +62,7 @@ impl Packages {
         self.publishers = TrackedMap::load(store, "publishers");
         self.unbound_publishers = TrackedMap::load(store, "unbound_publishers");
         self.package_origins = TrackedMap::load(store, "package_origins");
+        self.retired_handovers = TrackedMap::load(store, "retired_handovers");
     }
 
     /// Hand what changed to `store` ([`SystemState::flush`]).
@@ -66,6 +72,7 @@ impl Packages {
         self.publishers.flush("publishers", store);
         self.unbound_publishers.flush("unbound_publishers", store);
         self.package_origins.flush("package_origins", store);
+        self.retired_handovers.flush("retired_handovers", store);
     }
 
     /// Every row of these fields, into `out` ([`SystemState::to_rows`]).
@@ -75,6 +82,7 @@ impl Packages {
         self.publishers.write_all("publishers", out);
         self.unbound_publishers.write_all("unbound_publishers", out);
         self.package_origins.write_all("package_origins", out);
+        self.retired_handovers.write_all("retired_handovers", out);
     }
 }
 
@@ -90,11 +98,14 @@ pub struct Uninstalled {
     pub removed: Vec<String>,
 }
 
+/// The newest earlier keys a package keeps for its pinned instances to follow.
+const MAX_PREVIOUS_SIGNERS: usize = 16;
+
 // This area's refusals. Each is `400 REJECTED`, the kind the bare message it
 // names was answered with; the message is what a client reads.
 
 /// A release of a package signed by another key than the one pinned first.
-const OTHER_PUBLISHER_KEY: Rejection = Rejection::new(
+pub(super) const OTHER_PUBLISHER_KEY: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "the package is published under another key",
 );
@@ -140,6 +151,55 @@ const BINDING_FIELD_TOO_LONG: Rejection = Rejection::new(
 /// A binding signed for another cluster.
 const OTHER_CLUSTER: Rejection =
     Rejection::new(RejectionKind::Rejected, "the binding names another cluster");
+/// A handover naming a package this cluster does not hold.
+const HANDOVER_NO_SUCH_PACKAGE: Rejection =
+    Rejection::new(RejectionKind::Rejected, "no such package to hand over");
+/// A handover whose `from` is not the key signing the package now.
+const NOT_THE_CURRENT_KEY: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "only the key that signs the package now may hand it over",
+);
+/// A handover to the key already signing the package.
+const HANDOVER_TO_SAME_KEY: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "the package is already signed by that key",
+);
+/// A handover to something no release could be signed by: not an Ed25519 `did:key`, or the
+/// public development key anyone signs with.
+const BAD_HANDOVER_TARGET: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "a package is handed to the did:key of an Ed25519 key, not the development key",
+);
+/// A handover, or an import that brings one, before the cluster version that brings it.
+pub(super) const HANDOVER_NOT_ACTIVE: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "package handovers are not active at this cluster version",
+);
+/// A handover of an organization-governed package carried by someone without `APPROVE_RELEASES` there.
+pub(super) const HANDOVER_NEEDS_APPROVE_RELEASES: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "handing over an organization's package needs APPROVE_RELEASES in the organization",
+);
+/// A handover from the public development key, which anyone signs with.
+pub(super) const HANDOVER_FROM_DEV: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "a package signed with the development key is not handed over",
+);
+/// A handover whose proof is not the current key's signature over it.
+const BAD_HANDOVER_PROOF: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "the proof is not the current key's signature over this handover",
+);
+/// A binding, or a handover, that would move a package's governance to another organization.
+const OTHER_ORG_GOVERNS: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "the organization the package was handed from governs it and binds its new key",
+);
+/// A binding of a key bound to an organization, to another one.
+const KEY_BOUND_ELSEWHERE: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "a key bound to an organization stays bound to it; publish under a new key",
+);
 /// A binding by someone without `APPROVE_RELEASES` in the organization.
 const NEEDS_APPROVE_RELEASES: Rejection = Rejection::new(
     RejectionKind::Rejected,
@@ -272,6 +332,7 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             actor,
         } => uninstall_package(state, &package, version.as_deref(), &actor),
         cmd @ SystemCmd::BindPublisher { .. } => bind_publisher(state, here, cmd),
+        cmd @ SystemCmd::HandOverPackage { .. } => hand_over_package(state, here, cmd),
         SystemCmd::AddPackageOrigin {
             package,
             origin,
@@ -421,6 +482,7 @@ fn install_package(
         }
     }
     let version = release.version.clone();
+    let retired = state.packages.retired_handovers.remove(&package);
     let _prev = state
         .packages
         .records
@@ -428,6 +490,10 @@ fn install_package(
         .or_insert_with(|| PackageRecord {
             name: package.clone(),
             signer_id,
+            previous_signers: Vec::new(),
+            governing_org: None,
+            handovers: retired.unwrap_or(0),
+            version_signers: BTreeMap::new(),
             owner: actor,
             versions: BTreeMap::new(),
         })
@@ -452,7 +518,7 @@ fn new_part_bytes(state: &SystemState, package: &str, release: &PackageVersion) 
 /// A release installed again: other bytes under its version are a different,
 /// conflicting release. The same release again changes nothing but who
 /// installed it (it is theirs too), and what the record had not kept yet:
-/// its `uses`, its instance mode and whether it takes guests.
+/// its `uses` (and the methods each lists), its instance mode and whether it takes guests.
 fn reinstall(
     state: &mut SystemState,
     package: String,
@@ -475,8 +541,11 @@ fn reinstall(
     if !recorded.installed_by_any(&actor) {
         let _new = recorded.installers.insert(actor);
     }
-    if recorded.uses.is_empty() && !release.uses.is_empty() {
-        recorded.uses = release.uses;
+    for (name, u) in release.uses {
+        let kept = recorded.uses.entry(name).or_insert_with(|| u.clone());
+        if kept.methods.is_none() {
+            kept.methods = u.methods;
+        }
     }
     if recorded.instance_org.is_none() && release.instance_org.is_some() {
         recorded.instance_org = release.instance_org;
@@ -568,7 +637,16 @@ fn uninstall_package(
     for version in &gone {
         let _prev = record.versions.remove(version);
     }
+    record
+        .version_signers
+        .retain(|v, _| record.versions.contains_key(v));
     if record.versions.is_empty() {
+        if record.handovers > 0 {
+            let _prev = state
+                .packages
+                .retired_handovers
+                .insert(package.to_owned(), record.handovers);
+        }
         let _prev = state.packages.records.remove(package);
         state.forget_origins(package);
     }
@@ -621,10 +699,33 @@ fn bind_publisher(state: &mut SystemState, here: &str, cmd: SystemCmd) -> Result
     if !state.holds_approve_releases(&org, &actor) {
         return Err(NEEDS_APPROVE_RELEASES);
     }
+    // The refusals below bind only where handovers are active: older nodes replay the log
+    // without them.
+    let strict = state.cluster_brings(Feature::PackageHandover);
+    if strict
+        && state
+            .packages
+            .publishers
+            .get(&signer_id)
+            .is_some_and(|b| b.org != org)
+    {
+        return Err(KEY_BOUND_ELSEWHERE);
+    }
+    let governed_elsewhere = |p: &PackageRecord| {
+        p.signer_id == signer_id && p.governing_org.as_ref().is_some_and(|g| *g != org)
+    };
+    if state.packages.records.values().any(governed_elsewhere) {
+        return Err(OTHER_ORG_GOVERNS);
+    }
     let generation = state.binding_generation(&signer_id);
     let message = publisher_binding_message(here, &org, &signer_id, generation);
     if !proof.proves(&signer_id, &message) {
         return Err(BAD_BINDING_PROOF);
+    }
+    for p in state.packages.records.values_mut() {
+        if p.signer_id == signer_id {
+            p.governing_org = None;
+        }
     }
     let _was = state.packages.unbound_publishers.remove(&signer_id);
     let _prev = state.packages.publishers.insert(
@@ -637,6 +738,106 @@ fn bind_publisher(state: &mut SystemState, here: &str, cmd: SystemCmd) -> Result
     Ok(json!(PublisherBound {
         generation: generation + 1
     }))
+}
+
+/// Hand a package to a new signing key: its current key's signature over the terms, at the
+/// package's next generation, on this cluster. Releases signed by the old key are refused from
+/// then on; the pinned instances of the package follow ([`SystemState::on_lineage`]). A package an
+/// organization governs is carried by one of its `APPROVE_RELEASES` holders.
+fn hand_over_package(
+    state: &mut SystemState,
+    here: &str,
+    cmd: SystemCmd,
+) -> Result<Value, Rejection> {
+    let SystemCmd::HandOverPackage {
+        package,
+        from,
+        to,
+        cluster,
+        proof,
+        to_proof,
+        actor,
+    } = cmd
+    else {
+        // SAFETY: `apply` sends only a `HandOverPackage` here.
+        unreachable!("hand_over_package applies a HandOverPackage")
+    };
+    if [
+        &package,
+        &from,
+        &to,
+        &cluster,
+        &to_proof.public_key,
+        &to_proof.signature,
+    ]
+    .iter()
+    .any(|f| f.len() > MAX_BINDING_FIELD_BYTES)
+    {
+        return Err(BINDING_FIELD_TOO_LONG);
+    }
+    if cluster != here {
+        return Err(OTHER_CLUSTER);
+    }
+    if !state.cluster_brings(Feature::PackageHandover) {
+        return Err(HANDOVER_NOT_ACTIVE);
+    }
+    if !state.accounts.records.contains_key(&actor) {
+        return Err(UNKNOWN_ACCOUNT);
+    }
+    let record = state
+        .packages
+        .records
+        .get(&package)
+        .ok_or(HANDOVER_NO_SUCH_PACKAGE)?;
+    if record.signer_id != from {
+        return Err(NOT_THE_CURRENT_KEY);
+    }
+    if from == calimero_bundle::DEV_SIGNER_ID {
+        return Err(HANDOVER_FROM_DEV);
+    }
+    if to == from {
+        return Err(HANDOVER_TO_SAME_KEY);
+    }
+    if !calimero_bundle::is_signer_id_did_key(&to) || to == calimero_bundle::DEV_SIGNER_ID {
+        return Err(BAD_HANDOVER_TARGET);
+    }
+    if state.operator_manages(&package, &from) {
+        return Err(crate::system::OPERATOR_MANAGED);
+    }
+    let governing = state.publisher_for_package(&package, &from).cloned();
+    if governing
+        .as_ref()
+        .is_some_and(|org| !state.holds_approve_releases(org, &actor))
+    {
+        return Err(HANDOVER_NEEDS_APPROVE_RELEASES);
+    }
+    let taken = state.publisher_of_signer(&to).cloned();
+    if taken.is_some() && taken != governing {
+        return Err(OTHER_ORG_GOVERNS);
+    }
+    let generation = record.generation();
+    let message = package_handover_message(here, &package, &from, &to, generation);
+    if !proof.proves(&from, &message) || !to_proof.proves(&to, &message) {
+        return Err(BAD_HANDOVER_PROOF);
+    }
+    let Some(record) = state.packages.records.get_mut(&package) else {
+        // SAFETY: the record was read above and nothing removed it.
+        unreachable!("a package checked above is still held")
+    };
+    for version in record.versions.keys() {
+        let _kept = record
+            .version_signers
+            .entry(version.clone())
+            .or_insert_with(|| from.clone());
+    }
+    record.previous_signers.push(from);
+    if record.previous_signers.len() > MAX_PREVIOUS_SIGNERS {
+        let _oldest = record.previous_signers.remove(0);
+    }
+    record.handovers = generation + 1;
+    record.signer_id = to.clone();
+    record.governing_org = governing.filter(|_| taken.is_none());
+    Ok(json!({ "package": package, "signer": to, "generation": generation + 1 }))
 }
 
 impl SystemState {

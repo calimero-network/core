@@ -1,8 +1,9 @@
 /**
  * What the cloud node's refusals mean to a caller.
  *
- * The node answers an error as `{ error: CODE, message, details }` with an HTTP
- * status. {@link errorFrom} is the one place the client turns that into an
+ * The node answers an error as `{ status, error: CODE, message, details }` (a
+ * node released before that, `{ error: { code, message, details } }`) with an
+ * HTTP status. {@link errorFrom} is the one place the client turns that into an
  * error a caller can switch on; every call, view and event stream goes through
  * it. It matches the status and the code together, never the status alone: the
  * node sends other 409s (`CONFLICT`, `NOT_INSTALLED`) that are not an
@@ -14,7 +15,10 @@
  * and its `status` and `code` (the node's code) keep working for all of them.
  */
 
+import { refusalFields } from './refusal.js';
+
 const RIGHT_VERBS = new Map([['read', 'view'], ['write', 'edit'], ['admin', 'manage']]); // a KV right as its sentence says it
+const SITE_PASSKEY = 'SITE_PASSKEY'; // the `details.reason` of a passkey held to another site
 
 export class CalimeroError extends Error {
   constructor(
@@ -70,6 +74,46 @@ export class PasskeyUnknownHere extends CalimeroError {
       details,
     );
     this.name = 'PasskeyUnknownHere';
+  }
+}
+
+/**
+ * `403 ADMISSION_REQUIRED`: the deployment the sign-up comes through takes new
+ * accounts through its sign-up gate first (a captcha, an email code). The
+ * node's account page sends the person there before their passkey is made;
+ * `details.gate` is where. No account was made.
+ */
+export class AdmissionRequired extends CalimeroError {
+  constructor(message: string, details: Record<string, unknown> = {}) {
+    super(403, 'ADMISSION_REQUIRED', message || "this sign-up passes the deployment's gate first", details);
+    this.name = 'AdmissionRequired';
+  }
+}
+
+/**
+ * A passkey held to another site ([Registered origins](https://calimero-network.github.io/core/protocol/identities/#registered-origins)):
+ * a passkey made on an app's own page answers that site alone, so the cluster
+ * refuses it elsewhere, the consent page included. The node answers it `401
+ * UNAUTHENTICATED` at a sign-in and `403 ASSERTION_REFUSED` at a confirmation,
+ * both with `details.reason` `SITE_PASSKEY`; `status` and `code` keep which. Never retried: sign in on the node's account page instead
+ * (`client.openApp`, `client.openAccountPage`), whose passkey is the account's.
+ */
+export class PasskeySiteRefused extends CalimeroError {
+  constructor(status: number, code: string, message: string, details: Record<string, unknown> = {}) {
+    super(status, code, message || 'this passkey was registered for another site', details);
+    this.name = 'PasskeySiteRefused';
+  }
+}
+
+/**
+ * The node has no account page (`POST /account/requests` answered `404`): it
+ * runs a release from before it. `client.openApp` cannot sign the person in
+ * there; nothing was opened.
+ */
+export class AccountPageUnavailable extends CalimeroError {
+  constructor(message: string, details: Record<string, unknown> = {}) {
+    super(404, 'ACCOUNT_PAGE_UNAVAILABLE', message || 'this node serves no account page', details);
+    this.name = 'AccountPageUnavailable';
   }
 }
 
@@ -481,18 +525,25 @@ function retryAfterOf(details: Record<string, unknown>, header?: string | null):
 
 /**
  * The error for a refusal the node answered with `status` and `body` (its JSON
- * `{ error, message, details }`, or whatever it sent). The one place statuses
+ * refusal in either envelope, {@link refusalFields}, or whatever it sent). The one place statuses
  * become typed errors.
  */
 export function errorFrom(status: number, body: unknown, retryAfterHeader?: string | null): CalimeroError {
-  const value = record(body);
-  const code = typeof value.error === 'string' ? value.error : 'ERROR';
-  const message = typeof value.message === 'string' ? value.message : '';
-  const details = record(value.details);
+  const refusal = refusalFields(body);
+  const code = refusal.code ?? 'ERROR';
+  const message = refusal.message ?? '';
+  const details = record(refusal.details);
   if (status === 503) return new UnavailableError(code, message, details, retryAfterOf(details, retryAfterHeader));
   switch (`${status} ${code}`) {
     case '401 UNAUTHENTICATED':
+      // A passkey held to another site: no refresh answers it.
+      if (details.reason === SITE_PASSKEY) return new PasskeySiteRefused(status, code, message, details);
       return new LoginRequired(message, details);
+    case '403 ADMISSION_REQUIRED':
+      return new AdmissionRequired(message, details);
+    case '403 ASSERTION_REFUSED':
+      if (details.reason === SITE_PASSKEY) return new PasskeySiteRefused(status, code, message, details);
+      return new CalimeroError(status, code, message, details);
     case '401 PASSKEY_UNKNOWN_HERE':
       return new PasskeyUnknownHere(message, details);
     case '421 WRONG_NODE':

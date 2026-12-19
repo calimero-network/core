@@ -16,12 +16,15 @@ from typing import Union
 
 def _get_kwargs(
     *,
-    after: Union[Unset, int] = UNSET,
+    cursor: Union[Unset, str] = UNSET,
+    limit: Union[Unset, int] = UNSET,
 ) -> dict[str, Any]:
 
     params: dict[str, Any] = {}
 
-    params["after"] = after
+    params["cursor"] = cursor
+
+    params["limit"] = limit
 
     params = {k: v for k, v in params.items() if v is not UNSET and v is not None}
 
@@ -82,17 +85,21 @@ def _build_response(
 def sync_detailed(
     *,
     client: AuthenticatedClient,
-    after: Union[Unset, int] = UNSET,
+    cursor: Union[Unset, str] = UNSET,
+    limit: Union[Unset, int] = UNSET,
 ) -> Response[Union[ActivityList, Error]]:
     """What the account's passkeys did
 
-     Newest first, the last 100: sign-ins (`app`, `origin`) and approvals (`method`, `subject`); `after`
-    keeps the entries after that Unix second.
+     Newest first, the last 100: sign-ins (`app`, `origin`), approvals (`method`, `subject`) and, from
+    cluster version 1.0.2, changes to the account's security (passkeys added, changes that wait started,
+    cancelled or applied, recoveries started); there is no email: an account has no contact address, so
+    clients show these. `next` is the `cursor` of the next page.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend).
 
     Args:
-        after (Union[Unset, int]):
+        cursor (Union[Unset, str]):
+        limit (Union[Unset, int]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -103,7 +110,8 @@ def sync_detailed(
     """
 
     kwargs = _get_kwargs(
-        after=after,
+        cursor=cursor,
+        limit=limit,
     )
 
     response = client.get_httpx_client().request(
@@ -116,17 +124,21 @@ def sync_detailed(
 def sync(
     *,
     client: AuthenticatedClient,
-    after: Union[Unset, int] = UNSET,
+    cursor: Union[Unset, str] = UNSET,
+    limit: Union[Unset, int] = UNSET,
 ) -> Optional[Union[ActivityList, Error]]:
     """What the account's passkeys did
 
-     Newest first, the last 100: sign-ins (`app`, `origin`) and approvals (`method`, `subject`); `after`
-    keeps the entries after that Unix second.
+     Newest first, the last 100: sign-ins (`app`, `origin`), approvals (`method`, `subject`) and, from
+    cluster version 1.0.2, changes to the account's security (passkeys added, changes that wait started,
+    cancelled or applied, recoveries started); there is no email: an account has no contact address, so
+    clients show these. `next` is the `cursor` of the next page.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend).
 
     Args:
-        after (Union[Unset, int]):
+        cursor (Union[Unset, str]):
+        limit (Union[Unset, int]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -138,24 +150,29 @@ def sync(
 
     return sync_detailed(
         client=client,
-        after=after,
+        cursor=cursor,
+        limit=limit,
     ).parsed
 
 
 async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
-    after: Union[Unset, int] = UNSET,
+    cursor: Union[Unset, str] = UNSET,
+    limit: Union[Unset, int] = UNSET,
 ) -> Response[Union[ActivityList, Error]]:
     """What the account's passkeys did
 
-     Newest first, the last 100: sign-ins (`app`, `origin`) and approvals (`method`, `subject`); `after`
-    keeps the entries after that Unix second.
+     Newest first, the last 100: sign-ins (`app`, `origin`), approvals (`method`, `subject`) and, from
+    cluster version 1.0.2, changes to the account's security (passkeys added, changes that wait started,
+    cancelled or applied, recoveries started); there is no email: an account has no contact address, so
+    clients show these. `next` is the `cursor` of the next page.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend).
 
     Args:
-        after (Union[Unset, int]):
+        cursor (Union[Unset, str]):
+        limit (Union[Unset, int]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -166,7 +183,8 @@ async def asyncio_detailed(
     """
 
     kwargs = _get_kwargs(
-        after=after,
+        cursor=cursor,
+        limit=limit,
     )
 
     response = await client.get_async_httpx_client().request(**kwargs)
@@ -177,17 +195,21 @@ async def asyncio_detailed(
 async def asyncio(
     *,
     client: AuthenticatedClient,
-    after: Union[Unset, int] = UNSET,
+    cursor: Union[Unset, str] = UNSET,
+    limit: Union[Unset, int] = UNSET,
 ) -> Optional[Union[ActivityList, Error]]:
     """What the account's passkeys did
 
-     Newest first, the last 100: sign-ins (`app`, `origin`) and approvals (`method`, `subject`); `after`
-    keeps the entries after that Unix second.
+     Newest first, the last 100: sign-ins (`app`, `origin`), approvals (`method`, `subject`) and, from
+    cluster version 1.0.2, changes to the account's security (passkeys added, changes that wait started,
+    cancelled or applied, recoveries started); there is no email: an account has no contact address, so
+    clients show these. `next` is the `cursor` of the next page.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend).
 
     Args:
-        after (Union[Unset, int]):
+        cursor (Union[Unset, str]):
+        limit (Union[Unset, int]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -200,6 +222,7 @@ async def asyncio(
     return (
         await asyncio_detailed(
             client=client,
-            after=after,
+            cursor=cursor,
+            limit=limit,
         )
     ).parsed

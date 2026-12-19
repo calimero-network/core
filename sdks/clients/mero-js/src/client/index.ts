@@ -51,6 +51,9 @@ export {
   OriginNotRegistered,
   OriginTaken,
   PasskeyUnknownHere,
+  AdmissionRequired,
+  PasskeySiteRefused,
+  AccountPageUnavailable,
   QuotaExceeded,
   RecoveryNotReady,
   ReleaseDeadlineError,
@@ -83,6 +86,7 @@ export type {
   NodeEvent,
   CalimeroSession,
   PackageInfo,
+  PackageSummary,
   RetryOptions,
   OrgInfo,
   OrgInvite,
@@ -120,9 +124,9 @@ export type {
   PasskeyUserVerification,
   RegistrationJSON,
 } from '../runtime/passkey.js';
+export { MAX_PAGE, allPages, pageParams, pageQuery, type PageOptions } from './paging.js';
 export {
   CONSENT_STORAGE_KEY,
-  MAX_REPORT_PAGE,
   RELEASE_VERIFIER,
   acceptInviteConsent,
   compareVersions,
@@ -142,7 +146,6 @@ export {
   setCapabilitiesConsent,
   setMemberRoleConsent,
   setMemberTeamsConsent,
-  pageQuery,
   pendingApprovalsFrom,
   publisherBindingBytes,
   publisherBindingMessage,
@@ -177,7 +180,6 @@ export type {
   ResumeConsentOptions,
   Governance,
   LatestBlocked,
-  PageOptions,
   PendingApprovals,
   PendingRelease,
   PendingUpgrade,
@@ -190,3 +192,30 @@ export type {
 } from './approvals.js';
 export { DEFAULT_ORG_CAPABILITIES, ORG_CAPABILITIES, orgCapabilities } from './capabilities.js';
 export type { OrgCapability } from './capabilities.js';
+export {
+  ACCOUNT_PAGE_SEAL_INFO,
+  ACCOUNT_PAGE_SEALED_VERSION,
+  ACCOUNT_PAGE_STORAGE_KEY,
+  accountPageReturn,
+  newSealKey,
+  openAccountPageBox,
+  withoutAccountPageReturn,
+} from './account-page.js';
+export type {
+  AccountPageRequest,
+  AccountPageReturn,
+  AccountPageSession,
+  AccountPageStarted,
+  OpenAccountPageOptions,
+} from './account-page.js';
+export {
+  MOBILE_QUERY,
+  POPUP_FEATURES,
+  POPUP_NAME,
+  POPUP_POLL_MS,
+  POPUP_TIMEOUT_MS,
+  withWorkspace,
+  workspaceFromPath,
+  workspaceSwitchUrl,
+} from './open-app.js';
+export type { OpenAppInstance, OpenAppOptions, OpenAppResult } from './open-app.js';

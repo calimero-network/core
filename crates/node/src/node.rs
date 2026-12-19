@@ -320,6 +320,9 @@ pub struct Config {
     /// The domain app frontends are served under (`--apps-domain`): a
     /// package's at `{label}.{apps_domain}` (`app_host`). `None`: not served.
     pub apps_domain: Option<String>,
+    /// Where a registered origin's TXT proof is looked up (`None`: none is asked for, as on a
+    /// development node).
+    pub origin_dns: Option<crate::origin_proof::OriginDns>,
     /// The independent attestation verifier's base URL
     /// (`--attestation-verifier-url`, checked by `consent_page::verifier_base`):
     /// the consent page links there to check this node's TDX attestation and
@@ -837,6 +840,10 @@ pub struct Node {
     pub frontends: crate::app_host::FrontendCache,
     /// Consent requests this node issued, and the facts their pages show.
     pub consent: crate::consent_page::ConsentRequests,
+    /// Account requests this node issued ([`crate::account_page`]).
+    pub account_requests: crate::account_page::AccountRequests,
+    /// The account screens signed in on this node (`GET /account`).
+    pub account_grants: crate::account_page::ManageGrants,
     /// Nodes being added to the system group now.
     joining: Mutex<std::collections::HashSet<NodeId>>,
     /// Root's leader's driver of the sign-up flow (`Node::settle_sign_ups`): each recorded
@@ -1484,6 +1491,8 @@ impl Node {
             presence: crate::presence::Presence::default(),
             frontends: crate::app_host::FrontendCache::default(),
             consent: crate::consent_page::ConsentRequests::default(),
+            account_requests: crate::account_page::AccountRequests::default(),
+            account_grants: crate::account_page::ManageGrants::default(),
             joining: Mutex::default(),
             sign_ups_settling: Mutex::default(),
             moving: Mutex::default(),
@@ -4146,6 +4155,7 @@ impl Node {
                         zone: String::new(),
                         role: NodeRole::Replica,
                         pool: String::new(),
+                        slots: 0,
                     })
                     .collect();
                 let _r = self
@@ -5655,7 +5665,12 @@ impl Node {
     /// this node, newest first, at most [`calimero_outbound::MAX_AUDIT_ENTRIES`].
     /// Each node keeps the requests its own runs made, so a leader change splits
     /// an instance's requests across nodes; `partial` says a replica did not answer.
-    pub async fn outbound_log(&self, app: &AppRecord) -> OutboundLog {
+    pub async fn outbound_log(
+        &self,
+        app: &AppRecord,
+        after: Option<&str>,
+        limit: usize,
+    ) -> OutboundLog {
         let mut entries = self.outbound_audit.entries(&app.app_id);
         let mut partial = false;
         let body = json!({ "app": app.app_id });
@@ -5683,9 +5698,12 @@ impl Node {
                 None => partial = true,
             }
         }
-        entries.sort_by_key(|e| core::cmp::Reverse(e.at_ms));
-        entries.truncate(calimero_outbound::MAX_AUDIT_ENTRIES);
-        OutboundLog { entries, partial }
+        let (items, next) = audit_page(entries, after, limit);
+        OutboundLog {
+            items,
+            next,
+            partial,
+        }
     }
 
     /// This node as the `Arc` it lives in, for work that outlives a borrowed request.
@@ -7559,12 +7577,92 @@ mod group_progress_tests {
     }
 }
 
+/// One page of the newest `MAX_AUDIT_ENTRIES` of an instance's outbound `entries`, newest first.
+fn audit_page(
+    mut entries: Vec<calimero_outbound::AuditEntry>,
+    after: Option<&str>,
+    limit: usize,
+) -> (Vec<calimero_outbound::AuditEntry>, Option<String>) {
+    entries.sort_by_key(|e| e.at_ms);
+    let surplus = entries
+        .len()
+        .saturating_sub(calimero_outbound::MAX_AUDIT_ENTRIES);
+    drop(entries.drain(..surplus));
+    crate::report::newest_first_page(entries, |e| e.at_ms, after, limit)
+}
+
+#[cfg(test)]
+mod audit_page_tests {
+    use super::*;
+
+    fn entry(at_ms: u64, path: &str) -> calimero_outbound::AuditEntry {
+        calimero_outbound::AuditEntry {
+            at_ms,
+            method: "GET".to_owned(),
+            host: "h".to_owned(),
+            path: path.to_owned(),
+            path_truncated: false,
+            status: Some(200),
+            failure: None,
+            secrets: Vec::new(),
+            request_bytes: 0,
+            response_bytes: 0,
+        }
+    }
+
+    fn paths(entries: &[calimero_outbound::AuditEntry]) -> Vec<String> {
+        entries.iter().map(|e| e.path.clone()).collect()
+    }
+
+    /// The paths of every page after `next`, one entry a page.
+    fn rest(entries: &[calimero_outbound::AuditEntry], mut next: Option<String>) -> Vec<String> {
+        let mut seen = Vec::new();
+        while let Some(cursor) = next {
+            let after = crate::report::key_of(&cursor).unwrap();
+            let (page, n) = audit_page(entries.to_vec(), Some(&after), 1);
+            seen.extend(paths(&page));
+            next = n;
+        }
+        seen
+    }
+
+    #[test]
+    fn outbound_pages_hold_when_the_oldest_entry_is_dropped_between_calls() {
+        let mut ring: Vec<_> = (0..5).map(|i| entry(1_000, &format!("/p{i}"))).collect();
+        let (first, next) = audit_page(ring.clone(), None, 2);
+        let mut seen = paths(&first);
+        let _dropped = ring.remove(0);
+        ring.push(entry(1_000, "/fresh"));
+        seen.extend(rest(&ring, next));
+        let got: BTreeSet<_> = seen.iter().cloned().collect();
+        assert_eq!(got.len(), seen.len(), "a repeat: {seen:?}");
+        for p in ["/p1", "/p2", "/p3", "/p4"] {
+            assert!(got.contains(p), "skipped {p}: {seen:?}");
+        }
+    }
+
+    #[test]
+    fn outbound_pages_hold_when_an_entry_is_added_between_calls() {
+        let mut ring: Vec<_> = (0..5).map(|i| entry(1_000, &format!("/p{i}"))).collect();
+        let (first, next) = audit_page(ring.clone(), None, 2);
+        let mut seen = paths(&first);
+        ring.push(entry(1_000, "/fresh"));
+        seen.extend(rest(&ring, next));
+        let got: BTreeSet<_> = seen.iter().cloned().collect();
+        assert_eq!(got.len(), seen.len(), "a repeat: {seen:?}");
+        for i in 0..5 {
+            assert!(got.contains(&format!("/p{i}")), "skipped /p{i}: {seen:?}");
+        }
+    }
+}
+
 /// What `GET /apps/{app}/outbound-log` answers: the instance's outbound requests,
 /// newest first, merged from this node and each replica (`partial`: one did not answer).
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 pub struct OutboundLog {
-    /// At most `MAX_AUDIT_ENTRIES`, newest first.
-    pub entries: Vec<calimero_outbound::AuditEntry>,
+    /// A page of the newest `MAX_AUDIT_ENTRIES`, newest first.
+    pub items: Vec<calimero_outbound::AuditEntry>,
+    pub next: Option<String>,
     /// A replica did not answer, so some of its runs' requests may be missing.
     pub partial: bool,
 }

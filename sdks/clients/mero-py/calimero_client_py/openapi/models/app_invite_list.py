@@ -7,6 +7,7 @@ from attrs import field as _attrs_field
 from ..types import UNSET, Unset
 
 from typing import cast
+from typing import cast, Union
 
 if TYPE_CHECKING:
     from ..models.app_invite_view import AppInviteView
@@ -20,25 +21,31 @@ class AppInviteList:
     """`GET /apps/{app}/invites`: the instance's invites.
 
     Attributes:
-        invites (list['AppInviteView']):
+        items (list['AppInviteView']):
+        next_ (Union[None, str]):
     """
 
-    invites: list["AppInviteView"]
+    items: list["AppInviteView"]
+    next_: Union[None, str]
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         from ..models.app_invite_view import AppInviteView
 
-        invites = []
-        for invites_item_data in self.invites:
-            invites_item = invites_item_data.to_dict()
-            invites.append(invites_item)
+        items = []
+        for items_item_data in self.items:
+            items_item = items_item_data.to_dict()
+            items.append(items_item)
+
+        next_: Union[None, str]
+        next_ = self.next_
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
             {
-                "invites": invites,
+                "items": items,
+                "next": next_,
             }
         )
 
@@ -49,15 +56,23 @@ class AppInviteList:
         from ..models.app_invite_view import AppInviteView
 
         d = dict(src_dict)
-        invites = []
-        _invites = d.pop("invites")
-        for invites_item_data in _invites:
-            invites_item = AppInviteView.from_dict(invites_item_data)
+        items = []
+        _items = d.pop("items")
+        for items_item_data in _items:
+            items_item = AppInviteView.from_dict(items_item_data)
 
-            invites.append(invites_item)
+            items.append(items_item)
+
+        def _parse_next_(data: object) -> Union[None, str]:
+            if data is None:
+                return data
+            return cast(Union[None, str], data)
+
+        next_ = _parse_next_(d.pop("next"))
 
         app_invite_list = cls(
-            invites=invites,
+            items=items,
+            next_=next_,
         )
 
         app_invite_list.additional_properties = d

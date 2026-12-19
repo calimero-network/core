@@ -42,13 +42,17 @@ use bytes::Bytes;
 use eyre::{bail, eyre, Result, WrapErr};
 use futures_util::{Stream, StreamExt};
 use reqwest::header::{HeaderValue, CONTENT_TYPE, RETRY_AFTER};
+use reqwest::StatusCode;
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM, NONCE_LEN};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tokio::sync::Mutex;
 use url::Url;
 use zeroize::Zeroizing;
 
+use crate::cookie::{is_well_formed, HANDSHAKE_COOKIE_HEADER};
 use crate::identity::{unix_secs, PeerProofKey, StaticKey, IDENTIFIED_VERSION, PEER_PROOF_HEADER};
+use crate::server::RENEW_PATH;
 
 /// How many times a handshake refused `busy` is tried again before the
 /// refusal is returned, and the longest pause between tries.
@@ -354,7 +358,43 @@ impl SealedTransport {
                 return Ok(Arc::clone(session));
             }
         }
-        self.open_session(&mut state).await
+        self.renew_or_open(&mut state).await
+    }
+
+    /// A session about to lapse renews itself inside itself, once, on the
+    /// node's separate renewal budget; a node that refuses or does not know
+    /// the route, or a session already over, gets the usual handshake.
+    async fn renew_or_open(&self, state: &mut State) -> Result<Arc<Session>> {
+        let old = state.session.clone();
+        let key = state.transport_key;
+        if let (Some(old), Some(key), None) = (old, key, &self.identity) {
+            if Instant::now() < old.expires {
+                if let Ok(session) = self.renew_in(&old, &key).await {
+                    let session = Arc::new(session);
+                    state.session = Some(Arc::clone(&session));
+                    return Ok(session);
+                }
+            }
+        }
+        self.open_session(state).await
+    }
+
+    /// A new session from a fresh NK handshake sent as a sealed request in
+    /// `old`; nothing of `old`'s keys goes into it.
+    async fn renew_in(&self, old: &Arc<Session>, transport_key: &[u8; 32]) -> Result<Session> {
+        let sent = Instant::now();
+        let (mut noise, body) = self.start_handshake(transport_key)?;
+        let head = RequestHead {
+            method: "POST".to_owned(),
+            path: RENEW_PATH.to_owned(),
+            headers: Vec::new(),
+        };
+        let response = self.send_in(old, &head, &body).await.1?;
+        if response.status() != 200 {
+            bail!("the node did not renew the session in place");
+        }
+        let reply = read_body_capped(response, MAX_HANDSHAKE_REPLY).await?;
+        finish(&mut noise, VERSION, &reply, sent)
     }
 
     /// Replace `stale` with a new session, unless another request already has:
@@ -432,10 +472,30 @@ impl SealedTransport {
     /// One handshake: identified with this node's key (Noise IK) on a
     /// channel to a peer, else anonymous (NK).
     async fn handshake_once(&self, transport_key: &[u8; 32]) -> Result<Session> {
-        let start = |err| eyre!("failed to start the handshake: {err}");
         // The node starts the session's lifetime after this: counting from
         // here never puts its end later than the node's.
         let sent = Instant::now();
+        let (mut noise, body) = self.start_handshake(transport_key)?;
+        let version = body[0];
+        let mut response = self.send_handshake(&body, None).await?;
+        // A node under load asks for its cookie before it does the work: send
+        // the same handshake again with it, once.
+        if let Some(cookie) = handshake_cookie(&response) {
+            response = self.send_handshake(&body, Some(&cookie)).await?;
+        }
+        if !is_sealed(&response) {
+            return Err(refusal(response).await);
+        }
+        let reply = read_body_capped(response, MAX_HANDSHAKE_REPLY)
+            .await
+            .wrap_err("the handshake reply is malformed")?;
+        finish(&mut noise, version, &reply, sent)
+    }
+
+    /// Noise message 1 and the handshake request body around it: identified
+    /// with this node's key (IK) on a channel to a peer, else anonymous (NK).
+    fn start_handshake(&self, transport_key: &[u8; 32]) -> Result<(snow::HandshakeState, Vec<u8>)> {
+        let start = |err| eyre!("failed to start the handshake: {err}");
         let (mut noise, version, message_len) = match &self.identity {
             Some((key, _)) => (
                 noise_builder(NOISE_PARAMS_IDENTIFIED)?
@@ -458,26 +518,25 @@ impl SealedTransport {
         let mut message_1 = vec![0u8; message_len];
         let len = noise.write_message(&[], &mut message_1).map_err(start)?;
         let body = [&[version][..], transport_key, &message_1[..len]].concat();
+        Ok((noise, body))
+    }
 
+    async fn send_handshake(&self, body: &[u8], cookie: Option<&str>) -> Result<reqwest::Response> {
         let mut request = self
             .http
             .post(resolve_path(&self.api_url, HANDSHAKE_PATH)?)
             .header(CONTENT_TYPE, SEALED_CONTENT_TYPE);
         if let Some((_, proof)) = &self.identity {
-            request = request.header(PEER_PROOF_HEADER, proof.prove(unix_secs(), &body));
+            request = request.header(PEER_PROOF_HEADER, proof.prove(unix_secs(), body));
         }
-        let response = request
-            .body(body)
+        if let Some(cookie) = cookie {
+            request = request.header(HANDSHAKE_COOKIE_HEADER, cookie);
+        }
+        request
+            .body(body.to_vec())
             .send()
             .await
-            .wrap_err("the node did not answer the handshake")?;
-        if !is_sealed(&response) {
-            return Err(refusal(response).await);
-        }
-        let reply = read_body_capped(response, MAX_HANDSHAKE_REPLY)
-            .await
-            .wrap_err("the handshake reply is malformed")?;
-        finish(&mut noise, version, &reply, sent)
+            .wrap_err("the node did not answer the handshake")
     }
 
     /// Send the request in `session`: the request id it was sealed under, if
@@ -764,6 +823,19 @@ impl Frames {
     }
 }
 
+/// The cookie a `503` handshake answer asks to be sent back with the handshake.
+fn handshake_cookie(response: &reqwest::Response) -> Option<String> {
+    if response.status() != StatusCode::SERVICE_UNAVAILABLE {
+        return None;
+    }
+    let value = response.headers().get(HANDSHAKE_COOKIE_HEADER)?;
+    value
+        .to_str()
+        .ok()
+        .filter(|cookie| is_well_formed(cookie))
+        .map(str::to_owned)
+}
+
 fn is_sealed(response: &reqwest::Response) -> bool {
     response.headers().get(CONTENT_TYPE) == Some(&HeaderValue::from_static(SEALED_CONTENT_TYPE))
 }
@@ -771,16 +843,6 @@ fn is_sealed(response: &reqwest::Response) -> bool {
 /// The error a refused envelope becomes: [`StaleTransportKey`] when the node
 /// has a new key, else a [`SealedRefusal`].
 async fn refusal(response: reqwest::Response) -> eyre::Report {
-    #[derive(Deserialize)]
-    struct Body {
-        error: Detail,
-    }
-    #[derive(Deserialize)]
-    struct Detail {
-        code: Option<String>,
-        message: Option<String>,
-    }
-
     let status = response.status().as_u16();
     let retry_after = response
         .headers()
@@ -791,18 +853,14 @@ async fn refusal(response: reqwest::Response) -> eyre::Report {
         .map(|secs| Duration::from_secs(secs).min(MAX_RETRY_AFTER));
     // Not the node's JSON refusal (a proxy's error page, most likely): the
     // status is all that can honestly be reported.
-    let detail = read_body_capped(response, MAX_REFUSAL)
+    let (code, message) = read_body_capped(response, MAX_REFUSAL)
         .await
-        .ok()
-        .and_then(|body| serde_json::from_slice::<Body>(&body).ok())
-        .map(|body| body.error);
-    let code = detail.as_ref().and_then(|detail| detail.code.clone());
+        .map(|body| refusal_detail(&body))
+        .unwrap_or_default();
     if code.as_deref() == Some("stale_transport_key") {
         return StaleTransportKey.into();
     }
-    let message = detail
-        .and_then(|detail| detail.message)
-        .unwrap_or_else(|| format!("HTTP {status}"));
+    let message = message.unwrap_or_else(|| format!("HTTP {status}"));
     SealedRefusal {
         status,
         code,
@@ -812,9 +870,48 @@ async fn refusal(response: reqwest::Response) -> eyre::Report {
     .into()
 }
 
+/// The code, message and details of a refusal body in either envelope: `{error: "<code>", message}`
+/// or the older `{error: {code, message}}`; a cluster upgrades a node at a time.
+pub fn refusal_fields(v: &Value) -> (Option<&str>, Option<&str>, Option<&Value>) {
+    let (code, body) = match &v["error"] {
+        Value::Object(_) => (&v["error"]["code"], &v["error"]),
+        code => (code, v),
+    };
+    (code.as_str(), body["message"].as_str(), body.get("details"))
+}
+
+fn refusal_detail(body: &[u8]) -> (Option<String>, Option<String>) {
+    let v = serde_json::from_slice(body).unwrap_or(Value::Null);
+    let (code, message, _) = refusal_fields(&v);
+    (code.map(str::to_owned), message.map(str::to_owned))
+}
+
 fn refusal_code(err: &eyre::Report) -> Option<&str> {
     err.downcast_ref::<SealedRefusal>()
         .and_then(|refusal| refusal.code.as_deref())
+}
+
+#[cfg(test)]
+impl SealedTransport {
+    /// One envelope for each `(method, path, body)`, sealed in the current
+    /// session (opened if there is none) without renewing it.
+    pub(crate) async fn envelopes_for_test(
+        &self,
+        requests: &[(&str, &str, &[u8])],
+    ) -> Vec<Vec<u8>> {
+        let session = self.current_session().await.unwrap();
+        requests
+            .iter()
+            .map(|(method, path, body)| {
+                let head = RequestHead {
+                    method: (*method).to_owned(),
+                    path: (*path).to_owned(),
+                    headers: Vec::new(),
+                };
+                session.seal(&head, body).unwrap().2
+            })
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -855,5 +952,148 @@ mod pause_tests {
         let spread: std::collections::BTreeSet<_> =
             (0..20).map(|_| handshake_pause(one, one)).collect();
         assert!(spread.len() > 1, "no jitter: {spread:?}");
+    }
+}
+
+#[cfg(test)]
+mod cookie_tests {
+    use std::sync::{Arc, Mutex};
+
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::routing::post;
+    use axum::Router;
+
+    use super::*;
+
+    /// A handshake's bytes and the cookie it carried.
+    type Sent = Vec<(Vec<u8>, Option<String>)>;
+
+    const COOKIE: &str = "7.0000000000000000000000000000000000000000000000000000000000000000";
+
+    /// A node answering every handshake `503` with `cookie`, and what it was sent.
+    async fn node_answering(cookie: String) -> (Url, Arc<Mutex<Sent>>) {
+        let seen: Arc<Mutex<Sent>> = Arc::default();
+        let log = Arc::clone(&seen);
+        let app = Router::new().route(
+            "/sealed/handshake",
+            post(move |headers: HeaderMap, body: Bytes| {
+                let log = Arc::clone(&log);
+                async move {
+                    let sent = headers
+                        .get(HANDSHAKE_COOKIE_HEADER)
+                        .map(|value| value.to_str().unwrap().to_owned());
+                    log.lock().unwrap().push((body.to_vec(), sent));
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        [(HANDSHAKE_COOKIE_HEADER, cookie.clone())],
+                        "busy",
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let _server = tokio::spawn(async move { axum::serve(listener, app).await });
+        (url, seen)
+    }
+
+    /// A node that answers every handshake `503` with a cookie asked again
+    /// once, not in a loop: the resend carries the same bytes and the cookie,
+    /// and its refusal is the `busy` the retries handle.
+    #[tokio::test]
+    async fn a_handshake_refused_again_after_its_cookie_is_busy() {
+        let (url, seen) = node_answering(COOKIE.to_owned()).await;
+        let client = SealedTransport::with_key(url, reqwest::Client::new(), [5; 32]);
+        let err = client.handshake_once(&[5; 32]).await.unwrap_err();
+        assert_eq!(refusal_code(&err), None, "the node's body names no code");
+        assert_eq!(err.downcast_ref::<SealedRefusal>().unwrap().status, 503);
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2, "one resend, not a loop");
+        assert_eq!(seen[0].1, None);
+        assert_eq!(seen[1].1.as_deref(), Some(COOKIE));
+        assert_eq!(seen[0].0, seen[1].0);
+    }
+
+    /// A cookie of another shape than the node's is not echoed.
+    #[tokio::test]
+    async fn a_cookie_of_the_wrong_shape_is_not_echoed() {
+        let mac = "0".repeat(64);
+        let long = format!("{}.{mac}", "1".repeat(21));
+        let upper = format!("7.{}", "A".repeat(64));
+        for cookie in ["garbage".to_owned(), "7.00".to_owned(), long, upper] {
+            let (url, seen) = node_answering(cookie.clone()).await;
+            let client = SealedTransport::with_key(url, reqwest::Client::new(), [5; 32]);
+            let _err = client.handshake_once(&[5; 32]).await.unwrap_err();
+            assert_eq!(seen.lock().unwrap().len(), 1, "{cookie}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use axum::http::StatusCode;
+    use axum::routing::post;
+    use axum::Router;
+    use serde_json::{json, Value};
+
+    use super::*;
+
+    /// A node refusing every handshake `status` with `body`.
+    async fn node_refusing(status: StatusCode, body: Value) -> Url {
+        let app = Router::new().route(
+            "/sealed/handshake",
+            post(move || {
+                let body = body.clone();
+                async move { (status, axum::Json(body)) }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let _server = tokio::spawn(async move { axum::serve(listener, app).await });
+        url
+    }
+
+    async fn refused(status: StatusCode, body: Value) -> eyre::Report {
+        let url = node_refusing(status, body).await;
+        let client = SealedTransport::with_key(url, reqwest::Client::new(), [5; 32]);
+        client.handshake_once(&[5; 32]).await.unwrap_err()
+    }
+
+    /// The envelope a node answers, and the one nodes released before it
+    /// answer, are one refusal: a cluster mid-upgrade answers both.
+    fn both(status: StatusCode, code: &str, message: &str) -> [Value; 2] {
+        [
+            json!({ "status": status.as_u16(), "error": code, "message": message }),
+            json!({ "error": { "code": code, "message": message } }),
+        ]
+    }
+
+    #[tokio::test]
+    async fn a_stale_transport_key_is_read_from_either_envelope() {
+        for body in both(StatusCode::CONFLICT, "stale_transport_key", "rotated") {
+            let err = refused(StatusCode::CONFLICT, body.clone()).await;
+            assert!(err.downcast_ref::<StaleTransportKey>().is_some(), "{body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refusal_reads_the_same_from_either_envelope() {
+        for body in both(StatusCode::SERVICE_UNAVAILABLE, "busy", "retry shortly") {
+            let err = refused(StatusCode::SERVICE_UNAVAILABLE, body.clone()).await;
+            let refusal = err.downcast_ref::<SealedRefusal>().expect("a refusal");
+            assert_eq!(refusal.code.as_deref(), Some("busy"), "{body}");
+            assert_eq!(refusal.message, "retry shortly", "{body}");
+            assert_eq!(refusal.status, 503, "{body}");
+        }
+    }
+
+    #[test]
+    fn a_body_in_neither_envelope_names_no_code() {
+        assert_eq!(refusal_detail(b"busy"), (None, None));
+        assert_eq!(refusal_detail(br#"{"error":7}"#), (None, None));
+        assert_eq!(
+            refusal_detail(br#"{"error":{"message":"too large"}}"#),
+            (None, Some("too large".to_owned()))
+        );
     }
 }

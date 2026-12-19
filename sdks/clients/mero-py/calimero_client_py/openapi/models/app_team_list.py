@@ -8,6 +8,7 @@ from ..types import UNSET, Unset
 
 from ..models.app_team_list_mode import AppTeamListMode
 from typing import cast
+from typing import cast, Union
 
 if TYPE_CHECKING:
     from ..models.app_team_row import AppTeamRow
@@ -22,11 +23,13 @@ class AppTeamList:
 
     Attributes:
         mode (AppTeamListMode):
-        app_teams (list['AppTeamRow']):
+        items (list['AppTeamRow']):
+        next_ (Union[None, str]):
     """
 
     mode: AppTeamListMode
-    app_teams: list["AppTeamRow"]
+    items: list["AppTeamRow"]
+    next_: Union[None, str]
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -34,17 +37,21 @@ class AppTeamList:
 
         mode = self.mode.value
 
-        app_teams = []
-        for app_teams_item_data in self.app_teams:
-            app_teams_item = app_teams_item_data.to_dict()
-            app_teams.append(app_teams_item)
+        items = []
+        for items_item_data in self.items:
+            items_item = items_item_data.to_dict()
+            items.append(items_item)
+
+        next_: Union[None, str]
+        next_ = self.next_
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
             {
                 "mode": mode,
-                "appTeams": app_teams,
+                "items": items,
+                "next": next_,
             }
         )
 
@@ -57,16 +64,24 @@ class AppTeamList:
         d = dict(src_dict)
         mode = AppTeamListMode(d.pop("mode"))
 
-        app_teams = []
-        _app_teams = d.pop("appTeams")
-        for app_teams_item_data in _app_teams:
-            app_teams_item = AppTeamRow.from_dict(app_teams_item_data)
+        items = []
+        _items = d.pop("items")
+        for items_item_data in _items:
+            items_item = AppTeamRow.from_dict(items_item_data)
 
-            app_teams.append(app_teams_item)
+            items.append(items_item)
+
+        def _parse_next_(data: object) -> Union[None, str]:
+            if data is None:
+                return data
+            return cast(Union[None, str], data)
+
+        next_ = _parse_next_(d.pop("next"))
 
         app_team_list = cls(
             mode=mode,
-            app_teams=app_teams,
+            items=items,
+            next_=next_,
         )
 
         app_team_list.additional_properties = d

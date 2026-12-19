@@ -19,12 +19,12 @@ description: What Calimero 1.0 is, and how mero-kotlin's layers map onto it — 
 |---|---|
 | **mero-core** `com.calimero.mero` | `CalimeroClient` (mero-js `CalimeroClient`), its typed errors, `CloudPolicy` and `fetchAttestedKey`, `PasskeyProvider` and `SoftPasskey`, approvals and consent types, `SessionStore`. |
 | mero-core `…tee` | `SealedTransport` (Noise NK, wire-identical with core's `calimero-sealed`), DCAP quote verification, Sigstore-signed mero-tee releases. |
-| mero-core `…app` | The app-facing layer: `MeroAppBackend`, `ContextContract`, `CalimeroAppBackend`, `OrgInvitation`. |
+| mero-core `…app` | The app-facing layer: `MeroInstanceBackend`, `InstanceContract`, `CalimeroAppBackend`, `OrgInvitation`. |
 | **mero-compose** | `MeroAppSession`, `PlatformPasskey` (Credential Manager), `ConsentLauncher` (Custom Tabs), `MeroTheme`. |
-| **mero-testkit** | `InMemoryAppBackend` and `RecordingContextContract` for view-model tests. |
+| **mero-testkit** | `InMemoryAppBackend` and `RecordingInstanceContract` for view-model tests. |
 
 ```text
-screens ── MeroAppBackend ── CalimeroAppBackend ── CalimeroClient ── SealedTransport ── node
+screens ── MeroInstanceBackend ── CalimeroAppBackend ── CalimeroClient ── SealedTransport ── node
                  │                                     │
             InMemoryAppBackend (tests)          fetchAttestedKey (quote → transport key)
 ```

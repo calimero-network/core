@@ -18,12 +18,18 @@ class UpdateReasonType8:
     Attributes:
         code (UpdateReasonType8Code):
         member (Union[None, str]):
-        package (str):
+        from_package (str):
+        from_signer (str):
+        to_package (str):
+        to_signer (str):
     """
 
     code: UpdateReasonType8Code
     member: Union[None, str]
-    package: str
+    from_package: str
+    from_signer: str
+    to_package: str
+    to_signer: str
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -32,7 +38,13 @@ class UpdateReasonType8:
         member: Union[None, str]
         member = self.member
 
-        package = self.package
+        from_package = self.from_package
+
+        from_signer = self.from_signer
+
+        to_package = self.to_package
+
+        to_signer = self.to_signer
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
@@ -40,7 +52,10 @@ class UpdateReasonType8:
             {
                 "code": code,
                 "member": member,
-                "package": package,
+                "fromPackage": from_package,
+                "fromSigner": from_signer,
+                "toPackage": to_package,
+                "toSigner": to_signer,
             }
         )
 
@@ -58,12 +73,21 @@ class UpdateReasonType8:
 
         member = _parse_member(d.pop("member"))
 
-        package = d.pop("package")
+        from_package = d.pop("fromPackage")
+
+        from_signer = d.pop("fromSigner")
+
+        to_package = d.pop("toPackage")
+
+        to_signer = d.pop("toSigner")
 
         update_reason_type_8 = cls(
             code=code,
             member=member,
-            package=package,
+            from_package=from_package,
+            from_signer=from_signer,
+            to_package=to_package,
+            to_signer=to_signer,
         )
 
         update_reason_type_8.additional_properties = d

@@ -43,6 +43,57 @@ async fn a_quota_post_changes_only_what_it_names() {
     assert_eq!(ops.ops().quotas_get().await.map(wire).unwrap(), q);
 }
 
+/// How many of `n` organizations `who` makes before one is refused `QUOTA_EXCEEDED`.
+async fn orgs_made(who: &Client, n: usize) -> usize {
+    for i in 0..n {
+        if let Err(e) = who.orgs().create(&format!("Org {i}"), None, None).await {
+            assert_eq!(e.code(), Some("QUOTA_EXCEEDED"), "{e}");
+            return i;
+        }
+    }
+    n
+}
+
+/// `POST /ops/quotas { org: "account:{id}", maxOrgs }` raises one account's bound on its
+/// organizations alone, and cleared the account keeps what it made.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_accounts_own_bound_on_its_organizations() {
+    let c = Cluster::start(3).await;
+    let ops = c.client(0);
+    ops.use_api_key("ops-secret").await;
+    let (alice, _alice_pk) = signed_up(&c, 1, "alice").await;
+    let (bob, _bob_pk) = signed_up(&c, 2, "bob").await;
+    let alice_id = alice.auth().me().await.map(wire).unwrap()["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let payer = format!("account:{alice_id}");
+    let set = |body: Value| harness::ops_signed(&ops, "ops/quotas", body);
+    let _ok = set(json!({ "maxOrgsPerAccount": 2 })).await.unwrap();
+    let _ok = set(json!({ "org": payer, "maxOrgs": 4 })).await.unwrap();
+    let q = ops.ops().quotas_get().await.map(wire).unwrap();
+    assert_eq!(q["orgs"][&payer], json!({ "maxOrgs": 4 }), "{q}");
+    assert_eq!(q["maxOrgsPerAccount"], json!(2), "{q}");
+    let e = set(json!({ "org": payer, "maxAppsPerAccount": 1 }))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("UNKNOWN_QUOTA"), "{e}");
+
+    assert_eq!(orgs_made(&alice, 6).await, 4);
+    assert_eq!(orgs_made(&bob, 6).await, 2);
+
+    // Cleared: alice keeps her four, and makes none past the cluster's two.
+    let _ok = set(json!({ "org": payer, "maxOrgs": null })).await.unwrap();
+    let q = ops.ops().quotas_get().await.map(wire).unwrap();
+    assert!(q["orgs"].get(&payer).is_none(), "{q}");
+    let owned = alice.auth().me().await.map(wire).unwrap()["orgs"]
+        .as_array()
+        .unwrap()
+        .len();
+    assert_eq!(owned, 4);
+    assert_eq!(orgs_made(&alice, 1).await, 0);
+}
+
 /// `--ops-token-sha256`: the node holds only the token's hash, and the token
 /// (not the hash) opens the Ops API; and its Prometheus metrics.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -60,15 +111,15 @@ async fn the_ops_token_can_be_given_as_a_hash_and_metrics_count() {
     let (_app, _) = deploy(&alice, "kv", kv_wasm(), json!({})).await;
     let ops = c.client(0);
     ops.use_api_key("hashed-secret").await;
-    assert!(ops.ops().status().await.is_ok());
+    assert!(ops.ops().status(None, None).await.is_ok());
     let wrong = c.client(0);
     wrong.use_api_key(&hash).await;
     assert!(
-        wrong.ops().status().await.is_err(),
+        wrong.ops().status(None, None).await.is_err(),
         "the hash is not the credential"
     );
     wrong.use_api_key("ops-secret").await;
-    assert!(wrong.ops().status().await.is_err());
+    assert!(wrong.ops().status(None, None).await.is_err());
 
     let metrics = ops.ops().metrics().await.unwrap();
     assert!(metrics.contains("calimero_apps 1"), "{metrics}");
@@ -94,10 +145,10 @@ async fn an_empty_ops_token_opens_nothing() {
         })
         .await;
         let anyone = c.client(0);
-        let e = anyone.ops().status().await.unwrap_err();
+        let e = anyone.ops().status(None, None).await.unwrap_err();
         assert!(e.to_string().starts_with("403"), "{e}");
         anyone.use_api_key("").await;
-        let e = anyone.ops().status().await.unwrap_err();
+        let e = anyone.ops().status(None, None).await.unwrap_err();
         assert!(e.to_string().starts_with("403"), "{e}");
     }
 }
@@ -131,7 +182,7 @@ async fn ops_status_reports_outbound_as_counts() {
         let c = Cluster::start_with(1, |cfg| cfg.outbound.clone_from(&service)).await;
         let ops = c.client(0);
         ops.use_api_key("ops-secret").await;
-        let status = ops.ops().status().await.map(wire).unwrap();
+        let status = ops.ops().status(None, None).await.map(wire).unwrap();
         assert_eq!(status["outbound"], want);
     }
 }
@@ -172,21 +223,21 @@ async fn each_node_lists_its_control_plane_groups_for_the_operator() {
             }
             let led = all
                 .iter()
-                .flat_map(|p| p["groups"].as_array().unwrap().clone())
+                .flat_map(|p| p["items"].as_array().unwrap().clone())
                 .filter(|g| g["family"] == json!("tenant") && g["key"] == json!(org))
                 .filter(|g| g["role"] == json!("leader"))
                 .count();
             // A node hosts a group before it joins it (no members yet, `role: none`).
             let joined = all
                 .iter()
-                .flat_map(|p| p["groups"].as_array().unwrap().clone())
+                .flat_map(|p| p["items"].as_array().unwrap().clone())
                 .all(|g| !g["voters"].as_array().unwrap().is_empty());
             // And a node that has not formed the tenant group yet lists none of it: wait until
             // every node lists it, not only the one that leads it.
             let hosted = all
                 .iter()
                 .filter(|p| {
-                    p["groups"]
+                    p["items"]
                         .as_array()
                         .unwrap()
                         .iter()
@@ -207,7 +258,7 @@ async fn each_node_lists_its_control_plane_groups_for_the_operator() {
     let mut leaders: BTreeMap<u64, usize> = BTreeMap::new();
     for page in &listed {
         assert_eq!(page["next"], Value::Null, "{page}");
-        let groups = page["groups"].as_array().unwrap();
+        let groups = page["items"].as_array().unwrap();
         let of = |family: &str| {
             groups
                 .iter()
@@ -246,7 +297,7 @@ async fn each_node_lists_its_control_plane_groups_for_the_operator() {
     );
 
     // Paged two at a time, node 0's list is the same groups in the same order.
-    let whole: Vec<u64> = listed[0]["groups"]
+    let whole: Vec<u64> = listed[0]["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -262,7 +313,7 @@ async fn each_node_lists_its_control_plane_groups_for_the_operator() {
             .map(wire)
             .unwrap();
         paged.extend(
-            page["groups"]
+            page["items"]
                 .as_array()
                 .unwrap()
                 .iter()
@@ -279,7 +330,7 @@ async fn each_node_lists_its_control_plane_groups_for_the_operator() {
         .groups(Some("not-a-group"), None)
         .await
         .unwrap_err();
-    assert_eq!(err.code(), Some("BAD_REQUEST"), "{err}");
+    assert_eq!(err.code(), Some("BAD_CURSOR"), "{err}");
     // An account is not the operator.
     assert!(alice.ops().groups(None, None).await.is_err());
 }

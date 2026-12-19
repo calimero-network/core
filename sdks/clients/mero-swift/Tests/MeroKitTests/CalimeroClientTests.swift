@@ -192,6 +192,24 @@ final class CalimeroClientTests: XCTestCase {
         XCTAssertEqual(other.code, "CONFLICT")
     }
 
+    func testReadsARefusalInEitherEnvelopeAsTheSameTypedError() {
+        let common: JSONValue = [
+            "status": 401, "error": "UNAUTHENTICATED", "message": "sign in", "details": ["reason": "expired"],
+        ]
+        let older: JSONValue = [
+            "error": ["code": "UNAUTHENTICATED", "message": "sign in", "details": ["reason": "expired"]]
+        ]
+        for body in [common, older] {
+            let error = errorFrom(status: 401, body: body)
+            XCTAssertTrue(error is LoginRequired, "\(body)")
+            XCTAssertEqual(error.code, "UNAUTHENTICATED", "\(body)")
+            XCTAssertEqual(error.details["reason"], "expired", "\(body)")
+        }
+        XCTAssertTrue(
+            errorFrom(status: 421, body: ["error": ["code": "WRONG_NODE", "message": "m"]]) is WrongNode)
+        XCTAssertEqual(errorFrom(status: 502, body: "Bad Gateway").code, "ERROR")
+    }
+
     func testRefreshesOnceForConcurrentRequestsAfterA401AndRepeatsThem() async throws {
         let refreshes = Counter()
         let node = FakeCloudNode { request in
@@ -435,7 +453,7 @@ final class CalimeroClientTests: XCTestCase {
                 chunks: [Data(#"{"index":1,"result":\#(args[start..<end]),"events":[]}"#.utf8)])
         }
         node.install()
-        let bound = CloudContextContract(client: client()).bound(to: "a1")
+        let bound = CloudInstanceContract(client: client()).bound(to: "a1")
         let sent = #"{ "max": 18446744073709551615, "at": 1761650000123456789 }"#
         let called = try await bound.execute(method: "stamp", argsJSON: Data(sent.utf8))
         XCTAssertEqual(String(decoding: called, as: UTF8.self), exact)
@@ -648,13 +666,13 @@ final class CalimeroClientTests: XCTestCase {
             case ("GET", "/apps/a1/xcalls"):
                 return .json([
                     "pending": 2,
-                    "deadLetters": [
+                    "items": [
                         ["seq": 1, "app": "a2", "method": "m", "reason": "trap", "atMs": 1_700_000_000_000]
                     ],
                 ])
             case ("GET", "/deployments"):
                 return .json([
-                    "deployments": [
+                    "items": [
                         [
                             "id": "dep1", "name": "Shop", "owner": ["org": "o1"], "createdBy": "acc",
                             "createdAt": "2026-01-01T00:00:00Z",
@@ -675,7 +693,7 @@ final class CalimeroClientTests: XCTestCase {
             case ("GET", "/deployments/dep1/orgs"):
                 return .json([
                     "deployment": "dep1", "outsideOrgs": 1,
-                    "orgs": [
+                    "items": [
                         [
                             "orgId": "o2", "name": .null, "instances": 3, "firstCreatedAt": "2026-01-02T00:00:00Z",
                             "apps": [["app": "shop", "version": "1.0.0"]],
@@ -685,7 +703,7 @@ final class CalimeroClientTests: XCTestCase {
             case ("GET", "/deployers"):
                 return .json([
                     "deployments": "granted", "deployers": "owner", "owner": ["account": "acc"],
-                    "grants": [
+                    "items": [
                         [
                             "key": "org:o1", "deployer": ["org": "o1"], "until": .null, "untilSecs": .null,
                             "grantedAt": "2026-01-01T00:00:00Z", "grantedBy": "acc",
@@ -705,7 +723,7 @@ final class CalimeroClientTests: XCTestCase {
         let passkey = SoftPasskey()
         let xcalls = try await cloud.answer(as: AppXcalls.self) { try await cloud.apps.xcalls(app: "a1") }
         XCTAssertEqual(xcalls.pending, 2)
-        XCTAssertEqual(xcalls.deadLetters.first?.app, "a2")
+        XCTAssertEqual(xcalls.items.first?.app, "a2")
 
         let created = try await cloud.answerJSON {
             try await cloud.deployments.create(name: "Shop", owner: Deployer.org("o1").generated, passkey: passkey)
@@ -743,16 +761,16 @@ final class CalimeroClientTests: XCTestCase {
         XCTAssertEqual(grant["until"], "1970-01-01T00:00:00Z")
 
         let mine = try await cloud.answer(as: DeploymentListing.self) { try await cloud.deployments.list() }
-            .deployments
+            .items
         XCTAssertEqual(mine.first?.owner, .org("o1"))
         let shown = try await cloud.answer(as: PublicDeployment.self) { try await cloud.deployments.get(id: "dep1") }
         XCTAssertEqual(shown.owner.name, "Acme")
         let orgs = try await cloud.answer(as: DeploymentOrgs.self) { try await cloud.deployments.orgs(id: "dep1") }
-        XCTAssertEqual(orgs.orgs.first?.instances, 3)
+        XCTAssertEqual(orgs.items.first?.instances, 3)
         XCTAssertEqual(orgs.outsideOrgs, 1)
         let deployers = try await cloud.answer(as: DeployersInfo.self) { try await cloud.deployments.deployerList() }
         XCTAssertEqual(deployers.deployments, .granted)
-        XCTAssertEqual(deployers.grants.first?.deployer, .org("o1"))
+        XCTAssertEqual(deployers.items.first?.deployer, .org("o1"))
         XCTAssertEqual(deployerKey(.account("a")), "account:a")
 
         _ = try await cloud.answerJSON { try await cloud.apps.create(package: "com.x", deployment: "dep1") }
@@ -803,5 +821,5 @@ final class CalimeroClientTests: XCTestCase {
 
 /// `GET /deployments`' answer, read as ``DeploymentInfo``s.
 private struct DeploymentListing: Decodable {
-    let deployments: [DeploymentInfo]
+    let items: [DeploymentInfo]
 }

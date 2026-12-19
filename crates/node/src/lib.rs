@@ -19,6 +19,7 @@ use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
+pub mod account_page;
 pub mod action_streams;
 pub mod api;
 pub mod app;
@@ -43,6 +44,7 @@ pub mod log_safe;
 pub mod membership;
 pub mod metrics;
 pub mod node;
+pub mod origin_proof;
 pub mod origins;
 pub mod packages;
 pub mod peer_tls;
@@ -62,7 +64,7 @@ pub mod usage;
 pub mod watch;
 
 pub use calimero_control_plane::{proof, stored};
-pub use job_node::{run_job, JobConfig, RunningJob, RUNS_PER_JOB_NODE};
+pub use job_node::{run_job, JobConfig, RunningJob, MAX_JOB_SLOTS, RUNS_PER_JOB_NODE};
 pub use node::{Config, Node};
 
 // The control plane judges compute runs by the app host's own bounds, which it holds a copy
@@ -126,7 +128,7 @@ impl Running {
 /// and every origin a package's manager registered (`origins`), whose
 /// sessions are bound to their package.
 fn cors(node: &Arc<Node>) -> tower_http::cors::CorsLayer {
-    use axum::http::{header, HeaderValue, Method};
+    use axum::http::{header, HeaderName, HeaderValue, Method};
     let origins: Vec<HeaderValue> = node
         .config
         .origins
@@ -142,8 +144,15 @@ fn cors(node: &Arc<Node>) -> tower_http::cors::CorsLayer {
     tower_http::cors::CorsLayer::new()
         .allow_origin(allow)
         .allow_methods([Method::GET, Method::POST, Method::DELETE])
-        .allow_headers([header::CONTENT_TYPE, header::AUTHORIZATION])
-        .expose_headers([header::RETRY_AFTER])
+        .allow_headers([
+            header::CONTENT_TYPE,
+            header::AUTHORIZATION,
+            HeaderName::from_static(calimero_sealed::HANDSHAKE_COOKIE_HEADER),
+        ])
+        .expose_headers([
+            header::RETRY_AFTER,
+            HeaderName::from_static(calimero_sealed::HANDSHAKE_COOKIE_HEADER),
+        ])
         .max_age(Duration::from_secs(600))
 }
 
@@ -180,6 +189,11 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
     // CORS: no other origin reads it or posts to it from a script.
     let app = tower::Layer::layer(
         &axum::middleware::from_fn_with_state(Arc::clone(&node), consent_page::layer),
+        app,
+    );
+    // The account page, like the consent page, in the clear on the node's own origin and outside CORS.
+    let app = tower::Layer::layer(
+        &axum::middleware::from_fn_with_state(Arc::clone(&node), account_page::layer),
         app,
     );
     // Public views, in the clear and outside CORS: anyone reads one, a browser's `<img>`

@@ -33,9 +33,9 @@ checks most of them first so a refused request records nothing.
 An app instance's access is a **list of grants** (`types::Grant`, kept as
 `types::Access`), set at creation (`POST /apps { grants }`; absent: `[org]`) and replaced with
 `POST /apps/{app}/access { grants }` by its owner, an organization admin, or
-whoever manages its teams' apps (`MANAGE_APPLICATION` on each team it admits,
+whoever manages its teams' apps (`MANAGE_PACKAGE` on each team it admits,
 which a team's leads hold, before and after the change); a list with no team
-needs `MANAGE_APPLICATION` organization-wide. Each grant is one way in, judged
+needs `MANAGE_PACKAGE` organization-wide. Each grant is one way in, judged
 on its own, so an instance can be "team X plus two partners from outside":
 
 | Grant | Who it admits |
@@ -171,7 +171,7 @@ Members have one role each, ordered `guest < member < admin < owner`:
 | `guest` | Once the organization has app teams, reach only the apps of the teams they have a direct row in (no `org`-access app, no open top-level team by inheritance); before that, its `org`-access apps as before. Always see only the people of their teams |
 | `member` | Also own apps in the organization and create top-level teams if they hold `CREATE_TEAM` |
 | `admin` | Manage members and their roles (below owner), capabilities, teams, organization metadata; delete the organization's apps; approve releases, upgrade apps and approve outbound hosts (they hold every capability) |
-| `owner` | Everything, plus ownership and deleting the organization. Release approvals are also open to `APPROVE_RELEASES` holders, outbound approvals to `MANAGE_APPLICATION` holders (see Capabilities); app upgrades are the owner's and admins' alone |
+| `owner` | Everything, plus ownership and deleting the organization. Release approvals are also open to `APPROVE_RELEASES` holders, outbound approvals to `MANAGE_PACKAGE` holders (see Capabilities); app upgrades are the owner's and admins' alone |
 
 There is exactly one owner. `SetOrgRole { role: owner }` by the owner moves
 ownership and makes the previous owner an admin; the owner cannot be removed,
@@ -184,7 +184,7 @@ invites and apps, and unbinds the package signing keys it published
 An organization also keeps metadata for its apps and frontends to read (admins,
 or members holding `MANAGE_METADATA`), per-member metadata (the member or an
 admin), the mero-tee releases its `APPROVE_RELEASES` holders approved, the
-outbound prefixes its `MANAGE_APPLICATION` holders approved, and its recent
+outbound prefixes its `MANAGE_PACKAGE` holders approved, and its recent
 upgrade runs. An organization may also be a **publisher**: a package signing key is
 bound to it by the key's own signature (`APPROVE_RELEASES` holders send the
 binding), and it then approves releases, and (where the package says so) runs
@@ -203,7 +203,7 @@ upgrade to it or offer it in a deployment. A member who leaves loses it, and an
 install for a second organization shares it with that one too. Making an
 instance reachable to others (grants, guests, public links, a deployment's
 customers) shares that instance, never the release it runs. The full rule is in
-[Who sees a release](/protocol/applications/#who-sees-a-release).
+[Who sees a release](/protocol/packages/#who-sees-a-release).
 
 `GET /packages` shows each release's kind (`public` or `private`) and, of a
 private one's organizations, only those the reader is in. Installing from an
@@ -476,7 +476,7 @@ organization value). Admins and team leads hold them all where they manage.
 | `1 << 1` | `INVITE_MEMBERS` | Minting an invite (org-wide, or on each team it names, where a team's default capabilities count) |
 | `1 << 2` | `JOIN_OPEN_TEAMS` | Inheritance into open teams (granted by default) |
 | `1 << 3` | `MANAGE_MEMBERS` | Adding non-lead rows and setting capabilities in a team: below admin, only a team the holder sees, and only capabilities the holder has organization-wide |
-| `1 << 4` | `MANAGE_APPLICATION` | Approving the organization's outbound hosts (org-wide only). Upgrading its apps and its upgrade runs are its owner's and admins' alone ([App upgrades](/protocol/governance/#app-upgrades)) |
+| `1 << 4` | `MANAGE_PACKAGE` (once `MANAGE_APPLICATION`, still accepted by the SDKs) | Approving the organization's outbound hosts (org-wide only). Upgrading its apps and its upgrade runs are its owner's and admins' alone ([App upgrades](/protocol/governance/#app-upgrades)) |
 | `1 << 5` | `CREATE_TEAM` | Creating a top-level team (or moving one to the top) without being an admin |
 | `1 << 6` | `DELETE_TEAM` | Deleting a team one does not manage |
 | `1 << 7` | `MANAGE_VISIBILITY` | Switching a team between open and restricted |
@@ -893,7 +893,7 @@ Code: `types::Org`.
 - Open teams are `TeamJoin::Everyone`; a direct row has a `TeamRole` and `caps` (`MemberCapabilities` bits).
 - A read-only member's non-view call is refused before it runs (`403`, `node::READ_ONLY`), so no run burns the developer's fuel uncounted.
 - `caps::CREATE_APP` and `caps::INVITE_MEMBERS` are not in `caps::DEFAULT`; a team's leads hold both there.
-- `caps::MANAGE_APPLICATION` is judged by `SystemState::manages_apps`.
+- `caps::MANAGE_PACKAGE` is judged by `SystemState::manages_apps`.
 - `Team::removed` keeps a removed or departed member from coming back by inheritance.
 - `Org::drop_rows_below` takes a lost team's rows below it: on removal or leaving (`RemoveTeamMember { subtree }`), a `ScopeApps` close, or a plain close with `close_drops_below`.
 - A team's `default_capabilities` stack on org-wide caps (`Org::team_caps`, used by `may` and open-team inheritance), set by `SetDefaultCapabilities { team }`.

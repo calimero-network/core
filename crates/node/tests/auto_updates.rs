@@ -1,10 +1,11 @@
 //! Updates that apply on their own: a green update of an app that sends no data out
 //! applies after its hold under its organization's policy, with a restore point an owner
-//! or admin may undo for a week. Time is moved with `testing::shift_update_clock`: every
-//! rule judges the logged times, so a hold or the undo window passes at once.
+//! or admin may undo for a week. Time is moved with `shift_clock`, which advances every
+//! node's app clock: every rule judges the logged times, so a hold or the undo window
+//! passes at once.
 //!
 //! Builds the component fixture `apps/fixture-kv` from this checkout (see
-//! `harness/cluster.rs`). Run one at a time (`--test-threads 1`): the clock shift is the
+//! `harness/cluster.rs`). Run one at a time (`--test-threads 1`): `fail_restore_points` is the
 //! process's.
 
 #![allow(
@@ -12,11 +13,12 @@
     reason = "a test's panic is its report; clippy.toml exempts #[test] fns, not their helpers"
 )]
 
+use std::collections::HashMap;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use calimero_client::types::{OrgRole, ViewsRequestConsistency};
 use calimero_client::Request;
-use calimero_node::testing::shift_update_clock;
 use reqwest::Method;
 use serde_json::{json, Value};
 
@@ -31,6 +33,22 @@ use harness::{home_org, kv_wasm, signed_up, typed, wire, Cluster};
 
 const PACKAGE: &str = "com.test.auto";
 const DAY: u64 = 24 * 3600;
+/// How far each cluster's app clocks run ahead, by cluster name.
+static SHIFTS: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
+
+/// Puts every node of `c` `secs` ahead of the real clock (absolute, not cumulative), so
+/// a hold or the undo window passes without waiting for it.
+fn shift_clock(c: &Cluster, secs: u64) {
+    let mut shifts = SHIFTS.lock().unwrap();
+    let prev = shifts
+        .get_or_insert_with(HashMap::new)
+        .insert(c.name.clone(), secs)
+        .unwrap_or(0);
+    let ms = i64::try_from(secs).unwrap() * 1000 - i64::try_from(prev).unwrap() * 1000;
+    for r in c.nodes.iter().flatten() {
+        r.node.advance_clock(ms);
+    }
+}
 
 /// A signed single-service `.mpk` of `PACKAGE` at `version`, declaring no destination.
 fn release(version: &str, wasm: &[u8], key: &ed25519_dalek::SigningKey) -> Vec<u8> {
@@ -44,6 +62,18 @@ fn release_of(
     wasm: &[u8],
     key: &ed25519_dalek::SigningKey,
     uses: Value,
+) -> Vec<u8> {
+    release_sending(package, version, wasm, key, uses, &[])
+}
+
+/// [`release_of`] declaring the `outbound` destinations it sends data to.
+fn release_sending(
+    package: &str,
+    version: &str,
+    wasm: &[u8],
+    key: &ed25519_dalek::SigningKey,
+    uses: Value,
+    outbound: &[&str],
 ) -> Vec<u8> {
     let sha = |b: &[u8]| hex::encode(calimero_identity::sha256(b));
     let manifest = calimero_bundle::BundleManifest {
@@ -68,7 +98,7 @@ fn release_of(
         links: None,
         frontend: None,
         frontend_aliases: Vec::new(),
-        outbound: Vec::new(),
+        outbound: outbound.iter().map(|o| (*o).to_owned()).collect(),
         secrets: None,
         uses: serde_json::from_value(uses).unwrap(),
         upgrades: None,
@@ -284,7 +314,6 @@ async fn read(c: &calimero_client::Client, app: &str, key: &str) -> Value {
 /// week an undo is refused.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_green_update_applies_after_its_hold_and_is_undone_within_a_week() {
-    shift_update_clock(0);
     let c = Cluster::start(3).await;
     let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
     let _org = alice.orgs().create("alice org", None, None).await.unwrap();
@@ -343,7 +372,7 @@ async fn a_green_update_applies_after_its_hold_and_is_undone_within_a_week() {
     assert_eq!(update["available"]["class"], "green", "{update}");
 
     // Nothing applies before the hold: the leader's passes leave it where it is.
-    shift_update_clock(DAY - 600);
+    shift_clock(&c, DAY - 600);
     assert_eq!(pass(&c).await, 0);
     assert_eq!(running(&alice, &app).await, "1.0.0");
     let nothing = get(&alice, &format!("apps/{app}/undo")).await.unwrap();
@@ -351,7 +380,7 @@ async fn a_green_update_applies_after_its_hold_and_is_undone_within_a_week() {
     assert_eq!(nothing["reason"]["code"], "NO_RESTORE_POINT", "{nothing}");
 
     // Past it, it applies on its own, as the policy's, after a restore point.
-    shift_update_clock(DAY + 600);
+    shift_clock(&c, DAY + 600);
     passes_until(
         &c,
         || async { running(&alice, &app).await == "1.1.0" },
@@ -446,7 +475,7 @@ async fn a_green_update_applies_after_its_hold_and_is_undone_within_a_week() {
     })
     .await;
     assert!(moved["restorePoint"]["file"].is_object(), "{moved}");
-    shift_update_clock(DAY + 600 + 8 * DAY);
+    shift_clock(&c, DAY + 600 + 8 * DAY);
     let late = get(&alice, &format!("apps/{app}/undo")).await.unwrap();
     assert_eq!(late["available"], false, "{late}");
     assert_eq!(late["reason"]["code"], "UNDO_WINDOW_PASSED", "{late}");
@@ -460,7 +489,6 @@ async fn a_green_update_applies_after_its_hold_and_is_undone_within_a_week() {
         .unwrap_err();
     assert!(e.to_string().contains("UNDO_WINDOW_PASSED"), "{e}");
     assert_eq!(read(&alice, &app, "k").await, json!("again"));
-    shift_update_clock(0);
 }
 
 /// A developer who uninstalls a release it no longer offers takes it from the customer's
@@ -468,7 +496,6 @@ async fn a_green_update_applies_after_its_hold_and_is_undone_within_a_week() {
 /// the route says why before the passkey is asked for, and the app stays where it is.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_undo_is_refused_to_a_release_that_was_uninstalled() {
-    shift_update_clock(0);
     let c = Cluster::start(3).await;
     let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
     let publisher = ed25519_dalek::SigningKey::from_bytes(&[41; 32]);
@@ -514,7 +541,6 @@ async fn an_undo_is_refused_to_a_release_that_was_uninstalled() {
         .unwrap_err();
     assert!(e.to_string().contains("UNDO_RELEASE_GONE"), "{e}");
     assert_eq!(running(&alice, &app).await, "1.1.1");
-    shift_update_clock(0);
 }
 
 /// An app on a `noDestinations` policy (`holdHours` 24), at 1.0.0 with key `k` set, and
@@ -575,7 +601,6 @@ async fn auto_app(
 /// retry for a while, so a lasting problem is not tried on every pass.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_passing_failure_before_an_automatic_update_is_retried_not_held_against_it() {
-    shift_update_clock(0);
     calimero_node::testing::fail_restore_points(false);
     let c = Cluster::start(3).await;
     let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
@@ -597,7 +622,7 @@ async fn a_passing_failure_before_an_automatic_update_is_retried_not_held_agains
     // Past the hold, no node can take a restore point: nothing applies, nothing is held
     // against the release.
     calimero_node::testing::fail_restore_points(true);
-    shift_update_clock(DAY + 600);
+    shift_clock(&c, DAY + 600);
     assert_eq!(pass(&c).await, 0);
     let after = get(&alice, &format!("apps/{app}")).await.unwrap();
     assert_eq!(after["release"]["version"], "1.0.0", "{after}");
@@ -611,7 +636,10 @@ async fn a_passing_failure_before_an_automatic_update_is_retried_not_held_agains
     assert_eq!(pass(&c).await, 0, "retried before the backoff passed");
     assert_eq!(running(&alice, &app).await, "1.0.0");
     // Past the longest backoff, whatever the leader counted.
-    shift_update_clock(DAY + 600 + calimero_node::node::AUTO_UPDATE_RETRY_MAX_SECS);
+    shift_clock(
+        &c,
+        DAY + 600 + calimero_node::node::AUTO_UPDATE_RETRY_MAX_SECS,
+    );
     passes_until(
         &c,
         || async { running(&alice, &app).await == "1.1.0" },
@@ -621,7 +649,6 @@ async fn a_passing_failure_before_an_automatic_update_is_retried_not_held_agains
     let moved = get(&alice, &format!("apps/{app}")).await.unwrap();
     assert_eq!(moved["lastUpgrade"]["auto"], true, "{moved}");
     assert_eq!(moved["lastUpgrade"]["ok"], true, "{moved}");
-    shift_update_clock(0);
 }
 
 /// The newest release may be red for its code alone (its state version changed) while
@@ -629,7 +656,6 @@ async fn a_passing_failure_before_an_automatic_update_is_retried_not_held_agains
 /// its own to the newest release below it that is green, never left where it is.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_red_newest_release_does_not_hold_back_a_green_one_below_it() {
-    shift_update_clock(0);
     let c = Cluster::start(3).await;
     let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
     let publisher = ed25519_dalek::SigningKey::from_bytes(&[44; 32]);
@@ -650,7 +676,7 @@ async fn a_red_newest_release_does_not_hold_back_a_green_one_below_it() {
     .await;
     assert_eq!(update["available"]["class"], "red", "{update}");
 
-    shift_update_clock(DAY + 600);
+    shift_clock(&c, DAY + 600);
     passes_until(
         &c,
         || async { running(&alice, &app).await == "1.1.0" },
@@ -660,7 +686,6 @@ async fn a_red_newest_release_does_not_hold_back_a_green_one_below_it() {
     // And the red one never does on its own.
     assert_eq!(pass(&c).await, 0);
     assert_eq!(running(&alice, &app).await, "1.1.0");
-    shift_update_clock(0);
 }
 
 /// The node that took a restore point may no longer host the app when an undo is asked
@@ -668,7 +693,6 @@ async fn a_red_newest_release_does_not_hold_back_a_green_one_below_it() {
 /// replica it is on now, and the undo never says it loses no writes when they are there.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_undo_counts_lost_writes_after_the_restore_points_node_lost_the_app() {
-    shift_update_clock(0);
     let c = Cluster::start(4).await;
     let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
     let publisher = ed25519_dalek::SigningKey::from_bytes(&[45; 32]);
@@ -765,7 +789,6 @@ async fn an_undo_counts_lost_writes_after_the_restore_points_node_lost_the_app()
 /// on the same app (whose loser would note the winner's move as a failed upgrade).
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn passes_take_turns_and_move_an_app_once() {
-    shift_update_clock(0);
     let c = Cluster::start(3).await;
     let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
     let publisher = ed25519_dalek::SigningKey::from_bytes(&[46; 32]);
@@ -785,7 +808,7 @@ async fn passes_take_turns_and_move_an_app_once() {
 
     // The leader's own timed pass may run too (and apply it first): whichever pass moves
     // the app, the others find nothing left to do.
-    shift_update_clock(DAY + 600);
+    shift_clock(&c, DAY + 600);
     let (a, b) = tokio::join!(pass(&c), pass(&c));
     assert!(
         a + b <= 1,
@@ -805,7 +828,6 @@ async fn passes_take_turns_and_move_an_app_once() {
         1,
         "two passes ran at once"
     );
-    shift_update_clock(0);
 }
 
 /// Only the system leader's pass moves anything: a pass on a node that does not lead the
@@ -813,7 +835,6 @@ async fn passes_take_turns_and_move_an_app_once() {
 /// nothing, so it never races the new leader's pass on the same apps.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_pass_off_the_system_leader_moves_nothing() {
-    shift_update_clock(0);
     let c = Cluster::start(3).await;
     let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
     let publisher = ed25519_dalek::SigningKey::from_bytes(&[47; 32]);
@@ -830,7 +851,7 @@ async fn a_pass_off_the_system_leader_moves_nothing() {
         u["available"]["class"] == "green"
     })
     .await;
-    shift_update_clock(DAY + 600);
+    shift_clock(&c, DAY + 600);
     let follower = c
         .nodes
         .iter()
@@ -842,7 +863,6 @@ async fn a_pass_off_the_system_leader_moves_nothing() {
         0,
         "a node that does not lead the system group upgraded an app"
     );
-    shift_update_clock(0);
 }
 
 /// An update applies on its own only to a release the app's owner may use: Mal, once a
@@ -851,7 +871,6 @@ async fn a_pass_off_the_system_leader_moves_nothing() {
 /// however many passes run past the hold.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_update_never_applies_on_its_own_to_a_release_its_owner_may_not_use() {
-    shift_update_clock(0);
     let c = Cluster::start(3).await;
     let (bob, mut bob_pk) = signed_up(&c, 0, "bob").await;
     let (mal, mut mal_pk) = signed_up(&c, 1, "mal").await;
@@ -925,12 +944,11 @@ async fn an_update_never_applies_on_its_own_to_a_release_its_owner_may_not_use()
         .await
         .unwrap();
 
-    shift_update_clock(DAY + 600);
+    shift_clock(&c, DAY + 600);
     for _ in 0..3 {
         let _ = pass(&c).await;
     }
     assert_eq!(running(&mal, &app).await, "1.0.0");
-    shift_update_clock(0);
 }
 
 /// An update applies on its own to an instance from a deployment only while its offer
@@ -939,7 +957,6 @@ async fn an_update_never_applies_on_its_own_to_a_release_its_owner_may_not_use()
 /// Carol's instance from it stays where it is, however many passes run past the hold.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_update_never_applies_on_its_own_from_an_offer_that_no_longer_serves() {
-    shift_update_clock(0);
     let c = Cluster::start(3).await;
     let (bob, mut bob_pk) = signed_up(&c, 0, "bob").await;
     let (mal, mut mal_pk) = signed_up(&c, 1, "mal").await;
@@ -1032,12 +1049,11 @@ async fn an_update_never_applies_on_its_own_from_an_offer_that_no_longer_serves(
         .await
         .unwrap();
 
-    shift_update_clock(DAY + 600);
+    shift_clock(&c, DAY + 600);
     for _ in 0..3 {
         let _ = pass(&c).await;
     }
     assert_eq!(running(&carol, &app).await, "1.0.0");
-    shift_update_clock(0);
 }
 
 /// A green update that drops a method waits for a person: another app may call it (here
@@ -1045,7 +1061,6 @@ async fn an_update_never_applies_on_its_own_from_an_offer_that_no_longer_serves(
 /// and a quiet release below it still does. A person may still approve it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_green_update_that_drops_a_method_waits_for_a_person() {
-    shift_update_clock(0);
     let c = Cluster::start(3).await;
     let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
     let publisher = ed25519_dalek::SigningKey::from_bytes(&[47; 32]);
@@ -1084,7 +1099,17 @@ async fn a_green_update_that_drops_a_method_waits_for_a_person() {
             None,
         )
     };
-    assert_eq!(ask().await.unwrap().result, json!(format!("app:{plugin}")));
+    let _granted = alice
+        .apps()
+        .delegate(&plugin, &calendar, Some(&mut alice_pk))
+        .await
+        .unwrap();
+    let alice_id = alice.auth().me().await.map(wire).unwrap()["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let person = json!(format!("account:{alice_id} via:{plugin}"));
+    assert_eq!(ask().await.unwrap().result, person);
 
     let _set = alice
         .transport()
@@ -1114,7 +1139,7 @@ async fn a_green_update_that_drops_a_method_waits_for_a_person() {
     );
 
     // Past the hold, the quiet 1.0.1 applies on its own and 1.1.0 never does.
-    shift_update_clock(DAY + 600);
+    shift_clock(&c, DAY + 600);
     passes_until(
         &c,
         || async { running(&alice, &calendar).await == "1.0.1" },
@@ -1129,13 +1154,12 @@ async fn a_green_update_that_drops_a_method_waits_for_a_person() {
         );
     }
     assert_eq!(running(&alice, &calendar).await, "1.0.1");
-    assert_eq!(ask().await.unwrap().result, json!(format!("app:{plugin}")));
+    assert_eq!(ask().await.unwrap().result, person);
     let waiting = get(&alice, &format!("apps/{calendar}/update"))
         .await
         .unwrap();
     assert_eq!(waiting["available"]["version"], "1.1.0", "{waiting}");
     assert_eq!(waiting["mayApprove"], true, "{waiting}");
-    shift_update_clock(0);
 }
 
 /// An update that would move the unit's members waits for a person: an update on its own
@@ -1144,7 +1168,6 @@ async fn a_green_update_that_drops_a_method_waits_for_a_person() {
 /// `kv` where it is still does.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_update_that_would_move_the_units_members_waits_for_a_person() {
-    shift_update_clock(0);
     let c = Cluster::start(3).await;
     let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
     let publisher = ed25519_dalek::SigningKey::from_bytes(&[53; 32]);
@@ -1215,7 +1238,7 @@ async fn an_update_that_would_move_the_units_members_waits_for_a_person() {
     assert_eq!(update["unit"], true, "{update}");
 
     // Past the hold, 0.1.5 applies on its own and 0.2.0 never does.
-    shift_update_clock(DAY + 600);
+    shift_clock(&c, DAY + 600);
     passes_until(
         &c,
         || async { running(&alice, &app).await == "0.1.5" },
@@ -1233,5 +1256,121 @@ async fn an_update_that_would_move_the_units_members_waits_for_a_person() {
     assert_eq!(running(&alice, &member).await, "0.1.0");
     let waiting = get(&alice, &format!("apps/{app}/update")).await.unwrap();
     assert_eq!(waiting["available"]["version"], "0.2.0", "{waiting}");
-    shift_update_clock(0);
+}
+
+/// A green update creates and links an app its release uses before the instance moves; one whose
+/// new member (or that member's own) sends data out is red, waits for a person, creates nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_update_creates_the_member_it_adds_on_its_own_unless_that_member_sends_data_out() {
+    let c = Cluster::start(3).await;
+    let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[59; 32]);
+    let org = home_org(&alice).await;
+    let uses = |kv: &str| json!({ "kv": { "package": kv, "range": "^0.1", "version": "0.1.0" } });
+    let index = "com.test.add-nested-index";
+    let nested_uses = json!({ "index": { "package": index, "range": "^0.1", "version": "0.1.0" } });
+    let _ = alice
+        .packages()
+        .upload(
+            release_sending(
+                index,
+                "0.1.0",
+                &kv_wasm(),
+                &publisher,
+                Value::Null,
+                &["https://api.example.com/"],
+            ),
+            None,
+        )
+        .await
+        .unwrap();
+    let pairs = [
+        (
+            "com.test.add-quiet",
+            "com.test.add-quiet-kv",
+            &[][..],
+            Value::Null,
+        ),
+        (
+            "com.test.add-chatty",
+            "com.test.add-chatty-kv",
+            &["https://api.example.com/"][..],
+            Value::Null,
+        ),
+        (
+            "com.test.add-nested",
+            "com.test.add-nested-kv",
+            &[][..],
+            nested_uses,
+        ),
+    ];
+    let mut apps = Vec::new();
+    for (notes, kv, sends, kv_uses) in pairs.clone() {
+        for mpk in [
+            release_sending(kv, "0.1.0", &kv_wasm(), &publisher, kv_uses, sends),
+            release_of(notes, "0.1.0", &kv_wasm(), &publisher, Value::Null),
+        ] {
+            let _ = alice.packages().upload(mpk, None).await.unwrap();
+        }
+        let app = alice
+            .apps()
+            .create(typed(
+                json!({ "name": notes, "package": notes, "version": "0.1.0", "org": org }),
+            ))
+            .await
+            .unwrap()
+            .app_id;
+        apps.push(app);
+    }
+    let _set = alice
+        .transport()
+        .confirmed(
+            Request::new(Method::POST, format!("orgs/{org}/upgrade-policy").as_str())
+                .json(json!({ "policy": { "autoApply": "noDestinations", "holdHours": 24 } })),
+            &mut alice_pk,
+        )
+        .await
+        .unwrap();
+    for (notes, kv, _, _) in pairs {
+        let mpk = release_of(
+            notes,
+            "0.2.0",
+            &variant(&kv_wasm(), notes),
+            &publisher,
+            uses(kv),
+        );
+        let _ = alice.packages().upload(mpk, None).await.unwrap();
+    }
+    let (quiet, chatty, nested) = (&apps[0], &apps[1], &apps[2]);
+    for (app, class) in [(quiet, "green"), (chatty, "red"), (nested, "red")] {
+        let update = get_until(&alice, &format!("apps/{app}/update"), 15, |u| {
+            u["available"]["version"] == "0.2.0"
+        })
+        .await;
+        assert_eq!(update["available"]["class"], class, "{update}");
+    }
+
+    shift_clock(&c, DAY + 600);
+    passes_until(
+        &c,
+        || async { running(&alice, quiet).await == "0.2.0" },
+        "the green update that adds a member never applied",
+    )
+    .await;
+    let moved = get(&alice, &format!("apps/{quiet}")).await.unwrap();
+    let kv = moved["links"]["kv"]
+        .as_str()
+        .expect("the member it created");
+    assert_eq!(running(&alice, kv).await, "0.1.0");
+    for _ in 0..3 {
+        let _ = pass(&c).await;
+    }
+    for app in [chatty, nested] {
+        let held = get(&alice, &format!("apps/{app}")).await.unwrap();
+        assert_eq!(held["release"]["version"], "0.1.0", "{held}");
+        assert!(
+            held["links"].is_null(),
+            "a held update created its member: {held}"
+        );
+    }
 }

@@ -64,7 +64,7 @@ The short list. Each item links to the page that explains it.
 - A call that fails writes nothing and emits nothing; a panic is a trap, not an
   app error ([Error handling](/build/error-handling/)).
 - `env::xcall` only queues a message: it is delivered after the entry commits,
-  and only if the run succeeds ([Cross-app calls](/build/guides/cross-context/)).
+  and only if the run succeeds ([Cross-app calls](/build/guides/cross-instance/)).
 - Do not read a view again on a timer to keep a screen current: mark it
   `#[app::view(subscribable)]` and let clients watch it. A watched view that
   calls another app's view, or reads more than 4,096 keys or 64 ranges, is

@@ -67,6 +67,14 @@ async fn start(
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_recovery_code_brings_back_an_account_after_the_delay_unless_cancelled() {
     let c = Cluster::start(3).await;
+    // Changes wait from the cluster version that brings `ChangeWaits`.
+    c.nodes[0]
+        .as_ref()
+        .unwrap()
+        .node
+        .require_features(&[calimero_node::system::cluster_version::Feature::ChangeWaits])
+        .await
+        .unwrap();
     let (alice, mut old) = signed_up(&c, 0, "alice").await;
     let me = alice.auth().me().await.map(wire).unwrap();
     let account = me["accountId"].clone();
@@ -214,8 +222,13 @@ async fn a_recovery_code_brings_back_an_account_after_the_delay_unless_cancelled
     // So is whoever holds the account's API keys: the finish revoked them.
     let e = machine.auth().me().await.unwrap_err();
     assert_eq!(e.code(), Some("UNAUTHENTICATED"), "{e}");
-    let keys = finisher.auth().apikey_list().await.map(wire).unwrap();
-    assert_eq!(keys["keys"], json!([]), "{keys}");
+    let keys = finisher
+        .auth()
+        .apikey_list(None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    assert_eq!(keys["items"], json!([]), "{keys}");
 
     // The finish is spent: the same passkey cannot finish again.
     let e = c
@@ -241,9 +254,22 @@ async fn a_recovery_code_brings_back_an_account_after_the_delay_unless_cancelled
     // Removing it is a credential change too.
     let e = third.auth().recovery_remove(None).await.unwrap_err();
     assert_eq!(e.code(), Some("CONFIRM_REQUIRED"), "{e}");
-    let _ok = third
+    let removed = third
         .auth()
         .recovery_remove(Some(&mut laptop))
+        .await
+        .map(wire)
+        .unwrap();
+    // It waits a day, then any session of the account finishes it.
+    assert_eq!(
+        removed["pending"]["change"]["kind"],
+        json!("recoveryCode"),
+        "{removed}"
+    );
+    advance(&c, calimero_node::types::ACCOUNT_CHANGE_DELAY_SECS);
+    let _ok = third
+        .auth()
+        .change_finish(calimero_client::types::AccountChange::RecoveryCode)
         .await
         .unwrap();
     assert_eq!(

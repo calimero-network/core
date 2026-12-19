@@ -45,6 +45,10 @@ jobs:
     outputs:
       rust: ${{ steps.decide.outputs.rust }}
       upgrade_path: ${{ steps.decide.outputs.upgrade_path }}
+      # Whether the change cuts a release (scripts/is-release-cut.sh); a crashed check counts as one.
+      release_cut: ${{ steps.decide.outputs.release_cut }}
+      # The same verdict without that fallback: only a real cut may move compat.yaml's baseline.
+      baseline_cut: ${{ steps.decide.outputs.baseline_cut }}
       standalone_apps: ${{ steps.decide.outputs.standalone_apps }}
       # The tests a PR and its queue entry run (a nextest filterset; empty runs every test).
       test_filter: ${{ steps.decide.outputs.test_filter }}
@@ -89,6 +93,7 @@ jobs:
           FROM: ${{ github.event.before || github.event.merge_group.base_sha }}
           TO: ${{ github.event.merge_group.head_sha || github.sha }}
           HEAD_REF: ${{ github.event.merge_group.head_ref }}
+          SUBJECT: ${{ github.event.pull_request.title || github.event.merge_group.head_commit.message }}
         run: |
           set -uo pipefail
           # Every failure below leaves `files` empty, and ci-scope.py runs every
@@ -114,6 +119,11 @@ jobs:
           [ -n "$files" ] || echo "::notice::could not list this change's files; every job runs"
           out="$RUNNER_TEMP/scope"
           printf '%s\n' "$files" | python3 scripts/ci-scope.py > "$out"
+          if cut=$(printf '%s\n' "$files" | scripts/is-release-cut.sh); then
+            printf 'release_cut=%s\nbaseline_cut=%s\n' "$cut" "$cut" >> "$out"
+          else
+            printf 'release_cut=true\nbaseline_cut=false\n' >> "$out"
+          fi
 
           # A queue entry whose tree is exactly one its PR's CI passed on (master did not
           # move since, and no other entry is ahead of it or batched with it) runs nothing
@@ -280,6 +290,15 @@ jobs:
         if: ${{ !cancelled() }}
         run: python3 scripts/tests/check-no-user-data-at-info-test.py
 
+      # A logged command's time comes from `command_time`, one place to make deterministic.
+      - name: Logged commands use the command clock
+        if: ${{ !cancelled() }}
+        run: python3 scripts/check-command-clock.py
+
+      - name: Test the command-clock check
+        if: ${{ !cancelled() }}
+        run: python3 scripts/tests/check-command-clock-test.py
+
       - name: Test check-like-ci
         if: ${{ !cancelled() }}
         run: bash scripts/tests/check-like-ci.test.sh
@@ -293,6 +312,16 @@ jobs:
       - name: Test the upgrade path's cache commit
         if: ${{ !cancelled() }}
         run: bash scripts/tests/upgrade-path-cache-marker.test.sh
+
+      # A pin behind the newest tag fails only a release cut; a cutover pin once
+      # compat.yaml has a baseline fails.
+      - name: Test the upgrade path's pin rules
+        if: ${{ !cancelled() }}
+        run: bash scripts/tests/upgrade-path-pin.test.sh
+
+      - name: Test the release-cut detection
+        if: ${{ !cancelled() }}
+        run: bash scripts/tests/is-release-cut.test.sh
 
       # ci-scope.py scopes jobs by this closure; one it misses is a source change
       # whose gate never runs.
@@ -442,7 +471,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/master' && matrix.shard == 1 }}
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-nextest@0.9.146,cargo-expand@1.0.127
 
@@ -799,7 +828,7 @@ jobs:
       # mock-attestation is default-off so it never reaches a release binary; the workspace tests skip it.
       - name: Cargo test (mock-attestation)
         if: ${{ !cancelled() }}
-        run: cargo test -p calimero-tee-attestation --features mock-attestation -- --nocapture
+        run: cargo test -p calimero-tee-attestation -p calimero-kms-client --features calimero-tee-attestation/mock-attestation,calimero-kms-client/mock-attestation -- --nocapture
 
   # What earlier releases' clients, peers and apps rely on (docs: operate/compatibility): no
   # route or JSON field of the API removed without a deprecation or a declared cutover, and
@@ -824,10 +853,13 @@ jobs:
           python3 scripts/tests/check-compat-door-test.py
 
       - name: No route, field, WIT or ABI version dropped
+        env:
+          # Only a release cut may set compat.yaml's baseline.
+          RELEASE_CUT: ${{ needs.scope.outputs.baseline_cut == 'true' && 'true' || '' }}
         run: |
           # In CI the checkout is the merge commit; locally, the merge base with origin/master.
           if [ -n "${GITHUB_ACTIONS:-}" ]; then base="HEAD^1"; fi
-          python3 scripts/check-api-compat.py ${base:+--base "$base"}
+          python3 scripts/check-api-compat.py ${base:+--base "$base"} ${RELEASE_CUT:+--release-cut}
 
   # Every app under apps/ and Rust client under sdks/clients/ is its own workspace, whose lockfile
   # no other build updates: each must match its manifests, and change only when they need it to.
@@ -871,7 +903,7 @@ jobs:
 
       # Pinned so an upstream release cannot break CI; cargo-deny needs >= 0.19 for CVSS 4.0 advisories.
       - name: Install cargo-deny and cargo-machete
-        uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-deny@0.19.9,cargo-machete@0.9.2
 
@@ -938,6 +970,8 @@ jobs:
           CARGO_PROFILE_RELEASE_LTO: "false"
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
           NODES: ${{ matrix.nodes }}
+          # A pin behind the newest release is an error only on the PR that cuts a release.
+          PIN_BEHIND_FATAL: ${{ needs.scope.outputs.release_cut }}
         run: scripts/upgrade-path.sh
 
       - name: Upload the results

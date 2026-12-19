@@ -540,15 +540,15 @@ fn a_sign_in_consent_approves_only_the_follow_ups_it_states() {
 }
 
 /// A sign-in follow-up gives no authority the route would not: a member without
-/// organization-wide MANAGE_APPLICATION signs it and is refused where it applies.
+/// organization-wide MANAGE_PACKAGE signs it and is refused where it applies.
 #[test]
-fn a_sign_in_follow_up_needs_manage_application_as_the_route_does() {
+fn a_sign_in_follow_up_needs_manage_package_as_the_route_does() {
     let (mut m, _alice, mut bob) = cluster_with_outbound_package();
     let (sign_in, c) = sign_in_with(&mut bob, "bob", &[approve_at_sign_in(&[SIGN_IN_PREFIX])]);
     let _ok = m.run(sign_in).unwrap();
     assert_eq!(
         m.run(outbound_at_sign_in(&[SIGN_IN_PREFIX], "bob", c, 0)),
-        Err("approving outbound hosts needs MANAGE_APPLICATION in the organization".into())
+        Err("approving outbound hosts needs MANAGE_PACKAGE in the organization".into())
     );
     assert!(m.state.orgs.records["org"].outbound_approvals.is_empty());
 }
@@ -1066,7 +1066,7 @@ fn accounts_and_sessions_from_before_the_times_read_and_write_as_they_did() {
 /// activity moves.
 #[test]
 fn activity_records_sign_ins_and_step_ups_from_their_times() {
-    use crate::types::{Activity, ActivityEntry, ACTIVITY_KEPT};
+    use crate::types::{Activity, ActivityEntry, ROUTINE_KEPT};
     let (mut m, mut alice, _bob, _carol) = proven_cluster();
     let cred = alice.credential_id();
     assert!(m
@@ -1192,14 +1192,14 @@ fn activity_records_sign_ins_and_step_ups_from_their_times() {
         .is_none());
 
     // Past the cap the oldest go first.
-    for i in 0..ACTIVITY_KEPT {
+    for i in 0..ROUTINE_KEPT {
         let app = if i % 2 == 0 { "com.a" } else { "com.b" };
         sign_in(&mut m, &mut alice, 100 + i as u64, Some(app));
     }
     let kept = &m.state.accounts.activity.get("alice").unwrap_or_default();
-    assert_eq!(kept.len(), ACTIVITY_KEPT);
+    assert_eq!(kept.len(), ROUTINE_KEPT);
     assert!(!kept.contains(&approved), "the oldest went first");
-    assert_eq!(kept.back().unwrap().at, 100 + ACTIVITY_KEPT as u64 - 1);
+    assert_eq!(kept.back().unwrap().at, 100 + ROUTINE_KEPT as u64 - 1);
     assert!(!m.state.accounts.activity.contains_key("bob"));
     assert!(!m.state.accounts.activity.contains_key("carol"));
 }

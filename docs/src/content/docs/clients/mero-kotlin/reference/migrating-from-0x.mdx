@@ -1,6 +1,6 @@
 ---
 title: Migrating from 0.x
-description: What was removed with the 0.x node API, what replaces it, and what changed for apps built on MeroAppSession and MeroAppBackend.
+description: What was removed with the 0.x node API, what replaces it, and what changed for apps built on MeroAppSession and its backend.
 ---
 
 Calimero 1.0 is a different node: no `/admin-api`, `/jsonrpc`, `/ws`, `/sse`, mero-auth or
@@ -22,7 +22,26 @@ Calimero 1.0 is a different node: no `/admin-api`, `/jsonrpc`, `/ws`, `/sse`, me
 
 ## App-facing breaks
 
-Apps on `MeroAppSession` / `MeroAppBackend` keep their method names; these changed:
+The app layer takes the 1.0 words. The 0.x names still work as deprecated aliases (`@Deprecated`, Swift `@available(*, deprecated)`), so rename these at your pace:
+
+| 0.x | Now |
+|---|---|
+| `MeroAppBackend`, `MeroAppBackendUnsupported` | `MeroInstanceBackend`, `MeroInstanceBackendUnsupported` |
+| `ContextContract`, `CloudContextContract`, `SignedOutContextContract`, `BoundContextContract`, `ContextContractCalling` | `InstanceContract`, `CloudInstanceContract`, `SignedOutInstanceContract`, `BoundInstanceContract`, `InstanceContractCalling` |
+| `AppNamespace`, `AppFoundedNamespace`, `AppJoinedNamespace` | `Organization`, `AppFoundedOrganization`, `AppJoinedOrganization` |
+| `AppSubgroup` | `Team` |
+| `AppContextEntry`, `AppContextEvent` | `AppInstanceEntry`, `AppInstanceEvent` |
+| `OrgInvitation(namespaceId, token, contextId, name)` | `OrgInvitation(orgId, token, instanceId, name)` |
+| `listNamespaces`, `foundNamespace`, `joinNamespace`, `leaveNamespace` | `listOrganizations`, `foundOrganization`, `joinOrganization`, `leaveOrganization` |
+| `listSubgroups`, `createSubgroup`, `leaveSubgroup`, `deleteSubgroup` | `listTeams`, `createTeam`, `leaveTeam`, `deleteTeam` |
+| `listContexts`, `listContextEntries`, `createContext`, `createServiceContext`, `joinContext`, `removeContext`, `setContextName`, `contextMetadata` | `listInstances`, `listInstanceEntries`, `createInstance`, `createServiceInstance`, `joinInstance`, `removeInstance`, `setInstanceName`, `instanceMetadata` |
+| parameters and fields `namespaceId`, `contextId`, `contextIds` | `orgId`, `instanceId`, `instanceIds` |
+
+An invite link carries `{"invitation":"inv_…","orgId":"<org>","instanceId"?,"name"?}` and, for the
+deprecation window, the 0.x keys `namespaceId` and `contextId` beside them.
+Both key sets are written and read, so a build from before the rename opens a link written now and the reverse.
+
+Other changes:
 
 - `MeroAppSession.create(context, packageName, callbackUrl, config, …)`: `config` is now
   `MeroAppConfig(nodeUrl, nodes, policy, httpClient)` (required `nodeUrl`); `walletUrl` is gone;
@@ -31,12 +50,12 @@ Apps on `MeroAppSession` / `MeroAppBackend` keep their method names; these chang
   `CalimeroClient`.
 - `signIn(context)` opens the passkey sheet (an Activity); `signUp(context, name)` and
   `signIn(passkey)` / `signUp(passkey, name)` are new.
-- `createInvitation` returns, and `joinNamespace` takes, an `OrgInvitation` (was
-  `SignedGroupOpenInvitation`). Link payload: `{"invitation":"inv_…","namespaceId":"<org>",…}`.
+- `createInvitation` returns, and `joinOrganization` takes, an `OrgInvitation` (it was
+  `SignedGroupOpenInvitation`).
 - `GovernanceMemberRole` moved to `com.calimero.mero.app`.
 - `NoRelayException` / `NoRelayContextContract` → `SignedOutException` /
-  `SignedOutContextContract` (rename them: the deprecated aliases are removed).
-- Subgroup group ids are `"{orgId}/{teamId}"`; `AppSubgroup` gained `isPublic`;
-  `AppContextEvent` gained `data` and `id`.
-- `hasRelay` and `canSubscribe` are `true` whenever signed in; `didJoinNamespace()` only bumps
-  `revision`; `AppFoundedNamespace.haEnabled` and `AppJoinedNamespace.published` are always `true`.
+  `SignedOutInstanceContract`.
+- Team group ids are `"{orgId}/{teamId}"`; `Team` gained `isPublic`; `AppInstanceEvent` gained
+  `data` and `id`.
+- `hasRelay` and `canSubscribe` are `true` whenever signed in; `didJoinOrganization()` only bumps
+  `revision`; `AppFoundedOrganization.haEnabled` and `AppJoinedOrganization.published` are always `true`.

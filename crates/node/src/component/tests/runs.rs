@@ -263,6 +263,7 @@ pub(super) fn job_doc(signer: &SigningKey, node: u64) -> crate::attest::Attestat
         kms: None,
         job_key: Some(hex::encode(signer.verifying_key().to_bytes())),
         cluster_identity: Some("cc".repeat(32)),
+        slots: None,
         interval: None,
         scratch: None,
     }
@@ -2811,6 +2812,7 @@ fn a_join_of_a_part_an_xcall_of_the_same_call_carries_is_refused() {
             method: "m".into(),
             args: serde_json::Value::Null,
             on_behalf_of: None,
+            declared: None,
             budget: None,
             refs: vec![fid(1)],
         }];

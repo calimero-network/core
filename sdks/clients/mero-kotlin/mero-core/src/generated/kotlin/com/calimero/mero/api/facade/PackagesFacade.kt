@@ -36,7 +36,7 @@ class PackagesFacade internal constructor(
     /**
      * Register a frontend origin
      *
-     * By whoever manages the package, with a passkey step-up over the change. Answers the origin as registered (the one already there, when the same origin is registered again).
+     * By whoever manages the package, with a passkey step-up over the change, once the origin's domain publishes the TXT record `_calimero.{host}` = `calimero-origin=package:{package}` (a `localhost` name needs none; a development node asks for none). Answers the origin as registered (the one already there, when the same origin is registered again).
      *
      * **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
      *
@@ -68,8 +68,10 @@ class PackagesFacade internal constructor(
      */
     suspend fun originsList(
         `package`: kotlin.String,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): OriginList =
-        api(null, null, emptySet()).packages.originsList(`package` = `package`)
+        api(null, null, emptySet()).packages.originsList(`package` = `package`, cursor = cursor, limit = limit)
 
     /**
      * Remove a frontend origin
@@ -110,7 +112,7 @@ class PackagesFacade internal constructor(
     /**
      * A release's frontend files
      *
-     * Every file the node serves for the release's frontend (at `/{version}/{path}` on the package's origin), with its SHA-256 and size, and the entry. The node verified each against the publisher's signature at install; a client that attested this node checks the page it was served against this list, so a TLS terminator or a certificate holder cannot swap the page unseen. Public, as the files are. `404` for a release that ships no frontend or that the cluster does not hold.
+     * The files, by path and `limit` at a time, the node serves for the release's frontend (at `/{version}/{path}` on the package's origin), with each SHA-256 and size, and the entry. The node verified each against the publisher's signature at install; a client that attested this node checks the page it was served against this list, so a TLS terminator or a certificate holder cannot swap the page unseen. Public, as the files are. `404` for a release that ships no frontend or that the cluster does not hold.
      *
      * **Who:** anyone.
      *
@@ -121,13 +123,15 @@ class PackagesFacade internal constructor(
     suspend fun frontend(
         `package`: kotlin.String,
         version: kotlin.String,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): FrontendDigests =
-        api(null, null, emptySet()).packages.packageFrontend(`package` = `package`, version = version)
+        api(null, null, emptySet()).packages.packageFrontend(`package` = `package`, version = version, cursor = cursor, limit = limit)
 
     /**
      * One package
      *
-     * The versions the caller may see; `404` when none.
+     * The versions the caller may see, oldest first and `limit` at a time; `404` when none.
      *
      * **Who:** signed in (a session or an API key).
      *
@@ -137,8 +141,47 @@ class PackagesFacade internal constructor(
      */
     suspend fun get(
         `package`: kotlin.String,
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
     ): Package =
-        api(null, null, emptySet()).packages.packageGet(`package` = `package`)
+        api(null, null, emptySet()).packages.packageGet(`package` = `package`, cursor = cursor, limit = limit)
+
+    /**
+     * Hand a package to a new signing key
+     *
+     * The current signing key's Ed25519 signature over the handover statement (`GET /packages/{package}/handover` has the generation) and the new key's (`toPublicKey`, `toSignature`: it holds the key it takes), carried by anyone who may install packages, or by an `APPROVE_RELEASES` holder of the organization that governs the package when one does (refused otherwise, like binding a key). Afterwards releases signed by `to` are accepted and the old key's are not, and the package's pinned instances keep taking its updates (crossing from the old key's releases to the new key's is red and needs the owner). Refused `403` unless the current key signed it, `409` when it names the current key, a key that is not a `did:key`, or the development key. The old key's organization keeps governing the package until it binds the new key, and no other organization may, whatever the old key is bound to later; refused `409` for a key bound to an organization other than the one governing the package (an ungoverned package included) and for a package the operator manages. A package takes any number of handovers. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.
+     *
+     * **Who:** signed in (a session or an API key).
+     *
+     * `POST /packages/{package}/handover` (`package_handover`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun handover(
+        `package`: kotlin.String,
+        to: kotlin.String,
+        publicKey: kotlin.String,
+        signature: kotlin.String,
+        toPublicKey: kotlin.String,
+        toSignature: kotlin.String,
+    ): PackageHandover =
+        api(null, null, emptySet()).packages.packageHandover(`package` = `package`, handoverBody = HandoverBody(to = to, publicKey = publicKey, signature = signature, toPublicKey = toPublicKey, toSignature = toSignature))
+
+    /**
+     * Who signs a package and what its next handover signs
+     *
+     * For anyone who sees the package: the cluster's name, the package's current signing key (`did:key`) and the handover generation. The current key signs `calimero-package-handover/v1`, the cluster, the package, the current key, the new key and the generation, each on its own line.
+     *
+     * **Who:** signed in (a session or an API key).
+     *
+     * `GET /packages/{package}/handover` (`package_handover_state`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun handoverState(
+        `package`: kotlin.String,
+    ): PackageHandover =
+        api(null, null, emptySet()).packages.packageHandoverState(`package` = `package`)
 
     /**
      * Install a release from the registry
@@ -161,7 +204,7 @@ class PackagesFacade internal constructor(
     /**
      * Installed packages
      *
-     * Only the releases the caller may see.
+     * Only the releases the caller may see. A private release's organizations are read from root's mirror of each organization on every node, one that holds a copy included, so the listing can trail a membership change by the mirror's lag.
      *
      * **Who:** signed in (a session or an API key).
      *
@@ -169,8 +212,11 @@ class PackagesFacade internal constructor(
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
-    suspend fun list(): PackageList =
-        api(null, null, emptySet()).packages.packageList()
+    suspend fun list(
+        cursor: kotlin.String? = null,
+        limit: kotlin.Long? = null,
+    ): PackageList =
+        api(null, null, emptySet()).packages.packageList(cursor = cursor, limit = limit)
 
     /**
      * A release's recipes

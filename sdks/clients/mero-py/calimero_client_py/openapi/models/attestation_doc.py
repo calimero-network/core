@@ -23,9 +23,9 @@ T = TypeVar("T", bound="AttestationDoc")
 class AttestationDoc:
     """A node's attestation: the TDX quote (base64), the key it binds (hex) and what it was asked for. `receiptKey` and
     `governance` with `purpose=receipts`, `kms` with `purpose=kms` on a node with a KMS record, `clusterIdentity` with
-    `purpose=orchestrator`, `interval` with `form=interval` (the quote is then the node's interval quote); `jobKey` and
-    `scratch` (where it keeps its runs' files: `kms-disk` with `kms.disk`, `memory`, or `sealed` under a key it holds in
-    memory) only from a job node, never from this API.
+    `purpose=orchestrator`, `interval` with `form=interval` (the quote is then the node's interval quote); `jobKey`,
+    `slots` (the runs it takes at once, which its quote binds) and `scratch` (where it keeps its runs' files: `kms-disk`
+    with `kms.disk`, `memory`, or `sealed` under a key it holds in memory) only from a job node, never from this API.
 
         Attributes:
             quote (str):
@@ -44,6 +44,7 @@ class AttestationDoc:
                 key `merod` fetched, and the data disk's key the boot script fetched; each absent without a record.
             job_key (Union[Unset, str]):
             cluster_identity (Union[Unset, str]):
+            slots (Union[Unset, int]):
             interval (Union[Unset, IntervalProof]): With `form=interval`: the node's interval key (Ed25519, hex) that its
                 quote binds, the quote's own nonce (hex) and when it was made (Unix seconds), and that key's signature (hex)
                 over the request's nonce, app hash and transport key.
@@ -63,6 +64,7 @@ class AttestationDoc:
     kms: Union[Unset, "KmsKeys"] = UNSET
     job_key: Union[Unset, str] = UNSET
     cluster_identity: Union[Unset, str] = UNSET
+    slots: Union[Unset, int] = UNSET
     interval: Union[Unset, "IntervalProof"] = UNSET
     scratch: Union[Unset, str] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
@@ -103,6 +105,8 @@ class AttestationDoc:
 
         cluster_identity = self.cluster_identity
 
+        slots = self.slots
+
         interval: Union[Unset, dict[str, Any]] = UNSET
         if not isinstance(self.interval, Unset):
             interval = self.interval.to_dict()
@@ -133,6 +137,8 @@ class AttestationDoc:
             field_dict["jobKey"] = job_key
         if cluster_identity is not UNSET:
             field_dict["clusterIdentity"] = cluster_identity
+        if slots is not UNSET:
+            field_dict["slots"] = slots
         if interval is not UNSET:
             field_dict["interval"] = interval
         if scratch is not UNSET:
@@ -184,6 +190,8 @@ class AttestationDoc:
 
         cluster_identity = d.pop("clusterIdentity", UNSET)
 
+        slots = d.pop("slots", UNSET)
+
         _interval = d.pop("interval", UNSET)
         interval: Union[Unset, IntervalProof]
         if isinstance(_interval, Unset):
@@ -207,6 +215,7 @@ class AttestationDoc:
             kms=kms,
             job_key=job_key,
             cluster_identity=cluster_identity,
+            slots=slots,
             interval=interval,
             scratch=scratch,
         )

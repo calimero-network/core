@@ -49,6 +49,7 @@ mod refusals;
 mod shared;
 mod sign_up;
 mod updates;
+mod waits;
 
 fn account(id: &str) -> SystemCmd {
     SystemCmd::CreateAccount {
@@ -221,6 +222,7 @@ fn proven_cluster() -> (SystemMachine, Soft, Soft, Soft) {
                     zone: String::new(),
                     role: crate::types::NodeRole::Replica,
                     pool: String::new(),
+                    slots: 0,
                 })
                 .to_vec(),
         })
@@ -669,8 +671,13 @@ fn grant(deployer: super::Deployer, until: Option<u64>, actor: &str) -> SystemCm
 
 /// A cluster deployed with `deployments`, alice, bob and carol, and
 /// organization `org` where bob is a plain member and carol holds
-/// `MANAGE_APPLICATION` organization-wide.
+/// `MANAGE_PACKAGE` organization-wide.
 fn deploying(deployments: super::Deployments) -> SystemMachine {
+    deploying_as(deployments, None)
+}
+
+/// [`deploying`], alice holding `passkey` when it is given.
+fn deploying_as(deployments: super::Deployments, mut passkey: Option<&mut Soft>) -> SystemMachine {
     let mut m = SystemMachine::default();
     let _ok = m
         .run_unproven(genesis(Governance {
@@ -679,12 +686,16 @@ fn deploying(deployments: super::Deployments) -> SystemMachine {
         }))
         .unwrap();
     for who in ["alice", "bob", "carol"] {
-        let _ok = m.run_unproven(account(who)).unwrap();
+        let created = match passkey.as_deref_mut() {
+            Some(pk) if who == "alice" => account_with(who, pk),
+            _ => account(who),
+        };
+        let _ok = m.run_unproven(created).unwrap();
         own_org(&mut m, who);
     }
     let o = org(
         &[("alice", "owner"), ("bob", "member"), ("carol", "member")],
-        &[("carol", crate::types::caps::MANAGE_APPLICATION)],
+        &[("carol", crate::types::caps::MANAGE_PACKAGE)],
         &[],
     );
     let _prev = m.state.orgs.records.insert("org".into(), o);
@@ -703,7 +714,12 @@ fn install_pinned(by: &str, version: &str) -> SystemCmd {
 /// `deploying` with `p@1.0.0..1.2.0` pinning, `q@1.0.0` plain (`b-q`), and `alice`'s
 /// instance `kv` on `p@1.1.0` and `plain` on `q@1.0.0`, both in `org`.
 fn lineage_fixture() -> SystemMachine {
-    let mut m = deploying(super::Deployments::Open);
+    lineage_fixture_as(None)
+}
+
+/// [`lineage_fixture`], alice holding `passkey` when it is given.
+fn lineage_fixture_as(passkey: Option<&mut Soft>) -> SystemMachine {
+    let mut m = deploying_as(super::Deployments::Open, passkey);
     for version in ["1.0.0", "1.1.0", "1.2.0"] {
         let _ok = m.run_unproven(install_pinned("alice", version)).unwrap();
     }
@@ -798,6 +814,7 @@ fn instance(id: &str, owner: &str, bundle: &str, deployment: Option<&str>) -> Sy
         ),
         org: None,
         unit_offer: None,
+        join: None,
     }
 }
 

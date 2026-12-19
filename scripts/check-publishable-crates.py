@@ -14,6 +14,7 @@ With `--list`, print their names, one per line (a promotion packages exactly the
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import time
@@ -23,6 +24,7 @@ import urllib.request
 INDEX = "https://index.crates.io"  # the sparse index cargo resolves against
 ATTEMPTS = 10  # index polls before a missing version fails the check
 DELAY = 30  # seconds between polls
+LICENSE_TEXTS = ("LICENSE",)  # cargo packs only files inside the crate directory
 
 
 def workspace_crates():
@@ -43,6 +45,10 @@ def refusals(pkg, published):
         yield "no description"
     if not (pkg["license"] or pkg["license_file"]):
         yield "no license or license-file"
+    crate_dir = os.path.dirname(pkg["manifest_path"])
+    for text in LICENSE_TEXTS:
+        if not os.path.exists(os.path.join(crate_dir, text)):
+            yield f"no {text} in its directory, so the published crate would not carry it"
     for dep in pkg["dependencies"]:
         if dep["kind"] == "dev":
             continue

@@ -533,11 +533,13 @@ const ERROR_DETAILS: &[(&str, &str)] = &[
     ("FOLLOW_UP_FAILED", "FollowUpFailed"),
     ("FILES_UNAVAILABLE", "RetryAfter"),
     ("INIT_FAILED", "InitFailed"),
+    ("ORIGIN_PROOF_UNAVAILABLE", "RetryAfter"),
     ("NOT_LEADER", "NotLeader"),
     ("OPERATOR_SIGNATURE_REQUIRED", "OperatorSignatureRequired"),
     ("PART_CONFLICT", "UploadPosition"),
     ("PART_OUT_OF_ORDER", "UploadPosition"),
     ("RATE_LIMITED", "RetryAfter"),
+    ("CHANGE_NOT_READY", "RecoveryNotReady"),
     ("RECOVERY_NOT_READY", "RecoveryNotReady"),
     ("RELEASE_DEADLINE", "ReleaseDeadline"),
     ("RUNTIME_TOO_OLD", "RuntimeTooOld"),
@@ -654,13 +656,19 @@ takes a session may answer `421 WRONG_NODE` (no `details`): try another node. \
 `x-calimero-details` on an error response maps each of its codes that carries `details` to \
 that value's schema, and `x-calimero-error-details` at the root maps every such code: one \
 code, one schema, so a client reads `details` by `error`.\n\n\
+**Pages.** A route that lists a collection takes `?cursor=<opaque>&limit=<number>` (`limit` \
+1 to 100, default 100; any other value is `400 BAD_LIMIT`) and answers `{ items, next }`, with \
+`next` the `cursor` of the next page and `null` on the last (`GET /orgs/{org}` pages its \
+people inside the record). A cursor is opaque: pass back the `next` as given; an empty one, \
+one that is not base64url or not UTF-8, or one over 512 characters is `400 BAD_CURSOR`.\n\n\
 **Retries.** `x-calimero-retry-safe` marks the operations a client may send again after a \
 `503` or a lost answer (`x-calimero-retry-requires` names the body field that makes it so, \
-an idempotency key). The sealed channel's own `503` (`{ error: { code: \"busy\", message } }`, \
-outside the envelope: too many sealed requests or sessions at once; the schema \
-`x-calimero-sealed-refusal` names) carries `Retry-After: 1` on any sealed route, and so does \
+an idempotency key). The sealed channel's own `503` (an `Error` with `error: \"busy\"`, \
+outside the envelope: too many sealed requests or sessions at once) carries `Retry-After: 1` on any sealed route, and so does \
 `GET /attestation`'s `503 BUSY` (too many quotes at once); the node's `503 UNAVAILABLE` \
-answers carry none. \
+answers carry none. While the node is under load a handshake's `503` also carries \
+`x-calimero-handshake-cookie`: send the same handshake again once with that header before \
+waiting out the `Retry-After`. \
 `x-calimero-step-up` (with `x-calimero-user-verification`, and `x-calimero-step-up-when` \
 where it applies only sometimes) and `x-calimero-operator` mark \
 the two-round operations below.\n\n\
@@ -707,6 +715,30 @@ fn components() -> Vec<Component> {
         )
         .closed_body(),
         component(
+            "DeploymentSignUpBody",
+            "The request body of `PUT /deployments/{id}/sign-up`: `perMinute` and `total` are their defaults (10 and 10,000) when left out.",
+            "{ policy: #DeploymentSignUpPolicy, perMinute?: uint, total?: uint, confirm?: #Confirm }",
+        )
+        .closed_body(),
+        component(
+            "DeploymentGateBody",
+            "The request body of `PUT /deployments/{id}/gate`: the sign-up gate to name, or `null` to drop it.",
+            "{ gate?: #SignUpGate | null, confirm?: #Confirm }",
+        )
+        .closed_body(),
+        component(
+            "SignUpGate",
+            "A deployment's sign-up gate: where the node's sign-in page sends a person signing up through the deployment before their passkey is made (`url`: https, or http on a localhost name, no fragment, at most 512 bytes), and the Ed25519 public key (`key`, base64url of 32 bytes) whose signed admission for that account request the node accepts.",
+            "{ url: string, key: string }",
+        )
+        .of::<crate::system::SignUpGate>(),
+        component(
+            "DeploymentGateSet",
+            "What `SetDeploymentGate` answers: the deployment's sign-up gate after (`null`: dropped).",
+            "{ deployment: string, gate: #SignUpGate | null }",
+        )
+        .of::<crate::system::DeploymentGateSet>(),
+        component(
             "InviteBody",
             "The request body of `POST /orgs/{org}/invites`.",
             "{ role: #OrgRole, teams?: string[], ttlSecs?: uint, uses?: uint, allApps?: bool, capabilities?: uint, confirm?: #Confirm }",
@@ -748,6 +780,12 @@ fn components() -> Vec<Component> {
             "PublisherBody",
             "The request body of `POST /orgs/{org}/publishers`.",
             "{ signerId: string, publicKey: string, signature: string, confirm?: #Confirm }",
+        )
+        .closed_body(),
+        component(
+            "HandoverBody",
+            "The request body of `POST /packages/{package}/handover`.",
+            "{ to: string, publicKey: string, signature: string, toPublicKey: string, toSignature: string }",
         )
         .closed_body(),
         component(
@@ -864,7 +902,7 @@ fn components() -> Vec<Component> {
         component(
             "AppInviteList",
             "`GET /apps/{app}/invites`: the instance's invites.",
-            "{ invites: #AppInviteView[] }",
+            "{ items: #AppInviteView[], next: string | null }",
         )
         .of::<super::apps::AppInviteList>(),
         component(
@@ -882,13 +920,13 @@ fn components() -> Vec<Component> {
         component(
             "AppLinkList",
             "`GET /apps/{app}/links`: each reference of the release the instance runs and what is linked.",
-            "{ app: string, links: #LinkRow[] }",
+            "{ app: string, items: #LinkRow[], next: string | null }",
         )
         .of::<super::apps::AppLinkList>(),
         component(
             "AppList",
             "`GET /apps`: the instances the caller reaches.",
-            "{ apps: #AppEntry[] }",
+            "{ items: #AppEntry[], next: string | null }",
         )
         .of::<super::apps::AppList>(),
         component(
@@ -936,7 +974,7 @@ fn components() -> Vec<Component> {
         component(
             "AppsReport",
             "`GET /orgs/{org}/apps` and `GET /auth/apps`: a page of one approval scope's apps, with the scope's approved releases and the releases the cluster's nodes run.",
-            "{ scope: #AppScope, governance: #Governance, approvedReleases: string[] | null, clusterReleases: #ClusterRelease[], apps: #ReportApp[], next: string | null }",
+            "{ scope: #AppScope, governance: #Governance, approvedReleases: string[] | null, clusterReleases: #ClusterRelease[], items: #ReportApp[], next: string | null }",
         )
         .of::<super::AppsReport>(),
         component(
@@ -978,7 +1016,7 @@ fn components() -> Vec<Component> {
         component(
             "Delegations",
             "`GET /apps/{app}/delegations`: what the caller lets `source` do as them, by target.",
-            "{ source: string, delegations: { [string]: string[] } }",
+            "{ source: string, items: { target: string, methods: string[] }[], next: string | null }",
         )
         .of::<super::apps::Delegations>(),
         component(
@@ -1005,6 +1043,12 @@ fn components() -> Vec<Component> {
             "{ index: uint, result: any, events: #AppEvent[], receipt: #Receipt }",
         )
         .of::<super::calls::IntentResult>(),
+        component(
+            "InstanceCapView",
+            "A deployment's instance cap (`cap`: `total`, the instances made from it that exist at once, a unit's apps not counted, and `perMinute`, the installs the whole cluster admits in one minute; a bound absent is none, `{}` no cap), the instances counted against it (`instances`: those made from it, with the places installs underway hold) and the installs admitted this minute (`madeThisMinute`).",
+            "{ deployment: string, cap: { total?: uint, perMinute?: uint }, instances: uint, madeThisMinute: uint }",
+        )
+        .of::<super::ops::InstanceCapView>(),
         component(
             "JobNodeVerdict",
             "`GET /ops/job-nodes/{id}/attestation`: the leader's check of a job node.",
@@ -1038,13 +1082,13 @@ fn components() -> Vec<Component> {
         component(
             "OpsApps",
             "`GET /ops/apps`: a page of what every app runs, for the operator.",
-            "{ fresh: bool, governance: #Governance, apps: #ReportApp[], next: string | null }",
+            "{ fresh: bool, governance: #Governance, items: #ReportApp[], next: string | null }",
         )
         .of::<super::ops::OpsApps>(),
         component(
             "OpsOrgs",
             "`GET /ops/orgs`: a page of organizations and the releases approved to hold their apps.",
-            "{ fresh: bool, governance: #Governance, orgs: { org: string, approvedReleases: string[] | null }[], next: string | null }",
+            "{ fresh: bool, governance: #Governance, items: { org: string, approvedReleases: string[] | null }[], next: string | null }",
         )
         .of::<super::ops::OpsOrgs>(),
         component(
@@ -1056,7 +1100,7 @@ fn components() -> Vec<Component> {
         component(
             "OpsGroups",
             "`GET /ops/groups`: a page of the control-plane groups node `node` hosts, by group id.",
-            "{ node: uint, groups: { family: string, key: string, group: uint, role: string, leader: uint | null, term: uint, lastLog: uint | null, applied: uint, lag: uint, voters: uint[], learners: uint[], stateBytes: uint | null, stopped: bool }[], next: string | null }",
+            "{ node: uint, items: { family: string, key: string, group: uint, role: string, leader: uint | null, term: uint, lastLog: uint | null, applied: uint, lag: uint, voters: uint[], learners: uint[], stateBytes: uint | null, stopped: bool }[], next: string | null }",
         )
         .of::<super::ops::OpsGroups>(),
         component(
@@ -1067,8 +1111,8 @@ fn components() -> Vec<Component> {
         .of::<super::ops::OpsPools>(),
         component(
             "OperatorSecretList",
-            "`GET /ops/secrets`: the operator's secrets by name, never a value.",
-            "{ secrets: { [string]: #OperatorSecretView } }",
+            "`GET /ops/secrets`: a page of the operator's secrets by name, never a value.",
+            "{ items: #OperatorSecretView[], next: string | null }",
         )
         .of::<super::ops::OperatorSecretList>(),
         component(
@@ -1085,14 +1129,14 @@ fn components() -> Vec<Component> {
         .of::<crate::system::SecretLimits>(),
         component(
             "OperatorSecretUsage",
-            "`GET /ops/secrets/{name}/usage`: the UTC month (`yyyymm`), the secret's limits, what every run that carried it spent that month (`total`) and what each grantee spent, as the system log holds them.",
-            "{ month: uint, limits: #SecretLimits, total: { requests: uint, units: { [string]: uint } }, grantees: { [string]: { requests: uint, units: { [string]: uint } } } }",
+            "`GET /ops/secrets/{name}/usage`: the UTC month (`yyyymm`), the secret's limits, what every run that carried it spent that month (`total`) and a page of what each grantee spent, as the system log holds them.",
+            "{ month: uint, limits: #SecretLimits, total: { requests: uint, units: { [string]: uint } }, items: { grantee: string, requests: uint, units: { [string]: uint } }[], next: string | null }",
         )
         .of::<super::ops::OperatorSecretUsage>(),
         component(
             "OperatorSecretGrants",
-            "`GET /ops/secrets/{name}/grants`: the instances, organizations and deployments it is granted to (`app:<id>`, `org:<id>`, `deployment:<id>`).",
-            "{ grants: string[] }",
+            "`GET /ops/secrets/{name}/grants`: a page of the instances, organizations and deployments it is granted to (`app:<id>`, `org:<id>`, `deployment:<id>`).",
+            "{ items: string[], next: string | null }",
         )
         .of::<super::ops::OperatorSecretGrants>(),
         component(
@@ -1103,8 +1147,8 @@ fn components() -> Vec<Component> {
         .of::<crate::system::OperatorSecretCleared>(),
         component(
             "OpsStatus",
-            "`GET /ops/status`: this node's view of the cluster: its system group, governance, the app groups it hosts, the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret.",
-            "{ node: uint, system: #GroupStatus, governance: #Governance, groups: { app: string, status: #GroupStatus }[], nodes: #NodeRecord[], apps: uint, accounts: uint, rollback: #RollbackStatus | null, outbound?: { enabled: bool, anyHost: bool, hosts: uint } }",
+            "`GET /ops/status`: this node's view of the cluster: its system group, governance, a page of the app groups it hosts (`next` is the `cursor` of the next page, `null` on the last), the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret.",
+            "{ node: uint, system: #GroupStatus, governance: #Governance, items: { app: string, status: #GroupStatus }[], next: string | null, nodes: #NodeRecord[], apps: uint, accounts: uint, rollback: #RollbackStatus | null, outbound?: { enabled: bool, anyHost: bool, hosts: uint } }",
         )
         .of::<super::ops::OpsStatus>(),
         component(
@@ -1158,7 +1202,7 @@ fn components() -> Vec<Component> {
         component(
             "PublicLinks",
             "`GET /apps/{app}/public-links`.",
-            "{ links: #LinkView[] }",
+            "{ items: #LinkView[], next: string | null }",
         )
         .of::<super::public_links::PublicLinks>(),
         component(
@@ -1194,7 +1238,7 @@ fn components() -> Vec<Component> {
         component(
             "RunList",
             "`GET /apps/{app}/runs`: a page of the app's compute runs, newest first, and the cursor of the next page (`null`: none).",
-            "{ runs: #Run[], next: string | null }",
+            "{ items: #Run[], next: string | null }",
         )
         .of::<crate::node::RunList>(),
         component(
@@ -1211,8 +1255,8 @@ fn components() -> Vec<Component> {
         .of::<super::apps::SecretSet>(),
         component(
             "ServedOrigins",
-            "`GET /ops/served-origins`: the origins the operator serves frontends on, each with its host, its package's label and when it was added (RFC 3339).",
-            "{ fresh: bool, origins: { origin: string, host: string, label: string, addedAt: string }[] }",
+            "`GET /ops/served-origins`: a page of the origins the operator serves frontends on, each with its host, its package's label and when it was added (RFC 3339).",
+            "{ fresh: bool, items: { origin: string, host: string, label: string, addedAt: string }[], next: string | null }",
         )
         .of::<super::origins::ServedOrigins>(),
         component(
@@ -1265,8 +1309,8 @@ fn components() -> Vec<Component> {
         .of::<super::watches::WatchAdded>(),
         component(
             "XcallsReport",
-            "`GET /apps/{app}/xcalls`: messages waiting, and those never delivered.",
-            "{ pending: uint, deadLetters: #DeadLetter[] }",
+            "`GET /apps/{app}/xcalls`: messages waiting, and a page of those never delivered, oldest first.",
+            "{ pending: uint, items: #DeadLetter[], next: string | null }",
         )
         .of::<crate::component::XcallsReport>(),
         component(
@@ -1277,8 +1321,8 @@ fn components() -> Vec<Component> {
         .of::<super::bytes_egress::BytesEgress>(),
         component(
             "BytesEgressLog",
-            "`GET /apps/{app}/egress/bytes/log`: the last 1,000 rows of streams to callers outside the instance (neither the owner, a member, nor a caller its grants admit), oldest first (`GET /apps/{app}/export/log` answers the same shape for the exports of the owner and members, each row one export, with `whole` set on a whole-app export's): `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`), `bytes`, `atMs` and `count` (the identical streams of that caller within a minute of the first that the row folds, `bytes` their sum); `totals` count every stream ever logged, which the trimming of `rows` does not lower.",
-            "{ rows: { seq: uint, refs: string[], refCount: uint, by: string, bytes: uint, atMs: uint, count: uint, whole?: bool }[], totals: { rows: uint, bytes: uint } }",
+            "`GET /apps/{app}/egress/bytes/log`: a page of the last 1,000 rows of streams to callers outside the instance (neither the owner, a member, nor a caller its grants admit), oldest first (`GET /apps/{app}/export/log` answers the same shape for the exports of the owner and members, each row one export, with `whole` set on a whole-app export's): `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`), `bytes`, `atMs` and `count` (the identical streams of that caller within a minute of the first that the row folds, `bytes` their sum); `totals` count every stream ever logged, which the trimming of the rows does not lower.",
+            "{ items: { seq: uint, refs: string[], refCount: uint, by: string, bytes: uint, atMs: uint, count: uint, whole?: bool }[], next: string | null, totals: { rows: uint, bytes: uint } }",
         )
         .of::<super::bytes_egress::BytesEgressLog>(),
         component(
@@ -1306,6 +1350,12 @@ fn components() -> Vec<Component> {
         )
         .of::<super::approvals::ClusterReleases>(),
         component(
+            "AccountRequestMade",
+            "`POST /account/requests`: the request, the account page to send the person to and when it lapses.",
+            "{ requestId: string, url: string, expiresAt: uint }",
+        )
+        .of::<crate::account_page::AccountRequestMade>(),
+        component(
             "ConsentRequestMade",
             "`POST /consent/requests`: the request, the page to send the person to, when it lapses and the code the page shows.",
             "{ requestId: string, url: string, code: string, expiresAt: uint }",
@@ -1332,13 +1382,13 @@ fn components() -> Vec<Component> {
         component(
             "OriginList",
             "`GET /package-origins/{package}`: the origins registered for a package.",
-            "{ package: string, origins: #PackageOrigin[] }",
+            "{ package: string, items: #PackageOrigin[], next: string | null }",
         )
         .of::<super::origins::OriginList>(),
         component(
             "AppOriginList",
             "`GET /apps/{app}/origins`: the origins registered for an instance.",
-            "{ app: string, origins: #PackageOrigin[] }",
+            "{ app: string, items: #PackageOrigin[], next: string | null }",
         )
         .of::<super::apps::AppOriginList>(),
         component(
@@ -1356,9 +1406,15 @@ fn components() -> Vec<Component> {
         component(
             "PackageList",
             "The packages the caller may see.",
-            "{ packages: #Package[] }",
+            "{ items: #PackageSummary[], next: string | null }",
         )
         .of::<super::packages::PackageList>(),
+        component(
+            "PackageHandover",
+            "Who signs a package now and the generation the next handover signs.",
+            "{ package: string, cluster: string, signerId: string, generation: uint }",
+        )
+        .of::<super::packages::PackageHandover>(),
         component(
             "PublisherBinding",
             "Which organization publishes the packages a signing key signs.",
@@ -1368,7 +1424,7 @@ fn components() -> Vec<Component> {
         component(
             "SignUpInviteList",
             "The cluster's sign-up policy and live invites (keys and terms, never a token), and who runs sign-up (`owner` or `operator`).",
-            "{ signUp: #SignUpState, runBy: \"owner\" | \"operator\", invites: #SignUpInvite[] }",
+            "{ signUp: #SignUpState, runBy: \"owner\" | \"operator\", items: #SignUpInvite[], next: string | null }",
         )
         .of::<super::sign_up::SignUpInviteList>(),
         component(
@@ -1379,8 +1435,8 @@ fn components() -> Vec<Component> {
         .of::<super::sign_up::SignUpInviteMade>(),
         component(
             "FrontendDigests",
-            "`GET /packages/{package}/{version}/frontend`: the release's frontend entry and every file, by path relative to the frontend root, with its SHA-256 (lowercase hex) and size in bytes.",
-            "{ package: string, version: string, entry: string, files: #FrontendFileDigest[] }",
+            "`GET /packages/{package}/{version}/frontend`: the release's frontend entry and a page of its files, by path relative to the frontend root, with each SHA-256 (lowercase hex) and size in bytes.",
+            "{ package: string, version: string, entry: string, items: #FrontendFileDigest[], next: string | null }",
         )
         .of::<super::packages::FrontendDigests>(),
         component(
@@ -1392,7 +1448,7 @@ fn components() -> Vec<Component> {
         component(
             "SignUpPublic",
             "`GET /sign-up`: the policy and what it implies, the cluster's name and the tag a sign-in uses to pick the person's passkey for it.",
-            "{ policy: #SignUp, orgInvites: bool, signUpInvites: bool, inviteRequired: bool, cluster: string, passkeyTag: string }",
+            "{ policy: #SignUp, orgInvites: bool, signUpInvites: bool, inviteRequired: bool, deploymentRequired?: bool, cluster: string, passkeyTag: string }",
         )
         .of::<super::sign_up::SignUpPublic>(),
         component(
@@ -1422,25 +1478,42 @@ fn components() -> Vec<Component> {
         component(
             "AccountView",
             "`GET /auth/me`: the caller's account, its passkeys and organizations, how the caller came and its recovery state.",
-            "{ accountId: string, name: string, passkeys: #AccountPasskey[], orgs: #AccountOrg[], via: \"session\" | \"apiKey\", passkeyId: string | null, app: string | null, origin: string | null, recoveryCode: bool, recoveryPending: #AccountRecoveryPending | null }",
+            "{ accountId: string, name: string, passkeys: #AccountPasskey[], orgs: #AccountOrg[], via: \"session\" | \"apiKey\", passkeyId: string | null, app: string | null, origin: string | null, recoveryCode: bool, recoveryPending: #AccountRecoveryPending | null, pendingChanges?: #PendingChange[] }",
         )
         .of::<super::auth::AccountView>(),
         component(
+            "PendingChange",
+            "A change of the account under way, which finishes once `readyAt` passed (`POST /auth/changes/finish`) unless another passkey cancels it (`POST /auth/changes/cancel`): `change` names it (`removePasskey` with `credentialId`, or `recoveryCode`, replaced or removed); `by` is the passkey that started it; times are Unix seconds.",
+            "{ change: #AccountChange, by: string, startedAt: uint, readyAt: uint }",
+        )
+        .of::<super::auth::PendingChangeView>(),
+        component(
+            "AccountChange",
+            "A change of the account that waits: removing a passkey, or replacing or removing the recovery code.",
+            "{ kind: \"removePasskey\", credentialId: string } | { kind: \"recoveryCode\" }",
+        ),
+        component(
+            "ChangeStarted",
+            "What a change that may wait answers: the change under way, left out when it applied at once (`{}`).",
+            "{ pending?: #PendingChange }",
+        )
+        .of::<super::auth::ChangeStarted>(),
+        component(
             "ActivityList",
             "`GET /auth/activity`: what the account's passkeys did, newest first.",
-            "{ activity: #ActivityView[] }",
+            "{ items: #ActivityView[], next: string | null }",
         )
         .of::<super::auth::ActivityList>(),
         component(
             "ActivityView",
-            "One activity entry: a sign-in (its package and origin) or an approval (its method and subject), every key present, those its kind does not have `null`.",
-            "{ at: uint, passkey: string, kind: \"signIn\" | \"approval\", app: string | null, origin: string | null, method: string | null, subject: string | null }",
+            "One activity entry: a sign-in (its package and origin), an approval (its method and subject) or, from cluster version 1.0.2, a change to the account's security: `passkeyAdded` (`credentialId`, the passkey added; `passkey` approved it), `changeStarted` (`change`, `readyAt`), `changeCancelled` and `changeApplied` (`change`; for one that waited, `passkey` is the one that started it), `recoveryStarted` (`readyAt`; `passkey` is the one it would add). Every key present, those its kind does not have `null`.",
+            "{ at: uint, passkey: string, kind: \"signIn\" | \"approval\" | \"passkeyAdded\" | \"changeStarted\" | \"changeCancelled\" | \"changeApplied\" | \"recoveryStarted\", app: string | null, origin: string | null, method: string | null, subject: string | null, credentialId: string | null, change: #AccountChange | null, readyAt: uint | null }",
         )
         .of::<super::auth::ActivityView>(),
         component(
             "AliasList",
             "`GET /auth/aliases`: the account's names for apps.",
-            "{ aliases: { [string]: string } }",
+            "{ items: #AliasView[], next: string | null }",
         )
         .of::<super::auth::AliasList>(),
         component(
@@ -1452,7 +1525,7 @@ fn components() -> Vec<Component> {
         component(
             "ApiKeyList",
             "`GET /auth/apikeys`: the account's keys, never a key itself.",
-            "{ keys: #ApiKey[] }",
+            "{ items: #ApiKey[], next: string | null }",
         )
         .of::<super::auth::ApiKeyList>(),
         component(
@@ -1475,14 +1548,14 @@ fn components() -> Vec<Component> {
         .of::<super::auth::PasskeyChallenge>(),
         component(
             "RecoveryCode",
-            "`POST /auth/recovery`: the account's recovery code, shown once.",
-            "{ code: string }",
+            "`POST /auth/recovery`: the account's recovery code, shown once; `pending` is the replacement under way when it waits (the code works once it finishes), left out when the code works now.",
+            "{ code: string, pending?: #PendingChange }",
         )
         .of::<super::recovery::RecoveryCode>(),
         component(
             "SessionList",
-            "`GET /auth/sessions`: the account's live sessions, latest active first.",
-            "{ sessions: #SessionView[] }",
+            "`GET /auth/sessions`: the account's live sessions, newest opened first.",
+            "{ items: #SessionView[], next: string | null }",
         )
         .of::<super::auth::SessionList>(),
         component(
@@ -1506,7 +1579,7 @@ fn components() -> Vec<Component> {
         component(
             "AppTeamList",
             "`GET /orgs/{org}/app-teams`: the organization's mode and its app teams.",
-            "{ mode: \"legacy\" | \"standalone\" | \"shared\", appTeams: #AppTeamRow[] }",
+            "{ mode: \"legacy\" | \"standalone\" | \"shared\", items: #AppTeamRow[], next: string | null }",
         )
         .of::<super::orgs::AppTeamList>(),
         component(
@@ -1529,8 +1602,8 @@ fn components() -> Vec<Component> {
         .of::<crate::system::DeployerGranted>(),
         component(
             "DeployerList",
-            "`GET /deployers`: the cluster's deployment rules, its owner and every grant.",
-            "{ deployments: \"open\" | \"granted\", deployers: \"operator\" | \"owner\", owner: #Deployer | null, grants: #DeployerGrantView[] }",
+            "`GET /deployers`: the cluster's deployment rules, its owner and a page of its grants.",
+            "{ deployments: \"open\" | \"granted\", deployers: \"operator\" | \"owner\", owner: #Deployer | null, items: #DeployerGrantView[], next: string | null }",
         )
         .of::<super::deployments::DeployerList>(),
         component(
@@ -1560,7 +1633,7 @@ fn components() -> Vec<Component> {
         component(
             "DeploymentAccepted",
             "`POST /deployments/{id}/transfer/accept`: its new owner, the owner it came from, and the secret names whose values were dropped.",
-            "{ deployment: string, owner: #Deployer, from: #Deployer, secretsDropped: string[] }",
+            "{ deployment: string, owner: #Deployer, from: #Deployer, secretsDropped: string[], gateDropped: bool }",
         )
         .of::<crate::system::DeploymentAccepted>(),
         component(
@@ -1572,13 +1645,13 @@ fn components() -> Vec<Component> {
         component(
             "DeploymentList",
             "`GET /deployments`.",
-            r#"{ deployments: #Deployment[], offered: { id: string, name: string, owner: "account" | "org", ownerName: string | null, apps: { app: string, package: string, version: string }[], to: #Deployer, offeredAt: string, expiresAt: string }[] }"#,
+            r#"{ items: #Deployment[], next: string | null, offered: { id: string, name: string, owner: "account" | "org", ownerName: string | null, apps: { app: string, package: string, version: string }[], to: #Deployer, offeredAt: string, expiresAt: string }[] }"#,
         )
         .of::<super::deployments::DeploymentList>(),
         component(
             "DeploymentOrgs",
             "`GET /deployments/{id}/orgs`: the customer organizations, by counts only.",
-            "{ deployment: string, orgs: #DeploymentCustomer[], outsideOrgs: uint }",
+            "{ deployment: string, items: #DeploymentCustomer[], next: string | null, outsideOrgs: uint }",
         )
         .of::<super::deployments::DeploymentOrgs>(),
         component(
@@ -1608,7 +1681,7 @@ fn components() -> Vec<Component> {
         component(
             "InviteList",
             "`GET /orgs/{org}/invites`.",
-            "{ invites: #InviteView[] }",
+            "{ items: #InviteView[], next: string | null }",
         )
         .of::<super::orgs::InviteList>(),
         component(
@@ -1632,7 +1705,7 @@ fn components() -> Vec<Component> {
         component(
             "MemberSecurityList",
             "`GET /orgs/{org}/members?detail=security`: each member the caller sees, with what tells whether their account is safe.",
-            "{ orgId: string, members: #MemberSecurity[] }",
+            "{ orgId: string, items: #MemberSecurity[], next: string | null }",
         )
         .of::<super::orgs::MemberSecurityList>(),
         component(
@@ -1650,7 +1723,7 @@ fn components() -> Vec<Component> {
         component(
             "OrgUpdates",
             "`GET /orgs/{org}/updates`: a page of its apps with an update or a pending approval, each as `GET /apps/{app}/update` shows it with its `name`, and the organization's policy.",
-            "{ org: string, policy: #UpgradePolicy, updates: any[], next: string | null }",
+            "{ org: string, policy: #UpgradePolicy, items: any[], next: string | null }",
         )
         .of::<super::update_policies::OrgUpdates>(),
         component(
@@ -1661,8 +1734,8 @@ fn components() -> Vec<Component> {
         .of::<super::orgs::OrgUsage>(),
         component(
             "PublicDeployment",
-            "`GET /deployments/{id}`, public: its name, whose it is, and what it offers.",
-            "{ id: string, host: string | null, name: string, owner: #DeploymentOwner, apps: #PublicDeploymentApp[] }",
+            "`GET /deployments/{id}`, public: its name, whose it is, what it offers, and who may sign up through it (`signUp`: its setting's policy; `none` under the cluster's `deployments` policy when it set none; left out when the cluster's policy alone judges sign-ups through it, and by nodes from before sign-up through a deployment).",
+            "{ id: string, host: string | null, name: string, owner: #DeploymentOwner, apps: #PublicDeploymentApp[], signUp?: #DeploymentSignUpPolicy }",
         )
         .of::<super::deployments::PublicDeployment>(),
         component(
@@ -1877,7 +1950,7 @@ fn components() -> Vec<Component> {
         ),
         component(
             "RecoveryNotReady",
-            "`details` of a `409 RECOVERY_NOT_READY`: when the recovery may finish (Unix seconds).",
+            "`details` of a `409 RECOVERY_NOT_READY` or `409 CHANGE_NOT_READY`: when the recovery or the change may finish (Unix seconds).",
             "{ readyAt: uint }",
         ),
         component(
@@ -1887,18 +1960,13 @@ fn components() -> Vec<Component> {
         ),
         component(
             "RetryAfter",
-            "`details` of a `503 TIMEOUT`, `503 FILES_UNAVAILABLE`, `503 BYTES_UNAVAILABLE`, `429 TOO_MANY_BODIES` or a `429 RATE_LIMITED` that carries `Retry-After`: the seconds to wait before sending the same request (with the same idempotency key) again.",
+            "`details` of a `503 TIMEOUT`, `503 FILES_UNAVAILABLE`, `503 BYTES_UNAVAILABLE`, `503 ORIGIN_PROOF_UNAVAILABLE`, `429 TOO_MANY_BODIES` or a `429 RATE_LIMITED` that carries `Retry-After`: the seconds to wait before sending the same request (with the same idempotency key) again.",
             "{ retryAfter: uint }",
         ),
         component(
             "ServiceRefused",
             "`details` of a `400 UNSUPPORTED_BUNDLE`, `400 BAD_BUNDLE`, `400 COMPUTE_ABI_MISMATCH`, `400 PUBLIC_VIEW_NEEDS_EGRESS` or `422 COMPILE_TIMEOUT` refusing one service of a release: the service, and `compute: true` when it was that service's compute component. Absent when the refusal is of a raw bundle.",
             "{ service: string, compute?: bool }",
-        ),
-        component(
-            "SealedRefusal",
-            "The sealed channel's own refusal, outside the envelope and in the clear: not an `Error`. `busy` (`503`, with `Retry-After: 1`): too many sealed requests or sessions at once, send it again; `resent_request_may_have_run` (`409`): a resend after `unknown_session` whose original request this node may already have run, so it is not run again; the other codes (`400`, `malformed` and the like) say the envelope could not be opened.",
-            "{ error: { code: string, message: string } }",
         ),
         component(
             "Receipt",
@@ -1943,12 +2011,30 @@ fn components() -> Vec<Component> {
         .of::<crate::system::Deployer>(),
         component(
             "SignUp",
-            "The cluster's sign-up policy.",
-            r#""open" | "invite" | "closed""#,
+            "The cluster's sign-up policy. `deployments`: a sign-up through a deployment whose own setting admits it, or with an invite.",
+            r#""open" | "deployments" | "invite" | "closed""#,
         ),
         component(
+            "DeploymentSignUpPolicy",
+            "Who may sign up through a deployment: `open` anyone, within its allowance and total; `none` no one, existing accounts only.",
+            r#""open" | "none""#,
+        )
+        .of::<crate::system::DeploymentSignUpPolicy>(),
+        component(
+            "DeploymentSignUp",
+            "A deployment's sign-up setting: its policy, the accounts a minute it takes in the cluster (`perMinute`, whatever its node count) and the accounts it takes in all (`total`). A deployment that never set one has none: under the cluster's `deployments` policy it takes no sign-ups (a deployment opts in), under any other the cluster's policy alone judges sign-ups through it.",
+            "{ policy: #DeploymentSignUpPolicy, perMinute: uint, total: uint }",
+        )
+        .of::<crate::system::DeploymentSignUp>(),
+        component(
+            "DeploymentSignUpSet",
+            "What `SetDeploymentSignUp` answers: the setting now in force.",
+            "{ deployment: string, signUp: #DeploymentSignUp }",
+        )
+        .of::<crate::system::DeploymentSignUpSet>(),
+        component(
             "Page",
-            "A page of a list: `next` is the `after` of the next page, `null` on the last.",
+            "A page of a list: `next` is the `cursor` of the next page, `null` on the last.",
             "{ next: string | null }",
         ),
         component(
@@ -1958,8 +2044,8 @@ fn components() -> Vec<Component> {
         ),
         component(
             "AttestationDoc",
-            "A node's attestation: the TDX quote (base64), the key it binds (hex) and what it was asked for. `receiptKey` and `governance` with `purpose=receipts`, `kms` with `purpose=kms` on a node with a KMS record, `clusterIdentity` with `purpose=orchestrator`, `interval` with `form=interval` (the quote is then the node's interval quote); `jobKey` and `scratch` (where it keeps its runs' files: `kms-disk` with `kms.disk`, `memory`, or `sealed` under a key it holds in memory) only from a job node, never from this API.",
-            "{ quote: string, transportKey: string, appHash: string, nonce: string, release: #Release, cluster: string, node: uint, mock: bool, receiptKey?: string, governance?: #Governance, kms?: #KmsKeys, jobKey?: string, clusterIdentity?: string, interval?: #IntervalProof, scratch?: string }",
+            "A node's attestation: the TDX quote (base64), the key it binds (hex) and what it was asked for. `receiptKey` and `governance` with `purpose=receipts`, `kms` with `purpose=kms` on a node with a KMS record, `clusterIdentity` with `purpose=orchestrator`, `interval` with `form=interval` (the quote is then the node's interval quote); `jobKey`, `slots` (the runs it takes at once, which its quote binds) and `scratch` (where it keeps its runs' files: `kms-disk` with `kms.disk`, `memory`, or `sealed` under a key it holds in memory) only from a job node, never from this API.",
+            "{ quote: string, transportKey: string, appHash: string, nonce: string, release: #Release, cluster: string, node: uint, mock: bool, receiptKey?: string, governance?: #Governance, kms?: #KmsKeys, jobKey?: string, clusterIdentity?: string, slots?: uint, interval?: #IntervalProof, scratch?: string }",
         )
         .of::<calimero_client::attest::AttestationDoc>(),
         component(
@@ -2000,8 +2086,8 @@ fn components() -> Vec<Component> {
         .of::<crate::types::NodeRole>(),
         component(
             "NodeRecord",
-            "A registered node: its id, address, zone, role and (a job node's) compute pool, absent for none.",
-            "{ id: uint, addr: string, zone: string, role: #NodeRole, pool?: string }",
+            "A registered node: its id, address, zone, role and (a job node's) compute pool, absent for none, and the runs a job node reported taking at once (absent until the leader admitted it).",
+            "{ id: uint, addr: string, zone: string, role: #NodeRole, pool?: string, slots?: uint }",
         )
         .of::<crate::types::NodeRecord>(),
         component(
@@ -2012,8 +2098,8 @@ fn components() -> Vec<Component> {
         .of::<ApiQuotas>(),
         component(
             "OrgQuotas",
-            "One payer's limits in place of the cluster's; a limit left out is the cluster's.",
-            "{ maxConcurrentRuns?: uint, computeFuel?: u64, maxFileBytes?: uint }",
+            "One payer's limits in place of the cluster's; a limit left out is the cluster's. `maxOrgs`, read for an `account:{id}` payer, is the organizations that account owns, in place of `maxOrgsPerAccount`.",
+            "{ maxConcurrentRuns?: uint, computeFuel?: u64, maxFileBytes?: uint, maxOrgs?: uint }",
         )
         .of::<crate::system::OrgQuotas>(),
         component(
@@ -2048,8 +2134,8 @@ fn components() -> Vec<Component> {
         .of::<crate::egress::UnitMember>(),
         component(
             "UpdateReason",
-            "Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher. `bytesEgress`: the part moves into a release of `package` declaring `bytes.egress` from one that does not, so its views may stream bytes to callers outside the organization once the owner turns that on.",
-            r#"{ code: "signerChanged", member: string | null, from: string, to: string } | { code: "egressAdded", destinations: string[] } | { code: "stateVersionChanged", member: string | null, from: uint | null, to: uint | null } | { code: "memberAdded", member: string, package: string, egress: string[] } | { code: "memberRemoved", member: string, package: string, egress: string[] } | { code: "delegatedMethodsAdded", member: string | null, package: string, methods: string[] } | { code: "secretBindingChanged", member: string | null, name: string, before: string | null, after: string } | { code: "pinsLineage", member: string | null, package: string } | { code: "bytesEgress", member: string | null, package: string } | { code: "unclassified", member: string | null, package: string, version: string }"#,
+            "Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `movesLineage`: a pinned part moves to a release of another package (`toPackage`, signed by `toSigner`) from `fromPackage` (signed by `fromSigner`), so its pin follows the new package from then on. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher. `bytesEgress`: the part moves into a release of `package` declaring `bytes.egress` from one that does not, so its views may stream bytes to callers outside the organization once the owner turns that on.",
+            r#"{ code: "signerChanged", member: string | null, from: string, to: string } | { code: "egressAdded", destinations: string[] } | { code: "stateVersionChanged", member: string | null, from: uint | null, to: uint | null } | { code: "memberAdded", member: string, package: string, egress: string[] } | { code: "memberRemoved", member: string, package: string, egress: string[] } | { code: "delegatedMethodsAdded", member: string | null, package: string, methods: string[] } | { code: "secretBindingChanged", member: string | null, name: string, before: string | null, after: string } | { code: "pinsLineage", member: string | null, package: string } | { code: "movesLineage", member: string | null, fromPackage: string, fromSigner: string, toPackage: string, toSigner: string } | { code: "bytesEgress", member: string | null, package: string } | { code: "unclassified", member: string | null, package: string, version: string }"#,
         )
         .of::<calimero_bundle::update::Reason>(),
         component(
@@ -2072,8 +2158,8 @@ fn components() -> Vec<Component> {
         .of::<calimero_outbound::AuditEntry>(),
         component(
             "OutboundLog",
-            "An instance's outbound requests, newest first (`entries`), merged from every replica; `partial`: a replica did not answer, so its runs' requests may be missing.",
-            "{ entries: #OutboundAuditEntry[], partial: bool }",
+            "An instance's outbound requests, newest first (`items`), merged from every replica; `partial`: a replica did not answer, so its runs' requests may be missing.",
+            "{ items: #OutboundAuditEntry[], next: string | null, partial: bool }",
         )
         .of::<crate::node::OutboundLog>(),
         component(
@@ -2114,8 +2200,8 @@ fn components() -> Vec<Component> {
         .of::<crate::origins::OriginView>(),
         component(
             "SignUpState",
-            "The sign-up policy and what it implies: whether organization invites and cluster sign-up invites admit a new account, and whether one is required.",
-            "{ policy: #SignUp, orgInvites: bool, signUpInvites: bool, inviteRequired: bool }",
+            "The sign-up policy and what it implies: whether organization invites and cluster sign-up invites admit a new account, and whether one is required. `deploymentRequired` (`deployments` only, left out otherwise): a sign-up names a deployment whose sign-up setting admits it (`register/begin { deployment }`), or carries an invite.",
+            "{ policy: #SignUp, orgInvites: bool, signUpInvites: bool, inviteRequired: bool, deploymentRequired?: bool }",
         )
         .of::<super::sign_up::SignUpState>(),
         component(
@@ -2132,10 +2218,16 @@ fn components() -> Vec<Component> {
         .of::<crate::system::OutboundApproved>(),
         component(
             "ManagedPackages",
-            "The packages the operator manages, by name, with the signer (`did:key`) it manages each as.",
+            "What `POST /ops/managed-packages` answers: the packages the operator manages, by name, with the signer (`did:key`) it manages each as.",
             "{ managedPackages: { [string]: string } }",
         )
         .of::<crate::system::ManagedPackages>(),
+        component(
+            "ManagedPackageList",
+            "`GET /ops/managed-packages`: a page of the packages the operator manages, by name, with the signer (`did:key`) it manages each as.",
+            "{ items: { package: string, signer: string }[], next: string | null }",
+        )
+        .of::<super::approvals::ManagedPackageList>(),
         component(
             "Uninstalled",
             "The versions an uninstall removed.",
@@ -2167,6 +2259,12 @@ fn components() -> Vec<Component> {
         )
         .of::<crate::types::UpgradeRun>(),
         component(
+            "UpgradeRunPage",
+            "An organization-wide upgrade run: its terms, and a page of the apps it targets by app id, each `pending`, `done` or `failed` (with its `error`), and in a unit's run the `target` release of its own; `next` is the `cursor` of the next page (`null` on the last).",
+            r#"{ runId: string, package: string, version: string, team?: string, cascade: bool, by: string, startedAt: uint, finished: bool, items: { app: string, status: "pending" | "done" | "failed", error?: any, target?: { package: string, version: string } }[], next: string | null }"#,
+        )
+        .of::<super::upgrades::UpgradeRunPage>(),
+        component(
             "App",
             "An app instance as the directory records it. `initArgs` and the grants that name another person are its managers' to see: a member who does not manage its grants is answered neither (`grants` holds the others and their own). `executor` is absent for an SDK 0.12 app (wasmer), which this node lists but does not run; `release` is the package release it runs, absent for a record from before or a raw upload; `restore` is a restore from a backup under way; `restorePoint` the restore point of its last upgrade, which an owner or admin may undo for a week (`POST /apps/{app}/undo`); `egressEpoch` counts what ends the owner's bytes egress switch (a move, a release that does not declare it, an undo, a restore), absent at zero; `egressOff`: the instance's own egress switch is off (`POST /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned` pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to releases of that package, never one older than `floor`.",
             r#"{ appId: string, name: string, group: uint, bundle: string, owner: string, org: string | null, grants: #Grant[], confirmMethods: string[], executor?: "component" | "wasmer", replicas: uint[], createdAt: uint, initArgs?: any, computeBundle?: string, components?: "computeOnly", metadata: any, lastUpgrade?: #Upgrade, ownerSeenAt?: uint, deployment?: string, release?: #PackageRef, restore?: { seed?: uint, source?: { name: string, sha256: string, index: uint } }, links?: { [string]: string }, attached?: { [string]: string }, restorePoint?: #RestorePoint, egressEpoch?: uint, egressOff?: bool, lineage?: { package: string, signerId: string, floor: string } }"#,
@@ -2192,10 +2290,22 @@ fn components() -> Vec<Component> {
         .of::<crate::types::UpgradeRecord>(),
         component(
             "Package",
-            "A package and the releases of it the caller may see, oldest first; `latest` is the newest of those. A release's `visibility`: `public` (everyone here uses it; a release the operator installed, the cluster's catalog, is always), `private` (members of the organizations it was installed for; none: the accounts that installed it), absent for one recorded before the node kept it. `orgs`: of a private release's organizations, only those the caller is a member of.",
-            r#"{ package: string, signerId: string, owner: string, latest: string, versions: { version: string, mpk: string, size: uint, source: "registry" | "upload", services: { [string]: string }, components: "app" | "computeOnly", metadata: any, outbound: string[], installedBy: string, installedAt: uint, visibility?: "public" | "private", orgs?: { orgId: string, name: string }[] }[] }"#,
+            "A package and a page of the releases of it the caller may see, oldest first by version; `latest` is the newest of all of those, `next` the `cursor` of the next page (`null` on the last). A release's `visibility`: `public` (everyone here uses it; a release the operator installed, the cluster's catalog, is always), `private` (members of the organizations it was installed for; none: the accounts that installed it), absent for one recorded before the node kept it. `orgs`: of a private release's organizations, only those the caller is a member of.",
+            r#"{ package: string, signerId: string, owner: string, latest: string, items: #PackageRelease[], next: string | null }"#,
         )
-        .of::<super::packages::PackageAnswer>(),
+        .of::<super::packages::PackageVersions>(),
+        component(
+            "PackageSummary",
+            "A package in the list: the newest release the caller sees (`latestRelease`, which is `latest`) and how many releases they see (`versionCount`); `GET /packages/{package}` pages them.",
+            "{ package: string, signerId: string, owner: string, latest: string, latestRelease: #PackageRelease, versionCount: uint }",
+        )
+        .of::<super::packages::PackageSummary>(),
+        component(
+            "PackageRelease",
+            "One release of a package the caller sees.",
+            r#"{ version: string, mpk: string, size: uint, source: "registry" | "upload", services: { [string]: string }, components: "app" | "computeOnly", metadata: any, outbound: string[], installedBy: string, installedAt: uint, visibility?: "public" | "private", orgs: { orgId: string, name: string }[] }"#,
+        )
+        .of::<super::packages::PackageVersionView>(),
         component(
             "ApiKey",
             "An API key as the account's list shows it (never its secret): `apps` and `methods` are `null` for every one; `upgrades` makes it an upgrade key; `pipelines`, only on a key made on 1.0.0-rc.45 or earlier, holds it to its `methods` (none when `null`).",
@@ -2205,7 +2315,7 @@ fn components() -> Vec<Component> {
         component(
             "Org",
             "An organization as `GET /orgs/{org}` answers it. `members` maps each account to its role, `capabilities` and `defaultCapabilities` are capability bits, `outboundApprovals` is keyed by package signer, `upgradeRuns` by run id; `recovery` is absent when the organization set no recovery key, `allApps` when no member gets every app added later. `allowGuests`: whether its instances take guests (its owner or an admin sets it, `POST /orgs/{org}/settings`). `egressOff`: its egress switch is off, so none of its apps sends anything out of the cluster (`POST /orgs/{org}/egress`). `upgradePolicy`, `appUpgradePolicies` and `pendingUpgrades`: its update policy, its apps' own and the first approvals of red updates waiting for a second (absent when none).",
-            r#"{ orgId: string, name: string, members: { [string]: #OrgRole }, teams: { [string]: #Team }, defaultCapabilities: uint, capabilities: { [string]: uint }, approvedReleases: string[], outboundApprovals: { [string]: #OutboundApproval }, metadata: any, memberMetadata: { [string]: any }, upgradeRuns: { [string]: #UpgradeRun }, recovery?: { publicKey: string, setAt: uint, pending: { account: string, startedAt: uint, readyAt: uint } | null }, allApps?: string[], personal?: bool, allowGuests?: bool, allowPublicLinks?: bool, egressOff?: bool, upgradePolicy?: #UpgradePolicy, appUpgradePolicies?: { [string]: #UpgradePolicy }, pendingUpgrades?: { [string]: { package: string, version: string, targets?: { [string]: { package: string, version: string } }, by: string, at: uint, class: { class: "green" | "red", reasons?: #UpdateReason[] } } }, mode?: "legacy" | "standalone" | "shared", releaseApprovers?: string[], publishes?: string[], newWorkStopped?: { release: string, after: string } | null, nextTeamsAfter?: string | null, nextMembersAfter?: string | null }"#,
+            r#"{ orgId: string, name: string, members: { [string]: #OrgRole }, teams: { [string]: #Team }, defaultCapabilities: uint, capabilities: { [string]: uint }, approvedReleases: string[], outboundApprovals: { [string]: #OutboundApproval }, metadata: any, memberMetadata: { [string]: any }, upgradeRuns: { [string]: #UpgradeRun }, recovery?: { publicKey: string, setAt: uint, pending: { account: string, startedAt: uint, readyAt: uint } | null }, allApps?: string[], personal?: bool, allowGuests?: bool, allowPublicLinks?: bool, egressOff?: bool, upgradePolicy?: #UpgradePolicy, appUpgradePolicies?: { [string]: #UpgradePolicy }, pendingUpgrades?: { [string]: { package: string, version: string, targets?: { [string]: { package: string, version: string } }, by: string, at: uint, class: { class: "green" | "red", reasons?: #UpdateReason[] } } }, mode?: "legacy" | "standalone" | "shared", releaseApprovers?: string[], publishes?: string[], newWorkStopped?: { release: string, after: string } | null, next?: string | null }"#,
         )
         .of::<OrgAnswer>(),
         component(
@@ -2222,8 +2332,8 @@ fn components() -> Vec<Component> {
         .of::<super::orgs::TeamView>(),
         component(
             "Deployment",
-            "A deployment as its managers list it. `host` is its frontend host, `null` on a node with no apps domain; times are RFC 3339. `transfer`: the offer of it to another owner waiting for acceptance (`expiresAt`: 7 days after `offeredAt`), else `null`; `transferred`: whom it came from at its last hand-over, else `null`.",
-            "{ id: string, host: string | null, name: string, owner: #Deployer, apps: #DeploymentOffer[], createdBy: string, createdAt: string, transfer: { to: #Deployer, offeredBy: string, offeredAt: string, expiresAt: string } | null, transferred: { from: #Deployer, at: string } | null }",
+            "A deployment as its managers list it. `host` is its frontend host, `null` on a node with no apps domain; times are RFC 3339. `transfer`: the offer of it to another owner waiting for acceptance (`expiresAt`: 7 days after `offeredAt`), else `null`; `transferred`: whom it came from at its last hand-over, else `null`. `signUp`: who may sign up through it, left out until its managers set it (then under the cluster's `deployments` policy it takes no sign-ups, under any other the cluster's policy alone judges them); `signedUp` the accounts made through it so far without an invite, which its total counts. Both are left out by nodes from before sign-up through a deployment.",
+            "{ id: string, host: string | null, name: string, owner: #Deployer, apps: #DeploymentOffer[], createdBy: string, createdAt: string, transfer: { to: #Deployer, offeredBy: string, offeredAt: string, expiresAt: string } | null, transferred: { from: #Deployer, at: string } | null, signUp?: #DeploymentSignUp, signedUp?: uint }",
         )
         .of::<super::deployments::DeploymentView>(),
         component(
@@ -2240,7 +2350,7 @@ fn components() -> Vec<Component> {
         component(
             "Governance",
             "Who decides what on this cluster: release approvals, app upgrades and outbound approvals (`owner`: each app's owner; `operator`: the operator), and, left out at their defaults, `deployments` (`open`), `deployers` (`operator`) and `signUp` (`open`).",
-            r#"{ releases: "owner" | "operator", appUpgrades: "owner" | "operator", outbound: "owner" | "operator", deployments?: "granted" | "open", deployers?: "owner" | "operator", signUp?: "invite" | "closed" | "open" }"#,
+            r#"{ releases: "owner" | "operator", appUpgrades: "owner" | "operator", outbound: "owner" | "operator", deployments?: "granted" | "open", deployers?: "owner" | "operator", signUp?: "invite" | "closed" | "open" | "deployments" }"#,
         )
         .of::<crate::system::Governance>(),
         component(
@@ -2278,8 +2388,8 @@ fn components() -> Vec<Component> {
         ),
         component(
             "DeploymentRecord",
-            "A deployment as the directory records it: the release it offers by app name (`addedAt` Unix seconds), who created it and when (Unix seconds).",
-            "{ id: string, name: string, owner: #Deployer, apps: { [string]: { package: string, version: string, addedBy: string, addedAt: uint } }, createdBy: string, createdAt: uint, transfer?: { to: #Deployer, offeredBy: string, offeredAt: uint }, transferred?: { from: #Deployer, at: uint } }",
+            "A deployment as the directory records it: the release it offers by app name (`addedAt` Unix seconds), who created it and when (Unix seconds), and its sign-up setting once its managers set one (`signUp`).",
+            "{ id: string, name: string, owner: #Deployer, apps: { [string]: { package: string, version: string, addedBy: string, addedAt: uint } }, createdBy: string, createdAt: uint, transfer?: { to: #Deployer, offeredBy: string, offeredAt: uint }, transferred?: { from: #Deployer, at: uint }, signUp?: #DeploymentSignUp }",
         )
         .of::<crate::system::Deployment>(),
         component(
@@ -2313,8 +2423,8 @@ fn components() -> Vec<Component> {
         ),
         component(
             "QuotaChanges",
-            "The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.",
-            "{ org?: string, operatorProof?: #OperatorProof, orgs?: any, maxAppsPerAccount?: uint, maxBundleBytesPerAccount?: uint, maxApiKeysPerAccount?: uint, maxOrgsPerAccount?: uint, maxAccounts?: uint, maxFileBytesPerOrg?: uint, maxConcurrentRunsPerOrg?: uint, computeFuelPerOrg?: uint, maxFuelPerDeveloperPerDay?: u64, maxTeamsPerOrg?: uint, maxMetadataBytesPerOrg?: uint, maxMetadataBytesPerAccount?: uint, maxBodiesPerAccount?: uint, maxViewStreamsPerNode?: uint, maxViewStreamsPerAccount?: uint, maxViewStreamsPerApp?: uint, maxAnonymousViewStreamsPerApp?: uint, maxAnonymousViewStreamsPerNode?: uint, maxEgressStartsPerMinute?: uint, maxExportStreamsPerNode?: uint, maxRefExportStreamsPerNode?: uint, maxConcurrentRuns?: uint | null, computeFuel?: u64 | null, maxFileBytes?: uint | null }",
+            "The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.",
+            "{ org?: string, operatorProof?: #OperatorProof, orgs?: any, maxAppsPerAccount?: uint, maxBundleBytesPerAccount?: uint, maxApiKeysPerAccount?: uint, maxOrgsPerAccount?: uint, maxAccounts?: uint, maxFileBytesPerOrg?: uint, maxConcurrentRunsPerOrg?: uint, computeFuelPerOrg?: uint, maxFuelPerDeveloperPerDay?: u64, maxTeamsPerOrg?: uint, maxMetadataBytesPerOrg?: uint, maxMetadataBytesPerAccount?: uint, maxBodiesPerAccount?: uint, maxViewStreamsPerNode?: uint, maxViewStreamsPerAccount?: uint, maxViewStreamsPerApp?: uint, maxAnonymousViewStreamsPerApp?: uint, maxAnonymousViewStreamsPerNode?: uint, maxEgressStartsPerMinute?: uint, maxExportStreamsPerNode?: uint, maxRefExportStreamsPerNode?: uint, maxConcurrentRuns?: uint | null, computeFuel?: u64 | null, maxFileBytes?: uint | null, maxOrgs?: uint | null }",
         )
         .closed_body(),
     ]
@@ -2347,19 +2457,13 @@ struct OrgAnswer {
         skip_serializing_if = "Option::is_none"
     )]
     new_work_stopped: Option<Option<StallAnswer>>,
-    /// The next page's cursors, absent from an older node; `null` on the last page.
+    /// The cursor of the next page of members; `null` on the last page.
     #[serde(
         default,
         deserialize_with = "crate::types::present",
         skip_serializing_if = "Option::is_none"
     )]
-    next_teams_after: Option<Option<String>>,
-    #[serde(
-        default,
-        deserialize_with = "crate::types::present",
-        skip_serializing_if = "Option::is_none"
-    )]
-    next_members_after: Option<Option<String>>,
+    next: Option<Option<String>>,
 }
 
 #[derive(Serialize, serde::Deserialize)]
@@ -2392,7 +2496,7 @@ struct QuotaSettings {
 fn operations() -> Vec<Op> {
     use Who::{AccountHolder, Anyone, AppAccess, Installer, Ops, Session, SignedIn};
 
-    const PAGE: &str = "{ after?: string, limit?: uint }";
+    const PAGE: &str = "{ cursor?: string, limit?: uint }";
     const APPROVAL: &str = "{ version: string, approved?: bool, confirm?: #Confirm }";
     const OUTBOUND: &str =
         "{ package: string, prefixes?: #OutboundSelection, replace?: bool, confirm?: #Confirm }";
@@ -2410,6 +2514,15 @@ fn operations() -> Vec<Op> {
         get("/releases", "releases_public", Anyone, "The cluster's releases")
             .about("The cluster's governance and the deadlines set on mero-tee releases, oldest release first: after `after` (RFC 3339; `afterSecs` Unix seconds) a scope that has not approved that release (or a newer one) starts no new work.")
             .ok("#ClusterReleases"),
+        get("/packages/{package}/handover", "package_handover_state", SignedIn, "Who signs a package and what its next handover signs")
+            .about("For anyone who sees the package: the cluster's name, the package's current signing key (`did:key`) and the handover generation. The current key signs `calimero-package-handover/v1`, the cluster, the package, the current key, the new key and the generation, each on its own line.")
+            .ok("#PackageHandover")
+            .errors(&[(404, "NOT_FOUND")]),
+        post("/packages/{package}/handover", "package_handover", SignedIn, "Hand a package to a new signing key")
+            .about("The current signing key's Ed25519 signature over the handover statement (`GET /packages/{package}/handover` has the generation) and the new key's (`toPublicKey`, `toSignature`: it holds the key it takes), carried by anyone who may install packages, or by an `APPROVE_RELEASES` holder of the organization that governs the package when one does (refused otherwise, like binding a key). Afterwards releases signed by `to` are accepted and the old key's are not, and the package's pinned instances keep taking its updates (crossing from the old key's releases to the new key's is red and needs the owner). Refused `403` unless the current key signed it, `409` when it names the current key, a key that is not a `did:key`, or the development key. The old key's organization keeps governing the package until it binds the new key, and no other organization may, whatever the old key is bound to later; refused `409` for a key bound to an organization other than the one governing the package (an ungoverned package included) and for a package the operator manages. A package takes any number of handovers. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.")
+            .json::<super::packages::HandoverBody>("#HandoverBody")
+            .ok("#PackageHandover")
+            .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE")]),
         get("/publishers/{signer}", "publisher_binding", SignedIn, "Whether a signing key is bound")
             .about("Whether a package signing key (`did:key`) is bound to an organization on this cluster (`bound`, never which), and its binding generation (`0`: never bound).")
             .ok("#PublisherBinding"),
@@ -2418,16 +2531,16 @@ fn operations() -> Vec<Op> {
             .ok("#SignUpPublic"),
         // ---------------------------------------------------------------- accounts
         post("/auth/passkey/register/begin", "register_begin", Anyone, "Start a sign-up")
-            .about("Creation options for a new passkey. `invite` is an organization or cluster sign-up invite token, which the policy may require; `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up; `429 RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.")
-            .json::<super::RegisterBegin>("{ name?: string, origin?: string, invite?: string }")
+            .about("Creation options for a new passkey. `invite` is an organization or cluster sign-up invite token, which the policy may require; `deployment` the deployment the person signs up through (a frontend on its host names it), whose sign-up setting is judged too unless `invite` admits it (an invite admits on its own and is not counted against the deployment): `403 SIGN_UP_REFUSED` for one that takes no new accounts, does not exist or, under the `deployments` policy, never set its sign-up, `429 QUOTA_EXCEEDED` past its allowance this minute or its total, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it. `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up (`deployments` without a deployment or an invite); `429 RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.")
+            .json::<super::RegisterBegin>("{ name?: string, origin?: string, invite?: string, deployment?: string }")
             .ok("#PasskeyChallenge")
-            .errors(&[(403, "SIGN_UP_REFUSED"), (429, "RATE_LIMITED")]),
+            .errors(&[(403, "SIGN_UP_REFUSED"), (409, "FEATURE_NOT_ACTIVE"), (429, "QUOTA_EXCEEDED"), (429, "RATE_LIMITED")]),
         post("/auth/passkey/register/finish", "register_finish", Anyone, "Finish a sign-up")
-            .about("The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates; the retry with `confirm` (and the same `invite`) opens a session, and redeems `invite` for the new account. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`.")
-            .json::<super::RegisterFinish>("{ challengeId: string, registration: #Registration, invite?: string, confirm?: #Confirm, holderKey?: string }")
+            .about("The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates, the `deployment` it is created through among it; the retry with `confirm` (and the same `invite` and `deployment`: `400 WRONG_DEPLOYMENT` for another) opens a session, and redeems `invite` for the new account. The deployment's sign-up setting is judged on both halves, as on `register/begin`, and again where the account applies, which records the deployment. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`.")
+            .json::<super::RegisterFinish>("{ challengeId: string, registration: #Registration, invite?: string, deployment?: string, confirm?: #Confirm, holderKey?: string }")
             .ok("#Session")
             .step_up_uv_preferred()
-            .errors(&[(400, "BAD_HOLDER_KEY"), (400, "BAD_REGISTRATION"), (400, "WRONG_CHALLENGE"), (401, "PASSKEY_UNKNOWN_HERE"), (403, "SIGN_UP_REFUSED"), (409, "FEATURE_NOT_ACTIVE"), (421, "WRONG_NODE"), (429, "RATE_LIMITED")]),
+            .errors(&[(400, "BAD_HOLDER_KEY"), (400, "BAD_REGISTRATION"), (400, "WRONG_CHALLENGE"), (400, "WRONG_DEPLOYMENT"), (401, "PASSKEY_UNKNOWN_HERE"), (403, "SIGN_UP_REFUSED"), (409, "FEATURE_NOT_ACTIVE"), (421, "WRONG_NODE"), (429, "QUOTA_EXCEEDED"), (429, "RATE_LIMITED")]),
         post("/auth/passkey/login/begin", "login_begin", Anyone, "Start a sign-in")
             .about("A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `then` names outbound approvals the same passkey makes with the sign-in (in `org`, or in a new organization `newOrg` the sign-in creates): the challenge states them, the ceremony asks for a verified user, and each runs once the session opens. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.")
             .opt_json::<super::LoginBegin>("{ origin?: string, holderKey?: string, then?: { approveOutbound: { org?: string, newOrg?: string, package: string, prefixes: string[], replace?: bool } }[] }")
@@ -2450,20 +2563,34 @@ fn operations() -> Vec<Op> {
             .json::<super::PasskeyLabelBody>("{ label: string }")
             .ok("{}"),
         delete("/auth/passkeys/{cred}", "passkey_remove", AccountHolder, "Remove a passkey")
-            .about("Its sessions end. `412` first; the retry's JSON body is `{ confirm }`.")
+            .about("Its sessions end. `412` first; the retry's JSON body is `{ confirm }`. From cluster version 1.0.2 the removal waits 24 hours (`pending`), unless a passkey added earlier removes one added within the last 24 hours, which goes at once (`{}`); `409 CHANGE_PENDING` while its removal is under way.")
             .opt_json::<super::ConfirmOnlyBody>("#ConfirmOnly")
-            .ok("{}")
-            .step_up(),
+            .ok("#ChangeStarted")
+            .step_up()
+            .errors(&[(409, "CHANGE_PENDING")]),
         post("/auth/recovery", "recovery_create", AccountHolder, "Make a recovery code")
-            .about("Shown once, replacing any; `412` first.")
+            .about("Shown once, replacing any; `412` first. From cluster version 1.0.2 replacing a code waits 24 hours (`pending`); `409 CHANGE_PENDING` while a code change is under way.")
             .opt_json::<super::ConfirmOnlyBody>("#ConfirmOnly")
             .ok("#RecoveryCode")
             .step_up()
             .errors(&[(400, "WRONG_CHALLENGE")]),
         delete("/auth/recovery", "recovery_remove", AccountHolder, "Remove the recovery code")
+            .about("From cluster version 1.0.2 it waits 24 hours (`pending`); `409 CHANGE_PENDING` while a code change is under way.")
             .opt_json::<super::ConfirmOnlyBody>("#ConfirmOnly")
+            .ok("#ChangeStarted")
+            .step_up()
+            .errors(&[(409, "CHANGE_PENDING")]),
+        post("/auth/changes/cancel", "change_cancel", AccountHolder, "Cancel a change that waits")
+            .about("With a passkey of the account other than one the change removes; `412` first. `403 PASSKEY_TOO_NEW` for a passkey added within the last 24 hours or after the change started; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.2.")
+            .json::<super::ChangeBody>("{ change: #AccountChange, confirm?: #Confirm }")
             .ok("{}")
-            .step_up(),
+            .step_up()
+            .errors(&[(403, "PASSKEY_TOO_NEW"), (404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE")]),
+        post("/auth/changes/finish", "change_finish", AccountHolder, "Finish a change that waited")
+            .about("Once its `readyAt` passed, with no passkey: the passkey goes with its sessions, or the code is replaced or removed. `409 CHANGE_NOT_READY` (with `details.readyAt`) before then.")
+            .json::<super::ChangeFinishBody>("{ change: #AccountChange }")
+            .ok("{}")
+            .errors(&[(404, "NOT_FOUND"), (409, "CHANGE_NOT_READY"), (409, "FEATURE_NOT_ACTIVE")]),
         post("/auth/recovery/begin", "account_recovery_begin", Anyone, "Start an account recovery")
             .about("Signed out, with the recovery code: creation options for the passkey that will replace the lost ones. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.")
             .json::<super::RecoveryBegin>("{ code: string }")
@@ -2496,17 +2623,18 @@ fn operations() -> Vec<Op> {
             .ok("#SessionsRevoked"),
         get("/auth/sessions", "sessions_list", AccountHolder, "The account's live sessions")
             .about("Latest active first, at most 256. `openedAt` (Unix seconds) is `null` for a session opened before the node kept it.")
+            .query::<super::PageQuery>(PAGE)
             .ok("#SessionList"),
         delete("/auth/sessions/{session}", "session_revoke", AccountHolder, "End one session")
             .about("`404` for a session the account does not hold live.")
             .ok("{}")
             .errors(&[(404, "NOT_FOUND")]),
         get("/auth/activity", "activity_list", AccountHolder, "What the account's passkeys did")
-            .about("Newest first, the last 100: sign-ins (`app`, `origin`) and approvals (`method`, `subject`); `after` keeps the entries after that Unix second.")
-            .query::<super::ActivityQuery>("{ after?: uint }")
+            .about("Newest first, the last 100: sign-ins (`app`, `origin`), approvals (`method`, `subject`) and, from cluster version 1.0.2, changes to the account's security (passkeys added, changes that wait started, cancelled or applied, recoveries started); there is no email: an account has no contact address, so clients show these. `next` is the `cursor` of the next page.")
+            .query::<super::PageQuery>(PAGE)
             .ok("#ActivityList"),
         get("/auth/me", "me", SignedIn, "The caller's account")
-            .about("The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (a sign-up makes none; `personal` is always false, kept for older clients), recovery state, and how the caller came (`via`). A session opened on an instance's own site reads the account's id and name and that instance's organization alone: `passkeys` empty, no recovery state.")
+            .about("The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (a sign-up makes none; `personal` is always false, kept for older clients), recovery state, and how the caller came (`via`). A session opened on an instance's own site reads the account's id and name and that instance's organization alone: `passkeys` empty, no recovery state. The listing is read from root's mirror of each organization on every node, one that holds a copy included, so it can trail a membership change by the mirror's lag.")
             .ok("#AccountView")
             .errors(&[(404, "NOT_FOUND")]),
         post("/auth/account-proof", "account_proof::prove", Session, "Prove the account to another party")
@@ -2516,13 +2644,15 @@ fn operations() -> Vec<Op> {
             .step_up_when("the body names `org`")
             .errors(&[(400, "BAD_AUDIENCE"), (400, "BAD_NONCE"), (400, "BAD_ORG"), (400, "WRONG_CHALLENGE"), (403, "FORBIDDEN"), (404, "NOT_FOUND")]),
         get("/auth/apps", "account_apps", SignedIn, "The account's own apps")
-            .about("The apps the account owns, in any organization (a package-bound session: its package's), with its only organization's `approvedReleases`: each app's release, the newer releases it may upgrade to, its last upgrade, its replicas' releases and `lastWriteAt`.")
+            .about("The apps the account owns, in any organization (a package-bound session: its package's), with its only organization's `approvedReleases`: each app's release, the newer releases it may upgrade to, its last upgrade, its replicas' releases and `lastWriteAt`. On a node without a copy of an organization the listing can trail a membership change by the mirror's lag, and an owner or admin of an organization is judged from root's mirror on every node.")
             .query::<super::PageQuery>(PAGE)
             .ok("#AppsReport"),
         get("/auth/usage", "usage", SignedIn, "The account's usage against its quotas")
             .about("The apps the account owns, its bundle bytes (a decimal string), API keys and owned organizations; the file bytes held by each payer it belongs to (each organization it is in, and `account:<id>` for its own apps); the cluster's quotas; and what today's runs of the apps the account develops used (decimal strings).")
             .ok("#AccountUsage"),
-        get("/auth/aliases", "alias_list", SignedIn, "The account's aliases").ok("#AliasList"),
+        get("/auth/aliases", "alias_list", SignedIn, "The account's aliases")
+            .query::<super::PageQuery>(PAGE)
+            .ok("#AliasList"),
         get("/auth/aliases/{alias}", "alias_get", SignedIn, "Resolve an alias")
             .ok("#AliasView")
             .errors(&[(404, "NOT_FOUND")]),
@@ -2537,7 +2667,9 @@ fn operations() -> Vec<Op> {
             .ok("#ApiKeyMade")
             .step_up()
             .errors(&[(400, "BAD_FOLLOW_UP"), (400, "BAD_UPGRADE_KEY"), (400, "RESERVED_METHOD"), (400, "WRONG_CHALLENGE"), (409, "FEATURE_NOT_ACTIVE"), (413, "ARGS_TOO_LARGE"), (422, "FOLLOW_UP_FAILED"), (429, "QUOTA_EXCEEDED")]),
-        get("/auth/apikeys", "apikey_list", AccountHolder, "The account's API keys").ok("#ApiKeyList"),
+        get("/auth/apikeys", "apikey_list", AccountHolder, "The account's API keys")
+            .query::<super::PageQuery>(PAGE)
+            .ok("#ApiKeyList"),
         delete("/auth/apikeys/{key}", "apikey_revoke", AccountHolder, "Revoke an API key")
             .opt_json::<super::ConfirmOnlyBody>("#ConfirmOnly")
             .ok("{}")
@@ -2556,7 +2688,8 @@ fn operations() -> Vec<Op> {
             .ok("#PackageInstalled")
             .errors(&[(400, "BAD_PACKAGE"), (400, "BAD_BUNDLE"), (400, "COMPUTE_ABI_MISMATCH"), (400, "PUBLIC_VIEW_NEEDS_EGRESS"), (400, "UNSUPPORTED_BUNDLE"), (400, "ORG_REQUIRED"), (403, "UPLOADS_DISABLED"), (403, "DEPLOY_NOT_GRANTED"), (404, "NOT_FOUND"), (413, "TOO_LARGE"), (422, "COMPILE_TIMEOUT"), (429, "TOO_MANY_COMPILES"), (503, "BUSY")]),
         get("/packages", "package_list", SignedIn, "Installed packages")
-            .about("Only the releases the caller may see.")
+            .about("Only the releases the caller may see. A private release's organizations are read from root's mirror of each organization on every node, one that holds a copy included, so the listing can trail a membership change by the mirror's lag.")
+            .query::<super::PageQuery>(PAGE)
             .ok("#PackageList"),
         post("/packages/install", "package_install", Installer, "Install a release from the registry")
             .about("For the organization `org` names (the caller a member, else `404`), else the caller's only one (`400 ORG_REQUIRED` in several). A release the registry serves without its credential is public: everyone here uses it. Else it is fetched with the credential and the caller's account, and is private: only the members of the organizations it was installed for use it, and an install for another adds that one; installed for none (the caller is in none), only the accounts that install it use it. `404` when the registry serves it to neither; `403 ACCOUNT_NOT_LINKED` when the registry refuses the caller's account as linked to no Calimero Cloud developer (link it in Calimero Cloud, under node accounts).")
@@ -2564,7 +2697,8 @@ fn operations() -> Vec<Op> {
             .ok("#PackageInstalled")
             .errors(&[(400, "BAD_PACKAGE"), (400, "BAD_BUNDLE"), (400, "COMPUTE_ABI_MISMATCH"), (400, "PUBLIC_VIEW_NEEDS_EGRESS"), (400, "UNSUPPORTED_BUNDLE"), (400, "NO_REGISTRY"), (400, "ORG_REQUIRED"), (403, "ACCOUNT_NOT_LINKED"), (403, "DEPLOY_NOT_GRANTED"), (404, "NOT_FOUND"), (413, "TOO_LARGE"), (422, "COMPILE_TIMEOUT"), (429, "TOO_MANY_COMPILES"), (503, "BUSY")]),
         get("/packages/{package}", "package_get", SignedIn, "One package")
-            .about("The versions the caller may see; `404` when none.")
+            .about("The versions the caller may see, oldest first and `limit` at a time; `404` when none.")
+            .query::<super::PageQuery>(PAGE)
             .ok("#Package")
             .errors(&[(404, "NOT_FOUND")]),
         delete("/packages/{package}", "package_uninstall", AccountHolder, "Uninstall a package")
@@ -2574,13 +2708,14 @@ fn operations() -> Vec<Op> {
             .ok("#Uninstalled"),
         get("/package-origins/{package}", "origins::list", SignedIn, "A package's frontend origins")
             .about("The custom origins (and rp-ids) the package's manager registered for its frontend.")
+                        .query::<super::PageQuery>(PAGE)
             .ok("#OriginList"),
         post("/package-origins/{package}", "origins::add", AccountHolder, "Register a frontend origin")
-            .about("By whoever manages the package, with a passkey step-up over the change. Answers the origin as registered (the one already there, when the same origin is registered again).")
+            .about("By whoever manages the package, with a passkey step-up over the change, once the origin's domain publishes the TXT record `_calimero.{host}` = `calimero-origin=package:{package}` (a `localhost` name needs none; a development node asks for none). Answers the origin as registered (the one already there, when the same origin is registered again).")
             .json::<super::origins::AddOriginBody>("{ origin: string, rpId?: string, served?: bool, confirm?: #Confirm }")
             .ok("#PackageOrigin")
             .step_up()
-            .errors(&[(400, "BAD_RP_ID"), (429, "QUOTA_EXCEEDED")]),
+            .errors(&[(400, "BAD_RP_ID"), (422, "ORIGIN_NOT_PROVEN"), (429, "QUOTA_EXCEEDED"), (503, "ORIGIN_PROOF_UNAVAILABLE")]),
         delete("/package-origins/{package}", "origins::remove", AccountHolder, "Remove a frontend origin")
             .json::<super::origins::RemoveOriginBody>("{ origin: string, confirm?: #Confirm }")
             .ok("#OriginRemoved")
@@ -2588,20 +2723,20 @@ fn operations() -> Vec<Op> {
             .errors(&[(404, "NOT_FOUND")]),
         // ---------------------------------------------------------------- apps
         post("/apps", "app_create", Installer, "Create an app instance")
-            .about("From a release (`package`, `version`, `service`), a deployment's offer (`deployment`), or an uploaded `bundle`. Every app is in an organization, chosen by the release's signed `instanceOrg` (a raw bundle: `either`): `standalone` makes a new organization with the instance (its name `newOrg.name`, else the instance's), and naming `org` is `400 STANDALONE_INSTANCE`; `org` goes into `org`, else the caller's only organization (`400 ORG_REQUIRED` with several, `409 NO_ORGANIZATION` with none; `newOrg` is `400 ORG_INSTANCE`); `either` goes into `org`, a new one when `newOrg` asks, else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. `grants` say who reaches it (#Grant; absent: the organization; empty: the owner alone; the single `access` mode of earlier releases is `400 ACCESS_REMOVED`, never read as no grants). `initArgs` go to the app's `init` and `metadata` is kept as given (both free-form JSON). Answers once `init` committed; `compute` says whether the app has a compute component.")
+            .about("From a release (`package`, `version`, `service`), a deployment's offer (`deployment`), or an uploaded `bundle`. Every app is in an organization, chosen by the release's signed `instanceOrg` (a raw bundle: `either`): `standalone` makes a new organization with the instance (its name `newOrg.name`, else the instance's), and naming `org` is `400 STANDALONE_INSTANCE`; `org` goes into `org`, else the caller's only organization (`400 ORG_REQUIRED` with several, `409 NO_ORGANIZATION` with none; `newOrg` is `400 ORG_INSTANCE`); `either` goes into `org`, a new one when `newOrg` asks, else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. `grants` say who reaches it (#Grant; absent: the organization; empty: the owner alone; the single `access` mode of earlier releases is `400 ACCESS_REMOVED`, never read as no grants). `initArgs` go to the app's `init` and `metadata` is kept as given (both free-form JSON; `unit` in an instance from a deployment's `metadata` is `400 BAD_REQUEST`, the node's mark on the apps a release creates). An instance from a deployment past the cap the operator set on it is refused `429 QUOTA_EXCEEDED` before its organization or any app is made. Answers once `init` committed; `compute` says whether the app has a compute component.")
             .bytes_json::<super::CreateAppBody>("{ name?: string, bundle?: string, package?: string, version?: string, service?: string, org?: string, newOrg?: { name: string }, grants?: #Grant[], initArgs?: any, metadata?: any, deployment?: string }")
             .ok("#AppCreated")
             .errors(&[(400, "BAD_REQUEST"), (400, "ACCESS_REMOVED"), (400, "NOT_OFFERED"), (400, "VERSION_REQUIRED"), (400, "NO_SUCH_SERVICE"), (400, "AMBIGUOUS_COMPUTE"), (400, "ORG_REQUIRED"), (400, "STANDALONE_INSTANCE"), (400, "ORG_INSTANCE"), (403, "ACCOUNT_NOT_LINKED"), (409, "NO_ORGANIZATION"), (409, "FEATURE_NOT_ACTIVE"), (409, "RELEASE_DEADLINE"), (409, "RUNTIME_TOO_OLD"), (422, "INIT_FAILED"), (429, "QUOTA_EXCEEDED"), (503, "UNAVAILABLE")]),
         get("/apps", "app_list", SignedIn, "Apps the caller reaches")
-            .about("The instances the caller reaches; one an `anyone` grant admits is listed only to its owner.")
-            .query::<super::AppListQuery>("{ package?: string, bundle?: string }")
+            .about("The instances the caller reaches; one an `anyone` grant admits is listed only to its owner. On a node without a copy of an organization the listing can trail a membership change by the mirror's lag.")
+            .query::<super::AppListQuery>("{ package?: string, bundle?: string, cursor?: string, limit?: uint }")
             .ok("#AppList"),
         get("/apps/{app}", "app_get", SignedIn, "One app")
             .about("`{app}` is an app id or its context id (`hex(SHA-256(app_id))`), here and on every `/apps/{app}` route. A guest sees only their own grant in `grants`.")
             .ok("#App")
             .errors(&[(404, "NOT_FOUND")]),
         delete("/apps/{app}", "app_delete", Session, "Delete an app")
-            .about("The owner or an organization admin. An instance whose release created apps with it (`uses` with `mode: create`, its `links`) is deleted with every one of them, theirs included, listed in `members`; a member is not deleted alone while its instance stands (`409 UNIT_MEMBER`).")
+            .about("The owner or an organization admin. An instance whose release created apps with it (`uses` with `mode: create`, its `links`) is deleted with every one of them, theirs included, listed in `members`; a member is not deleted alone while its instance stands (`409 UNIT_MEMBER`), unless the release the instance runs does not use it (an upgrade made it and then failed, or a newer release dropped it): then it goes alone, its link with it, from cluster version 1.0.2, for one who may delete the instance too.")
             .ok("#AppDeleted")
             .errors(&[(404, "NOT_FOUND"), (409, "UNIT_MEMBER"), (409, "FEATURE_NOT_ACTIVE")]),
         post("/apps/{app}/metadata", "app_metadata", SignedIn, "Set an app's metadata")
@@ -2618,6 +2753,7 @@ fn operations() -> Vec<Op> {
             .errors(&[(403, "FORBIDDEN")]),
         get("/apps/{app}/outbound-log", "app_outbound_log", SignedIn, "An app's outbound requests")
             .about("The owner or an organization admin: the outbound HTTPS requests the instance's runs made, sent or refused, newest first, at most 100 (`MAX_AUDIT_ENTRIES`) and none older than 7 days (`AUDIT_RETENTION_MS`). Each replica keeps those its own runs made, in memory, until it restarts; `partial` says a replica did not answer. An entry holds no secret value, body, query string or header.")
+                        .query::<super::PageQuery>(PAGE)
             .ok("#OutboundLog")
             .errors(&[(403, "FORBIDDEN")]),
         get("/apps/{app}/abi", "app_abi", AppAccess, "An app's ABI")
@@ -2628,8 +2764,8 @@ fn operations() -> Vec<Op> {
             .ok("#AppOpenApi")
             .errors(&[(404, "NOT_FOUND"), (410, "UNSUPPORTED_ENGINE"), (422, "BAD_ABI")]),
         get("/apps/{app}/runs", "app_runs", AppAccess, "An app's compute runs")
-            .about("Newest first, `limit` (1 to 100, default 20) at a time; `next` is the `before` of the next page, `null` on the last.")
-            .query::<super::RunsQuery>("{ limit?: string, before?: string }")
+            .about("Newest first.")
+            .query::<super::PageQuery>(PAGE)
             .ok("#RunList")
             .errors(&[(400, "BAD_CURSOR"), (400, "BAD_LIMIT"), (404, "NOT_FOUND")]),
         get("/apps/{app}/runs/{run}", "app_run", AppAccess, "One compute run")
@@ -2691,11 +2827,11 @@ fn operations() -> Vec<Op> {
             .events("`delta { text }` as the redaction releases it, `reset {}` when a retry starts over, then `end { failed: string | null }`")
             .errors(&[(404, "NOT_FOUND"), (429, "RATE_LIMITED"), (503, "UNAVAILABLE")]),
         post("/apps/{app}/upgrade", "app_upgrade", AccountHolder, "Upgrade an app instance")
-            .about("To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up.")
-            .json::<super::UpgradeBody>("{ bundle?: string, package?: string, version?: string, service?: string, confirm?: #Confirm, migrate?: string }")
+            .about("To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. Where the release uses (`mode = \"create\"`) apps the instance lacks, the statement also names them (`adds`: by name, `{ package, version }`), and each is created and linked first, with organization access only, then the app moves. Every one of them, and what each creates in turn, is judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; `409 USES_NOT_INSTALLED`; placement). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the app stays on its release, and a retry creates only those still missing; an upgrade key creates none (`403 FORBIDDEN`), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`, both before the step-up. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`).")
+            .json::<super::UpgradeBody>("{ bundle?: string, package?: string, version?: string, service?: string, confirm?: #Confirm, migrate?: string, moveLineage?: bool }")
             .ok("#UpgradeApplied")
             .step_up()
-            .errors(&[(404, "NOT_FOUND"), (400, "VERSION_REQUIRED"), (400, "BAD_BUNDLE"), (400, "AMBIGUOUS_COMPUTE"), (403, "FORBIDDEN"), (409, "CONFLICT"), (409, "OUTSIDE_DEPLOYMENT"), (409, "OUTSIDE_LINEAGE"), (409, "LINEAGE_OLDER_RELEASE"), (409, "OUTSIDE_UNIT_RANGE"), (409, "RELEASE_DEADLINE"), (409, "RUNTIME_TOO_OLD"), (409, "FEATURE_NOT_ACTIVE"), (422, "UPGRADE_FAILED")]),
+            .errors(&[(404, "NOT_FOUND"), (400, "VERSION_REQUIRED"), (400, "BAD_BUNDLE"), (400, "AMBIGUOUS_COMPUTE"), (403, "FORBIDDEN"), (409, "CONFLICT"), (409, "OUTSIDE_DEPLOYMENT"), (409, "OUTSIDE_LINEAGE"), (409, "LINEAGE_OLDER_RELEASE"), (409, "OUTSIDE_UNIT_RANGE"), (409, "RELEASE_DEADLINE"), (409, "RUNTIME_TOO_OLD"), (409, "FEATURE_NOT_ACTIVE"), (409, "USES_NOT_INSTALLED"), (400, "UNIT_TOO_DEEP"), (422, "INIT_FAILED"), (422, "UPGRADE_FAILED"), (429, "QUOTA_EXCEEDED"), (503, "UNAVAILABLE")]),
         get("/apps/{app}/update", "app_update", AppAccess, "Whether an update is available for an app")
             .about("For whoever may read the app (`GET /apps/{app}`'s rule; a session bound to its package's frontend included), so its frontend can offer the update and open the consent page. `available` carries the update classifier's verdict (`calimero_bundle::update::classify`; absent for an instance on a development bundle), over the whole unit when the instance has members and the caller is a member of its organization or may use every release they move to, as `upgrade-unit` would move them, else the app alone: `class` `red` when the signer changes, egress grows, a state version changes, a member with egress joins or leaves, a release newly calls another app as the person, a release declaring `lineage: pinned` pins an instance that was not, or a release newly declares `files.grants = export` (`reasons` lists each), else `green`; `egress`: the unit's destinations `before` and `after` (empty: no data leaves Calimero; an external endpoint, a TEE included, is a destination like any other), with those `added` and `removed`; `newMethods` and `removedMethods` (a member's as `<path>.<method>`). `available`: for an instance from a deployment, the release the deployment offers for its package, only while that offer serves (someone acting for the deployment's owner may use it), when it is not the one running (`source: deployment`); for any other, the newest release of its package the caller sees, newer than the running one, that the upgrade would take (`source: release`, as a report's `latestReachable`); else `null`. `unit`: whether the instance has apps of its own (`links`), which move with it: review it with `upgradeUnit`. `mayApprove`: whether the caller may approve the upgrade. `approvers`: `owner-and-admins` (the owner and admins of the app's organization), `operator` where the cluster gives it app upgrades. `policy`: the update policy the app follows and its `source`. `available.summary`: the update in one plain line for a banner (the new destinations it adds, else \"Nothing changes where your data goes\" when green, else its first reason), the same words the consent page and the node's updates page use; the design's `GET /apps/{app}/updates` is this route. `available.approvalsNeeded`: 2 for a red (or unclassified) update where the policy asks for a second approver, else 1; `available.approvedBy`: who approved it first, while that approval waits. `pendingApprovals`: the first approvals waiting for their second that cover this app (its own, or its unit's). `deployment`: the deployment the instance comes from, which chooses its updates, else `null`.")
             .ok("#UpdateView")
@@ -2716,12 +2852,12 @@ fn operations() -> Vec<Op> {
             .errors(&[(400, "BAD_UPGRADE_POLICY"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE")]),
         post("/apps/{app}/upgrade-approvals", "app_approve_upgrade", AccountHolder, "Approve a red update first, for a second approver to apply")
             .about("Where the app's policy asks for a second approver (`409 ONE_APPROVAL` otherwise, and for a green update), a red update needs two distinct owners or admins of its organization: this logs the first approval, its own consent over `<app> / __approve_upgrade / { package, version, targets, class }` (the class the classifier gives now, over the unit with `unit`). Another owner or admin then applies it with `POST /apps/{app}/upgrade` (or `/upgrade-unit` for a unit's approval), which until then answers `409 SECOND_APPROVAL_REQUIRED`. One waits per app, for a week at most; a newer one replaces it, and another approver's of the same update is `409 APPROVAL_PENDING` (apply it instead).")
-            .json::<super::UpgradeApprovalBody>("{ version: string, unit?: bool, confirm?: #Confirm }")
+            .json::<super::UpgradeApprovalBody>("{ package?: string, version: string, unit?: bool, confirm?: #Confirm }")
             .ok("#ApprovalLogged")
             .step_up()
             .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "ONE_APPROVAL"), (409, "APPROVAL_PENDING"), (409, "NOT_INSTALLED"), (409, "OUTSIDE_DEPLOYMENT"), (409, "FEATURE_NOT_ACTIVE"), (409, "CONFLICT")]),
         get("/apps/{app}/undo", "app_undo_view", AppAccess, "The upgrade an app may undo")
-            .about("For whoever may read the app. `available`: whether an owner or admin may undo its last upgrade now (within a week of it, while it runs what the upgrade moved it to, its restore point's node answering); else `reason` says why. `apps`: the app, and the members its unit's upgrade moved with it, each with what the undo loses: the restore point is the state just before the upgrade, so whatever the app wrote since is gone.")
+            .about("`apps` is the app and at most `MAX_USES` (16) members, so not paged. For whoever may read the app. `available`: whether an owner or admin may undo its last upgrade now (within a week of it, while it runs what the upgrade moved it to, its restore point's node answering); else `reason` says why. `apps`: the app, and the members its unit's upgrade moved with it, each with what the undo loses: the restore point is the state just before the upgrade, so whatever the app wrote since is gone.")
             .ok("#UndoView")
             .errors(&[(404, "NOT_FOUND")]),
         post("/apps/{app}/undo", "app_undo", AccountHolder, "Undo an app's last upgrade")
@@ -2731,13 +2867,13 @@ fn operations() -> Vec<Op> {
             .step_up()
             .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "NO_RESTORE_POINT"), (409, "UNDO_WINDOW_PASSED"), (409, "UNDO_STALE"), (409, "UNDO_RELEASE_GONE"), (409, "UNDO_NOT_AS_NAMED"), (409, "RESTORE_POINT_UNAVAILABLE"), (409, "FEATURE_NOT_ACTIVE"), (409, "UPGRADE_PENDING"), (409, "OUTSIDE_LINEAGE")]),
         post("/apps/{app}/upgrade-unit", "app_upgrade_unit", AccountHolder, "Upgrade an app and the apps it created, in one consent")
-            .about("An instance created with apps of its own (`links`): it moves to `version` of its package, and each member the target release's `uses` gives a release other than the one it runs moves to that release (its lock's, else the newest installed one inside the range), all under one step-up over `{ app, package, version, targets }`. Answers the run (`GET /orgs/{org}/upgrades/{run}` follows it); each app is upgraded on its own as an organization's run does. `400 NOT_A_UNIT` for an app with no members; `409 CONFLICT` when the target release creates a member the instance lacks. A version the caller may not use answers as one that is not installed, as `POST /apps` installs one (`404 NOT_FOUND`, `400 NO_REGISTRY`), and for an instance from a deployment anything but its offer that still serves `409 OUTSIDE_DEPLOYMENT`, before anything of it is read.")
+            .about("An instance with apps of its own (`links`), or whose target release creates some: it moves to `version` of its package, and each member the target release's `uses` gives a release other than the one it runs moves to that release (its lock's, else the newest installed one inside the range), all under one step-up over `{ app, package, version, targets, adds }`. Each member the target release creates that the instance lacks (`adds`) is created and linked first, with organization access only, after every one of them and what each creates in turn was judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; placement, `409 RELEASE_DEADLINE`, `409 RUNTIME_TOO_OLD`). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the instance stays on its release, and a retry creates only those still missing (`409 FEATURE_NOT_ACTIVE` before every node supports it). Answers the run (`GET /orgs/{org}/upgrades/{run}` follows it); each app is upgraded on its own as an organization's run does. `400 NOT_A_UNIT` for an app with no members whose target release creates none. A version the caller may not use answers as one that is not installed, as `POST /apps` installs one (`404 NOT_FOUND`, `400 NO_REGISTRY`), and for an instance from a deployment anything but its offer that still serves `409 OUTSIDE_DEPLOYMENT`, before anything of it is read.")
             .json::<super::upgrades::UnitUpgradeBody>("{ version: string, confirm?: #Confirm }")
-            .ok("#UpgradeRun")
+            .ok("#UpgradeRunPage")
             .step_up()
-            .errors(&[(400, "NOT_A_UNIT"), (400, "NO_REGISTRY"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "CONFLICT"), (409, "OUTSIDE_DEPLOYMENT"), (409, "FEATURE_NOT_ACTIVE"), (409, "USES_NOT_INSTALLED")]),
+            .errors(&[(400, "NOT_A_UNIT"), (400, "NO_REGISTRY"), (400, "UNIT_TOO_DEEP"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "CONFLICT"), (409, "OUTSIDE_DEPLOYMENT"), (409, "FEATURE_NOT_ACTIVE"), (409, "USES_NOT_INSTALLED"), (409, "RELEASE_DEADLINE"), (409, "RUNTIME_TOO_OLD"), (422, "INIT_FAILED"), (429, "QUOTA_EXCEEDED"), (503, "UNAVAILABLE")]),
         get("/apps/{app}/secrets", "app_secrets", SignedIn, "The secrets an app's release declares")
-            .about("For each secret the release the instance runs declares (its signed manifest's `secrets`): its binding, the one `host`, the path prefixes there it is attached under (`paths`, on whole segments; `/` for every path) and the one place the node attaches it (`header` with its `format`, or `bodyField`), with `binding` saying it in one line (\"sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/\"), its description and whether it is required, and `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from holds one (`deployment_secret_set`; nothing more of it), else `operator` when the cluster operator's value of it is granted to the instance or its organization and scoped to its package, signer and the binding's host (`ops_secret_set`, `ops_secret_grant`; nothing more of it), else `cluster` (a node's operator value, if it bound one). `managed: true` when a secret of the cluster operator's of that name is scoped to the release's package and signer: then no value of the instance's own or its deployment's is used, `source` is `operator` while the secret is granted to the instance and bound to the binding's host, else `cluster`. Never a value. The owner, or whoever manages the organization's apps.")
+            .about("At most `MAX_SECRETS` (16) rows, the most a release declares, so not paged. For each secret the release the instance runs declares (its signed manifest's `secrets`): its binding, the one `host`, the path prefixes there it is attached under (`paths`, on whole segments; `/` for every path) and the one place the node attaches it (`header` with its `format`, or `bodyField`), with `binding` saying it in one line (\"sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/\"), its description and whether it is required, and `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from holds one (`deployment_secret_set`; nothing more of it), else `operator` when the cluster operator's value of it is granted to the instance or its organization and scoped to its package, signer and the binding's host (`ops_secret_set`, `ops_secret_grant`; nothing more of it), else `cluster` (a node's operator value, if it bound one). `managed: true` when a secret of the cluster operator's of that name is scoped to the release's package and signer: then no value of the instance's own or its deployment's is used, `source` is `operator` while the secret is granted to the instance and bound to the binding's host, else `cluster`. Never a value. The owner, or whoever manages the organization's apps.")
             .ok("#AppSecrets")
             .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND")]),
         put("/apps/{app}/secrets/{name}", "app_secret_set", AccountHolder, "Set an app's own value of a declared secret")
@@ -2765,6 +2901,7 @@ fn operations() -> Vec<Op> {
             .errors(&[(400, "BAD_REQUEST"), (400, "WRONG_CHALLENGE"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE"), (429, "QUOTA_EXCEEDED")]),
         get("/apps/{app}/invites", "app_invite_list", Session, "An instance's invites")
             .about("For whoever may change its access: keys, terms and scope, never a token.")
+            .query::<super::PageQuery>(PAGE)
             .ok("#AppInviteList")
             .errors(&[(404, "NOT_FOUND")]),
         delete("/apps/{app}/invites/{key}", "app_invite_revoke", AccountHolder, "Revoke an instance invite")
@@ -2781,6 +2918,7 @@ fn operations() -> Vec<Op> {
             .errors(&[(400, "BAD_REQUEST"), (400, "WRONG_CHALLENGE"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "PUBLIC_LINKS_OFF"), (409, "FEATURE_NOT_ACTIVE"), (429, "QUOTA_EXCEEDED")]),
         get("/apps/{app}/public-links", "public_link_list", Session, "An instance's public links")
             .about("For whoever may change its access: each link's key, terms and creator, never a token.")
+            .query::<super::PageQuery>(PAGE)
             .ok("#PublicLinks")
             .errors(&[(404, "NOT_FOUND")]),
         delete("/apps/{app}/public-links/{link}", "public_link_revoke", AccountHolder, "Revoke a public link")
@@ -2797,10 +2935,11 @@ fn operations() -> Vec<Op> {
             .errors(&[(404, "NOT_FOUND")]),
         get("/apps/{app}/delegations", "app_delegations", SignedIn, "What you let an app do as you")
             .about("The apps you let this app call as you, each with the methods (`SetDelegation`). A session bound to an app's frontend reads its own app's only.")
+            .query::<super::PageQuery>(PAGE)
             .ok("#Delegations")
             .errors(&[(404, "NOT_FOUND")]),
         put("/apps/{app}/delegations/{target}", "app_delegate", AccountHolder, "Let an app call another as you")
-            .about("The methods of `target` that the release `app` runs lists for `target`'s package in its signed `uses` (`methods`), with your passkey over exactly those. You must reach both apps, which are in one organization. From then on, when `app` calls one of those methods while serving you, `target` runs it with you as the caller and reads `env::via()` = `app`; without the grant it runs as `app`, and `target` never learns who `app` was serving. A method that needs your passkey confirmation is still refused there. `409 NOTHING_TO_DELEGATE` when the release lists none. A session opened on an app's frontend is refused (`403`): the app asks on the consent page instead (`POST /consent/requests { kind: \"delegate\" }`).")
+            .about("The methods of `target` that the release `app` runs lists for `target`'s package in its signed `uses` (`methods`), with your passkey over exactly those. You must reach both apps, which are in one organization. From then on, when `app` calls one of those methods while serving you, `target` runs it with you as the caller and reads `env::via()` = `app`; without the grant a call of a listed method is refused `DELEGATION_REQUIRED`, never run as `app`; a method not listed runs as `app`. A method that needs your passkey confirmation is still refused there. `409 NOTHING_TO_DELEGATE` when the release lists none. A session opened on an app's frontend is refused (`403`): the app asks on the consent page instead (`POST /consent/requests { kind: \"delegate\" }`).")
             .json::<super::apps::DelegateBody>("{ confirm?: #Confirm }")
             .ok("#DelegationMade")
             .step_up()
@@ -2817,6 +2956,7 @@ fn operations() -> Vec<Op> {
             .errors(&[(404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE")]),
         get("/apps/{app}/links", "app_links", AppAccess, "List an app's links to the apps its release uses")
             .about("One row per reference (`uses`) of the release the app runs, with the app linked under it: a member made with the instance (`mode: create`) or an app its owner attached (`mode: attach`), `null` when none. `version` is the release that app runs and `inRange` whether it is inside the reference's range (`null` with nothing linked). A link the release no longer names is listed with `package`, `range` and `mode` `null`.")
+                        .query::<super::PageQuery>(PAGE)
             .ok("#AppLinkList"),
         put("/apps/{app}/links/{name}", "app_link", AccountHolder, "Attach an app to one of an app's references")
             .about("`name` is an `attach` reference of the release the app runs, and `app` an app of the same organization that runs its package; the caller manages both. One outside the reference's range is attached anyway and answered `inRange: false`, and the consent page warns about it on later upgrades: an attached app is never upgraded with the instance. `env::linked(name)` answers it from the next run on. Answers the link as `GET /apps/{app}/links` lists it.")
@@ -2826,14 +2966,15 @@ fn operations() -> Vec<Op> {
             .errors(&[(404, "NOT_FOUND"), (400, "NOT_ATTACHABLE"), (403, "FORBIDDEN"), (409, "NOT_AN_ATTACH_REFERENCE"), (409, "WRONG_PACKAGE"), (409, "FEATURE_NOT_ACTIVE")]),
         get("/apps/{app}/origins", "app_origins", AccountHolder, "An instance's web origins")
             .about("The web origins its managers registered for the instance: a site of their own whose people sign in there, with passkeys of its own rp-id, and reach this instance alone.")
+                        .query::<super::PageQuery>(PAGE)
             .ok("#AppOriginList")
             .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND")]),
         post("/apps/{app}/origins", "app_origin_add", AccountHolder, "Register a web origin for an instance")
-            .about("By whoever manages the instance (its owner or an admin of its organization), with a passkey step-up over `{ origin, rpId }`. A passkey ceremony there opens a session bound to the instance's package that reaches this instance alone; what the account may do in it is the instance's grants'. Answers the origin as registered (the one already there, when the same origin is registered again).")
+            .about("By whoever manages the instance (its owner or an admin of its organization), with a passkey step-up over `{ origin, rpId }`. The origin's domain must publish the TXT record `_calimero.{host}` = `calimero-origin=org:{org}`, which the `422 ORIGIN_NOT_PROVEN` names (a `localhost` name needs none; a development node asks for none). A passkey ceremony there opens a session bound to the instance's package that reaches this instance alone; what the account may do in it is the instance's grants'. Answers the origin as registered (the one already there, when the same origin is registered again).")
             .json::<super::apps::AddAppOriginBody>("{ origin: string, rpId?: string, confirm?: #Confirm }")
             .ok("#PackageOrigin")
             .step_up()
-            .errors(&[(400, "BAD_ORIGIN"), (400, "BAD_RP_ID"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "ORIGIN_TAKEN"), (409, "FEATURE_NOT_ACTIVE"), (429, "QUOTA_EXCEEDED")]),
+            .errors(&[(400, "BAD_ORIGIN"), (400, "BAD_RP_ID"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "ORIGIN_TAKEN"), (409, "FEATURE_NOT_ACTIVE"), (422, "ORIGIN_NOT_PROVEN"), (429, "QUOTA_EXCEEDED"), (503, "ORIGIN_PROOF_UNAVAILABLE")]),
         delete("/apps/{app}/origins", "app_origin_remove", AccountHolder, "Remove an instance's web origin")
             .about("Whoever manages the instance, with a passkey step-up. The sessions opened there end.")
             .json::<super::origins::RemoveOriginBody>("{ origin: string, confirm?: #Confirm }")
@@ -2854,6 +2995,7 @@ fn operations() -> Vec<Op> {
             .errors(&[(401, "UNAUTHENTICATED"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "NOT_SUPPORTED"), (413, "TOO_LARGE"), (429, "TOO_MANY_EXPORTS"), (429, "RATE_LIMITED"), (503, "BUSY"), (503, "UNAVAILABLE")]),
         get("/apps/{app}/export/log", "export_log", AccountHolder, "An app's export log")
             .about("Every export made through `POST /apps/{app}/export` and `POST /apps/{app}/export/{reference}` by the app's owner or an organization member, as core logged it before any byte left (the app cannot write or drop a row), the last 1,000 (a single-file row goes before a whole-export row), with `by` as `account:<id>`, `refs` the file's id or for a whole export the state's SHA-256 followed by the first files, and `bytes`; the egress log holds none of them. The app's owner or an admin of its organization.")
+                        .query::<super::PageQuery>(PAGE)
             .ok("#BytesEgressLog")
             .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND")]),
         post("/apps/{app}/export/{reference}", "export_ref", SignedIn, "Export one file of the app")
@@ -2870,7 +3012,8 @@ fn operations() -> Vec<Op> {
             .ok("#ReleaseRecipes")
             .errors(&[(404, "NOT_FOUND")]),
         get("/packages/{package}/{version}/frontend", "package_frontend", Anyone, "A release's frontend files")
-            .about("Every file the node serves for the release's frontend (at `/{version}/{path}` on the package's origin), with its SHA-256 and size, and the entry. The node verified each against the publisher's signature at install; a client that attested this node checks the page it was served against this list, so a TLS terminator or a certificate holder cannot swap the page unseen. Public, as the files are. `404` for a release that ships no frontend or that the cluster does not hold.")
+            .about("The files, by path and `limit` at a time, the node serves for the release's frontend (at `/{version}/{path}` on the package's origin), with each SHA-256 and size, and the entry. The node verified each against the publisher's signature at install; a client that attested this node checks the page it was served against this list, so a TLS terminator or a certificate holder cannot swap the page unseen. Public, as the files are. `404` for a release that ships no frontend or that the cluster does not hold.")
+            .query::<super::PageQuery>(PAGE)
             .ok("#FrontendDigests")
             .errors(&[(404, "NOT_FOUND")]),
         get("/packages/{package}/{version}/capabilities", "package_capabilities", SignedIn, "A release's capabilities")
@@ -2889,6 +3032,7 @@ fn operations() -> Vec<Op> {
             .errors(&[(403, "FORBIDDEN"), (404, "NO_SUCH_JOB"), (409, "JOB_ENDED")]),
         get("/apps/{app}/xcalls", "app_xcalls", SignedIn, "An app's cross-app calls")
             .about("The owner or an organization admin: how many calls wait in its outbox for delivery (`pending`, a count), and its dead letters, oldest first (`atMs`: the entry time it was dead-lettered at, Unix milliseconds).")
+                        .query::<super::PageQuery>(PAGE)
             .ok("#XcallsReport")
             .errors(&[(403, "FORBIDDEN"), (503, "UNAVAILABLE")]),
         // ---------------------------------------------------------------- organizations
@@ -2898,8 +3042,8 @@ fn operations() -> Vec<Op> {
             .ok("#OrgCreated")
             .errors(&[(400, "BAD_REQUEST"), (400, "UNKNOWN_CAPABILITIES"), (409, "FEATURE_NOT_ACTIVE"), (429, "QUOTA_EXCEEDED")]),
         get("/orgs/{org}", "org_get", SignedIn, "One organization")
-            .about("As the directory records it, with only the teams the caller reaches or manages and the people they see; and its `mode` (from its app teams), the accounts that may approve its releases (`releaseApprovers`), the keys it publishes under (`publishes`), and `newWorkStopped`: the release whose passed deadline stops new work in it (`after`, RFC 3339), `null` when none does. Teams and members come in pages of `limit` (1 to 1000, default 1000), by id after `teamsAfter` and by account after `membersAfter`; `nextTeamsAfter` and `nextMembersAfter` are the cursors of the next pages, `null` on the last.")
-            .query::<super::OrgQuery>("{ limit?: uint, teamsAfter?: string, membersAfter?: string }")
+            .about("As the directory records it, with only the teams the caller reaches or manages and the people they see; and its `mode` (from its app teams), the accounts that may approve its releases (`releaseApprovers`), the keys it publishes under (`publishes`), and `newWorkStopped`: the release whose passed deadline stops new work in it (`after`, RFC 3339), `null` when none does. All its teams (at most `MAX_TEAMS_PER_ORG`) are in every page; its people (`members`, `capabilities`, `memberMetadata`, `allApps`) come `limit` at a time, by account (the caller's own rows are in every page), and `next` is the `cursor` of the next page, `null` on the last.")
+            .query::<super::PageQuery>(PAGE)
             .ok("#Org")
             .errors(&[(404, "NOT_FOUND")]),
         delete("/orgs/{org}", "org_delete", AccountHolder, "Delete an organization")
@@ -2919,17 +3063,18 @@ fn operations() -> Vec<Op> {
         post("/orgs/{org}/upgrade", "org_upgrade", AccountHolder, "Start an upgrade run")
             .about("Upgrade every app of the organization (or of `team`, with `cascade` its subtree) that runs `package` to `version`, with one passkey assertion over the whole run; the organization's owner or an admin. Each app is upgraded as `POST /apps/{app}/upgrade` would; `GET /orgs/{org}/upgrades/{run}` follows it.")
             .json::<super::OrgUpgradeBody>("#OrgUpgradeBody")
-            .ok("#UpgradeRun")
+            .ok("#UpgradeRunPage")
             .step_up()
             .errors(&[(403, "FORBIDDEN")]),
         get("/orgs/{org}/upgrades/{run}", "org_upgrade_status", SignedIn, "An upgrade run's progress")
-            .about("A member of the organization.")
-            .ok("#UpgradeRun")
+            .about("A member of the organization. The run's apps come `limit` at a time, by app id, each with its status.")
+            .query::<super::PageQuery>(PAGE)
+            .ok("#UpgradeRunPage")
             .errors(&[(404, "NOT_FOUND")]),
         post("/orgs/{org}/upgrades/{run}/retry", "org_upgrade_retry", AccountHolder, "Retry an upgrade run's failed apps")
             .about("As a new run under the same terms: a passkey step-up for a member's run, the operator's signature for an operator's run (with the ops token).")
             .opt_value("{ confirm?: #Confirm, operatorProof?: #OperatorProof }")
-            .ok("#UpgradeRun")
+            .ok("#UpgradeRunPage")
             .step_up()
             .operator()
             .errors(&[(404, "NOT_FOUND")]),
@@ -2940,7 +3085,7 @@ fn operations() -> Vec<Op> {
             .errors(&[(404, "NOT_FOUND")]),
         get("/orgs/{org}/members", "org_members", AccountHolder, "Members' lockout risk")
             .about("`detail=security` (the only listing: without it, or with another value, `400 BAD_REQUEST`), the owner or an admin: each member's passkeys (`1`, `2` or `\"3+\"`), recovery code, last active UTC day and sessions. `403` below admin, `404` outside the organization.")
-            .query::<super::MembersQuery>(r#"{ detail?: "security" }"#)
+            .query::<super::MembersQuery>(r#"{ detail?: "security", cursor?: string, limit?: uint }"#)
             .ok("#MemberSecurityList")
             .errors(&[(400, "BAD_REQUEST"), (403, "FORBIDDEN"), (404, "NOT_FOUND")]),
         post("/orgs/{org}/members", "org_set_member", Session, "Set a member's role")
@@ -2995,7 +3140,7 @@ fn operations() -> Vec<Op> {
             .ok("#ApprovedReleases")
             .step_up(),
         post("/orgs/{org}/publishers", "org_publisher", AccountHolder, "Bind a package signing key")
-            .about("The key's signature over the binding proves the organization holds it; then its `MANAGE_APPLICATION` holders upgrade the apps of packages that name `publisher`. Answers the key's binding generation now.")
+            .about("The key's signature over the binding proves the organization holds it; then its `MANAGE_PACKAGE` holders upgrade the apps of packages that name `publisher`. Answers the key's binding generation now.")
             .json::<super::PublisherBody>("#PublisherBody")
             .ok("#PublisherBound")
             .step_up()
@@ -3003,7 +3148,7 @@ fn operations() -> Vec<Op> {
         post("/orgs/{org}/packages/{package}/upgrade", "publisher_upgrade", AccountHolder, "Upgrade every instance of a publisher's package")
             .about("An upgrade run, by an owner or admin of the publisher organization, over the apps that run the package in the organizations they are an owner or admin of (the publisher's own included), never another organization's: those are upgraded by their own owner and admins.")
             .json::<super::PublisherUpgradeBody>("#PublisherUpgradeBody")
-            .ok("#UpgradeRun")
+            .ok("#UpgradeRunPage")
             .step_up()
             .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND")]),
         get("/orgs/{org}/apps", "org_apps", SignedIn, "The organization's apps")
@@ -3034,6 +3179,7 @@ fn operations() -> Vec<Op> {
             .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "BYTES_EGRESS_NOT_DECLARED")]),
         get("/apps/{app}/egress/bytes/log", "bytes_egress_log", AccountHolder, "An app's bytes egress log")
             .about("Every stream that started to a caller outside the instance, as core logged it (the app cannot write or drop a row), the last 1,000; the app's owner or an admin of its organization.")
+                        .query::<super::PageQuery>(PAGE)
             .ok("#BytesEgressLog")
             .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND")]),
         post("/apps/{app}/egress", "app_set_egress", AccountHolder, "Turn one app's egress off or on")
@@ -3072,6 +3218,7 @@ fn operations() -> Vec<Op> {
             .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE")]),
         get("/orgs/{org}/invites", "invite_list", Session, "The organization's invites")
             .about("Their keys and terms, never a token: `expiresAt` Unix seconds; `createdBy` and `createdAt` are `null` on an invite from before they were kept.")
+            .query::<super::PageQuery>(PAGE)
             .ok("#InviteList")
             .errors(&[(404, "NOT_FOUND")]),
         delete("/orgs/{org}/invites/{key}", "invite_revoke", Session, "Revoke an invite")
@@ -3081,6 +3228,7 @@ fn operations() -> Vec<Op> {
             .errors(&[(404, "NOT_FOUND")]),
         get("/orgs/{org}/app-teams", "app_team_list", SignedIn, "The organization's app teams")
             .about("A member: each app team's package, id, name, `join`, member count, default capabilities, and whether the caller is in it or manages it (a guest: only their own).")
+                        .query::<super::PageQuery>(PAGE)
             .ok("#AppTeamList")
             .errors(&[(404, "NOT_FOUND")]),
         post("/orgs/{org}/app-teams", "app_teams_scope", Session, "Give apps app teams, or open or close one")
@@ -3094,7 +3242,7 @@ fn operations() -> Vec<Op> {
             .ok("#BackupKeyAnswer")
             .errors(&[(404, "NOT_FOUND")]),
         post("/orgs/{org}/backup-key", "org_set_backup_key", AccountHolder, "Set the organization's backup key")
-            .about("`publicKey`: 64 lowercase hex, an X25519 public key whose private half its holder keeps (never a node). Those who upgrade all the organization's apps (org-wide `MANAGE_APPLICATION`), where owners upgrade apps; replaces the key before. `412` first.")
+            .about("`publicKey`: 64 lowercase hex, an X25519 public key whose private half its holder keeps (never a node). Those who upgrade all the organization's apps (org-wide `MANAGE_PACKAGE`), where owners upgrade apps; replaces the key before. `412` first.")
             .json::<super::BackupKeyBody>("#BackupKeyBody")
             .ok("#BackupKeyAnswer")
             .step_up()
@@ -3137,8 +3285,8 @@ fn operations() -> Vec<Op> {
             .step_up()
             .errors(&[(400, "BAD_UPGRADE_POLICY"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE")]),
         get("/orgs/{org}/updates", "org_updates", AccountHolder, "Updates waiting across an organization's apps")
-            .about("For its owner and admins (`403` to other members, `404` to anyone else): its apps, by id, at most 50 read per page, that have an update available or a first approval waiting, each as `GET /apps/{app}/update` answers it with the app's `name`; `policy` is the organization's; `next` is the `after` of the next page, `null` at the end.")
-            .query::<super::UpdatesQuery>("{ after?: string }")
+            .about("For its owner and admins (`403` to other members, `404` to anyone else): its apps, by id, at most 50 read per page, that have an update available or a first approval waiting, each as `GET /apps/{app}/update` answers it with the app's `name`; `policy` is the organization's; a page ends at `limit` updates or the apps read, so it may hold fewer than `limit` with a `next`.")
+            .query::<super::PageQuery>(PAGE)
             .ok("#OrgUpdates")
             .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND")]),
         post("/orgs/{org}/settings", "org_settings", Session, "Change the organization's settings")
@@ -3148,18 +3296,24 @@ fn operations() -> Vec<Op> {
             .step_up()
             .errors(&[(400, "BAD_REQUEST"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE")]),
         // ---------------------------------------------------------------- consent
+        post("/account/requests", "crate::account_page::create", Anyone, "Send a person to the account page")
+            .about("An app's page, with no session, asks the node to sign its user up (`signUp`) or in (`signIn`) on the node's own account page (`url`, at `/account/{request}`), where the passkey is made or used under the cluster's rp-id and held to no site, so it also approves on the consent page. `returnTo` must be an origin the cluster serves `package` on (its package or deployment host, a served custom domain) or one registered for it: no other site collects the session, an origin its manifest merely names included (`400 RETURN_TO_NOT_ALLOWED`). `holderKey` (base64url of an uncompressed P-256 point, the app's non-extractable key) binds the session the page opens, which is bound to `package` (and to `returnTo`'s origin when it is a registered one), as a sign-in on the app's own page is. `sealKey` (the same shape, a one-time key) is what the page seals the answer to: it sends the person to `returnTo#state={requestId}&box={sealed}`, where `sealed` is `base64url(epk ‖ iv ‖ ciphertext)` of `{ v: 1, accountId, sessionToken, expiresAt, refreshToken, nodeUrl, nodes, package, mode }`, ECDH P-256, HKDF-SHA256 (empty salt, info `calimero.account-page.v1`), AES-256-GCM with the request id as additional data; a cancel sends `returnTo#state={requestId}&cancelled=1`. A sign-up is judged by the cluster's sign-up policy (with `invite`) and this node's pace of sign-ups first (`403 SIGN_UP_REFUSED`, `429 RATE_LIMITED`); `name` is the account's name the page starts with. `deployment` is the deployment the page comes through: on a deployment's host, that deployment (one named must be it); elsewhere one that offers `package` (`400 DEPLOYMENT_NOT_FOR_PACKAGE`). The request lives 10 minutes in this node's memory and is used once. 64 KiB at most.")
+            .bytes_json::<crate::account_page::AccountRequestBody>(r#"{ package: string, returnTo: string, holderKey: string, sealKey: string, mode: "signUp" | "signIn", invite?: string, name?: string, deployment?: string }"#)
+            .ok("#AccountRequestMade")
+            .errors(&[(400, "BAD_HOLDER_KEY"), (400, "BAD_REQUEST"), (400, "BAD_SEAL_KEY"), (400, "DEPLOYMENT_NOT_FOR_PACKAGE"), (400, "NAME_TOO_LONG"), (400, "RETURN_TO_NOT_ALLOWED"), (403, "SIGN_UP_REFUSED"), (404, "NOT_FOUND"), (413, "TOO_LARGE"), (429, "RATE_LIMITED")]),
         post("/consent/requests", "crate::consent_page::create", Session, "Ask the account's owner to approve")
-            .about("From an app's frontend: an instance of a release or a deployment's offer (`install`: the install sheet, what gets created, where data can go and that updates wait for an approval; `outcome` names the `appId` and its `links`), an update policy (`updatePolicy`, an owner or admin of the organization), the node's updates page (`updates`, at `/updates/{request}`: the person unlocks it with their passkey, then it lists the updates waiting across the apps they approve and their organizations' policies), a release approval, an upgrade of its instance, outbound prefixes, a new organization, a new invite or joining with one, leaving an organization, a member's removal, role, teams or capabilities, an invite's revocation, an organization's name, its deletion, defaults or all-apps grants, approved on the node's own consent page (`url`), which takes the passkey. What the approval made (`orgId`, an invite's `token`, the `org` joined, a rename's `{ orgId, name }`, a deletion's `apps`) is in `/consent/{request}/result`'s `outcome`. 64 KiB at most.")
+            .about("From an app's frontend: an instance of a release or a deployment's offer (`install`: the install sheet, what gets created, where data can go and that updates wait for an approval; `outcome` names the `appId` and its `links`), an update policy (`updatePolicy`, an owner or admin of the organization), the node's updates page (`updates`, at `/updates/{request}`: the person unlocks it with their passkey, then it lists the updates waiting across the apps they approve and their organizations' policies), a release approval, an upgrade of its instance, outbound prefixes, a new organization, a new invite or joining with one, leaving an organization, a member's removal, role, teams or capabilities, an invite's revocation, an organization's name, its deletion, defaults or all-apps grants, approved on the node's own consent page (`url`), which takes the passkey. What the approval made (`orgId`, an invite's `token`, the `org` joined, a rename's `{ orgId, name }`, a deletion's `apps`) is in `/consent/{request}/result`'s `outcome`. 64 KiB at most. The node's updates page reads root's mirror of each organization on every node, one that holds a copy included, so it can trail a membership change by the mirror's lag.")
             .bytes_json::<crate::consent_page::CreateBody>(r#"{ kind: "release", scope: "account" | { org: string }, subject: { version: string, withdraw?: bool }, returnTo: string } | { kind: "upgrade", subject: { app: string, toVersion: string }, returnTo: string } | { kind: "upgradeUnit", subject: { app: string, toVersion: string }, returnTo: string } | { kind: "delegate", subject: { app: string, target: string }, returnTo: string } | { kind: "outbound", scope: "account" | { org: string }, subject: { package?: string, prefixes?: string[] }, returnTo: string } | { kind: "createOrg", subject: { name: string, capabilities?: uint }, returnTo: string } | { kind: "createInvite", subject: { org: string, role: "guest" | "member" | "admin", teams?: string[], ttlSecs?: uint, uses?: uint, allApps?: bool, capabilities?: uint }, returnTo: string } | { kind: "acceptInvite", subject: { token: string }, returnTo: string } | { kind: "leaveOrg", subject: { org: string }, returnTo: string } | { kind: "removeMember", subject: { org: string, account: string }, returnTo: string } | { kind: "setMemberRole", subject: { org: string, account: string, role: "guest" | "member" | "admin" | "owner" }, returnTo: string } | { kind: "setMemberTeams", subject: { org: string, account: string, teams: { team: string, role?: "lead" | "member" | "readOnly", capabilities?: uint }[] }, returnTo: string } | { kind: "removeMemberTeams", subject: { org: string, account: string, teams: string[] }, returnTo: string } | { kind: "revokeInvite", subject: { org: string, inviteKey: string }, returnTo: string } | { kind: "renameOrg", subject: { org: string, name: string }, returnTo: string } | { kind: "deleteOrg", subject: { org: string }, returnTo: string } | { kind: "setCapabilities", subject: { org: string, account?: string, team?: string, capabilities: uint }, returnTo: string } | { kind: "setAllApps", subject: { org: string, account: string, allApps: bool }, returnTo: string } | { kind: "setEgress", subject: { org: string, app?: string, egress: bool }, returnTo: string } | { kind: "install", subject: { package: string, version?: string, deployment?: string, name: string, org?: string, newOrg?: { name: string }, initArgs?: any }, returnTo: string } | { kind: "updatePolicy", subject: { org?: string, app?: string, policy?: { autoApply?: "never" | "noDestinations", holdHours?: uint, secondApprover?: bool } | null }, returnTo: string } | { kind: "updates", subject?: { org?: string }, returnTo: string } | { kind: "createPublicLink", subject: { app: string, label?: string, expiresAt?: uint, ratePerMinute?: uint }, returnTo: string } | { kind: "revokePublicLink", subject: { app: string, link: string }, returnTo: string } | { kind: "setBytesEgress", subject: { app: string, on: bool }, returnTo: string }"#)
             .ok("#ConsentRequestMade")
-            .errors(&[(400, "BAD_REQUEST"), (400, "UNKNOWN_CAPABILITIES"), (403, "CANNOT_GRANT_UNHELD"), (409, "FEATURE_NOT_ACTIVE"), (413, "TOO_LARGE")]),
+            .errors(&[(400, "BAD_REQUEST"), (400, "UNKNOWN_CAPABILITIES"), (403, "CANNOT_GRANT_UNHELD"), (409, "FEATURE_NOT_ACTIVE"), (413, "TOO_LARGE"), (429, "QUOTA_EXCEEDED")]),
         get("/consent/{request}/result", "crate::consent_page::result", Session, "What became of a consent request")
             .about("`decidedAt` (Unix seconds) is `null` while it is pending. `outcome`, once approved, is what the approval made: `{ orgId }` for `createOrg` (with `teamId`, the asking app's own team the organization starts with, when an app's frontend asked on a cluster that makes it), `{ token }` for `createInvite`, `{ org }` for `acceptInvite`, `{ orgId, name }` for `renameOrg`, `{ apps }` (the apps deleted) for `deleteOrg`; absent for the other kinds.")
             .ok("#ConsentResult")
             .errors(&[(404, "NOT_FOUND"), (503, "UNAVAILABLE")]),
         // ---------------------------------------------------------------- ops
         get("/ops/status", "ops_status", Ops, "The node and the cluster")
-            .about("Counts, Raft status and governance; never app state, names or credentials. `groups`: the app groups this node hosts; `apps` and `accounts` are counts; `rollback` is this node's rollback counter, `null` on a node without one.")
+            .about("Counts, Raft status and governance; never app state, names or credentials. `items`: the app groups this node hosts, by app id and `limit` at a time; `apps` and `accounts` are counts; `rollback` is this node's rollback counter, `null` on a node without one.")
+            .query::<super::PageQuery>(PAGE)
             .ok("#OpsStatus"),
         get("/ops/cluster", "ops_cluster", Ops, "The cluster's identity")
             .about("The cluster's name and the identity this replica holds (hex).")
@@ -3180,10 +3334,13 @@ fn operations() -> Vec<Op> {
         get("/ops/groups", "ops_groups", Ops, "The control-plane groups on this node")
             .about("Root, every tenant group (`key`: its organization) and every session group (`key`: its shard) this node hosts, by group id: this node's `role` in each (`leader`, `voter`, `learner`, `none`), the leader, members, `lastLog`, `applied`, `lag` (entries logged here and not yet applied) and `stateBytes` (as last checkpointed here). Ids and counts only, as this node sees them now. Two reads' `applied` give a group's entries per second; `after` is a group id.")
             .query::<super::PageQuery>(PAGE)
-            .ok("#OpsGroups"),
+            .ok("#OpsGroups")
+            .errors(&[(400, "BAD_CURSOR")]),
         get("/ops/served-origins", "origins::ops_served", Ops, "Custom domains to serve")
             .about("Every served origin a package's manager registered, by the package's label, never its name; `addedAt` is RFC 3339.")
-            .ok("#ServedOrigins"),
+            .query::<super::PageQuery>(PAGE)
+            .ok("#ServedOrigins")
+            .errors(&[(400, "BAD_CURSOR")]),
         post("/ops/nodes", "ops_register_node", Ops, "Register a node")
             .about("Signed with the operator key over `cluster / __register_node / { id, addr, zone }`. The system leader adds it as a learner and promotes caught-up learners while fewer than 3 voters are left; `role: job` registers a compute node (in `pool`).")
             .json::<super::NodeBody>(r#"{ id: uint, addr: string, zone?: string, operatorProof?: #OperatorProof, role?: "replica" | "job", pool?: string }"#)
@@ -3299,8 +3456,9 @@ fn operations() -> Vec<Op> {
             .operator()
             .errors(&[(400, "BAD_REQUEST")]),
         get("/ops/sign-up/invites", "sign_up_invite_list", Ops, "Cluster sign-up invites")
+            .query::<super::PageQuery>(PAGE)
             .ok("#SignUpInviteList")
-            .errors(&[(403, "FORBIDDEN")]),
+            .errors(&[(400, "BAD_CURSOR"), (403, "FORBIDDEN")]),
         delete("/ops/sign-up/invites/{key}", "ops_sign_up_invite_revoke", Ops, "Withdraw a cluster sign-up invite")
             .proof_body()
             .ok("#InviteKey")
@@ -3317,7 +3475,9 @@ fn operations() -> Vec<Op> {
             .operator(),
         get("/ops/managed-packages", "ops_managed_packages", Ops, "The packages the operator manages")
             .about("On fresh state: each package the operator manages, with the signer it manages it as.")
-            .ok("#ManagedPackages"),
+            .query::<super::PageQuery>(PAGE)
+            .ok("#ManagedPackageList")
+            .errors(&[(400, "BAD_CURSOR")]),
         post("/ops/managed-packages", "ops_managed_package_set", Ops, "Manage a package")
             .about("In any governance. While the operator manages a package (installed, and still signed by `signer`), only its approval (`POST /ops/outbound`) lets the package's apps call out, in every organization, and an organization's approval of it is refused `403 OPERATOR_MANAGED`; an organization's egress switch still turns its apps' requests off. `managed: false` stops managing it. Signed over `cluster / __manage_package / { package, signer, managed }`; `400 REJECTED` for a package not installed or signed by another signer, or past 64 managed packages.")
             .json::<super::OpsManagedPackageBody>("{ package: string, signer: string, managed?: bool, operatorProof?: #OperatorProof }")
@@ -3332,25 +3492,38 @@ fn operations() -> Vec<Op> {
             .errors(&[(400, "AMBIGUOUS_COMPUTE"), (400, "BAD_REQUEST"), (409, "NOT_INSTALLED"), (409, "OUTSIDE_LINEAGE"), (409, "LINEAGE_OLDER_RELEASE"), (409, "RELEASE_DEADLINE"), (409, "RUNTIME_TOO_OLD"), (422, "UPGRADE_FAILED")]),
         post("/ops/orgs/{org}/upgrade", "ops_org_upgrade", Ops, "An operator's upgrade run")
             .json::<super::OrgUpgradeBody>("#OrgUpgradeBody")
-            .ok("#UpgradeRun")
+            .about("The run's first apps come with the answer; `GET /ops/orgs/{org}/upgrades/{run}` follows it page by page.")
+            .ok("#UpgradeRunPage")
             .operator()
+            .errors(&[(404, "NOT_FOUND")]),
+        get("/ops/orgs/{org}/upgrades/{run}", "ops_org_upgrade_status", Ops, "An operator's upgrade run's progress")
+            .about("The run's apps come `limit` at a time, by app id, each with its status, as `GET /orgs/{org}/upgrades/{run}` answers a member.")
+            .query::<super::PageQuery>(PAGE)
+            .ok("#UpgradeRunPage")
             .errors(&[(404, "NOT_FOUND")]),
         post("/ops/packages", "ops_package_upload", Ops, "Install an uploaded release as the operator")
             .raw("application/octet-stream", "the `.mpk`")
             .ok("#PackageInstalled")
             .errors(&[(400, "BAD_PACKAGE"), (400, "BAD_BUNDLE"), (400, "COMPUTE_ABI_MISMATCH"), (400, "PUBLIC_VIEW_NEEDS_EGRESS"), (400, "UNSUPPORTED_BUNDLE"), (413, "TOO_LARGE"), (422, "COMPILE_TIMEOUT"), (429, "TOO_MANY_COMPILES"), (503, "BUSY")]),
-        get("/ops/packages", "ops_package_list", Ops, "The releases the operator installed").ok("#PackageList"),
+        get("/ops/packages", "ops_package_list", Ops, "The releases the operator installed")
+            .query::<super::PageQuery>(PAGE)
+            .ok("#PackageList"),
         post("/ops/packages/install", "ops_package_install", Ops, "Install a release from the registry as the operator")
             .json::<super::InstallBody>("{ package: string, version: string }")
             .ok("#PackageInstalled")
             .errors(&[(400, "BAD_BUNDLE"), (400, "COMPUTE_ABI_MISMATCH"), (400, "PUBLIC_VIEW_NEEDS_EGRESS"), (400, "UNSUPPORTED_BUNDLE"), (413, "TOO_LARGE"), (422, "COMPILE_TIMEOUT"), (429, "TOO_MANY_COMPILES"), (503, "BUSY")]),
+        get("/ops/packages/{package}", "ops_package_get", Ops, "One package the operator installed")
+            .about("The releases the operator installed, oldest first and `limit` at a time, each with its `.mpk` digest, service bundles, outbound prefixes and installer, in the shape `GET /packages/{package}` answers an account; `404` when the operator installed none of it.")
+            .query::<super::PageQuery>(PAGE)
+            .ok("#Package")
+            .errors(&[(404, "NOT_FOUND")]),
         delete("/ops/packages/{package}", "ops_package_uninstall", Ops, "Uninstall what the operator installed").ok("#Uninstalled"),
         delete("/ops/packages/{package}/{version}", "ops_package_version_uninstall", Ops, "Uninstall one operator-installed version").ok("#Uninstalled"),
         get("/ops/quotas", "ops_quotas_get", Ops, "The quotas")
-            .about("The per-account quotas, and the per-payer overrides under `orgs`.")
+            .about("The per-account quotas, and the per-payer overrides under `orgs`, at most `MAX_ORG_QUOTAS` (10 000), so the answer is not paged.")
             .ok("#QuotaSettings"),
         post("/ops/quotas", "ops_quotas_set", Ops, "Change quotas")
-            .about("Changes the limits the body names, the others keep their value; signed over `cluster / __set_quotas / { quotas }` with every limit after the change. Without `org`, the cluster's limits (`GET /ops/quotas` names them); `orgs`, which that answer carries, is ignored, so its answer may be sent back changed. With `org`: one payer's `maxConcurrentRuns`, `computeFuel` (decimal string) and `maxFileBytes` (`null` clears one, back to the cluster's), and no other limit. A property that is no limit (of the cluster's, or with `org` of a payer's) is refused `400 UNKNOWN_QUOTA`.")
+            .about("Changes the limits the body names, the others keep their value; signed over `cluster / __set_quotas / { quotas }` with every limit after the change. Without `org`, the cluster's limits (`GET /ops/quotas` names them); `orgs`, which that answer carries, is ignored, so its answer may be sent back changed. With `org`: one payer's `maxConcurrentRuns`, `computeFuel` (decimal string), `maxFileBytes` and `maxOrgs` (the organizations an `account:{id}` payer owns, in place of `maxOrgsPerAccount`) (`null` clears one, back to the cluster's), and no other limit. A deployment owner's payer id holds one pool for its instances, and each customer organization's own limits cap its share of it. A property that is no limit (of the cluster's, or with `org` of a payer's) is refused `400 UNKNOWN_QUOTA`.")
             .value("#QuotaChanges")
             .ok("{}")
             .operator()
@@ -3364,6 +3537,16 @@ fn operations() -> Vec<Op> {
             .ok("{}")
             .operator()
             .errors(&[(409, "POOL_IN_USE"), (409, "UPGRADE_PENDING")]),
+        get("/ops/deployments/{id}/instance-cap", "ops_instance_cap_get", Ops, "A deployment's instance cap")
+            .about("On fresh state: its cap, the instances counted against it (those made from it, with the places installs underway hold) and the installs admitted this minute; `404` for no such deployment.")
+            .ok("#InstanceCapView")
+            .errors(&[(404, "NOT_FOUND")]),
+        put("/ops/deployments/{id}/instance-cap", "ops_instance_cap_set", Ops, "Cap the instances made from a deployment")
+            .about("Sets the whole cap: `total`, the instances made from it that exist at once (the apps a unit creates with one not counted), and `perMinute`, the installs the whole cluster admits in one minute of the commands' own times; a bound left out is none, and neither removes the cap. Past either, an install from it is refused `429 QUOTA_EXCEEDED` before anything is made, judged where root logs the place it holds, so two installs racing for the last place make one instance; instances that exist are kept. Signed over `cluster / __set_instance_cap / { deployment, cap }`; `404` for no such deployment, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it.")
+            .json::<super::ops::InstanceCapBody>("{ total?: uint, perMinute?: uint, operatorProof?: #OperatorProof }")
+            .ok("#InstanceCapView")
+            .operator()
+            .errors(&[(400, "BAD_REQUEST"), (404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE")]),
         get("/ops/prices", "ops_prices_get", Ops, "The price table")
             .about("In micro-units of the billing currency; `{}` until one is set.")
             .ok("#PriceTableView"),
@@ -3375,7 +3558,9 @@ fn operations() -> Vec<Op> {
             .errors(&[(400, "BAD_PRICES"), (409, "PRICE_VERSION"), (409, "UPGRADE_PENDING")]),
         get("/ops/secrets", "ops_secrets", Ops, "The operator's secrets")
             .about("On fresh state: each secret's fingerprint, scope and grants; never a value.")
-            .ok("#OperatorSecretList"),
+            .query::<super::PageQuery>(PAGE)
+            .ok("#OperatorSecretList")
+            .errors(&[(400, "BAD_CURSOR")]),
         get("/ops/secrets/{name}", "ops_secret", Ops, "One of the operator's secrets")
             .about("Its fingerprint, scope and grants; never its value. `404` when the operator holds none of that name.")
             .ok("#OperatorSecretView")
@@ -3394,12 +3579,14 @@ fn operations() -> Vec<Op> {
             .errors(&[(400, "BAD_REQUEST"), (404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE"), (409, "OPERATOR_SECRET_VERSION")]),
         get("/ops/secrets/{name}/grants", "ops_secret_grants", Ops, "Whom an operator's secret is granted to")
             .about("On fresh state; `404` when the operator holds none of that name.")
+            .query::<super::PageQuery>(PAGE)
             .ok("#OperatorSecretGrants")
-            .errors(&[(404, "NOT_FOUND")]),
+            .errors(&[(400, "BAD_CURSOR"), (404, "NOT_FOUND")]),
         get("/ops/secrets/{name}/usage", "ops_secret_usage", Ops, "What each grantee spent with an operator's secret this month")
             .about("On fresh state: in all (`total`) and for each grantee, the requests sent carrying the secret and the units its runs reported, under each pattern of its limits, this UTC month, as the system log holds them (each node logs its runs' use every 10 s); `404` when the operator holds none of that name.")
+            .query::<super::PageQuery>(PAGE)
             .ok("#OperatorSecretUsage")
-            .errors(&[(404, "NOT_FOUND")]),
+            .errors(&[(400, "BAD_CURSOR"), (404, "NOT_FOUND")]),
         put("/ops/secrets/{name}/grants/{grantee}", "ops_secret_grant", Ops, "Grant an operator's secret")
             .about("To one instance (`app:<id>`) or every instance of an organization (`org:<id>`), which need not exist yet, or every instance created from a deployment (`deployment:<id>`), its units' members included, which must exist; an organization's grant reaches an instance only while it is in that organization, and an instance deleted, moved or handed on loses its grant (on a sharded cluster once root's mirror of its organization takes the change), as does an organization or a deployment deleted. Granting one it holds changes nothing. Signed over `cluster / __grant_operator_secret / { name, grantee, version }`, the body carrying `version` beside `operatorProof` as for a set; `400 REJECTED` for a grantee not shaped as the cluster mints ids or a deployment that does not exist, `404` when the operator holds none of that name, at most 4,096 grants per secret (`429 QUOTA_EXCEEDED`).")
             .raw_json::<super::OperatorSecretChange>("#OperatorSecretChange")
@@ -3424,8 +3611,9 @@ fn operations() -> Vec<Op> {
             .step_up()
             .errors(&[(400, "BAD_REQUEST"), (400, "WRONG_CHALLENGE")]),
         get("/sign-up/invites", "sign_up_invite_list", AccountHolder, "Cluster sign-up invites")
+            .query::<super::PageQuery>(PAGE)
             .ok("#SignUpInviteList")
-            .errors(&[(403, "FORBIDDEN")]),
+            .errors(&[(400, "BAD_CURSOR"), (403, "FORBIDDEN")]),
         delete("/sign-up/invites/{key}", "sign_up_invite_revoke", AccountHolder, "Withdraw a cluster sign-up invite")
             .opt_json::<super::ConfirmOnlyBody>("#ConfirmOnly")
             .ok("#InviteKey")
@@ -3437,8 +3625,9 @@ fn operations() -> Vec<Op> {
             .step_up(),
         get("/deployers", "deployer_list", AccountHolder, "The deployers")
             .about("The operator, or the cluster's owner: the deployments and deployers governance, the owner (`null` until named), and every grant (`until` RFC 3339 and `untilSecs`, `null` for none; `grantedAt` RFC 3339; `deployer` `null` for a key it cannot read).")
+            .query::<super::PageQuery>(PAGE)
             .ok("#DeployerList")
-            .errors(&[(403, "FORBIDDEN")]),
+            .errors(&[(400, "BAD_CURSOR"), (403, "FORBIDDEN")]),
         delete("/deployers/{key}", "deployer_revoke", AccountHolder, "Revoke a deployer")
             .opt_json::<super::ConfirmOnlyBody>("#ConfirmOnly")
             .ok("#DeployerRevoked")
@@ -3451,9 +3640,10 @@ fn operations() -> Vec<Op> {
             .errors(&[(403, "FORBIDDEN"), (409, "RECOVERY_KEY_REQUIRED")]),
         get("/deployments", "deployment_list", SignedIn, "Deployments")
             .about("The deployments the caller manages, and in `offered` those offered to an owner it acts for, waiting for its acceptance (`POST /deployments/{id}/transfer/accept`).")
+            .query::<super::PageQuery>(PAGE)
             .ok("#DeploymentList"),
         get("/deployments/{id}", "deployment_get", SignedIn, "One deployment")
-            .about("As anyone may read it: its name, its owner's kind and name (`null` when unknown), and the releases it offers; never its managers or customers.")
+            .about("As anyone may read it: its name, its owner's kind and name (`null` when unknown), and the releases it offers (at most `MAX_APPS_PER_DEPLOYMENT`, 64, so not paged); never its managers or customers.")
             .ok("#PublicDeployment")
             .errors(&[(404, "NOT_FOUND")]),
         delete("/deployments/{id}", "deployment_delete", AccountHolder, "Delete a deployment")
@@ -3471,7 +3661,7 @@ fn operations() -> Vec<Op> {
             .step_up()
             .errors(&[(404, "NOT_FOUND")]),
         post("/deployments/{id}/transfer", "deployment_transfer_offer", AccountHolder, "Offer a deployment to another owner")
-            .about("The deployment's owner account, or an owner or admin of its organization (managing it, `MANAGE_APPLICATION`, is not enough: `403`), offers it to `to`, another account or organization, with a step-up over `deployment:{id} / __offer_deployment / { to }`. It changes hands only when a manager of `to` accepts within 7 days. One offer waits at a time: `409 TRANSFER_PENDING` until it is cancelled or lapses. `400 SAME_OWNER` for its own owner, `404` for an unknown receiver.")
+            .about("The deployment's owner account, or an owner or admin of its organization (managing it, `MANAGE_PACKAGE`, is not enough: `403`), offers it to `to`, another account or organization, with a step-up over `deployment:{id} / __offer_deployment / { to }`. It changes hands only when a manager of `to` accepts within 7 days. One offer waits at a time: `409 TRANSFER_PENDING` until it is cancelled or lapses. `400 SAME_OWNER` for its own owner, `404` for an unknown receiver.")
             .json::<super::DeploymentTransferBody>("{ to: #Deployer, confirm?: #Confirm }")
             .ok("#DeploymentOffered")
             .step_up()
@@ -3483,16 +3673,23 @@ fn operations() -> Vec<Op> {
             .step_up()
             .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND"), (404, "NO_TRANSFER"), (409, "FEATURE_NOT_ACTIVE")]),
         post("/deployments/{id}/transfer/accept", "deployment_transfer_accept", AccountHolder, "Accept a deployment offered to an owner")
-            .about("A manager of `to` (the account itself, or `MANAGE_APPLICATION` org-wide in the organization) accepts the offer to `to`, with a step-up over `deployment:{id} / __accept_deployment / { to, offeredAt }` (the offer it accepts): `to` becomes the owner, and the deployment's offers and customers' instances stay with it. The previous owner's secret values are dropped (`secretsDropped` names them): the new owner sets its own. Until a person approves an update of a customer's instance on a sheet that names the new owner, none applies on its own. Refused before the step-up: `404 NO_TRANSFER` when it is not offered to `to`, `409 TRANSFER_STALE` once whoever offered it may no longer hand it over, `409 TRANSFER_LAPSED` 7 days after the offer, `403 DEPLOY_NOT_GRANTED` where deployments are granted and `to` holds no live deployer grant of its own, `409 RECOVERY_KEY_REQUIRED` for an organization without a recovery key, `429` past the receiver's 16 deployments. Each customer's next update sheet names the new owner.")
+            .about("A manager of `to` (the account itself, or `MANAGE_PACKAGE` org-wide in the organization) accepts the offer to `to`, with a step-up over `deployment:{id} / __accept_deployment / { to, offeredAt }` (the offer it accepts): `to` becomes the owner, and the deployment's offers and customers' instances stay with it. The previous owner's secret values and sign-up gate are dropped (`secretsDropped` names the secrets, `gateDropped` says whether a gate went): the new owner sets its own. Until a person approves an update of a customer's instance on a sheet that names the new owner, none applies on its own. Refused before the step-up: `404 NO_TRANSFER` when it is not offered to `to`, `409 TRANSFER_STALE` once whoever offered it may no longer hand it over, `409 TRANSFER_LAPSED` 7 days after the offer, `403 DEPLOY_NOT_GRANTED` where deployments are granted and `to` holds no live deployer grant of its own, `409 RECOVERY_KEY_REQUIRED` for an organization without a recovery key, `429` past the receiver's 16 deployments. Each customer's next update sheet names the new owner.")
             .json::<super::DeploymentTransferBody>("{ to: #Deployer, confirm?: #Confirm }")
             .ok("#DeploymentAccepted")
             .step_up()
             .errors(&[(403, "DEPLOY_NOT_GRANTED"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (404, "NO_TRANSFER"), (409, "FEATURE_NOT_ACTIVE"), (409, "OFFERS_NOT_USABLE"), (409, "RECOVERY_KEY_REQUIRED"), (409, "TRANSFER_LAPSED"), (409, "TRANSFER_STALE"), (429, "QUOTA_EXCEEDED")]),
         get("/deployments/{id}/orgs", "deployment_orgs", SignedIn, "The organizations a deployment serves")
             .about("For its managers: each organization with instances from it, its name (`null` when unknown), member counts (`activeMembers30d`: active in the last 30 days), its instances and the releases they run, and when its first was created (RFC 3339); instances outside an organization are only counted (`outsideOrgs`). Never who the members are.")
+                        .query::<super::PageQuery>(PAGE)
             .ok("#DeploymentOrgs"),
+        put("/deployments/{id}/sign-up", "deployment_sign_up_setting_set", AccountHolder, "Set who may sign up through a deployment")
+            .about("A manager of the deployment, with a step-up over `deployment:{id} / __set_sign_up / { signUp }` (the whole setting): its policy (`open` or `none`), the accounts a minute it takes in the cluster (`perMinute`, 1 to 600, default 10) and in all (`total`, at least 1, default 10,000). Judged where each sign-up through it without an invite applies (`register/begin { deployment }`), so a leader cannot let anyone else in; until it is set, the deployment takes no sign-ups under the cluster's `deployments` policy. The accounts made through it so far still count against a new total. `400 REJECTED` out of bounds; `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it.")
+            .json::<super::DeploymentSignUpBody>("#DeploymentSignUpBody")
+            .ok("#DeploymentSignUpSet")
+            .step_up()
+            .errors(&[(400, "REJECTED"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE")]),
         get("/deployments/{id}/secrets", "deployment_secrets", SignedIn, "A deployment's secrets")
-            .about("For its managers, on fresh state: every secret a release the deployment offers declares, or a release one of those references (`uses`, for the apps it creates), and every one it holds a value of. Each row names the deployment's apps whose release declares it or references one that does (`apps`, empty when none does any more: the value is kept, unused, until cleared), the releases that declare it (`declaredBy`) and `set`; a set one adds its `fingerprint` (the first 16 hex digits of the value's SHA-256), `setBy` (`account:<id>`) and `setAt` (Unix seconds). Never a value.")
+            .about("At most `MAX_APPS_PER_DEPLOYMENT` (64) apps times the secrets a release declares (`MAX_SECRETS`, 16) rows, so not paged. For its managers, on fresh state: every secret a release the deployment offers declares, or a release one of those references (`uses`, for the apps it creates), and every one it holds a value of. Each row names the deployment's apps whose release declares it or references one that does (`apps`, empty when none does any more: the value is kept, unused, until cleared), the releases that declare it (`declaredBy`) and `set`; a set one adds its `fingerprint` (the first 16 hex digits of the value's SHA-256), `setBy` (`account:<id>`) and `setAt` (Unix seconds). Never a value.")
             .ok("#DeploymentSecrets")
             .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND")]),
         put("/deployments/{id}/secrets/{name}", "deployment_secret_set", AccountHolder, "Set a deployment's value of a secret")
@@ -3501,6 +3698,12 @@ fn operations() -> Vec<Op> {
             .ok("#DeploymentSecretSet")
             .step_up()
             .errors(&[(400, "BAD_SECRET"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (404, "UNDECLARED_SECRET"), (409, "FEATURE_NOT_ACTIVE"), (429, "QUOTA_EXCEEDED")]),
+        put("/deployments/{id}/gate", "deployment_gate_set", AccountHolder, "Name a deployment's sign-up gate")
+            .about("A sign-up through the deployment on the node's account page goes to the gate first, before any passkey is made: the page sends the person to `url` with `request`, `deployment` and `return` (the page) added, and goes on only with the gate's Ed25519 signature over `calimero.admission.v1\\0 || deployment || 0 || request || 0 || expiresAt` (decimal Unix seconds, at most 15 minutes ahead), checked against `key`. `gate: null` drops it. A manager, with a step-up over `deployment:{id} / __set_gate / { gate }`; `400 REJECTED` for a URL that is not https (http on a localhost name), carries a fragment or is past 512 bytes, or a key that is not 32 bytes; `404` dropping a gate the deployment does not name.")
+            .json::<super::DeploymentGateBody>("#DeploymentGateBody")
+            .ok("#DeploymentGateSet")
+            .step_up()
+            .errors(&[(400, "REJECTED"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE")]),
         delete("/deployments/{id}/secrets/{name}", "deployment_secret_clear", AccountHolder, "Remove a deployment's value of a secret")
             .about("Its instances that set no value of their own fall back to the operator's. A manager, with a step-up over `deployment:{id} / __clear_secret / { name }`; `404` when the deployment holds no value of it.")
             .opt_json::<super::ConfirmOnlyBody>("#ConfirmOnly")
@@ -3882,7 +4085,7 @@ pub(super) fn document() -> Value {
             "title": "Calimero node API",
             "version": "1",
             "description": DESCRIPTION,
-            "license": { "name": "MIT OR Apache-2.0", "identifier": "MIT OR Apache-2.0" },
+            "license": { "name": "Apache-2.0", "identifier": "Apache-2.0" },
         },
         "servers": [{
             "url": "https://{node}",
@@ -3891,7 +4094,6 @@ pub(super) fn document() -> Value {
         }],
         "tags": TAGS.iter().map(|(name, description)| json!({ "name": name, "description": description })).collect::<Vec<_>>(),
         "x-calimero-error-details": details_of(ERROR_DETAILS.iter().map(|(code, _)| *code)),
-        "x-calimero-sealed-refusal": { "$ref": "#/components/schemas/SealedRefusal" },
         "paths": paths,
         "components": {
             "schemas": schemas,
@@ -3983,6 +4185,7 @@ mod tests {
         ("account_proof::", include_str!("account_proof.rs")),
         ("actions::", include_str!("actions.rs")),
         ("crate::consent_page::", include_str!("../consent_page.rs")),
+        ("crate::account_page::", include_str!("../account_page.rs")),
         ("restore::", include_str!("restore.rs")),
         ("jobs::", include_str!("jobs.rs")),
         ("job_receipt::", include_str!("job_receipt.rs")),
@@ -4860,11 +5063,17 @@ mod tests {
             failure(&Status::Ok, &Value::Null, true),
             super::super::apps::init_failed("app", &app_error),
             super::super::recovery::recovery_not_ready(9),
+            super::super::recovery::change_not_ready(9),
             crate::node::upload_refusal(409, "PART_CONFLICT", "m", 1),
             crate::node::upload_refusal(409, "PART_OUT_OF_ORDER", "m", 1),
             crate::node::upload_refusal(409, "UPLOAD_INCOMPLETE", "m", 1),
             crate::node::files_unavailable(),
             crate::node::bytes_unavailable(),
+            crate::origin_proof::refusal(
+                &crate::origin_proof::Unproven::Unavailable,
+                "https://a.example",
+                "org:o",
+            ),
             ApiError::at_cap("TOO_MANY_BODIES", "m"),
             ApiError::at_cap("RATE_LIMITED", "m"),
             crate::packages::of_service(ApiError::unsupported_bundle(), "svc", false),

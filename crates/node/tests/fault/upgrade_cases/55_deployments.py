@@ -7,32 +7,15 @@ import json
 import urllib.parse
 
 import ed25519_sign
-from rv2 import b64url
-from upgrade_deep import (DeepCase, check, eq, install, kv_wasm, new_org, ops, pack, people, person, refused,
-                          signed_ops, subset)
-from upgrade_deep import not_covered
+from rv2 import b64url, items
+from upgrade_deep import (DeepCase, anyone, check, decision, eq, install, kv_component, new_org, ops,
+                          pack, people, person, refused, signed_ops, subset)
+from upgrade_deep import not_covered, until
 from upgrade_path import case
 
 USED = "com.calimero.upgrade.used-secrets"
 NOTES = "com.calimero.upgrade.uses-secrets"
 HOST = "api.example.com"
-
-
-def _leb128(n: int) -> bytes:
-    out = bytearray()
-    while True:
-        b, n = n & 0x7F, n >> 7
-        out.append(b | (0x80 if n else 0))
-        if not n:
-            return bytes(out)
-
-
-def _component(w, name: str) -> bytes:
-    """The kv dev component with a custom section naming it: a hash of its own, as
-    scripts/upgrade-dev-bundle.py makes one per package."""
-    section = b"calimero-upgrade-deep"
-    body = _leb128(len(section)) + section + name.encode()
-    return kv_wasm(w).read_bytes() + b"\x00" + _leb128(len(body)) + body
 
 
 @case
@@ -48,12 +31,12 @@ class DeploymentUsedSecrets(DeepCase):
 
     def populate(self, w):
         dex = person(w, "dex")
-        used = pack(dex, w, USED, "1.0.0", _component(w, "used-secrets"), {
+        used = pack(dex, w, USED, "1.0.0", kv_component(w, "used-secrets"), {
             "outbound": [f"https://{HOST}/"],
             "secrets": {"NEAR_AI_API_KEY": {"host": HOST, "paths": ["/"], "header": "authorization",
                                             "format": "Bearer {}", "required": True}},
         })
-        notes = pack(dex, w, NOTES, "1.0.0", _component(w, "uses-secrets"), {
+        notes = pack(dex, w, NOTES, "1.0.0", kv_component(w, "uses-secrets"), {
             "uses": {"inference": {"package": USED, "range": "^1", "version": "1.0.0"}},
         })
         for mpk in (used, notes):
@@ -173,6 +156,121 @@ class DeploymentOfferUpgrades(DeepCase):
         cato.raw("post", f"apps/{early}/upgrade", {})
         s["running"]["early"] = "1.2.0"
         self.check(w, s)
+
+
+QUOTA_FILE_BYTES = 4096
+
+
+def _held(p, payer):
+    """The file bytes `p`'s `GET /auth/usage` shows under `payer` (an organization, or `account:<id>`)."""
+    return int(p.get("auth/usage").get("fileBytes", {}).get(payer, 0))
+
+
+@case
+class DeploymentQuotaPayer(DeepCase):
+    name = "deployment-quota-payer"
+    area = "Deployments"
+    since = "1.0.0-rc.42"
+    seeds = ("a deployment offering a release, a customer organization's instance from it, and a file the instance "
+             "keeps (`putBody`), seeded on the old release, where the file bytes count against the customer's "
+             "organization")
+    verifies = ("the file bytes held in all (customer plus developer) stay the file's size across the roll; once the "
+                "cluster version 1.0.2 is logged the customer's organization holds none and the developer's account "
+                "holds them, the developer's override refuses one more byte of the instance (`429 QUOTA_EXCEEDED`) "
+                "while the customer's own quota is far from reached, and the override is put back")
+
+    def populate(self, w):
+        dev, cus = people(w, "quota-dev", "quota-cust")
+        install(dev, w, "kv-o-1.0.0.mpk")
+        d = dev.raw("post", "deployments", {"name": "quota-labs", "owner": {"account": dev.id}})["id"]
+        dev.raw("post", f"deployments/{d}/apps", {"app": "kv", "package": OFFERED, "version": "1.0.0"})
+        org = new_org(cus, "Quota Customer Org")
+        app = cus.raw("post", "apps", {"name": "quota-1", "deployment": d, "package": OFFERED, "org": org})["appId"]
+        cus.a.put_file(app, b"q" * QUOTA_FILE_BYTES)
+        return {"app": app, "org": org, "payer": f"account:{dev.id}"}
+
+    def check(self, w, s):
+        dev, cus = people(w, "quota-dev", "quota-cust")
+        # Two requests, which may reach replicas that applied the version's crossing at different times.
+        until("the instance's file bytes, whoever they count against",
+              lambda: eq(_held(cus, s["org"]) + _held(dev, s["payer"]), QUOTA_FILE_BYTES, "the file bytes held"))
+
+    def exercise(self, w, s):
+        dev, cus = people(w, "quota-dev", "quota-cust")
+
+        def developer_pays():
+            eq((_held(cus, s["org"]), _held(dev, s["payer"])), (0, QUOTA_FILE_BYTES), "who holds the file bytes")
+
+        until("the logged cluster version counts the instance against its developer", developer_pays, timeout=120)
+        signed_ops(w, "POST", "ops/quotas", {"org": s["payer"], "maxFileBytes": QUOTA_FILE_BYTES})
+        try:
+            refused("QUOTA_EXCEEDED", lambda: cus.a.put_file(s["app"], b"y"),
+                    "one more byte of the instance, past the developer's override")
+        finally:
+            signed_ops(w, "POST", "ops/quotas", {"org": s["payer"], "maxFileBytes": None})
+        developer_pays()
+
+
+def _cap(w, d, cap):
+    """The operator sets deployment `d`'s instance cap; answers what it reads back."""
+    return signed_ops(w, "PUT", f"ops/deployments/{d}/instance-cap", cap)
+
+
+def _orgs(p):
+    return sorted(o.get("orgId") for o in p.get("auth/me").get("orgs", []))
+
+
+@case
+class DeploymentInstanceCap(DeepCase):
+    name = "deployment-instance-cap"
+    area = "Deployments"
+    since = "1.0.0-rc.47"
+    seeds = ("a deployment offering a release, a customer's instance from it, and the operator's cap on the "
+             "deployment's instances (`PUT /ops/deployments/{id}/instance-cap`: a total of that one instance and "
+             "a rate per minute); each install under a cap holds its place on root first (`ReserveInstance`)")
+    verifies = ("the cap and the instances counted as the operator reads them, an instance and the place its install "
+                "held counted once; an install past the total is refused `429 QUOTA_EXCEEDED` and makes no "
+                "organization, into a named one or a new one; raised by one on the new release, the next install is "
+                "made, and the cap is taken off")
+
+    def populate(self, w):
+        dev, cus = people(w, "cap-dev", "cap-cust")
+        install(dev, w, "kv-o-1.0.0.mpk")
+        d = dev.raw("post", "deployments", {"name": "cap-labs", "owner": {"account": dev.id}})["id"]
+        dev.raw("post", f"deployments/{d}/apps", {"app": "kv", "package": OFFERED, "version": "1.0.0"})
+        org = new_org(cus, "Capped Customer Org")
+        cus.raw("post", "apps", {"name": "capped-1", "deployment": d, "package": OFFERED, "org": org})
+        # Once the logged cluster version brings it (`409 FEATURE_NOT_ACTIVE` before).
+        until("the cluster version brings instance caps",
+              lambda: _cap(w, d, {"total": 1, "perMinute": 60}), timeout=120)
+        return {"deployment": d, "org": org, "total": 1}
+
+    def check(self, w, s):
+        cus = person(w, "cap-cust")
+        d = s["deployment"]
+        read = ops(w, "GET", f"ops/deployments/{d}/instance-cap")
+        eq(read.get("cap"), {"total": s["total"], "perMinute": 60}, "the deployment's cap")
+        eq(read.get("instances"), s["total"], "the instances made from it")
+        orgs = _orgs(cus)
+        refused("QUOTA_EXCEEDED", lambda: cus.raw("post", "apps", {"name": "past-cap", "deployment": d,
+                                                                   "package": OFFERED, "org": s["org"]}),
+                "an install past the deployment's total")
+        refused("QUOTA_EXCEEDED", lambda: cus.raw("post", "apps", {"name": "past-cap", "deployment": d,
+                                                                   "package": OFFERED,
+                                                                   "newOrg": {"name": "Past Cap"}}),
+                "an install past the deployment's total into a new organization")
+        eq(_orgs(cus), orgs, "the customer's organizations after the refused installs")
+
+    def exercise(self, w, s):
+        cus = person(w, "cap-cust")
+        d = s["deployment"]
+        s["total"] += 1
+        _cap(w, d, {"total": s["total"], "perMinute": 60})
+        cus.raw("post", "apps", {"name": f"capped-{s['total']}", "deployment": d, "package": OFFERED,
+                                 "org": s["org"]})
+        self.check(w, s)
+        eq(_cap(w, d, {}).get("cap"), {}, "the cap taken off")
+        _cap(w, d, {"total": s["total"], "perMinute": 60})
 
 
 @case
@@ -321,7 +419,7 @@ class DeploymentTransfer(DeepCase):
         refused("FORBIDDEN", lambda: tilda.raw("post", f"deployments/{d}/apps",
                                               {"app": "kv", "package": OFFERED, "version": "1.0.0"}, approve=False),
                 "the previous owner offering in it")
-        eq([x.get("id") for x in ursa.get("deployments").get("deployments", [])], [d], "the receiver manages it")
+        eq([x.get("id") for x in items(ursa.get("deployments"), "deployments")], [d], "the receiver manages it")
 
     def exercise(self, w, s):
         tilda, ursa = people(w, "tilda", "ursa")
@@ -339,7 +437,9 @@ class DeploymentTransfer(DeepCase):
 def _grants(w, node=None):
     """`GET /deployers` as the operator, each grant without its time of granting."""
     got = ops(w, "GET", "deployers", node=node)
-    got["grants"] = sorted(({k: g.get(k) for k in ("key", "deployer", "until", "grantedBy")} for g in got["grants"]),
+    rows = items(got, "grants")
+    got = {k: v for k, v in got.items() if k not in ("grants", "items", "next")}
+    got["grants"] = sorted(({k: g.get(k) for k in ("key", "deployer", "until", "grantedBy")} for g in rows),
                            key=lambda g: g["key"])
     return got
 
@@ -391,6 +491,56 @@ class DeployerGrants(DeepCase):
         self.check(w, s)
 
 
+# What a sign-up beginning through a deployment gets, by the deployment's sign-up policy.
+SIGN_UP_THROUGH = {"open": "ok", "none": "SIGN_UP_REFUSED"}
+
+
+@case
+class DeploymentSignUp(DeepCase):
+    name = "deployment-sign-up"
+    area = "Deployments"
+    since = "1.0.0-rc.47"
+    seeds = ("a deployment whose managers set its sign-up (`PUT /deployments/{id}/sign-up`): `none`, 5 a minute on "
+             "each node, 50 in all")
+    verifies = ("the setting as its manager lists it (`signUp`, `signedUp`) and its policy as anyone reads it; on every "
+                "node a sign-up beginning through it (`register/begin { deployment }`) is refused `SIGN_UP_REFUSED`, "
+                "and an outsider is refused the change; on the new release it is set `open` (a sign-up through it "
+                "begins)")
+
+    def _set(self, w, s, policy):
+        dev = person(w, "signup-dev")
+        body = {"policy": policy, "perMinute": 5, "total": 50}
+        got = dev.raw("put", f"deployments/{s['deployment']}/sign-up", body)
+        eq(got.get("signUp"), body, "the setting the log answered")
+        s["policy"] = policy
+
+    def populate(self, w):
+        dev = person(w, "signup-dev")
+        d = dev.raw("post", "deployments", {"name": "signup-labs", "owner": {"account": dev.id}})["id"]
+        s = {"deployment": d}
+        self._set(w, s, "none")
+        return s
+
+    def check(self, w, s):
+        dev, out = people(w, "signup-dev", "signup-out")
+        d = s["deployment"]
+        mine = [x for x in items(dev.get("deployments"), "deployments") if x.get("id") == d]
+        eq(len(mine), 1, "the deployment its manager lists")
+        eq(mine[0].get("signUp"), {"policy": s["policy"], "perMinute": 5, "total": 50}, "its sign-up setting")
+        eq(mine[0].get("signedUp"), 0, "the accounts made through it")
+        eq(out.get(f"deployments/{d}").get("signUp"), s["policy"], "its policy as anyone reads it")
+        for node in w.members():
+            got = decision(lambda: anyone(w, "POST", "auth/passkey/register/begin",
+                                          {"name": "deep", "deployment": d}, node=node))
+            eq(got, SIGN_UP_THROUGH[s["policy"]], f"a sign-up beginning through it on node {node}")
+        refused(("FORBIDDEN",), lambda: out.raw("put", f"deployments/{d}/sign-up", {"policy": "open"}),
+                "an outsider sets the deployment's sign-up")
+
+    def exercise(self, w, s):
+        self._set(w, s, "open")
+        self.check(w, s)
+
+
 # What no case in this file seeds yet, and why (the matrix lists it as not covered).
 
 not_covered("Deployments", "A deployment's customer accepting its offer on the consent page",
@@ -407,3 +557,21 @@ not_covered("Deployments", "A customer's instance outside every deployment on a 
             "`on_a_granted_cluster_a_customer_creates_only_from_an_offer` (`deployments.rs`) and "
             "`system::tests::deployments::on_a_granted_cluster_an_instance_outside_every_deployment_is_a_deployers` and "
             "`..._keeps_out_of_a_deployers_package` cover it on one build")
+
+not_covered("Deployments", ("An account made through a deployment (`register/finish { deployment }`, the account's "
+                            "`deployment` and the deployment's `signedUp`), its allowance a minute and its total "
+                            "(`429 QUOTA_EXCEEDED`), the cluster's `deployments` sign-up policy, and the refusal of a "
+                            "deployment that does not offer the app of the sign-up's page"),
+            "the finish carries a WebAuthn registration made by a new P-256 passkey, which the suite's standard-library "
+            "Python cannot make, and meroctl's `login --dev-passkey` names no deployment; the cluster's policy is one "
+            "every case shares, so switching it would refuse every other case's sign-ups. "
+            "`a_deployment_admits_only_the_sign_ups_its_setting_allows`, "
+            "`a_sign_up_names_only_a_deployment_that_offers_its_pages_app` (`tests/it/deployments.rs`) and "
+            "`system::tests::sign_up` cover them on one build")
+not_covered("Deployments", "A deployment's sign-up gate (`PUT /deployments/{id}/gate`, `SetDeploymentGate`, its "
+            "`deployment_gates` row) and the admission a sign-up on the node's account page passes before its passkey",
+            "the command is gated at cluster version 1.0.2, which the release in `.github/upgrade-from` cannot log, so "
+            "nothing populated there can carry the row across; the admission itself lives in one node's memory with its "
+            "account request for minutes and is never stored. "
+            "`a_deployments_managers_name_its_sign_up_gate` (control plane) and "
+            "`a_deployments_gate_admits_a_sign_up_before_its_passkey` (`consent_page/account_page.rs`) cover it on one build")

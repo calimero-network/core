@@ -12,7 +12,6 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
-use std::ops::Bound;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -84,9 +83,15 @@ mod actions;
 mod approvals;
 pub(crate) mod apps;
 mod auth;
+pub(crate) use auth::{
+    account_name_fits, account_page_add_passkey_begin, account_page_add_passkey_finish,
+    account_page_login_begin, account_page_login_finish, account_page_manage_begin,
+    account_page_manage_finish, account_page_register_begin, account_page_register_finish,
+    refuse_sign_up, remove_passkey, PageBinding,
+};
 pub use auth::{MAX_ACCOUNT_NAME_CHARS, MAX_PASSKEY_CEREMONY_BYTES};
 pub(crate) mod app_export;
-pub(crate) use app_export::clear_leftovers;
+pub(crate) use app_export::{clear_leftovers, export_app_as};
 mod backup_keys;
 mod bytes_egress;
 mod call_body;
@@ -118,6 +123,7 @@ pub(crate) use public_links::{
     revoke_public_link, PublicLinkBody,
 };
 mod recovery;
+pub(crate) use recovery::set_recovery_code;
 pub(crate) mod relay;
 mod restore;
 mod sign_up;
@@ -134,6 +140,7 @@ pub(crate) use approvals::{
 };
 // `POST /apps/{app}/egress`, routed beside its `GET` in `upgrades::routes`.
 use approvals::app_set_egress;
+pub(crate) use apps::judge_adds;
 pub(crate) use exports::ExportLimits;
 pub(crate) use internal::peer;
 pub(crate) use limits::ApiLimits;
@@ -147,8 +154,8 @@ pub(crate) use sign_up::SignUpLimit;
 pub use sign_up::SIGN_UPS_PER_MINUTE;
 pub(crate) use update_policies::{approve_upgrade, approver_of, set_upgrade_policy};
 pub(crate) use upgrades::{
-    move_class, refuse_stalled, unit_plan, update_view, upgrade_app, upgrade_refusal, upgrade_unit,
-    UpgradeBody,
+    adds_to, move_class, refuse_stalled, unit_plan, update_view, upgrade_app, upgrade_refusal,
+    upgrade_unit, UpgradeBody,
 };
 // The request bodies the OpenAPI registry names as `super::<Body>`.
 #[cfg(test)]
@@ -159,28 +166,31 @@ use {
         TransferBody,
     },
     auth::{
-        ActivityQuery, AddPasskeyFinish, AliasBody, ApiKeyBody, AssertionBody, LoginBegin,
-        PasskeyLabelBody, RefreshBody, RegisterBegin, RegisterFinish,
+        AddPasskeyFinish, AliasBody, ApiKeyBody, AssertionBody, LoginBegin, PasskeyLabelBody,
+        RefreshBody, RegisterBegin, RegisterFinish,
     },
     backup_keys::{BackupKeyBody, OpsBackupKeyBody},
-    calls::{EventsQuery, IntentBody, MethodBody, PresenceBody, RunsQuery, ViewBody},
+    calls::{EventsQuery, IntentBody, MethodBody, PresenceBody, ViewBody},
     deployments::{
-        ClusterOwnerBody, DeployerBody, DeploymentBody, DeploymentSecretBody,
-        DeploymentTransferBody, OfferBody,
+        ClusterOwnerBody, DeployerBody, DeploymentBody, DeploymentGateBody, DeploymentSecretBody,
+        DeploymentSignUpBody, DeploymentTransferBody, OfferBody,
     },
     ops::{
         BackupQuery, NodeBody, OperatorSecretBody, OperatorSecretChange, PoolsBody, PricesBody,
         ReplicaBody,
     },
     orgs::{
-        AllAppsBody, MemberBody, MembersQuery, OrgBody, OrgQuery, OrgSettingsBody, RenameOrgBody,
+        AllAppsBody, MemberBody, MembersQuery, OrgBody, OrgSettingsBody, RenameOrgBody,
         ScopeAppsBody, TeamBody, TeamDeleteBody, TeamIdsBody, TeamMemberBody, TeamRowsBody,
         TeamUpdateBody,
     },
     packages::{AccountInstallBody, InstallBody, PublisherBody, UploadQuery},
-    recovery::{RecoveryBegin, RecoveryFinish, RecoveryKeyBody, RecoveryStart, RecoveryStartBody},
+    recovery::{
+        ChangeBody, ChangeFinishBody, RecoveryBegin, RecoveryFinish, RecoveryKeyBody,
+        RecoveryStart, RecoveryStartBody,
+    },
     sign_up::{OpsSignUpInviteBody, SignUpBody, SignUpInviteBody},
-    update_policies::{UpdatesQuery, UpgradeApprovalBody, UpgradePolicyBody},
+    update_policies::{UpgradeApprovalBody, UpgradePolicyBody},
     upgrades::{OpsUpgradeBody, OrgUpgradeBody, PublisherUpgradeBody},
 };
 
@@ -662,6 +672,12 @@ async fn take_pending(node: &Node, id: &str) -> Result<Pending, ApiError> {
     Ok(p)
 }
 
+/// Forget ceremony `id` if this node holds it: one an account page began and then superseded,
+/// so a page holds one ceremony at a time ([`crate::account_page`]).
+pub(crate) fn drop_pending(node: &Node, id: &str) {
+    let _gone = take_local(node, id);
+}
+
 fn take_local(node: &Node, id: &str) -> Result<Pending, ApiError> {
     node.challenges
         .lock()
@@ -684,6 +700,8 @@ pub(crate) struct AppOrigin {
     pub(crate) registration: String,
     /// The site a passkey made here is held to ([`crate::types::Account::passkey_sites`]).
     pub(crate) site: String,
+    /// The names the site had under the keys its package was handed over from.
+    pub(crate) earlier_sites: Vec<String>,
 }
 
 impl AppOrigin {
@@ -700,11 +718,16 @@ pub(crate) fn app_origin(node: &Node, origin: &str) -> Option<AppOrigin> {
     // One snapshot: the host's unit and the name of its site read together.
     let served = node.sys(|s| {
         let site = node.app_origin_site_in(s, origin)?;
-        Some((s.served_site(&site), site.package))
+        Some((
+            s.served_site(&site),
+            s.served_sites_before(&site),
+            site.package,
+        ))
     });
-    if let Some((site, package)) = served {
+    if let Some((site, earlier_sites, package)) = served {
         return Some(AppOrigin {
             site: site?,
+            earlier_sites,
             package,
             origin: origin.to_owned(),
             rp_id: None,
@@ -717,6 +740,7 @@ pub(crate) fn app_origin(node: &Node, origin: &str) -> Option<AppOrigin> {
     }
     Some(AppOrigin {
         site: crate::origins::origin_site(origin, &held.registration),
+        earlier_sites: Vec::new(),
         package: held.package,
         origin: origin.to_owned(),
         rp_id: Some(held.rp_id),
@@ -749,11 +773,20 @@ async fn claimed_app(node: &Node, client_data_json: &str) -> Option<AppOrigin> {
     app_origin(node, &origin)
 }
 
+/// Why a passkey held to an app's site approves nothing on the cluster's own pages
+/// ([Accounts made on the account page](https://calimero-network.github.io/core/protocol/identities/#accounts-made-on-the-account-page)).
+const SITE_PASSKEY_ON_THE_CLUSTER: &str = "this passkey was made inside an app and answers only there; \
+     go back to the app, sign in the way you did before and add a Calimero passkey from there, then try again";
+/// The `details.reason` of that refusal, which a page reads to send the person back to the app.
+const SITE_PASSKEY_REASON: &str = "SITE_PASSKEY";
+
 /// Whether a passkey registered on `site` (none: the cluster's) answers a ceremony on `app`: a
 /// site's on its own site alone, whose code may hold its key; the cluster's off registered origins.
 fn site_admits(site: Option<&str>, app: Option<&AppOrigin>) -> bool {
     match site {
-        Some(site) => app.is_some_and(|a| a.site == site),
+        Some(site) => {
+            app.is_some_and(|a| a.site == site || a.earlier_sites.iter().any(|e| e == site))
+        }
         None => app.is_none_or(|a| a.rp_id.is_none()),
     }
 }
@@ -1820,6 +1853,7 @@ async fn attestation(
         kms,
         job_key: None,
         cluster_identity: orchestrator.then(|| hex::encode(node.cluster_identity())),
+        slots: None,
         interval,
         scratch: None,
     };
@@ -1864,9 +1898,15 @@ async fn check_assertion_for(
         ));
     }
     if !site_admits(site.as_deref(), app.as_ref()) {
-        return Err(ApiError::unauthenticated(
-            "this passkey was registered for another site",
-        ));
+        // On the cluster's own pages (the consent page, the account page): an account made
+        // inside an app holds only that app's passkey, and needs an account passkey here.
+        let message = if app.is_none() {
+            SITE_PASSKEY_ON_THE_CLUSTER
+        } else {
+            "this passkey was registered for another site"
+        };
+        return Err(ApiError::unauthenticated(message)
+            .with_details(json!({ "reason": SITE_PASSKEY_REASON })));
     }
     let rp = rp_with(base, app.as_ref());
     let count = verify_assertion(&rp, challenge, &cred, assertion).map_err(|e| match e {
@@ -2348,7 +2388,7 @@ async fn step_up(
         // The session was good: the approval was not. A `401` would be taken
         // for an expired session and the spent challenge sent again.
         if e.code == "UNAUTHENTICATED" {
-            ApiError::new(403, "ASSERTION_REFUSED", &e.message)
+            ApiError::new(403, "ASSERTION_REFUSED", &e.message).with_details(*e.details)
         } else {
             e
         }
@@ -2367,7 +2407,7 @@ async fn step_up(
         },
         assertion: confirm.assertion,
         // When it was given: the account's activity entry for it.
-        at: now_secs(),
+        at: command_time(node),
     };
     Ok(Consented {
         consent: consent_value(&consent)?,
@@ -2552,9 +2592,9 @@ async fn org_consent(
 
 // ---------------------------------------------------------------- recovery
 
-/// The time a recovery command carries: this node's clock (moved only by
-/// tests, `Node::advance_clock`), stamped once and replicated with it.
-fn recovery_now(node: &Node) -> u64 {
+/// The single source of a logged command's time: this node's clock (tests move it with
+/// `Node::advance_clock`), stamped once and replicated with the command.
+pub(crate) fn command_time(node: &Node) -> u64 {
     node.app_clock().now_ms() / 1000
 }
 
@@ -2956,28 +2996,33 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
 /// its release; one that does not answer by then is listed with none.
 pub(crate) const PLACEMENT_RELEASE_WAIT: Duration = Duration::from_secs(2);
 
-/// A page of a report (`ops/apps`, `ops/orgs`, `orgs/{org}/apps`,
-/// `auth/apps`): the entries after the id `after`, at most `limit` of them
-/// (default and most: [`MAX_REPORT_PAGE`]).
+/// A page of a list: the items after `cursor` (opaque, from the last page's `next`), at most
+/// `limit` of them (default and most: [`MAX_REPORT_PAGE`]). Every list route takes it
+/// ([Pagination](https://calimero-network.github.io/core/operate/api-reference/#pagination)).
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PageQuery {
     #[serde(default)]
-    after: Option<String>,
+    cursor: Option<String>,
     #[serde(default)]
-    limit: Option<usize>,
+    limit: Option<String>,
 }
 
 impl PageQuery {
     fn limit(&self) -> Result<usize, ApiError> {
-        match self.limit {
+        match self.limit.as_deref().map(str::parse::<usize>) {
             None => Ok(MAX_REPORT_PAGE),
-            Some(n) if (1..=MAX_REPORT_PAGE).contains(&n) => Ok(n),
+            Some(Ok(n)) if (1..=MAX_REPORT_PAGE).contains(&n) => Ok(n),
             Some(_) => Err(ApiError::bad_request(
                 "BAD_LIMIT",
                 &format!("limit is 1 to {MAX_REPORT_PAGE}"),
             )),
         }
+    }
+
+    /// The key the cursor resumes after.
+    fn after(&self) -> Result<Option<String>, ApiError> {
+        self.cursor.as_deref().map(report::key_of).transpose()
     }
 }
 
@@ -3040,7 +3085,7 @@ async fn scope_report(
     p: &Principal,
     account: &str,
     org: Option<&str>,
-    q: &PageQuery,
+    after: Option<&str>,
     limit: usize,
 ) -> AppsReport {
     // A peer is attested once and its release kept (`Node::release_of_node`),
@@ -3083,7 +3128,7 @@ async fn scope_report(
                 && p.origin_admits(s, Some(&a.app_id))
                 && key_apps.is_none_or(|apps| apps.contains(&a.app_id))
         };
-        let (page, next) = report::page(s, q.after.as_deref(), limit, keep);
+        let (page, next) = report::page(s, after, limit, keep);
         let apps: Vec<Value> = page
             .into_iter()
             .map(|a| report::app_json(s, a, &releases, &runtimes, Reader::Account(account)))
@@ -3109,11 +3154,11 @@ async fn scope_report(
             governance: s.governance(),
             approved_releases: report::approved_releases(approved),
             cluster_releases: report::cluster_releases(&releases, approved),
-            apps,
+            items: apps,
             next,
         }
     });
-    with_last_writes(node, &mut out.apps).await;
+    with_last_writes(node, &mut out.items).await;
     out
 }
 
@@ -3126,7 +3171,7 @@ pub(crate) struct AppsReport {
     governance: crate::system::Governance,
     approved_releases: Option<Vec<String>>,
     cluster_releases: Vec<report::ClusterRelease>,
-    apps: Vec<Value>,
+    items: Vec<Value>,
     next: Option<String>,
 }
 
@@ -3357,6 +3402,7 @@ pub fn router(node: Arc<Node>) -> Router {
             "/package-origins/{package}",
             get(origins::list).post(origins::add).delete(origins::remove),
         )
+        .route("/account/requests", post(crate::account_page::create))
         .route("/consent/requests", post(crate::consent_page::create))
         .route("/consent/{request}/result", get(crate::consent_page::result))
         .route(
@@ -3588,6 +3634,19 @@ mod tests {
         MAX_CHALLENGES_PER_ACCOUNT, MAX_PENDING_CHALLENGES, MAX_UNKNOWN_API_KEYS,
     };
 
+    #[test]
+    fn any_limit_that_is_not_one_to_the_most_is_bad_limit() {
+        for bad in ["abc", "-1", "0", "101", "1.5", ""] {
+            let uri: axum::http::Uri = format!("/x?limit={bad}").parse().unwrap();
+            let q = axum::extract::Query::<super::PageQuery>::try_from_uri(&uri)
+                .unwrap_or_else(|e| panic!("limit={bad:?} is refused as {e}, not BAD_LIMIT"));
+            assert_eq!(q.limit().unwrap_err().code, "BAD_LIMIT", "limit={bad:?}");
+        }
+        let uri: axum::http::Uri = "/x?limit=100".parse().unwrap();
+        let q = axum::extract::Query::<super::PageQuery>::try_from_uri(&uri).unwrap();
+        assert_eq!(q.limit().unwrap(), 100);
+    }
+
     /// A site's passkey answers on its own frontend alone; one made elsewhere (the cluster's, or
     /// A site's passkey answers on its own site alone; the cluster's anywhere but a registered
     /// origin, whose rp-id is its own.
@@ -3599,6 +3658,7 @@ mod tests {
             rp_id: rp_id.map(Into::into),
             registration: "r".into(),
             site: site.into(),
+            earlier_sites: Vec::new(),
         };
         let mine = at("deployment:d:1:p:s", None);
         assert!(site_admits(Some("deployment:d:1:p:s"), Some(&mine)));
@@ -3610,6 +3670,48 @@ mod tests {
         assert!(!site_admits(
             None,
             Some(&at("origin:r:https://a.example.com", Some("a.example.com")))
+        ));
+    }
+
+    /// A passkey made on a package's host before a handover answers on the same host after it:
+    /// the site it was made for is one the package had under a key that handed it on.
+    #[test]
+    fn a_passkey_made_before_a_handover_answers_on_the_same_site() {
+        let key = |n: u8| {
+            let k = ed25519_dalek::SigningKey::from_bytes(&[n; 32]);
+            calimero_bundle::derive_signer_id_did_key(&k.verifying_key().to_bytes())
+        };
+        let mut s = SystemState::default();
+        let record = serde_json::from_value(serde_json::json!({
+            "name": "p", "signerId": key(2), "owner": "a", "versions": {},
+            "previousSigners": [key(1)], "handovers": 1 }))
+        .unwrap();
+        let _prev = s.packages.records.insert("p".into(), record);
+        let site = crate::app_host::Site {
+            package: "p".into(),
+            deployment: None,
+        };
+        let before = format!("package:p:{}", key(1));
+        let now = AppOrigin {
+            package: "p".into(),
+            origin: "https://p.example.com".into(),
+            rp_id: None,
+            registration: String::new(),
+            site: s.served_site(&site).unwrap(),
+            earlier_sites: s.served_sites_before(&site),
+        };
+        assert!(site_admits(Some(&before), Some(&now)));
+        assert!(site_admits(
+            Some(&format!("package:p:{}", key(2))),
+            Some(&now)
+        ));
+        assert!(!site_admits(
+            Some(&format!("package:p:{}", key(3))),
+            Some(&now)
+        ));
+        assert!(!site_admits(
+            Some(&format!("package:q:{}", key(1))),
+            Some(&now)
         ));
     }
 

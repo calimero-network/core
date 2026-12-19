@@ -19,6 +19,8 @@ def _get_kwargs(
     org: str,
     *,
     detail: Union[Unset, OrgMembersDetail] = UNSET,
+    cursor: Union[Unset, str] = UNSET,
+    limit: Union[Unset, int] = UNSET,
 ) -> dict[str, Any]:
 
     params: dict[str, Any] = {}
@@ -28,6 +30,10 @@ def _get_kwargs(
         json_detail = detail.value
 
     params["detail"] = json_detail
+
+    params["cursor"] = cursor
+
+    params["limit"] = limit
 
     params = {k: v for k, v in params.items() if v is not UNSET and v is not None}
 
@@ -97,6 +103,8 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
     detail: Union[Unset, OrgMembersDetail] = UNSET,
+    cursor: Union[Unset, str] = UNSET,
+    limit: Union[Unset, int] = UNSET,
 ) -> Response[Union[Error, MemberSecurityList]]:
     r"""Members' lockout risk
 
@@ -109,6 +117,8 @@ def sync_detailed(
     Args:
         org (str):
         detail (Union[Unset, OrgMembersDetail]):
+        cursor (Union[Unset, str]):
+        limit (Union[Unset, int]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -121,6 +131,8 @@ def sync_detailed(
     kwargs = _get_kwargs(
         org=org,
         detail=detail,
+        cursor=cursor,
+        limit=limit,
     )
 
     response = client.get_httpx_client().request(
@@ -135,6 +147,8 @@ def sync(
     *,
     client: AuthenticatedClient,
     detail: Union[Unset, OrgMembersDetail] = UNSET,
+    cursor: Union[Unset, str] = UNSET,
+    limit: Union[Unset, int] = UNSET,
 ) -> Optional[Union[Error, MemberSecurityList]]:
     r"""Members' lockout risk
 
@@ -147,6 +161,8 @@ def sync(
     Args:
         org (str):
         detail (Union[Unset, OrgMembersDetail]):
+        cursor (Union[Unset, str]):
+        limit (Union[Unset, int]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -160,6 +176,8 @@ def sync(
         org=org,
         client=client,
         detail=detail,
+        cursor=cursor,
+        limit=limit,
     ).parsed
 
 
@@ -168,6 +186,8 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
     detail: Union[Unset, OrgMembersDetail] = UNSET,
+    cursor: Union[Unset, str] = UNSET,
+    limit: Union[Unset, int] = UNSET,
 ) -> Response[Union[Error, MemberSecurityList]]:
     r"""Members' lockout risk
 
@@ -180,6 +200,8 @@ async def asyncio_detailed(
     Args:
         org (str):
         detail (Union[Unset, OrgMembersDetail]):
+        cursor (Union[Unset, str]):
+        limit (Union[Unset, int]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -192,6 +214,8 @@ async def asyncio_detailed(
     kwargs = _get_kwargs(
         org=org,
         detail=detail,
+        cursor=cursor,
+        limit=limit,
     )
 
     response = await client.get_async_httpx_client().request(**kwargs)
@@ -204,6 +228,8 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
     detail: Union[Unset, OrgMembersDetail] = UNSET,
+    cursor: Union[Unset, str] = UNSET,
+    limit: Union[Unset, int] = UNSET,
 ) -> Optional[Union[Error, MemberSecurityList]]:
     r"""Members' lockout risk
 
@@ -216,6 +242,8 @@ async def asyncio(
     Args:
         org (str):
         detail (Union[Unset, OrgMembersDetail]):
+        cursor (Union[Unset, str]):
+        limit (Union[Unset, int]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -230,5 +258,7 @@ async def asyncio(
             org=org,
             client=client,
             detail=detail,
+            cursor=cursor,
+            limit=limit,
         )
     ).parsed

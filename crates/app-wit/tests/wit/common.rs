@@ -3,7 +3,9 @@
 use std::collections::BTreeSet;
 
 use calimero_app_wit::{VERSION, WIT_DIR};
-use wit_parser::{Function, InterfaceId, PackageId, Resolve, World, WorldItem};
+use wit_parser::{
+    Function, InterfaceId, PackageId, Resolve, Type, TypeDefKind, TypeId, World, WorldItem,
+};
 
 /// `crates/app-wit/wit/` parsed, with the `calimero:app` package it holds.
 pub struct Wit {
@@ -57,12 +59,50 @@ impl Wit {
         self.interface_functions(interface).contains_key(function)
     }
 
+    /// The error type of `function` of `interface`, which must answer a `result<_, E>`, with
+    /// `use` aliases followed to the type they name.
+    pub fn error_type(&self, interface: &str, function: &str) -> TypeId {
+        let f = &self.interface_functions(interface)[function];
+        let Some(Type::Id(id)) = f.result else {
+            panic!("{interface}.{function} answers no result");
+        };
+        match &self.resolve.types[self.resolved(id)].kind {
+            TypeDefKind::Result(r) if r.ok.is_none() => match r.err {
+                Some(Type::Id(err)) => self.resolved(err),
+                _ => panic!("{interface}.{function} has no named error type"),
+            },
+            other => panic!("{interface}.{function} answers {other:?}, not result<_, E>"),
+        }
+    }
+
+    fn resolved(&self, mut id: TypeId) -> TypeId {
+        while let TypeDefKind::Type(Type::Id(next)) = self.resolve.types[id].kind {
+            id = next;
+        }
+        id
+    }
+
     fn interface_functions(&self, interface: &str) -> &wit_parser::IndexMap<String, Function> {
         let id = self.resolve.packages[self.package]
             .interfaces
             .get(interface)
             .unwrap_or_else(|| panic!("interface {interface} is declared"));
         &self.resolve.interfaces[*id].functions
+    }
+
+    /// Every interface of the vendored package `namespace:name` (`wasi:sockets`), qualified.
+    pub fn package_interfaces(&self, namespace: &str, name: &str) -> BTreeSet<String> {
+        let (_, package) = self
+            .resolve
+            .packages
+            .iter()
+            .find(|(_, p)| p.name.namespace == namespace && p.name.name == name)
+            .unwrap_or_else(|| panic!("no package {namespace}:{name} in the wit directory"));
+        package
+            .interfaces
+            .values()
+            .map(|id| self.qualified(*id))
+            .collect()
     }
 
     /// `namespace:package/interface@version`, the spelling of the allow-lists.

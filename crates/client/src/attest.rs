@@ -74,6 +74,9 @@ pub struct AttestationDoc {
     /// The cluster identity (Ed25519, hex) a job node takes work from; the jobs quote binds it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cluster_identity: Option<String>,
+    /// The runs a job node takes at once; the jobs quote binds it ([`job_key_binding`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slots: Option<u32>,
     /// With `form=interval`, from a node that has a current interval quote:
     /// `quote` is that quote, made over [`interval_report_data`], and this
     /// signs the request's nonce under the key it binds.
@@ -86,6 +89,9 @@ pub struct AttestationDoc {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scratch: Option<String>,
 }
+
+/// Most runs a job node may report taking at once (core's `MAX_JOB_SLOTS`).
+pub const MAX_JOB_SLOTS: u32 = 64;
 
 /// A job node's runs' files are on a data disk the TD encrypts with a key from mero-kms, whose
 /// record is the attestation's `kms.disk`.
@@ -333,10 +339,11 @@ pub fn job_key_binding(
     cluster: &str,
     node: u64,
     cluster_identity: Option<&[u8; 32]>,
+    slots: u32,
 ) -> [u8; 32] {
     use sha2::Digest;
     let mut h = sha2::Sha256::new();
-    h.update(b"calimero.tee-attest.job-key.v1");
+    h.update(b"calimero.tee-attest.job-key.v2");
     h.update(transport_key);
     h.update(job_key);
     for text in [release, cluster] {
@@ -347,6 +354,7 @@ pub fn job_key_binding(
     if let Some(identity) = cluster_identity {
         h.update(identity);
     }
+    h.update(slots.to_be_bytes());
     h.finalize().into()
 }
 
@@ -539,7 +547,8 @@ pub struct Policy {
     pub app_hash: Option<[u8; 32]>,
     /// Which TD images a real quote may come from.
     pub measurements: Measurements,
-    /// Accepted TCB statuses of a real quote; empty means `UpToDate` only.
+    /// Accepted TCB statuses of a real quote, spelled as DCAP does; empty takes
+    /// the list the quote's release signs, else `UpToDate` and `OutOfDate`.
     pub allowed_tcb_statuses: Vec<String>,
     /// Trust a release's debug profiles (a debuggable image: the host can read
     /// its memory). Off unless a caller asks; they are never trusted silently.
@@ -881,6 +890,12 @@ pub async fn verify_job_key(
             .ok_or_else(|| eyre::eyre!("the attestation names no job key"))?,
     )?;
     let identity = doc.cluster_identity.as_deref().map(hex32).transpose()?;
+    let slots = doc
+        .slots
+        .ok_or_else(|| eyre::eyre!("the attestation names no slots"))?;
+    if !(1..=MAX_JOB_SLOTS).contains(&slots) {
+        eyre::bail!("the attestation names {slots} slots, not 1 to {MAX_JOB_SLOTS}");
+    }
     let mut expected = [0; 64];
     expected[..32].copy_from_slice(nonce);
     let binding = job_key_binding(
@@ -890,6 +905,7 @@ pub async fn verify_job_key(
         &doc.cluster,
         doc.node,
         identity.as_ref(),
+        slots,
     );
     expected[32..].copy_from_slice(&match doc.scratch.as_deref() {
         Some(scratch) => job_scratch_binding(&binding, scratch, doc.kms.as_ref()),
@@ -1089,13 +1105,39 @@ async fn judge(
         }
         _ => eyre::bail!("real quote refused: no measurement policy"),
     };
+    let statuses = effective_tcb_statuses(&policy.allowed_tcb_statuses, &profile)?;
     result
-        .policy_valid(&verifier_policy(&profile, &policy.allowed_tcb_statuses))
+        .policy_valid(&verifier_policy(&profile, &statuses))
         .map_err(|r| eyre::eyre!("quote refused: {r:?}"))?;
     Ok(VerifiedQuote {
         measurements: QuoteMeasurements::of(b),
         profile: matched,
     })
+}
+
+/// The TCB statuses a quote is held to: the policy's own, else the profile's
+/// signed list, else `UpToDate` and `OutOfDate` (clouds lag Intel's TCB
+/// recovery). `Revoked` is refused whatever the list says.
+fn effective_tcb_statuses(
+    policy: &[String],
+    profile: &calimero_tee_release::ProfileMeasurements,
+) -> eyre::Result<Vec<String>> {
+    if !policy.is_empty() {
+        return Ok(policy.to_vec());
+    }
+    let signed = &profile.allowed_tcb_statuses;
+    if !signed.is_empty() && !calimero_tee_release::is_accepted_tcb_list(signed) {
+        eyre::bail!(
+            "release allows TCB statuses {signed:?}; only [\"uptodate\"] or \
+             [\"uptodate\", \"outofdate\"] is accepted"
+        );
+    }
+    let outofdate = signed.is_empty() || signed.iter().any(|s| s == "outofdate");
+    let mut statuses = vec!["UpToDate".to_owned()];
+    if outofdate {
+        statuses.push("OutOfDate".to_owned());
+    }
+    Ok(statuses)
 }
 
 /// Attests a node's transport key over HTTP, for the sealed client. Asks for
@@ -1219,12 +1261,22 @@ mod tests {
             kms: None,
             job_key: None,
             cluster_identity: None,
+            slots: None,
             interval: None,
             scratch: None,
         }
     }
 
     fn mock_job_doc(transport: [u8; 32], job: [u8; 32], nonce: [u8; 32]) -> AttestationDoc {
+        mock_job_doc_with_slots(transport, job, nonce, 2)
+    }
+
+    fn mock_job_doc_with_slots(
+        transport: [u8; 32],
+        job: [u8; 32],
+        nonce: [u8; 32],
+        slots: u32,
+    ) -> AttestationDoc {
         let mut report = [0; 64];
         report[..32].copy_from_slice(&nonce);
         report[32..].copy_from_slice(&job_key_binding(
@@ -1234,6 +1286,7 @@ mod tests {
             "c",
             1,
             Some(&[4; 32]),
+            slots,
         ));
         let quote = calimero_tee_attestation::generate_mock_attestation(report).quote_bytes;
         AttestationDoc {
@@ -1241,6 +1294,7 @@ mod tests {
             transport_key: hex::encode(transport),
             job_key: Some(hex::encode(job)),
             cluster_identity: Some(hex::encode([4; 32])),
+            slots: Some(slots),
             mock: true,
             nonce: hex::encode(nonce),
             ..doc("2.4.0")
@@ -1406,6 +1460,22 @@ mod tests {
             .await
             .is_err());
         assert!(verify_job_key(&good, &[8; 32], &mock).await.is_err());
+        let swapped_slots = AttestationDoc {
+            slots: Some(64),
+            ..good.clone()
+        };
+        assert!(verify_job_key(&swapped_slots, &nonce, &mock).await.is_err());
+        for out_of_range in [0, MAX_JOB_SLOTS + 1] {
+            let bound = mock_job_doc_with_slots([1; 32], [2; 32], nonce, out_of_range);
+            let err = verify_job_key(&bound, &nonce, &mock).await.unwrap_err();
+            assert!(err.to_string().contains("not 1 to 64"), "{err}");
+        }
+        let no_slots = AttestationDoc {
+            slots: None,
+            ..good.clone()
+        };
+        let err = verify_job_key(&no_slots, &nonce, &mock).await.unwrap_err();
+        assert!(err.to_string().contains("no slots"), "{err}");
         let none = AttestationDoc {
             job_key: None,
             cluster_identity: None,
@@ -1429,6 +1499,7 @@ mod tests {
             quote: STANDARD.encode(quote),
             transport_key: hex::encode(transport),
             cluster_identity: Some(hex::encode(identity)),
+            slots: None,
             mock: true,
             nonce: hex::encode(nonce),
             ..doc("2.4.0")
@@ -1725,6 +1796,7 @@ mod tests {
             allowed_rtmr1: vec![reg('1')],
             allowed_rtmr2: vec![reg('2')],
             allowed_rtmr3: vec![reg(rtmr3)],
+            ..Default::default()
         };
         let release = calimero_tee_release::NodeRelease {
             version: "2.4.0".into(),
@@ -1821,6 +1893,11 @@ mod tests {
     }
 
     fn pinned(mrtd: &str) -> Policy {
+        pinned_listing(mrtd, &[])
+    }
+
+    /// `pinned` whose profile states `tcb` as its signed TCB list.
+    fn pinned_listing(mrtd: &str, tcb: &[&str]) -> Policy {
         let zero = "00".repeat(48);
         Policy {
             measurements: Measurements::Pinned(calimero_tee_release::ProfileMeasurements {
@@ -1829,6 +1906,7 @@ mod tests {
                 allowed_rtmr1: vec![zero.clone()],
                 allowed_rtmr2: vec![zero.clone()],
                 allowed_rtmr3: vec![zero],
+                allowed_tcb_statuses: tcb.iter().map(|s| (*s).to_owned()).collect(),
             }),
             ..Policy::default()
         }
@@ -1868,6 +1946,56 @@ mod tests {
                 err.to_string().contains("TcbEvaluationDataTooOld"),
                 "{number:?}: {err}"
             );
+        }
+    }
+
+    async fn judged(status: &str, listed: Option<&[&str]>) -> eyre::Result<VerifiedQuote> {
+        let mut result = checked_quote();
+        result.tcb_status = Some(status.into());
+        let policy = pinned_listing(&"00".repeat(48), listed.unwrap_or(&[]));
+        judge(&result, &policy, None).await
+    }
+
+    /// Peers, clients and job attestation all reach `judge`: with no list from
+    /// a release, `UpToDate` and `OutOfDate` pass and nothing else does.
+    #[tokio::test]
+    async fn a_quote_without_a_release_list_is_judged_by_the_default_list() {
+        assert!(judged("UpToDate", None).await.is_ok());
+        assert!(judged("OutOfDate", None).await.is_ok());
+        for status in ["Revoked", "SWHardeningNeeded", "ConfigurationNeeded"] {
+            let err = judged(status, None).await.unwrap_err();
+            assert!(err.to_string().contains("Tcb"), "{status}: {err}");
+        }
+    }
+
+    /// A release's signed list is the rule its verifiers hold the quote to.
+    #[tokio::test]
+    async fn a_quote_is_judged_by_the_list_its_release_signs() {
+        let both = Some(&["uptodate", "outofdate"][..]);
+        assert!(judged("OutOfDate", both).await.is_ok());
+        assert!(judged("UpToDate", both).await.is_ok());
+        let strict = Some(&["uptodate"][..]);
+        assert!(judged("UpToDate", strict).await.is_ok());
+        let err = judged("OutOfDate", strict).await.unwrap_err();
+        assert!(err.to_string().contains("TcbNotAllowed"), "{err}");
+        for listed in [both, strict, None] {
+            let err = judged("Revoked", listed).await.unwrap_err();
+            assert!(err.to_string().contains("TcbRevoked"), "{err}");
+        }
+    }
+
+    /// A list that is not `["uptodate"]` or `["uptodate","outofdate"]` admits
+    /// nothing, whatever the quote says.
+    #[tokio::test]
+    async fn a_release_list_of_another_shape_is_refused() {
+        for listed in [
+            &["outofdate"][..],
+            &["uptodate", "revoked"],
+            &["uptodate", "swhardeningneeded"],
+            &["OutOfDate", "UpToDate"],
+        ] {
+            let err = judged("UpToDate", Some(listed)).await.unwrap_err();
+            assert!(err.to_string().contains("only"), "{listed:?}: {err}");
         }
     }
 
@@ -2008,10 +2136,11 @@ mod tests {
             allowed_rtmr1: vec!["b1".into()],
             allowed_rtmr2: vec!["b2".into()],
             allowed_rtmr3: vec!["b3".into()],
+            ..Default::default()
         };
         let p = verifier_policy(&m, &[]);
         assert_eq!(p.allowed_mrtd, vec!["aa".to_owned()]);
-        assert!(p.allowed_tcb_statuses.is_empty()); // UpToDate only
+        assert!(p.allowed_tcb_statuses.is_empty()); // the caller (`judge`) decides the list
         assert!(!p.accept_mock);
         assert!(p.require_app_hash);
     }

@@ -93,6 +93,16 @@ def _parse_response(
 
         return response_422
 
+    if response.status_code == 429:
+        response_429 = Error.from_dict(response.json())
+
+        return response_429
+
+    if response.status_code == 503:
+        response_503 = Error.from_dict(response.json())
+
+        return response_503
+
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
     else:
@@ -116,23 +126,36 @@ def sync_detailed(
     client: AuthenticatedClient,
     body: AppUpgradeBody,
 ) -> Response[Union[Error, UpgradeApplied]]:
-    """Upgrade an app instance
+    r"""Upgrade an app instance
 
      To a release (`version`, of the app's own package unless `package` names another) or a `bundle`,
     code only: the state stays and is read by the new code. An owner or admin of the app's organization,
     whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with
     a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account
-    is judged the same. A refused or failed upgrade leaves the app on its release and answers `422
-    UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is
-    named: there are no migrations in this version). `error` is the app log's error value (`null` when
-    it ran), free-form: the app's own. An instance created from a deployment moves only to the release
-    its deployment offers for its package (naming no version accepts that offer): another version,
-    another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's
-    policy asks for a second approver, an update the log cannot classify (a part's release no longer
-    installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a
-    release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that
-    package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an
-    older release `409 LINEAGE_OLDER_RELEASE`, before the step-up.
+    is judged the same. Where the release uses (`mode = \"create\"`) apps the instance lacks, the
+    statement also names them (`adds`: by name, `{ package, version }`), and each is created and linked
+    first, with organization access only, then the app moves. Every one of them, and what each creates
+    in turn, is judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`;
+    `400 UNIT_TOO_DEEP`; `409 USES_NOT_INSTALLED`; placement). One whose `init` fails is deleted with
+    its link (`422 INIT_FAILED`), the app stays on its release, and a retry creates only those still
+    missing; an upgrade key creates none (`403 FORBIDDEN`), and below cluster version 1.0.2 it is `409
+    FEATURE_NOT_ACTIVE`, both before the step-up. A refused or failed upgrade leaves the app on its
+    release and answers `422 UPGRADE_FAILED` with the app log's error in `details`
+    (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error`
+    is the app log's error value (`null` when it ran), free-form: the app's own. An instance created
+    from a deployment moves only to the release its deployment offers for its package (naming no version
+    accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`,
+    before the step-up. Where the app's policy asks for a second approver, an update the log cannot
+    classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the
+    second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves
+    only to a release of that package, signed by the same publisher: another package or a `bundle` is
+    `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With
+    `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key,
+    an auto-update or a publisher) moves it to a release of another package it may use: the update is
+    red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is
+    re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster
+    version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first
+    approval names the same package and version (`POST /apps/{app}/upgrade-approvals`).
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -168,23 +191,36 @@ def sync(
     client: AuthenticatedClient,
     body: AppUpgradeBody,
 ) -> Optional[Union[Error, UpgradeApplied]]:
-    """Upgrade an app instance
+    r"""Upgrade an app instance
 
      To a release (`version`, of the app's own package unless `package` names another) or a `bundle`,
     code only: the state stays and is read by the new code. An owner or admin of the app's organization,
     whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with
     a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account
-    is judged the same. A refused or failed upgrade leaves the app on its release and answers `422
-    UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is
-    named: there are no migrations in this version). `error` is the app log's error value (`null` when
-    it ran), free-form: the app's own. An instance created from a deployment moves only to the release
-    its deployment offers for its package (naming no version accepts that offer): another version,
-    another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's
-    policy asks for a second approver, an update the log cannot classify (a part's release no longer
-    installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a
-    release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that
-    package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an
-    older release `409 LINEAGE_OLDER_RELEASE`, before the step-up.
+    is judged the same. Where the release uses (`mode = \"create\"`) apps the instance lacks, the
+    statement also names them (`adds`: by name, `{ package, version }`), and each is created and linked
+    first, with organization access only, then the app moves. Every one of them, and what each creates
+    in turn, is judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`;
+    `400 UNIT_TOO_DEEP`; `409 USES_NOT_INSTALLED`; placement). One whose `init` fails is deleted with
+    its link (`422 INIT_FAILED`), the app stays on its release, and a retry creates only those still
+    missing; an upgrade key creates none (`403 FORBIDDEN`), and below cluster version 1.0.2 it is `409
+    FEATURE_NOT_ACTIVE`, both before the step-up. A refused or failed upgrade leaves the app on its
+    release and answers `422 UPGRADE_FAILED` with the app log's error in `details`
+    (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error`
+    is the app log's error value (`null` when it ran), free-form: the app's own. An instance created
+    from a deployment moves only to the release its deployment offers for its package (naming no version
+    accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`,
+    before the step-up. Where the app's policy asks for a second approver, an update the log cannot
+    classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the
+    second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves
+    only to a release of that package, signed by the same publisher: another package or a `bundle` is
+    `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With
+    `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key,
+    an auto-update or a publisher) moves it to a release of another package it may use: the update is
+    red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is
+    re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster
+    version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first
+    approval names the same package and version (`POST /apps/{app}/upgrade-approvals`).
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -215,23 +251,36 @@ async def asyncio_detailed(
     client: AuthenticatedClient,
     body: AppUpgradeBody,
 ) -> Response[Union[Error, UpgradeApplied]]:
-    """Upgrade an app instance
+    r"""Upgrade an app instance
 
      To a release (`version`, of the app's own package unless `package` names another) or a `bundle`,
     code only: the state stays and is read by the new code. An owner or admin of the app's organization,
     whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with
     a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account
-    is judged the same. A refused or failed upgrade leaves the app on its release and answers `422
-    UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is
-    named: there are no migrations in this version). `error` is the app log's error value (`null` when
-    it ran), free-form: the app's own. An instance created from a deployment moves only to the release
-    its deployment offers for its package (naming no version accepts that offer): another version,
-    another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's
-    policy asks for a second approver, an update the log cannot classify (a part's release no longer
-    installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a
-    release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that
-    package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an
-    older release `409 LINEAGE_OLDER_RELEASE`, before the step-up.
+    is judged the same. Where the release uses (`mode = \"create\"`) apps the instance lacks, the
+    statement also names them (`adds`: by name, `{ package, version }`), and each is created and linked
+    first, with organization access only, then the app moves. Every one of them, and what each creates
+    in turn, is judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`;
+    `400 UNIT_TOO_DEEP`; `409 USES_NOT_INSTALLED`; placement). One whose `init` fails is deleted with
+    its link (`422 INIT_FAILED`), the app stays on its release, and a retry creates only those still
+    missing; an upgrade key creates none (`403 FORBIDDEN`), and below cluster version 1.0.2 it is `409
+    FEATURE_NOT_ACTIVE`, both before the step-up. A refused or failed upgrade leaves the app on its
+    release and answers `422 UPGRADE_FAILED` with the app log's error in `details`
+    (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error`
+    is the app log's error value (`null` when it ran), free-form: the app's own. An instance created
+    from a deployment moves only to the release its deployment offers for its package (naming no version
+    accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`,
+    before the step-up. Where the app's policy asks for a second approver, an update the log cannot
+    classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the
+    second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves
+    only to a release of that package, signed by the same publisher: another package or a `bundle` is
+    `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With
+    `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key,
+    an auto-update or a publisher) moves it to a release of another package it may use: the update is
+    red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is
+    re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster
+    version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first
+    approval names the same package and version (`POST /apps/{app}/upgrade-approvals`).
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -265,23 +314,36 @@ async def asyncio(
     client: AuthenticatedClient,
     body: AppUpgradeBody,
 ) -> Optional[Union[Error, UpgradeApplied]]:
-    """Upgrade an app instance
+    r"""Upgrade an app instance
 
      To a release (`version`, of the app's own package unless `package` names another) or a `bundle`,
     code only: the state stays and is read by the new code. An owner or admin of the app's organization,
     whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with
     a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account
-    is judged the same. A refused or failed upgrade leaves the app on its release and answers `422
-    UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is
-    named: there are no migrations in this version). `error` is the app log's error value (`null` when
-    it ran), free-form: the app's own. An instance created from a deployment moves only to the release
-    its deployment offers for its package (naming no version accepts that offer): another version,
-    another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's
-    policy asks for a second approver, an update the log cannot classify (a part's release no longer
-    installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a
-    release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that
-    package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an
-    older release `409 LINEAGE_OLDER_RELEASE`, before the step-up.
+    is judged the same. Where the release uses (`mode = \"create\"`) apps the instance lacks, the
+    statement also names them (`adds`: by name, `{ package, version }`), and each is created and linked
+    first, with organization access only, then the app moves. Every one of them, and what each creates
+    in turn, is judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`;
+    `400 UNIT_TOO_DEEP`; `409 USES_NOT_INSTALLED`; placement). One whose `init` fails is deleted with
+    its link (`422 INIT_FAILED`), the app stays on its release, and a retry creates only those still
+    missing; an upgrade key creates none (`403 FORBIDDEN`), and below cluster version 1.0.2 it is `409
+    FEATURE_NOT_ACTIVE`, both before the step-up. A refused or failed upgrade leaves the app on its
+    release and answers `422 UPGRADE_FAILED` with the app log's error in `details`
+    (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error`
+    is the app log's error value (`null` when it ran), free-form: the app's own. An instance created
+    from a deployment moves only to the release its deployment offers for its package (naming no version
+    accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`,
+    before the step-up. Where the app's policy asks for a second approver, an update the log cannot
+    classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the
+    second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves
+    only to a release of that package, signed by the same publisher: another package or a `bundle` is
+    `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With
+    `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key,
+    an auto-update or a publisher) moves it to a release of another package it may use: the update is
+    red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is
+    re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster
+    version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first
+    approval names the same package and version (`POST /apps/{app}/upgrade-approvals`).
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over

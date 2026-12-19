@@ -79,7 +79,7 @@ def sync_detailed(
     """One deployment
 
      As anyone may read it: its name, its owner's kind and name (`null` when unknown), and the releases
-    it offers; never its managers or customers.
+    it offers (at most `MAX_APPS_PER_DEPLOYMENT`, 64, so not paged); never its managers or customers.
 
     **Who:** signed in (a session or an API key).
 
@@ -113,7 +113,7 @@ def sync(
     """One deployment
 
      As anyone may read it: its name, its owner's kind and name (`null` when unknown), and the releases
-    it offers; never its managers or customers.
+    it offers (at most `MAX_APPS_PER_DEPLOYMENT`, 64, so not paged); never its managers or customers.
 
     **Who:** signed in (a session or an API key).
 
@@ -142,7 +142,7 @@ async def asyncio_detailed(
     """One deployment
 
      As anyone may read it: its name, its owner's kind and name (`null` when unknown), and the releases
-    it offers; never its managers or customers.
+    it offers (at most `MAX_APPS_PER_DEPLOYMENT`, 64, so not paged); never its managers or customers.
 
     **Who:** signed in (a session or an API key).
 
@@ -174,7 +174,7 @@ async def asyncio(
     """One deployment
 
      As anyone may read it: its name, its owner's kind and name (`null` when unknown), and the releases
-    it offers; never its managers or customers.
+    it offers (at most `MAX_APPS_PER_DEPLOYMENT`, 64, so not paged); never its managers or customers.
 
     **Who:** signed in (a session or an API key).
 

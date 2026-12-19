@@ -272,8 +272,18 @@ async fn a_deployments_secret_reaches_its_instances_unless_they_set_their_own() 
     answers.extend([
         alice.deployments().secrets(&d).await.map(wire).unwrap(),
         alice.deployments().get(&d).await.map(wire).unwrap(),
-        alice.deployments().list().await.map(wire).unwrap(),
-        alice.deployments().orgs(&d).await.map(wire).unwrap(),
+        alice
+            .deployments()
+            .list(None, None)
+            .await
+            .map(wire)
+            .unwrap(),
+        alice
+            .deployments()
+            .orgs(&d, None, None)
+            .await
+            .map(wire)
+            .unwrap(),
         alice.apps().secrets(&app).await.map(wire).unwrap(),
         alice.apps().get(&app).await.map(wire).unwrap(),
     ]);
@@ -339,6 +349,15 @@ async fn a_deployments_secret_reaches_its_instances_unless_they_set_their_own() 
 
 /// `wasm` with a custom section `name` holding `payload` appended: another WASM (another
 /// hash) that runs the same.
+/// What `grantee` spent, from a `GET /ops/secrets/{name}/usage` answer.
+fn grantee_usage(usage: &Value, grantee: &str) -> Value {
+    usage["items"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|r| r["grantee"] == grantee))
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
 fn with_custom_section(wasm: &[u8], name: &str, payload: &[u8]) -> Vec<u8> {
     fn leb(mut n: usize, out: &mut Vec<u8>) {
         loop {
@@ -720,6 +739,7 @@ async fn a_deployment_sets_a_secret_its_offers_use_and_their_apps_send_it() {
             app: Box::new(member),
             org: baked_org,
             unit_offer: None,
+            join: None,
         })
         .await
         .unwrap();
@@ -1027,7 +1047,7 @@ async fn an_operator_secret_needs_the_operator_and_reaches_no_instance_it_does_n
         .json(Request::new(Method::GET, "ops/secrets"))
         .await
         .unwrap();
-    assert_eq!(all["secrets"]["ECHO_KEY"], one, "{all}");
+    assert_eq!(all["items"][0], one, "{all}");
     for answer in [&set, &one, &all] {
         assert!(!answer.to_string().contains(VALUE), "{answer}");
     }
@@ -1341,7 +1361,10 @@ async fn an_operator_secret_reaches_the_instances_its_grants_name() {
         .json(Request::new(Method::GET, "ops/secrets/ECHO_KEY/grants"))
         .await
         .unwrap();
-    assert_eq!(grants, json!({ "grants": [format!("app:{app}")] }));
+    assert_eq!(
+        grants,
+        json!({ "items": [format!("app:{app}")], "next": null })
+    );
 
     // Scoped to another host than the binding's: not the run's, so the node's goes.
     let _ = put("ops/secrets/ECHO_KEY", scoped(&["other.example.com"])).await;
@@ -1681,7 +1704,7 @@ async fn an_operator_secret_stops_at_its_ceiling_for_the_grantee_that_reached_it
                 .json(Request::new(Method::GET, "ops/secrets/ECHO_KEY/usage"))
                 .await
                 .unwrap();
-            let theirs = &usage["grantees"][format!("org:{other}")];
+            let theirs = grantee_usage(&usage, &format!("org:{other}"));
             if theirs["requests"] == json!(2) {
                 Ok(usage)
             } else {
@@ -1690,7 +1713,7 @@ async fn an_operator_secret_stops_at_its_ceiling_for_the_grantee_that_reached_it
         },
     )
     .await;
-    let ours = &usage["grantees"][format!("org:{home}")];
+    let ours = grantee_usage(&usage, &format!("org:{home}"));
     assert_eq!(ours["requests"], json!(1), "{usage}");
     assert_eq!(ours["units"]["tokens_in:*"], json!(150), "{usage}");
     assert_eq!(usage["limits"], limits, "{usage}");
@@ -1829,7 +1852,7 @@ async fn an_operator_secrets_total_stops_every_grantee_once_they_reach_it_togeth
     }
 
     assert_eq!(
-        usage["grantees"][format!("org:{}", orgs[0])]["requests"],
+        grantee_usage(&usage, &format!("org:{}", orgs[0]))["requests"],
         json!(2),
         "{usage}"
     );
@@ -1997,5 +2020,5 @@ async fn an_operator_secret_granted_to_a_deployment_reaches_the_instances_made_f
         .json(Request::new(Method::GET, "ops/secrets/ECHO_KEY/grants"))
         .await
         .unwrap();
-    assert_eq!(grants, json!({ "grants": [] }));
+    assert_eq!(grants, json!({ "items": [], "next": null }));
 }

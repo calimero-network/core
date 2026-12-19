@@ -83,12 +83,14 @@ def sync_detailed(
 ) -> Response[Union[DeploymentSecrets, Error]]:
     """A deployment's secrets
 
-     For its managers, on fresh state: every secret a release the deployment offers declares, or a
-    release one of those references (`uses`, for the apps it creates), and every one it holds a value
-    of. Each row names the deployment's apps whose release declares it or references one that does
-    (`apps`, empty when none does any more: the value is kept, unused, until cleared), the releases that
-    declare it (`declaredBy`) and `set`; a set one adds its `fingerprint` (the first 16 hex digits of
-    the value's SHA-256), `setBy` (`account:<id>`) and `setAt` (Unix seconds). Never a value.
+     At most `MAX_APPS_PER_DEPLOYMENT` (64) apps times the secrets a release declares (`MAX_SECRETS`, 16)
+    rows, so not paged. For its managers, on fresh state: every secret a release the deployment offers
+    declares, or a release one of those references (`uses`, for the apps it creates), and every one it
+    holds a value of. Each row names the deployment's apps whose release declares it or references one
+    that does (`apps`, empty when none does any more: the value is kept, unused, until cleared), the
+    releases that declare it (`declaredBy`) and `set`; a set one adds its `fingerprint` (the first 16
+    hex digits of the value's SHA-256), `setBy` (`account:<id>`) and `setAt` (Unix seconds). Never a
+    value.
 
     **Who:** signed in (a session or an API key).
 
@@ -121,12 +123,14 @@ def sync(
 ) -> Optional[Union[DeploymentSecrets, Error]]:
     """A deployment's secrets
 
-     For its managers, on fresh state: every secret a release the deployment offers declares, or a
-    release one of those references (`uses`, for the apps it creates), and every one it holds a value
-    of. Each row names the deployment's apps whose release declares it or references one that does
-    (`apps`, empty when none does any more: the value is kept, unused, until cleared), the releases that
-    declare it (`declaredBy`) and `set`; a set one adds its `fingerprint` (the first 16 hex digits of
-    the value's SHA-256), `setBy` (`account:<id>`) and `setAt` (Unix seconds). Never a value.
+     At most `MAX_APPS_PER_DEPLOYMENT` (64) apps times the secrets a release declares (`MAX_SECRETS`, 16)
+    rows, so not paged. For its managers, on fresh state: every secret a release the deployment offers
+    declares, or a release one of those references (`uses`, for the apps it creates), and every one it
+    holds a value of. Each row names the deployment's apps whose release declares it or references one
+    that does (`apps`, empty when none does any more: the value is kept, unused, until cleared), the
+    releases that declare it (`declaredBy`) and `set`; a set one adds its `fingerprint` (the first 16
+    hex digits of the value's SHA-256), `setBy` (`account:<id>`) and `setAt` (Unix seconds). Never a
+    value.
 
     **Who:** signed in (a session or an API key).
 
@@ -154,12 +158,14 @@ async def asyncio_detailed(
 ) -> Response[Union[DeploymentSecrets, Error]]:
     """A deployment's secrets
 
-     For its managers, on fresh state: every secret a release the deployment offers declares, or a
-    release one of those references (`uses`, for the apps it creates), and every one it holds a value
-    of. Each row names the deployment's apps whose release declares it or references one that does
-    (`apps`, empty when none does any more: the value is kept, unused, until cleared), the releases that
-    declare it (`declaredBy`) and `set`; a set one adds its `fingerprint` (the first 16 hex digits of
-    the value's SHA-256), `setBy` (`account:<id>`) and `setAt` (Unix seconds). Never a value.
+     At most `MAX_APPS_PER_DEPLOYMENT` (64) apps times the secrets a release declares (`MAX_SECRETS`, 16)
+    rows, so not paged. For its managers, on fresh state: every secret a release the deployment offers
+    declares, or a release one of those references (`uses`, for the apps it creates), and every one it
+    holds a value of. Each row names the deployment's apps whose release declares it or references one
+    that does (`apps`, empty when none does any more: the value is kept, unused, until cleared), the
+    releases that declare it (`declaredBy`) and `set`; a set one adds its `fingerprint` (the first 16
+    hex digits of the value's SHA-256), `setBy` (`account:<id>`) and `setAt` (Unix seconds). Never a
+    value.
 
     **Who:** signed in (a session or an API key).
 
@@ -190,12 +196,14 @@ async def asyncio(
 ) -> Optional[Union[DeploymentSecrets, Error]]:
     """A deployment's secrets
 
-     For its managers, on fresh state: every secret a release the deployment offers declares, or a
-    release one of those references (`uses`, for the apps it creates), and every one it holds a value
-    of. Each row names the deployment's apps whose release declares it or references one that does
-    (`apps`, empty when none does any more: the value is kept, unused, until cleared), the releases that
-    declare it (`declaredBy`) and `set`; a set one adds its `fingerprint` (the first 16 hex digits of
-    the value's SHA-256), `setBy` (`account:<id>`) and `setAt` (Unix seconds). Never a value.
+     At most `MAX_APPS_PER_DEPLOYMENT` (64) apps times the secrets a release declares (`MAX_SECRETS`, 16)
+    rows, so not paged. For its managers, on fresh state: every secret a release the deployment offers
+    declares, or a release one of those references (`uses`, for the apps it creates), and every one it
+    holds a value of. Each row names the deployment's apps whose release declares it or references one
+    that does (`apps`, empty when none does any more: the value is kept, unused, until cleared), the
+    releases that declare it (`declaredBy`) and `set`; a set one adds its `fingerprint` (the first 16
+    hex digits of the value's SHA-256), `setBy` (`account:<id>`) and `setAt` (Unix seconds). Never a
+    value.
 
     **Who:** signed in (a session or an API key).
 

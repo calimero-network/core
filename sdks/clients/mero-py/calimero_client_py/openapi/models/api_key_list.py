@@ -7,6 +7,7 @@ from attrs import field as _attrs_field
 from ..types import UNSET, Unset
 
 from typing import cast
+from typing import cast, Union
 
 if TYPE_CHECKING:
     from ..models.api_key import ApiKey
@@ -20,25 +21,31 @@ class ApiKeyList:
     """`GET /auth/apikeys`: the account's keys, never a key itself.
 
     Attributes:
-        keys (list['ApiKey']):
+        items (list['ApiKey']):
+        next_ (Union[None, str]):
     """
 
-    keys: list["ApiKey"]
+    items: list["ApiKey"]
+    next_: Union[None, str]
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         from ..models.api_key import ApiKey
 
-        keys = []
-        for keys_item_data in self.keys:
-            keys_item = keys_item_data.to_dict()
-            keys.append(keys_item)
+        items = []
+        for items_item_data in self.items:
+            items_item = items_item_data.to_dict()
+            items.append(items_item)
+
+        next_: Union[None, str]
+        next_ = self.next_
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
             {
-                "keys": keys,
+                "items": items,
+                "next": next_,
             }
         )
 
@@ -49,15 +56,23 @@ class ApiKeyList:
         from ..models.api_key import ApiKey
 
         d = dict(src_dict)
-        keys = []
-        _keys = d.pop("keys")
-        for keys_item_data in _keys:
-            keys_item = ApiKey.from_dict(keys_item_data)
+        items = []
+        _items = d.pop("items")
+        for items_item_data in _items:
+            items_item = ApiKey.from_dict(items_item_data)
 
-            keys.append(keys_item)
+            items.append(items_item)
+
+        def _parse_next_(data: object) -> Union[None, str]:
+            if data is None:
+                return data
+            return cast(Union[None, str], data)
+
+        next_ = _parse_next_(d.pop("next"))
 
         api_key_list = cls(
-            keys=keys,
+            items=items,
+            next_=next_,
         )
 
         api_key_list.additional_properties = d

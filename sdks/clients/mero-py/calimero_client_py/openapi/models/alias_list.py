@@ -7,9 +7,10 @@ from attrs import field as _attrs_field
 from ..types import UNSET, Unset
 
 from typing import cast
+from typing import cast, Union
 
 if TYPE_CHECKING:
-    from ..models.alias_list_aliases import AliasListAliases
+    from ..models.alias_view import AliasView
 
 
 T = TypeVar("T", bound="AliasList")
@@ -20,22 +21,31 @@ class AliasList:
     """`GET /auth/aliases`: the account's names for apps.
 
     Attributes:
-        aliases (AliasListAliases):
+        items (list['AliasView']):
+        next_ (Union[None, str]):
     """
 
-    aliases: "AliasListAliases"
+    items: list["AliasView"]
+    next_: Union[None, str]
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        from ..models.alias_list_aliases import AliasListAliases
+        from ..models.alias_view import AliasView
 
-        aliases = self.aliases.to_dict()
+        items = []
+        for items_item_data in self.items:
+            items_item = items_item_data.to_dict()
+            items.append(items_item)
+
+        next_: Union[None, str]
+        next_ = self.next_
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
             {
-                "aliases": aliases,
+                "items": items,
+                "next": next_,
             }
         )
 
@@ -43,13 +53,26 @@ class AliasList:
 
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
-        from ..models.alias_list_aliases import AliasListAliases
+        from ..models.alias_view import AliasView
 
         d = dict(src_dict)
-        aliases = AliasListAliases.from_dict(d.pop("aliases"))
+        items = []
+        _items = d.pop("items")
+        for items_item_data in _items:
+            items_item = AliasView.from_dict(items_item_data)
+
+            items.append(items_item)
+
+        def _parse_next_(data: object) -> Union[None, str]:
+            if data is None:
+                return data
+            return cast(Union[None, str], data)
+
+        next_ = _parse_next_(d.pop("next"))
 
         alias_list = cls(
-            aliases=aliases,
+            items=items,
+            next_=next_,
         )
 
         alias_list.additional_properties = d

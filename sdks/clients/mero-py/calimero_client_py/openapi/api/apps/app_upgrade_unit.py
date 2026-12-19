@@ -9,7 +9,7 @@ from ... import errors
 
 from ...models.app_upgrade_unit_body import AppUpgradeUnitBody
 from ...models.error import Error
-from ...models.upgrade_run import UpgradeRun
+from ...models.upgrade_run_page import UpgradeRunPage
 from typing import cast
 
 
@@ -37,9 +37,9 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Optional[Union[Error, UpgradeRun]]:
+) -> Optional[Union[Error, UpgradeRunPage]]:
     if response.status_code == 200:
-        response_200 = UpgradeRun.from_dict(response.json())
+        response_200 = UpgradeRunPage.from_dict(response.json())
 
         return response_200
 
@@ -88,6 +88,21 @@ def _parse_response(
 
         return response_421
 
+    if response.status_code == 422:
+        response_422 = Error.from_dict(response.json())
+
+        return response_422
+
+    if response.status_code == 429:
+        response_429 = Error.from_dict(response.json())
+
+        return response_429
+
+    if response.status_code == 503:
+        response_503 = Error.from_dict(response.json())
+
+        return response_503
+
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
     else:
@@ -96,7 +111,7 @@ def _parse_response(
 
 def _build_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Response[Union[Error, UpgradeRun]]:
+) -> Response[Union[Error, UpgradeRunPage]]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -110,15 +125,21 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
     body: AppUpgradeUnitBody,
-) -> Response[Union[Error, UpgradeRun]]:
+) -> Response[Union[Error, UpgradeRunPage]]:
     """Upgrade an app and the apps it created, in one consent
 
-     An instance created with apps of its own (`links`): it moves to `version` of its package, and each
-    member the target release's `uses` gives a release other than the one it runs moves to that release
-    (its lock's, else the newest installed one inside the range), all under one step-up over `{ app,
-    package, version, targets }`. Answers the run (`GET /orgs/{org}/upgrades/{run}` follows it); each
-    app is upgraded on its own as an organization's run does. `400 NOT_A_UNIT` for an app with no
-    members; `409 CONFLICT` when the target release creates a member the instance lacks. A version the
+     An instance with apps of its own (`links`), or whose target release creates some: it moves to
+    `version` of its package, and each member the target release's `uses` gives a release other than the
+    one it runs moves to that release (its lock's, else the newest installed one inside the range), all
+    under one step-up over `{ app, package, version, targets, adds }`. Each member the target release
+    creates that the instance lacks (`adds`) is created and linked first, with organization access only,
+    after every one of them and what each creates in turn was judged before the step-up (the owner's app
+    quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; placement, `409 RELEASE_DEADLINE`,
+    `409 RUNTIME_TOO_OLD`). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the
+    instance stays on its release, and a retry creates only those still missing (`409
+    FEATURE_NOT_ACTIVE` before every node supports it). Answers the run (`GET
+    /orgs/{org}/upgrades/{run}` follows it); each app is upgraded on its own as an organization's run
+    does. `400 NOT_A_UNIT` for an app with no members whose target release creates none. A version the
     caller may not use answers as one that is not installed, as `POST /apps` installs one (`404
     NOT_FOUND`, `400 NO_REGISTRY`), and for an instance from a deployment anything but its offer that
     still serves `409 OUTSIDE_DEPLOYMENT`, before anything of it is read.
@@ -136,7 +157,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[Error, UpgradeRun]]
+        Response[Union[Error, UpgradeRunPage]]
     """
 
     kwargs = _get_kwargs(
@@ -156,15 +177,21 @@ def sync(
     *,
     client: AuthenticatedClient,
     body: AppUpgradeUnitBody,
-) -> Optional[Union[Error, UpgradeRun]]:
+) -> Optional[Union[Error, UpgradeRunPage]]:
     """Upgrade an app and the apps it created, in one consent
 
-     An instance created with apps of its own (`links`): it moves to `version` of its package, and each
-    member the target release's `uses` gives a release other than the one it runs moves to that release
-    (its lock's, else the newest installed one inside the range), all under one step-up over `{ app,
-    package, version, targets }`. Answers the run (`GET /orgs/{org}/upgrades/{run}` follows it); each
-    app is upgraded on its own as an organization's run does. `400 NOT_A_UNIT` for an app with no
-    members; `409 CONFLICT` when the target release creates a member the instance lacks. A version the
+     An instance with apps of its own (`links`), or whose target release creates some: it moves to
+    `version` of its package, and each member the target release's `uses` gives a release other than the
+    one it runs moves to that release (its lock's, else the newest installed one inside the range), all
+    under one step-up over `{ app, package, version, targets, adds }`. Each member the target release
+    creates that the instance lacks (`adds`) is created and linked first, with organization access only,
+    after every one of them and what each creates in turn was judged before the step-up (the owner's app
+    quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; placement, `409 RELEASE_DEADLINE`,
+    `409 RUNTIME_TOO_OLD`). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the
+    instance stays on its release, and a retry creates only those still missing (`409
+    FEATURE_NOT_ACTIVE` before every node supports it). Answers the run (`GET
+    /orgs/{org}/upgrades/{run}` follows it); each app is upgraded on its own as an organization's run
+    does. `400 NOT_A_UNIT` for an app with no members whose target release creates none. A version the
     caller may not use answers as one that is not installed, as `POST /apps` installs one (`404
     NOT_FOUND`, `400 NO_REGISTRY`), and for an instance from a deployment anything but its offer that
     still serves `409 OUTSIDE_DEPLOYMENT`, before anything of it is read.
@@ -182,7 +209,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[Error, UpgradeRun]
+        Union[Error, UpgradeRunPage]
     """
 
     return sync_detailed(
@@ -197,15 +224,21 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
     body: AppUpgradeUnitBody,
-) -> Response[Union[Error, UpgradeRun]]:
+) -> Response[Union[Error, UpgradeRunPage]]:
     """Upgrade an app and the apps it created, in one consent
 
-     An instance created with apps of its own (`links`): it moves to `version` of its package, and each
-    member the target release's `uses` gives a release other than the one it runs moves to that release
-    (its lock's, else the newest installed one inside the range), all under one step-up over `{ app,
-    package, version, targets }`. Answers the run (`GET /orgs/{org}/upgrades/{run}` follows it); each
-    app is upgraded on its own as an organization's run does. `400 NOT_A_UNIT` for an app with no
-    members; `409 CONFLICT` when the target release creates a member the instance lacks. A version the
+     An instance with apps of its own (`links`), or whose target release creates some: it moves to
+    `version` of its package, and each member the target release's `uses` gives a release other than the
+    one it runs moves to that release (its lock's, else the newest installed one inside the range), all
+    under one step-up over `{ app, package, version, targets, adds }`. Each member the target release
+    creates that the instance lacks (`adds`) is created and linked first, with organization access only,
+    after every one of them and what each creates in turn was judged before the step-up (the owner's app
+    quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; placement, `409 RELEASE_DEADLINE`,
+    `409 RUNTIME_TOO_OLD`). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the
+    instance stays on its release, and a retry creates only those still missing (`409
+    FEATURE_NOT_ACTIVE` before every node supports it). Answers the run (`GET
+    /orgs/{org}/upgrades/{run}` follows it); each app is upgraded on its own as an organization's run
+    does. `400 NOT_A_UNIT` for an app with no members whose target release creates none. A version the
     caller may not use answers as one that is not installed, as `POST /apps` installs one (`404
     NOT_FOUND`, `400 NO_REGISTRY`), and for an instance from a deployment anything but its offer that
     still serves `409 OUTSIDE_DEPLOYMENT`, before anything of it is read.
@@ -223,7 +256,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[Error, UpgradeRun]]
+        Response[Union[Error, UpgradeRunPage]]
     """
 
     kwargs = _get_kwargs(
@@ -241,15 +274,21 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
     body: AppUpgradeUnitBody,
-) -> Optional[Union[Error, UpgradeRun]]:
+) -> Optional[Union[Error, UpgradeRunPage]]:
     """Upgrade an app and the apps it created, in one consent
 
-     An instance created with apps of its own (`links`): it moves to `version` of its package, and each
-    member the target release's `uses` gives a release other than the one it runs moves to that release
-    (its lock's, else the newest installed one inside the range), all under one step-up over `{ app,
-    package, version, targets }`. Answers the run (`GET /orgs/{org}/upgrades/{run}` follows it); each
-    app is upgraded on its own as an organization's run does. `400 NOT_A_UNIT` for an app with no
-    members; `409 CONFLICT` when the target release creates a member the instance lacks. A version the
+     An instance with apps of its own (`links`), or whose target release creates some: it moves to
+    `version` of its package, and each member the target release's `uses` gives a release other than the
+    one it runs moves to that release (its lock's, else the newest installed one inside the range), all
+    under one step-up over `{ app, package, version, targets, adds }`. Each member the target release
+    creates that the instance lacks (`adds`) is created and linked first, with organization access only,
+    after every one of them and what each creates in turn was judged before the step-up (the owner's app
+    quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; placement, `409 RELEASE_DEADLINE`,
+    `409 RUNTIME_TOO_OLD`). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the
+    instance stays on its release, and a retry creates only those still missing (`409
+    FEATURE_NOT_ACTIVE` before every node supports it). Answers the run (`GET
+    /orgs/{org}/upgrades/{run}` follows it); each app is upgraded on its own as an organization's run
+    does. `400 NOT_A_UNIT` for an app with no members whose target release creates none. A version the
     caller may not use answers as one that is not installed, as `POST /apps` installs one (`404
     NOT_FOUND`, `400 NO_REGISTRY`), and for an instance from a deployment anything but its offer that
     still serves `409 OUTSIDE_DEPLOYMENT`, before anything of it is read.
@@ -267,7 +306,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[Error, UpgradeRun]
+        Union[Error, UpgradeRunPage]
     """
 
     return (

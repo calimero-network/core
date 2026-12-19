@@ -117,6 +117,16 @@ pub fn reason_words(r: &Reason) -> String {
             "{}Pins it to {package} and its publisher: from then on it moves only to their newer releases, and never back.",
             of(member)
         ),
+        Reason::MovesLineage {
+            member,
+            from_package,
+            from_signer,
+            to_package,
+            to_signer,
+        } => format!(
+            "{}Moves it off {from_package}, signed by {from_signer}, to {to_package}, signed by {to_signer}: from then on it stays on {to_package} and never moves back.",
+            of(member)
+        ),
         Reason::Unclassified {
             member,
             package,
@@ -437,9 +447,19 @@ pub(super) async fn install_request(
     }
     let release = match &subject.deployment {
         Some(d) => {
-            crate::api::apps::offered_bundle(node, d, &package, subject.version.as_deref(), None)
-                .await?
-                .2
+            let release = crate::api::apps::offered_bundle(
+                node,
+                d,
+                &package,
+                subject.version.as_deref(),
+                None,
+            )
+            .await?
+            .2;
+            // A full deployment is said before the sheet, as the install would say it.
+            node.sys(|s| s.instance_room(d, crate::types::now_secs()))
+                .map_err(crate::node::rejected)?;
+            release
         }
         None => {
             let version = node

@@ -46,11 +46,17 @@
 //!             0x02 || transport_pk || Noise message 1 (e, es; empty payload)
 //!   response  0x02 || Noise message 2 (e, ee; payload = session_id(16) || lifetime secs, u32 BE)
 //!   keys      (req key, resp key) = Split()
+//!   busy      503 under load, with header x-calimero-handshake-cookie (see `cookie`):
+//!             send the same request again once with that header
 //! identified  version 0x03: Noise_IK_25519_AESGCM_SHA256, same prologue, a node
 //!             calling a peer with its own transport key as its static key
 //!   request   0x03 || transport_pk || Noise message 1 (e, es, s, ss; empty payload)
 //!   response  0x03 || Noise message 2 (e, ee, se; payload as above)
 //!             every request of the session carries the caller's key (`PeerKey`)
+//!
+//! renewal     inside a live session, an ordinary request: inner POST /sealed/renew,
+//!             body = the handshake request body, answered inside the session with
+//!             the handshake reply (once per session, in its last minutes)
 //!
 //! exchange    POST /sealed
 //!   header    0x02 || session_id(16) || request_id (u64 BE; from 1, each used once)
@@ -100,6 +106,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::debug;
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::cookie::{CookieKey, COOKIE_WINDOW_SECS, HANDSHAKE_COOKIE_HEADER};
 use crate::identity::{
     unix_secs, PeerKey, PeerProofKey, StaticKey, IDENTIFIED_VERSION, PEER_PROOF_HEADER,
 };
@@ -115,6 +122,9 @@ pub const HANDSHAKE_PATH: &str = "/sealed/handshake";
 pub const SEALED_PATH: &str = "/sealed";
 /// Content type of every sealed body.
 pub const SEALED_CONTENT_TYPE: &str = "application/vnd.calimero.sealed";
+/// The inner route a session renews itself at: a request sealed in it, whose
+/// body is a handshake request, answered inside it with the handshake reply.
+pub const RENEW_PATH: &str = "/sealed/renew";
 
 /// The inner header a client puts on a request it sends again in a new
 /// session after the node answered `unknown_session`, which travels in the
@@ -180,11 +190,20 @@ pub const HANDSHAKE_BURST: f64 = 200.0;
 /// the anonymous bucket: its version byte is anybody's to send.
 const IDENTIFIED_HANDSHAKES_PER_SECOND: f64 = 50.0;
 const IDENTIFIED_HANDSHAKE_BURST: f64 = 100.0;
-/// Peer proofs remembered at once, each until it is too old to verify: one
-/// relayed again is charged as anonymous. Only valid proofs are remembered,
-/// which only the cluster's nodes can make; past this many, a new proof counts
-/// as none rather than displace one.
-const MAX_SEEN_PEER_PROOFS: usize = 1 << 14;
+/// Below this share of its burst the anonymous bucket is under load: a handshake
+/// with no cookie is answered with one before any work is done. Half leaves a
+/// sign-in rush of that size no extra round trip.
+const COOKIE_LOAD_SHARE: f64 = 0.5;
+/// The share of the anonymous handshake rate (burst likewise) that in-session
+/// renewals are answered at, node-wide, in a bucket of their own: each is one
+/// Diffie-Hellman, at most once per live session, and none draws on the
+/// anonymous bucket, so a handshake flood does not stop sessions renewing.
+const RENEWAL_SHARE: f64 = 0.5;
+/// Peer proofs, and cookies, remembered at once (each set apart), each until it
+/// is too old to verify: a proof relayed again is charged as anonymous, a cookie
+/// sent again is answered with a fresh one. Only valid ones are remembered; past
+/// this many, a new one counts as none rather than displace one.
+const MAX_SEEN_MACS: usize = 1 << 14;
 /// How often expired sessions are swept, which bounds how long their keys
 /// outlive them.
 const EXPIRY_SWEEP: Duration = Duration::from_secs(30);
@@ -264,9 +283,18 @@ pub struct SealedTransport {
     sessions: Mutex<Sessions>,
     handshakes: Mutex<HandshakeLimit>,
     identified_handshakes: Mutex<HandshakeLimit>,
+    renewals: Mutex<HandshakeLimit>,
+    /// A test of a node that does not know [`RENEW_PATH`].
+    #[cfg(test)]
+    without_renewal: bool,
     peer_proof: Option<PeerProofKey>,
     /// Peer proofs already spent, each with the second it expires.
     seen_peer_proofs: Mutex<HashMap<[u8; 32], u64>>,
+    cookie_key: CookieKey,
+    /// Cookies already spent, each with the second it expires.
+    seen_cookies: Mutex<HashMap<[u8; 32], u64>>,
+    /// The most cookies a node admits in the span one is good for, and so most it remembers.
+    seen_cookies_cap: usize,
     /// Bytes of [`MAX_SEALED_IN_FLIGHT`] not held by a request.
     in_flight: Arc<Semaphore>,
     /// Where the envelope is served: the root, and the path prefix if any.
@@ -286,8 +314,7 @@ impl core::fmt::Debug for SealedTransport {
 }
 
 impl SealedTransport {
-    /// A new transport key, with the transport's metrics registered against
-    /// `registry`.
+    /// A new transport key.
     #[must_use]
     pub fn generate(options: &SealedOptions) -> Self {
         let mut secret = Zeroizing::new([0u8; 32]);
@@ -320,13 +347,34 @@ impl SealedTransport {
                 IDENTIFIED_HANDSHAKE_BURST,
                 Instant::now(),
             )),
+            renewals: Mutex::new(HandshakeLimit::full(
+                RENEWAL_SHARE
+                    * options
+                        .handshakes_per_second
+                        .map_or(HANDSHAKES_PER_SECOND, f64::from),
+                RENEWAL_SHARE
+                    * options
+                        .handshakes_per_second
+                        .map_or(HANDSHAKE_BURST, |r| 2.0 * f64::from(r)),
+                Instant::now(),
+            )),
+            #[cfg(test)]
+            without_renewal: false,
             peer_proof: options.peer_proof.clone(),
             seen_peer_proofs: Mutex::default(),
+            cookie_key: CookieKey::random(),
+            seen_cookies: Mutex::default(),
+            seen_cookies_cap: cookie_cap(options),
             in_flight: Arc::new(Semaphore::new(MAX_SEALED_IN_FLIGHT)),
             mounts: vec![String::new()],
             unsealed_allowed,
             metrics,
         }
+    }
+
+    #[must_use]
+    pub const fn metrics(&self) -> &SealedMetrics {
+        &self.metrics
     }
 
     #[must_use]
@@ -421,23 +469,108 @@ impl SealedTransport {
         let Some((mac, expires)) = key.verify(proof, body, now) else {
             return false;
         };
-        let mut seen = self
-            .seen_peer_proofs
+        spend(&self.seen_peer_proofs, mac, expires, now, MAX_SEEN_MACS)
+    }
+
+    /// Charges an anonymous handshake to the anonymous bucket. Under load it
+    /// first wants the cookie it asked this `body` for: without one it is
+    /// answered with a cookie, charged nothing, and no work is done.
+    fn admit_anonymous(&self, cookie: Option<&str>, body: &[u8]) -> Result<(), Admission> {
+        self.admit_anonymous_at(cookie, body, unix_secs(), Instant::now())
+    }
+
+    fn admit_anonymous_at(
+        &self,
+        cookie: Option<&str>,
+        body: &[u8],
+        now_secs: u64,
+        now: Instant,
+    ) -> Result<(), Admission> {
+        let valid = cookie.and_then(|cookie| self.cookie_key.verify(cookie, body, now_secs));
+        let mut limit = self
+            .handshakes
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if seen.len() >= MAX_SEEN_PEER_PROOFS {
-            seen.retain(|_, expires| *expires >= now);
+        if !limit.under_load(now) {
+            return if limit.admit(now) {
+                Ok(())
+            } else {
+                Err(Admission::Busy)
+            };
         }
-        if seen.len() >= MAX_SEEN_PEER_PROOFS {
-            return false;
+        // Remembered before the token is taken, so a full set refuses the
+        // cookie (a fresh one is asked for) instead of admitting it unremembered;
+        // forgotten again if the bucket is empty, so only admitted cookies stay.
+        let Some((mac, expires)) = valid else {
+            return Err(Admission::Cookie);
+        };
+        let cap = self.seen_cookies_cap;
+        if !spend(&self.seen_cookies, mac, expires, now_secs, cap) {
+            return Err(Admission::Cookie);
         }
-        seen.insert(mac, expires).is_none()
+        if limit.admit(now) {
+            return Ok(());
+        }
+        let _forgotten = self
+            .seen_cookies
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&mac);
+        Err(Admission::Busy)
+    }
+
+    fn serves_renewal(&self) -> bool {
+        #[cfg(test)]
+        return !self.without_renewal;
+        #[cfg(not(test))]
+        true
     }
 
     fn refuse(&self, refusal: &Refusal) {
         debug!(code = refusal.code, "refused a sealed request");
         let _previous = self.metrics.refusals.fetch_add(1, Ordering::Relaxed);
     }
+}
+
+/// Handshakes the anonymous bucket admits in the span a cookie is remembered.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn cookie_cap(options: &SealedOptions) -> usize {
+    let rate = options
+        .handshakes_per_second
+        .map_or(HANDSHAKES_PER_SECOND, f64::from);
+    let span = (2 * COOKIE_WINDOW_SECS) as f64;
+    let burst = options
+        .handshakes_per_second
+        .map_or(HANDSHAKE_BURST, |r| 2.0 * f64::from(r));
+    (rate.mul_add(span, burst) as usize).max(1) + 1
+}
+
+/// Why an anonymous handshake was not admitted.
+enum Admission {
+    /// The bucket is empty.
+    Busy,
+    /// The node is under load: ask for a cookie with the same handshake again.
+    Cookie,
+}
+
+/// Remembers the MAC until `expires` in `seen`, and whether it was new. Past
+/// `cap` entries a new one is not remembered and counts as not new, rather
+/// than displace one.
+fn spend(
+    seen: &Mutex<HashMap<[u8; 32], u64>>,
+    mac: [u8; 32],
+    expires: u64,
+    now: u64,
+    cap: usize,
+) -> bool {
+    let mut seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
+    if seen.len() >= cap {
+        seen.retain(|_, expires| *expires >= now);
+    }
+    if seen.len() >= cap {
+        return false;
+    }
+    seen.insert(mac, expires).is_none()
 }
 
 #[derive(Clone, Copy)]
@@ -464,12 +597,21 @@ impl HandshakeLimit {
         }
     }
 
-    fn admit(&mut self, now: Instant) -> bool {
+    fn refill(&mut self, now: Instant) {
         let elapsed = now.saturating_duration_since(self.refilled).as_secs_f64();
         self.tokens = elapsed
             .mul_add(self.per_second, self.tokens)
             .min(self.burst);
         self.refilled = now;
+    }
+
+    fn under_load(&mut self, now: Instant) -> bool {
+        self.refill(now);
+        self.tokens < self.burst * COOKIE_LOAD_SHARE
+    }
+
+    fn admit(&mut self, now: Instant) -> bool {
+        self.refill(now);
         if self.tokens < 1.0 {
             return false;
         }
@@ -482,8 +624,12 @@ impl HandshakeLimit {
 #[derive(Debug, Default)]
 pub struct SealedMetrics {
     pub handshakes: AtomicU64,
+    /// Sessions renewed inside themselves.
+    pub renewals: AtomicU64,
     pub requests: AtomicU64,
     pub refusals: AtomicU64,
+    /// Handshakes answered with a cookie to send again, not counted as refusals.
+    pub cookie_replies: AtomicU64,
     pub sessions: AtomicU64,
 }
 
@@ -545,37 +691,73 @@ pub async fn intercept(
     })
 }
 
+fn text_header(headers: &HeaderMap, name: &str) -> Option<String> {
+    headers
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned)
+}
+
 async fn handshake(transport: &SealedTransport, request: Request) -> Result<Response, Refusal> {
     // At most a handshake's length is read before the limit, and only a MAC
-    // checked: an identified handshake that proves its caller a peer draws on
-    // the peers' bucket, and every other one on the anonymous bucket.
-    let proof = request
-        .headers()
-        .get(PEER_PROOF_HEADER)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned);
+    // or two checked: an identified handshake that proves its caller a peer
+    // draws on the peers' bucket, and every other one on the anonymous bucket,
+    // behind a cookie while the node is under load.
+    let proof = text_header(request.headers(), PEER_PROOF_HEADER);
+    let cookie = text_header(request.headers(), HANDSHAKE_COOKIE_HEADER);
     let body = to_bytes(request.into_body(), IDENTIFIED_HANDSHAKE_LEN)
         .await
         .map_err(|_| malformed())?;
-    let (&[version], rest) = body.split_first_chunk::<1>().ok_or_else(malformed)?;
+    let (&[version], _) = body.split_first_chunk::<1>().ok_or_else(malformed)?;
     let identified = version == IDENTIFIED_VERSION;
     let proven = identified && transport.proves_peer(proof.as_deref(), &body);
-    let limit = if proven {
-        &transport.identified_handshakes
-    } else {
-        &transport.handshakes
+    let busy = Refusal {
+        status: StatusCode::SERVICE_UNAVAILABLE,
+        code: "busy",
+        message: "too many sealed sessions are being opened; retry shortly",
     };
-    let admitted = limit
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .admit(Instant::now());
-    if !admitted {
-        return Err(Refusal {
-            status: StatusCode::SERVICE_UNAVAILABLE,
-            code: "busy",
-            message: "too many sealed sessions are being opened; retry shortly",
-        });
+    if proven {
+        let admitted = transport
+            .identified_handshakes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .admit(Instant::now());
+        if !admitted {
+            return Err(busy);
+        }
+    } else {
+        match transport.admit_anonymous(cookie.as_deref(), &body) {
+            Ok(()) => {}
+            Err(Admission::Busy) => return Err(busy),
+            Err(Admission::Cookie) => {
+                let _previous = transport
+                    .metrics
+                    .cookie_replies
+                    .fetch_add(1, Ordering::Relaxed);
+                let cookie = transport.cookie_key.issue(unix_secs(), &body);
+                let mut response = busy.into_response();
+                if let Ok(value) = HeaderValue::from_str(&cookie) {
+                    let _previous = response
+                        .headers_mut()
+                        .insert(HANDSHAKE_COOKIE_HEADER, value);
+                }
+                return Ok(response);
+            }
+        }
     }
+    let sealed = answer_handshake(transport, &body, proven)?;
+    let _previous = transport.metrics.handshakes.fetch_add(1, Ordering::Relaxed);
+    Ok(sealed_response(Body::from(sealed)))
+}
+
+/// Whether `body` is an identified handshake request, and its Noise message 1,
+/// once its version, length and transport key are right.
+fn parse_handshake<'a>(
+    transport: &SealedTransport,
+    body: &'a [u8],
+) -> Result<(bool, &'a [u8]), Refusal> {
+    let (&[version], rest) = body.split_first_chunk::<1>().ok_or_else(malformed)?;
+    let identified = version == IDENTIFIED_VERSION;
     if !identified {
         check_version(version)?;
     }
@@ -598,15 +780,32 @@ async fn handshake(transport: &SealedTransport, request: Request) -> Result<Resp
                       attest again for the current one",
         });
     }
+    Ok((identified, message_1))
+}
+
+/// Answer the handshake request `body`, whatever bucket it was charged to:
+/// open the session it asks for and return the reply.
+fn answer_handshake(
+    transport: &SealedTransport,
+    body: &[u8],
+    proven: bool,
+) -> Result<Vec<u8>, Refusal> {
+    let (identified, message_1) = parse_handshake(transport, body)?;
 
     let mut session_id: SessionId = [0; SESSION_ID_LEN];
     UnwrapErr(SysRng).fill_bytes(&mut session_id);
+    let lifetime = transport.sessions().lifetime();
     let (message_2, keys, peer) = if identified {
-        let (message_2, keys, peer) =
-            crate::session::respond_identified(&transport.secret, message_1, &session_id)?;
+        let (message_2, keys, peer) = crate::session::respond_identified(
+            &transport.secret,
+            message_1,
+            &session_id,
+            lifetime,
+        )?;
         (message_2, keys, Some(peer))
     } else {
-        let (message_2, keys) = crate::session::respond(&transport.secret, message_1, &session_id)?;
+        let (message_2, keys) =
+            crate::session::respond(&transport.secret, message_1, &session_id, lifetime)?;
         (message_2, keys, None)
     };
     {
@@ -614,12 +813,15 @@ async fn handshake(transport: &SealedTransport, request: Request) -> Result<Resp
         sessions.insert(session_id, keys, peer, proven, Instant::now());
         transport.record_session_count(&sessions);
     }
-    let _previous = transport.metrics.handshakes.fetch_add(1, Ordering::Relaxed);
 
     let mut sealed = Vec::with_capacity(1 + message_2.len());
-    sealed.push(version);
+    sealed.push(if identified {
+        IDENTIFIED_VERSION
+    } else {
+        VERSION
+    });
     sealed.extend_from_slice(&message_2);
-    Ok(sealed_response(Body::from(sealed)))
+    Ok(sealed)
 }
 
 async fn open_and_dispatch(
@@ -644,6 +846,21 @@ async fn open_and_dispatch(
     claim_resent(transport, &mut head)?;
 
     let frames = FrameSealer::new(&keys, envelope.header, envelope.request_id);
+    if transport.serves_renewal() && head.method == "POST" && head.path == RENEW_PATH {
+        let reply = renew(
+            transport,
+            &envelope.session_id,
+            &sealed[plaintext.start + body_start..plaintext.end],
+        );
+        let response = match reply {
+            Ok(reply) => Response::new(Body::from(reply)),
+            Err(refusal) => {
+                transport.refuse(&refusal);
+                refusal.into_response()
+            }
+        };
+        return Ok(seal_response(frames, response, expires));
+    }
     if head
         .headers
         .iter()
@@ -651,6 +868,7 @@ async fn open_and_dispatch(
     {
         let refused = plain_error(
             StatusCode::NOT_IMPLEMENTED,
+            "websocket_unsupported",
             "a WebSocket cannot be sealed; subscribe over server-sent events instead",
         );
         return Ok(seal_response(frames, refused, expires));
@@ -686,6 +904,53 @@ async fn open_and_dispatch(
 
     let response = next.run(inner).await;
     Ok(seal_response(frames, response, expires))
+}
+
+/// Renew `session`, which sent `body` as a handshake request from inside
+/// itself: the reply is the handshake reply, to go back inside the same
+/// session. The new session comes from that handshake alone, with fresh
+/// ephemeral keys on both sides; nothing of `session` or its keys goes into it
+/// and the node keeps no link between the two, only that `session` renewed.
+fn renew(
+    transport: &SealedTransport,
+    session: &SessionId,
+    body: &[u8],
+) -> Result<Vec<u8>, Refusal> {
+    let now = Instant::now();
+    // Everything a bad request fails on comes before anything is spent.
+    let (identified, _) = parse_handshake(transport, body)?;
+    if identified {
+        return Err(malformed());
+    }
+    // Cheap, so a session not due costs no Diffie-Hellman; the low-order check
+    // (one) comes in `respond`, after the claim and the charge.
+    transport.sessions().renewable(session, now)?;
+    {
+        // One lock claims the session's renewal and charges the budget, so
+        // concurrent renewals of one session spend one token between them.
+        let mut sessions = transport.sessions();
+        sessions.renew(session, now)?;
+        let admitted = transport
+            .renewals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .admit(now);
+        if !admitted {
+            sessions.unrenew(session);
+            return Err(Refusal {
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                code: "busy",
+                message: "too many sessions are renewing; open a new one",
+            });
+        }
+    }
+    // A handshake that does not open leaves the renewal claimed: one bad
+    // handshake spends one token, and the session falls back to a new one.
+    let reply = answer_handshake(transport, body, false);
+    if reply.is_ok() {
+        let _previous = transport.metrics.renewals.fetch_add(1, Ordering::Relaxed);
+    }
+    reply
 }
 
 /// If `head` resends a request ([`RESEND_OF_HEADER`]), claim the original so
@@ -904,7 +1169,7 @@ impl IntoResponse for Refusal {
     fn into_response(self) -> Response {
         let mut response = (
             self.status,
-            Json(json!({ "error": { "code": self.code, "message": self.message } })),
+            Json(json!({ "status": self.status.as_u16(), "error": self.code, "message": self.message })),
         )
             .into_response();
         if self.status == StatusCode::SERVICE_UNAVAILABLE {
@@ -1053,6 +1318,7 @@ fn seal_response(mut frames: FrameSealer, response: Response, expires: Instant) 
     if head.len() > MAX_FRAME_DATA {
         let (parts, error) = plain_error(
             StatusCode::BAD_GATEWAY,
+            "headers_too_large",
             "the response headers are too large to seal",
         )
         .into_parts();
@@ -1184,8 +1450,12 @@ fn inner_request(head: RequestHead, body: Bytes, mount: &str) -> Result<Request,
     Ok(request)
 }
 
-fn plain_error(status: StatusCode, message: &str) -> Response {
-    (status, Json(json!({ "error": { "message": message } }))).into_response()
+fn plain_error(status: StatusCode, code: &str, message: &str) -> Response {
+    (
+        status,
+        Json(json!({ "status": status.as_u16(), "error": code, "message": message })),
+    )
+        .into_response()
 }
 
 fn header_pairs(headers: &HeaderMap) -> Vec<(String, String)> {
@@ -1199,8 +1469,39 @@ fn header_pairs(headers: &HeaderMap) -> Vec<(String, String)> {
 }
 
 #[cfg(test)]
+mod renewal_tests;
+
+#[cfg(test)]
 mod tests {
-    use super::{unix_secs, PeerProofKey, SealedOptions, SealedTransport};
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+
+    use axum::body::{to_bytes, Body};
+    use axum::extract::Request;
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+
+    use super::{
+        handshake, unix_secs, Admission, PeerProofKey, Refusal, SealedOptions, SealedTransport,
+    };
+
+    /// A refusal in the clear is the node's common error shape, so one decoder reads it.
+    #[tokio::test]
+    async fn a_busy_refusal_is_the_common_error_shape() {
+        let response = Refusal {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            code: "busy",
+            message: "retry shortly",
+        }
+        .into_response();
+        assert_eq!(response.headers()["retry-after"], "1");
+        let body = to_bytes(response.into_body(), 1024).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({ "status": 503, "error": "busy", "message": "retry shortly" })
+        );
+    }
 
     /// A peer proof counts once, under this cluster's key, while it is fresh:
     /// one a relay saw and sends again, one under another cluster's key and
@@ -1225,5 +1526,128 @@ mod tests {
 
         let keyless = SealedTransport::generate(&SealedOptions::default());
         assert!(!keyless.proves_peer(Some(&key.prove(now, body)), body));
+    }
+
+    /// A node with 20 handshakes a second (burst 40, load at 20 tokens) holding
+    /// `tokens` as of `now`, so a test that passes `now` on sees no refill.
+    fn node_holding(tokens: f64, now: Instant) -> SealedTransport {
+        let transport = SealedTransport::generate(&SealedOptions {
+            handshakes_per_second: Some(20),
+            ..SealedOptions::default()
+        });
+        let mut limit = transport.handshakes.lock().unwrap();
+        limit.tokens = tokens;
+        limit.refilled = now;
+        drop(limit);
+        transport
+    }
+
+    fn tokens(transport: &SealedTransport) -> f64 {
+        transport.handshakes.lock().unwrap().tokens
+    }
+
+    /// Under load an uncookied handshake is answered with a cookie and costs
+    /// nothing; at the threshold the node asks for none.
+    #[test]
+    fn under_load_a_handshake_is_asked_for_a_cookie_and_costs_nothing() {
+        let now = Instant::now();
+        let transport = node_holding(5.0, now);
+        let asked = transport.admit_anonymous_at(None, b"body", 1_000, now);
+        assert!(matches!(asked, Err(Admission::Cookie)));
+        assert!((tokens(&transport) - 5.0).abs() < 1e-9);
+
+        let transport = node_holding(20.0, now);
+        assert!(transport
+            .admit_anonymous_at(None, b"body", 1_000, now)
+            .is_ok());
+    }
+
+    /// A cookie from a window gone by is answered with a fresh one, through
+    /// the admission itself and not only the cookie's own check.
+    #[test]
+    fn an_expired_cookie_is_not_admitted_and_a_live_one_is() {
+        let now = Instant::now();
+        let transport = node_holding(5.0, now);
+        let cookie = transport.cookie_key.issue(1_000, b"body");
+        let late = transport.admit_anonymous_at(Some(&cookie), b"body", 1_025, now);
+        assert!(matches!(late, Err(Admission::Cookie)));
+        let in_time = transport.admit_anonymous_at(Some(&cookie), b"body", 1_010, now);
+        assert!(in_time.is_ok());
+    }
+
+    /// With the seen set full of live cookies a new cookie is refused, not
+    /// admitted unremembered, and costs no token; once the others have
+    /// expired it is admitted.
+    #[test]
+    fn a_full_seen_set_refuses_a_new_cookie_until_one_expires() {
+        let now = Instant::now();
+        let mut transport = node_holding(5.0, now);
+        transport.seen_cookies_cap = 1;
+        let first = transport.cookie_key.issue(1_000, b"one");
+        let second = transport.cookie_key.issue(1_000, b"two");
+        assert!(transport
+            .admit_anonymous_at(Some(&first), b"one", 1_000, now)
+            .is_ok());
+        let before = tokens(&transport);
+        let refused = transport.admit_anonymous_at(Some(&second), b"two", 1_001, now);
+        assert!(matches!(refused, Err(Admission::Cookie)));
+        assert!((tokens(&transport) - before).abs() < 1e-9);
+        let later = transport.cookie_key.issue(1_030, b"two");
+        assert!(transport
+            .admit_anonymous_at(Some(&later), b"two", 1_030, now)
+            .is_ok());
+    }
+
+    /// A cookie refused `busy` for want of a token is not remembered.
+    #[test]
+    fn a_cookie_refused_busy_is_not_remembered() {
+        let now = Instant::now();
+        let transport = node_holding(0.5, now);
+        let cookie = transport.cookie_key.issue(1_000, b"body");
+        let refused = transport.admit_anonymous_at(Some(&cookie), b"body", 1_000, now);
+        assert!(matches!(refused, Err(Admission::Busy)));
+        assert!(transport.seen_cookies.lock().unwrap().is_empty());
+        // Half a second on there is a token, and the same cookie is good.
+        let later = now + Duration::from_millis(500);
+        assert!(transport
+            .admit_anonymous_at(Some(&cookie), b"body", 1_000, later)
+            .is_ok());
+    }
+
+    /// A cookie answers its own handshake and no other, once; a forged one
+    /// answers none.
+    #[test]
+    fn a_cookie_is_bound_to_its_handshake_spent_by_it_and_not_forged() {
+        let now = Instant::now();
+        let transport = node_holding(5.0, now);
+        let cookie = transport.cookie_key.issue(1_000, b"one");
+        let other = transport.admit_anonymous_at(Some(&cookie), b"two", 1_000, now);
+        assert!(matches!(other, Err(Admission::Cookie)));
+        assert!(transport
+            .admit_anonymous_at(Some(&cookie), b"one", 1_000, now)
+            .is_ok());
+        let again = transport.admit_anonymous_at(Some(&cookie), b"one", 1_000, now);
+        assert!(matches!(again, Err(Admission::Cookie)), "spent");
+        let (_, mac) = cookie.split_once('.').unwrap();
+        for forged in [format!("99.{mac}"), format!("x.{mac}"), "x".to_owned()] {
+            let forged = transport.admit_anonymous_at(Some(&forged), b"one", 1_000, now);
+            assert!(matches!(forged, Err(Admission::Cookie)));
+        }
+    }
+
+    /// A cookie reply is counted as one, and not as a refusal.
+    #[tokio::test]
+    async fn a_cookie_reply_counts_apart_from_refusals() {
+        let transport = node_holding(0.0, Instant::now());
+        let body = [&[2u8][..], &transport.public_key(), &[0u8; 48]].concat();
+        let request = Request::builder().body(Body::from(body)).unwrap();
+        let response = handshake(&transport, request).await.unwrap();
+        assert_eq!(response.status(), 503);
+        assert!(response
+            .headers()
+            .contains_key("x-calimero-handshake-cookie"));
+        let metrics = transport.metrics();
+        assert_eq!(metrics.cookie_replies.load(Ordering::Relaxed), 1);
+        assert_eq!(metrics.refusals.load(Ordering::Relaxed), 0);
     }
 }

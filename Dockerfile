@@ -36,7 +36,7 @@ RUN --mount=type=cache,target=/app/target/ \
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS runtime
 
 LABEL org.opencontainers.image.description="Calimero Node" \
-    org.opencontainers.image.licenses="MIT OR Apache-2.0" \
+    org.opencontainers.image.licenses="Apache-2.0" \
     org.opencontainers.image.authors="Calimero Limited <info@calimero.network>" \
     org.opencontainers.image.source="https://github.com/calimero-network/core" \
     org.opencontainers.image.url="https://calimero.network"

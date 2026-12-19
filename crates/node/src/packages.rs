@@ -13,6 +13,7 @@
 //! rule. An uploaded release has no registry to come from, so a majority of
 //! nodes hold it and the rest fetch it from them.
 
+use crate::system::cluster_version::Feature;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -31,7 +32,7 @@ use crate::system::{
     compare_versions, BundleSource, MethodCaps, PackageRef, PackageVersion, SystemCmd, SystemState,
     Visibility, OPERATOR,
 };
-use crate::types::{now_secs, Components};
+use crate::types::Components;
 
 pub(crate) mod recipes;
 
@@ -321,7 +322,7 @@ impl Node {
         } else {
             String::new()
         };
-        self.refuse_stalled_install(actor, &pinned)?;
+        self.refuse_stalled_install(actor, (package, &pinned))?;
         let (mpk, visibility) = self.fetch_for_install(package, version, actor).await?;
         let verified = self
             .verify_release(mpk, BundleSource::Registry, actor, visibility, org)
@@ -342,8 +343,8 @@ impl Node {
     /// `actor` may install nothing past a release deadline
     /// ([`crate::system::SystemState::install_stalled`]); `InstallPackage`
     /// asks again at apply.
-    fn refuse_stalled_install(&self, actor: &str, signer: &str) -> Result<(), ApiError> {
-        match self.sys(|s| s.install_stalled(actor, signer, now_secs())) {
+    fn refuse_stalled_install(&self, actor: &str, key: (&str, &str)) -> Result<(), ApiError> {
+        match self.sys(|s| s.install_stalled(actor, key, crate::api::command_time(self))) {
             Some(stall) => Err(crate::node::stalled(&stall)),
             None => Ok(()),
         }
@@ -361,7 +362,7 @@ impl Node {
         let judged = crate::system::SystemState::judged_orgs(
             self.deployment_standings(&[actor], None, &[]).await,
         );
-        if self.sys(|s| s.may_deploy_with(actor, now_secs(), &judged)) {
+        if self.sys(|s| s.may_deploy_with(actor, crate::api::command_time(self), &judged)) {
             return Ok(());
         }
         Err(crate::node::not_a_deployer())
@@ -619,7 +620,7 @@ impl Node {
                     .map(|(name, u)| (name.clone(), u.into()))
                     .collect(),
                 installed_by: actor.to_owned(),
-                installed_at: now_secs(),
+                installed_at: crate::api::command_time(self),
                 installers: BTreeSet::new(),
                 upgrades,
                 lineage: manifest.lineage.unwrap_or_default(),
@@ -652,7 +653,7 @@ impl Node {
         v: Verified,
         upload: Option<Arc<[u8]>>,
     ) -> Result<PackageInstalled, ApiError> {
-        self.refuse_stalled_install(&v.release.installed_by, &v.signer_id)?;
+        self.refuse_stalled_install(&v.release.installed_by, (&v.package, &v.signer_id))?;
         // An older node drops `components` and would apply the release as an app's, and drops
         // `secrets`, filling any secret its operator bound to the package.
         if !v.release.components.is_app() || !v.release.secrets.is_empty() {
@@ -674,11 +675,16 @@ impl Node {
         );
         let services = v.release.services.clone();
         let version = v.release.version.clone();
+        let mut release = v.release;
+        if !self.feature_logged(Feature::DeclaredXcalls) {
+            // An older node drops the methods, so the records would differ between replicas.
+            release.uses.values_mut().for_each(|u| u.methods = None);
+        }
         let _ok = self
             .sys_write(&SystemCmd::InstallPackage {
                 package: v.package.clone(),
                 signer_id: v.signer_id.clone(),
-                release: v.release,
+                release,
             })
             .await?;
         Ok(PackageInstalled {
@@ -897,7 +903,7 @@ impl Node {
 /// (`details.reason` `notVisible`).
 /// Otherwise `notInstalled`, the same words whether no one installed it or a private release
 /// the caller may not see is installed, so the answer shows nothing of such a release
-/// (<https://github.com/calimero-network/core/blob/master/docs/src/content/docs/protocol/applications.mdx>).
+/// (<https://github.com/calimero-network/core/blob/master/docs/src/content/docs/protocol/packages.mdx>).
 pub(crate) fn version_required(package: &str, frontend_sees: bool) -> ApiError {
     let (reason, message) = if frontend_sees {
         (

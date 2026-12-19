@@ -3,7 +3,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "version": "1.0.0-rc.45",
+  "version": "1.0.0-rc.47",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/calimero-network/core.git",
@@ -49,5 +49,5 @@
   "peerDependencies": {
     "react": ">=18 <20"
   },
-  "license": "MIT"
+  "license": "Apache-2.0"
 }

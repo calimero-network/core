@@ -8,7 +8,7 @@ import time
 import urllib.parse
 
 import ed25519_sign
-from rv2 import b64url
+from rv2 import b64url, items, run_apps
 from upgrade_deep import (DeepCase, Failed, anyone, app_label, check, decision, decisions, eq, install, join, kv_wasm, new_org, ops,
                           people, person, same_decisions, same_read, snap, subset, until)
 from upgrade_deep import not_covered
@@ -90,7 +90,7 @@ class PackageOrigins(DeepCase):
                                                                     {"origin": "https://otis.example.test"})})
 
     def _served(self, w, s):
-        listed = [o["origin"] for o in ops(w, "GET", "ops/served-origins")["origins"]
+        listed = [o["origin"] for o in items(ops(w, "GET", "ops/served-origins"), "origins")
                   if o["label"] == app_label(s["package"])]
         return sorted(listed)
 
@@ -202,7 +202,7 @@ def _finished(status, apps):
     """The run's status once every app of it is done and the run says it has
     finished: `done` fills before `finished` is set, so a status read between
     the two is not the one every later read answers."""
-    if sorted(status.get("done") or []) != sorted(apps) or status.get("finished") is False:
+    if sorted(run_apps(status, "done")) != sorted(apps) or status.get("finished") is False:
         raise Failed(f"the run is still going: {json.dumps(status)[:300]}")
     return status
 
@@ -265,7 +265,7 @@ class Migrations(DeepCase):
         run = _run_id(uli.raw("post", f"orgs/{s['org']}/upgrade", {"package": s["package"], "version": s["v2"],
                                                                     "cascade": False}))
         until("a run on the new release finishes",
-              lambda: check(late in (uli.get(f"orgs/{s['org']}/upgrades/{run}").get("done") or []),
+              lambda: check(late in run_apps(uli.get(f"orgs/{s['org']}/upgrades/{run}"), "done"),
                             f"{late} not upgraded yet"), 90)
         s["notes"][late] = "late on 1.0.0"
         s["records"][late] = None
@@ -594,3 +594,8 @@ not_covered("Packages", "Origins a release's page may connect to (`frontend.conn
 not_covered("Packages", "One compile running or waiting per account at install and raw bundle upload (`429 TOO_MANY_COMPILES`)",
             "a node-local admission limit that stores nothing and logs nothing, so a roll carries no data of it to read "
             "back; `tests/it/slow_compile.rs`'s `one_account_filling_the_compile_queue_leaves_room_for_another` covers it")
+
+not_covered("Packages", "A release whose component imports `wasi:sockets` installs, and every socket call it makes is refused",
+            "which imports a component may have is decided by the engine at install and stores nothing beyond the "
+            "release the suite's packages already carry, so a roll has no new data of it to read back; the engine test "
+            "`a_component_importing_sockets_installs_and_every_socket_call_is_refused` covers it")

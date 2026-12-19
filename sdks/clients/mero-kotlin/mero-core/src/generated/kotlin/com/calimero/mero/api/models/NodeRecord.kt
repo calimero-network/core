@@ -30,13 +30,14 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * A registered node: its id, address, zone, role and (a job node's) compute pool, absent for none.
+ * A registered node: its id, address, zone, role and (a job node's) compute pool, absent for none, and the runs a job node reported taking at once (absent until the leader admitted it).
  *
  * @param id 
  * @param addr 
  * @param zone 
  * @param role 
  * @param pool 
+ * @param slots 
  */
 @Serializable
 
@@ -55,7 +56,10 @@ data class NodeRecord (
     val role: NodeRole,
 
     @SerialName(value = "pool")
-    val pool: kotlin.String? = null
+    val pool: kotlin.String? = null,
+
+    @SerialName(value = "slots")
+    val slots: kotlin.Long? = null
 
 ) {
 

@@ -93,7 +93,7 @@ async fn a_red_update_waits_for_a_second_approver() {
     let approvals = format!("apps/{notes}/upgrade-approvals");
     let first = alice
         .apps()
-        .approve_upgrade(&notes, "2.0.0", None, Some(&mut alice_pk))
+        .approve_upgrade(&notes, "2.0.0", None, None, Some(&mut alice_pk))
         .await
         .unwrap();
     let approval = &first.approval;
@@ -168,8 +168,8 @@ async fn a_red_update_waits_for_a_second_approver() {
     assert_eq!(update["pendingApprovals"][0]["by"], json!(alice_id));
     assert_eq!(update["available"]["approvedBy"], json!(alice_id));
     let listed = get(&bob, &format!("orgs/{org}/updates")).await.unwrap();
-    assert_eq!(listed["updates"][0]["app"], json!(notes), "{listed}");
-    assert_eq!(listed["updates"][0]["name"], "notes", "{listed}");
+    assert_eq!(listed["items"][0]["app"], json!(notes), "{listed}");
+    assert_eq!(listed["items"][0]["name"], "notes", "{listed}");
     let e = alice
         .apps()
         .upgrade(
@@ -548,7 +548,7 @@ async fn a_red_update_from_an_uninstalled_release_is_approved_first_and_applied_
     // The first approval: red, the reason naming the release that is gone.
     let first = alice
         .apps()
-        .approve_upgrade(&notes, "2.0.0", None, Some(&mut alice_pk))
+        .approve_upgrade(&notes, "2.0.0", None, None, Some(&mut alice_pk))
         .await
         .unwrap();
     let approval = &first.approval;

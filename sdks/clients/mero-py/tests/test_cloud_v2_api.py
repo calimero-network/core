@@ -43,7 +43,7 @@ def test_api_keys_are_scoped_listed_and_revoked(cluster, wasm):
         label="reader", apps=[app], read_only=True, confirm=pk
     )
     key_id, key = made["keyId"], made["key"]
-    listed = {k["keyId"]: k for k in alice.json.auth.apikey_list()["keys"]}
+    listed = {k["keyId"]: k for k in alice.json.auth.apikey_list()["items"]}
     assert listed[key_id]["label"] == "reader" and listed[key_id]["readOnly"]
 
     agent = cluster.client(1)
@@ -57,7 +57,7 @@ def test_api_keys_are_scoped_listed_and_revoked(cluster, wasm):
     # A node from before revokes at once; this one asks for the passkey (412).
     alice.json.auth.apikey_revoke(key=key_id, confirm=pk)
     time.sleep(0.3)
-    assert key_id not in {k["keyId"] for k in alice.json.auth.apikey_list()["keys"]}
+    assert key_id not in {k["keyId"] for k in alice.json.auth.apikey_list()["items"]}
     with pytest.raises(CloudError) as e:
         agent.json.apps.view(app=app, method="get", args={"key": "k"})
     assert code(e.value) == "UNAUTHENTICATED"
@@ -155,7 +155,7 @@ def test_app_directory_access_and_upgrade(cluster, wasm):
     # as a member of the organization, so carol joins it, and joining alone still
     # leaves her out.
     app = alice.json.apps.create(name="dir", bundle=bundle, grants=[])["appId"]
-    assert app in {a["appId"] for a in alice.json.apps.list()["apps"]}
+    assert app in {a["appId"] for a in alice.json.apps.list()["items"]}
     assert alice.json.apps.get(app=app)["name"] == "dir"
     alice.json.apps.call(app=app, method="set", args={"key": "k", "value": "v"})
     carol.json.orgs.invite_redeem(
@@ -227,7 +227,7 @@ def test_aliases_org_deletion_and_signing_out_everywhere(cluster, wasm):
     bundle = alice.json.packages.bundle_put(body=wasm)["hash"]
     app = alice.json.apps.create(name="kv-alias", bundle=bundle)["appId"]
     alice.put("auth/aliases/notes", {"app": app})
-    assert alice.get("auth/aliases")["aliases"] == {"notes": app}
+    assert alice.get("auth/aliases")["items"] == [{"alias": "notes", "appId": app}]
 
     org = alice.json.orgs.create(name="Doomed")["orgId"]
     with pytest.raises(CloudError) as e:
@@ -251,7 +251,7 @@ def test_passkey_times_and_sessions_listed_and_ended_one_at_a_time(cluster):
     phone = cluster.client(1)
     phone.sign_in(pk)
     try:
-        listed = laptop.json.auth.sessions_list()["sessions"]
+        listed = laptop.json.auth.sessions_list()["items"]
     except CloudError as e:
         # 1.0.0-rc.14 and earlier: no `/auth/sessions` (a bare `404`), and
         # no passkey times.
@@ -270,16 +270,14 @@ def test_passkey_times_and_sessions_listed_and_ended_one_at_a_time(cluster):
         assert s["app"] is None, s
         assert isinstance(s["lastActiveAt"], int), s
     assert [
-        s["session"]
-        for s in phone.json.auth.sessions_list()["sessions"]
-        if s["current"]
+        s["session"] for s in phone.json.auth.sessions_list()["items"] if s["current"]
     ] == [other["session"]]
 
     # The laptop ends the phone's session: the phone must sign in again.
     laptop.json.auth.session_revoke(session=other["session"])
     with pytest.raises(LoginRequired):
         phone.json.auth.me()
-    assert [s["session"] for s in laptop.json.auth.sessions_list()["sessions"]] == [
+    assert [s["session"] for s in laptop.json.auth.sessions_list()["items"]] == [
         own["session"]
     ]
     with pytest.raises(CloudError) as e:
@@ -297,7 +295,7 @@ def test_admins_see_their_members_lockout_risk(cluster):
     )
     bob_id = bob.json.auth.me()["accountId"]
     try:
-        members = alice.json.orgs.members(org=org, detail="security")["members"]
+        members = alice.json.orgs.members(org=org, detail="security")["items"]
     except CloudError as e:
         # A node without it: no `GET /orgs/{org}/members` (a bare
         # `404`, or `405` beside the existing POST).
@@ -328,12 +326,12 @@ def test_admins_see_their_members_lockout_risk(cluster):
         ), m
     # A member is refused; removed, bob is gone from the listing.
     with pytest.raises(CloudError) as e:
-        bob.json.orgs.members(org=org, detail="security")["members"]
+        bob.json.orgs.members(org=org, detail="security")["items"]
     assert e.value.args[1] == 403, e.value
     alice.json.orgs.remove_member(org=org, account=bob_id, confirm=pk)
     assert bob_id not in [
         m["account"]
-        for m in alice.json.orgs.members(org=org, detail="security")["members"]
+        for m in alice.json.orgs.members(org=org, detail="security")["items"]
     ]
 
 
@@ -341,7 +339,7 @@ def test_activity_lists_sign_ins_and_approvals(cluster):
     laptop, pk = person(cluster, 0, "alice-activity")
     me = laptop.json.auth.me()
     try:
-        listed = laptop.json.auth.activity_list()["activity"]
+        listed = laptop.json.auth.activity_list()["items"]
     except CloudError as e:
         # A node without it: no `/auth/activity` (a bare `404`).
         if e.args[1] != 404 or code(e) == "NOT_FOUND":
@@ -350,23 +348,25 @@ def test_activity_lists_sign_ins_and_approvals(cluster):
     assert [(a["kind"], a["passkey"], a["app"]) for a in listed] == [
         ("signIn", me["passkeyId"], None)
     ], listed
-    signed_up = listed[0]["at"]
 
     laptop.json.auth.apikey_create(label="ci", confirm=pk)
-    listed = laptop.json.auth.activity_list()["activity"]
-    assert [(a["kind"], a["method"]) for a in listed] == [
+    listed = laptop.json.auth.activity_list()["items"]
+    # Newest first by `at`, which counts seconds: a sign-in and an approval in
+    # the same second come in no set order.
+    assert [a["at"] for a in listed] == sorted(
+        (a["at"] for a in listed), reverse=True
+    ), listed
+    assert sorted((a["kind"], a["method"] or "") for a in listed) == [
         ("approval", "__create_api_key"),
-        ("signIn", None),
+        ("signIn", ""),
     ], listed
     assert all(a["passkey"] == me["passkeyId"] for a in listed), listed
-    assert all(
-        a["at"] > signed_up
-        for a in laptop.json.auth.activity_list(after=signed_up)["activity"]
-    )
+    first = laptop.json.auth.activity_list(limit=1)
+    assert len(first["items"]) == 1 and first["next"] is not None, first
 
     # Each account reads only its own.
     bob, _ = person(cluster, 1, "bob-activity")
-    bobs = bob.json.auth.activity_list()["activity"]
+    bobs = bob.json.auth.activity_list()["items"]
     assert len(bobs) == 1 and bobs[0]["passkey"] != me["passkeyId"], bobs
 
 
@@ -520,9 +520,9 @@ def test_session_aliases_metadata_and_usage(cluster, wasm):
     app = alice.json.apps.create(name="more", bundle=bundle)["appId"]
     alice.json.auth.alias_set(alias="notes", app=app)
     assert alice.json.auth.alias_get(alias="notes")["appId"] == app
-    assert alice.json.auth.alias_list()["aliases"] == {"notes": app}
+    assert alice.json.auth.alias_list()["items"] == [{"alias": "notes", "appId": app}]
     alice.json.auth.alias_delete(alias="notes")
-    assert alice.json.auth.alias_list()["aliases"] == {}
+    assert alice.json.auth.alias_list()["items"] == []
 
     alice.json.apps.metadata(app=app, metadata={"colour": "teal"})
     assert alice.json.apps.get(app=app)["metadata"] == {"colour": "teal"}
@@ -533,7 +533,7 @@ def test_session_aliases_metadata_and_usage(cluster, wasm):
     assert alice.json.apps.storage(app=app)["keys"] >= 1
     assert "abi" in alice.json.apps.abi(app=app)
     assert "quotas" in alice.json.auth.usage() or alice.json.auth.usage()
-    assert isinstance(alice.json.packages.list()["packages"], list)
+    assert isinstance(alice.json.packages.list()["items"], list)
 
     alice.json.auth.passkey_label(cred=pk.credential_id, label="laptop")
     alice.json.auth.passkey_label(cred=pk.credential_id, label="")
@@ -689,7 +689,7 @@ def test_a_packages_manager_registers_and_removes_its_web_origin(
     )
     assert (added["origin"], added["rpId"]) == (SITE, SITE_RP), added
     listed = alice.json.packages.origins_list(package=NOTES)
-    assert [o["origin"] for o in listed["origins"]] == [SITE], listed
+    assert [o["origin"] for o in listed["items"]] == [SITE], listed
     # Another package cannot take it.
     with pytest.raises(CloudError) as e:
         bob.json.packages.origins_add(package=OTHER, origin=SITE, confirm=bob_pk)
@@ -717,7 +717,7 @@ def test_a_packages_manager_registers_and_removes_its_web_origin(
     with pytest.raises(CloudError) as e:
         cluster.client(0).sign_in(carol_pk, origin=SITE)
     assert code(e.value) == "ORIGIN_NOT_REGISTERED"
-    assert alice.json.packages.origins_list(package=NOTES)["origins"] == []
+    assert alice.json.packages.origins_list(package=NOTES)["items"] == []
     with pytest.raises(CloudError) as e:
         alice.json.packages.origins_remove(package=NOTES, origin=SITE, confirm=alice_pk)
     assert e.value.args[1] == 404, e.value
@@ -729,7 +729,11 @@ def test_an_admin_closes_and_opens_one_app_team(cluster, wasm):
     package = "com.test.appteams"
     alice.json.packages.upload(body=mpk(package, "1.0.0", wasm))
     org = alice.json.orgs.create(name="Appteams")["orgId"]
-    assert alice.json.orgs.app_team_list(org=org) == {"mode": "legacy", "appTeams": []}
+    assert alice.json.orgs.app_team_list(org=org) == {
+        "mode": "legacy",
+        "items": [],
+        "next": None,
+    }
 
     made = alice.json.orgs.app_teams_scope(
         org=org, confirm=pk, apps=[{"package": package, "instances": []}]
@@ -739,7 +743,7 @@ def test_an_admin_closes_and_opens_one_app_team(cluster, wasm):
         org=org, confirm=pk, apps=[{"package": package, "join": "invite", "keep": []}]
     )
     assert closed["mode"] == "shared" and closed["teams"][0]["join"] == "invite"
-    assert alice.json.orgs.app_team_list(org=org)["appTeams"][0]["join"] == "invite"
+    assert alice.json.orgs.app_team_list(org=org)["items"][0]["join"] == "invite"
     opened = alice.json.orgs.app_teams_scope(
         org=org, confirm=pk, apps=[{"package": package, "join": "everyone"}]
     )

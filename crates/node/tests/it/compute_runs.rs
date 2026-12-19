@@ -109,6 +109,7 @@ impl Rig {
         for id in job_ids {
             let job = c.start_job_node(*id, |_| {}).await;
             c.register_job_node(*id, &job.url).await;
+            c.wait_job_slots(*id).await;
             jobs.push(job);
         }
         Self {
@@ -730,7 +731,7 @@ async fn the_run_list_pages_newest_first_with_caps_and_the_single_run_view() {
         .await
         .map(wire)
         .unwrap();
-    let runs = all["runs"].as_array().unwrap();
+    let runs = all["items"].as_array().unwrap();
     assert_eq!(runs.len(), 2, "{all}");
     assert_eq!(all["next"], Value::Null);
     assert_eq!(runs[0]["run"], json!(second), "newest first");
@@ -750,61 +751,41 @@ async fn the_run_list_pages_newest_first_with_caps_and_the_single_run_view() {
     let page = rig
         .alice
         .apps()
-        .runs(&rig.app, Some("1"), None)
+        .runs(&rig.app, None, Some(1))
         .await
         .map(wire)
         .unwrap();
-    assert_eq!(page["runs"].as_array().unwrap().len(), 1);
+    assert_eq!(page["items"].as_array().unwrap().len(), 1);
     let next = page["next"].as_str().unwrap().to_owned();
     let rest = rig
         .alice
         .apps()
-        .runs(&rig.app, Some("1"), Some(&next))
+        .runs(&rig.app, Some(&next), Some(1))
         .await
         .map(wire)
         .unwrap();
-    assert_eq!(rest["runs"][0]["run"], json!(first), "{rest}");
+    assert_eq!(rest["items"][0]["run"], json!(first), "{rest}");
     assert_eq!(rest["next"], Value::Null);
 
-    for limit in ["0", "101", "x", "-1"] {
+    for limit in [0, 101] {
         let e = rig
             .alice
             .apps()
-            .runs(&rig.app, Some(limit), None)
+            .runs(&rig.app, None, Some(limit))
             .await
             .unwrap_err();
         assert_eq!(e.code(), Some("BAD_LIMIT"), "limit={limit}");
     }
-    let e = rig
-        .alice
-        .apps()
-        .runs(&rig.app, None, Some("zz"))
-        .await
-        .unwrap_err();
-    assert_eq!(e.code(), Some("BAD_CURSOR"));
-    let e = rig
-        .alice
-        .apps()
-        .runs(&rig.app, None, Some(""))
-        .await
-        .unwrap_err();
-    assert_eq!(e.code(), Some("BAD_CURSOR"), "an empty cursor");
-    let long = format!("1:{}", "a".repeat(255));
-    let e = rig
-        .alice
-        .apps()
-        .runs(&rig.app, None, Some(&long))
-        .await
-        .unwrap_err();
-    assert_eq!(e.code(), Some("BAD_CURSOR"), "a cursor over the byte bound");
-    let colon = rig
-        .alice
-        .apps()
-        .runs(&rig.app, None, Some("99999999999999:x:y"))
-        .await
-        .map(wire)
-        .unwrap();
-    assert_eq!(colon["runs"].as_array().unwrap().len(), 2, "{colon}");
+    let long = "a".repeat(513);
+    for cursor in ["!!", "", long.as_str()] {
+        let e = rig
+            .alice
+            .apps()
+            .runs(&rig.app, Some(cursor), None)
+            .await
+            .unwrap_err();
+        assert_eq!(e.code(), Some("BAD_CURSOR"), "cursor={cursor:?}");
+    }
 
     let (bob, _pk) = signed_up(&rig.c, 1, "bob").await;
     let shown = bob
@@ -813,9 +794,9 @@ async fn the_run_list_pages_newest_first_with_caps_and_the_single_run_view() {
         .await
         .map(wire)
         .unwrap();
-    assert_eq!(shown["runs"][1]["state"], "done", "{shown}");
+    assert_eq!(shown["items"][1]["state"], "done", "{shown}");
     assert!(
-        shown["runs"][1]["inputs"][0].get("sha256").is_none(),
+        shown["items"][1]["inputs"][0].get("sha256").is_none(),
         "{shown}"
     );
 }
@@ -834,11 +815,11 @@ async fn a_stranger_lists_runs_without_file_sizes_hashes_or_keys() {
         .map(wire)
         .unwrap();
     assert!(
-        owner["runs"][0]["inputs"][0]["sha256"].is_string(),
+        owner["items"][0]["inputs"][0]["sha256"].is_string(),
         "{owner}"
     );
     assert!(
-        owner["runs"][0]["final"]["outputs"][0]["size"].is_u64(),
+        owner["items"][0]["final"]["outputs"][0]["size"].is_u64(),
         "{owner}"
     );
 
@@ -849,7 +830,7 @@ async fn a_stranger_lists_runs_without_file_sizes_hashes_or_keys() {
         .await
         .map(wire)
         .unwrap();
-    let listed = &shown["runs"][0];
+    let listed = &shown["items"][0];
     assert_eq!(listed["state"], "done", "{shown}");
     for file in [&listed["inputs"][0], &listed["final"]["outputs"][0]] {
         assert!(file["id"].is_string(), "{shown}");
@@ -878,7 +859,7 @@ async fn runs_that_meet_on_a_job_node_all_complete_without_a_lost_attempt() {
 async fn a_slot_whose_run_is_not_active_is_released() {
     let rig = Rig::start(&[JOB_A]).await;
     let leader = rig.leader();
-    let payer = leader.sys(|s| calimero_node::usage::payer(&s.apps.records[&rig.app]));
+    let payer = leader.sys(|s| s.quota_payer(&s.apps.records[&rig.app]));
     let _ok = leader
         .sys_write(&calimero_node::system::SystemCmd::AcquireRun {
             app: rig.app.clone(),
@@ -1830,7 +1811,7 @@ async fn a_failed_runs_message_is_shown_in_both_views_only_to_those_who_list_fil
         .map(wire)
         .unwrap();
     assert_eq!(
-        listed["runs"][0]["final"]["message"],
+        listed["items"][0]["final"]["message"],
         owner["final"]["message"]
     );
 
@@ -1844,8 +1825,8 @@ async fn a_failed_runs_message_is_shown_in_both_views_only_to_those_who_list_fil
         .await
         .map(wire)
         .unwrap();
-    assert!(listed["runs"][0]["final"]["message"].is_null(), "{listed}");
-    assert!(listed["runs"][0]["progress"].is_null(), "{listed}");
+    assert!(listed["items"][0]["final"]["message"].is_null(), "{listed}");
+    assert!(listed["items"][0]["progress"].is_null(), "{listed}");
 }
 
 impl Rig {
@@ -1905,7 +1886,7 @@ async fn a_queued_run_says_why_it_waits_and_proceeds_once_its_pool_has_a_job_nod
         .await
         .map(wire)
         .unwrap();
-    assert_eq!(listed["runs"][0]["queue"], queue);
+    assert_eq!(listed["items"][0]["queue"], queue);
 
     let (bob, _pk) = signed_up(&rig.c, 1, "bob").await;
     let seen = bob.apps().run(&rig.app, &run).await.map(wire).unwrap();
@@ -1916,7 +1897,7 @@ async fn a_queued_run_says_why_it_waits_and_proceeds_once_its_pool_has_a_job_nod
         .await
         .map(wire)
         .unwrap();
-    assert!(listed["runs"][0]["queue"].is_null(), "{listed}");
+    assert!(listed["items"][0]["queue"].is_null(), "{listed}");
 
     let _small = rig.join_pool(JOB_B, "small").await;
     let _ = rig.outcome(&run).await;
@@ -2357,4 +2338,52 @@ async fn a_wall_capped_attempt_whose_final_was_lost_is_not_retried_when_its_job_
     let rec = until_ended(&rig, &run, 60).await;
     assert_eq!(rec.final_.unwrap().outcome, failed(FailedReason::Timeout));
     assert_eq!(rec.attempts.len(), 1, "a wall cap is not retried");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_job_node_admitted_reports_its_slots_into_the_directory() {
+    let c = Cluster::start_with(3, |_| {}).await;
+    let small = c.start_job_node(JOB_A, |cfg| cfg.slots = 1).await;
+    let large = c.start_job_node(JOB_B, |cfg| cfg.slots = 5).await;
+    c.register_job_node(JOB_A, &small.url).await;
+    c.register_job_node(JOB_B, &large.url).await;
+    c.wait_job_slots(JOB_A).await;
+    c.wait_job_slots(JOB_B).await;
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    assert_eq!(node.sys(|s| s.pool_capacity("")), 6);
+    let recorded = node.sys(|s| s.job_nodes().map(|n| (n.id, n.slots)).collect::<Vec<_>>());
+    assert_eq!(recorded, vec![(JOB_A, 1), (JOB_B, 5)]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_job_node_restarted_with_other_slots_is_recorded_with_them() {
+    let c = Cluster::start_with(3, |_| {}).await;
+    let job = c.start_job_node(JOB_A, |cfg| cfg.slots = 4).await;
+    c.register_job_node(JOB_A, &job.url).await;
+    c.wait_job_slots(JOB_A).await;
+    let listen = job
+        .url
+        .trim_start_matches("http://")
+        .trim_end_matches('/')
+        .parse()
+        .unwrap();
+    let url = job.url.clone();
+    job.running.stop().await;
+    let _again = c
+        .start_job_node(JOB_A, |cfg| {
+            cfg.listen = listen;
+            cfg.slots = 1;
+        })
+        .await;
+    // A call to the old key would fail and drop the kept attestation; drop it here.
+    for n in c.nodes.iter().flatten() {
+        n.node.forget_job(JOB_A);
+    }
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    crate::harness::poll::until(
+        crate::harness::poll::EVENTUALLY,
+        &format!("the leader recorded the restarted job node at {url} with 1 slot"),
+        || node.sys(|s| s.job_nodes().any(|n| n.id == JOB_A && n.slots == 1)),
+    )
+    .await;
 }

@@ -644,8 +644,7 @@ mod tests {
             for line in help.lines() {
                 let l = line.to_lowercase();
                 let old_instance = l.contains("context") && !l.contains("v1's contexts");
-                // `MANAGE_APPLICATION` is the capability's name in the API.
-                let old_package = l.replace("manage_application", "").contains("application")
+                let old_package = l.contains("application")
                     && !l.contains("v1's application")
                     && !l.contains("application/");
                 // `org` and `team`, not v1's `namespace` and `group` (a Raft
