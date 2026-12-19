@@ -1262,7 +1262,6 @@ async fn an_update_that_would_move_the_units_members_waits_for_a_person() {
 /// new member (or that member's own) sends data out is red, waits for a person, creates nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_update_creates_the_member_it_adds_on_its_own_unless_that_member_sends_data_out() {
-    shift_update_clock(0);
     let c = Cluster::start(3).await;
     let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
     let publisher = ed25519_dalek::SigningKey::from_bytes(&[59; 32]);
@@ -1351,7 +1350,7 @@ async fn an_update_creates_the_member_it_adds_on_its_own_unless_that_member_send
         assert_eq!(update["available"]["class"], class, "{update}");
     }
 
-    shift_update_clock(DAY + 600);
+    shift_clock(&c, DAY + 600);
     passes_until(
         &c,
         || async { running(&alice, quiet).await == "0.2.0" },
@@ -1374,5 +1373,4 @@ async fn an_update_creates_the_member_it_adds_on_its_own_unless_that_member_send
             "a held update created its member: {held}"
         );
     }
-    shift_update_clock(0);
 }
