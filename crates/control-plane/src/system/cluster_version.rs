@@ -87,6 +87,10 @@ pub enum Feature {
     /// `CreateApp::join`: a member an instance's upgrade adds is linked into the instance as
     /// it is created; an older node would create it unlinked.
     UnitJoin,
+    /// A call entry marked `ring_events`: its `node:` key's idempotency record keeps where its
+    /// events sit in the app's event ring instead of a copy of them, and a replay reads them
+    /// back from the ring. An older node would keep the copy, so the replicas' rows differ.
+    RingReplayEvents,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -110,6 +114,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::ChangeWaits,
     Feature::DeploymentSignUp,
     Feature::UnitJoin,
+    Feature::RingReplayEvents,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -139,6 +144,7 @@ impl Feature {
             Self::ChangeWaits => "changeWaits",
             Self::DeploymentSignUp => "deploymentSignUp",
             Self::UnitJoin => "unitJoin",
+            Self::RingReplayEvents => "ringReplayEvents",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -166,6 +172,7 @@ impl Feature {
             Self::ChangeWaits => "1.0.2",
             Self::DeploymentSignUp => "1.0.2",
             Self::UnitJoin => "1.0.2",
+            Self::RingReplayEvents => "1.0.2",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
