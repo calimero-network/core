@@ -108,6 +108,8 @@ jobs:
           # the `distinct` ones: a commit the merge queue built is already on its
           # gh-readonly-queue branch, so the push to master marks it not distinct.
           COMMITS: ${{ toJSON(github.event.commits) }}
+          # A push that creates the branch lists commits already on others: never a cut.
+          CREATED: ${{ github.event.created }}
         run: |
           set -euo pipefail
           echo "target_commit=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
@@ -123,7 +125,7 @@ jobs:
 
           # Only the push of a cut releases: a run by hand (workflow_dispatch) builds and
           # tests the version the tree states, and publishes nothing, on master too.
-          if [ "${GITHUB_EVENT_NAME}" == "push" ]; then
+          if [ "${GITHUB_EVENT_NAME}" == "push" ] && [ "${CREATED:-false}" != "true" ]; then
             subject=$(jq -r '[.[]? | .message | split("\n")[0]
               | select(test("^chore\\(release\\): cut "))] | last // ""' <<<"${COMMITS:-[]}")
             if [ -n "$subject" ]; then
