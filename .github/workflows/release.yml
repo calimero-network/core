@@ -104,7 +104,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           # The commits this push added: a cut is one of them whose title is
-          # `chore(release): cut X.Y.Z`, wherever the merge queue put it.
+          # `chore(release): cut X.Y.Z`, wherever the merge queue put it. Not only
+          # the `distinct` ones: a commit the merge queue built is already on its
+          # gh-readonly-queue branch, so the push to master marks it not distinct.
           COMMITS: ${{ toJSON(github.event.commits) }}
         run: |
           set -euo pipefail
@@ -122,7 +124,7 @@ jobs:
           # Only the push of a cut releases: a run by hand (workflow_dispatch) builds and
           # tests the version the tree states, and publishes nothing, on master too.
           if [ "${GITHUB_EVENT_NAME}" == "push" ]; then
-            subject=$(jq -r '[.[]? | select(.distinct) | .message | split("\n")[0]
+            subject=$(jq -r '[.[]? | .message | split("\n")[0]
               | select(test("^chore\\(release\\): cut "))] | last // ""' <<<"${COMMITS:-[]}")
             if [ -n "$subject" ]; then
               # Every tag, read now, under the lock: the highest -rc.N names this cut.
