@@ -28,7 +28,7 @@ Changing a number is a change to this page, to `MIN_DEPRECATION_RELEASES` and `M
 
 | Surface | Version now | Where it is declared | Who reads it |
 | --- | --- | --- | --- |
-| Node release (`merod`, `meroctl`, the SDK) | `1.0.0`, cut `1.0.0-rc.46` | the release `X.Y.Z` in `[workspace.metadata.workspaces] version` in `Cargo.toml`; each cut is named `X.Y.Z-rc.N` by `release.yml` ([RELEASING.md](https://github.com/calimero-network/core/blob/master/RELEASING.md#how-a-release-is-cut)); `--version` prints the cut as build metadata, `1.0.0+rc.46` | mdma (`release_compat`), the attestation (`--min-release`), a bundle's `minRuntimeVersion` |
+| Node release (`merod`, `meroctl`, the SDK) | `1.0.0`, cut `1.0.0-rc.47` | the release `X.Y.Z` in `[workspace.metadata.workspaces] version` in `Cargo.toml`; each cut is named `X.Y.Z-rc.N` by `release.yml` ([RELEASING.md](https://github.com/calimero-network/core/blob/master/RELEASING.md#how-a-release-is-cut)); `--version` prints the cut as build metadata, `1.0.0+rc.47` | mdma (`release_compat`), the attestation (`--min-release`), a bundle's `minRuntimeVersion` |
 | App world (WIT) | `calimero:app@1.1.0` | `crates/app-wit/wit/calimero-app.wit` | The engine: a component importing `calimero:app/*@1.1.z` with `z` up to the world's links, or `calimero:app/*@1.0.z` up to `1.0.8` except `rebuild`; anything else is refused at install |
 | App ABI | `abiVersion` 1 | the SDK's `ABI_VERSION` (`crates/sdk-macros`), the host's `SUPPORTED_ABI_VERSIONS` (`crates/app-host`) | The host, when it loads a component's ABI |
 | App package (`.mpk`) | manifest `version` `1.0`, `minRuntimeVersion` | the bundle's `manifest.json` (`crates/bundle`) | The node at install: it refuses a package whose `minRuntimeVersion` is above its release |
@@ -128,6 +128,28 @@ place (`compat.yaml` `breaks`, `.github/upgrade-from`, mdma's `CUTOVERS`):
 - **Clients.** The pipeline routes, reserved methods and `meroctl` commands are
   gone (above, and the `[[cutover]]` entries); clients that verify job receipts
   move to their rc.46 release.
+
+**1.0.0-rc.47: a hard cutover from 1.0.0-rc.46.** A job node reports its
+slots in its jobs attestation, which its quote now binds, and the leader
+records them in its node record
+([#6078](https://github.com/calimero-network/core/pull/6078)). A job node of
+an earlier release is not admitted by an rc.47 leader and no capacity is
+granted for it, so no rc.46 cluster rolls onto rc.47 in place (`compat.yaml`
+`breaks`, `.github/upgrade-from`, mdma's `CUTOVERS`): it is recreated on rc.47
+with no data carried over. rc.47 also carries:
+
+- **Clients.** List routes page by cursor and the sealed channel refuses in the
+  common error shape ([#6093](https://github.com/calimero-network/core/pull/6093),
+  above); a client of an earlier release must change.
+- **Apps.** The WIT world is `calimero:app@1.1.0`: `rebuild` writes return
+  `limit-exceeded` ([#6095](https://github.com/calimero-network/core/pull/6095)).
+  A component built against `1.0.z` still loads unless it imports `rebuild`.
+  Once the cluster version brings `declaredXcalls`, a declared cross-app call
+  the person has not granted is refused `DELEGATION_REQUIRED`
+  ([#6091](https://github.com/calimero-network/core/pull/6091)).
+- **Deprecations.** `MANAGE_APPLICATION`, the 0.x invite keys and the
+  mero-swift and mero-kotlin app-layer names are renamed; the old ones are still
+  accepted and written ([#6092](https://github.com/calimero-network/core/pull/6092)).
 
 **1.0.0: a hard cutover from every release candidate.** Every stored format
 starts again at 1 under a new marker: the store's sealed node row is
