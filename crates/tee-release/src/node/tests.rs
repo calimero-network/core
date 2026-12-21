@@ -184,7 +184,7 @@ fn legacy_lists_still_admit_without_pairs() {
 fn two_pairs_admit_either_firmware_and_refuse_a_mixed_pair() {
     let json = with_pairs(json!([
         { "mrtd": hex('a'), "rtmr0": hex('0') },
-        { "mrtd": hex('b').to_uppercase(), "rtmr0": format!("0x{}", hex('9')) }
+        { "mrtd": hex('b').to_uppercase(), "rtmr0": hex('9') }
     ]));
     let release = NodeRelease::from_published_mrtds(&json, "2.3.72").unwrap();
     assert!(admits(&release, 'a', '0'));
@@ -234,6 +234,9 @@ fn a_malformed_pair_list_is_refused_not_ignored() {
         json!([{ "mrtd": "z".repeat(96), "rtmr0": hex('0') }]),
         json!([{ "mrtd": hex('a'), "rtmr0": hex('0'), "extra": 1 }]),
         json!("not a list"),
+        json!(null),
+        json!([{ "mrtd": format!("0x{}", &hex('a')[2..]), "rtmr0": hex('0') }]),
+        json!([{ "mrtd": format!(" {} ", hex('a')), "rtmr0": hex('0') }]),
         json!(too_many),
     ] {
         assert!(

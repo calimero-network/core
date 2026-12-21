@@ -29,7 +29,7 @@ pub use fetch::{
     MERO_TEE_RELEASE_BASE,
 };
 pub use node::{
-    fetch_node_release, firmware_pairs, is_accepted_tcb_list, FirmwarePair, NodeRelease,
+    fetch_node_release, firmware_pairs, is_accepted_tcb_list, pair_list, FirmwarePair, NodeRelease,
     ProfileMeasurements, NODE_RELEASE_TAG_PREFIX, PUBLISHED_MRTDS_ASSET,
 };
 pub use sigstore_verify::{WorkflowIdentity, KMS_RELEASE_IDENTITY};

@@ -15,7 +15,8 @@
 
 use base64::Engine;
 use calimero_tee_release::{
-    fetch_verified_asset_if_published, firmware_pairs, FirmwarePair, KMS_RELEASE_IDENTITY,
+    fetch_verified_asset_if_published, firmware_pairs, pair_list, FirmwarePair,
+    KMS_RELEASE_IDENTITY,
 };
 use eyre::{bail, Result as EyreResult};
 use serde::Deserialize;
@@ -85,6 +86,7 @@ struct PolicySection {
     kms_allowed_mrtd: Vec<String>,
     #[serde(default)]
     kms_allowed_rtmr0: Vec<String>,
+    #[serde(default, deserialize_with = "pair_list")]
     kms_allowed_firmware: Option<Vec<FirmwarePair>>,
     #[serde(default)]
     kms_allowed_rtmr1: Vec<String>,
@@ -968,7 +970,7 @@ mod tests {
         let h = |c: &str| c.repeat(48);
         let json = policy_with(Some(serde_json::json!([
             { "mrtd": h("cc"), "rtmr0": h("dd").to_uppercase() },
-            { "mrtd": h("cc"), "rtmr0": format!("0x{}", h("99")) },
+            { "mrtd": h("cc"), "rtmr0": h("99") },
         ])));
         let policy = parse_policy_json(&json).expect("pairs parse");
         assert_eq!(
@@ -1001,6 +1003,9 @@ mod tests {
             serde_json::json!([{ "mrtd": h("cc"), "rtmr0": "abcd" }]),
             serde_json::json!([{ "mrtd": "zz".repeat(48), "rtmr0": h("dd") }]),
             serde_json::json!("nope"),
+            serde_json::Value::Null,
+            serde_json::json!([{ "mrtd": format!("0x{}", h("cc")[2..].to_owned()), "rtmr0": h("dd") }]),
+            serde_json::json!([{ "mrtd": format!(" {} ", h("cc")), "rtmr0": h("dd") }]),
         ] {
             assert!(
                 parse_policy_json(&policy_with(Some(bad.clone()))).is_err(),

@@ -216,6 +216,7 @@ struct PublishedProfile {
     allowed_mrtd: Vec<String>,
     #[serde(default)]
     allowed_rtmr0: Vec<String>,
+    #[serde(default, deserialize_with = "pair_list")]
     allowed_firmware: Option<Vec<FirmwarePair>>,
     #[serde(default)]
     allowed_rtmr1: Vec<String>,
@@ -261,6 +262,15 @@ pub struct FirmwarePair {
     rtmr0: String,
 }
 
+/// For `#[serde(default, deserialize_with = "pair_list")]`: absent is `None`,
+/// but a present `null` is an error, not an absent list.
+pub fn pair_list<'de, D>(d: D) -> Result<Option<Vec<FirmwarePair>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Vec::deserialize(d).map(Some)
+}
+
 /// A published pair list, normalised: `None` (absent) is empty, meaning the
 /// legacy lists apply. A present list that is empty, over
 /// `MAX_FIRMWARE_PAIRS`, or holds a malformed value is an error, never a
@@ -279,13 +289,16 @@ pub fn firmware_pairs(
         );
     }
     list.iter()
-        .map(|p| {
-            Ok((
-                normalize_measurement(&p.mrtd)?,
-                normalize_measurement(&p.rtmr0)?,
-            ))
-        })
+        .map(|p| Ok((pair_value(&p.mrtd)?, pair_value(&p.rtmr0)?)))
         .collect()
+}
+
+/// A pair value: exactly 96 hex characters, no `0x`, no whitespace; any case.
+fn pair_value(value: &str) -> EyreResult<String> {
+    if value.len() != MEASUREMENT_HEX_LEN || !value.chars().all(|c| c.is_ascii_hexdigit()) {
+        bail!("firmware value '{value}' is not exactly 96 hex characters");
+    }
+    Ok(value.to_ascii_lowercase())
 }
 
 /// The unique values in first-seen order.
