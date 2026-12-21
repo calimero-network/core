@@ -295,6 +295,74 @@ class QuoteVerifierTest {
         assertEquals(listOf("UpToDate", "OutOfDate"), trusted.allowedTcbStatuses)
     }
 
+    // ---- firmware pairs ----
+
+    private val h = { c: String -> c.repeat(48) }
+
+    private fun pair(
+        mrtd: String,
+        rtmr0: String,
+    ) = """{"mrtd":"$mrtd","rtmr0":"$rtmr0"}"""
+
+    /** The trust options for a release whose profile publishes [firmware] (raw JSON), or none when null. */
+    private fun trustWith(firmware: String?): TrustedImages {
+        val extra = firmware?.let { ""","allowed_firmware":$it""" }.orEmpty()
+        val json =
+            """{"role":"node","tag":"2.3.78","profiles":{"locked-read-only":{"mrtd":"${IMAGE.mrtd}","rtmr0":"${IMAGE.rtmr0}",""" +
+                """"rtmr1":"${IMAGE.rtmr1}","rtmr2":"${IMAGE.rtmr2}","rtmr3":"${IMAGE.rtmr3}"$extra}}}"""
+        return trustedMeasurementsFromReleases(listOf(PublishedMrtds.fromJson(Json.parseToJsonElement(json))), "locked-read-only")
+    }
+
+    private fun pairVerifier(vararg pairs: Pair<String, String>) =
+        trustWith(pairs.joinToString(",", "[", "]") { pair(it.first, it.second) }).verifier(dcapVerify = GENUINE, now = { AT })
+
+    @Test
+    fun `trusts each firmware pair with the image RTMR1-3 and ignores the legacy mrtd and rtmr0`() {
+        val trusted = trustWith("[${pair(h("a1"), h("b1"))},${pair(h("a2").uppercase(), h("b2").uppercase())}]")
+        assertEquals(
+            listOf(
+                TrustedMeasurements(h("a1"), h("b1"), IMAGE.rtmr1, IMAGE.rtmr2, IMAGE.rtmr3),
+                TrustedMeasurements(h("a2"), h("b2"), IMAGE.rtmr1, IMAGE.rtmr2, IMAGE.rtmr3),
+            ),
+            trusted.allowedMeasurements,
+        )
+    }
+
+    @Test
+    fun `keeps the legacy measurement when no pairs are published`() {
+        assertEquals(listOf(IMAGE), trustWith(null).allowedMeasurements)
+    }
+
+    @Test
+    fun `admits either listed firmware and refuses a mixed pair`() {
+        val other = h("cc") to h("dd")
+        assertTrue(pairVerifier(other, IMAGE.mrtd to IMAGE.rtmr0).check())
+        assertTrue(pairVerifier(IMAGE.mrtd to IMAGE.rtmr0, other).check())
+        assertRefuses("are not an image this verifier trusts") { pairVerifier(IMAGE.mrtd to other.second, other.first to IMAGE.rtmr0).check() }
+        assertRefuses("are not an image this verifier trusts") { pairVerifier(other).check() }
+    }
+
+    @Test
+    fun `refuses a pair list that is present but malformed, never falling back`() {
+        val bad =
+            listOf(
+                "null",
+                "[]",
+                "\"nope\"",
+                "[null]",
+                """[{"mrtd":"${h("aa")}"}]""",
+                """[{"mrtd":"${h("aa")}","rtmr0":"${h("aa")}","extra":"x"}]""",
+                "[${pair(h("aa"), "abcd")}]",
+                "[${pair("zz".repeat(48), h("aa"))}]",
+                "[${pair("0x" + h("aa").drop(2), h("aa"))}]",
+                "[${pair(" " + h("aa") + " ", h("aa"))}]",
+                """[{"mrtd":"${h("aa")}","rtmr0":7}]""",
+                List(33) { pair(h("aa"), h("aa")) }.joinToString(",", "[", "]"),
+            )
+        for (firmware in bad) assertRefuses("allowed_firmware") { trustWith(firmware) }
+        assertEquals(32, trustWith(List(32) { pair(h("aa"), h("aa")) }.joinToString(",", "[", "]")).allowedMeasurements.size)
+    }
+
     @Test
     fun `builds a verifier that accepts the release image and not another profile of it`() {
         val locked = trustedMeasurementsFromReleases(listOf(release("2.3.78", IMAGE.rtmr3)), "locked-read-only")
