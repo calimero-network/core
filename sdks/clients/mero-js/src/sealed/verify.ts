@@ -333,9 +333,40 @@ export interface PublishedMrtds {
       rtmr1: string;
       rtmr2: string;
       rtmr3: string;
+      /** `(mrtd, rtmr0)` pairs. When present they replace `mrtd` and `rtmr0`. */
+      allowed_firmware?: { mrtd: string; rtmr0: string }[];
       allowed_tcb_statuses?: string[];
     }
   >;
+}
+
+/** Pairs one published list may carry; mirrors core's `MAX_FIRMWARE_PAIRS`. */
+const MAX_FIRMWARE_PAIRS = 32;
+
+/**
+ * A published pair list, normalised. A present list that is null, empty, over
+ * {@link MAX_FIRMWARE_PAIRS} or holds a malformed pair is an error, never a
+ * fallback to the legacy fields.
+ */
+function firmwarePairs(list: unknown, name: string): { mrtd: string; rtmr0: string }[] {
+  if (!Array.isArray(list) || list.length === 0 || list.length > MAX_FIRMWARE_PAIRS) {
+    throw new Error(`${name} allowed_firmware must hold 1 to ${MAX_FIRMWARE_PAIRS} pairs`);
+  }
+  return list.map((pair, index) => {
+    const keys = pair && typeof pair === 'object' ? Object.keys(pair).sort().join() : '';
+    const value = (key: 'mrtd' | 'rtmr0') => {
+      const raw = (pair as Record<string, unknown>)[key];
+      const normalized = typeof raw === 'string' ? raw.toLowerCase() : '';
+      if (!MEASUREMENT_HEX.test(normalized)) {
+        throw new Error(`${name} allowed_firmware[${index}].${key} is not 96 hex characters`);
+      }
+      return normalized;
+    };
+    if (keys !== 'mrtd,rtmr0') {
+      throw new Error(`${name} allowed_firmware[${index}] must hold exactly mrtd and rtmr0`);
+    }
+    return { mrtd: value('mrtd'), rtmr0: value('rtmr0') };
+  });
 }
 
 /** TCB statuses as DCAP reports them; the release lists them in lower case. */
@@ -395,7 +426,7 @@ export function trustedMeasurementsFromReleases(
     throw new Error('No release given, so no image would be trusted');
   }
   let statuses: string[] | undefined;
-  const allowedMeasurements = releases.map((release, index) => {
+  const allowedMeasurements = releases.flatMap((release, index) => {
     const name = release?.tag ?? `releases[${index}]`;
     if (release?.role !== undefined && release.role !== 'node') {
       throw new Error(`${name} lists the measurements of a ${release.role}, not of a node image`);
@@ -415,13 +446,11 @@ export function trustedMeasurementsFromReleases(
     requireTcbList(listed, name);
     const accepted = listed.map((status) => tcbStatus(status, name));
     statuses = statuses === undefined ? accepted : statuses.filter((status) => accepted.includes(status));
-    return {
-      mrtd: image.mrtd,
-      rtmr0: image.rtmr0,
-      rtmr1: image.rtmr1,
-      rtmr2: image.rtmr2,
-      rtmr3: image.rtmr3,
-    };
+    const { rtmr1, rtmr2, rtmr3 } = image;
+    if ('allowed_firmware' in image) {
+      return firmwarePairs(image.allowed_firmware, name).map((pair) => ({ ...pair, rtmr1, rtmr2, rtmr3 }));
+    }
+    return [{ mrtd: image.mrtd, rtmr0: image.rtmr0, rtmr1, rtmr2, rtmr3 }];
   });
   if (!statuses || statuses.length === 0) {
     throw new Error('The releases given accept no TCB status in common');
