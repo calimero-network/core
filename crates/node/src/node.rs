@@ -6344,6 +6344,11 @@ impl Node {
             let stats = g.read_local(|m, _| m.storage_stats());
             self.usage
                 .stored(&app, &billed, stats.bytes, stats.blob_bytes);
+            self.usage.on_disk(
+                &app,
+                &billed,
+                self.engine.group_disk_bytes(g.status().group),
+            );
         }
     }
 

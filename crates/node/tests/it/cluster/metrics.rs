@@ -348,6 +348,14 @@ async fn app_usage_is_counted_on_the_node_that_ran_the_wasm() {
         );
         assert!(t.contains("# TYPE calimero_app_calls_total counter"), "{t}");
         assert!(t.contains("# TYPE calimero_app_state_bytes gauge"), "{t}");
+        assert!(
+            sample(t, "calimero_app_disk_bytes", &in_org).is_some(),
+            "node {i} samples the app's disk:\n{t}"
+        );
+        let wal = t
+            .lines()
+            .find_map(|l| l.strip_prefix("calimero_db_wal_bytes "));
+        assert!(wal.unwrap().parse::<u64>().unwrap() > 0, "node {i}:\n{t}");
         assert!(!t.contains("alice-the-billed"), "a name leaked:\n{t}");
     }
     let state: Vec<f64> = texts
