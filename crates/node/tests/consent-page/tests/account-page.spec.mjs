@@ -119,3 +119,31 @@ test('a newcomer signs up on the account page and the app opens the session it h
     await browser.close();
   }
 });
+
+test('a name typed just before the click begins one ceremony, and the sign-up goes through', async () => {
+  const browser = await launch();
+  try {
+    const me = await newcomer(browser);
+    const app = await appShell(me, { label: label(pkg) });
+    const made = await askAccountPage(app);
+    await me.page.goto(made.url);
+    await expect(me.page.locator('#name')).toHaveValue('newcomer');
+    await me.page.waitForLoadState('networkidle');
+    let begins = 0;
+    me.page.on('request', (r) => {
+      if (r.method() === 'POST' && r.url().endsWith('/begin')) begins += 1;
+    });
+    // Typing and clicking at once: leaving the field begins a ceremony with the new name, and the
+    // click must wait for that one, not begin a second the passkey might answer instead.
+    await me.page.fill('#name', 'renamed');
+    await me.page.click('#go');
+    const setup = me.page.locator('#setup');
+    const again = me.page.locator('#go-label', { hasText: 'Confirm with your passkey' });
+    await Promise.race([setup.waitFor(), again.waitFor().then(() => me.page.click('#go'))]);
+    await setup.waitFor();
+    await expect(me.page.locator('#headline')).toHaveText('Account created');
+    expect(begins).toBe(1);
+  } finally {
+    await browser.close();
+  }
+});

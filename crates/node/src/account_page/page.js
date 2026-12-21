@@ -108,7 +108,9 @@
     if (confirming) asked = confirm(confirming);
     else {
       var ceremony = signUp() ? create : signIn;
-      asked = (begun ? Promise.resolve(begun) : begin()).then(ceremony);
+      // One ceremony at a time: the node keeps only the newest, so a click while one is being
+      // begun (leaving the name field begins one) answers that one instead of beginning another.
+      asked = (begun ? Promise.resolve(begun) : beginning || begin()).then(ceremony);
     }
     asked.then(function (r) {
       if (r.status !== 200) throw refused(r);
