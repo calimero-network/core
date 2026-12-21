@@ -1140,16 +1140,18 @@ fn policy_json(r: &calimero_tee_release::NodeRelease) -> Value {
         .profiles
         .iter()
         .map(|(name, m)| {
-            (
-                name,
-                json!({
-                    "mrtd": m.allowed_mrtd,
-                    "rtmr0": m.allowed_rtmr0,
-                    "rtmr1": m.allowed_rtmr1,
-                    "rtmr2": m.allowed_rtmr2,
-                    "rtmr3": m.allowed_rtmr3,
-                }),
-            )
+            let mut profile = json!({
+                "mrtd": m.allowed_mrtd,
+                "rtmr0": m.allowed_rtmr0,
+                "rtmr1": m.allowed_rtmr1,
+                "rtmr2": m.allowed_rtmr2,
+                "rtmr3": m.allowed_rtmr3,
+            });
+            // Only when published, so a release without pairs keeps its digest.
+            if !m.allowed_firmware.is_empty() {
+                profile["firmware"] = json!(m.allowed_firmware);
+            }
+            (name, profile)
         })
         .collect();
     // Keys in sorted order, so the bytes do not depend on whether
@@ -4682,6 +4684,7 @@ mod tests {
             calimero_tee_release::ProfileMeasurements {
                 allowed_mrtd: vec!["aa".into()],
                 allowed_rtmr0: vec![],
+                allowed_firmware: vec![],
                 allowed_rtmr1: vec!["bb".into()],
                 allowed_rtmr2: vec!["cc".into()],
                 allowed_rtmr3: vec!["dd".into()],
@@ -4699,5 +4702,33 @@ mod tests {
             p.allowed_rtmr3 = vec!["ee".into()];
         }
         assert_ne!(a, policy_digest(&other));
+    }
+
+    #[test]
+    fn a_policy_digest_covers_firmware_pairs_not_just_their_values() {
+        let release = |pairs: Vec<(String, String)>| {
+            let mut profiles = BTreeMap::new();
+            let _prev = profiles.insert(
+                "gcp-small".to_owned(),
+                calimero_tee_release::ProfileMeasurements {
+                    allowed_mrtd: vec!["m1".into(), "m2".into()],
+                    allowed_rtmr0: vec!["r1".into(), "r2".into()],
+                    allowed_firmware: pairs,
+                    allowed_rtmr1: vec!["bb".into()],
+                    allowed_rtmr2: vec!["cc".into()],
+                    allowed_rtmr3: vec!["dd".into()],
+                    allowed_tcb_statuses: vec![],
+                },
+            );
+            calimero_tee_release::NodeRelease {
+                version: "1.2.3".into(),
+                profiles,
+            }
+        };
+        let pair = |m: &str, r: &str| (m.to_owned(), r.to_owned());
+        let straight = release(vec![pair("m1", "r1"), pair("m2", "r2")]);
+        let crossed = release(vec![pair("m1", "r2"), pair("m2", "r1")]);
+        assert_ne!(policy_digest(&straight), policy_digest(&crossed));
+        assert_ne!(policy_digest(&straight), policy_digest(&release(vec![])));
     }
 }

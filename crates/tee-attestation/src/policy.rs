@@ -252,6 +252,11 @@ pub struct VerifierPolicy {
     pub allowed_mrtd: Vec<String>,
     /// Allowed RTMR0 values (hex). Empty => register not checked.
     pub allowed_rtmr0: Vec<String>,
+    /// Allowed `(mrtd, rtmr0)` firmware pairs (hex). When non-empty they
+    /// replace `allowed_mrtd` and `allowed_rtmr0`: the quote's two registers
+    /// must be one listed pair, so firmware from two vendors' rollouts cannot
+    /// be mixed.
+    pub allowed_firmware: Vec<(String, String)>,
     /// Allowed RTMR1 values (hex). Required non-empty — see
     /// [`PolicyRejection::EmptyImageAllowlist`].
     pub allowed_rtmr1: Vec<String>,
@@ -293,6 +298,7 @@ impl Default for VerifierPolicy {
             allowed_tcb_statuses: Vec::new(),
             allowed_mrtd: Vec::new(),
             allowed_rtmr0: Vec::new(),
+            allowed_firmware: Vec::new(),
             allowed_rtmr1: Vec::new(),
             allowed_rtmr2: Vec::new(),
             allowed_rtmr3: Vec::new(),
@@ -440,7 +446,8 @@ impl VerificationResult {
 
     /// Step 3: the measurement registers against their allowlists.
     fn check_measurements(&self, policy: &VerifierPolicy) -> Result<(), PolicyRejection> {
-        if policy.allowed_mrtd.is_empty() {
+        let paired = !policy.allowed_firmware.is_empty();
+        if !paired && policy.allowed_mrtd.is_empty() {
             return Err(PolicyRejection::EmptyMrtdAllowlist);
         }
         if let Some(register) = MeasurementRegister::IMAGE
@@ -450,8 +457,33 @@ impl VerificationResult {
             return Err(PolicyRejection::EmptyImageAllowlist { register });
         }
 
+        if paired {
+            let body = &self.quote.body;
+            let admitted = policy
+                .allowed_firmware
+                .iter()
+                .any(|(mrtd, rtmr0)| *mrtd == body.mrtd && *rtmr0 == body.rtmr0);
+            if !admitted {
+                let mrtd_listed = policy.allowed_firmware.iter().any(|(m, _)| *m == body.mrtd);
+                let register = if mrtd_listed {
+                    MeasurementRegister::Rtmr0
+                } else {
+                    MeasurementRegister::Mrtd
+                };
+                return Err(PolicyRejection::MeasurementMismatch { register });
+            }
+        }
+
         // An empty allowlist here can only be RTMR0's, which is optional.
         for register in MeasurementRegister::ALL {
+            if paired
+                && matches!(
+                    register,
+                    MeasurementRegister::Mrtd | MeasurementRegister::Rtmr0
+                )
+            {
+                continue;
+            }
             let allowed = policy.allowlist(register);
             let actual = register.read(&self.quote.body);
             if !allowed.is_empty() && !allowed.iter().any(|value| value == actual) {

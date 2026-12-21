@@ -14,7 +14,9 @@
 //! verify one profile's KMS against another profile's measurements.
 
 use base64::Engine;
-use calimero_tee_release::{fetch_verified_asset_if_published, KMS_RELEASE_IDENTITY};
+use calimero_tee_release::{
+    fetch_verified_asset_if_published, firmware_pairs, FirmwarePair, KMS_RELEASE_IDENTITY,
+};
 use eyre::{bail, Result as EyreResult};
 use serde::Deserialize;
 use tracing::{info, warn};
@@ -33,6 +35,9 @@ pub struct KmsAttestationPolicy {
     pub allowed_mrtd: Vec<String>,
     /// Allowed RTMR0-3 values (hex, lowercase, no 0x prefix).
     pub allowed_rtmr0: Vec<String>,
+    /// Allowed `(mrtd, rtmr0)` pairs. When non-empty they replace the two
+    /// lists above, which then only hold the pairs' unique values.
+    pub allowed_firmware: Vec<(String, String)>,
     pub allowed_rtmr1: Vec<String>,
     pub allowed_rtmr2: Vec<String>,
     pub allowed_rtmr3: Vec<String>,
@@ -80,6 +85,7 @@ struct PolicySection {
     kms_allowed_mrtd: Vec<String>,
     #[serde(default)]
     kms_allowed_rtmr0: Vec<String>,
+    kms_allowed_firmware: Option<Vec<FirmwarePair>>,
     #[serde(default)]
     kms_allowed_rtmr1: Vec<String>,
     #[serde(default)]
@@ -300,6 +306,7 @@ fn policy_from_root(root: PolicyJson) -> EyreResult<KmsAttestationPolicy> {
         kms_allowed_tcb_statuses,
         kms_allowed_mrtd,
         kms_allowed_rtmr0,
+        kms_allowed_firmware,
         kms_allowed_rtmr1,
         kms_allowed_rtmr2,
         kms_allowed_rtmr3,
@@ -327,8 +334,18 @@ fn policy_from_root(root: PolicyJson) -> EyreResult<KmsAttestationPolicy> {
             .collect()
     };
 
-    let allowed_mrtd = parse_hex_array(&kms_allowlist(kms_allowed_mrtd, allowed_mrtd), 48)?;
-    let allowed_rtmr0 = parse_hex_array(&kms_allowlist(kms_allowed_rtmr0, allowed_rtmr0), 48)?;
+    let allowed_firmware = firmware_pairs(kms_allowed_firmware, "policy.kms_allowed_firmware")?;
+    let (allowed_mrtd, allowed_rtmr0) = if allowed_firmware.is_empty() {
+        (
+            parse_hex_array(&kms_allowlist(kms_allowed_mrtd, allowed_mrtd), 48)?,
+            parse_hex_array(&kms_allowlist(kms_allowed_rtmr0, allowed_rtmr0), 48)?,
+        )
+    } else {
+        (
+            unique(allowed_firmware.iter().map(|(m, _)| m)),
+            unique(allowed_firmware.iter().map(|(_, r)| r)),
+        )
+    };
     let allowed_rtmr1 = parse_hex_array(&kms_allowlist(kms_allowed_rtmr1, allowed_rtmr1), 48)?;
     let allowed_rtmr2 = parse_hex_array(&kms_allowlist(kms_allowed_rtmr2, allowed_rtmr2), 48)?;
     let allowed_rtmr3 = parse_hex_array(&kms_allowlist(kms_allowed_rtmr3, allowed_rtmr3), 48)?;
@@ -377,6 +394,7 @@ fn policy_from_root(root: PolicyJson) -> EyreResult<KmsAttestationPolicy> {
         allowed_tcb_statuses,
         allowed_mrtd,
         allowed_rtmr0,
+        allowed_firmware,
         allowed_rtmr1,
         allowed_rtmr2,
         allowed_rtmr3,
@@ -384,6 +402,17 @@ fn policy_from_root(root: PolicyJson) -> EyreResult<KmsAttestationPolicy> {
         release,
         profile,
     })
+}
+
+/// The unique values in first-seen order.
+fn unique<'a>(values: impl Iterator<Item = &'a String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for v in values {
+        if !out.contains(v) {
+            out.push(v.clone());
+        }
+    }
+    out
 }
 
 fn parse_hex_array(values: &[String], expected_bytes: usize) -> EyreResult<Vec<String>> {
@@ -912,5 +941,71 @@ mod tests {
         .await
         .expect("no release named is not an error here");
         assert!(policy.is_none());
+    }
+
+    /// A KMS policy with legacy lists `aa`/`bb` and, when given, `firmware`.
+    fn policy_with(firmware: Option<serde_json::Value>) -> String {
+        let h = |c: &str| c.repeat(48);
+        let mut policy = serde_json::json!({
+            "allowed_tcb_statuses": ["UpToDate"],
+            "kms_allowed_mrtd": [h("aa")], "kms_allowed_rtmr0": [h("bb")],
+            "kms_allowed_rtmr1": [h("11")], "kms_allowed_rtmr2": [h("22")],
+            "kms_allowed_rtmr3": [h("33")],
+            "node_allowed_firmware": [{ "mrtd": h("ee"), "rtmr0": h("ff") }],
+        });
+        if let Some(firmware) = firmware {
+            policy["kms_allowed_firmware"] = firmware;
+        }
+        serde_json::json!({
+            "policy": policy,
+            "kms": { "default_binding_b64": base64::engine::general_purpose::STANDARD.encode([7u8; 32]) },
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn firmware_pairs_replace_the_legacy_lists_and_keep_their_order() {
+        let h = |c: &str| c.repeat(48);
+        let json = policy_with(Some(serde_json::json!([
+            { "mrtd": h("cc"), "rtmr0": h("dd").to_uppercase() },
+            { "mrtd": h("cc"), "rtmr0": format!("0x{}", h("99")) },
+        ])));
+        let policy = parse_policy_json(&json).expect("pairs parse");
+        assert_eq!(
+            policy.allowed_firmware,
+            vec![(h("cc"), h("dd")), (h("cc"), h("99"))]
+        );
+        assert_eq!(policy.allowed_mrtd, vec![h("cc")], "legacy aa is ignored");
+        assert_eq!(policy.allowed_rtmr0, vec![h("dd"), h("99")]);
+    }
+
+    #[test]
+    fn a_policy_without_pairs_keeps_the_legacy_lists() {
+        let policy = parse_policy_json(&policy_with(None)).expect("legacy parses");
+        assert!(policy.allowed_firmware.is_empty());
+        assert_eq!(policy.allowed_mrtd, vec!["aa".repeat(48)]);
+    }
+
+    #[test]
+    fn node_firmware_pairs_are_not_read_as_the_kms_ones() {
+        let policy = parse_policy_json(&policy_with(None)).expect("parses");
+        assert!(policy.allowed_firmware.is_empty());
+    }
+
+    #[test]
+    fn a_malformed_pair_list_is_refused_not_ignored() {
+        let h = |c: &str| c.repeat(48);
+        for bad in [
+            serde_json::json!([]),
+            serde_json::json!([{ "mrtd": h("cc") }]),
+            serde_json::json!([{ "mrtd": h("cc"), "rtmr0": "abcd" }]),
+            serde_json::json!([{ "mrtd": "zz".repeat(48), "rtmr0": h("dd") }]),
+            serde_json::json!("nope"),
+        ] {
+            assert!(
+                parse_policy_json(&policy_with(Some(bad.clone()))).is_err(),
+                "{bad}"
+            );
+        }
     }
 }

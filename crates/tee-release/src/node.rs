@@ -36,6 +36,9 @@ const CACHE_CAPACITY: usize = 32;
 /// A TDX measurement register is 48 bytes: 96 hex characters.
 const MEASUREMENT_HEX_LEN: usize = 96;
 
+/// Firmware pairs one published list may carry.
+const MAX_FIRMWARE_PAIRS: usize = 32;
+
 /// The measurements one image profile of a release is admitted on.
 ///
 /// Values are lowercase hex with no `0x`, the form a verified quote's fields
@@ -46,6 +49,10 @@ pub struct ProfileMeasurements {
     /// Empty when the profile does not pin RTMR0, which varies with the VM's
     /// shape rather than the image.
     pub allowed_rtmr0: Vec<String>,
+    /// `(mrtd, rtmr0)` pairs of firmware the profile boots on. When non-empty
+    /// they replace the two lists above in `matches`, which then are only the
+    /// pairs' unique values.
+    pub allowed_firmware: Vec<(String, String)>,
     pub allowed_rtmr1: Vec<String>,
     pub allowed_rtmr2: Vec<String>,
     pub allowed_rtmr3: Vec<String>,
@@ -77,12 +84,20 @@ impl ProfileMeasurements {
         .all(|list| !list.is_empty())
     }
 
-    /// Whether a quote with these registers matches. RTMR0 is checked only
-    /// when the profile pins it.
+    /// Whether a quote with these registers matches. With firmware pairs, MRTD
+    /// and RTMR0 must be one pair (a pair always carries its RTMR0, so it is
+    /// always compared); without, RTMR0 is checked only when the profile pins it.
     fn matches(&self, mrtd: &str, rtmr0: &str, rtmr1: &str, rtmr2: &str, rtmr3: &str) -> bool {
         let has = |list: &[String], value: &str| list.iter().any(|v| v == value);
-        has(&self.allowed_mrtd, mrtd)
-            && (self.allowed_rtmr0.is_empty() || has(&self.allowed_rtmr0, rtmr0))
+        let firmware = if self.allowed_firmware.is_empty() {
+            has(&self.allowed_mrtd, mrtd)
+                && (self.allowed_rtmr0.is_empty() || has(&self.allowed_rtmr0, rtmr0))
+        } else {
+            self.allowed_firmware
+                .iter()
+                .any(|(m, r)| m == mrtd && r == rtmr0)
+        };
+        firmware
             && has(&self.allowed_rtmr1, rtmr1)
             && has(&self.allowed_rtmr2, rtmr2)
             && has(&self.allowed_rtmr3, rtmr3)
@@ -201,6 +216,7 @@ struct PublishedProfile {
     allowed_mrtd: Vec<String>,
     #[serde(default)]
     allowed_rtmr0: Vec<String>,
+    allowed_firmware: Option<Vec<FirmwarePair>>,
     #[serde(default)]
     allowed_rtmr1: Vec<String>,
     #[serde(default)]
@@ -213,15 +229,74 @@ struct PublishedProfile {
 
 impl PublishedProfile {
     fn into_measurements(self) -> EyreResult<ProfileMeasurements> {
+        let allowed_firmware = firmware_pairs(self.allowed_firmware, "allowed_firmware")?;
+        let (allowed_mrtd, allowed_rtmr0) = if allowed_firmware.is_empty() {
+            (
+                allowed(self.allowed_mrtd, self.mrtd)?,
+                allowed(self.allowed_rtmr0, self.rtmr0)?,
+            )
+        } else {
+            (
+                unique(allowed_firmware.iter().map(|(m, _)| m)),
+                unique(allowed_firmware.iter().map(|(_, r)| r)),
+            )
+        };
         Ok(ProfileMeasurements {
-            allowed_mrtd: allowed(self.allowed_mrtd, self.mrtd)?,
-            allowed_rtmr0: allowed(self.allowed_rtmr0, self.rtmr0)?,
+            allowed_mrtd,
+            allowed_rtmr0,
+            allowed_firmware,
             allowed_rtmr1: allowed(self.allowed_rtmr1, self.rtmr1)?,
             allowed_rtmr2: allowed(self.allowed_rtmr2, self.rtmr2)?,
             allowed_rtmr3: allowed(self.allowed_rtmr3, self.rtmr3)?,
             allowed_tcb_statuses: self.allowed_tcb_statuses,
         })
     }
+}
+
+/// One `(mrtd, rtmr0)` pair as published.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FirmwarePair {
+    mrtd: String,
+    rtmr0: String,
+}
+
+/// A published pair list, normalised: `None` (absent) is empty, meaning the
+/// legacy lists apply. A present list that is empty, over
+/// `MAX_FIRMWARE_PAIRS`, or holds a malformed value is an error, never a
+/// fallback to the legacy lists.
+pub fn firmware_pairs(
+    list: Option<Vec<FirmwarePair>>,
+    field: &str,
+) -> EyreResult<Vec<(String, String)>> {
+    let Some(list) = list else {
+        return Ok(Vec::new());
+    };
+    if list.is_empty() || list.len() > MAX_FIRMWARE_PAIRS {
+        bail!(
+            "{field} must hold 1 to {MAX_FIRMWARE_PAIRS} pairs, got {}",
+            list.len()
+        );
+    }
+    list.iter()
+        .map(|p| {
+            Ok((
+                normalize_measurement(&p.mrtd)?,
+                normalize_measurement(&p.rtmr0)?,
+            ))
+        })
+        .collect()
+}
+
+/// The unique values in first-seen order.
+fn unique<'a>(values: impl Iterator<Item = &'a String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for v in values {
+        if !out.contains(v) {
+            out.push(v.clone());
+        }
+    }
+    out
 }
 
 /// One register's allowed values: `list` if non-empty, else `single`,

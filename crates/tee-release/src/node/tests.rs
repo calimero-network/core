@@ -138,3 +138,107 @@ fn only_uptodate_with_or_without_outofdate_is_an_accepted_tcb_list() {
         assert!(!super::is_accepted_tcb_list(&list(bad)), "{bad:?}");
     }
 }
+
+/// A file whose only profile lists `pairs` next to the legacy lists.
+fn with_pairs(pairs: serde_json::Value) -> String {
+    json!({
+        "tag": "2.3.72",
+        "profiles": {
+            "p": {
+                "mrtd": hex('a'), "rtmr0": hex('0'),
+                "allowed_mrtd": [hex('a')], "allowed_rtmr0": [hex('0')],
+                "allowed_firmware": pairs,
+                "rtmr1": hex('1'), "rtmr2": hex('2'), "rtmr3": hex('3')
+            }
+        }
+    })
+    .to_string()
+}
+
+fn admits(release: &NodeRelease, mrtd: char, rtmr0: char) -> bool {
+    release
+        .matching_profile(
+            &profiles(&["p"]),
+            &hex(mrtd),
+            &hex(rtmr0),
+            &hex('1'),
+            &hex('2'),
+            &hex('3'),
+        )
+        .is_some()
+}
+
+#[test]
+fn legacy_lists_still_admit_without_pairs() {
+    let release = release();
+    assert!(release.profiles["locked-read-only"]
+        .allowed_firmware
+        .is_empty());
+    assert_eq!(
+        matched(&profiles(&["locked-read-only"]), '1', '3'),
+        Some("locked-read-only")
+    );
+}
+
+#[test]
+fn two_pairs_admit_either_firmware_and_refuse_a_mixed_pair() {
+    let json = with_pairs(json!([
+        { "mrtd": hex('a'), "rtmr0": hex('0') },
+        { "mrtd": hex('b').to_uppercase(), "rtmr0": format!("0x{}", hex('9')) }
+    ]));
+    let release = NodeRelease::from_published_mrtds(&json, "2.3.72").unwrap();
+    assert!(admits(&release, 'a', '0'));
+    assert!(admits(&release, 'b', '9'));
+    assert!(
+        !admits(&release, 'a', '9'),
+        "mrtd of one, rtmr0 of the other"
+    );
+    assert!(!admits(&release, 'b', '0'));
+    assert!(!admits(&release, 'c', '0'));
+}
+
+#[test]
+fn legacy_lists_are_ignored_when_pairs_are_present() {
+    let json = with_pairs(json!([{ "mrtd": hex('b'), "rtmr0": hex('9') }]));
+    let release = NodeRelease::from_published_mrtds(&json, "2.3.72").unwrap();
+    assert!(admits(&release, 'b', '9'));
+    assert!(!admits(&release, 'a', '0'), "legacy values no longer admit");
+    let p = &release.profiles["p"];
+    assert_eq!(p.allowed_mrtd, vec![hex('b')]);
+    assert_eq!(p.allowed_rtmr0, vec![hex('9')]);
+}
+
+#[test]
+fn a_pairs_only_profile_pins_the_image() {
+    let json = json!({
+        "tag": "2.3.72",
+        "profiles": { "p": {
+            "allowed_firmware": [{ "mrtd": hex('a'), "rtmr0": hex('0') }],
+            "rtmr1": hex('1'), "rtmr2": hex('2'), "rtmr3": hex('3')
+        } }
+    })
+    .to_string();
+    let release = NodeRelease::from_published_mrtds(&json, "2.3.72").unwrap();
+    assert!(admits(&release, 'a', '0'));
+}
+
+#[test]
+fn a_malformed_pair_list_is_refused_not_ignored() {
+    let too_many: Vec<_> = (0..33)
+        .map(|_| json!({ "mrtd": hex('a'), "rtmr0": hex('0') }))
+        .collect();
+    for bad in [
+        json!([]),
+        json!([{ "mrtd": hex('a') }]),
+        json!([{ "mrtd": hex('a'), "rtmr0": "abcd" }]),
+        json!([{ "mrtd": "z".repeat(96), "rtmr0": hex('0') }]),
+        json!([{ "mrtd": hex('a'), "rtmr0": hex('0'), "extra": 1 }]),
+        json!("not a list"),
+        json!(too_many),
+    ] {
+        assert!(
+            NodeRelease::from_published_mrtds(&with_pairs(bad.clone()), "2.3.72").is_err(),
+            "{bad}"
+        );
+    }
+}
