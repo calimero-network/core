@@ -1770,14 +1770,19 @@ impl<M: Machine> Group<M> {
             Arc::clone(&self.shared),
             Arc::clone(&self.reopen.applied_tx),
         );
-        tokio::time::timeout(timeout, sm.file_through(self.applied()))
+        let sealed = tokio::time::timeout(timeout, sm.file_through(self.applied()))
             .await
             .map_err(|_| {
                 eyre::eyre!(
                     "group {}: its snapshot was not sealed within {timeout:?}",
                     self.id
                 )
-            })?
+            })??;
+        // openraft takes this file as its snapshot, writing none, and may cut the log up to it.
+        if self.state.flags.reported.load(Ordering::Acquire) < sealed.0 {
+            self.snapshot_now().await?;
+        }
+        Ok(sealed)
     }
 
     /// Force a snapshot now: a file on the leader, on another replica only its point.
@@ -2935,12 +2940,14 @@ async fn snapshot_supervisor(
             .cloned()
             .collect();
         drop(groups);
-        for t in targets {
+        let checks = targets.iter().map(|t| async move {
             t.follow_leader().await;
             if let Some(scale) = scale {
                 t.snapshot_if_due(every, scale).await;
             }
-        }
+        });
+        // At once: a group whose file is slow to go holds up no other.
+        let _done = futures_util::future::join_all(checks).await;
     }
 }
 
