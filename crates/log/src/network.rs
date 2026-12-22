@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use openraft::error::{
@@ -271,6 +271,21 @@ pub struct Batcher {
     /// Whether a leader leaving a group sends [`RpcRequest::TransferLeader`]: only once every
     /// node decodes it (`Engine::set_transfer_leader`).
     pub(crate) transfer: AtomicBool,
+    /// The snapshots being sent, by group and peer, with the index each is at: the peer needs
+    /// every entry after it next.
+    sending: Mutex<HashMap<(GroupId, NodeId), u64>>,
+}
+
+/// One entry of [`Batcher::sending`], for as long as it lives.
+struct Sending<'a> {
+    batcher: &'a Batcher,
+    key: (GroupId, NodeId),
+}
+
+impl Drop for Sending<'_> {
+    fn drop(&mut self) {
+        let _index = self.batcher.lock_sending().remove(&self.key);
+    }
 }
 
 impl Batcher {
@@ -280,7 +295,25 @@ impl Batcher {
             pacing,
             queues: Mutex::new(Queues::default()),
             transfer: AtomicBool::new(false),
+            sending: Mutex::default(),
         }
+    }
+
+    fn lock_sending(&self) -> MutexGuard<'_, HashMap<(GroupId, NodeId), u64>> {
+        self.sending.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn sending(&self, group: GroupId, target: NodeId, index: u64) -> Sending<'_> {
+        let key = (group, target);
+        let _earlier = self.lock_sending().insert(key, index);
+        Sending { batcher: self, key }
+    }
+
+    /// The index of the oldest snapshot of `group` being sent.
+    pub(crate) fn oldest_sent(&self, group: GroupId) -> Option<u64> {
+        let sending = self.lock_sending();
+        let of_group = sending.iter().filter(|((g, _), _)| *g == group);
+        of_group.map(|(_, index)| *index).min()
     }
 
     /// Send one group's empty append to `target` and wait for its answer: the tick's
@@ -626,6 +659,8 @@ impl RaftNetworkV2<TypeConfig> for Connection {
         option: RPCOption,
     ) -> Result<SnapshotResponse<TypeConfig>, StreamingError<TypeConfig>> {
         let ttl = option.hard_ttl();
+        let index = snapshot.meta.last_log_id.map_or(0, |l| l.index);
+        let _sending = self.batcher.sending(self.group, self.target, index);
         let send = async {
             match snapshot.snapshot {
                 SnapshotData::File(file) => {

@@ -10,7 +10,7 @@ use std::time::Duration;
 use calimero_client::types::{AppCreateRequest, OrgRole, TeamJoin, ViewsRequestConsistency};
 use calimero_client::{Client, Policy, Request};
 use calimero_identity::testing::SoftAuthenticator;
-use common::{home_org, signed_up, typed, wire, Cluster, ORIGIN};
+use common::{cut_log, home_org, signed_up, typed, wire, Cluster, ORIGIN};
 use futures_util::StreamExt;
 use reqwest::Method;
 use serde_json::{json, Value};
