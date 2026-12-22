@@ -342,6 +342,25 @@ fn job_of(node: &Node, app: &str, job: &str) -> Job {
         .read_local(|m, _| m.job(job).unwrap())
 }
 
+/// A job's deliveries that are cut on the async worker run again in full and arrive once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cut_delivery_reaches_the_app_once() {
+    let (c, owner, app) = cluster_with_app().await;
+    let _job_node = with_job_node(&c).await;
+    let nodes = || c.nodes.iter().flatten().map(|n| &n.node);
+    for n in nodes() {
+        n.set_attempt_wall(Duration::ZERO, Duration::ZERO);
+    }
+    let cut = || nodes().map(|n| n.attempts()[1]).sum::<u64>();
+    let before = cut();
+    let (job, node) = ended_job(&c, &owner, &app, "chain", b"two steps").await;
+    let delivered = delivered_to(&owner, node, &app, &job).await;
+    assert_eq!(delivered["name"], "out.txt");
+    assert_eq!(job_of(node, &app, &job).delivered, 1);
+    // The submit, and the delivery.
+    assert!(cut() >= before + 2, "{} cut", cut() - before);
+}
+
 fn run_of(node: &Node, app: &str, run: &str) -> calimero_node::component::RunRecord {
     node.hosted(app)
         .unwrap()

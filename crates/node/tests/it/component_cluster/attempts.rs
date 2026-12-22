@@ -8,11 +8,11 @@ use super::*;
 /// Long enough that a debug build on a loaded machine cuts no attempt by its time.
 const AMPLE: Duration = Duration::from_secs(30);
 
-/// A cluster whose attempts may make host calls for `wall`, and `alice`'s app on it.
+/// A cluster whose attempts may run and make host calls for `wall`, and `alice`'s app on it.
 async fn kv_app(wall: Duration) -> (Cluster, Client, String) {
     let c = Cluster::start(3).await;
     for n in c.nodes.iter().flatten() {
-        n.node.set_attempt_wall(wall);
+        n.node.set_attempt_wall(wall, wall);
     }
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
     let app = new_app(&alice).await;
@@ -53,8 +53,13 @@ fn since(node: &Node, before: [u64; 3]) -> [u64; 3] {
 }
 
 fn counts(node: &Node) -> [u64; 3] {
-    let [attempts, cut, _] = node.attempts();
+    let [attempts, cut, ..] = node.attempts();
     [node.logged_runs(), attempts, cut]
+}
+
+fn counts_of_all(c: &Cluster) -> [u64; 3] {
+    let all = c.nodes.iter().flatten().map(|n| counts(&n.node));
+    all.fold([0; 3], |sum, n| [0, 1, 2].map(|i| sum[i] + n[i]))
 }
 
 /// Increments in flight together, attempted on the async workers and built ahead of the log,
@@ -77,7 +82,7 @@ async fn increments_attempted_together_lose_none() {
     counts.sort_unstable();
     assert_eq!(counts, (1..=CALLERS * EACH).collect::<Vec<_>>());
     let node = leader(&c, &app);
-    let [attempts, cut, kept_ahead] = node.attempts();
+    let [attempts, cut, kept_ahead, _] = node.attempts();
     assert!(
         kept_ahead > 0,
         "no attempt was built ahead of the log: {attempts} attempts, {cut} cut"
@@ -100,7 +105,7 @@ async fn a_cut_attempt_runs_again_once_with_one_effect() {
     assert_eq!(last, json!("xxxxxxxx"));
 
     // Past its time, at its first host call.
-    node.set_attempt_wall(Duration::ZERO);
+    node.set_attempt_wall(Duration::ZERO, AMPLE);
     let before = counts(&node);
     let args = json!({ "key": "k", "spins": 0 });
     assert_eq!(call(&alice, &app, "slowBump", args).await, json!(1));
@@ -129,6 +134,15 @@ async fn a_heavy_method_is_cut_early_then_seldom_attempted() {
     assert_eq!(cut, [1, 0, 1, 0, 0, 1, 0]);
     let _set = call(&alice, &app, "set", json!({ "key": "a", "value": "b" })).await;
     assert_eq!(since(&node, start), [8, 4, 3]);
+
+    assert!(node.remembers_cuts_of(&app));
+    let _gone = alice.apps().delete(&app).await.unwrap();
+    crate::harness::poll::until(
+        crate::harness::poll::EVENTUALLY,
+        "the node forgets the app's cuts",
+        || !node.remembers_cuts_of(&app),
+    )
+    .await;
 }
 
 /// A call that calls two other apps is cut before either hears of it, then calls each once.
@@ -136,14 +150,139 @@ async fn a_heavy_method_is_cut_early_then_seldom_attempted() {
 async fn a_call_to_other_apps_leaves_the_worker_first_and_calls_each_once() {
     let (c, alice, source) = kv_app(AMPLE).await;
     let (a, b) = (new_app(&alice).await, new_app(&alice).await);
-    let runs = || -> [u64; 3] {
-        let all = c.nodes.iter().flatten().map(|n| counts(&n.node));
-        all.fold([0; 3], |sum, n| [0, 1, 2].map(|i| sum[i] + n[i]))
-    };
-    let before = runs();
+    let before = counts_of_all(&c);
     let args = json!({ "a": a, "b": b, "key": "k", "spins": 0 });
     assert_eq!(call(&alice, &source, "bumpBoth", args).await, json!([1, 1]));
-    let after = runs();
+    let after = counts_of_all(&c);
     // The source's run is cut; each target's attempt finishes.
     assert_eq!([0, 1, 2].map(|i| after[i] - before[i]), [3, 3, 1]);
+}
+
+/// An attempt that finishes but held its worker too long is kept, and its method's next run
+/// goes straight off the workers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_attempt_that_finished_late_is_kept_and_its_method_then_skips_one() {
+    let (c, alice, app) = kv_app(AMPLE).await;
+    let node = leader(&c, &app);
+    let light = async || {
+        let before = counts(&node);
+        let _at = call(&alice, &app, "stamp", json!({})).await;
+        since(&node, before)
+    };
+    assert_eq!(light().await, [1, 1, 0]);
+    assert_eq!(
+        light().await,
+        [1, 1, 0],
+        "in time, it is attempted each run"
+    );
+    node.set_attempt_wall(AMPLE, Duration::ZERO);
+    assert_eq!(light().await, [1, 1, 0], "kept, though late");
+    assert_eq!(light().await, [1, 0, 0]);
+}
+
+/// Guest code that takes long for its fuel is stopped by the attempt's clock, and the run made
+/// in full.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_attempt_past_its_clock_runs_again_in_full() {
+    let (c, alice, app) = kv_app(AMPLE).await;
+    let node = leader(&c, &app);
+    let before = counts(&node);
+    let answer = call(&alice, &app, "linger", json!({ "times": 1_000_000 })).await;
+    assert_eq!(answer, json!(1_000_000));
+    assert_eq!(since(&node, before), [1, 1, 1]);
+}
+
+/// A run that traps by its own fault is attempted, made once more in full, and answers the
+/// full run's trap; another app's first run of the method is still attempted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_run_that_traps_answers_the_full_runs_trap() {
+    let (c, alice, _app) = kv_app(AMPLE).await;
+    for (how, kind) in [
+        ("memory", "OutOfMemory"),
+        ("stack", "StackOverflow"),
+        ("panic", "Fault"),
+    ] {
+        let app = new_app(&alice).await;
+        let node = leader(&c, &app);
+        let before = counts(&node);
+        let refused = alice
+            .apps()
+            .call(&app, "trap", Some(json!({ "how": how })), None, None, None)
+            .await
+            .unwrap_err();
+        assert_eq!(refused.details().unwrap()["kind"], kind, "{how}: {refused}");
+        assert_eq!(since(&node, before), [1, 1, 1], "{how}");
+    }
+}
+
+/// Calls that call other apps, attempted ahead of the log and cut there, reach each other app
+/// once a call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn calls_to_other_apps_attempted_ahead_of_the_log_call_each_once() {
+    const TOGETHER: u64 = 4;
+    let (c, alice, source) = kv_app(AMPLE).await;
+    let (a, b) = (new_app(&alice).await, new_app(&alice).await);
+    let node = leader(&c, &source);
+    let mut counts = Vec::new();
+    let before = node.attempts()[3];
+    // Whether an attempt is built ahead is a race, which light calls beside it make likely.
+    for round in 0..40 {
+        let light = (0..TOGETHER).map(|_| {
+            let args = json!({ "key": "light", "spins": 0 });
+            call(&alice, &source, "slowBump", args)
+        });
+        let both = (0..TOGETHER).map(|_| {
+            let args = json!({ "a": a, "b": b, "key": "k", "spins": 0 });
+            call(&alice, &source, "bumpBoth", args)
+        });
+        let (_light, both) = tokio::join!(
+            futures_util::future::join_all(light),
+            futures_util::future::join_all(both)
+        );
+        counts.extend(both);
+        if round > 2 && node.attempts()[3] > before {
+            break;
+        }
+    }
+    assert!(node.attempts()[3] > before, "no attempt ahead was cut");
+    for side in 0..2 {
+        let mut counted: Vec<u64> = counts.iter().map(|c| c[side].as_u64().unwrap()).collect();
+        counted.sort_unstable();
+        assert_eq!(counted, (1..=counts.len() as u64).collect::<Vec<_>>());
+    }
+}
+
+/// An `init` and a timer tick that are cut run again in full, once each.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cut_init_and_a_cut_tick_take_effect_once() {
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[13; 32]);
+    let (c, alice, _app) = kv_app(Duration::ZERO).await;
+    let uses = json!({
+        "kv": { "package": "com.calimero.unit-kv", "range": "^0.1", "version": "0.1.0" },
+    });
+    for (package, uses) in [
+        ("com.calimero.unit-kv", Value::Null),
+        ("com.calimero.unit-notes", uses),
+    ] {
+        let mpk = mpk_using(package, "0.1.0", &kv_wasm(), &publisher, &[], uses);
+        let _ok = alice.packages().upload(mpk, None).await.unwrap();
+    }
+    let before = counts_of_all(&c);
+    let done = || {
+        let after = counts_of_all(&c);
+        [0, 1, 2].map(|i| after[i] - before[i])
+    };
+    let body = json!({ "name": "notes", "package": "com.calimero.unit-notes" });
+    let made = alice.apps().create(typed(body)).await.map(wire).unwrap();
+    // Told the id of the app it uses, this `init` writes it; the other's calls no host.
+    assert_eq!(done(), [2, 2, 1]);
+    let app = made["appId"].as_str().unwrap();
+    let links = strong_view(&alice, app, "links", json!({})).await;
+    assert_eq!(links, made["links"]);
+
+    // `kv_app`'s app and these two each have the timer.
+    c.advance_all(HOUR);
+    assert_eq!(beats_reach(&alice, app, 1, 10).await.len(), 1);
+    let [runs, attempts, cut] = done();
+    assert!(runs > 2 && attempts > 2 && cut > 1, "the tick was not cut");
 }

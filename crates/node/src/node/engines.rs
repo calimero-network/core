@@ -32,6 +32,13 @@ struct Cuts {
     left: u32,
 }
 
+/// An app's methods whose latest attempts were cut, on the bundle it ran then.
+#[derive(Default)]
+struct AppCuts {
+    bundle: String,
+    methods: HashMap<String, Cuts>,
+}
+
 /// The engines and what is prepared on them.
 pub(crate) struct Engines {
     /// Runs the apps whose bundle is a `calimero:app` component (one wasmtime
@@ -46,8 +53,8 @@ pub(crate) struct Engines {
     /// One lock per bundle being prepared, so concurrent first uses wait for one
     /// prepare instead of each compiling it.
     preparing: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
-    /// Per prepared bundle and method, the attempts cut lately ([`Self::may_attempt`]).
-    cuts: Mutex<HashMap<String, HashMap<String, Cuts>>>,
+    /// Per app, the attempts cut lately ([`Self::may_attempt`]).
+    cuts: Mutex<HashMap<String, AppCuts>>,
     /// How many times this node ran the engine's `prepare` (feature `testing`).
     #[cfg(feature = "testing")]
     prepares: std::sync::atomic::AtomicU64,
@@ -139,16 +146,28 @@ impl Engines {
         if let Ok(mut m) = self.prepared.lock() {
             m.retain(|hash, _| live.contains(hash));
             let _prev = m.insert(bundle.to_owned(), prepared);
-            self.cuts().retain(|hash, _| m.contains_key(hash));
+            self.cuts().retain(|_, app| m.contains_key(&app.bundle));
         }
     }
 
-    /// Whether this run of `method` is attempted on the async worker, or goes straight off it
+    /// Forgets the attempts of every app but those `hosted` here.
+    pub(super) fn keep_cuts_of(&self, hosted: impl Fn(&str) -> bool) {
+        self.cuts().retain(|app, _| hosted(app));
+    }
+
+    /// Whether the attempts of `app` cut here are remembered (feature `testing`).
+    #[cfg(feature = "testing")]
+    pub(super) fn remembers_cuts_of(&self, app: &str) -> bool {
+        self.cuts().contains_key(app)
+    }
+
+    /// Whether this run of `app`'s `method` is attempted on the async worker, or goes straight off it
     /// because its latest attempt was cut. Each cut in a row doubles how many runs go
     /// straight off, up to [`MAX_SKIPPED_ATTEMPTS`]; then one is attempted again.
-    pub(super) fn may_attempt(&self, bundle: &str, method: &str) -> bool {
+    pub(super) fn may_attempt(&self, app: &str, bundle: &str, method: &str) -> bool {
         let mut cuts = self.cuts();
-        let Some(cut) = cuts.get_mut(bundle).and_then(|m| m.get_mut(method)) else {
+        let known = cuts.get_mut(app).filter(|a| a.bundle == bundle);
+        let Some(cut) = known.and_then(|a| a.methods.get_mut(method)) else {
             return true;
         };
         let skipped = cut.left > 0;
@@ -156,12 +175,12 @@ impl Engines {
         !skipped
     }
 
-    /// Note how an attempt ended: one that finished clears its method's cuts. Kept only for
-    /// a prepared bundle, by methods of its ABI, so the ABI bounds what is remembered.
-    pub(super) fn attempted(&self, bundle: &str, method: &str, finished: bool) {
-        if finished {
-            if let Some(methods) = self.cuts().get_mut(bundle) {
-                let _cleared = methods.remove(method);
+    /// Note how an attempt ended: a `light` one clears its method's cuts. Kept for one bundle
+    /// an app, by methods of its ABI, so the apps here and their ABIs bound what is remembered.
+    pub(super) fn attempted(&self, app: &str, bundle: &str, method: &str, light: bool) {
+        if light {
+            if let Some(known) = self.cuts().get_mut(app) {
+                let _cleared = known.methods.remove(method);
             }
             return;
         }
@@ -170,15 +189,21 @@ impl Engines {
         };
         if prepared.contains_key(bundle) {
             let mut cuts = self.cuts();
-            let methods = cuts.entry(bundle.to_owned()).or_default();
-            let cut = methods.entry(method.to_owned()).or_default();
+            let known = cuts.entry(app.to_owned()).or_default();
+            if known.bundle != bundle {
+                *known = AppCuts {
+                    bundle: bundle.to_owned(),
+                    ..AppCuts::default()
+                };
+            }
+            let cut = known.methods.entry(method.to_owned()).or_default();
             cut.sent = cut.sent.saturating_mul(2).clamp(1, MAX_SKIPPED_ATTEMPTS);
             cut.left = cut.sent;
         }
     }
 
     /// Taken after `prepared` when both are held.
-    fn cuts(&self) -> MutexGuard<'_, HashMap<String, HashMap<String, Cuts>>> {
+    fn cuts(&self) -> MutexGuard<'_, HashMap<String, AppCuts>> {
         self.cuts.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -243,40 +268,51 @@ mod tests {
         engines.keep(bundle, prepared, &live);
     }
 
-    /// How many runs of `heavy` in a row go straight off the workers.
-    fn skipped(engines: &Engines) -> u32 {
+    /// How many runs of `app`'s `heavy` in a row go straight off the workers.
+    fn skipped(engines: &Engines, app: &str) -> u32 {
         let mut n = 0;
-        while !engines.may_attempt("b", "heavy") {
+        while !engines.may_attempt(app, "b", "heavy") {
             n += 1;
         }
         n
     }
 
     #[test]
-    fn each_cut_in_a_row_doubles_the_runs_sent_off_and_a_finished_attempt_clears_them() {
+    fn each_cut_in_a_row_doubles_the_runs_sent_off_and_a_light_attempt_clears_them() {
         let (engines, _dir) = engines();
         keep(&engines, "b", &["b"]);
-        assert_eq!(skipped(&engines), 0, "a method starts with an attempt");
+        assert_eq!(skipped(&engines, "a"), 0, "a method starts with an attempt");
         for expected in [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 1024] {
-            engines.attempted("b", "heavy", false);
-            assert!(engines.may_attempt("b", "light"), "only the method cut");
-            assert_eq!(skipped(&engines), expected);
+            engines.attempted("a", "b", "heavy", false);
+            assert!(
+                engines.may_attempt("a", "b", "light"),
+                "only the method cut"
+            );
+            assert_eq!(skipped(&engines, "other"), 0, "only the app cut");
+            assert_eq!(skipped(&engines, "a"), expected);
         }
-        engines.attempted("b", "heavy", true);
-        assert_eq!(skipped(&engines), 0);
-        engines.attempted("b", "heavy", false);
-        assert_eq!(skipped(&engines), 1, "counted afresh");
+        engines.attempted("a", "b", "heavy", true);
+        assert_eq!(skipped(&engines, "a"), 0);
+        engines.attempted("a", "b", "heavy", false);
+        assert_eq!(skipped(&engines, "a"), 1, "counted afresh");
     }
 
     #[test]
-    fn cuts_are_kept_for_a_prepared_bundle_only_and_go_with_it() {
+    fn cuts_are_kept_for_the_bundle_an_app_runs_and_go_with_either() {
         let (engines, _dir) = engines();
-        engines.attempted("b", "heavy", false);
+        engines.attempted("a", "b", "heavy", false);
         assert!(engines.cuts().is_empty(), "not a prepared bundle");
         keep(&engines, "b", &["b"]);
-        engines.attempted("b", "heavy", false);
-        assert_eq!(engines.cuts().len(), 1);
-        keep(&engines, "next", &["next"]);
-        assert!(engines.cuts().is_empty());
+        keep(&engines, "next", &["b", "next"]);
+        engines.attempted("a", "b", "heavy", false);
+        engines.attempted("gone", "b", "heavy", false);
+        engines.keep_cuts_of(|app| app == "a");
+        assert_eq!(engines.cuts().len(), 1, "an app that left this node");
+
+        assert!(engines.may_attempt("a", "next", "heavy"), "another bundle");
+        engines.attempted("a", "next", "other", false);
+        assert_eq!(engines.cuts()["a"].methods.len(), 1, "one bundle an app");
+        keep(&engines, "b", &["b"]);
+        assert!(engines.cuts().is_empty(), "its bundle left");
     }
 }

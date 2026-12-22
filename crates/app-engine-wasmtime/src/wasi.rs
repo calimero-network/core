@@ -158,8 +158,6 @@ impl Pollable for Ready {
 impl StoreData {
     /// A new pollable that is ready at once.
     pub(crate) fn ready_pollable(&mut self) -> Result<Resource<DynPollable>> {
-        // The guest waits on it through the runtime, as a blocking stream call does.
-        self.host.begin_heavy_call().map_err(denied)?;
         let ready = self.table.push(Ready)?;
         wasmtime_wasi::p2::subscribe(&mut self.table, ready)
     }

@@ -162,12 +162,16 @@ pub(crate) struct Probes {
     pub logged_runs: std::sync::atomic::AtomicU64,
     /// How many of those were attempted on the async worker.
     pub attempts: std::sync::atomic::AtomicU64,
-    /// How many attempts were cut and run again off it.
+    /// How many attempts on the applied state were cut and run again off it.
     pub attempts_cut: std::sync::atomic::AtomicU64,
+    /// How many attempts built ahead of the log were.
+    pub attempts_cut_ahead: std::sync::atomic::AtomicU64,
     /// How many attempts built ahead of the log finished.
     pub attempts_kept_ahead: std::sync::atomic::AtomicU64,
     /// How long an attempt may make host calls.
     pub attempt_wall: std::sync::Mutex<Duration>,
+    /// How long one that finished may have run and count as light.
+    pub attempt_long: std::sync::Mutex<std::time::Duration>,
     /// How many times this node went to delete segments.
     pub segment_deletes: std::sync::atomic::AtomicU64,
     /// While set, every run final this node logs conflicts.
@@ -272,8 +276,10 @@ impl Default for Probes {
             logged_runs: std::sync::atomic::AtomicU64::new(0),
             attempts: std::sync::atomic::AtomicU64::new(0),
             attempts_cut: std::sync::atomic::AtomicU64::new(0),
+            attempts_cut_ahead: std::sync::atomic::AtomicU64::new(0),
             attempts_kept_ahead: std::sync::atomic::AtomicU64::new(0),
             attempt_wall: std::sync::Mutex::new(super::ATTEMPT_WALL),
+            attempt_long: std::sync::Mutex::new(super::ATTEMPT_LONG),
             segment_deletes: std::sync::atomic::AtomicU64::new(0),
             conflict_finals: std::sync::atomic::AtomicBool::new(false),
             forge_next_publish: std::sync::atomic::AtomicBool::new(false),

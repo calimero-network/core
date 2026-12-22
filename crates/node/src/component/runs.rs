@@ -468,6 +468,10 @@ pub type ReceiptSigner =
     Arc<dyn Fn(&JobReceiptSource, bool) -> Result<String, String> + Send + Sync>;
 
 impl host::Runs for NodeRuns {
+    fn forget_fault(&self) {
+        self.tables.forget_fault();
+    }
+
     fn active(&self) -> Result<Vec<host::ActiveRun>, String> {
         self.ids
             .iter()

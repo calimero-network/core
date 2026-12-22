@@ -381,13 +381,21 @@ fn expected_output(plain: &[u8], seed: [u8; 32]) -> Vec<u8> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_run_ends_with_its_output_usage_and_one_result() {
     let rig = Rig::start(&[JOB_A, JOB_B]).await;
+    // Its runs are cut on the async worker, and take effect once all the same.
+    let nodes = || rig.c.nodes.iter().flatten().map(|n| &n.node);
+    for n in nodes() {
+        n.set_attempt_wall(Duration::ZERO, Duration::ZERO);
+    }
+    let cut = || nodes().map(|n| n.attempts()[1]).sum::<u64>();
     let plain = input();
     let file = rig.upload(&plain).await;
+    let before = cut();
     let run = rig.begin("startDigest", json!({ "inputs": [file] })).await;
 
     let outcome = rig.outcome(&run).await;
     assert_eq!(outcome["status"], "done", "{outcome}");
     assert_eq!(outcome["attempt"], 1);
+    assert_eq!(cut() - before, 2, "the call that starts it and its result");
     let seed = *noise_seed(&rig.leader().app_file_key(&rig.app), &run);
     let expected = sha256_hex(&expected_output(&plain, seed));
     assert_eq!(outcome["sha256"], json!(expected));

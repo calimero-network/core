@@ -9,7 +9,7 @@ use calimero_app_host::{
     FUEL_HOST_CALL, FUEL_PER_BYTE, FUEL_STATE_ACCESS, GENERATION, SEARCH_MOVED,
 };
 
-use crate::common::{assert_ok, assert_trap, host_over, invocation, trap_kind, u64_at};
+use crate::common::{assert_ok, assert_trap, host, host_over, invocation, trap_kind, u64_at};
 use crate::fixture::{heavy, Fixture};
 
 /// A 64 KiB value under `big`, as the node's state holds it.
@@ -212,4 +212,70 @@ fn an_attempt_ends_at_a_late_or_a_waiting_host_call() {
         TrapKind::HostDenied,
     );
     assert_ok(&run(InvocationKind::Call, "shout", None));
+}
+
+/// On an async worker, where waiting on the runtime panics, every WASI call that waits ends an
+/// attempt before it does, and dropping a stream does not wait at all.
+#[tokio::test]
+async fn an_attempt_on_an_async_worker_ends_before_a_call_that_waits() {
+    let fx = Fixture::new();
+    let app = fx.prepare("waits");
+    let far = Instant::now() + Duration::from_secs(60);
+    let attempt = |method: &str| {
+        let host = host(InvocationKind::Call, method, b"").with_attempt(far);
+        fx.engine.invoke(&app, host, heavy())
+    };
+    for method in ["flush", "skip", "ready", "block", "poll", "udp"] {
+        let out = attempt(method);
+        assert_eq!(
+            trap_kind(&out),
+            Some(TrapKind::HostDenied),
+            "{method}: {:?}",
+            out.status
+        );
+    }
+    assert_ok(&attempt("drop"));
+}
+
+/// Off the workers those calls do what they did.
+#[test]
+fn a_run_in_full_makes_the_calls_an_attempt_ends_before() {
+    let fx = Fixture::new();
+    let app = fx.prepare("waits");
+    for method in ["flush", "skip", "ready", "block", "poll", "udp", "drop"] {
+        assert_ok(&fx.call(&app, method, b""));
+    }
+}
+
+/// `jobs.resume` and `files.create-typed` pay the base fuel of a host call and end a late
+/// attempt, as every other host call that does work.
+#[test]
+fn the_last_calls_of_jobs_and_files_are_charged_too() {
+    let fx = Fixture::new();
+    let app = fx.prepare("waits");
+    let late = host(InvocationKind::Call, "resume", b"").with_attempt(Instant::now());
+    assert_trap(&fx.engine.invoke(&app, late, heavy()), TrapKind::HostDenied);
+    let fuel = |method: &str| {
+        let out = fx.call(&app, method, b"");
+        assert_ok(&out);
+        out.usage.fuel
+    };
+    let none = fuel("drop");
+    for (method, owed) in [("resume", FUEL_STATE_ACCESS), ("typed", 0)] {
+        let paid = fuel(method) - none.min(fuel(method));
+        assert!(paid > owed + FUEL_HOST_CALL / 2, "{method} paid {paid}");
+    }
+}
+
+/// An attempt holds no log line: writing one ends it.
+#[test]
+fn an_attempt_keeps_no_log_line() {
+    let fx = Fixture::new();
+    let app = fx.prepare("host_work");
+    let far = Instant::now() + Duration::from_secs(60);
+    let shout = || host_work(InvocationKind::Call, "shout", 1).with_logs(true);
+    let out = fx.engine.invoke(&app, shout().with_attempt(far), heavy());
+    assert_eq!(out.logs, Vec::<String>::new());
+    let out = fx.engine.invoke(&app, shout(), heavy());
+    assert!(!out.logs.is_empty());
 }

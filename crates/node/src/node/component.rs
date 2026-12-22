@@ -133,6 +133,9 @@ pub(crate) const ATTEMPT_WALL: Duration = Duration::from_millis(1);
 /// The clock on an attempt's guest code, for what fuel undercounts: two epoch ticks, so a
 /// run the system paused is not cut at the first.
 const ATTEMPT_GUEST_WALL: Duration = Duration::from_millis(20);
+/// An attempt that held its worker this long, a few times [`ATTEMPT_WALL`], counts as cut, even
+/// one that finished.
+const ATTEMPT_LONG: Duration = Duration::from_millis(4);
 
 /// How often a node asks every peer, at once, what the apps it replicates used today,
 /// for the cap on a developer's daily fuel (`max_fuel_per_developer_per_day`). The cap
@@ -929,32 +932,63 @@ impl Node {
         ATTEMPT_WALL
     }
 
-    /// Lets attempts make host calls for `wall`: a debug build is slower than `ATTEMPT_WALL`
+    /// How long an attempt that finished may have held its worker and still count as light.
+    fn attempt_long(&self) -> Duration {
+        #[cfg(feature = "testing")]
+        return (self.probes.attempt_long.lock()).map_or(ATTEMPT_LONG, |w| *w);
+        #[cfg(not(feature = "testing"))]
+        ATTEMPT_LONG
+    }
+
+    /// Lets attempts make host calls for `wall`, and one that finished run for `long` and count
+    /// as light: a debug build is slower than `ATTEMPT_WALL`
     /// allows for. Tests only.
     #[cfg(feature = "testing")]
-    pub fn set_attempt_wall(&self, wall: Duration) {
-        if let Ok(mut w) = self.probes.attempt_wall.lock() {
-            *w = wall;
+    pub fn set_attempt_wall(&self, wall: Duration, long: Duration) {
+        for (limit, to) in [
+            (&self.probes.attempt_wall, wall),
+            (&self.probes.attempt_long, long),
+        ] {
+            if let Ok(mut w) = limit.lock() {
+                *w = to;
+            }
         }
     }
 
     #[cfg(feature = "testing")]
     fn note_attempt(&self, finished: bool, ahead: bool) {
         let _n = self.probes.attempts.fetch_add(1, Ordering::Relaxed);
-        if !finished {
-            let _n = self.probes.attempts_cut.fetch_add(1, Ordering::Relaxed);
-        } else if ahead {
-            let _n = (self.probes.attempts_kept_ahead).fetch_add(1, Ordering::Relaxed);
-        }
+        let p = &self.probes;
+        let ended = match (finished, ahead) {
+            (true, true) => &p.attempts_kept_ahead,
+            (true, false) => return,
+            (false, true) => &p.attempts_cut_ahead,
+            (false, false) => &p.attempts_cut,
+        };
+        let _n = ended.fetch_add(1, Ordering::Relaxed);
     }
 
     /// How many logged runs this node attempted on an async worker, how many of those were
-    /// cut, and how many built ahead of the log finished. Tests only.
+    /// cut, and, of those built ahead of the log, how many finished and were cut. Tests only.
     #[cfg(feature = "testing")]
     #[must_use]
-    pub fn attempts(&self) -> [u64; 3] {
+    pub fn attempts(&self) -> [u64; 4] {
         let p = &self.probes;
-        [&p.attempts, &p.attempts_cut, &p.attempts_kept_ahead].map(|n| n.load(Ordering::Relaxed))
+        let count = |n: &std::sync::atomic::AtomicU64| n.load(Ordering::Relaxed);
+        let ahead = count(&p.attempts_cut_ahead);
+        [
+            count(&p.attempts),
+            count(&p.attempts_cut) + ahead,
+            count(&p.attempts_kept_ahead),
+            ahead,
+        ]
+    }
+
+    /// Whether this node remembers which of `app`'s methods were cut. Tests only.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn remembers_cuts_of(&self, app: &str) -> bool {
+        self.engines.remembers_cuts_of(app)
     }
 
     /// How many times this node went to delete segments. Tests only.
@@ -1480,11 +1514,8 @@ impl Node {
                 let mut out = self.engines.app().invoke(prepared, host, budget);
                 let read_set = out.read_set.take();
                 let (opened, from) = (files.opened(), files.opened_from());
-                // A cut attempt runs again and prints its lines then.
-                if !(extras.attempt && matches!(out.status, calimero_app_host::Status::Trap { .. }))
-                {
-                    print_app_logs(app_id, kind, &method, &out.logs);
-                }
+                // An attempt has none: writing one ends it.
+                print_app_logs(app_id, kind, &method, &out.logs);
                 // A joined file lists segments the app holds already: nothing to store.
                 let joined: Vec<&str> = out.joined.iter().map(|j| j.id.as_str()).collect();
                 let blobs: Vec<Blob> = (out.new_files.iter_mut())
@@ -1548,7 +1579,7 @@ impl Node {
         #[cfg(feature = "testing")]
         let _runs = self.probes.logged_runs.fetch_add(1, Ordering::Relaxed);
         let (bundle, method) = (&prepared.hash, &invocation.method);
-        if self.engines.may_attempt(bundle, method) {
+        if self.engines.may_attempt(app_id, bundle, method) {
             let (ran, run) = crate::usage::measure(|| {
                 self.run_component(
                     prepared,
@@ -1563,12 +1594,16 @@ impl Node {
                 )
             });
             let finished = ran.outcome.status != Status::Trap;
-            self.engines.attempted(bundle, method, finished);
+            let light = finished && run.wall < self.attempt_long();
+            self.engines.attempted(app_id, bundle, method, light);
             #[cfg(feature = "testing")]
             self.note_attempt(finished, extras.ahead.is_some());
             if finished {
                 self.count_run(meter, invocation.kind, run, ran.outcome.peak_memory);
                 return ran;
+            }
+            if let Some(runs) = &extras.runs {
+                runs.forget_fault();
             }
         }
         self.metered(
