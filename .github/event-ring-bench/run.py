@@ -20,6 +20,7 @@ suite's launcher), loaded by `request_latency --event-ring`. compare.py says wha
 followup.py says what the three modes after the first run are for:
 - snapshots: 12,000 calls without keys, ten minutes until their receipts expire, and 8,000 calls
   under callers' keys (no receipt holds their events), so every node snapshots after the trim.
+- crowd (judged by crowd.py): one case, `--kind trims` or `held`, on a cluster of its own.
 - series: one old ring as in `oldring`, then 16 writers for 24 windows of 5 s.
 - settled: `trims` and `held` with 1 writer, five times each, a minute after the fills.
 """
@@ -39,6 +40,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "crates/node/tests/fault"))
 import rv2  # noqa: E402
+from background import Watch  # noqa: E402
 
 QUICK = os.environ.get("QUICK") == "1"  # a smoke test's sizes: never a measurement
 LARGE, SMALL = "wiki", "chat"
@@ -193,6 +195,24 @@ def settled(b):
     return out
 
 
+def crowd(b):
+    key = {} if b.a.kind == "held" else {"keyed": "k"}
+    b.c.start()
+    b("setup", apps=1, wasm=b.a.wasm)
+    b("write", kind=LARGE, writers=64, n=n(10_500, 2_200), **key)
+    time.sleep(n(60, 1))
+    with Watch([b.c.dir(i) for i in b.c.ids], [p.pid for p in b.c.procs.values()]) as w:
+        load = b("write", kind=LARGE, writers=64, secs=n(60, 3), **key)
+    ring = b("probe", kind=LARGE, n=1)["calls"][0]
+    # Full all along, by count or by bytes: so each call, the 3 a writer makes first too, dropped one.
+    full = ring["ringEvents"] >= 10_000 or 7_500_000 < ring["ringDataBytes"] <= 8 * 1024 * 1024
+    assert full or QUICK, f"the ring was not full: {ring}"
+    background = w.report()
+    seen = [background[k] for k in ("rocksdbCpuSecs", "snapshots", "compactions")]
+    assert all(seen) or QUICK, f"the background was not recorded: {background}"
+    return {"load": load, "background": background, "ring": ring, "trimmed": load["calls"] + 3 * 64}
+
+
 def series(b):
     upgraded(b, apps=1)
     return [b("write", app=0, kind=LARGE, writers=16, secs=n(5, 1)) for _ in range(n(24, 2))]
@@ -228,7 +248,7 @@ def oldring(b):
 
 
 ap = argparse.ArgumentParser()
-ap.add_argument("mode", choices=("cost", "disk", "oldring", "snapshots", "series", "settled"))
+ap.add_argument("mode", choices=("cost", "disk", "oldring", "snapshots", "series", "settled", "crowd"))
 for flag in ("--merod", "--bench", "--wasm", "--out"):
     ap.add_argument(flag, required=True)
 ap.add_argument("--old-merod")
@@ -237,7 +257,7 @@ a = ap.parse_args()
 bench = Bench(a, a.merod)
 try:
     result = {"cost": cost, "disk": disk, "oldring": oldring, "snapshots": snapshots, "series": series,
-              "settled": settled}[a.mode](bench)
+              "settled": settled, "crowd": crowd}[a.mode](bench)
     Path(a.out).write_text(json.dumps(result, indent=1))
 except BaseException:
     for log in bench.dir.glob("node*.log"):

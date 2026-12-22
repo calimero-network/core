@@ -1,0 +1,94 @@
+# Throwaway: 64 writers on a full event ring, once. The rule is at the top of crowd.py.
+name: Event ring, 64 writers
+
+permissions:
+  actions: read
+  contents: read
+
+on:
+  push:
+    branches: ["test/event-ring-crowd"]
+
+env:
+  BINARIES_OF: 51182869144 # base e01ed64d16, change 880b58904d
+  B: .github/event-ring-bench
+
+jobs:
+  measure:
+    name: ${{ matrix.case }}, machine ${{ matrix.machine }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [trims, held]
+        machine: [1, 2, 3, 4, 5, 6]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download round 2's binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: bin-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/bin
+          run-id: ${{ env.BINARIES_OF }}
+          github-token: ${{ github.token }}
+
+      - name: Warm up, then five alternating pairs
+        run: |
+          set -euo pipefail
+          chmod +x "$RUNNER_TEMP"/bin/*
+          bin="$RUNNER_TEMP/bin" out="results/${{ matrix.case }}-${{ matrix.machine }}"
+          mkdir -p "$out"
+          { echo "nproc $(nproc)"; lscpu | grep -E 'Model name|MHz|L3'; sha256sum "$bin"/*; } | tee "$out/machine.txt"
+          run() { python3 "$B/run.py" crowd --kind "${{ matrix.case }}" --merod "$bin/merod-$1" --bench "$bin/bench" --wasm "$bin/app.wasm" --out "$2"; }
+          for side in base pr; do QUICK=1 run "$side" "$RUNNER_TEMP/warm-$side.json"; cat "$RUNNER_TEMP/warm-$side.json"; done
+          for i in 1 2 3 4 5; do
+            if [ $((i % 2)) = 1 ]; then order="base pr"; else order="pr base"; fi
+            for side in $order; do
+              echo "== pair $i, $side"
+              vmstat -n 1 > "$out/$side-$i.vmstat" &
+              watch=$!
+              run "$side" "$out/$side-$i.json"
+              kill "$watch"
+            done
+          done
+
+      - name: Upload the reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: results-${{ matrix.case }}-${{ matrix.machine }}
+          path: results/
+          retention-days: 30
+
+  report:
+    name: Verdict
+    needs: measure
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the reports
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: results-*
+          merge-multiple: true
+          path: results
+
+      - name: Judge
+        run: |
+          set -uo pipefail
+          for case in trims held; do
+            printf '\n## %s\n\n' "$case"
+            python3 "$B/crowd.py" "$case" results/"$case"-* 2>&1 || echo "no verdict: a run is missing"
+          done | tee -a "$GITHUB_STEP_SUMMARY"

@@ -193,4 +193,5 @@ def disk(dirs):
     print("FAILED: " + "; ".join(failed) if failed else "PASSED")
 
 
-{"cost": cost, "disk": disk, "oldring": oldring}[sys.argv[1]]([Path(p) for p in sys.argv[2:]])
+if __name__ == "__main__":
+    {"cost": cost, "disk": disk, "oldring": oldring}[sys.argv[1]]([Path(p) for p in sys.argv[2:]])
