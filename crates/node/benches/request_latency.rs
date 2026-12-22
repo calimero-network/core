@@ -177,7 +177,7 @@ async fn fill(urls: &[String], policy: &Policy, arg: &dyn Fn(&str) -> Option<Str
         c.use_api_key(key).await;
         c.follow_leaders(true);
         let bundle = c.packages().bundle_put(wasm.clone()).await.unwrap().hash;
-        owners.push((c, bundle));
+        owners.push((std::sync::Arc::new(c), bundle));
     }
     let places = std::sync::Arc::new(tokio::sync::Semaphore::new(8));
     let mut filling = Vec::new();
@@ -205,7 +205,7 @@ async fn fill(urls: &[String], policy: &Policy, arg: &dyn Fn(&str) -> Option<Str
                 }
                 written += size;
                 batches += 1;
-                let (c, app) = (c.clone(), app.clone());
+                let (c, app) = (std::sync::Arc::clone(&c), app.clone());
                 let _task = writes.spawn(async move {
                     let args = json!({ "rows": rows });
                     let done = c
