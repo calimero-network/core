@@ -399,14 +399,8 @@ async fn usage_survives_a_leader_change_and_a_snapshot_install() {
     .await;
     let target = c.applied_on(leader, &app);
     let group = hosted_on(&c, lagging, &app).await;
-    let node = &c.nodes[lagging].as_ref().unwrap().node;
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
-    let snapshot = || {
-        node.engine
-            .snapshot_file(group.id())
-            .unwrap()
-            .map(|(index, _, _)| index)
-    };
+    let snapshot = || group.metrics().snapshot.map(|l| l.index);
     while group.applied() < target || snapshot().is_none() {
         assert!(
             std::time::Instant::now() < deadline,

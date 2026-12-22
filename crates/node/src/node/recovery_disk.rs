@@ -235,9 +235,7 @@ impl Node {
                 };
                 let at = disk::holder_dir(&dir, &holder);
                 tried_at = Some(at.clone());
-                let Some((index, snapshot_id, file)) = self.fresh_snapshot(&g).await? else {
-                    return Ok(());
-                };
+                let (index, snapshot_id, file) = self.fresh_snapshot(&g).await?;
                 let prefix = format!("app-{app_id}.");
                 if !disk::files_of(&at, &format!("{prefix}{index:020}."))?.is_empty() {
                     return Ok(());
