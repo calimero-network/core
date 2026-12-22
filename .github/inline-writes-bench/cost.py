@@ -19,8 +19,8 @@ for suite in sorted({p.stem.split("-", 2)[2] for p in d.glob("base-1-writes*.spe
     for side in ("base", "pr"):
         for i in range(1, 6):
             spent = json.loads((d / f"{side}-{i}-{suite}.spent.json").read_text())
-            (load,) = json.loads((d / f"{side}-{i}-{suite}.json").read_text())["writes"]
-            calls = load["callsPerSecond"] * 15
+            loads = json.loads((d / f"{side}-{i}-{suite}.json").read_text())["writes"]
+            calls = sum(w["callsPerSecond"] for w in loads) * 15
             got.setdefault((side, "CPU ms"), []).append(1000 * spent["cpuSeconds"] / calls)
             got.setdefault((side, "KiB written"), []).append(spent["diskBytes"] / 1024 / calls)
     for what in ("CPU ms", "KiB written"):
