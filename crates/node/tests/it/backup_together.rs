@@ -100,17 +100,18 @@ async fn two_backups_on_one_node_at_once_both_succeed() {
     }
 }
 
-/// Followers keep no snapshot file, so a backup seals one: only when the group moved.
+/// Followers keep no snapshot file, so a backup seals one: only when the group moved, or when
+/// what it wrote last is damaged. The leader's file is the same each time.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_second_backup_of_idle_groups_seals_and_writes_nothing() {
     let c = Cluster::start(3).await;
     let _alice = signed_up(&c, 0, "alice").await;
-    let follows = |i: &usize| {
-        let node = &c.nodes[*i].as_ref().unwrap().node;
-        !node.system.status().is_leader
-    };
-    let i = (0..3).find(follows).unwrap();
-    let node = Arc::clone(&c.nodes[i].as_ref().unwrap().node);
+    for node in c.nodes.iter().flatten() {
+        idle_backups(Arc::clone(&node.node)).await;
+    }
+}
+
+async fn idle_backups(node: Arc<calimero_node::Node>) {
     let first = node.backup_everything().await.unwrap();
     assert!(first.written > 0, "{first:?}");
     let _settled = node.backup_everything().await.unwrap();
@@ -123,4 +124,18 @@ async fn a_second_backup_of_idle_groups_seals_and_writes_nothing() {
     let second = second.expect("no file is sealed").unwrap();
     assert_eq!(second.written, 0, "{second:?}");
     assert_eq!(second.backed_up, first.backed_up);
+
+    let dir = node.config.backup_dir.clone().unwrap();
+    let newest = || calimero_node::backup::find(&dir, node.cluster_key(), "system", None);
+    let path = newest().unwrap().path;
+    std::fs::write(format!("{}.manifest", path.display()), "torn").unwrap();
+    let again = node.backup_everything().await.unwrap();
+    assert_eq!(again.written, 1, "{again:?}");
+    let good = std::fs::read_dir(dir.join("system")).unwrap().flatten();
+    let good = good.filter_map(|e| e.file_name().into_string().ok());
+    let opens = |n: &String| {
+        calimero_node::backup::find(&dir, node.cluster_key(), "system", Some(n))
+            .is_ok_and(|f| f.manifest.is_some())
+    };
+    assert!(good.filter(|n| n.ends_with(".snap")).any(|n| opens(&n)));
 }

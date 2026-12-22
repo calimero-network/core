@@ -99,6 +99,7 @@ pub(crate) struct RecoveryWriter {
     /// The SHA-256 of the last `holder` or `system` body written, by
     /// subject, so an unchanged one is not written again.
     last: Mutex<HashMap<String, String>>,
+    apps: crate::last_written::LastWritten,
 }
 
 /// What one pass wrote.
@@ -254,10 +255,20 @@ impl Node {
                     .extend(segments().iter().map(|h| segment_name(&app_id, h)));
                 // Before a file is sealed for it: a follower keeps none.
                 let prefix = format!("app-{app_id}.");
-                if disk::newest_index(&at, &prefix)?.is_some_and(|at| at >= g.applied()) {
+                let written = at.join(&prefix);
+                if self.recovery.apps.holds(&written, g.id(), g.applied()) {
                     return Ok(());
                 }
                 let (index, snapshot_id, file) = self.fresh_snapshot(&g).await?;
+                // Written before this process started.
+                let there = disk::files_of(&at, &format!("{prefix}{index:020}."))?;
+                let of_group = |p: &std::path::PathBuf| {
+                    disk::read(p).is_ok_and(|opened| opened.header.group == g.id())
+                };
+                if let Some(path) = there.into_iter().find(of_group) {
+                    self.recovery.apps.note(written, g.id(), index, vec![path]);
+                    return Ok(());
+                }
                 let mut subject = self.recovery_subject(Kind::App, &holder);
                 subject.app = Some(app_id.clone());
                 subject.group = g.id();
@@ -284,8 +295,9 @@ impl Node {
                     })
                 })?;
                 drop(file);
-                if wrote.is_some() {
+                if let Some(path) = wrote {
                     pass.written += 1;
+                    self.recovery.apps.note(written, g.id(), index, vec![path]);
                 }
                 let _pruned = disk::prune(&at, &prefix)?;
                 let file_key = crate::backup::file_key(&self.cluster_key, &app_id);

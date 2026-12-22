@@ -789,7 +789,7 @@ pub struct Node {
     ticking: Mutex<HashSet<GroupId>>,
     /// When this node last asked each app it leads whether a sweep is due (app clock).
     swept: Mutex<HashMap<GroupId, u64>>,
-    backups_checked: crate::backup::Checked,
+    backups_written: crate::last_written::LastWritten,
     /// What each peer's replicas last said its apps used today, for the fuel cap
     /// (`component::USAGE_REFRESH`).
     peer_usage: Mutex<component::PeerUsage>,
@@ -1502,7 +1502,7 @@ impl Node {
             id_seqs: Mutex::new(HashMap::new()),
             ticking: Mutex::new(HashSet::new()),
             swept: Mutex::new(HashMap::new()),
-            backups_checked: crate::backup::Checked::default(),
+            backups_written: crate::last_written::LastWritten::default(),
             peer_usage: Mutex::default(),
             xcall_retry: Mutex::new(HashMap::new()),
             delivery_retry: Mutex::new(HashMap::new()),
@@ -7261,19 +7261,15 @@ impl Node {
     }
 
     /// Back up group `g` of `subject` (an app id, or `backup::SYSTEM`) into `dir`, as this node
-    /// has applied it: whether it wrote one (`false`: a good one of that state is there already).
+    /// has applied it: whether it wrote one (`false`: one of that state is there already, and good).
     async fn back_up_group<M: calimero_log::Machine>(
         &self,
         dir: &std::path::Path,
         subject: &str,
         g: &Group<M>,
     ) -> eyre::Result<bool> {
-        let (key, applied) = (&self.cluster_key, g.applied());
-        let stored = || {
-            self.backups_checked
-                .holds(dir, key, subject, g.id(), applied)
-        };
-        if off_workers(stored) {
+        let (at, applied) = (dir.join(subject), g.applied());
+        if off_workers(|| self.backups_written.holds(&at, g.id(), applied)) {
             return Ok(false);
         }
         let (index, snapshot_id, file) = self.fresh_snapshot(g).await?;
@@ -7289,7 +7285,15 @@ impl Node {
             written_at: crate::types::now_secs(),
             node: self.config.node_id,
         };
-        off_workers(|| crate::backup::write(dir, &self.cluster_key, &file, &manifest))
+        off_workers(|| {
+            let wrote = crate::backup::write(dir, &self.cluster_key, &file, &manifest)?;
+            let id = crate::backup::stored_id(subject, &manifest.snapshot_id);
+            let name = crate::backup::file_name(index, g.id(), &id);
+            let sealed = at.join(format!("{name}{}", crate::backup::MANIFEST_SUFFIX));
+            let files = vec![at.join(name), sealed];
+            self.backups_written.note(at, g.id(), index, files);
+            Ok(wrote)
+        })
     }
 
     /// Keep in `dir` the code the system state names that this node holds:
