@@ -1,0 +1,23 @@
+[package]
+name = "fixture-kv"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "A SQLite app behind the bench's `set` and `get`: each opens SQLite, as a call must"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+calimero-sdk = { path = "../../crates/sdk" }
+rusqlite = { version = "=0.43.0", default-features = false, features = ["bundled"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+calimero-app-build = { path = "../../crates/app-build", features = ["at-build"] }
+calimero-app-engine-wasmtime = { path = "../../crates/app-engine-wasmtime" }
+calimero-app-host = { path = "../../crates/app-host" }
+calimero-sdk = { path = "../../crates/sdk", features = ["testing"] }
+serde_json = "1"
+tempfile = "3"
+
+[workspace]

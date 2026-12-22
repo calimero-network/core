@@ -32,15 +32,13 @@ jobs:
           rust-cache: false
           targets: wasm32-wasip2
 
-      # Both sides get this branch's bench and the base's kv app, so only the node differs.
+      - name: Make both sides
+        run: bash .github/inline-writes-bench/sides.sh
+
       - name: Build the bench
         run: |
           set -euo pipefail
           set -a; . .github/inline-writes-bench/pair.env; set +a
-          git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
-          git worktree add --detach "$RUNNER_TEMP/pr" "$PR"
-          git -C "$RUNNER_TEMP/pr" checkout "$BASE" -- apps/fixture-kv
-          for side in base pr; do cp crates/node/benches/request_latency.rs "$RUNNER_TEMP/$side/crates/node/benches/"; done
           cd "$RUNNER_TEMP/${{ matrix.side }}"
           export CARGO_PROFILE_RELEASE_STRIP=none # so a crash's stack has names
           cargo bench -p calimero-node --bench request_latency --no-run --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.json"
@@ -64,6 +62,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Setup Rust CI
         uses: ./.github/actions/setup-rust-ci
@@ -72,11 +71,15 @@ jobs:
           save-if: false
           targets: wasm32-wasip2
 
+      - name: Make both sides
+        run: bash .github/inline-writes-bench/sides.sh
+
       - name: Run each part of the bench briefly
         run: |
           set -euo pipefail
           run() { cargo bench --profile dev -p calimero-node --bench request_latency -- --sys-read-lease-ms 50 "$@"; }
           . .github/inline-writes-bench/pair.env
+          cd "$RUNNER_TEMP/pr"
           for suite in $SUITES; do
             case $suite in
               writes) run --n 5 --clients 1,16 --secs 1 ;;
@@ -116,6 +119,9 @@ jobs:
           rust-cache: false
           targets: wasm32-wasip2
 
+      - name: Make both sides
+        run: bash .github/inline-writes-bench/sides.sh
+
       - name: Download both benches
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -123,14 +129,22 @@ jobs:
           merge-multiple: true
           path: ${{ runner.temp }}/bin
 
+      - name: Fuel, CPU, size, load time and memory on the engine alone
+        run: |
+          set -euo pipefail
+          out="$GITHUB_WORKSPACE/results/machine-${{ matrix.machine }}"
+          mkdir -p "$out"
+          for side in base pr pr base base pr; do
+            cd "$RUNNER_TEMP/$side/apps/fixture-kv"
+            cargo test --release --test figures -- --nocapture | tee "$RUNNER_TEMP/figures.log"
+            sed -n "s/^FIGURES /$side /p" "$RUNNER_TEMP/figures.log" | tee -a "$out/figures.txt" "$GITHUB_STEP_SUMMARY"
+          done
+          [ "$(wc -l < "$out/figures.txt")" = 6 ]
+
       - name: Warm up, then five alternating pairs
         run: |
           set -euo pipefail
           set -a; . .github/inline-writes-bench/pair.env; set +a
-          git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
-          git worktree add --detach "$RUNNER_TEMP/pr" "$PR"
-          git -C "$RUNNER_TEMP/pr" checkout "$BASE" -- apps/fixture-kv
-          for side in base pr; do cp crates/node/benches/request_latency.rs "$RUNNER_TEMP/$side/crates/node/benches/"; done
           chmod +x "$RUNNER_TEMP"/bin/*
           sha256sum "$RUNNER_TEMP"/bin/*
           out="$GITHUB_WORKSPACE/results/machine-${{ matrix.machine }}"
@@ -141,7 +155,7 @@ jobs:
           bash .github/inline-writes-bench/pairs.sh "$RUNNER_TEMP/bin" "$out"
 
       - name: The table
-        run: python3 .github/inline-writes-bench/compare.py machine "results/machine-${{ matrix.machine }}" | tee -a "$GITHUB_STEP_SUMMARY"
+        run: python3 .github/inline-writes-bench/compare.py machine "results/machine-${{ matrix.machine }}" > "$RUNNER_TEMP/table.md" && tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/table.md"
 
       - name: Upload the reports
         if: always()
