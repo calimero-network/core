@@ -1,0 +1,43 @@
+# What a small write leaves behind, by kind of row. Never merged.
+name: Inline writes bench
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches: ["test/bench-*"]
+
+jobs:
+  kinds:
+    name: Rows by kind, ${{ matrix.app }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [iot, chat, crm, wiki]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust CI
+        uses: ./.github/actions/setup-rust-ci
+        with:
+          shared-key: bench
+          save-if: false
+          rust-cache: false
+          targets: wasm32-wasip2
+
+      # 500 keys written once and 25 times over: 13,000 writes. Once at once, and once more after
+      # the ten minutes a node's idempotency keys are kept.
+      - name: Write, and count what is left
+        run: |
+          set -euo pipefail
+          for wait in 0 660; do
+            echo "== ${{ matrix.app }}, waiting $wait s for what expires"
+            cargo bench -p calimero-node --bench state_on_disk --features testing -- \
+              --app ${{ matrix.app }} --keys 500 --rewrites 25 --settle-secs 5 --expire-wait-secs $wait
+          done 2>&1 | grep -vE '^ *(Compiling|Downloaded|Downloading)' | tee -a "$GITHUB_STEP_SUMMARY"
