@@ -39,6 +39,7 @@ pub mod inspect;
 pub mod job_node;
 pub mod job_wire;
 pub mod kms;
+mod last_written;
 pub mod local;
 pub mod log_safe;
 pub mod membership;
