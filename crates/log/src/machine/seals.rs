@@ -7,6 +7,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use openraft::error::{ReplicationClosed, StreamingError};
+use openraft::impls::leader_id_adv::LeaderId as CommittedLeaderId;
 use openraft::network::RPCOption;
 use openraft::raft::StreamAppendError;
 use openraft::RaftNetworkV2;
@@ -199,6 +200,83 @@ async fn a_seal_that_panics_backs_off_until_a_build_succeeds() {
     let mut builder = sm.get_snapshot_builder().await;
     let _built = builder.build_snapshot().await.unwrap();
     assert!(!sm.state.flags.seal_retry.waits());
+}
+
+#[tokio::test]
+async fn a_seal_that_waits_for_a_place_takes_the_file_a_backup_sealed() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(dir.path(), &[3; 32]).unwrap();
+    let mut sm = without_file(&db, 1).await;
+    let snapshot = sm.get_current_snapshot().await.unwrap().unwrap();
+    let SnapshotData::Pending(pending) = snapshot.snapshot else {
+        panic!("the file is gone");
+    };
+    let all = Arc::clone(&db.seals).acquire_many_owned(MAX_SEALS as u32);
+    let _busy = all.await.unwrap();
+    let seal = tokio::spawn(pending.seal());
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!seal.is_finished());
+    let _backup = sm.clone().file_through(0).await.unwrap();
+    let sealed = tokio::time::timeout(Duration::from_secs(2), seal).await;
+    sealed.expect("it waits on for a place").unwrap().unwrap();
+    assert_eq!(files(dir.path()), 1);
+}
+
+/// Led by another node: a snapshot is a point, a file lives as long as its readers, and one
+/// kept from before (an earlier release's) goes.
+#[tokio::test]
+async fn a_replica_led_elsewhere_keeps_no_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(dir.path(), &[3; 32]).unwrap();
+    let applied = Arc::new(watch::channel(0).0);
+    let mut sm = StateMachine::open(1, Arc::clone(&db), Nothing, applied).unwrap();
+    drop(sm.build().unwrap());
+    assert_eq!(files(dir.path()), 1);
+    let entry = |index| Entry {
+        log_id: LogId::new(
+            CommittedLeaderId {
+                term: 1,
+                node_id: 1,
+            },
+            index,
+        ),
+        payload: EntryPayload::Blank,
+    };
+    sm.apply_entries(vec![entry(1)]).await.unwrap();
+    // A record that does not read leaves the replica as it was: its file goes at the next check.
+    let record: SnapshotRecord = db.get_meta(1, "snapshot").unwrap().unwrap();
+    db.put_meta(1, "snapshot", &0).unwrap();
+    assert!(follow_leader(&sm.state, true).is_err());
+    assert!(!sm.state.flags.led_elsewhere.load(Ordering::Acquire));
+    db.put_meta(1, "snapshot", &record).unwrap();
+    follow_leader(&sm.state, true).unwrap();
+    assert_eq!(files(dir.path()), 0);
+
+    let point = sm.get_snapshot_builder().await.build_snapshot().await;
+    assert_eq!(point.unwrap().meta.last_log_id.unwrap().index, 1);
+    assert_eq!(files(dir.path()), 0);
+    let now = sm.get_current_snapshot().await.unwrap().unwrap();
+    assert_eq!(now.meta.last_log_id.unwrap().index, 1);
+    assert!(matches!(now.snapshot, SnapshotData::Pending(_)));
+
+    let (at, _, file) = sm.clone().file_through(1).await.unwrap();
+    assert_eq!((at, files(dir.path())), (1, 1));
+    // A point no newer takes nothing from the reader.
+    let point = sm.get_snapshot_builder().await.build_snapshot().await;
+    drop(point.unwrap());
+    let still = current_snapshot_file(&db, 1).unwrap().unwrap().2;
+    assert_eq!(*still, *file);
+    drop(still);
+    drop(file);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(files(dir.path()), 0);
+
+    // A seal that fails is an error, never the file there is.
+    follow_leader(&sm.state, false).unwrap();
+    let _kept = sm.build().unwrap();
+    sm.apply_entries(vec![entry(2)]).await.unwrap();
+    sm.state.flags.removed.store(true, Ordering::Release);
+    assert!(sm.clone().file_through(2).await.is_err());
 }
 
 /// A backup's build, or the cadence's, waits for no other group.
