@@ -44,6 +44,7 @@ jobs:
           fi
           mkdir "$RUNNER_TEMP/bin"
           echo "base $BASE, change $PR" > "$RUNNER_TEMP/bin/commits.txt"
+          export CARGO_PROFILE_RELEASE_STRIP=none # so a crash's stack has names
           git worktree add --detach "$RUNNER_TEMP/tree" "$BASE"
           cd "$RUNNER_TEMP/tree"
           cargo build --release -p merod
@@ -134,7 +135,15 @@ jobs:
           mkdir -p "$OUT"
           { echo "nproc $(nproc)"; lscpu | grep -E 'Model name|Thread|MHz|L3'; free -h; df -h "$RUNNER_TEMP"; } | tee "$OUT/machine.txt"
           chmod +x "$RUNNER_TEMP"/bin/*
+          command -v gdb || (sudo apt-get update -q && sudo apt-get install -yq gdb)
+          mkdir -p /tmp/cores
+          sudo sysctl -w kernel.core_pattern=/tmp/cores/core.%E.%p.%s kernel.core_uses_pid=0
+          ulimit -c unlimited
           python3 .github/inline-writes-bench/backups.py --bin "$RUNNER_TEMP/bin" --out "$OUT" --shape "$SHAPE"
+
+      - name: Keep what a crash left
+        if: always()
+        run: bash .github/inline-writes-bench/crashes.sh /tmp/cores "$RUNNER_TEMP/bin" "$RUNNER_TEMP/crashes" "$OUT/exits.txt"
 
       - name: The table
         run: python3 .github/inline-writes-bench/compare.py machine "$OUT" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -149,6 +158,15 @@ jobs:
         with:
           name: inline-writes-${{ matrix.shape }}-machine-${{ matrix.machine }}
           path: results/
+          retention-days: 30
+
+      - name: Upload what a crash left
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crash-${{ matrix.shape }}-machine-${{ matrix.machine }}
+          path: ${{ runner.temp }}/crashes/
+          if-no-files-found: ignore
           retention-days: 30
 
   verdict:
