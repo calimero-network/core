@@ -228,8 +228,10 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   it holds one of those places, nor the other way round, so a build waits for no other group. A file
   recorded meanwhile (`GroupFlags::file_recorded`) ends the wait. After
   a failed seal the group tries none for a second, doubled with each failure up to a minute
-  (`leases::SealRetry`). openraft does not hear of such a seal, so `Group::snapshot_through` waits
-  for both the record and openraft's metrics, and the size-aware cadence counts from the older.
+  (`leases::SealRetry`). openraft does not hear of a seal for a follower, so `Group::snapshot_through` waits
+  for both the record and openraft's metrics, and the size-aware cadence counts from the older. The
+  next build openraft asks for hands it that file instead of writing another
+  (`GroupFlags::reported`), and `Group::sealed_snapshot` (backups) asks for it at once.
   Regressions: `tests/cluster.rs`'s `snapshot_leases`, `machine::seals`, `leases::tests`.
   A group builds a full snapshot every `Config::snapshot_every` (1,000) applied
   entries whatever the state's size (`openraft::SnapshotPolicy::LogsSinceLast`).
