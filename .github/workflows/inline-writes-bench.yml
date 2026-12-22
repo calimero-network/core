@@ -1,110 +1,42 @@
-# Compares two commits on GitHub runners: set them in .github/inline-writes-bench/pair.env, push.
-# Never merged; benchmark branches are made from this one.
+# Why the 10,000 app jobs of run 51167219215 lost their runner: the same start, with the
+# machine's memory and disk in the log as it goes. Never merged.
 name: Inline writes bench
 
 permissions:
   contents: read
+  actions: read
 
 on:
   push:
-    branches: ["test/inline-writes-bench", "test/bench-*"]
+    branches: ["test/bench-*"]
 
 jobs:
-  merod:
-    name: Build merod, ${{ matrix.side }}
+  memory:
+    name: 10000 apps, what the machine has left
     runs-on: ubuntu-24.04
     timeout-minutes: 90
-    strategy:
-      matrix:
-        side: [base, pr]
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-
-      - name: Setup Rust CI
-        uses: ./.github/actions/setup-rust-ci
-        with:
-          shared-key: bench
-          save-if: false
-          rust-cache: false
-          targets: wasm32-wasip2
-
-      - name: Build it
-        run: |
-          set -euo pipefail
-          set -a; . .github/inline-writes-bench/pair.env; set +a
-          side=${{ matrix.side }}
-          commit=$([ "$side" = base ] && echo "$BASE" || echo "$PR")
-          git worktree add --detach "$RUNNER_TEMP/tree" "$commit"
-          cd "$RUNNER_TEMP/tree"
-          cargo build --release -p merod -p meroctl --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.json"
-          mkdir -p "$RUNNER_TEMP/bin/$side"
-          for exe in $(jq -r 'select(.executable and (.target.kind | index("bin"))) | .executable' "$RUNNER_TEMP/build.json"); do
-            cp "$exe" "$RUNNER_TEMP/bin/$side/"
-          done
-          ls -la "$RUNNER_TEMP/bin/$side"
-          if [ "$side" = base ]; then
-            "$RUNNER_TEMP/bin/base/meroctl" app build apps/fixture-kv --out "$RUNNER_TEMP/kv.wasm"
-            "$RUNNER_TEMP/bin/base/meroctl" app pack --wasm "$RUNNER_TEMP/kv.wasm" --package com.calimero.kv-store \
-              --app-version 1.0.0 --out "$RUNNER_TEMP/bin/base/kv.mpk"
-            mkdir -p crates/node/examples
-            cp "$GITHUB_WORKSPACE/.github/inline-writes-bench/records.rs" crates/node/examples/
-            cp "$GITHUB_WORKSPACE/.github/inline-writes-bench/"{realistic.rs,english.txt} crates/node/benches/
-            cargo build --release -p calimero-node --example records --message-format=json-render-diagnostics > "$RUNNER_TEMP/records.json"
-            cp "$(jq -r 'select(.executable and .target.name == "records") | .executable' "$RUNNER_TEMP/records.json")" "$RUNNER_TEMP/bin/base/"
-          fi
-
-      - name: Upload it
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: merod-${{ matrix.side }}
-          path: ${{ runner.temp }}/bin/
-          retention-days: 3
-
-  many-groups:
-    name: ${{ matrix.apps }} apps, machine ${{ matrix.machine }}
-    needs: merod
-    runs-on: ubuntu-24.04
-    timeout-minutes: 350
-    strategy:
-      fail-fast: false
-      matrix:
-        apps: [1000, 10000]
-        machine: [1, 2, 3]
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Download both merods
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: merod-*
-          merge-multiple: true
-          path: ${{ runner.temp }}/bin
-
-      - name: Leave many apps alone, then restart and replace a node
+      - name: Fill the first cluster, and watch
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          sudo apt-get update -qq && sudo apt-get install -y -qq inotify-tools
+          for side in base pr; do gh run download 51167219215 -n "merod-$side" -D "$RUNNER_TEMP/bin"; done
           chmod +x "$RUNNER_TEMP"/bin/*/*
-          ulimit -n 1048576 || ulimit -n "$(ulimit -Hn)"
-          first=$([ ${{ matrix.machine }} = 2 ] && echo pr || echo base)
+          ulimit -n "$(ulimit -Hn)"
+          free -m; df -m /
+          (
+            while sleep 20; do
+              rss=$(ps -C merod -o rss= | awk '{s+=$1} END {printf "%d", s/1024}')
+              threads=$(ps -C merod -o nlwp= | awk '{s+=$1} END {print s+0}')
+              groups=$(find many-groups/base/node1/snapshots -maxdepth 1 -name '*.snap' 2>/dev/null | wc -l)
+              echo "$(date +%T) used $(free -m | awk '/^Mem/ {print $3" of "$2", available "$7} /^Swap/ {print "swap "$3" of "$2}' | paste -sd' ') | merod ${rss} MB, ${threads} threads | disk used $(df -m / | awk 'NR==2 {print $3", free "$4}') MB | node1 $(du -sm many-groups/base/node1 2>/dev/null | cut -f1) MB, ${groups} snapshot files | load $(cut -d' ' -f1 /proc/loadavg)"
+            done
+          ) &
           python3 .github/inline-writes-bench/many_groups.py "$RUNNER_TEMP/bin/base/merod" "$RUNNER_TEMP/bin/pr/merod" \
-            "$RUNNER_TEMP/bin/base/meroctl" "$RUNNER_TEMP/bin/base/kv.mpk" ${{ matrix.apps }} 900 "$first" many-groups \
-            | tee -a "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload the reports
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: many-groups-${{ matrix.apps }}-${{ matrix.machine }}
-          path: |
-            many-groups/many-groups.json
-            many-groups/*/node*.log
-          if-no-files-found: ignore
-          retention-days: 30
+            "$RUNNER_TEMP/bin/base/meroctl" "$RUNNER_TEMP/bin/base/kv.mpk" 10000 60 base many-groups

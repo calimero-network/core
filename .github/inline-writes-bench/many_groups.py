@@ -122,6 +122,8 @@ def one(binary, meroctl, wasm, count, idle, work):
         def make(n):
             for attempt in range(20):
                 try:
+                    if n % 250 == 0:
+                        print(f"making app {n}, {time.time() - began:.0f} s", flush=True)
                     app = rv2.http("POST", fleet.url(n % 3 + 1) + "apps", {"name": f"app-{n}", "bundle": bundle}, head, 60)["appId"]
                     break
                 except Exception:  # noqa: BLE001 -- a loaded node answers 503: again
