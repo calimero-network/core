@@ -11,7 +11,9 @@ use openraft::{EntryPayload, RaftSnapshotBuilder};
 use tokio::sync::watch;
 
 use super::*;
-use crate::machine::{replace_state, replace_state_rows, PortableRow, StateMachine};
+use crate::machine::{
+    replace_state, replace_state_rows, PortableRow, SnapshotData, SnapshotFile, StateMachine,
+};
 use crate::store::{log_key, LogStore, CUT_READ_BYTES, REST_AFTER_BYTES};
 use crate::types::{Bytes, Entry, LogId};
 use crate::{BoxFuture, Config, Engine, Machine, NodeId, Proposal, RpcRequest, RpcResponse};
@@ -213,15 +215,14 @@ async fn an_installed_or_restored_state_is_counted_as_written() {
         .await
         .unwrap();
 
+    let file = snapshot.snapshot.file();
+
     let db = Db::open(to.path(), &KEY).unwrap();
     let mut follower = open_state(&db, Rows);
     apply(&mut follower, 1, &["gone=with the install"]).await;
-    let (id, path) = (
-        snapshot.snapshot.id.clone(),
-        to.path().join("snapshots/g7-recv-1.snap"),
-    );
-    std::fs::copy(&snapshot.snapshot.path, &path).unwrap();
-    let received = crate::machine::SnapshotFile { id, path };
+    let (id, path) = (file.id.clone(), crate::machine::receiving_file(&db, GROUP));
+    std::fs::copy(&file.path, &path).unwrap();
+    let received = SnapshotData::File(SnapshotFile { id, path });
     follower
         .install_snapshot(&snapshot.meta, received)
         .await
@@ -232,7 +233,6 @@ async fn an_installed_or_restored_state_is_counted_as_written() {
     assert_state_counted(&db);
 
     let (state, shared) = (follower.state(), follower.shared());
-    let file = &snapshot.snapshot;
     let _rows = replace_state(&state, &shared, GROUP, &file.id, &file.path).unwrap();
     assert_eq!(assert_state_counted(&db), installed);
     apply(&mut follower, 6, &["e=five"]).await;
@@ -454,7 +454,7 @@ async fn the_cadence_judges_by_the_state_at_the_last_snapshot() {
     apply(&mut sm, 1, &["a=one", "b=two"]).await;
     assert_eq!(judged_by(), None);
     let mut builder = sm.get_snapshot_builder().await;
-    let built = builder.build_snapshot().await.unwrap();
+    let built = builder.build_snapshot().await.unwrap().snapshot.file();
     let then = assert_state_counted(&db);
     assert_eq!(judged_by(), Some((2, then)));
     apply(&mut sm, 3, &["c=much more than before"]).await;
@@ -467,6 +467,11 @@ async fn the_cadence_judges_by_the_state_at_the_last_snapshot() {
 
     db.put_meta(GROUP, STATE_BYTES_META, &"no size").unwrap();
     assert_eq!(judged_by(), Some((2, then)));
+    // The record says all of it: the file need not be there.
+    let aside = dir.path().join("aside");
+    std::fs::rename(&built.path, &aside).unwrap();
+    assert_eq!(judged_by(), Some((2, then)));
+    std::fs::rename(&aside, &built.path).unwrap();
 
     // The record as a release without the size reads it, and writes it.
     #[derive(Serialize, Deserialize)]
@@ -476,10 +481,10 @@ async fn the_cadence_judges_by_the_state_at_the_last_snapshot() {
         file: String,
     }
     let record: Before = db.get_meta(GROUP, "snapshot").unwrap().unwrap();
-    assert_eq!(record.id, built.snapshot.id);
+    assert_eq!(record.id, built.id);
     db.put_meta(GROUP, "snapshot", &record).unwrap();
     forget_sizes(&db);
-    let file = std::fs::metadata(&built.snapshot.path).unwrap().len();
+    let file = std::fs::metadata(&built.path).unwrap().len();
     assert_eq!(judged_by(), Some((2, file)));
 }
 

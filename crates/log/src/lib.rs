@@ -18,7 +18,7 @@
 )]
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock, Weak};
 use std::time::Duration;
@@ -30,6 +30,7 @@ use tokio::sync::{watch, Mutex, Semaphore};
 
 pub mod digest;
 pub mod format;
+mod leases;
 pub mod machine;
 pub mod network;
 pub mod quiet;
@@ -43,6 +44,7 @@ pub mod types;
 
 pub use digest::{Comparison, DigestAt, Digests, StateDigest, DIGEST_VERSION};
 pub use format::{OtherStore, STORE_FORMAT};
+pub use leases::SnapshotLease;
 pub use machine::{
     filter_snapshot_file, read_snapshot_file, read_snapshot_rows, Applied, Machine, PortableRow,
     Shared, SNAPSHOT_FORMAT,
@@ -576,23 +578,14 @@ pub struct Group<M: Machine> {
     receiving: Arc<Mutex<Option<Receiving>>>,
 }
 
-/// A snapshot file being received: the pieces so far, written to `path`.
+/// A snapshot file being received: the pieces so far, written to `path`, which goes with this
+/// unless it is installed.
 struct Receiving {
     vote: types::Vote,
     id: String,
-    path: PathBuf,
+    path: SnapshotLease,
     /// Where the next piece starts.
     next: u64,
-}
-
-impl Drop for Receiving {
-    /// A file never installed (a newer send began, the group stopped) is deleted; an
-    /// installed one is the group's served snapshot and is taken out first (`path` empty).
-    fn drop(&mut self) {
-        if !self.path.as_os_str().is_empty() {
-            let _removed = std::fs::remove_file(&self.path);
-        }
-    }
 }
 
 /// Whether `node` is one of the voters `m` names and knows no voter that leads them.
@@ -1827,12 +1820,15 @@ impl<M: Machine> Group<M> {
     }
 
     /// Build a snapshot and wait, up to `timeout`, until the one this node
-    /// serves covers `index`.
+    /// recorded covers `index` and openraft knows of it, so it may cut the log there.
     pub async fn snapshot_through(&self, index: u64, timeout: Duration) -> eyre::Result<()> {
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
-            let served = machine::current_snapshot_file(&self.state.db, self.id)?;
-            if served.is_some_and(|(at, _, _)| at >= index) {
+            let recorded = machine::last_snapshot(&self.state.db, self.id)?;
+            let known = self.raft().metrics().borrow_watched().snapshot;
+            if recorded.is_some_and(|(at, _)| at >= index)
+                && known.is_some_and(|l| l.index >= index)
+            {
                 return Ok(());
             }
             if tokio::time::Instant::now() >= deadline {
@@ -2041,7 +2037,7 @@ async fn receive_snapshot<M: Machine>(
         *slot = Some(Receiving {
             vote: chunk.vote,
             id: chunk.id.clone(),
-            path: machine::receiving_path(db, group),
+            path: machine::receiving_file(db, group),
             next: 0,
         });
     }
@@ -2071,15 +2067,15 @@ async fn receive_snapshot<M: Machine>(
             vote: chunk.vote,
         }));
     }
-    let mut done = slot
+    let done = slot
         .take()
         .ok_or_else(|| eyre::eyre!("no snapshot is being received"))?;
     let snapshot = machine::Snapshot {
         meta: chunk.meta,
-        snapshot: machine::SnapshotFile {
-            id: std::mem::take(&mut done.id),
-            path: std::mem::take(&mut done.path),
-        },
+        snapshot: machine::SnapshotData::File(machine::SnapshotFile {
+            id: done.id,
+            path: done.path,
+        }),
     };
     drop(slot);
     let answer = raft.install_full_snapshot(chunk.vote, snapshot).await?;
@@ -2345,8 +2341,12 @@ impl Engine {
         self.db.log_bytes(group)
     }
 
-    /// The snapshot `group` serves on this node: its index, id and sealed file.
-    pub fn snapshot_file(&self, group: GroupId) -> eyre::Result<Option<(u64, String, PathBuf)>> {
+    /// The snapshot `group` serves on this node: its index, id and sealed file, which stays
+    /// while the lease on it does.
+    pub fn snapshot_file(
+        &self,
+        group: GroupId,
+    ) -> eyre::Result<Option<(u64, String, SnapshotLease)>> {
         machine::current_snapshot_file(&self.db, group)
     }
 
