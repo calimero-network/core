@@ -122,6 +122,7 @@ async fn cluster(n: u64) -> Cluster {
         election_max_ms: 600,
         snapshot_every: 200,
         snapshot_scale_bytes: None,
+        log_budget: Default::default(),
         memory: Default::default(),
     };
     let mut dirs = Vec::new();
