@@ -3371,7 +3371,7 @@ impl Node {
     /// [`Node::sys_fresh`], answering also the index the round named (`None`
     /// when no leader answered), for a request to carry to the other checks it
     /// makes ([`Node::sys_fresh_from`]), here or on the app's leader. A round of
-    /// its own, or the leased one inside an access check ([`Node::leased`]).
+    /// its own, or the leased one inside an access check (`Node::leased`).
     pub async fn sys_fresh_index(&self) -> (Option<u64>, bool) {
         self.sys_fresh_with(access_lease()).await
     }
