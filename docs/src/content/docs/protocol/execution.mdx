@@ -473,13 +473,25 @@ The stream (`api::local_events`, or a peer's `internal/events`) and a call's ans
 
 Code: `component::RunUsage`, `DayUsage`.
 
-- `componentInit`, `componentCall` and `componentTick` outcomes carry `usage { fuel, wallMs, writes, bytesWritten, events }`, measured by the leader (`Outcome::from_host`); a `HostDenied` replacement keeps fuel, wall time and writes.
+- `componentInit`, `componentCall` and `componentTick` outcomes carry `usage { fuel, wallMs, writes, bytesWritten, events, callUnits }`, measured by the leader (`Outcome::from_host`); a `HostDenied` replacement keeps fuel, wall time and writes.
 - So does each action attempt's `componentActionEnd` ([Actions](#actions)), and a call or timer tick that hit its wall-clock deadline (`Trap(Timeout)`) leaves `componentUnloggedRun { tsMs, usage }`, logged after it by the leader that ran it (`Node::log_unlogged_run`): the fuel it burned up to its deadline, its whole fuel budget when the engine's epoch stopped it ([What host work costs](/protocol/limits/#what-host-work-costs)). It is one entry per run: a proposal that builds again (a reply built ahead of the log, or on a state older than the read index) runs the call again, and each run that timed out leaves its own, whatever the last build came to, while a run whose outcome is in a logged entry leaves none. Nothing of the run applies and its key is not spent; a leader deposed before it logs it, a run that used nothing, and a run the node could not serve (`Trap(Unavailable)`: no instance, memory or file bytes, the node's shortfall, not the app's) log none.
 - Apply adds it to `ComponentHead::usage` (a `UsageBook`) per UTC day of the entry's `ts_ms`, one run per entry; followers never measure, so every replica's book is the same.
 - Pruning keeps `USAGE_DAYS` back from the earlier of that day and the day after the newest held, so a far-future stamp never erases real days.
 - Not counted: views (counted only in `calimero_app_calls_total{kind="view"}` and the WASM CPU and memory counters, on the node that ran them), compute runs (their own `calimero_app_compute_*` counters and run records), and a timed-out `init` (run again by reconcile).
 - The API gives every figure as a decimal string, so no client loses precision on a 64-bit value.
 - The API reads a book at its app group's read index, so it counts every call acknowledged before the read ([Reads](/protocol/reads/#usage)).
+
+### Call units
+
+A call unit weighs a run, so a price per unit bills a heavy call as several. Code: `usage::write_units`, `usage::read_units`.
+
+- A logged run (a call, `init`, a timer tick, an action's attempt) is `max(1, fuel / 10,000,000, bytes written / 4,096)` units, rounded up. Bytes written are the keys and values of its diff, not the files it stored.
+- A view whose answer stood is `max(1, fuel / 1,000,000)` units, rounded up.
+- The leader works a logged run's units out and puts them on its entry (`RunUsage::call_units`); apply only adds them to the usage book. So replicas agree, and a log replays the same, even where two builds hold different unit sizes. The leader sets them once the cluster version brings `callUnits`; a run logged before has none.
+- They follow the book's runs: a call that ends in an app error or a trap has units, a timed-out one too (by its fuel), a conflicted entry and a replayed idempotency key none, a call between apps its own on each app.
+- An entry replaced for its size (`HostDenied`) is priced on its fuel alone. A component the engine refused never ran, so its `init` has none.
+- A view's units are in `calimero_app_call_units_total{kind="view"}` alone, on the node that ran it: no log entry is written for a read. The same counter holds each logged run's units on the leader that ran it, so its other kinds summed over the nodes follow the book.
+- A compute run has none: its own counters meter it.
 
 ### What a component sees
 

@@ -23,6 +23,10 @@
 //!   limiter to timestamp each growth. A run the engine never ran (a fault before
 //!   it started) has no peak and is billed the linear memory its module declares
 //!   ([`declared_memory`]).
+//! - Call units ([`write_units`], [`read_units`]) weigh a run by its fuel and the bytes it
+//!   writes. A logged run's are on its entry and in the app's usage book, a timed-out one's too
+//!   ([The usage book](https://calimero-network.github.io/core/protocol/execution/#the-usage-book));
+//!   the leader that ran it adds the same number here. A view's are only here.
 //! - State and blob bytes are gauges, sampled every [`SAMPLE_EVERY`] from the
 //!   replica's own state ([`crate::app::AppMachine::storage_stats`]); every
 //!   replica reports the same app, so a scraper takes one, never the sum.
@@ -32,8 +36,8 @@
 //! app's action reported usage under (`env::usage`), at most
 //! `MAX_USAGE_UNITS` (32) per app and 128 bytes of `[a-z0-9_:./-]` each. `org` and
 //! `developer` are functions of `app` (one value each per app at a time), so
-//! they add no series: a node exports at most 46 series per app it hosts (5
-//! call kinds, CPU, memory, 4 compute, outbound, state, blobs, 32 units), and an app that changes
+//! they add no series: a node exports at most 51 series per app it hosts (5
+//! call kinds, 4 of call units, CPU, memory, 4 compute, outbound, state, disk, blobs, 32 units), and an app that changes
 //! payer or developer starts over under the new values (`Usage::entry`).
 //! An app's series go once it leaves this node (deleted, or its replica moved).
 //! Counters start at zero when the process starts.
@@ -51,7 +55,7 @@
 //! (sent, received); at most 4 per deployment and per package (their frontend's).
 //! They go once the cluster forgets the app, deployment or package
 //! ([`Usage::retain_egress`]): a node answers an app's clients whether or not it
-//! hosts a replica. With the 46 above, an app this node hosts costs at most 68
+//! hosts a replica. With the 51 above, an app this node hosts costs at most 73
 //! `calimero_app_*` series on it, and an app it only answers clients for at most 22.
 
 pub mod egress;
@@ -69,6 +73,11 @@ use crate::types::AppRecord;
 
 /// How often a node samples the state and blob bytes of the apps it hosts.
 pub const SAMPLE_EVERY: Duration = Duration::from_secs(300);
+
+// What a call unit holds: a run costs one, or as many as its largest figure fills, rounded up.
+const WRITE_UNIT_FUEL: u64 = 10_000_000;
+const WRITE_UNIT_BYTES: u64 = 4_096; // keys and values the entry writes
+const READ_UNIT_FUEL: u64 = 1_000_000;
 
 /// Bytes in a WebAssembly page, unless a memory declares its own page size.
 const WASM_PAGE_BYTES: u64 = 65_536;
@@ -108,6 +117,20 @@ impl Kind {
             Self::Action => "action",
         }
     }
+}
+
+/// The call units of a logged run (or an action's attempt) that used `fuel` and wrote `bytes`.
+#[must_use]
+pub fn write_units(fuel: u64, bytes: u64) -> u64 {
+    fuel.div_ceil(WRITE_UNIT_FUEL)
+        .max(bytes.div_ceil(WRITE_UNIT_BYTES))
+        .max(1)
+}
+
+/// The call units of a view that used `fuel`.
+#[must_use]
+pub fn read_units(fuel: u64) -> u64 {
+    fuel.div_ceil(READ_UNIT_FUEL).max(1)
 }
 
 pub use calimero_control_plane::usage::app_org;
@@ -197,6 +220,7 @@ pub struct Meter {
 struct AppUsage {
     billed: Billed,
     calls: [u64; Kind::ALL.len()],
+    call_units: [u64; Kind::ALL.len()],
     cpu: Duration,
     /// Linear memory bytes × wall nanoseconds.
     memory: u128,
@@ -283,6 +307,14 @@ impl Usage {
         *n = n.saturating_add(1);
     }
 
+    /// Add the call units of a run: a logged one's as its applied entry carries them, a view's
+    /// as its answer stood.
+    pub fn add_call_units(&self, meter: &Meter, kind: Kind, units: u64) {
+        let mut apps = lock(&self.apps);
+        let n = &mut Self::entry(&mut apps, &meter.app, &meter.billed).call_units[kind as usize];
+        *n = n.saturating_add(units);
+    }
+
     /// Add what compute attempts this node left behind signed they used; `reported`: a run's last
     /// attempt among them, which counts as a compute call.
     pub fn computed(&self, meter: &Meter, usage: &ReportUsage, reported: bool) {
@@ -361,14 +393,11 @@ impl Usage {
                 let _r = writeln!(out, "{name}{{{labels}}} {value}");
             }
         };
-        family(
-            "calimero_app_calls_total",
-            "counter",
-            "WASM calls this node ran for an app whose answer stood, by kind (mutation, view, followup, compute, action).",
+        let by_kind = |of: fn(&AppUsage) -> &[u64; Kind::ALL.len()]| {
             rows.iter()
                 .flat_map(|(app, u)| {
                     Kind::ALL.iter().filter_map(move |k| {
-                        let n = u.calls[*k as usize];
+                        let n = of(u)[*k as usize];
                         (n > 0).then(|| {
                             (
                                 format!("{},kind=\"{}\"", labels(app, u), k.label()),
@@ -377,7 +406,19 @@ impl Usage {
                         })
                     })
                 })
-                .collect(),
+                .collect()
+        };
+        family(
+            "calimero_app_calls_total",
+            "counter",
+            "WASM calls this node ran for an app whose answer stood, by kind (mutation, view, followup, compute, action).",
+            by_kind(|u| &u.calls),
+        );
+        family(
+            "calimero_app_call_units_total",
+            "counter",
+            "Call units of the runs this node made for an app, by kind (mutation, view, followup, action): one per run, more for a heavy one.",
+            by_kind(|u| &u.call_units),
         );
         family(
             "calimero_app_wasm_cpu_seconds_total",
@@ -603,6 +644,57 @@ mod tests {
             !text.contains("calimero_app_state_bytes{"),
             "not sampled yet"
         );
+    }
+
+    #[test]
+    fn a_write_unit_is_the_larger_of_fuel_and_bytes_rounded_up() {
+        for (fuel, bytes, units) in [
+            (0, 0, 1),
+            (1, 1, 1),
+            (10_000_000, 4_096, 1),
+            (10_000_001, 0, 2),
+            (0, 4_097, 2),
+            (30_000_000, 5 * 4_096, 5),
+            (60_000_000, 5 * 4_096, 6),
+            (u64::MAX, 0, u64::MAX / 10_000_000 + 1),
+            (0, u64::MAX, u64::MAX / 4_096 + 1),
+        ] {
+            assert_eq!(
+                write_units(fuel, bytes),
+                units,
+                "{fuel} fuel, {bytes} bytes"
+            );
+        }
+    }
+
+    #[test]
+    fn a_read_unit_is_its_fuel_rounded_up() {
+        for (fuel, units) in [
+            (0, 1),
+            (1_000_000, 1),
+            (1_000_001, 2),
+            (u64::MAX, u64::MAX / 1_000_000 + 1),
+        ] {
+            assert_eq!(read_units(fuel), units, "{fuel} fuel");
+        }
+    }
+
+    #[test]
+    fn call_units_add_up_by_kind_and_stop_at_the_top() {
+        let u = Usage::default();
+        let m = meter("app1", "org1");
+        u.add_call_units(&m, Kind::Mutation, 2);
+        u.add_call_units(&m, Kind::Mutation, 3);
+        u.add_call_units(&m, Kind::View, u64::MAX);
+        u.add_call_units(&m, Kind::View, 1);
+        let text = rendered(&u);
+        for line in [
+            "calimero_app_call_units_total{app=\"app1\",org=\"org1\",developer=\"org1\",kind=\"mutation\"} 5",
+            "calimero_app_call_units_total{app=\"app1\",org=\"org1\",developer=\"org1\",kind=\"view\"} 18446744073709551615",
+        ] {
+            assert!(text.lines().any(|l| l == line), "no `{line}` in\n{text}");
+        }
+        assert!(!text.contains("calimero_app_calls_total{"), "{text}");
     }
 
     #[test]

@@ -286,6 +286,11 @@ pub struct RunUsage {
     pub writes: u32,
     pub bytes_written: u64,
     pub events: u32,
+    /// The run's call units ([`crate::usage::write_units`]), set by its leader once the cluster
+    /// version brings `Feature::CallUnits`; 0 before. Apply adds them and never works them out,
+    /// so replicas agree whatever unit sizes their builds hold.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub call_units: u64,
 }
 
 /// One UTC day of an app's usage: the sum of the [`RunUsage`] of the entries
@@ -300,6 +305,8 @@ pub struct DayUsage {
     pub writes: u64,
     pub bytes_written: u64,
     pub events: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub call_units: u64,
 }
 
 impl DayUsage {
@@ -311,6 +318,7 @@ impl DayUsage {
         self.writes = self.writes.saturating_add(u64::from(u.writes));
         self.bytes_written = self.bytes_written.saturating_add(u.bytes_written);
         self.events = self.events.saturating_add(u64::from(u.events));
+        self.call_units = self.call_units.saturating_add(u.call_units);
     }
 
     /// Adds another day's (or app's) totals.
@@ -321,6 +329,7 @@ impl DayUsage {
         self.writes = self.writes.saturating_add(o.writes);
         self.bytes_written = self.bytes_written.saturating_add(o.bytes_written);
         self.events = self.events.saturating_add(o.events);
+        self.call_units = self.call_units.saturating_add(o.call_units);
     }
 }
 
@@ -434,6 +443,7 @@ impl Outcome {
                 .map(|w| (w.key.0.len() + w.value.as_ref().map_or(0, |v| v.0.len())) as u64)
                 .sum(),
             events: u32::try_from(outcome.events.len()).unwrap_or(u32::MAX),
+            call_units: 0,
         };
         // 0: the engine never instantiated the module (not prepared, or its initial memory
         // refused), which bills the declared memory as a run it never started.
@@ -450,6 +460,11 @@ impl Outcome {
             usage: RunUsage {
                 bytes_written: 0,
                 events: 0,
+                // Units already set were for bytes this entry no longer writes.
+                call_units: match self.usage.call_units {
+                    0 => 0,
+                    _ => crate::usage::write_units(self.usage.fuel, 0),
+                },
                 ..self.usage
             },
             peak_memory: self.peak_memory,
@@ -5003,6 +5018,7 @@ mod tests {
             writes: 2,
             bytes_written: 10,
             events: 1,
+            call_units: 4,
         }
     }
 
@@ -5060,6 +5076,7 @@ mod tests {
                 writes: 6,
                 bytes_written: 30,
                 events: 3,
+                call_units: 12,
             }
         );
         assert_eq!(head.usage.on(utc_day(day0) + 1).fuel, 11);
@@ -5133,6 +5150,59 @@ mod tests {
         );
     }
 
+    /// An entry with no units (one its leader logged below `Feature::CallUnits`) leaves the
+    /// book's row as an older release writes it, however much the run used.
+    #[test]
+    fn a_book_without_call_units_is_stored_as_before_them() {
+        let mut r = Rig::new();
+        let before = RunUsage {
+            call_units: 0,
+            ..cost(50_000_000, 1)
+        };
+        let _i = r.apply(1, &with_usage(&init(0), 1, before));
+        let row = |r: &Rig| serde_json::to_value(&r.machine.state.component.head.usage).unwrap();
+        assert_eq!(
+            row(&r)["0"],
+            json!({ "runs": 1, "fuel": 50_000_000, "wallMs": 1, "writes": 2,
+                "bytesWritten": 10, "events": 1 })
+        );
+        assert!(serde_json::to_value(before).unwrap()["callUnits"].is_null());
+        let _c = r.apply(2, &with_usage(&call(1, None, vec![]), 2, cost(1, 1)));
+        assert_eq!(row(&r)["0"]["callUnits"], json!(4));
+    }
+
+    /// A book's units stop at the top, as its other figures do.
+    #[test]
+    fn a_days_call_units_do_not_wrap() {
+        let mut day = DayUsage {
+            call_units: u64::MAX - 1,
+            ..DayUsage::default()
+        };
+        day.add_run(&cost(1, 1));
+        assert_eq!(day.call_units, u64::MAX);
+        day.add(&day.clone());
+        assert_eq!(day.call_units, u64::MAX);
+    }
+
+    /// A denied entry writes no bytes, so it is priced on its fuel alone.
+    #[test]
+    fn a_denied_entrys_call_units_are_its_fuels() {
+        let denied = |call_units| {
+            let usage = RunUsage {
+                bytes_written: 900_000,
+                call_units,
+                ..cost(25_000_000, 1)
+            };
+            let out = Outcome {
+                usage,
+                ..Outcome::default()
+            };
+            out.denied("entry too large").usage.call_units
+        };
+        assert_eq!(denied(220), 3);
+        assert_eq!(denied(0), 0, "an entry logged below the feature has none");
+    }
+
     #[test]
     fn a_denied_entry_keeps_the_runs_cost_but_commits_nothing() {
         let out = Outcome {
@@ -5146,6 +5216,7 @@ mod tests {
             RunUsage {
                 bytes_written: 0,
                 events: 0,
+                call_units: 1,
                 ..cost(9, 4)
             }
         );
@@ -5503,6 +5574,7 @@ mod tests {
                 writes: 6,
                 bytes_written: 30,
                 events: 3,
+                call_units: 12,
             },
             "{r}"
         );
@@ -5560,6 +5632,7 @@ mod tests {
                     writes: 1,
                     bytes_written: 0,
                     events: 0,
+                    call_units: 5,
                 },
             })
         };
@@ -5575,6 +5648,7 @@ mod tests {
                 writes: 2,
                 bytes_written: 0,
                 events: 0,
+                call_units: 10,
             },
             "{r}"
         );

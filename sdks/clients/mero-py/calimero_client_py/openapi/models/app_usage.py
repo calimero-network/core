@@ -21,7 +21,8 @@ class AppUsage:
 
     Attributes:
         today (UsageDay): What an app's runs used on one UTC day (`date`, `YYYY-MM-DD`), each figure a decimal string;
-            `wallMs` is information only.
+            `wallMs` is information only, and `callUnits` weighs the logged runs (one each, more for a heavy one; views are
+            not in it; left out while there are none, as an older node leaves it).
         days (list['UsageDay']):
     """
 
