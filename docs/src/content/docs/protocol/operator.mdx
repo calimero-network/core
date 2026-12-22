@@ -260,8 +260,9 @@ while a majority of its replicas run.
 With `--backup-dir`, every node writes, every 60 seconds (and on
 `POST /ops/backup`), a copy of a snapshot file of each app group it
 leads.
-A group whose directory already holds a backup of all the node has applied is left alone: nothing is sealed or written for it.
-A backup counts only if it matches its manifest, so a damaged one is written again; the node reads each backup whole once for that, not on every pass.
+A group is left alone, nothing sealed or written, while the last backup this process wrote of it, or found good, is at exactly the index the node has applied, and its file and manifest still have the size and time they had.
+No other file in the directory counts: a cluster founded again starts its log at a low index beside older backups at higher ones.
+So each group is backed up once more after a restart, unless the leader still has the same snapshot file.
 For any other group the node takes the snapshot file it has, or seals a new one if that is older than what it has applied.
 A backup is the log's own snapshot file, sealed frame by frame
 under the cluster key K_c, stored as
