@@ -29,7 +29,9 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 use crate::digest::{DigestAt, StateDigest, DIGEST_EVERY, DIGEST_KEPT};
-use crate::sizes::{row_bytes, stage_state_bytes, StateBytesAt, Tally, STATE_BYTES_META};
+use crate::sizes::{
+    row_bytes, settle_state, stage_state_bytes, StateBytesAt, Tally, STATE_BYTES_META,
+};
 use crate::store::{
     load_generation, off_workers, wait_off_workers, Column, Db, GroupState, StateTx, Transaction,
 };
@@ -159,6 +161,10 @@ struct SnapshotRecord {
     meta: SnapshotMeta,
     id: String,
     file: String,
+    /// The bytes of the state's rows it holds. `None` in a record of a release without it,
+    /// which in turn reads past the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bytes: Option<u64>,
 }
 
 /// The group meta row the state digest at the applied index lives in
@@ -175,14 +181,14 @@ fn record(recorded: &mut VecDeque<DigestAt>, at: DigestAt) {
 
 /// The digest and size of a group generation's state rows, taken from all of them: for a
 /// state whose stored digest is missing or stale.
-fn totals_of_rows(db: &Db, group: GroupId, generation: u32) -> eyre::Result<(StateDigest, Tally)> {
+fn totals_of_rows(db: &Db, group: GroupId, generation: u32) -> eyre::Result<(StateDigest, u64)> {
     let (mut d, mut bytes) = (StateDigest::default(), 0);
     db.scan_state(group, generation, &[], |k, v| {
         d = d.plus(StateDigest::of_row(k, v));
         bytes += row_bytes(k, v);
         Ok(true)
     })?;
-    Ok((d, Tally::of(bytes)))
+    Ok((d, bytes))
 }
 
 /// The state row an in-memory machine's checkpoint lives in (and so where a
@@ -468,44 +474,39 @@ fn load<M: Machine>(db: &Db, state: &GroupState, st: &mut Applied<M>) -> eyre::R
     st.recorded.clear();
     let (group, index) = (state.group(), st.applied_index());
     let generation = state.generation.load(Ordering::Acquire);
-    let sized = db.get_meta::<StateBytesAt>(group, STATE_BYTES_META)?;
-    let size = sized
-        .filter(|s| s.index == index)
-        .map(|s| Tally::of(s.bytes));
+    let kept = db.get_meta::<StateBytesAt>(group, STATE_BYTES_META)?;
+    let mut bytes = kept.filter(|k| k.index == index).map(|k| k.bytes);
     if M::IN_MEMORY {
         st.digest = StateDigest::default();
-        st.size = match size {
-            Some(size) => size,
+        if bytes.is_none() {
             // One row, the checkpoint read above.
-            None => totals_of_rows(db, group, generation)?.1,
-        };
-        return Ok(());
-    }
-    match db.get_meta::<DigestAt>(group, DIGEST_META)? {
-        Some(d) if d.index == index => {
-            st.digest = d.digest;
-            // Without it the state may be large: counted once the group runs.
-            st.size = size.unwrap_or(st.size.forget());
+            bytes = Some(totals_of_rows(db, group, generation)?.1);
         }
-        stored => {
-            // Rows changed outside the log (`StateTx::commit`), or kept by a
-            // release before the digest: taken from the rows once.
-            (st.digest, st.size) = totals_of_rows(db, group, generation)?;
-            tracing::info!(
-                group,
-                index,
-                had = stored.is_some(),
-                "the state digest was taken from the rows"
-            );
+    } else {
+        match db.get_meta::<DigestAt>(group, DIGEST_META)? {
+            Some(d) if d.index == index => st.digest = d.digest,
+            stored => {
+                // Rows changed outside the log (`StateTx::commit`), or kept by a
+                // release before the digest: taken from the rows once.
+                let (digest, counted) = totals_of_rows(db, group, generation)?;
+                (st.digest, bytes) = (digest, Some(counted));
+                tracing::info!(
+                    group,
+                    index,
+                    had = stored.is_some(),
+                    "the state digest was taken from the rows"
+                );
+            }
         }
     }
-    let mut tx = Transaction::default();
-    if st.size.known().is_none() && sized.is_some() {
-        db.stage_drop_meta(&mut tx, group, STATE_BYTES_META);
-    } else if size.is_none() {
+    // Not known, the state may be large: counted once the group runs.
+    st.size = bytes.map_or_else(|| st.size.forget(), |b| st.size.reset(b));
+    if kept != bytes.map(|bytes| StateBytesAt { index, bytes }) {
+        let mut tx = Transaction::default();
         stage_state_bytes(db, &mut tx, group, index, st.size)?;
+        db.commit(&tx, false)?;
     }
-    db.commit(&tx, false)
+    Ok(())
 }
 
 /// Drop what a group applied in memory and read its state from the disk
@@ -667,7 +668,7 @@ impl<M: Machine> StateMachine<M> {
             }
         }
         let digest = st.digest.plus(tx.digest_delta());
-        let size = st.size.plus(tx.size_change());
+        let size = st.size.plus(tx.size_change()).checked("state", &self.state);
         // The batch's writes and the index they bring the state to land
         // together; readers, held off by the lock, see neither until then.
         let mut batch = Transaction::default();
@@ -848,6 +849,7 @@ impl<M: Machine> StateMachine<M> {
             p.extend_from_slice(&generation.to_be_bytes());
             p
         };
+        let (then, mut bytes) = (st.size, 0);
         let mut guard = Some(st);
         self.db.scan_pinned(Column::State, &prefix, |k, v| {
             // The view is open: let applies continue.
@@ -858,15 +860,20 @@ impl<M: Machine> StateMachine<M> {
             // Stored as it is; sealed in the file, which may leave this disk.
             let sealed = self.db.seal_state(self.group, key, v)?;
             w.row(key, &sealed)?;
+            bytes += row_bytes(key, v);
             Ok(true)
         })?;
         drop(guard);
         w.finish()?;
+        if !M::IN_MEMORY && then.known() != Some(bytes) {
+            settle_state(&self.state, &self.shared, bytes, then, &|| false)?;
+        }
         Ok((
             SnapshotRecord {
                 meta,
                 id,
                 file: name,
+                bytes: Some(bytes),
             },
             generation,
         ))
@@ -983,7 +990,7 @@ impl<M: Machine> StateMachine<M> {
             if !M::IN_MEMORY {
                 db.stage_meta(&mut switch, group, DIGEST_META, &at)?;
             }
-            let size = Tally::of(bytes);
+            let size = st.size.reset(bytes);
             stage_state_bytes(&db, &mut switch, group, at.index, size)?;
             db.commit(&switch, true)?;
             self.state.generation.store(next, Ordering::Release);
@@ -1010,6 +1017,7 @@ impl<M: Machine> StateMachine<M> {
             meta: meta.clone(),
             id,
             file: name,
+            bytes: Some(bytes),
         })?;
         Ok(())
     }
@@ -1270,7 +1278,7 @@ pub(crate) fn replace_state<M: Machine>(
             digest,
         };
         db.stage_meta(&mut switch, group, DIGEST_META, &at)?;
-        let size = Tally::of(bytes);
+        let size = st.size.reset(bytes);
         stage_state_bytes(db, &mut switch, group, at.index, size)?;
         db.commit(&switch, true)?;
         state.generation.store(next, Ordering::Release);
@@ -1329,6 +1337,24 @@ pub(crate) fn current_snapshot_file(
     Ok(path
         .exists()
         .then(|| (s.meta.last_log_id.map_or(0, |l| l.index), s.id, path)))
+}
+
+/// The index of the snapshot a group serves, and the state size its next one is judged by: the
+/// size at that snapshot, so a growing state does not put its next one off, or the size now if
+/// the state shrank since. A record without the size stands by its file's.
+pub(crate) fn last_snapshot(db: &Db, group: GroupId) -> eyre::Result<Option<(u64, u64)>> {
+    let Some(s) = db.get_meta::<SnapshotRecord>(group, "snapshot")? else {
+        return Ok(None);
+    };
+    let Ok(file) = std::fs::metadata(db.snapshot_dir.join(&s.file)) else {
+        return Ok(None);
+    };
+    let then = s.bytes.unwrap_or(file.len());
+    let now = db.state_bytes(group)?.unwrap_or(then);
+    Ok(Some((
+        s.meta.last_log_id.map_or(0, |l| l.index),
+        then.min(now),
+    )))
 }
 
 /// Read a snapshot file this cluster wrote, with its storage key alone:
@@ -1555,7 +1581,7 @@ pub(crate) fn replace_state_rows<M: Machine>(
             digest,
         };
         db.stage_meta(&mut switch, group, DIGEST_META, &at)?;
-        let size = Tally::of(bytes);
+        let size = st.size.reset(bytes);
         stage_state_bytes(db, &mut switch, group, at.index, size)?;
         db.commit(&switch, true)?;
         state.generation.store(next, Ordering::Release);

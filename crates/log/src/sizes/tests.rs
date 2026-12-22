@@ -13,7 +13,7 @@ use tokio::sync::watch;
 
 use super::*;
 use crate::machine::{replace_state, replace_state_rows, PortableRow, StateMachine};
-use crate::store::LogStore;
+use crate::store::{log_key, LogStore};
 use crate::types::{Bytes, Entry, LogId};
 use crate::{BoxFuture, Config, Engine, Machine, NodeId, Proposal, RpcRequest, RpcResponse};
 use crate::{StateTx, Transport};
@@ -63,11 +63,11 @@ impl Machine for Last {
 }
 
 fn log_id(index: u64) -> LogId {
-    let leader = CommittedLeaderId {
-        term: 1,
-        node_id: 1,
-    };
-    LogId::new(leader, index)
+    log_id_of(1, index)
+}
+
+fn log_id_of(term: u64, index: u64) -> LogId {
+    LogId::new(CommittedLeaderId { term, node_id: 1 }, index)
 }
 
 fn entry(index: u64, command: &str) -> Entry {
@@ -80,6 +80,10 @@ fn entry(index: u64, command: &str) -> Entry {
 fn open_state<M: Machine>(db: &Arc<Db>, machine: M) -> StateMachine<M> {
     let applied = Arc::new(watch::channel(0).0);
     StateMachine::open(GROUP, Arc::clone(db), machine, applied).unwrap()
+}
+
+fn open_log(db: &Arc<Db>, group: GroupId) -> LogStore {
+    LogStore::open(&GroupState::new(Arc::clone(db), group, 0)).unwrap()
 }
 
 /// Apply `commands` as one batch, from entry `from` on.
@@ -247,9 +251,9 @@ async fn a_logs_size_follows_append_truncate_purge_and_a_restart() {
     {
         let db = Db::open(dir.path(), &KEY).unwrap();
         // A neighbour's entries are never counted.
-        let mut other = LogStore::open(GROUP + 1, Arc::clone(&db)).unwrap();
+        let mut other = open_log(&db, GROUP + 1);
         append(&mut other, 1..=3).await;
-        let mut log = LogStore::open(GROUP, Arc::clone(&db)).unwrap();
+        let mut log = open_log(&db, GROUP);
         append(&mut log, 1..=10).await;
         let all = assert_log_counted(&db);
         log.truncate_after(Some(log_id(7))).await.unwrap();
@@ -261,29 +265,158 @@ async fn a_logs_size_follows_append_truncate_purge_and_a_restart() {
         assert!(assert_log_counted(&db) > 0);
     }
     let db = reopen(dir.path()).await;
-    let mut log = LogStore::open(GROUP, Arc::clone(&db)).unwrap();
+    let mut log = open_log(&db, GROUP);
     append(&mut log, 13..=14).await;
     assert_log_counted(&db);
     log.truncate_after(None).await.unwrap();
     assert_eq!(assert_log_counted(&db), 0);
 }
 
-/// A purge records how far it goes, then deletes: a crash between the two leaves the entries,
-/// and the size still counts them until the next purge.
+/// A purge records how far it goes, then deletes: a crash between the two leaves entries the
+/// size may not cover, so they are counted again.
 #[tokio::test]
-async fn a_purge_cut_short_leaves_a_size_that_matches_the_entries_left() {
+async fn a_log_whose_purge_was_cut_short_is_counted_again() {
     let dir = tempfile::tempdir().unwrap();
-    {
-        let db = Db::open(dir.path(), &KEY).unwrap();
-        let mut log = LogStore::open(GROUP, Arc::clone(&db)).unwrap();
-        append(&mut log, 1..=10).await;
-        db.put_meta(GROUP, "purged", &log_id(6)).unwrap();
-    }
-    let db = reopen(dir.path()).await;
-    let mut log = LogStore::open(GROUP, Arc::clone(&db)).unwrap();
+    let db = Db::open(dir.path(), &KEY).unwrap();
+    append(&mut open_log(&db, GROUP), 1..=10).await;
+    db.put_meta(GROUP, "purged", &log_id(6)).unwrap();
+    let mut log = open_log(&db, GROUP);
+    assert_eq!(db.log_bytes(GROUP).unwrap(), None);
+    log.count(&|| false).unwrap();
     let before = assert_log_counted(&db);
     log.purge(log_id(8)).await.unwrap();
     assert!(assert_log_counted(&db) < before);
+}
+
+/// A release that keeps no sizes leaves the row behind: a log it changed since is counted again.
+#[tokio::test]
+async fn a_log_an_older_release_changed_is_counted_again() {
+    type Change = fn(&Db, &mut Transaction);
+    let changes: [(&str, Change); 3] = [
+        ("appended", |_, tx| put_raw(tx, &entry(11, "eleven"))),
+        ("replaced up to the same index", |_, tx| {
+            let mut other = entry(10, "of a later term");
+            other.log_id = log_id_of(2, 10);
+            put_raw(tx, &other);
+        }),
+        ("purged", |db, tx| {
+            db.stage_meta(tx, GROUP, "purged", &log_id(1)).unwrap();
+            tx.raw_delete(Column::Log, log_key(GROUP, 1));
+        }),
+    ];
+    for (what, change) in changes {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(dir.path(), &KEY).unwrap();
+        append(&mut open_log(&db, GROUP), 1..=10).await;
+        let _same = open_log(&db, GROUP);
+        assert_log_counted(&db);
+        let mut tx = Transaction::default();
+        change(&db, &mut tx);
+        db.commit(&tx, false).unwrap();
+        let log = open_log(&db, GROUP);
+        assert_eq!(db.log_bytes(GROUP).unwrap(), None, "{what}");
+        log.count(&|| false).unwrap();
+        assert_log_counted(&db);
+    }
+}
+
+fn put_raw(tx: &mut Transaction, e: &Entry) {
+    let row = calimero_cbor::to_vec_in_order(e).unwrap();
+    tx.raw_put(Column::Log, log_key(GROUP, e.log_id.index), row);
+}
+
+/// A size put off by 1000 shows which entries a purge read: it stays off when they are the ones
+/// that go, and is right again when they are the ones that stay.
+#[tokio::test]
+async fn a_purge_reads_the_fewer_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(dir.path(), &KEY).unwrap();
+    let mut log = open_log(&db, GROUP);
+    append(&mut log, 1..=20).await;
+    let off = log.lock_size().tally.plus(1000);
+    log.lock_size().tally = off;
+    // The entries before the last purge do not count as going again.
+    for through in [5, 11] {
+        log.purge(log_id(through)).await.unwrap();
+        let scanned = db.summary().unwrap().groups[&GROUP].log_bytes;
+        assert_eq!(db.log_bytes(GROUP).unwrap(), Some(scanned + 1000));
+    }
+    log.purge(log_id(17)).await.unwrap();
+    assert_log_counted(&db);
+}
+
+/// The cadence judges by the state at the last snapshot, so growth does not put the next one
+/// off; by the state now once it shrank; and by the file where the record has no size.
+#[tokio::test]
+async fn the_cadence_judges_by_the_state_at_the_last_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(dir.path(), &KEY).unwrap();
+    let mut sm = open_state(&db, Rows);
+    let judged_by = || crate::machine::last_snapshot(&db, GROUP).unwrap();
+    apply(&mut sm, 1, &["a=one", "b=two"]).await;
+    assert_eq!(judged_by(), None);
+    let mut builder = sm.get_snapshot_builder().await;
+    let built = builder.build_snapshot().await.unwrap();
+    let then = assert_state_counted(&db);
+    assert_eq!(judged_by(), Some((2, then)));
+    apply(&mut sm, 3, &["c=much more than before"]).await;
+    assert!(assert_state_counted(&db) > then);
+    assert_eq!(judged_by(), Some((2, then)));
+    apply(&mut sm, 4, &["c", "b"]).await;
+    let now = assert_state_counted(&db);
+    assert!(now < then);
+    assert_eq!(judged_by(), Some((2, now)));
+
+    // The record as a release without the size reads it, and writes it.
+    #[derive(Serialize, Deserialize)]
+    struct Before {
+        meta: crate::types::SnapshotMeta,
+        id: String,
+        file: String,
+    }
+    let record: Before = db.get_meta(GROUP, "snapshot").unwrap().unwrap();
+    assert_eq!(record.id, built.snapshot.id);
+    db.put_meta(GROUP, "snapshot", &record).unwrap();
+    forget_sizes(&db);
+    let file = std::fs::metadata(&built.snapshot.path).unwrap().len();
+    assert_eq!(judged_by(), Some((2, file)));
+}
+
+/// A build reads every row, so it corrects a size that drifted and one not counted yet.
+#[tokio::test]
+async fn a_snapshot_build_corrects_the_states_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(dir.path(), &KEY).unwrap();
+    let mut sm = open_state(&db, Rows);
+    apply(&mut sm, 1, &["a=one", "b=two"]).await;
+    let right = sm.shared().read().unwrap().size;
+    for (index, wrong) in [(3, right.plus(100)), (4, right.forget())] {
+        sm.shared().write().unwrap().size = wrong;
+        apply(&mut sm, index, &["a=three"]).await;
+        let scanned = db.summary().unwrap().groups[&GROUP].state_bytes;
+        assert_ne!(db.state_bytes(GROUP).unwrap(), Some(scanned));
+        let mut builder = sm.get_snapshot_builder().await;
+        let _built = builder.build_snapshot().await.unwrap();
+        assert_state_counted(&db);
+        apply(&mut sm, index, &["b=four"]).await;
+        assert_state_counted(&db);
+    }
+}
+
+/// A digest that has to be taken from the rows says their size too: a kept one that differs
+/// gives way, on the disk as in memory.
+#[tokio::test]
+async fn a_size_that_differs_from_the_rows_read_at_open_is_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(dir.path(), &KEY).unwrap();
+    let mut sm = open_state(&db, Rows);
+    apply(&mut sm, 1, &["a=one"]).await;
+    drop(sm);
+    let wrong = StateBytesAt { index: 1, bytes: 1 };
+    db.put_meta(GROUP, STATE_BYTES_META, &wrong).unwrap();
+    db.drop_meta(GROUP, "digest").unwrap();
+    let _sm = open_state(&db, Rows);
+    assert_state_counted(&db);
 }
 
 /// Leave `db` as a release that keeps no sizes does.
@@ -361,11 +494,11 @@ async fn a_stale_state_size_is_dropped_at_open() {
 async fn an_older_releases_log_is_counted_while_entries_come_and_go() {
     let dir = tempfile::tempdir().unwrap();
     let db = Db::open(dir.path(), &KEY).unwrap();
-    let mut log = LogStore::open(GROUP, Arc::clone(&db)).unwrap();
+    let mut log = open_log(&db, GROUP);
     append(&mut log, 1..=10).await;
     forget_sizes(&db);
 
-    let mut log = LogStore::open(GROUP, Arc::clone(&db)).unwrap();
+    let mut log = open_log(&db, GROUP);
     log.truncate_after(Some(log_id(9))).await.unwrap();
     append(&mut log, 10..=11).await;
     assert_eq!(db.log_bytes(GROUP).unwrap(), None, "not known yet");
@@ -388,7 +521,7 @@ async fn an_older_releases_log_is_counted_while_entries_come_and_go() {
 
     // A purge settles an uncounted log by itself, and a count under way leaves it alone.
     forget_sizes(&db);
-    let mut log = LogStore::open(GROUP, Arc::clone(&db)).unwrap();
+    let mut log = open_log(&db, GROUP);
     let counting = log.clone();
     let purged = Cell::new(false);
     counting
@@ -429,50 +562,134 @@ async fn engine(dir: &Path) -> (Arc<Engine>, Arc<crate::Group<Rows>>) {
     (engine, group)
 }
 
-/// Through the engine: a node upgraded in place knows its groups' sizes soon after it starts,
-/// and the snapshot cadence judges by the state's size, not its file's.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_upgraded_node_counts_its_groups_and_the_cadence_reads_the_count() {
-    let dir = tempfile::tempdir().unwrap();
-    let (first, group) = engine(dir.path()).await;
-    let wrote = group
+async fn propose(group: &crate::Group<Rows>, command: &str) {
+    let command = command.as_bytes().to_vec();
+    let _applied = group
         .propose(
-            |_, _| Proposal::Append(b"a=one".to_vec()),
+            move |_, _| Proposal::Append(command.clone()),
             crate::testing::soon(),
         )
         .await
         .unwrap();
-    group
-        .snapshot_through(wrote.index, Duration::from_secs(10))
-        .await
-        .unwrap();
+}
+
+async fn until(what: &str, done: impl Fn() -> bool) {
+    for _ in 0..1000 {
+        if done() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("never: {what}");
+}
+
+fn both_known(engine: &Engine) -> bool {
+    let sizes = (engine.state_bytes(GROUP), engine.log_bytes(GROUP));
+    matches!(sizes, (Ok(Some(_)), Ok(Some(_))))
+}
+
+/// A stopped node's store with entries and rows, as an older release leaves it.
+async fn older_store(dir: &Path) {
+    let (first, group) = engine(dir).await;
+    propose(&group, "a=one").await;
     first.shutdown().await;
     drop((first, group));
-    let db = reopen(dir.path()).await;
-    forget_sizes(&db);
-    drop(db);
+    forget_sizes(&*reopen(dir).await);
+}
 
+/// Through the engine: a node upgraded in place knows its groups' sizes soon after it starts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_upgraded_node_counts_its_groups() {
+    let dir = tempfile::tempdir().unwrap();
+    older_store(dir.path()).await;
     let (engine, _group) = engine(dir.path()).await;
-    let counted = async {
-        loop {
-            let sizes = (engine.state_bytes(GROUP), engine.log_bytes(GROUP));
-            if let (Ok(Some(state)), Ok(Some(_))) = sizes {
-                return state;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    };
-    let state = tokio::time::timeout(Duration::from_secs(10), counted)
-        .await
-        .expect("the sizes were never counted");
+    until("the sizes are counted", || both_known(&engine)).await;
     // Stopped, so nothing changes between a size and its scan.
     engine.shutdown().await;
     assert_state_counted(&engine.db);
     assert_log_counted(&engine.db);
+}
 
-    let (at, _, file) = engine.snapshot_file(GROUP).unwrap().unwrap();
-    assert_eq!(crate::last_snapshot(&engine.db, GROUP), (at, state));
-    forget_sizes(&engine.db);
-    let file = std::fs::metadata(file).unwrap().len();
-    assert_eq!(crate::last_snapshot(&engine.db, GROUP), (at, file));
+/// A size below zero is never answered as 0: it is given up, and the running group counts again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_size_that_falls_below_zero_is_counted_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, group) = engine(dir.path()).await;
+    propose(&group, "a=a row to delete").await;
+    propose(&group, "b=a row to keep").await;
+    until("the sizes are known", || both_known(&engine)).await;
+    let below = |t: Tally| t.plus(-1_000_000);
+    {
+        let mut st = group.shared.write().unwrap();
+        st.size = below(st.size);
+    }
+    propose(&group, "a").await;
+    until("the state is counted again", || both_known(&engine)).await;
+    {
+        let mut size = group.reopen.log.lock_size();
+        size.tally = below(size.tally);
+    }
+    propose(&group, "c=an entry").await;
+    until("the log is counted again", || both_known(&engine)).await;
+    engine.shutdown().await;
+    assert_state_counted(&engine.db);
+    assert_log_counted(&engine.db);
+}
+
+/// A group removed as a count of its log is about to write: no row of it is left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_group_removed_during_a_count_leaves_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    older_store(dir.path()).await;
+    // The engine's own count waits, so the one below is the only one.
+    crate::testing::hold_build(dir.path(), GROUP, crate::testing::BuildPoint::Count);
+    let (engine, group) = engine(dir.path()).await;
+    until("the count is held", || {
+        crate::testing::build_waiting(dir.path(), GROUP)
+    })
+    .await;
+    crate::RpcTarget::shutdown(&*group).await;
+    let entries = engine.db.summary().unwrap().groups[&GROUP].log_entries;
+    let (asked, removal) = (Cell::new(0), RefCell::new(None));
+    let counting = group.reopen.log.clone();
+    counting
+        .count(&|| {
+            asked.set(asked.get() + 1);
+            if asked.get() > entries && removal.borrow().is_none() {
+                // Under the lock, all rows read: the removal has to wait for the write.
+                let group = Arc::clone(&group);
+                let run = std::thread::spawn(move || crate::RpcTarget::drop_data(&*group));
+                let _early = (0..20).any(|_| {
+                    std::thread::sleep(Duration::from_millis(10));
+                    run.is_finished()
+                });
+                *removal.borrow_mut() = Some(run);
+            }
+            false
+        })
+        .unwrap();
+    let run = removal.into_inner().expect("the removal ran");
+    run.join().unwrap().unwrap();
+    crate::testing::release_build(dir.path(), GROUP);
+    assert_eq!(engine.db.log_bytes(GROUP).unwrap(), None);
+    assert!(!engine.db.summary().unwrap().groups.contains_key(&GROUP));
+}
+
+/// An engine that stops during a count does not wait for the rest of it, and keeps none of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_node_stopped_during_a_count_lets_the_store_go() {
+    let dir = tempfile::tempdir().unwrap();
+    older_store(dir.path()).await;
+    crate::testing::hold_build(dir.path(), GROUP, crate::testing::BuildPoint::Count);
+    let (engine, group) = engine(dir.path()).await;
+    until("the count is held", || {
+        crate::testing::build_waiting(dir.path(), GROUP)
+    })
+    .await;
+    engine.shutdown().await;
+    drop((engine, group));
+    crate::testing::release_build(dir.path(), GROUP);
+    let db = reopen(dir.path()).await;
+    assert_eq!(db.state_bytes(GROUP).unwrap(), None);
+    assert_eq!(db.log_bytes(GROUP).unwrap(), None);
 }
