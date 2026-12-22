@@ -227,7 +227,7 @@ pub struct AppState {
     pub init_error: Option<Value>,
     pub last_index: u64,
     pub(crate) events_first: u64,
-    events_next: u64,
+    pub(crate) events_next: u64,
     pub(crate) ring_bytes: Option<RingBytes>,
     /// An SDK 0.12 app's rows of [`Head`], kept as they were.
     legacy: Legacy,
