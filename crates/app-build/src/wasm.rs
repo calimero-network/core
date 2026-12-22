@@ -80,6 +80,24 @@ pub(crate) fn lift_abi(component: &[u8]) -> EyreResult<Vec<u8>> {
     Ok(out)
 }
 
+/// The component with every core module in it for which `change` answers another replaced by
+/// that answer.
+pub(crate) fn map_modules(
+    component: &[u8],
+    change: &impl Fn(&[u8]) -> EyreResult<Option<Vec<u8>>>,
+) -> EyreResult<Vec<u8>> {
+    let mut out = component[..HEADER_LEN.min(component.len())].to_vec();
+    for (id, content) in sections(component)? {
+        let changed = match id {
+            SECTION_MODULE => change(content)?,
+            SECTION_COMPONENT => Some(map_modules(content, change)?),
+            _ => None,
+        };
+        push_section(&mut out, id, changed.as_deref().unwrap_or(content));
+    }
+    Ok(out)
+}
+
 /// The binary (a module or component) without any `calimero:abi` section, at any depth, and
 /// the ABI the last of them held.
 fn strip_abi(bytes: &[u8]) -> EyreResult<(Vec<u8>, Option<Value>)> {

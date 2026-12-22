@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! build_components(crate)
-//!   ├─ build_component          cargo build → lift calimero:abi → Built (app)
+//!   ├─ build_component          cargo build → at_build → lift calimero:abi → Built (app)
 //!   └─ when the ABI has a method of kind "compute":
 //!      build_compute_component  the same, with --cfg calimero_compute,
 //!                               into <target>/compute → Built (compute)
@@ -13,6 +13,7 @@ use std::path::Path;
 use eyre::Result as EyreResult;
 use serde_json::Value;
 
+use crate::at_build;
 use crate::cargo::{build_wasm, Flavor};
 use crate::commons::lock_exclusive;
 use crate::wasm::{abi_of, imports_of, lift_abi};
@@ -92,5 +93,5 @@ fn build(crate_dir: &Path, target_dir: &Path, flavor: Flavor) -> EyreResult<Buil
     std::fs::create_dir_all(target_dir)?;
     let _lock = lock_exclusive(&target_dir.join(TARGET_LOCK))?;
     let wasm = build_wasm(crate_dir, target_dir, flavor)?;
-    Built::from_component(lift_abi(&std::fs::read(wasm)?)?)
+    Built::from_component(lift_abi(&at_build::apply(&std::fs::read(wasm)?)?)?)
 }

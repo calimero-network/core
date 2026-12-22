@@ -17,6 +17,8 @@ src/
 ├── lib.rs          the public surface: re-exports, nothing else
 ├── component.rs    build_component(s): one build per component, Built / BuiltApp
 ├── cargo.rs        the `cargo build` command, compute rustflags, picking the crate's .wasm
+├── at_build.rs     run the app's `#[app::at_build]` function, keep the memory it left
+├── snapshot.rs     its half that needs wasmtime (feature `at-build`)
 ├── wasm.rs         section surgery: lift calimero:abi to the top level; abi_of, imports_of, with_abi
 ├── cache.rs        content-addressed component cache shared by processes; cache_key
 ├── commons.rs      file lock, TOML reading, the "cargo not found" error
@@ -45,6 +47,7 @@ build_components(crate_dir, target_dir)
 ├─ build_component ────────────────── lock <target>/.calimero-app-build.lock
 │    cargo build --release --target wasm32-wasip2 --message-format json
 │    pick the .wasm whose manifest_path is this crate (a cdylib dependency emits one too)
+│    at_build::apply: run `#[app::at_build]`, if the app has one, and keep its memory
 │    lift_abi: move calimero:abi from the nested core module to the top level
 │    └─▶ Built { component, abi, imports }
 │
@@ -67,6 +70,7 @@ build_components(crate_dir, target_dir)
   └──────────────────────────┘       └──────────────────────────┘
   ```
 
+- **The at-build step** (`src/at_build.rs`, `src/snapshot.rs`): a module that exports `calimero:at-build` is run alone on wasmtime with every import a trap (its constructors, then that function), and its memory and globals become the module's initial ones (wasmtime's Wizer). Its `_initialize` becomes an empty export, as the constructors have run. wasmtime comes with the feature `at-build`, which `meroctl` and the engine's tests turn on; without it a component that has the export is an error, never a slower app. Every app's `build.rs` compiles this crate for `uses`, so the feature is off by default.
 - **Locking**: a build holds an exclusive `File::lock` on its target dir, so threads and processes sharing one (nextest runs each test in its own process) take turns rather than race on artifacts.
 - **A relative `--target-dir`** is made absolute before cargo runs inside the crate; otherwise it would land at `<crate>/<crate>/target`.
 - **No Rust installed**: `cargo` or `rustc` missing names the tool and `rustup target add wasm32-wasip2`, not the OS's "No such file or directory".
@@ -99,7 +103,7 @@ key = cache_key(crate)  ──▶ files there? ──yes──▶ read them (no 
                  write <file>.<pid>.tmp, rename into place (a reader never sees half a file)
 ```
 
-`cache_key` is the first 16 hex digits of a SHA-256 over every file under the crate and each `also_hash` root (relative path, length, bytes; `target/` skipped, a file that vanishes mid-walk skipped), the nearest `rust-toolchain(.toml)`, `rustc -V` run in the crate, this crate's version, `POST_PROCESSING_VERSION` and the source of `cargo.rs`, `component.rs` and `wasm.rs`. Moving a tree does not change its key; one byte in it does.
+`cache_key` is the first 16 hex digits of a SHA-256 over every file under the crate and each `also_hash` root (relative path, length, bytes; `target/` skipped, a file that vanishes mid-walk skipped), the nearest `rust-toolchain(.toml)`, `rustc -V` run in the crate, this crate's version, `POST_PROCESSING_VERSION` and the source of the `BUILD_SOURCES` modules. Moving a tree does not change its key; one byte in it does.
 
 `build_in_repo_cache(crate_dir)` is that cache at the repository's `target/app-components` (under `CARGO_TARGET_DIR` when set), hashing the SDK, its macros and the WIT; `build_in_repo_cache_with` adds a guest's other path dependencies. It answers a `BuiltApp`, read back with `Built::from_component`; `build_bytes_in_repo_cache` answers the same entry as a `CachedApp`, without reading the ABI, and takes a path relative to the repository root. Every test that builds a guest goes through one of them (the node's, the engine's, the SDK's, meroctl's), so a guest compiles once per tree; CI fills it first with `cargo run -p calimero-app-build --example build-test-apps` and keeps it in its test-app cache. A new guest that a test builds belongs in that example's lists.
 
@@ -142,7 +146,7 @@ Cargo.toml                         calimero.lock                  calimero/abi/<
 ## Rules
 
 - Section lifting is raw byte surgery on section boundaries (no re-encode of contents); keep it that way.
-- A change to how a component's bytes come out without a change to `cargo.rs`, `component.rs` or `wasm.rs` raises `POST_PROCESSING_VERSION`, or caches keep stale components.
+- A change to how a component's bytes come out without a change to a `BUILD_SOURCES` module raises `POST_PROCESSING_VERSION`, or caches keep stale components.
 - A new module that decides a component's bytes joins `BUILD_SOURCES` in `src/cache.rs`.
 - Table `partition` refusal is not here; it is a compile error in the `#[table]` derive.
 - The guests under `tests/guests` are standalone crates (own `[workspace]`), not members of the core workspace.

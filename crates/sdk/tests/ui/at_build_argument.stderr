@@ -1,0 +1,5 @@
+error: `#[app::at_build]` goes on a plain `fn warm() { .. }`: no arguments, no answer
+ --> tests/ui/at_build_argument.rs:4:1
+  |
+4 | fn warm(entries: u32) {
+  | ^^^^^^^^^^^^^^^^^^^^^

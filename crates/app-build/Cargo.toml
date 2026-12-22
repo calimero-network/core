@@ -16,10 +16,20 @@ serde_json.workspace = true
 sha2.workspace = true
 toml.workspace = true
 wasmparser.workspace = true
+wasmtime = { workspace = true, features = ["cranelift", "runtime", "std"], optional = true }
+wasmtime-wizer = { workspace = true, optional = true }
+
+[features]
+# Runs an app's `#[app::at_build]` as it is built. Off for the crates that only read an ABI or
+# generate `uses`, which every app compiles.
+at-build = ["dep:wasmtime", "dep:wasmtime-wizer"]
 
 [dev-dependencies]
+# Its tests and examples build guests that have an `#[app::at_build]`.
+calimero-app-build = { path = ".", features = ["at-build"] }
 calimero-app-wit.workspace = true
 tempfile.workspace = true
+wat.workspace = true
 
 [lints]
 workspace = true

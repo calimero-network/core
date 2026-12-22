@@ -29,8 +29,10 @@ const POST_PROCESSING_VERSION: u32 = 2;
 
 /// The source of every module that decides a component's bytes, hashed into the key.
 const BUILD_SOURCES: &[&str] = &[
+    include_str!("at_build.rs"),
     include_str!("cargo.rs"),
     include_str!("component.rs"),
+    include_str!("snapshot.rs"),
     include_str!("wasm.rs"),
 ];
 
