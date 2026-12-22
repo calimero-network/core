@@ -8,7 +8,9 @@ The rules, the same for every comparison and never changed after a result was se
 - A machine is discarded when CPU steal averages over 2 % across its measured runs, or over 5 %
   in two or more of them.
 - A figure is judged on a machine only when the base was steady there: its 5 runs lie within 15 %
-  of their median, from lowest to highest. This reads the base alone, never the change.
+  of their median, from lowest to highest, and within 20 % for a p99. Why 20: where the base's
+  calls/s was steady before, its p99 spread was 3 to 10 %, or 60 % and more; 20 is twice the
+  largest of the first. This reads the base alone, never the change.
 - Fewer than three machines left for a figure: INCONCLUSIVE for it, with no verdict.
 - Judged: every calls/s, every p99 and every CPU figure. A figure is worse on a machine when its median over the 5
   runs is more than 3 % lower (calls/s) or at least 10 % higher (p99, CPU), and better when it is at
@@ -26,6 +28,7 @@ from pathlib import Path
 
 PAIRS = range(1, 6)
 STEADY = 15  # percent
+STEADY_P99 = 20  # percent
 MACHINES = 3  # steady ones a figure needs
 SIDES = ("base", "pr")
 
@@ -86,6 +89,10 @@ def spread(row):
     return 100 * (max(base) - min(base)) / statistics.median(base) if any(base) else 0
 
 
+def steady(name, row):
+    return spread(row) <= (STEADY_P99 if name.endswith("p99 ms") else STEADY)
+
+
 def judged(name):
     return name.endswith(("calls/s", "p99 ms", ": CPU us", ": CPU ms"))
 
@@ -142,7 +149,7 @@ def machine(d):
     for name, r in rows.items():
         pairs = ", ".join(f"{b:.2f} to {p:.2f}" for b, p in zip(r["base"], r["pr"]))
         flag = {-1: "WORSE", 1: "better", 0: ""}[change_of(name, r)]
-        if judged(name) and spread(r) > STEADY:
+        if judged(name) and not steady(name, r):
             flag = "base not steady"
         print(f"| {name} | {statistics.median(r['base']):.2f} | {statistics.median(r['pr']):.2f} "
               f"| {r['change']:+.1f} % | {spread(r):.0f} % | {pairs} | {flag} |")
@@ -161,11 +168,11 @@ def verdict(dirs):
         if not judged(name):
             continue
         spreads = ", ".join(f"{spread(m['rows'][name]):.0f} %" for m in kept)
-        steady = [m for m in kept if spread(m["rows"][name]) <= STEADY]
-        if len(steady) < MACHINES:
-            print(f"INCONCLUSIVE: {name}: base steady on {len(steady)} machines (its spread: {spreads})")
+        usable = [m for m in kept if steady(name, m["rows"][name])]
+        if len(usable) < MACHINES:
+            print(f"INCONCLUSIVE: {name}: base steady on {len(usable)} machines (its spread: {spreads})")
             continue
-        moved = {m["machine"]: change_of(name, m["rows"][name]) for m in steady}
+        moved = {m["machine"]: change_of(name, m["rows"][name]) for m in usable}
         worse = [m for m, c in moved.items() if c < 0]
         better = [m for m, c in moved.items() if c > 0]
         if len(worse) >= 2:

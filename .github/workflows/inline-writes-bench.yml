@@ -72,12 +72,21 @@ jobs:
           save-if: false
           targets: wasm32-wasip2
 
-      - name: Run the new kinds of load
+      - name: Run each part of the bench briefly
         run: |
           set -euo pipefail
           run() { cargo bench --profile dev -p calimero-node --bench request_latency -- --sys-read-lease-ms 50 "$@"; }
-          run --read-load --secs 1
-          run --metrics-load --apps 120 --n 5 --secs 2
+          . .github/inline-writes-bench/pair.env
+          for suite in $SUITES; do
+            case $suite in
+              writes) run --n 5 --clients 1,16 --secs 1 ;;
+              followers) run --follower-load --n 5 --beside 5 --secs 1 ;;
+              reads) run --read-load --secs 1 ;;
+              metrics1) run --metrics-load --apps 1 --n 5 --secs 2 ;;
+              metrics1000) run --metrics-load --apps 120 --n 5 --secs 2 ;;
+              *) echo "no such suite: $suite"; exit 1 ;;
+            esac
+          done
 
   measure:
     name: Machine ${{ matrix.machine }}
