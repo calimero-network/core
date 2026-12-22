@@ -650,6 +650,7 @@ fn require_row_logged(egressed: bool, rows_on: bool) -> Result<(), ApiError> {
 struct EntryGates {
     rows_on: bool,
     page_key: bool,
+    ring_events: bool,
 }
 
 /// What `internal/call` answers: the applied call, and under `opened` the files its run opened
@@ -2136,7 +2137,8 @@ impl Node {
 
     /// What the logged cluster version lets a call's entry carry: `rows_on` whether it brings
     /// `CallEgressRows`, `page_key` whether the key's class may be read past `page:`
-    /// (`PageKeyRetention`). The system leader's background raise activates them.
+    /// (`PageKeyRetention`), `ring_events` whether a `node:` key's record may point at the
+    /// event ring (`RingReplayEvents`). The system leader's background raise activates them.
     fn call_entry_gates(&self, req: &CallRequest) -> EntryGates {
         let page_key = (req.idempotency_key.as_deref())
             .is_some_and(|k| k.starts_with(crate::idempotency::PAGE_KEY_PREFIX))
@@ -2144,6 +2146,7 @@ impl Node {
         EntryGates {
             rows_on: self.feature_logged(Feature::CallEgressRows),
             page_key,
+            ring_events: self.feature_logged(Feature::RingReplayEvents),
         }
     }
 
@@ -2522,6 +2525,7 @@ impl Node {
                         opened: opened.from.clone().filter(|_| gates.rows_on),
                         page_key: gates.page_key,
                         judged: gates.rows_on,
+                        ring_events: gates.ring_events,
                         via: req.via.clone(),
                         max_usage: req.max_usage,
                     }));
