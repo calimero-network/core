@@ -7,19 +7,22 @@ permissions:
 
 on:
   push:
-    branches: ["test/event-ring-bench"]
+    branches: ["test/event-ring-bench-2"]
 
 env:
   BASE: e01ed64d16167fd1d7bd4d819b18d0d69a076bd3
-  PR: 751e3fab82
+  PR: ddcd6b551bff96247bef49ddf978afdfdf32c31f
   OLD: 1.0.0-rc.47
   B: .github/event-ring-bench
 
 jobs:
   build:
-    name: Build both sides
+    name: Build ${{ matrix.part }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 90
+    strategy:
+      matrix:
+        part: [base, pr, client]
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -35,30 +38,31 @@ jobs:
           rust-cache: false
           targets: wasm32-wasip2
 
-      - name: Build merod twice, and one client for both
+      - name: Build it
         run: |
           set -euo pipefail
           export CARGO_TARGET_DIR="$RUNNER_TEMP/target"
-          mkdir -p "$RUNNER_TEMP/bin"
-          for side in base pr; do
-            ref=$BASE; if [ "$side" = pr ]; then ref=$PR; fi
-            git worktree add --detach "$RUNNER_TEMP/$side" "$ref"
-            (cd "$RUNNER_TEMP/$side" && cargo build --release -p merod)
-            cp "$CARGO_TARGET_DIR/release/merod" "$RUNNER_TEMP/bin/merod-$side"
-          done
-          cmp "$RUNNER_TEMP/bin/merod-base" "$RUNNER_TEMP/bin/merod-pr" && { echo "::error::both sides are one binary"; exit 1; }
-          CARGO_PROFILE_BENCH_LTO=off CARGO_PROFILE_BENCH_CODEGEN_UNITS=16 cargo bench -p calimero-node --bench request_latency \
-            --no-run --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.json"
-          cp "$(jq -r 'select(.executable and .target.name == "request_latency") | .executable' "$RUNNER_TEMP/build.json")" "$RUNNER_TEMP/bin/bench"
-          scripts/fetch-release.sh "$OLD" "$RUNNER_TEMP/old"
-          cp "$RUNNER_TEMP/old/merod" "$RUNNER_TEMP/bin/merod-old"
-          tar -xzf "$RUNNER_TEMP/old/kv-store-test-fixture.mpk" -C "$RUNNER_TEMP/bin" app.wasm
-          ls -l "$RUNNER_TEMP/bin"; sha256sum "$RUNNER_TEMP"/bin/*
+          part="${{ matrix.part }}" bin="$RUNNER_TEMP/bin"
+          mkdir -p "$bin"
+          if [ "$part" != client ]; then
+            ref=$BASE; if [ "$part" = pr ]; then ref=$PR; fi
+            git worktree add --detach "$RUNNER_TEMP/src" "$ref"
+            (cd "$RUNNER_TEMP/src" && cargo build --release -p merod)
+            cp "$CARGO_TARGET_DIR/release/merod" "$bin/merod-$part"
+          else
+            CARGO_PROFILE_BENCH_LTO=off CARGO_PROFILE_BENCH_CODEGEN_UNITS=16 cargo bench -p calimero-node --bench request_latency \
+              --no-run --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.json"
+            cp "$(jq -r 'select(.executable and .target.name == "request_latency") | .executable' "$RUNNER_TEMP/build.json")" "$bin/bench"
+            scripts/fetch-release.sh "$OLD" "$RUNNER_TEMP/old"
+            cp "$RUNNER_TEMP/old/merod" "$bin/merod-old"
+            tar -xzf "$RUNNER_TEMP/old/kv-store-test-fixture.mpk" -C "$bin" app.wasm
+          fi
+          sha256sum "$bin"/*
 
       - name: Upload the binaries
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: bin
+          name: bin-${{ matrix.part }}
           path: ${{ runner.temp }}/bin/
           retention-days: 3
 
@@ -81,7 +85,8 @@ jobs:
       - name: Download the binaries
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: bin
+          pattern: bin-*
+          merge-multiple: true
           path: ${{ runner.temp }}/bin
 
       - name: Warm up, then five alternating pairs
@@ -112,16 +117,16 @@ jobs:
           path: results/
           retention-days: 30
 
-  disk:
-    name: disk, ${{ matrix.kind }}, run ${{ matrix.run }}
+  measure:
+    name: ${{ matrix.mode }}, machine ${{ matrix.machine }}
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        kind: [wiki, chat]
-        run: [1, 2, 3]
+        mode: [snapshots, series, settled]
+        machine: [1, 2, 3]
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -131,32 +136,43 @@ jobs:
       - name: Download the binaries
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: bin
+          pattern: bin-*
+          merge-multiple: true
           path: ${{ runner.temp }}/bin
 
-      # Both sides at once: they wait most of the time, and sizes are measured, not speed.
-      - name: Fill, wait for the receipts, measure
+      - name: Measure
         run: |
           set -euo pipefail
           chmod +x "$RUNNER_TEMP"/bin/*
-          bin="$RUNNER_TEMP/bin" out="results/disk-${{ matrix.run }}"
+          sha256sum "$RUNNER_TEMP"/bin/*
+          bin="$RUNNER_TEMP/bin" mode="${{ matrix.mode }}" out="results/${{ matrix.mode }}-${{ matrix.machine }}"
           mkdir -p "$out"
-          run() { BENCH_PORT=$2 python3 "$B/run.py" disk --kind "${{ matrix.kind }}" --merod "$bin/merod-$1" --bench "$bin/bench" --wasm "$bin/app.wasm" --out "$out/$1-${{ matrix.kind }}.json"; }
-          run base 7600 & first=$!
-          run pr 8600 & second=$!
-          wait "$first"; wait "$second"
+          lscpu | grep 'Model name' | tee "$out/machine.txt"
+          run() { python3 "$B/run.py" "$mode" --merod "$bin/merod-$1" --old-merod "$bin/merod-old" --bench "$bin/bench" --wasm "$bin/app.wasm" --out "$2"; }
+          for side in base pr; do QUICK=1 run "$side" "$RUNNER_TEMP/warm.json"; done
+          if [ "$mode" = snapshots ]; then
+            BENCH_PORT=7600 run base "$out/base.json" & first=$!
+            BENCH_PORT=8600 run pr "$out/pr.json" & second=$!
+            wait "$first"; wait "$second"
+            exit 0
+          fi
+          pairs=5; if [ "$mode" = series ]; then pairs=2; fi
+          for i in $(seq "$pairs"); do
+            if [ $((i % 2)) = 1 ]; then order="base pr"; else order="pr base"; fi
+            for side in $order; do echo "== pair $i, $side"; run "$side" "$out/$side-$i.json"; done
+          done
 
       - name: Upload the reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: results-disk-${{ matrix.kind }}-${{ matrix.run }}
+          name: results-${{ matrix.mode }}-${{ matrix.machine }}
           path: results/
           retention-days: 30
 
   report:
     name: The tables
-    needs: [pairs, disk]
+    needs: [pairs, measure]
     if: always() && needs.pairs.result != 'skipped'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -176,7 +192,8 @@ jobs:
       - name: Judge
         run: |
           set -uo pipefail
-          for what in disk cost oldring; do
+          for what in settled snapshots series cost oldring; do
             printf '\n## %s\n\n' "$what"
-            python3 "$B/compare.py" "$what" results/"$what"-* 2>&1 || echo "no verdict: a run is missing"
+            judge=followup; case "$what" in cost | oldring) judge=compare ;; esac
+            python3 "$B/$judge.py" "$what" results/"$what"-* 2>&1 || echo "no verdict: a run is missing"
           done | tee -a "$GITHUB_STEP_SUMMARY"

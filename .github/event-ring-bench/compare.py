@@ -1,4 +1,6 @@
-"""Judges the event ring's bench. The rules below were committed before the first run.
+"""Judges the event ring's bench. The rules below were committed before the first run, but for
+the old ring's: the branch now trims it a small step per write, on purpose, so "at most 8 MiB
+within 60 calls" became the two marked "round 2", committed before that round ran.
 
     compare.py cost DIR [DIR ...]      DIR holds base-1..5.json, pr-1..5.json and their .vmstat
     compare.py oldring DIR [DIR ...]   the same
@@ -19,8 +21,9 @@ What must not get worse:
   more request errors on the branch than on the base, fails. On one machine only: open, reported.
 - disk: right after the burst, and for the app with about 230 B events at both points, the ring, the
   snapshots and the node's disk not over 5 % larger in at least 2 of the 3 runs.
-- old ring: at most 8 MiB of event data within 60 calls in every run, and with 16 writers in the
-  first 20 s the same limits as cost for calls/s, p99 and CPU per call. The p99 of the first 5 s and
+- old ring: at most 8 MiB of event data after 1,000 calls in every run (round 2); the first 60
+  calls together not over 10 % slower, median of the 5 runs, on two machines (round 2); and with
+  16 writers in the first 20 s the same limits as cost for calls/s, p99 and CPU per call. The p99 of the first 5 s and
   the slowest call are reported, not judged.
 Every figure is printed, also the ones that fail.
 """
@@ -129,22 +132,26 @@ def cost(dirs):
 
 def oldring(dirs):
     machines = [d for d in dirs if kept(d)] or dirs
-    print("\n| calls until at most 8 MiB, ms those calls took, slowest of them | machine by machine, 5 runs each |\n|---|---|")
-    failed = []
+    print("\n| ms of the first 60 calls / slowest of them / MB after 1,000 | machine by machine, 5 runs each |\n|---|---|")
+    failed, first60 = [], {}
     for side in ("base", "pr"):
         cellsOut = []
         for d in machines:
             for i in PAIRS:
                 calls = load(d, side, i)["probe"]
-                done = next((k for k, c in enumerate(calls, 1) if c["ringDataBytes"] <= LIMIT_BYTES), None)
-                took = calls[:done] if done else calls
-                cellsOut.append(f"{done or 'never'} / {sum(c['ms'] for c in took):.0f} / {max(c['ms'] for c in took):.0f}")
-                if side == "pr" and not done:
+                size = load(d, side, i)["after1000"]
+                first60.setdefault((d.name, side), []).append(sum(c["ms"] for c in calls))
+                cellsOut.append(f"{sum(c['ms'] for c in calls):.0f} / {max(c['ms'] for c in calls):.0f} / {size / 1e6:.1f}")
+                if side == "pr" and size > LIMIT_BYTES:
                     failed.append(f"{d.name} run {i}: the ring stayed over 8 MiB")
         print(f"| {side} | {', '.join(cellsOut)} |")
+    slower = [100 * (median(first60[d.name, "pr"]) / median(first60[d.name, "base"]) - 1) for d in machines]
+    print("\nThe first 60 calls together: " + ", ".join(f"{x:+.1f} %" for x in slower) + " by machine.")
+    if sum(x > 10 for x in slower) >= 2:
+        failed.append("the first 60 calls on an old ring")
     sizes = [load(d, "pr", 1)["probe"] for d in machines]
-    print("\nEvent data in the branch's ring after each of the first calls, MB: "
-          + "; ".join(", ".join(f"{c['ringDataBytes'] / 1e6:.1f}" for c in s[:16]) for s in sizes))
+    print("\nEvent data in the branch's ring after every sixth of the first 60 calls, MB: "
+          + "; ".join(", ".join(f"{c['ringDataBytes'] / 1e6:.1f}" for c in s[::6]) for s in sizes))
     bad, opened = table(machines, lambda run: {"old ring, 16 writers": run["load"]},
                         ("callsPerSecond", "p50Ms", "p99Ms", "cpuMsPerCall", "first5sP99Ms", "maxMs"))
     failed += bad + errors(machines, lambda run: [run["load"]])

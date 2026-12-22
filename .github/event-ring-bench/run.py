@@ -14,10 +14,12 @@ suite's launcher), loaded by `request_latency --event-ring`. compare.py says wha
   receipts expire, and 1,200 calls more. The disk, the ring and the snapshots at both points.
 - oldring: two apps' rings of 10,500 events of about 5 kB filled on the last release, every node
   started again on `--merod`, and once the cluster version is 1.0.3: 60 calls one by one on one
-  app, with the ring read after each, and 16 writers for 20 s on the other.
+  app, with the ring read after each, its size again after 1,000, and 16 writers for 20 s on the
+  other.
 
 followup.py says what the three modes after the first run are for:
-- snapshots: `disk`, then 8,000 calls more under callers' keys, so every node snapshots again.
+- snapshots: 12,000 calls without keys, ten minutes until their receipts expire, and 8,000 calls
+  under callers' keys (no receipt holds their events), so every node snapshots after the trim.
 - series: one old ring as in `oldring`, then 16 writers for 24 windows of 5 s.
 - settled: `trims` and `held` with 1 writer, five times each, a minute after the fills.
 """
@@ -133,7 +135,9 @@ def billed(b, app):
 def on_disk(b, app):
     """What each node holds, once its snapshots and compactions settled; the nodes restart."""
     time.sleep(n(75, 3))
-    state = billed(b, app)
+    until = time.time() + n(420, 0)
+    while not (state := billed(b, app)) and time.time() < until:
+        time.sleep(5)
     nodes = [{"total": du(b.c.dir(i)),
               "snapshots": du(b.c.dir(i) / "snapshots") if (b.c.dir(i) / "snapshots").exists() else 0}
              for i in b.c.ids]
@@ -167,11 +171,13 @@ def disk(b):
 
 
 def snapshots(b):
-    out = disk(b)
-    b("write", kind=b.a.kind, writers=16, n=n(8_000, 1_500), keyed="later")
+    b.c.start()
+    b("setup", apps=1, wasm=b.a.wasm)
     app = json.loads((b.dir / "state.json").read_text())["apps"][0]
-    out["after every node's next snapshot"] = on_disk(b, app)
-    return out
+    b("write", kind=b.a.kind, writers=64, n=n(12_000, 2_500))
+    time.sleep(RECEIPT_TTL_S)
+    b("write", kind=b.a.kind, writers=16, n=n(8_000, 1_500), keyed="later")
+    return {"after every node's next snapshot": on_disk(b, app)}
 
 
 def settled(b):
@@ -215,7 +221,9 @@ def upgraded(b, apps):
 
 def oldring(b):
     upgraded(b, apps=2)
-    return {"probe": b("probe", app=0, kind=LARGE, n=n(60, 30))["calls"],
+    probe = b("probe", app=0, kind=LARGE, n=n(60, 30))["calls"]
+    b("write", app=0, kind=LARGE, writers=1, n=n(939, 30))
+    return {"probe": probe, "after1000": b("probe", app=0, kind=LARGE, n=1)["calls"][0]["ringDataBytes"],
             "load": b("write", app=1, kind=LARGE, writers=16, secs=n(20, 3))}
 
 

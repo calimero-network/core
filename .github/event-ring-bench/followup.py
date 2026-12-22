@@ -1,5 +1,10 @@
-"""Three questions the first run left open. It FAILED its rules, and that verdict stays; this was
-committed before the follow-up ran, on the same binaries.
+"""Three questions the first run left open. It FAILED its rules, and that verdict stays.
+
+Round 2 asks them again of the branch that trims a small step per write; the rules below are the
+ones written before the follow-up, and compare.py's are the first run's, unchanged. The figure to
+beat is `settled`, `trims, 1 writers`: a write on a full ring costs about what it did before.
+Two mistakes of the follow-up are corrected: its last calls ran behind live receipts, which held
+the ring over the limit, and it divided by a billing gauge that had not sampled yet.
 
     followup.py snapshots|series|settled DIR [DIR ...]
 
@@ -47,6 +52,8 @@ def snapshots(dirs):
                 print(f"| {when} | {name} | {d.name} | {', '.join(f'{x / 1e6:.2f}' for x in b)} | "
                       f"{', '.join(f'{x / 1e6:.2f}' for x in p)} | {c:+.1f} % |")
         b, p = (list(side.values())[-1] for side in (base, pr))
+        if not (b["billed"] and p["billed"]):
+            continue
         ratio = [sum(x["total"] for x in s["nodes"]) / s["billed"] for s in (b, p)]
         print(f"| last | disk of 3 nodes per billed byte | {d.name} | {ratio[0]:.1f} | {ratio[1]:.1f} | {change(*ratio):+.1f} % |")
     print("\nThe gains are there in every run." if ok else "\nNOT every gain is there in every run.")
