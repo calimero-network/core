@@ -164,6 +164,11 @@ pub struct NodeArgs {
     #[arg(long, env = "MEROD_WRITE_BUFFER_MIB", value_parser = clap::value_parser!(u64).range(1..))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub write_buffer_mib: Option<u64>,
+    /// The most the node database's write-ahead log takes on disk before the memtables it
+    /// covers flush, in MiB [default: 256]. `calimero_db_wal_bytes` shows its use.
+    #[arg(long, env = "MEROD_MAX_WAL_MIB", value_parser = clap::value_parser!(u64).range(1..))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_wal_mib: Option<u64>,
     /// Accounts this node creates per minute [default: 30], a minute's worth at once; past
     /// it a sign-up is refused `429 RATE_LIMITED` with `Retry-After`. Account creation is a
     /// replicated system write, so each node bounds its rate; invited sign-ups count.
@@ -469,6 +474,7 @@ impl NodeArgs {
             snapshot_scale_bytes: self.snapshot_scale_bytes.or(base.snapshot_scale_bytes),
             block_cache_mib: self.block_cache_mib.or(base.block_cache_mib),
             write_buffer_mib: self.write_buffer_mib.or(base.write_buffer_mib),
+            max_wal_mib: self.max_wal_mib.or(base.max_wal_mib),
             sign_ups_per_minute: self.sign_ups_per_minute.or(base.sign_ups_per_minute),
             sealed_handshakes_per_second: self
                 .sealed_handshakes_per_second
@@ -533,17 +539,20 @@ pub fn raft_config(
     }
 }
 
-/// The memory the node's database may use (`--block-cache-mib`, `--write-buffer-mib`): each
-/// left out keeps [`calimero_log::store::MemoryBudget::default`]'s.
+/// What the node's database may use (`--block-cache-mib`, `--write-buffer-mib`,
+/// `--max-wal-mib`): each left out keeps [`calimero_log::store::MemoryBudget::default`]'s.
 pub fn memory_budget(
     block_cache_mib: Option<u64>,
     write_buffer_mib: Option<u64>,
+    max_wal_mib: Option<u64>,
 ) -> calimero_log::store::MemoryBudget {
     let base = calimero_log::store::MemoryBudget::default();
     let bytes = |mib: u64| usize::try_from(mib.saturating_mul(1024 * 1024)).unwrap_or(usize::MAX);
     calimero_log::store::MemoryBudget {
         block_cache_bytes: block_cache_mib.map_or(base.block_cache_bytes, bytes),
         write_buffer_bytes: write_buffer_mib.map_or(base.write_buffer_bytes, bytes),
+        max_wal_bytes: max_wal_mib
+            .map_or(base.max_wal_bytes, |mib| mib.saturating_mul(1024 * 1024)),
     }
 }
 
@@ -651,11 +660,12 @@ mod tests {
 
     #[test]
     fn the_memory_flags_size_the_database_caches() {
-        let default = memory_budget(None, None);
+        let default = memory_budget(None, None, None);
         assert_eq!(default, calimero_log::store::MemoryBudget::default());
-        let set = memory_budget(Some(64), Some(32));
+        let set = memory_budget(Some(64), Some(32), Some(16));
         assert_eq!(set.block_cache_bytes, 64 * 1024 * 1024);
         assert_eq!(set.write_buffer_bytes, 32 * 1024 * 1024);
+        assert_eq!(set.max_wal_bytes, 16 * 1024 * 1024);
     }
 
     #[test]
