@@ -856,3 +856,11 @@ pub fn run_error(run: &serde_json::Value, app: &str) -> serde_json::Value {
         .and_then(|items| items.iter().find(|i| i["app"] == app))
         .map_or(serde_json::Value::Null, |i| i["error"].clone())
 }
+
+/// Cut `g`'s log on its node through `index`, so a replica behind it needs a snapshot.
+pub async fn cut_log<M: calimero_log::Machine>(g: &calimero_log::Group<M>, index: u64) {
+    assert!(g.wait_applied(index, Duration::from_secs(10)).await);
+    let within = Duration::from_secs(30);
+    g.snapshot_through(index, within).await.unwrap();
+    g.purge_log_through(index, within).await.unwrap();
+}

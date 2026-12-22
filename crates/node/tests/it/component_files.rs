@@ -21,7 +21,7 @@ use calimero_identity::testing::SoftAuthenticator;
 use calimero_node::component::blobs::BlobRecord;
 use calimero_node::node::{CallRequest, PeerBlobs, SEGMENT_GRACE};
 use calimero_node::types::Caller;
-use common::{signed_up, stream, typed, wire, Cluster};
+use common::{cut_log, signed_up, stream, typed, wire, Cluster};
 use serde_json::{json, Value};
 
 mod bytes_bodies;
@@ -1403,23 +1403,10 @@ async fn a_snapshot_install_carries_the_marks() {
         .unwrap();
     let id = r.result["id"].as_str().unwrap().to_owned();
     let index = r.index;
-    for _ in 0..300 {
-        let _r = writer
-            .apps()
-            .call(
-                &f.app,
-                "putFile",
-                Some(json!({ "len": "1", "seed": "1" })),
-                None,
-                None,
-                None,
-            )
-            .await
-            .unwrap();
+    for i in [leader, (leader + 2) % 3] {
+        let g = f.node(i).hosted(&f.app).unwrap();
+        cut_log(&g, index).await;
     }
-    let g = f.node(leader).hosted(&f.app).unwrap();
-    g.snapshot_now().await.unwrap();
-    drop(g);
 
     f.c.restart(lagging, |cfg| cfg.raft.snapshot_every = 1_000_000)
         .await;
