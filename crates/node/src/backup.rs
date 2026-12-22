@@ -11,7 +11,7 @@
 //! swapped for another is refused ([`find`]). A restore or founding that names no
 //! backup takes the newest only where nothing contradicts it ([`find_newest`]).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -139,6 +139,7 @@ pub(crate) mod reason {
     pub(crate) const STOPPED: &str = "stopped"; // the group's Raft core is stopped on this node
     pub(crate) const BEHIND: &str = "behind"; // backed up behind what the node had applied
     pub(crate) const UNREADABLE: &str = "unreadable"; // it or its manifest does not open
+    pub(crate) const FILES: &str = "files"; // some of its files' bytes are not in the directory
     pub(crate) const UNCLEAR: &str = "unclear"; // log indexes and times name different files
     pub(crate) const KEY_COPY: &str = "keyCopy"; // the cluster key's copy does not open
 }
@@ -159,11 +160,56 @@ pub struct Checked {
 pub(crate) struct CheckedGroup {
     group: u64,
     found: GroupBackup,
-    /// The newest file and its manifest as they last opened: unchanged, they are not read again.
-    opened: Option<[Option<FileStamp>; 2]>,
+    /// The newest backup as it last opened: while its files are unchanged they are not read again.
+    opened: Option<Opened>,
     /// Its directory when it was last listed, and when that was.
     listed: Option<(Directory, Instant)>,
     seen: Seen,
+    /// When the oldest backup of the subject was written; `None`: one of them does not say.
+    oldest: Option<u64>,
+}
+
+/// What reading a backup whole found.
+#[derive(Clone, Debug)]
+struct Opened {
+    /// The file and its manifest.
+    files: [Option<FileStamp>; 2],
+    /// The segments of the files its state lists.
+    segments: Vec<String>,
+}
+
+impl CheckedGroup {
+    /// The newest backup's segments, once it opened.
+    pub(crate) fn segments(&self) -> Option<&[String]> {
+        self.opened.as_ref().map(|o| o.segments.as_slice())
+    }
+
+    /// Not good after all: some of the newest backup's segments are not in the directory.
+    pub(crate) fn lacks_files(&mut self) {
+        if self.found.good {
+            self.found.good = false;
+            self.found.reason = Some(reason::FILES.to_owned());
+        }
+    }
+
+    /// Drop the segments of `subject` in `dir` that no backup there lists.
+    pub(crate) fn prune_segments(
+        &self,
+        dir: &Path,
+        subject: &str,
+        file_key: &[u8; 32],
+    ) -> eyre::Result<()> {
+        let (Some(segments), Some(newest)) = (self.segments(), self.found.written_at) else {
+            return Ok(());
+        };
+        let listed = segments.iter().map(|h| segment_name(file_key, h)).collect();
+        prune_segments(
+            &dir.join(subject).join(SEGMENTS),
+            &listed,
+            newest,
+            self.oldest,
+        )
+    }
 }
 
 impl CheckedGroup {
@@ -184,7 +230,9 @@ impl CheckedGroup {
     /// Whether the newest file and its manifest opened, and are still as they were then.
     fn still_opens(&self) -> bool {
         let same = |f: &Option<FileStamp>| f.is_some() && *f == f.clone().and_then(|f| stamp(f.0));
-        self.opened.as_ref().is_some_and(|o| o.iter().all(same))
+        self.opened
+            .as_ref()
+            .is_some_and(|o| o.files.iter().all(same))
     }
 }
 
@@ -193,6 +241,8 @@ impl CheckedGroup {
 pub(crate) struct Covered {
     pub(crate) subject: String,
     pub(crate) group: u64,
+    /// Whether it is an app's, so its state may list files.
+    pub(crate) app: bool,
     /// The index of the backup the directory now holds of it.
     pub(crate) index: Option<u64>,
     /// Why that is not a good backup, whatever the files say: one of [`reason`]'s.
@@ -258,6 +308,21 @@ pub const KEYS: &str = "cluster-key";
 /// Where code is kept in a backup directory: every bundle and package the
 /// system state names, by hash, sealed under `code_sealer`'s key.
 pub const CODE: &str = "code";
+
+/// Where the bytes of an app's files are kept, in the app's directory beside its backups: one
+/// file per segment, named by [`segment_name`].
+pub const SEGMENTS: &str = "segments";
+
+/// The segments no longer in the newest backup, each with when that backup was written.
+const UNLISTED: &str = ".unlisted";
+
+/// A kept list of [`UNLISTED`] segments is never larger.
+const MAX_UNLISTED_BYTES: u64 = 64 * 1024 * 1024;
+
+/// A kept segment file is never larger: a segment, sealed.
+const MAX_SEGMENT_FILE_BYTES: u64 = crate::files::SEGMENT_BYTES as u64
+    + (crate::files::SEGMENT_BYTES.div_ceil(crate::files::CHUNK_BYTES) * crate::files::TAG_BYTES)
+        as u64;
 
 /// A kept cluster key file is never larger: magic, nonce, the key and a tag.
 pub const MAX_KEY_FILE_BYTES: u64 = 4096;
@@ -392,12 +457,100 @@ pub fn keep_code(
     #[cfg(feature = "testing")]
     crate::testing::backup_file_write(dir);
     std::fs::create_dir_all(&path)?;
-    let tmp = path.join(format!(".{hash}.tmp"));
-    std::fs::write(&tmp, code_sealer(cluster_key).seal(hash.as_bytes(), bytes)?)?;
-    std::fs::File::open(&tmp)?.sync_all()?;
-    std::fs::rename(&tmp, path.join(hash))?;
-    sync_dir(&path)?;
+    put_file(
+        &path,
+        hash,
+        &code_sealer(cluster_key).seal(hash.as_bytes(), bytes)?,
+    )?;
     Ok(true)
+}
+
+/// Write `name` in `dir` whole or not at all: under a temporary name, made durable, then renamed.
+fn put_file(dir: &Path, name: &str, bytes: &[u8]) -> eyre::Result<()> {
+    let tmp = dir.join(format!(".{name}.tmp"));
+    std::fs::write(&tmp, bytes)?;
+    std::fs::File::open(&tmp)?.sync_all()?;
+    std::fs::rename(&tmp, dir.join(name))?;
+    sync_dir(dir)
+}
+
+/// The name segment `hash` of an app's files is kept under: a MAC, not the hash, which would tell
+/// whoever holds the directory that the app holds a file they know.
+#[must_use]
+pub fn segment_name(file_key: &[u8; 32], hash: &str) -> String {
+    hex::encode(tag(
+        file_key,
+        format!("calimero.backup.segment-name.v1|{hash}"),
+    ))
+}
+
+/// The names of the segments kept for `app_id` in `dir`.
+pub(crate) fn kept_segments(dir: &Path, app_id: &str) -> HashSet<String> {
+    names(&dir.join(app_id).join(SEGMENTS)).collect()
+}
+
+/// Keep segment `hash` of `app_id`'s files in `dir`, sealed under a key derived from the app's
+/// file key, as on the recovery disk: the same bytes on every node.
+pub(crate) fn keep_segment(
+    dir: &Path,
+    app_id: &str,
+    file_key: &[u8; 32],
+    hash: &str,
+    bytes: &[u8],
+) -> eyre::Result<()> {
+    let at = dir.join(app_id).join(SEGMENTS);
+    std::fs::create_dir_all(&at)?;
+    let sealed = crate::node::recovery_disk::seal_segment(file_key, hash, bytes)?;
+    put_file(&at, &segment_name(file_key, hash), &sealed)
+}
+
+/// Segment `hash` as [`keep_segment`] kept it in the app directory `app_dir`; `None`: it is not
+/// there, or is not that segment.
+pub(crate) fn kept_segment(app_dir: &Path, file_key: &[u8; 32], hash: &str) -> Option<Vec<u8>> {
+    let path = app_dir.join(SEGMENTS).join(segment_name(file_key, hash));
+    let sealed = read_at_most(&path, MAX_SEGMENT_FILE_BYTES).ok()??;
+    crate::node::recovery_disk::open_segment(file_key, hash, &sealed)
+}
+
+/// Delete the segments in `at` that the newest backup does not list (`listed`) once every backup
+/// that may list them is gone: a segment is noted with `newest`, when the first backup without it
+/// was written, and goes when the `oldest` left was written after that.
+fn prune_segments(
+    at: &Path,
+    listed: &HashSet<String>,
+    newest: u64,
+    oldest: Option<u64>,
+) -> eyre::Result<()> {
+    let noted = at.join(UNLISTED);
+    let before: BTreeMap<String, u64> = read_at_most(&noted, MAX_UNLISTED_BYTES)
+        .ok()
+        .flatten()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    let mut now = BTreeMap::new();
+    for name in names(at) {
+        if name.starts_with('.') || listed.contains(&name) {
+            continue;
+        }
+        let since = before.get(&name).copied().unwrap_or(newest);
+        if oldest.is_some_and(|o| o > since) {
+            std::fs::remove_file(at.join(&name))?;
+        } else {
+            let _none = now.insert(name, since);
+        }
+    }
+    if now != before {
+        put_file(at, UNLISTED, &serde_json::to_vec(&now)?)?;
+    }
+    Ok(())
+}
+
+/// The names in `dir`, none when it is not there.
+fn names(dir: &Path) -> impl Iterator<Item = String> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
 }
 
 /// Make the names in `dir` (a file renamed or written into it) durable: a
@@ -736,7 +889,8 @@ impl std::fmt::Display for Candidate {
 /// when a cluster is founded again, and a node that was behind writes an older state later, so
 /// where the two disagree neither is taken. Nor is any while a file at a higher index has no
 /// manifest that opens. A manifest counts without its file: there was a backup. `seen` is what the
-/// manifests that opened before said; answers it as it is now.
+/// manifests that opened before said; answers it as it is now, and when the oldest backup of any
+/// group was written (`None`: one does not say).
 ///
 /// # Errors
 /// [`BackupError::NotFound`] only where the directory is not there, or lists no backup of the
@@ -748,35 +902,34 @@ fn newest(
     subject: &str,
     group: Option<u64>,
     seen: &Seen,
-) -> (Seen, Result<Candidate, BackupError>) {
+) -> (Seen, Option<u64>, Result<Candidate, BackupError>) {
     let at = dir.join(subject);
     let mut now = Seen::new();
+    let mut oldest = Some(u64::MAX);
     let mut good: Vec<Candidate> = Vec::new();
     let mut unread: Option<(u64, String, String)> = None;
     let names = match backup_names(&at) {
         Ok(names) => names,
         Err(e) => {
             let e = bad(subject, format_args!("the directory does not list: {e}"));
-            return (now, Err(e));
+            return (now, None, Err(e));
         }
     };
     for name in names {
         let Some((index, of, _id)) = parse_name(&name) else {
             continue;
         };
-        if group.is_some_and(|g| g != of) {
-            continue;
-        }
         let stamp = stamp(manifest_path(&at, &name)).map(|s| {
             let mut h = DefaultHasher::new();
             s.hash(&mut h);
             h.finish()
         });
         let known = stamp.and_then(|s| seen.get(&s).copied());
+        let wanted = group.is_none_or(|g| g == of);
         let written_at = match known {
             Some(w) => Ok(w),
             None => match read_manifest(&at, cluster_key, subject, &name) {
-                Err(e @ BackupError::UnknownFormat { .. }) => return (now, Err(e)),
+                Err(e @ BackupError::UnknownFormat { .. }) if wanted => return (now, None, Err(e)),
                 Ok(Some(m)) => Ok(m.written_at),
                 Ok(None) => Err(format!(
                     "{subject}/{name}: it has no manifest, so nothing proves which index it is \
@@ -785,17 +938,19 @@ fn newest(
                 Err(e) => Err(e.to_string()),
             },
         };
+        if let (Some(s), Ok(w)) = (stamp, &written_at) {
+            let _none = now.insert(s, *w);
+        }
+        oldest = oldest.zip(written_at.as_ref().ok()).map(|(o, w)| o.min(*w));
+        if !wanted {
+            continue;
+        }
         match written_at {
-            Ok(written_at) => {
-                if let Some(s) = stamp {
-                    let _none = now.insert(s, written_at);
-                }
-                good.push(Candidate {
-                    written_at,
-                    index,
-                    name,
-                });
-            }
+            Ok(written_at) => good.push(Candidate {
+                written_at,
+                index,
+                name,
+            }),
             Err(why) => unread = unread.max(Some((index, name, why))),
         }
     }
@@ -803,6 +958,7 @@ fn newest(
     if let Some((_, _, why)) = unread.filter(|(i, ..)| highest.is_none_or(|h| *i > h.index)) {
         return (
             now,
+            oldest,
             Err(BackupError::Bad(format!(
                 "the backup at the highest log index is not good: {why}; or move it out of the \
                  directory"
@@ -819,7 +975,7 @@ fn newest(
         }),
         Some((latest, _)) => Ok(latest.clone()),
     };
-    (now, found)
+    (now, oldest, found)
 }
 
 /// The names of the backup files `at` holds, or held: a manifest left without its file counts.
@@ -858,7 +1014,7 @@ pub fn find_newest(
     subject: &str,
     group: Option<u64>,
 ) -> Result<Found, BackupError> {
-    let (_seen, newest) = newest(dir, cluster_key, subject, group, &Seen::new());
+    let (_seen, _oldest, newest) = newest(dir, cluster_key, subject, group, &Seen::new());
     let misnamed = backup_names(&dir.join(subject))
         .unwrap_or_default()
         .iter()
@@ -902,7 +1058,7 @@ pub(crate) fn check_newest(
             .judge(covered.fault.or(elsewhere.then_some(reason::UNCLEAR)));
     }
     let none = Seen::new();
-    let (seen, newest) = newest(
+    let (seen, oldest, newest) = newest(
         dir,
         cluster_key,
         subject,
@@ -923,9 +1079,14 @@ pub(crate) fn check_newest(
         Ok(c) => {
             let at = dir.join(subject);
             let files = [stamp(at.join(&c.name)), stamp(manifest_path(&at, &c.name))];
-            let opens = last.is_some_and(|l| l.opened.as_ref() == Some(&files))
-                || opens_whole(&at, cluster_key, subject, &c.name).unwrap_or(false);
-            opened = opens.then_some(files);
+            let segments = match last.and_then(|l| l.opened.as_ref()) {
+                Some(before) if before.files == files => Some(before.segments.clone()),
+                _ => opens_whole(&at, cluster_key, subject, &c.name, covered.app)
+                    .ok()
+                    .flatten(),
+            };
+            let opens = segments.is_some();
+            opened = segments.map(|segments| Opened { files, segments });
             let wrong = if !opens {
                 Some(reason::UNREADABLE)
             } else if covered.index.is_some_and(|i| i != c.index) {
@@ -947,6 +1108,7 @@ pub(crate) fn check_newest(
         opened,
         listed,
         seen,
+        oldest,
     };
     checked.judge(covered.fault.or(wrong))
 }
@@ -974,25 +1136,47 @@ impl Directory {
     }
 }
 
-/// Whether backup `name` in `app_dir` is the file its manifest names and every frame of it opens,
-/// read once from the disk.
+/// The segments backup `name` in `app_dir` lists, if it is the file its manifest names and every
+/// frame of it opens.
 fn opens_whole(
     app_dir: &Path,
     cluster_key: &[u8; 32],
     app_id: &str,
     name: &str,
-) -> eyre::Result<bool> {
+    app: bool,
+) -> eyre::Result<Option<Vec<String>>> {
     let Some(m) = read_manifest(app_dir, cluster_key, app_id, name)? else {
-        return Ok(false);
+        return Ok(None);
     };
+    let path = app_dir.join(name);
+    let (segments, sha256) = listed_segments(cluster_key, m.group, &m.snapshot_id, &path, app)?;
+    Ok((sha256 == m.sha256).then_some(segments))
+}
+
+/// Read the snapshot file at `path` whole, once: the segments of the files its state lists, none
+/// for a group that is not an app's, and the file's SHA-256, hex.
+///
+/// # Errors
+/// A frame, a row or a file's record does not open.
+pub(crate) fn listed_segments(
+    cluster_key: &[u8; 32],
+    group: u64,
+    snapshot_id: &str,
+    path: &Path,
+    app: bool,
+) -> eyre::Result<(Vec<String>, String)> {
+    let mut all = HashSet::new();
     let mut file = Hashed {
-        file: std::fs::File::open(app_dir.join(name))?,
+        file: std::fs::File::open(path)?,
         read: ring::digest::Context::new(&ring::digest::SHA256),
     };
-    calimero_log::read_snapshot(cluster_key, m.group, &m.snapshot_id, &mut file, |_, _| {
+    calimero_log::read_snapshot_rows(cluster_key, group, snapshot_id, &mut file, |row| {
+        if app {
+            all.extend(crate::node::recovery_disk::segments_of_row(&row)?);
+        }
         Ok(())
     })?;
-    Ok(hex::encode(file.read.finish()) == m.sha256)
+    Ok((all.into_iter().collect(), hex::encode(file.read.finish())))
 }
 
 /// A file, and the digest of what was read of it.
@@ -1178,12 +1362,8 @@ pub fn write(
     crate::testing::backup_file_write(dir);
     std::fs::File::open(&tmp)?.sync_all()?;
     manifest.sha256 = file_sha256(&tmp)?;
-    let manifest_path = manifest_path(&path, &name);
-    std::fs::write(
-        &manifest_path,
-        seal_manifest(cluster_key, &name, &manifest)?,
-    )?;
-    std::fs::File::open(&manifest_path)?.sync_all()?;
+    let sealed = seal_manifest(cluster_key, &name, &manifest)?;
+    put_file(&path, &format!("{name}{MANIFEST_SUFFIX}"), &sealed)?;
     std::fs::rename(&tmp, &out)?;
     sync_dir(&path)?;
     Ok(true)
@@ -1376,6 +1556,92 @@ mod tests {
     }
 
     #[test]
+    fn a_kept_segment_opens_only_as_that_segment_and_its_name_is_not_its_hash() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = file_key(&[7; 32], "app");
+        let bytes = b"the bytes of a file".to_vec();
+        let hash = hex::encode(ring::digest::digest(&ring::digest::SHA256, &bytes));
+        keep_segment(dir.path(), "app", &key, &hash, &bytes).unwrap();
+        let name = segment_name(&key, &hash);
+        assert_eq!(kept_segments(dir.path(), "app"), [name.clone()].into());
+        assert_ne!(name, hash);
+        assert_ne!(name, segment_name(&file_key(&[7; 32], "other"), &hash));
+        // Known answer: every node of every release must find it under this name.
+        assert_eq!(
+            segment_name(&[7; 32], "00ff"),
+            "bc8db88357d634277ba61a3d0a949c421f251563137a1f2cb4dfb23a626bdd6b"
+        );
+
+        let at = dir.path().join("app");
+        assert_eq!(kept_segment(&at, &key, &hash).unwrap(), bytes);
+        let file = at.join(SEGMENTS).join(&name);
+        let mut sealed = std::fs::read(&file).unwrap();
+        assert!(!sealed.windows(5).any(|w| w == b"bytes"), "sealed on disk");
+        keep_segment(dir.path(), "app", &key, &hash, &bytes).unwrap();
+        assert_eq!(
+            std::fs::read(&file).unwrap(),
+            sealed,
+            "the same on every node"
+        );
+        sealed[3] ^= 1;
+        std::fs::write(&file, &sealed).unwrap();
+        assert_eq!(kept_segment(&at, &key, &hash), None, "altered");
+        assert_eq!(kept_segment(&at, &key, "00ff"), None, "not there");
+    }
+
+    #[test]
+    fn the_largest_segment_fits_its_limit() {
+        let bytes = vec![0; crate::files::SEGMENT_BYTES];
+        let sealed = crate::node::recovery_disk::seal_segment(&[7; 32], "00ff", &bytes).unwrap();
+        assert_eq!(sealed.len() as u64, MAX_SEGMENT_FILE_BYTES);
+    }
+
+    #[test]
+    fn a_segment_goes_once_no_kept_backup_may_list_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = dir.path();
+        for name in ["kept", "dropped"] {
+            std::fs::write(at.join(name), b"x").unwrap();
+        }
+        let left = || {
+            let mut left: Vec<String> = names(at).filter(|n| !n.starts_with('.')).collect();
+            left.sort();
+            left
+        };
+        let listed: HashSet<String> = ["kept".to_owned()].into();
+        // The backup written at 200 is the first without it; the one at 100 lists it.
+        prune_segments(at, &listed, 200, Some(100)).unwrap();
+        assert_eq!(left(), ["dropped", "kept"]);
+        // Later passes still count from the first backup without it.
+        prune_segments(at, &listed, 300, Some(200)).unwrap();
+        assert_eq!(left(), ["dropped", "kept"]);
+        // One backup does not say when it was written: nothing goes.
+        prune_segments(at, &listed, 400, None).unwrap();
+        assert_eq!(left(), ["dropped", "kept"]);
+        prune_segments(at, &listed, 400, Some(201)).unwrap();
+        assert_eq!(left(), ["kept"]);
+
+        // Listed again meanwhile, it counts from anew.
+        std::fs::write(at.join("back"), b"x").unwrap();
+        prune_segments(at, &listed, 500, Some(500)).unwrap();
+        let both: HashSet<String> = ["kept".to_owned(), "back".to_owned()].into();
+        prune_segments(at, &both, 600, Some(500)).unwrap();
+        prune_segments(at, &listed, 700, Some(600)).unwrap();
+        assert_eq!(left(), ["back", "kept"]);
+    }
+
+    #[test]
+    fn the_oldest_backup_counts_every_group_of_the_app() {
+        let dir = tempfile::tempdir().unwrap();
+        let _old = add_backup(dir.path(), "app", 50, 2, 100);
+        let _new = add_backup(dir.path(), "app", 9, 3, 500);
+        let oldest = || newest(dir.path(), &[7; 32], "app", Some(3), &Seen::new()).1;
+        assert_eq!(oldest(), Some(100));
+        std::fs::write(dir.path().join("app").join(file_name(1, 2, "1-1-a")), b"x").unwrap();
+        assert_eq!(oldest(), None);
+    }
+
+    #[test]
     fn a_file_over_its_limit_is_not_read_whole() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("f");
@@ -1505,6 +1771,7 @@ mod tests {
         let covered = Covered {
             subject: "app".into(),
             group: 3,
+            app: true,
             index: Some(9),
             fault: None,
         };

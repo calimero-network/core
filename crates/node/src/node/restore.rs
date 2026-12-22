@@ -864,27 +864,21 @@ impl Node {
     }
 
     /// Before a restore from `found` is logged: put every segment the backup's files list
-    /// into this node's store, from here or from the nodes hosting the app's current group,
+    /// into this node's store: from here, from beside the backup, or from the nodes hosting the app's
+    /// current group,
     /// which serve a segment only while a group they host lists it. Refused
     /// `409 RECOVERY_SEGMENTS_MISSING`, before anything changes, while one is not to be had:
     /// the seed could not hand it to the other replicas, and the restore would stop with the
     /// app answering `409 APP_RESTORING`.
-    pub(crate) async fn fetch_backup_segments(&self, found: &Found) -> Result<(), ApiError> {
-        use crate::node::recovery_disk::segments_of_row;
+    pub(crate) async fn fetch_backup_segments(
+        &self,
+        app_id: &str,
+        found: &Found,
+    ) -> Result<(), ApiError> {
         let key = self.cluster_key;
-        let segments = super::off_workers(|| {
-            let mut all = BTreeSet::new();
-            calimero_log::read_snapshot_rows(
-                &key,
-                found.group,
-                &found.snapshot_id,
-                &found.path,
-                |row| {
-                    all.extend(segments_of_row(&row)?);
-                    Ok(())
-                },
-            )
-            .map(|()| all)
+        let (segments, _sha256) = super::off_workers(|| {
+            let (group, id) = (found.group, &found.snapshot_id);
+            crate::backup::listed_segments(&key, group, id, &found.path, true)
         })
         .map_err(|e| {
             ApiError::bad_request(
@@ -892,13 +886,20 @@ impl Node {
                 &format!("the backup's files do not read: {e:#}"),
             )
         })?;
+        let file_key = crate::backup::file_key(&key, app_id);
+        let app_dir = found.path.parent().unwrap_or(std::path::Path::new(""));
         let peers = self.other_nodes();
         let mut missing = 0_usize;
         for hash in &segments {
             if super::off_workers(|| self.engine.get_segment(hash).ok().flatten().is_some()) {
                 continue;
             }
-            if self.segment_from(hash, &peers).await.is_err() {
+            let kept = super::off_workers(|| crate::backup::kept_segment(app_dir, &file_key, hash));
+            let stored = match kept {
+                Some(bytes) => self.keep_segment(hash, bytes).await,
+                None => self.segment_from(hash, &peers).await,
+            };
+            if stored.is_err() {
                 missing += 1;
             }
         }
@@ -907,8 +908,8 @@ impl Node {
                 409,
                 "RECOVERY_SEGMENTS_MISSING",
                 &format!(
-                    "{missing} of the {} segment(s) of the backup's files are on no node that \
-                     serves them: the restore could not hand them to the app's replicas",
+                    "{missing} of the {} segment(s) of the backup's files are neither beside the \
+                     backup nor on a node that serves them: the restore could not hand them to the app's replicas",
                     segments.len()
                 ),
             ));

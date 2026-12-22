@@ -316,12 +316,34 @@ and only while the key copy is: without it no new node could open the backup. Th
 system group, a session group or an organization's group is also brought up to its
 leader first, and is `behind` when none answered: the copy may be an old one.
 Otherwise `reason` says why: `failed`, `stopped` (the group's Raft core is stopped
-on this node), `behind`, `unreadable`, `unclear` (below) or `keyCopy`. `good` does
-not cover the contents of an app's files, which no backup holds, or code already
-in `code/`. A group that is idle is not written again, so its backup is current
+on this node), `behind`, `unreadable`, `files` (some bytes of the app's files are
+not in the directory yet), `unclear` (below) or `keyCopy`. `good` does not read again
+the segments and the code kept there before. A group that is idle is not written again, so its backup is current
 while its `index` is what the group applied, however old `writtenAt` is. Each
 node reports its own directory and the groups it leads, so read every node, and
 take a group no node reports as not backed up.
+
+**The bytes of an app's files** are kept beside its backups, one file per segment:
+`{dir}/{app}/segments/{name}` (`backup::keep_segment`). The state names a file's
+segments; the pass, once every group is backed up, copies the ones the newest backup
+lists and the directory lacks, sealed under a key derived from the app's file key and
+the segment's hash, for at most `SEGMENT_COPY_PER_PASS` (20 seconds), each app in turn.
+The name is a MAC of the segment's hash under the app's file key, so it does not tell
+that an app holds a known file; the sizes and how many there are show. A segment the
+newest backup no longer lists stays until every backup written before that one is gone
+from the directory (`.unlisted` notes since when).
+
+**What copies the directory elsewhere** may rely on this, without reading a file:
+
+- A name ending in `.tmp` is being written. Every other file is whole: it is written
+  under such a name, synced and renamed.
+- `X.snap.manifest` is final once `X.snap` is there. A crash between the two leaves a
+  manifest alone, which a later pass may write again.
+- No other file is changed after that. Names starting with `.` are the node's own notes:
+  not part of a backup.
+- `cluster-key/` and `code/` files are sealed with a fresh nonce, so two nodes' files of
+  one name differ, and either serves. A segment is the same bytes on every node.
+- The node deletes segments only, as above, and nothing else in the directory.
 
 **The newest backup** is the one whose manifest says it was written last, as long
 as no other is at a higher log index (`backup::find_newest`). Neither says it

@@ -207,13 +207,19 @@ backup --all` backs up every group the node holds, leader or not.
   groups` for the rest: `failed` (the disk is full, say), `stopped` or `behind` ask
   for a look at the node's log (`behind` is also a group whose leader did not answer,
   as on the survivors of a lost majority), `unreadable` for moving the damaged file away, and
-  `unclear` for moving older backups away. It reads the node's own directory, not
-  where you copied it, and does not cover the contents of apps' files (no backup
-  holds them) or code damaged in `code/`. It tells of the last pass only: after `ops backup
+  `unclear` for moving older backups away. `files` means some bytes of the app's
+  files are not in the directory yet: a pass copies them for 20 seconds at most, so
+  an app with many takes several passes. It reads the node's own directory, not
+  where you copied it, and does not read again the file contents in `segments/` or
+  the code in `code/` it wrote before. It tells of the last pass only: after `ops backup
   --all` on a survivor, read that command's answer, or the status within a minute, before the
   next pass, which covers only the groups the node leads, replaces it. A key copy that
   is not good is never overwritten: move `cluster-key/{release}` away and the
   next backup writes a new one.
+- An app's directory holds the bytes of its files too, sealed, in `segments/`: copy
+  it with the backups, and delete from a copy only what the node's own directory no
+  longer holds. The node drops a segment once no backup left in its directory may
+  need it, so delete old backups (`.snap` and `.manifest`) and leave `segments/` to it.
 - Copy them off the machine; the directory stands in for object storage.
 
 ### Schedule, RPO and RTO
@@ -276,11 +282,10 @@ If a move of the app is unfinished (`moving` in `meroctl ops placement`), [end i
    state runs is still installed (`409 BUNDLE_GONE`: install that release
    again), and every node runs this release (`409 UPGRADE_PENDING`).
 
-4. The node puts every segment the backup's files list in its own store,
-   from the nodes hosting the app now, so any node that holds the backup can
+4. The node puts every segment the backup's files list in its own store, from
+   `segments/` beside the backup, else from the nodes hosting the app now, so any node that holds the backup can
    take the restore, a replica of the app or not (`409
-   RECOVERY_SEGMENTS_MISSING`, before anything changes, while one is on no
-   node that serves it).
+   RECOVERY_SEGMENTS_MISSING`, before anything changes, while one is in neither).
 
 5. The app moves to a new group: the node seeds it from the backup alone,
    then adds the app's other replicas, which copy the restored state, and

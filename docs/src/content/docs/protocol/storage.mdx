@@ -362,7 +362,8 @@ Operator-signed (`<app> / __restore_app / { backup, sha256 }`, and for a pinned 
 (`backup::find`, `Found::check_release`, the bundle the backup's head names still installed,
 `require_current_release`).
 Before it is logged, the receiving node fetches every segment the backup's files list
-(`Node::fetch_backup_segments`) from the nodes hosting the app's current group, which serve a
+(`Node::fetch_backup_segments`) from `segments/` beside the backup (`backup::kept_segment`), else
+from the nodes hosting the app's current group, which serve a
 segment only while a group they host lists it: after, none does but the seed's, which a node
 that held no replica of the app would otherwise lack (`409 RECOVERY_SEGMENTS_MISSING` while one
 is not to be had).

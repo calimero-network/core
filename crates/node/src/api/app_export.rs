@@ -595,7 +595,7 @@ fn collect(snapshot: &Snapshot<'_>, dir: &FsPath, limits: &BuildLimits) -> eyre:
         snapshot.key,
         snapshot.group,
         snapshot.id,
-        snapshot.file,
+        std::fs::File::open(snapshot.file)?,
         |row| {
             match classify(&row)? {
                 Row::Skip => return Ok(()),
