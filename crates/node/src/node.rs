@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::Duration;
 
 use calimero_log::{
-    BoxFuture, Engine, Group, GroupId, NodeId, RpcRequest, RpcResponse, Transport, WriteError,
+    BoxFuture, Engine, Group, GroupId, NodeId, RpcRequest, RpcResponse, SnapshotLease, Transport,
+    WriteError,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -7228,14 +7229,15 @@ impl Node {
     }
 
     /// Group `g`'s snapshot file, first brought up to what this node has
-    /// applied (waiting up to 5 s for it): `(index, snapshot id, path)`, or
-    /// `None` while it has none.
+    /// applied (waiting up to 5 s for it): `(index, snapshot id, file)`, or
+    /// `None` while it has none. The file stays while its lease is held.
     pub(crate) async fn fresh_snapshot<M: calimero_log::Machine>(
         &self,
         g: &Group<M>,
-    ) -> eyre::Result<Option<(u64, String, PathBuf)>> {
+    ) -> eyre::Result<Option<(u64, String, SnapshotLease)>> {
         let applied = g.applied();
-        let fresh = |s: &Option<(u64, String, PathBuf)>| s.as_ref().is_some_and(|s| s.0 >= applied);
+        let fresh =
+            |s: &Option<(u64, String, SnapshotLease)>| s.as_ref().is_some_and(|s| s.0 >= applied);
         let mut snap = self.engine.snapshot_file(g.id())?;
         if !fresh(&snap) {
             g.snapshot_now().await?;
