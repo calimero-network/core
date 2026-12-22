@@ -505,6 +505,15 @@ pub fn files_of(dir: &Path, prefix: &str) -> EyreResult<Vec<PathBuf>> {
     Ok(out)
 }
 
+/// The log index of the newest recovery file of one subject (`prefix`, a [`file_name`] up to
+/// its index).
+pub fn newest_index(dir: &Path, prefix: &str) -> EyreResult<Option<u64>> {
+    let newest = files_of(dir, prefix)?.pop();
+    let name = newest.as_ref().and_then(|p| p.file_name()?.to_str());
+    let index = name.and_then(|n| n.strip_prefix(prefix)?.split('.').next());
+    Ok(index.and_then(|i| i.parse().ok()))
+}
+
 /// Keep the newest [`KEEP`] files of one subject; answers how many went.
 pub fn prune(dir: &Path, prefix: &str) -> EyreResult<usize> {
     let files = files_of(dir, prefix)?;

@@ -235,11 +235,12 @@ impl Node {
                 };
                 let at = disk::holder_dir(&dir, &holder);
                 tried_at = Some(at.clone());
-                let (index, snapshot_id, file) = self.fresh_snapshot(&g).await?;
+                // Before a file is sealed for it: a follower keeps none.
                 let prefix = format!("app-{app_id}.");
-                if !disk::files_of(&at, &format!("{prefix}{index:020}."))?.is_empty() {
+                if disk::newest_index(&at, &prefix)?.is_some_and(|at| at >= g.applied()) {
                     return Ok(());
                 }
+                let (index, snapshot_id, file) = self.fresh_snapshot(&g).await?;
                 let mut subject = self.recovery_subject(Kind::App, &holder);
                 subject.app = Some(app_id.clone());
                 subject.group = g.id();
