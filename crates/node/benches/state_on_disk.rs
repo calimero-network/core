@@ -18,7 +18,10 @@
 //! `--urls URL,URL,...` writes the same rounds to a running cluster instead (started with
 //! `--dev`), through a client that follows the app's leader, prints `app ID` once it is
 //! created, and writes each round's writes per second, p50 / p99 and value bytes to `--out`;
-//! whoever started the nodes measures their disk and CPU.
+//! whoever started the nodes measures their disk and CPU. It waits for a line on stdin after
+//! `app ID` with `--wait`, so whoever started it can move the app first. With `--fill-mb N` it
+//! writes N MB of values instead of the rounds, prints `raising`, writes on until a line comes on
+//! stdin, then once more, and reports the writes `before`, `during` and `after`.
 //!
 //! With `--expire-wait-secs` past the node's idempotency keys' ten minutes
 //! (`calimero_node::idempotency::NODE_KEY_TTL_MS`), it then writes a few keys again, so apply
@@ -209,7 +212,19 @@ async fn write_all(
     kind: Arc<str>,
     round: usize,
 ) -> Written {
-    let next = Arc::new(AtomicUsize::new(0));
+    write_from(client, app, 0, keys, kind, round).await
+}
+
+/// Writes the `keys` keys from `first` on.
+async fn write_from(
+    client: Arc<calimero_client::Client>,
+    app: &str,
+    first: usize,
+    keys: usize,
+    kind: Arc<str>,
+    round: usize,
+) -> Written {
+    let next = Arc::new(AtomicUsize::new(first));
     let value_bytes = Arc::new(AtomicUsize::new(0));
     let errors = Arc::new(AtomicUsize::new(0));
     let start = Instant::now();
@@ -228,7 +243,7 @@ async fn write_all(
             let mut times = Vec::new();
             loop {
                 let i = next.fetch_add(1, Ordering::Relaxed);
-                if i >= keys {
+                if i >= first + keys {
                     break;
                 }
                 // A new record of the same kind each round: the billed size stays about put.
@@ -290,7 +305,15 @@ struct Written {
 }
 
 /// The rounds against a running cluster (`--urls`).
-async fn against(urls: &[String], keys: usize, kind: Arc<str>, rewrites: usize, out: &str) {
+async fn against(
+    urls: &[String],
+    keys: usize,
+    kind: Arc<str>,
+    rewrites: usize,
+    wait: bool,
+    fill_mb: usize,
+    out: &str,
+) {
     let policy = calimero_client::Policy {
         allow_mock: true,
         ..calimero_client::Policy::default()
@@ -307,10 +330,18 @@ async fn against(urls: &[String], keys: usize, kind: Arc<str>, rewrites: usize, 
         .unwrap()
         .app_id;
     println!("app {app}");
+    if wait {
+        let _line = std::io::stdin().read_line(&mut String::new()).unwrap();
+    }
     let client = Arc::new(client);
     // Unmeasured: the component's first compile, the leader's address, the sessions.
     let _ = write_all(Arc::clone(&client), &app, 500, Arc::clone(&kind), 9).await;
     println!("measuring");
+    if fill_mb > 0 {
+        let report = raised(client, &app, kind, fill_mb).await;
+        std::fs::write(out, report.to_string()).unwrap();
+        return;
+    }
     let mut rounds = Vec::new();
     for r in 0..=rewrites {
         let w = write_all(Arc::clone(&client), &app, keys, Arc::clone(&kind), r).await;
@@ -322,6 +353,61 @@ async fn against(urls: &[String], keys: usize, kind: Arc<str>, rewrites: usize, 
         }));
     }
     std::fs::write(out, json!({ "app": app, "rounds": rounds }).to_string()).unwrap();
+}
+
+/// Fills the app with `fill_mb` MB of values, then writes before, during and after whatever is
+/// done to it between `raising` and the next line on stdin.
+async fn raised(
+    client: Arc<calimero_client::Client>,
+    app: &str,
+    kind: Arc<str>,
+    fill_mb: usize,
+) -> Value {
+    const CHUNK: usize = 2_000;
+    let write = |round| write_all(Arc::clone(&client), app, CHUNK, Arc::clone(&kind), round);
+    let figures = |chunks: &[Written]| {
+        let mut times: Vec<Duration> = chunks.iter().flat_map(|w| w.times.clone()).collect();
+        times.sort();
+        let pct =
+            |p: f64| times[((times.len() - 1) as f64 * p).round() as usize].as_secs_f64() * 1e3;
+        let secs: f64 = chunks.iter().map(|w| w.secs).sum();
+        json!({
+            "writes": times.len(), "writesPerSecond": times.len() as f64 / secs, "p50Ms": pct(0.5),
+            "p99Ms": pct(0.99), "maxMs": pct(1.0),
+            "errors": chunks.iter().map(|w| w.errors).sum::<usize>(),
+        })
+    };
+    let mut filled = 0;
+    let mut first = 0;
+    while filled < fill_mb * 1_000_000 {
+        let w = write_from(Arc::clone(&client), app, first, CHUNK, Arc::clone(&kind), 0).await;
+        assert_eq!(w.errors, 0, "a write failed while filling");
+        filled += w.value_bytes;
+        first += CHUNK;
+    }
+    let mut before = Vec::new();
+    for round in 1..=3 {
+        before.push(write(round).await);
+    }
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let told = Arc::clone(&done);
+    let _reader = std::thread::spawn(move || {
+        let _line = std::io::stdin().read_line(&mut String::new()).unwrap();
+        told.store(true, Ordering::Relaxed);
+    });
+    println!("raising");
+    let mut during = Vec::new();
+    while during.is_empty() || !done.load(Ordering::Relaxed) {
+        during.push(write(4 + during.len()).await);
+    }
+    let mut after = Vec::new();
+    for round in 1..=3 {
+        after.push(write(1_000 + round).await);
+    }
+    json!({
+        "app": app, "filledBytes": filled, "keys": first,
+        "before": figures(&before), "during": figures(&during), "after": figures(&after),
+    })
 }
 
 #[tokio::main(flavor = "multi_thread")]
@@ -348,7 +434,10 @@ async fn main() {
     let urls = arg("--urls", "");
     if !urls.is_empty() {
         let urls: Vec<String> = urls.split(',').map(str::to_owned).collect();
-        against(&urls, keys, kind, rewrites, &out.expect("--out")).await;
+        let wait = args.iter().any(|a| a == "--wait");
+        let fill_mb = arg("--fill-mb", "0").parse().unwrap();
+        let out = out.expect("--out");
+        against(&urls, keys, kind, rewrites, wait, fill_mb, &out).await;
         return;
     }
 

@@ -11,10 +11,8 @@ of `base` and of every ARM. The rule, written before the first run, is the share
   higher (p99), with at least 4 of the 5 pairs that way.
 - WORSE: worse on at least two machines, or more failed writes than the base. OPEN: on one.
 
-For the write-ahead log (arms `head-256`, `head-128`, `head-64`): `head-256` does what the base
-does, so if it is WORSE the machines are too noisy and the default stays 256. Otherwise the
-default is the smallest size with nothing WORSE whose log is on average at least 20 MB a node
-smaller than the base's.
+Arms: `head-3` is this change with three replicas an app, as the base has: it must not be WORSE.
+`head-1` is one replica an app, set by the operator.
 """
 
 import json
@@ -88,15 +86,13 @@ def main(root, heads):
     print()
     for a in heads:
         print(f"{a}: {'WORSE' if bad[a] else 'not worse'}")
-    if "head-256" in heads:
-        default = 256
-        for size in (128, 64):
-            saved = st.mean(every("base", WAL)) - st.mean(every(f"head-{size}", WAL))
-            print(f"{size} MiB: the log is {saved:.0f} MB a node smaller on average")
-            if not bad[f"head-{size}"] and saved >= 20:
-                default = size
-        print("INCONCLUSIVE: head-256 is the base's own setting; default 256 MiB" if bad["head-256"]
-              else f"DEFAULT: {default} MiB")
+    raises = [json.loads(p.read_text()) for p in sorted(root.glob("*/raise-*.json"))]
+    print("\n| one replica to three while written to | billed MB | raise, s | moves sent | "
+          + " | ".join(f"{w}: writes/s, p99, slowest ms, failed" for w in ("before", "during", "after")) + " |\n|" + "---|" * 7)
+    for p, r in zip(sorted(root.glob("*/raise-*.json")), raises):
+        print(f"| {p.parent.name}, {p.stem} | {r['billed MB']:.0f} | {r['raise, s']:.1f} | {r['moves sent']} | " + " | ".join(
+            f"{r[w]['writesPerSecond']:.0f}, {r[w]['p99Ms']:.0f}, {r[w]['maxMs']:.0f}, {r[w]['errors']}"
+            for w in ("before", "during", "after")) + " |")
 
 
 main(Path(sys.argv[1]), sys.argv[2].split(","))

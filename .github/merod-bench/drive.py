@@ -7,6 +7,11 @@ realistic records through it, and samples each node from outside: its directory 
 log every 250 ms, its CPU (`/proc/PID/stat`) and the bytes it wrote to disk (`/proc/PID/io`) over
 the measured writes. Then it kills all three nodes at once with SIGKILL and times each one's
 restart, from its start to its first answer on `/health`.
+
+`--count 1` has the operator put the app on one replica before the first write. `--raise-mb N`
+instead fills it with N MB of values on one replica, raises it to three while it is written to
+(the same move sent again on a refusal, as mdma does) and reports the writes before, during and
+after, with how long the raise took.
 """
 
 import argparse
@@ -19,11 +24,13 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "crates/node/tests/fault"))
 import rv2  # noqa: E402
+from rollout import OPERATOR_PUBLIC, OPERATOR_SEED  # noqa: E402
 
 CORES = Path("/tmp/cores")  # the workflow points kernel.core_pattern here
 TICKS = os.sysconf("SC_CLK_TCK")
@@ -107,6 +114,43 @@ def keep_crashes(cl, bench, merod, bench_bin):
     return bool(dead)
 
 
+def ops(cl, path):
+    return rv2.http("GET", cl.url(1) + path, headers={"authorization": f"Bearer {cl.ops_token}"})
+
+
+def replicas(cl, app):
+    return next(a["replicas"] for a in ops(cl, "ops/placement")["apps"] if a["app"] == app)
+
+
+def move(cl, app, nodes, count):
+    """Send the move until it is done, up to an hour; how many times it was sent."""
+    deadline, sent = time.time() + 3600, 0
+    while True:
+        sent += 1
+        out = subprocess.run(
+            [rv2.CLI, "--home", str(cl.workdir / "cfg"), "--api", cl.url(nodes[0]), "--allow-mock",
+             "--ops-token", cl.ops_token, "--operator-key-file", str(cl.workdir / "operator.key"),
+             "ops", "move", app, "--replicas", ",".join(map(str, nodes)), "--count", str(count)],
+            capture_output=True, text=True)
+        if out.returncode == 0:
+            return sent
+        print(f"move refused: {out.stderr.strip()[:300]}", flush=True)
+        assert time.time() < deadline, "the move never ended"
+        time.sleep(1)
+
+
+def billed(cl, app):
+    """The app's billed bytes: one replica's (`calimero_app_state_bytes`)."""
+    seen = []
+    for i in cl.ids:
+        req = urllib.request.Request(cl.url(i) + "ops/metrics", headers={"authorization": f"Bearer {cl.ops_token}"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            for line in r.read().decode().splitlines():
+                if line.startswith("calimero_app_state_bytes{") and f'app="{app}"' in line:
+                    seen.append(float(line.split()[-1]))
+    return max(seen)
+
+
 def main():
     a = argparse.ArgumentParser()
     a.add_argument("--merod", required=True)
@@ -115,12 +159,15 @@ def main():
     a.add_argument("--env", action="append", default=[])
     a.add_argument("--keys", default="25000")
     a.add_argument("--rewrites", default="2")
+    a.add_argument("--count", type=int)
+    a.add_argument("--raise-mb", type=int, default=0)
     a.add_argument("--settle", type=float, default=15)
     a = a.parse_args()
     work = Path(tempfile.mkdtemp(prefix="merod-bench-"))
     cl = rv2.Cluster(work, binary=a.merod)
     for i in cl.ids:
-        cl.node_env[i] = dict(e.split("=", 1) for e in a.env)
+        cl.node_env[i] = {"MEROD_OPERATOR_KEY": OPERATOR_PUBLIC, **dict(e.split("=", 1) for e in a.env)}
+    (work / "operator.key").write_text(OPERATOR_SEED)
     cl.start()
     done, samples = threading.Event(), []
 
@@ -131,10 +178,37 @@ def main():
     raw = work / "bench.json"
     bench = subprocess.Popen(
         [a.bench, "--bench", "--urls", ",".join(cl.url(i) for i in cl.ids), "--keys", a.keys,
-         "--rewrites", a.rewrites, "--out", str(raw)],
-        cwd=ROOT / "crates/node", stdout=subprocess.PIPE, text=True)
+         "--rewrites", a.rewrites, "--wait", "--fill-mb", str(a.raise_mb), "--out", str(raw)],
+        cwd=ROOT / "crates/node", stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+
+    def go():
+        bench.stdin.write("\n")
+        bench.stdin.flush()
+
+    raised = {}
+
+    def raise_it():
+        one = replicas(cl, app)
+        started = time.monotonic()
+        try:
+            raised["moves sent"] = move(cl, app, one + [i for i in cl.ids if i not in one], 3)
+            raised["raise, s"] = time.monotonic() - started
+        finally:
+            go()  # else the bench waits for a raise that failed
+
     for line in bench.stdout:
         print(line, end="", flush=True)
+        if line.startswith("app "):
+            app = line.split()[1]
+            count = 1 if a.raise_mb else a.count
+            if count:
+                on = replicas(cl, app)
+                move(cl, app, on[:count], count)
+                assert len(replicas(cl, app)) == count
+            empty = [files(cl.dir(i))[0] for i in cl.ids]
+            go()
+        if line == "raising\n":
+            threading.Thread(target=raise_it).start()
         if line == "measuring\n":
             before = counters(cl)
             sampler = threading.Thread(target=sample)
@@ -147,11 +221,19 @@ def main():
     done.set()
     sampler.join()
     r = json.loads(raw.read_text())
+    if a.raise_mb:
+        assert len(replicas(cl, app)) == 3
+        r |= raised | {"billed MB": billed(cl, app) / 1e6}
+        Path(a.out).write_text(json.dumps(r, indent=1))
+        print(json.dumps(r, indent=1))
+        cl.stop()
+        return shutil.rmtree(work)
     rounds = r["rounds"]
     writes = sum(x["writes"] for x in rounds)
     stored = sum(x["valueBytes"] for x in rounds)
     time.sleep(a.settle)
     settled = [files(cl.dir(i)) for i in cl.ids]
+    per_billed = sum(s[0] - e for s, e in zip(settled, empty)) / billed(cl, app)
     restart = crash_restart(cl)
     nodes = range(len(cl.ids))
     out = {
@@ -159,12 +241,13 @@ def main():
         "p50 ms": st.median(x["p50Ms"] for x in rounds),
         "p99 ms": st.median(x["p99Ms"] for x in rounds),
         "node CPU per write, ms": 1e3 * sum(after[0][n] - before[0][n] for n in nodes) / writes,
-        "written to disk per byte stored": sum(after[1][n] - before[1][n] for n in nodes) / len(nodes) / stored,
+        "written to disk by the cluster per byte stored": sum(after[1][n] - before[1][n] for n in nodes) / stored,
         "disk per node under load, mean MB": st.mean(s[n][0] for s in samples for n in nodes) / 1e6,
         "disk per node under load, peak MB": max(s[n][0] for s in samples for n in nodes) / 1e6,
         "of it the log (WAL), mean MB": st.mean(s[n][1] for s in samples for n in nodes) / 1e6,
         "of it the log (WAL), peak MB": max(s[n][1] for s in samples for n in nodes) / 1e6,
         "disk per node after 15 s, MB": st.mean(s[0] for s in settled) / 1e6,
+        "cluster disk per billed byte": per_billed,
         "restart after a crash, s": st.mean(restart),
         "failed writes": sum(x["errors"] for x in rounds),
     }
