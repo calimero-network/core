@@ -1,0 +1,80 @@
+"""Runs the tests a branch adds or changes, then takes each guard out once and says which test
+noticed: checks.py CASES. Run in the branch's checkout."""
+
+import re
+import subprocess
+import sys
+
+LOG = "cargo test -p calimero-log --all-features --no-fail-fast "
+NODE = "cargo test -p calimero-node --no-fail-fast "
+N, L = "crates/node/src/", "crates/log/src/"
+ANY_FILE = """|| std::fs::read_dir(&at).into_iter().flatten().flatten().any(|e| e.file_name().to_string_lossy()
+    .split('.').next().and_then(|i| i.parse::<u64>().ok()).is_some_and(|i| i >= applied))"""
+CASES = {
+    "followers": (
+        [LOG + "--lib --test cluster -- seals:: snapshot_leases",
+         NODE + "--lib --test it -- last_written recovery_disk backup restore an_idle_apps_old_segments seal_wait"],
+        [
+            ("an idle app's segments not listed", N + "node/recovery_disk.rs", r"(?s)listed\s*\.entry\(at\.clone\(\)\)\s*\.or_default\(\)\s*\.extend\(.*?\);",
+             """if !self.recovery.apps.holds(&at.join(format!("app-{app_id}.")), g.id(), g.applied()) {
+                 listed.entry(at.clone()).or_default().extend(segments().iter().map(|h| segment_name(&app_id, h))); }""",
+             NODE + "--test it -- an_idle_apps_old_segments"),
+            ("a file found in the directory counts", N + "node.rs", r"self\.backups_written\.holds\(&at, g\.id\(\), applied\)",
+             "self.backups_written.holds(&at, g.id(), applied) " + ANY_FILE, NODE + "--test it -- founded_again"),
+            ("the group is not compared", N + "last_written.rs", r"w\.group == group\s*&& ", "", NODE + "--lib -- last_written"),
+            ("its files are not looked at", N + "last_written.rs", r"w\.files\.iter\(\)\.all\(as_written\)", "{ let _ = as_written; true }",
+             NODE + "--lib --test it -- last_written idle_groups"),
+            ("a damaged backup stays", N + "backup.rs", r"(?s)if find\(dir, cluster_key, &manifest\.app, Some\(&name\)\).*?\{", "if out.exists() {",
+             NODE + "--test it -- idle_groups"),
+            ("the highest index is kept", N + "recovery_disk.rs", r"at\.unwrap_or_default\(\)", "{ let _ = at; 0 }",
+             NODE + "--lib --test it -- the_newest_files a_restored_app_is_written"),
+            ("the check waits for the record", L + "machine.rs", r"state\.flags\.snapshot_record\.try_lock\(\)",
+             "state.flags.snapshot_record.lock().map_err(std::sync::TryLockError::Poisoned)", LOG + "--lib -- a_check_does_not_wait"),
+            ("a stopped core fails the seal", L + "lib.rs", r"let _told = self\.snapshot_now\(\)\.await;", "self.snapshot_now().await?;",
+             LOG + "--test cluster -- the_core_has_stopped"),
+        ]),
+    "log-cut": (
+        [LOG + "--lib --test cluster --test sim"],
+        [("a broken hold is told again", L + "cut.rs", r"self\.through\.load\(Ordering::Relaxed\) > purged", "purged > u64::MAX - 1", LOG + "--lib -- cut::")]),
+    "sizes": (
+        [LOG + "--lib", "cargo clippy -p calimero-log --all-targets --all-features -- -D warnings"],
+        [("the sizes keep their field names", L + "sizes.rs", r'#\[serde\(from = "\w+", into = "\w+"\)\]\n', "", LOG + "--lib -- the_stored_sizes")]),
+}
+
+
+def run(command):
+    out = subprocess.run(command, shell=True, capture_output=True, text=True, timeout=1500)
+    text = out.stdout + out.stderr
+    failed = sorted({n.split("::")[-1] for n in re.findall(r"^test (\S+) \.\.\. FAILED", text, re.M)})
+    ran = sum(map(int, re.findall(r"^test result: .*? (\d+) passed", text, re.M)))
+    return out.returncode, failed, ran, text
+
+
+def main():
+    tests, breaks = CASES[sys.argv[1]]
+    bad = False
+    print("| run | result |\n|---|---|")
+    for command in tests:
+        code, failed, ran, text = run(command)
+        print(f"| `{command}` | {'passed' if code == 0 else 'FAILED'}, {ran} tests passed {failed or ''} |", flush=True)
+        if code:
+            bad = True
+            print(text[-12000:], file=sys.stderr, flush=True)
+    for name, path, pattern, new, command in breaks:
+        before = open(path).read()
+        after, n = re.subn(pattern, lambda _: new, before, count=1)
+        assert n == 1, f"{name}: nothing to break in {path}"
+        open(path, "w").write(after)
+        try:
+            code, failed, ran, text = run(command)
+        finally:
+            open(path, "w").write(before)
+        noticed = bool(failed)
+        print(f"| without: {name} | {'red: ' + ', '.join(failed) if noticed else 'NOT NOTICED'} |", flush=True)
+        if not noticed:
+            bad = True
+            print(text[-6000:], file=sys.stderr, flush=True)
+    sys.exit(bad)
+
+
+main()

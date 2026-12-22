@@ -10,64 +10,18 @@ on:
     branches: ["test/inline-writes-bench", "test/bench-*"]
 
 jobs:
-  build:
-    name: Build ${{ matrix.side }}
+  checks:
+    name: Checks, ${{ matrix.cases }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    strategy:
-      matrix:
-        side: [base, pr]
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-
-      - name: Setup Rust CI
-        uses: ./.github/actions/setup-rust-ci
-        with:
-          shared-key: bench
-          save-if: false
-          rust-cache: false
-          targets: wasm32-wasip2
-
-      # Both sides get this branch's bench and the base's kv app, so only the node differs.
-      - name: Build the bench
-        run: |
-          set -euo pipefail
-          set -a; . .github/inline-writes-bench/pair.env; set +a
-          git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
-          git worktree add --detach "$RUNNER_TEMP/pr" "$PR"
-          git -C "$RUNNER_TEMP/pr" checkout "$BASE" -- apps/fixture-kv
-          for side in base pr; do cp crates/node/benches/request_latency.rs "$RUNNER_TEMP/$side/crates/node/benches/"; done
-          cd "$RUNNER_TEMP/${{ matrix.side }}"
-          export CARGO_PROFILE_RELEASE_STRIP=none # so a crash's stack has names
-          cargo bench -p calimero-node --bench request_latency --no-run --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.json"
-          mkdir "$RUNNER_TEMP/bin"
-          cp "$(jq -r 'select(.executable and .target.name == "request_latency") | .executable' "$RUNNER_TEMP/build.json")" "$RUNNER_TEMP/bin/bench-${{ matrix.side }}"
-
-      - name: Upload the bench
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: bench-${{ matrix.side }}
-          path: ${{ runner.temp }}/bin/
-          retention-days: 3
-
-  measure:
-    name: Machine ${{ matrix.machine }}
-    needs: build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        machine: [1, 2, 3]
+        include:
+          - { cases: followers, ref: test/bench-src-followers }
+          - { cases: log-cut, ref: test/bench-src-log-cut }
+          - { cases: sizes, ref: test/bench-small-size-rows-src }
     steps:
-      - name: The machine
-        run: |
-          { echo "nproc $(nproc)"; lscpu | grep -E 'Model name|Thread|MHz|L3'; free -h; df -h /; } | tee "$RUNNER_TEMP/machine.txt"
-
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -82,76 +36,9 @@ jobs:
           rust-cache: false
           targets: wasm32-wasip2
 
-      - name: Download both benches
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: bench-*
-          merge-multiple: true
-          path: ${{ runner.temp }}/bin
-
-      - name: Warm up, then five alternating pairs
+      - name: Run the changed tests, and break what they guard
         run: |
           set -euo pipefail
-          set -a; . .github/inline-writes-bench/pair.env; set +a
-          git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
-          git worktree add --detach "$RUNNER_TEMP/pr" "$PR"
-          git -C "$RUNNER_TEMP/pr" checkout "$BASE" -- apps/fixture-kv
-          for side in base pr; do cp crates/node/benches/request_latency.rs "$RUNNER_TEMP/$side/crates/node/benches/"; done
-          chmod +x "$RUNNER_TEMP"/bin/*
-          sha256sum "$RUNNER_TEMP"/bin/*
-          out="$GITHUB_WORKSPACE/results/machine-${{ matrix.machine }}"
-          mkdir -p "$out"
-          cp "$RUNNER_TEMP/machine.txt" "$out/"
-          command -v gdb || (sudo apt-get update -q && sudo apt-get install -yq gdb)
-          sudo sysctl -w kernel.core_pattern=/tmp/cores/core.%p kernel.core_uses_pid=0
-          bash .github/inline-writes-bench/pairs.sh "$RUNNER_TEMP/bin" "$out"
-
-      - name: The table
-        run: |
-          set -euo pipefail
-          for table in "compare.py machine" cost.py; do
-            python3 .github/inline-writes-bench/$table "results/machine-${{ matrix.machine }}" | tee -a "$GITHUB_STEP_SUMMARY"
-          done
-
-      - name: Upload the reports
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: inline-writes-machine-${{ matrix.machine }}
-          path: results/
-          retention-days: 30
-
-      - name: Upload what a crash left
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: crash-machine-${{ matrix.machine }}
-          path: ${{ runner.temp }}/crashes/
-          if-no-files-found: ignore
-          retention-days: 30
-
-  verdict:
-    name: Verdict
-    needs: measure
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Download the reports
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: inline-writes-machine-*
-          merge-multiple: true
-          path: results
-
-      - name: Judge them
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          done=(results/machine-*/machine.json)
-          python3 .github/inline-writes-bench/compare.py verdict "${done[@]%/machine.json}" | tee -a "$GITHUB_STEP_SUMMARY"
+          git worktree add --detach "$RUNNER_TEMP/tree" "origin/${{ matrix.ref }}"
+          cd "$RUNNER_TEMP/tree"
+          python3 "$GITHUB_WORKSPACE/.github/inline-writes-bench/checks.py" ${{ matrix.cases }} | tee -a "$GITHUB_STEP_SUMMARY"
