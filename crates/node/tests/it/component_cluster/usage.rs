@@ -385,12 +385,7 @@ async fn usage_survives_a_leader_change_and_a_snapshot_install() {
     let behind = c.applied_on(leader, &app);
     for i in [leader, other] {
         let g = hosted_on(&c, i, &app).await;
-        g.snapshot_through(behind, Duration::from_secs(30))
-            .await
-            .unwrap();
-        g.purge_log_through(behind, Duration::from_secs(30))
-            .await
-            .unwrap();
+        cut_log(&g, behind).await;
     }
     c.restart(lagging, |cfg| {
         cfg.raft.snapshot_every = 1_000_000;
