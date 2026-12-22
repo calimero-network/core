@@ -15,6 +15,11 @@ suite's launcher), loaded by `request_latency --event-ring`. compare.py says wha
 - oldring: two apps' rings of 10,500 events of about 5 kB filled on the last release, every node
   started again on `--merod`, and once the cluster version is 1.0.3: 60 calls one by one on one
   app, with the ring read after each, and 16 writers for 20 s on the other.
+
+followup.py says what the three modes after the first run are for:
+- snapshots: `disk`, then 8,000 calls more under callers' keys, so every node snapshots again.
+- series: one old ring as in `oldring`, then 16 writers for 24 windows of 5 s.
+- settled: `trims` and `held` with 1 writer, five times each, a minute after the fills.
 """
 
 import argparse
@@ -161,12 +166,38 @@ def disk(b):
     return out
 
 
-def oldring(b):
+def snapshots(b):
+    out = disk(b)
+    b("write", kind=b.a.kind, writers=16, n=n(8_000, 1_500), keyed="later")
+    app = json.loads((b.dir / "state.json").read_text())["apps"][0]
+    out["after every node's next snapshot"] = on_disk(b, app)
+    return out
+
+
+def settled(b):
+    b.c.start()
+    b("setup", apps=2, wasm=b.a.wasm)
+    b("write", app=0, kind=LARGE, writers=64, n=n(10_500, 2_200), keyed="fill")
+    b("write", app=1, kind=LARGE, writers=64, n=n(2_500, 2_000))
+    time.sleep(n(60, 1))
+    out = {"trims, 1 writers": [], "held, 1 writers": []}
+    for _ in range(n(5, 1)):
+        out["trims, 1 writers"].append(b("write", app=0, kind=LARGE, writers=1, secs=n(10, 2), keyed="k"))
+        out["held, 1 writers"].append(b("write", app=1, kind=LARGE, writers=1, secs=n(10, 2)))
+    return out
+
+
+def series(b):
+    upgraded(b, apps=1)
+    return [b("write", app=0, kind=LARGE, writers=16, secs=n(5, 1)) for _ in range(n(24, 2))]
+
+
+def upgraded(b, apps):
     b.c.lease = False  # the last release's own default
     b.c.binaries = {i: b.a.old_merod for i in b.c.ids}
     b.c.start()
-    b("setup", apps=2, wasm=b.a.wasm)
-    for app in (0, 1):
+    b("setup", apps=apps, wasm=b.a.wasm)
+    for app in range(apps):
         b("write", app=app, kind=LARGE, writers=64, n=n(10_500, 2_500))
     b.c.stop_gently()
     b.c.lease = True
@@ -180,12 +211,16 @@ def oldring(b):
             break
         assert time.time() < deadline, f"the cluster version is still {version}"
         time.sleep(0.5)
+
+
+def oldring(b):
+    upgraded(b, apps=2)
     return {"probe": b("probe", app=0, kind=LARGE, n=n(60, 30))["calls"],
             "load": b("write", app=1, kind=LARGE, writers=16, secs=n(20, 3))}
 
 
 ap = argparse.ArgumentParser()
-ap.add_argument("mode", choices=("cost", "disk", "oldring"))
+ap.add_argument("mode", choices=("cost", "disk", "oldring", "snapshots", "series", "settled"))
 for flag in ("--merod", "--bench", "--wasm", "--out"):
     ap.add_argument(flag, required=True)
 ap.add_argument("--old-merod")
@@ -193,7 +228,8 @@ ap.add_argument("--kind", default=LARGE)
 a = ap.parse_args()
 bench = Bench(a, a.merod)
 try:
-    result = {"cost": cost, "disk": disk, "oldring": oldring}[a.mode](bench)
+    result = {"cost": cost, "disk": disk, "oldring": oldring, "snapshots": snapshots, "series": series,
+              "settled": settled}[a.mode](bench)
     Path(a.out).write_text(json.dumps(result, indent=1))
 except BaseException:
     for log in bench.dir.glob("node*.log"):
