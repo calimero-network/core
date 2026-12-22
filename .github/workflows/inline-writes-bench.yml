@@ -1,21 +1,17 @@
-# Throwaway: measures one change against its base on the same machine, then this branch is deleted.
+# Compares two commits on GitHub runners: set them in .github/inline-writes-bench/pair.env, push.
+# Never merged; benchmark branches are made from this one.
 name: Inline writes bench
 
 permissions:
   contents: read
-  actions: read
 
 on:
   push:
-    branches: ["test/inline-writes-bench"]
-
-env:
-  BASE: 3646dd49105c8921ac235a17385a5b3afa4c1287
-  PR: f509f14ed6eafbd5bea2806b654c2f8a41b2b284
+    branches: ["test/inline-writes-bench", "test/bench-*"]
 
 jobs:
   build:
-    name: Build ${{ matrix.side }} with symbols
+    name: Build ${{ matrix.side }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
@@ -40,7 +36,7 @@ jobs:
       - name: Build the bench
         run: |
           set -euo pipefail
-          export CARGO_PROFILE_RELEASE_STRIP=none
+          set -a; . .github/inline-writes-bench/pair.env; set +a
           git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
           git worktree add --detach "$RUNNER_TEMP/pr" "$PR"
           git -C "$RUNNER_TEMP/pr" checkout "$BASE" -- apps/fixture-kv
@@ -53,18 +49,19 @@ jobs:
       - name: Upload the bench
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: symbols-${{ matrix.side }}
+          name: bench-${{ matrix.side }}
           path: ${{ runner.temp }}/bin/
           retention-days: 3
 
-  exits:
-    name: Exits ${{ matrix.machine }}
+  measure:
+    name: Machine ${{ matrix.machine }}
+    needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        machine: [1, 2, 3, 4]
+        machine: [1, 2, 3]
     steps:
       - name: The machine
         run: |
@@ -88,27 +85,57 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: bench-*
-          run-id: 51131454090
-          github-token: ${{ github.token }}
           merge-multiple: true
           path: ${{ runner.temp }}/bin
 
-      - name: Start, load and exit, over and over
+      - name: Warm up, then five alternating pairs
         run: |
           set -euo pipefail
+          set -a; . .github/inline-writes-bench/pair.env; set +a
           git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
           git worktree add --detach "$RUNNER_TEMP/pr" "$PR"
           git -C "$RUNNER_TEMP/pr" checkout "$BASE" -- apps/fixture-kv
           for side in base pr; do cp crates/node/benches/request_latency.rs "$RUNNER_TEMP/$side/crates/node/benches/"; done
           chmod +x "$RUNNER_TEMP"/bin/*
-          command -v gdb || (sudo apt-get update -q && sudo apt-get install -yq gdb)
-          sudo sysctl -w kernel.core_pattern=/tmp/cores/core.%p kernel.core_uses_pid=0
-          bash .github/inline-writes-bench/exits.sh "$RUNNER_TEMP/bin" "$GITHUB_WORKSPACE/results/exits-${{ matrix.machine }}" 1200 | tee -a "$GITHUB_STEP_SUMMARY"
+          sha256sum "$RUNNER_TEMP"/bin/*
+          out="$GITHUB_WORKSPACE/results/machine-${{ matrix.machine }}"
+          mkdir -p "$out"
+          cp "$RUNNER_TEMP/machine.txt" "$out/"
+          bash .github/inline-writes-bench/pairs.sh "$RUNNER_TEMP/bin" "$out"
 
-      - name: Upload the exits
+      - name: The table
+        run: python3 .github/inline-writes-bench/compare.py machine "results/machine-${{ matrix.machine }}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: exits-${{ matrix.machine }}
+          name: inline-writes-machine-${{ matrix.machine }}
           path: results/
           retention-days: 30
+
+  verdict:
+    name: Verdict
+    needs: measure
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the reports
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: inline-writes-machine-*
+          merge-multiple: true
+          path: results
+
+      - name: Judge them
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          done=(results/machine-*/machine.json)
+          python3 .github/inline-writes-bench/compare.py verdict "${done[@]%/machine.json}" | tee -a "$GITHUB_STEP_SUMMARY"

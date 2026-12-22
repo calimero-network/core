@@ -1,21 +1,19 @@
-"""Compares the pairs of `request_latency --follower-load` reports, or judges all machines.
+"""Compares the pairs of `request_latency` reports of one machine, or judges all machines.
 
     compare.py machine DIR             a table for one machine, and DIR/machine.json
     compare.py verdict DIR [DIR ...]   the judgement over every machine's machine.json
 
-The rules, written before any result was seen:
+The rules, the same for every comparison and never changed after a result was seen:
 
-- A machine is discarded when CPU steal averages over 2 % across its 10 measured runs, or over
-  5 % in two or more of them. Fewer than two machines left: inconclusive.
-- Judged: calls/s and p99 of 16 and of 64 writers spread over the two followers; p99 of a client
-  calling through a follower while 16 writers load the leader; p99 of a client calling through a
-  follower with nothing else running. The other figures are reported, not judged.
-- A judged figure is worse on a machine when its median over the 5 runs is at least 10 % higher
-  (p99) or more than 3 % lower (calls/s), and at least 4 of the 5 pairs point that way.
-- Worse on at least two machines, or more request errors on the branch than on the base on any
-  kept machine: do not merge, find the cause first.
-- Worse on one machine only: open, reported with its five pairs.
-- Otherwise: the follower path is clear.
+- A machine is discarded when CPU steal averages over 2 % across its measured runs, or over 5 %
+  in two or more of them. Fewer than two machines left: inconclusive.
+- Judged: every calls/s and every p99. A figure is worse on a machine when its median over the 5
+  runs is more than 3 % lower (calls/s) or at least 10 % higher (p99), and better when it is at
+  least 5 % higher or 10 % lower, each with at least 4 of the 5 pairs that way.
+- WORSE: worse on at least two machines, or more request errors or crashes on the change than on
+  the base on any kept machine. Find the cause before a merge.
+- OPEN: worse on one machine only. Report it with its five pairs.
+- GAIN: better on at least two machines. No line at all: no clear change.
 """
 
 import json
@@ -25,14 +23,6 @@ from pathlib import Path
 
 PAIRS = range(1, 6)
 SIDES = ("base", "pr")
-JUDGED = {
-    "followers, 16 writers: calls/s": "rate",
-    "followers, 16 writers: p99 ms": "p99",
-    "followers, 64 writers: calls/s": "rate",
-    "followers, 64 writers: p99 ms": "p99",
-    "beside a busy leader: p99 ms": "p99",
-    "nothing else running: p99 ms": "p99",
-}
 
 
 def vmstat(path):
@@ -46,41 +36,59 @@ def vmstat(path):
     return statistics.mean(steal), statistics.mean(idle)
 
 
-def measures(r):
+def load(name, w):
+    return {f"{name}: calls/s": w["callsPerSecond"], f"{name}: p50 ms": w["p50Ms"], f"{name}: p99 ms": w["p99Ms"]}
+
+
+def latency(name, r):
+    return {f"{name}: p50 ms": r["p50Ms"], f"{name}: p99 ms": r["p99Ms"]}
+
+
+def measures(report):
+    """Every figure of a report, by name, and its request errors."""
+    parts = [(latency, r["kind"], r) for r in report.get("rows", [])]
+    parts += [(load, f"leader, {w['writers']} writers", w) for w in report.get("writes", [])]
+    parts += [(load, f"followers, {w['writers']} writers", w) for w in report.get("followerWrites", [])]
+    if "alone" in report:
+        parts += [
+            (latency, "call (follower), nothing else running", report["alone"]),
+            (latency, "call (follower) beside a busy leader", report["beside"]),
+            (load, "the busy leader's 16 writers", report["besideWriters"]),
+        ]
     out = {}
-    for w in r["followerWrites"]:
-        name = f"followers, {w['writers']} writers"
-        out[f"{name}: calls/s"] = w["callsPerSecond"]
-        out[f"{name}: p50 ms"] = w["p50Ms"]
-        out[f"{name}: p99 ms"] = w["p99Ms"]
-    for name, row in (("beside a busy leader", r["beside"]), ("nothing else running", r["alone"])):
-        out[f"{name}: p50 ms"] = row["p50Ms"]
-        out[f"{name}: p99 ms"] = row["p99Ms"]
-    out["the busy leader's 16 writers: calls/s"] = r["besideWriters"]["callsPerSecond"]
-    return out
+    for shape, name, part in parts:
+        out |= shape(name, part)
+    return out, sum(part["errors"] for _, _, part in parts)
 
 
-def errors_of(r):
-    return sum(x["errors"] for x in [*r["followerWrites"], r["beside"], r["alone"], r["besideWriters"]])
-
-
-def worse(name, row):
-    kind = JUDGED.get(name)
-    if kind == "p99":
-        return row["change"] >= 10 and sum(p > 0 for p in row["pairs"]) >= 4
-    if kind == "rate":
-        return row["change"] < -3 and sum(p < 0 for p in row["pairs"]) >= 4
-    return False
+def change_of(name, row):
+    """-1 when `name` is worse, 1 when better, else 0."""
+    up = sum(p > 0 for p in row["pairs"]) >= 4
+    down = sum(p < 0 for p in row["pairs"]) >= 4
+    if name.endswith("calls/s"):
+        return -1 if row["change"] < -3 and down else 1 if row["change"] >= 5 and up else 0
+    if name.endswith("p99 ms"):
+        return -1 if row["change"] >= 10 and up else 1 if row["change"] <= -10 and down else 0
+    return 0
 
 
 def machine(d):
-    runs = {s: [json.loads((d / f"{s}-{i}.json").read_text()) for i in PAIRS] for s in SIDES}
-    assert all(r["sysReadLeaseMs"] == 50 for s in SIDES for r in runs[s])
-    got = {s: [measures(r) for r in runs[s]] for s in SIDES}
-    assert JUDGED.keys() <= got["base"][0].keys()
-    errors = {s: sum(errors_of(r) for r in runs[s]) for s in SIDES}
-    cpu = {f"{s}-{i}": vmstat(d / f"{s}-{i}.vmstat") for s in SIDES for i in PAIRS}
-    steal = [c[0] for c in cpu.values()]
+    suites = sorted({p.stem.split("-", 2)[2] for p in d.glob("base-1-*.json")})
+    assert suites, f"no reports in {d}"
+    got, errors = {s: [{} for _ in PAIRS] for s in SIDES}, dict.fromkeys(SIDES, 0)
+    cpu = []
+    for side in SIDES:
+        for i in PAIRS:
+            for suite in suites:
+                report = json.loads((d / f"{side}-{i}-{suite}.json").read_text())
+                assert report["sysReadLeaseMs"] == 50
+                figures, failed = measures(report)
+                got[side][i - 1] |= figures
+                errors[side] += failed
+                cpu.append(vmstat(d / f"{side}-{i}-{suite}.vmstat"))
+    exits = [line.split()[0] for line in (d / "exits.txt").read_text().splitlines()]
+    crashes = {s: exits.count(s) for s in SIDES}
+    steal = [c[0] for c in cpu]
     kept = statistics.mean(steal) <= 2 and sum(x > 5 for x in steal) < 2
     rows = {}
     for name in got["base"][0]:
@@ -91,17 +99,18 @@ def machine(d):
             "change": 100 * (statistics.median(pr) / statistics.median(base) - 1),
             "pairs": [100 * (p / b - 1) for b, p in zip(base, pr)],
         }
-    out = {"machine": d.name, "kept": kept, "steal": statistics.mean(steal), "errors": errors, "rows": rows}
+    out = {"machine": d.name, "kept": kept, "errors": errors, "crashes": crashes, "rows": rows}
     (d / "machine.json").write_text(json.dumps(out, indent=1))
     print(f"### {d.name}: {'kept' if kept else 'DISCARDED for CPU steal'}\n")
-    print(f"Steal {out['steal']:.2f} % on average, {max(steal):.2f} % in the worst run. "
-          f"Idle {statistics.mean(c[1] for c in cpu.values()):.1f} % in the busiest 25 s of a run. "
-          f"Errors: base {errors['base']}, branch {errors['pr']}.\n")
-    print("| measure | base (median) | branch (median) | change | the 5 pairs, base to branch | |")
+    print(f"Steal {statistics.mean(steal):.2f} % on average, {max(steal):.2f} % in the worst run. "
+          f"Idle {statistics.mean(c[1] for c in cpu):.1f} % in the busiest 25 s of a run. "
+          f"Errors: base {errors['base']}, change {errors['pr']}. "
+          f"Crashes: base {crashes['base']}, change {crashes['pr']}.\n")
+    print("| figure | base (median) | change (median) | difference | the 5 pairs, base to change | |")
     print("|---|---|---|---|---|---|")
     for name, r in rows.items():
-        pairs = ", ".join(f"{b:.1f} to {p:.1f}" for b, p in zip(r["base"], r["pr"]))
-        flag = "WORSE" if worse(name, r) else "" if name in JUDGED else "not judged"
+        pairs = ", ".join(f"{b:.2f} to {p:.2f}" for b, p in zip(r["base"], r["pr"]))
+        flag = {-1: "WORSE", 1: "better", 0: ""}[change_of(name, r)]
         print(f"| {name} | {statistics.median(r['base']):.2f} | {statistics.median(r['pr']):.2f} "
               f"| {r['change']:+.1f} % | {pairs} | {flag} |")
     print()
@@ -113,16 +122,20 @@ def verdict(dirs):
     print(f"{len(kept)} of {len(all_)} machines kept.")
     if len(kept) < 2:
         return print("INCONCLUSIVE: fewer than two machines without heavy steal.")
-    where = {n: [m["machine"] for m in kept if worse(n, m["rows"][n])] for n in JUDGED}
-    harm = [n for n, on in where.items() if len(on) >= 2]
-    harm += [f"request errors on {m['machine']}" for m in kept if m["errors"]["pr"] > m["errors"]["base"]]
-    if harm:
-        print("DO NOT MERGE, find the cause first: " + "; ".join(harm))
-    for name, on in where.items():
-        if len(on) == 1:
-            print(f"OPEN: {name}, worse on {on[0]} only")
-    if not harm and not any(where.values()):
-        print("CLEAR: the follower path is not worse.")
+    for what in ("errors", "crashes"):
+        for m in kept:
+            if m[what]["pr"] > m[what]["base"]:
+                print(f"WORSE: {what} on {m['machine']}: base {m[what]['base']}, change {m[what]['pr']}")
+    for name in kept[0]["rows"]:
+        moved = {m["machine"]: change_of(name, m["rows"][name]) for m in kept}
+        worse = [m for m, c in moved.items() if c < 0]
+        better = [m for m, c in moved.items() if c > 0]
+        if len(worse) >= 2:
+            print(f"WORSE: {name} on {', '.join(worse)}")
+        elif worse:
+            print(f"OPEN: {name} on {worse[0]} only")
+        if len(better) >= 2:
+            print(f"GAIN: {name} on {', '.join(better)}")
 
 
 if sys.argv[1] == "machine":
