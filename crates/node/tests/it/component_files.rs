@@ -2049,7 +2049,12 @@ async fn an_idle_apps_old_segments_stay_on_the_recovery_disk() {
     let node = f.node(0);
     let dir = node.config.recovery_dir.clone().unwrap();
     let at = calimero_node::recovery_disk::holder_dir(&dir, &BackupHolder::Operator);
-    let segment = at.join(format!("seg-{}.{}", f.app, f.segments_of(&id)[0]));
+    let hash = f.segments_of(&id)[0].clone();
+    let segment = at.join(format!("seg-{}.{hash}", f.app));
+    f.until("node 0 did not get the segment", || {
+        node.engine.get_segment(&hash).unwrap().is_some()
+    })
+    .await;
     for _ in 0..100 {
         let _pass = node.write_recovery().await.unwrap();
         if segment.exists() {
