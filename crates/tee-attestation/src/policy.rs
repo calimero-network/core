@@ -150,9 +150,9 @@ pub enum PolicyRejection {
     TcbNotAllowed { status: String },
     /// A mock quote was presented but [`VerifierPolicy::accept_mock`] is false.
     MockNotAccepted,
-    /// [`VerifierPolicy::allowed_mrtd`] is empty. `policy_valid` is a strict
+    /// [`VerifierPolicy::allowed_mrtd`] and `allowed_firmware` are both empty. `policy_valid` is a strict
     /// gate: an unpinned MRTD would admit any genuine TDX platform, so an empty
-    /// MRTD allowlist is a rejection rather than a skip.
+    /// allowlist is a rejection rather than a skip.
     EmptyMrtdAllowlist,
     /// One of `allowed_rtmr1..3` is empty. The MRTD measures the TD firmware,
     /// which on a cloud platform every image shares (on GCP every mero-tee
@@ -231,7 +231,7 @@ impl std::error::Error for PolicyRejection {}
 /// Every field fails closed:
 /// - an empty `allowed_tcb_statuses` enforces [`DEFAULT_ALLOWED_TCB_STATUS`],
 ///   it never skips the check;
-/// - an empty `allowed_mrtd` is a rejection, never a skip;
+/// - an empty `allowed_mrtd` with no `allowed_firmware` is a rejection, never a skip;
 /// - so is an empty `allowed_rtmr1`, `allowed_rtmr2` or `allowed_rtmr3`: the
 ///   MRTD measures the TD firmware, which images share, and the image is in
 ///   RTMR1-3 (see [`PolicyRejection::EmptyImageAllowlist`]);
@@ -240,21 +240,22 @@ impl std::error::Error for PolicyRejection {}
 ///   evaluation data, never lower it below
 ///   [`DEFAULT_MIN_TCB_EVALUATION_DATA_NUMBER`].
 ///
-/// `allowed_rtmr0` is the one exception: an empty one skips that register. It
+/// `allowed_rtmr0` is the one exception: an empty one skips that register,
+/// unless `allowed_firmware` pins it. It
 /// measures the firmware's configuration (the virtual hardware), not the image.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifierPolicy {
     /// Allowed dcap-qvl TCB statuses. Empty => fail closed to
     /// [`DEFAULT_ALLOWED_TCB_STATUS`]. Compared case-sensitively (as upstream).
     pub allowed_tcb_statuses: Vec<String>,
-    /// Allowed MRTD values (hex). Required non-empty — see
-    /// [`PolicyRejection::EmptyMrtdAllowlist`].
+    /// Allowed MRTD values (hex). Required non-empty unless `allowed_firmware`
+    /// is set, see [`PolicyRejection::EmptyMrtdAllowlist`].
     pub allowed_mrtd: Vec<String>,
     /// Allowed RTMR0 values (hex). Empty => register not checked.
     pub allowed_rtmr0: Vec<String>,
     /// Allowed `(mrtd, rtmr0)` firmware pairs (hex). When non-empty they
     /// replace `allowed_mrtd` and `allowed_rtmr0`: the quote's two registers
-    /// must be one listed pair, so firmware from two vendors' rollouts cannot
+    /// must be one listed pair, so two of the vendor's firmware rollouts cannot
     /// be mixed.
     pub allowed_firmware: Vec<(String, String)>,
     /// Allowed RTMR1 values (hex). Required non-empty — see
@@ -376,11 +377,11 @@ impl VerificationResult {
     ///    ([`VerifierPolicy::min_tcb_evaluation_data_number`], never below
     ///    [`DEFAULT_MIN_TCB_EVALUATION_DATA_NUMBER`]); an unknown number is
     ///    [`PolicyRejection::TcbEvaluationDataTooOld`] too.
-    /// 3. **Measurements** — MRTD must match a non-empty `allowed_mrtd` (an
-    ///    empty one is [`PolicyRejection::EmptyMrtdAllowlist`]), and RTMR1-3
-    ///    each a non-empty allowlist (an empty one is
-    ///    [`PolicyRejection::EmptyImageAllowlist`]); RTMR0 must match when its
-    ///    allowlist is non-empty, and is skipped when it is empty.
+    /// 3. **Measurements**: with `allowed_firmware`, MRTD and RTMR0 must be one
+    ///    listed pair. Without it, MRTD must match a non-empty `allowed_mrtd`
+    ///    (else [`PolicyRejection::EmptyMrtdAllowlist`]), and RTMR0 must match
+    ///    a non-empty `allowed_rtmr0`. RTMR1-3 each need a non-empty allowlist
+    ///    (else [`PolicyRejection::EmptyImageAllowlist`]).
     ///
     /// A missing `tcb_status` (`None`, which `verify_attestation` only produces
     /// when the crypto verification failed) is treated as not allowed.
