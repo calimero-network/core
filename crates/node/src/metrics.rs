@@ -200,6 +200,9 @@ struct Registry {
     call_phases: [Histogram<{ RUN_BUCKETS.len() }>; CallPhase::ALL.len()],
     /// A WASM run's time by [`RunPhase`].
     run_phases: [Histogram<{ PHASE_BUCKETS.len() }>; RunPhase::ALL.len()],
+    /// Sealed envelope requests, by endpoint (`handshake`, `exchange`), from the envelope
+    /// arriving to its sealed answer's head ([`sealed`]).
+    sealed: BTreeMap<&'static str, Histogram<{ RUN_BUCKETS.len() }>>,
     /// group → requests being handled now.
     in_flight: BTreeMap<&'static str, i64>,
     /// group → request body bytes, as each body's length says (capped).
@@ -633,6 +636,71 @@ pub async fn track(route: MatchedPath, request: Request, next: Next) -> Response
     response
 }
 
+/// The layer outside the sealed envelope (`calimero_sealed::intercept`): time each envelope
+/// request, handshake or exchange, to its answer's head. An exchange's time less the
+/// `http_request_duration_seconds` of the request it carried is what the envelope cost:
+/// opening, sealing and the session's checks.
+pub async fn sealed(
+    axum::extract::State(transport): axum::extract::State<
+        std::sync::Arc<calimero_sealed::SealedTransport>,
+    >,
+    request: Request,
+    next: Next,
+) -> Response {
+    let Some(endpoint) = transport.envelope(request.uri().path()) else {
+        return next.run(request).await;
+    };
+    let started = Instant::now();
+    let response = next.run(request).await;
+    registry()
+        .sealed
+        .entry(endpoint)
+        .or_default()
+        .observe(&RUN_BUCKETS, started.elapsed().as_secs_f64());
+    response
+}
+
+/// A [`calimero_log::timings::Timing`] as a Prometheus histogram.
+fn render_timing(out: &mut String, name: &str, help: &str, t: &calimero_log::timings::Timing) {
+    let s = t.snapshot();
+    let _w = writeln!(out, "# HELP {name} {help}\n# TYPE {name} histogram");
+    for (le, n) in calimero_log::timings::TIMING_BUCKETS
+        .iter()
+        .zip(s.cumulative)
+    {
+        let _w = writeln!(out, "{name}_bucket{{le=\"{le}\"}} {n}");
+    }
+    let _w = writeln!(
+        out,
+        "{name}_bucket{{le=\"+Inf\"}} {}\n{name}_sum {}\n{name}_count {}",
+        s.count, s.sum_secs, s.count
+    );
+}
+
+/// The log's disk and replication timings (`calimero_log::timings`): where a write's
+/// commit goes, beside `calimero_call_phase_duration_seconds{phase="commit"}`.
+pub fn render_log_timings(out: &mut String) {
+    use calimero_log::timings::{APPEND, SYNCED_WRITE, WAL_SYNC};
+    render_timing(
+        out,
+        "calimero_log_wal_sync_seconds",
+        "Syncs of the log's write-ahead log that make appended entries durable (one fsync, shared by every group's appends waiting at that moment).",
+        &WAL_SYNC,
+    );
+    render_timing(
+        out,
+        "calimero_log_synced_write_seconds",
+        "Writes to the log's store that are synced as they are made: votes, purges, snapshot rows.",
+        &SYNCED_WRITE,
+    );
+    render_timing(
+        out,
+        "calimero_raft_append_seconds",
+        "Appends of entries this node sent as leader, from sending to the follower's answer: the network round and the follower's own sync. Heartbeats are not counted.",
+        &APPEND,
+    );
+}
+
 /// The request metrics in Prometheus' text format, to follow the node's own.
 pub fn render(out: &mut String) {
     let r = registry();
@@ -821,6 +889,21 @@ pub fn render(out: &mut String) {
             &PHASE_BUCKETS,
         );
     }
+    let _w = writeln!(
+        out,
+        "# HELP calimero_sealed_request_duration_seconds Sealed envelope requests, by endpoint (handshake, exchange), from arriving to the sealed answer's head. An exchange's time less the http_request_duration_seconds of the request it carried is what the envelope cost.\n# TYPE calimero_sealed_request_duration_seconds histogram"
+    );
+    for (endpoint, h) in &r.sealed {
+        h.render(
+            out,
+            "calimero_sealed_request_duration_seconds",
+            &format!("endpoint=\"{endpoint}\""),
+            &RUN_BUCKETS,
+        );
+    }
+    drop(r);
+    render_log_timings(out);
+    let r = registry();
     let _w = writeln!(
         out,
         "# HELP calimero_http_requests_in_flight Requests being handled now, by route group.\n# TYPE calimero_http_requests_in_flight gauge"
@@ -1140,6 +1223,11 @@ pub fn render_db_memory(out: &mut String, m: &calimero_log::store::DbMemory) {
             "The node database's table readers' memory outside the block cache.",
             m.table_readers_bytes,
         ),
+        (
+            "calimero_db_wal_bytes",
+            "The node database's write-ahead log files on disk, every group's together.",
+            m.wal_bytes,
+        ),
     ] {
         let _w = writeln!(
             out,
@@ -1224,6 +1312,22 @@ mod tests {
             .flat_map(|r| r.split(".route(").skip(1))
             .filter_map(|r| r.trim_start().strip_prefix('"')?.split('"').next())
             .collect()
+    }
+
+    #[test]
+    fn the_wal_gauge_renders_beside_the_memtables() {
+        let mut out = String::new();
+        let m = calimero_log::store::DbMemory {
+            memtable_bytes: 3,
+            wal_bytes: 4096,
+            ..Default::default()
+        };
+        render_db_memory(&mut out, &m);
+        assert!(
+            out.contains("# TYPE calimero_db_wal_bytes gauge\ncalimero_db_wal_bytes 4096\n"),
+            "{out}"
+        );
+        assert!(out.contains("calimero_db_memtable_bytes 3\n"), "{out}");
     }
 
     #[test]

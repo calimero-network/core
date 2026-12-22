@@ -125,8 +125,12 @@ impl MethodAbi {
     }
 }
 
-/// The methods an app declares, by ABI (camelCase) name.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// The methods an app declares, by ABI (camelCase) name. Not `Clone`: runs share it by `Arc`.
+///
+/// ```compile_fail
+/// let _copy = calimero_app_host::Abi::default().clone();
+/// ```
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct Abi {
     pub methods: BTreeMap<String, MethodAbi>,
 }

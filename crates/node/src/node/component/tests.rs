@@ -422,7 +422,7 @@ fn compute_and_compute_result_methods_are_refused_to_every_caller() {
     .unwrap();
     let prepared = Prepared {
         hash: String::new(),
-        abi,
+        abi: Arc::new(abi),
         inner: std::sync::Arc::new(()),
     };
     let account = Caller::Account {
@@ -471,7 +471,7 @@ fn a_job_delivery_method_is_reached_only_by_a_delivery() {
     .unwrap();
     let prepared = Prepared {
         hash: String::new(),
-        abi,
+        abi: Arc::new(abi),
         inner: std::sync::Arc::new(()),
     };
     let check = |method: &str, caller: &Caller, view: bool, action: bool, delivery: bool| {
@@ -532,7 +532,7 @@ fn the_anonymous_caller_reaches_a_public_view_only_through_the_public_route() {
     .unwrap();
     let prepared = Prepared {
         hash: String::new(),
-        abi,
+        abi: Arc::new(abi),
         inner: std::sync::Arc::new(()),
     };
     let check = |method: &str, caller: &Caller, view: bool, route: bool| {
@@ -592,7 +592,7 @@ fn a_delivery_whose_method_an_upgrade_moved_is_retried_not_dead_lettered() {
     .unwrap();
     let after = Prepared {
         hash: String::new(),
-        abi,
+        abi: Arc::new(abi),
         inner: std::sync::Arc::new(()),
     };
     let ran = abi_check(

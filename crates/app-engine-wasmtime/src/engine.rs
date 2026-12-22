@@ -228,7 +228,7 @@ impl Engine for WasmtimeEngine {
             .map_err(compile_error)?;
         Ok(Prepared {
             hash: bundle_hash.to_owned(),
-            abi,
+            abi: Arc::new(abi),
             inner: Pre::link(self.world, linked)?,
         })
     }
