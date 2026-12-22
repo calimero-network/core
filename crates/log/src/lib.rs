@@ -36,6 +36,7 @@ pub mod quiet;
 pub mod store;
 #[cfg(feature = "testing")]
 pub mod testing;
+pub mod timings;
 pub mod tuning;
 pub mod types;
 
@@ -2276,6 +2277,12 @@ impl Engine {
     #[must_use]
     pub fn memory(&self) -> store::DbMemory {
         self.db.memory()
+    }
+
+    /// The disk `group` takes on this node ([`store::Db::group_disk_bytes`]).
+    #[must_use]
+    pub fn group_disk_bytes(&self, group: GroupId) -> u64 {
+        self.db.group_disk_bytes(group)
     }
 
     /// The durable state of `group` on this node, whether or not it runs here.

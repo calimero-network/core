@@ -114,14 +114,13 @@ pub(super) async fn put_bundle(
 
 #[cfg(test)]
 mod tests {
-    use calimero_app_host::Abi;
 
     use super::*;
 
     fn prepared(hash: &str) -> Arc<Prepared> {
         Arc::new(Prepared {
             hash: hash.to_owned(),
-            abi: Abi::default(),
+            abi: Arc::default(),
             inner: Arc::new(()),
         })
     }

@@ -565,7 +565,6 @@ fn remove_files(dir: &Path, keep_outputs: bool) {
 
 #[cfg(test)]
 mod tests {
-    use calimero_app_host::Abi;
     use calimero_app_host::Prepared;
 
     use super::*;
@@ -675,7 +674,7 @@ mod tests {
     fn a_thread_that_leaves_a_running_run_ends_it_lost_and_leaves_an_ended_one_alone() {
         let prepared = Arc::new(Prepared {
             hash: String::new(),
-            abi: Abi::default(),
+            abi: Arc::default(),
             inner: Arc::new(()),
         });
         let seed = || zeroize::Zeroizing::new([0; 32]);

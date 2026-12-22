@@ -1457,24 +1457,32 @@ async fn app_get(
     Path(app_id): Path<String>,
 ) -> ApiResult {
     let app_id = node.canonical_app_id(&app_id);
-    let p = principal(&node, &headers).await?;
-    // As in `gate`: an anonymous caller is judged on the cluster's latest
-    // system state too, so an app made private through another node is hidden
-    // here at once. `principal` already read fresh for a credential.
-    // Read before the record, so the record answered is the fresh one.
-    if p.is_none() {
-        node.sys_fresh().await;
-    }
-    // As of a round of its organization's tenant group, the record read after it.
-    let (app, org_fresh) = node.fresh_app(&app_id).await?;
-    if let Some(p) = &p {
-        crate::node::require_caught_up(org_fresh)?;
-        p.within(&node, &app)?;
-    }
+    // Judged under the read-index lease as `gate` is, and again on rounds of its own when it
+    // refuses, so an app made reachable through another node a moment ago is not answered
+    // `404` for the lease ([`Node::leased`]).
+    let (app, p) = node
+        .leased(|| async {
+            let p = principal(&node, &headers).await?;
+            // As in `gate`: an anonymous caller is judged on the cluster's latest
+            // system state too, so an app made private through another node is hidden
+            // here at once. `principal` already read fresh for a credential.
+            // Read before the record, so the record answered is the fresh one.
+            if p.is_none() {
+                node.sys_fresh().await;
+            }
+            // As of a round of its organization's tenant group, the record read after it.
+            let (app, org_fresh) = node.fresh_app(&app_id).await?;
+            if let Some(p) = &p {
+                crate::node::require_caught_up(org_fresh)?;
+                p.within(&node, &app)?;
+            }
+            if !principal_reaches(&node, &app, p.as_ref()) {
+                return Err(ApiError::not_found("no such app"));
+            }
+            Ok((app, p))
+        })
+        .await?;
     let account = p.as_ref().and_then(|p| p.caller.account());
-    if !principal_reaches(&node, &app, p.as_ref()) {
-        return Err(ApiError::not_found("no such app"));
-    }
     // Its public links are its managers' to see.
     let morg = node.org_of(&app.org);
     let manages = account.is_some_and(|a| node.sys(|s| s.manages_grants(&app, a, morg.as_ref())));

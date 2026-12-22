@@ -1398,7 +1398,7 @@ impl Node {
                     .with_logs(self.config.app_logs);
                 let host = match extras.runs {
                     Some(runs) => host
-                        .with_compute(prepared.abi.clone(), runs)
+                        .with_compute(Arc::clone(&prepared.abi), runs)
                         .with_compute_component(extras.compute_component)
                         .with_release(release.clone()),
                     None => host,

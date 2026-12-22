@@ -223,7 +223,7 @@ fn host_in(
     HostCore::new("app", Arc::new(state), 0, inv, dir)
         .unwrap()
         .with_files(Arc::new(files()))
-        .with_compute(abi(), Arc::new(Jobs(open)))
+        .with_compute(Arc::new(abi()), Arc::new(Jobs(open)))
         .with_max_usage(Some(BUDGET))
         .with_release(APP_RELEASE.to_owned())
 }
@@ -722,7 +722,7 @@ fn a_job_records_at_most_its_limit_of_compute_methods() {
             .collect();
         let abi = Abi::from_json(&json!({ "abiVersion": 1, "methods": methods })).unwrap();
         host(InvocationKind::Call, person(), Ok(0))
-            .with_compute(abi, Arc::new(Jobs(Ok(OpenJobs::default()))))
+            .with_compute(Arc::new(abi), Arc::new(Jobs(Ok(OpenJobs::default()))))
     };
     let mut over = with(MAX_JOB_METHODS + 1);
     assert_eq!(
