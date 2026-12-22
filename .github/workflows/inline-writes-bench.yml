@@ -1,0 +1,127 @@
+# Throwaway: measures one change against its base on the same machine, then this branch is deleted.
+name: Inline writes bench
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches: ["test/inline-writes-bench"]
+
+env:
+  BASE: 3646dd49105c8921ac235a17385a5b3afa4c1287
+  PR: f509f14ed6eafbd5bea2806b654c2f8a41b2b284
+
+jobs:
+  build:
+    name: Build ${{ matrix.side }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      matrix:
+        side: [base, pr]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Setup Rust CI
+        uses: ./.github/actions/setup-rust-ci
+        with:
+          shared-key: bench
+          save-if: false
+          rust-cache: false
+          targets: wasm32-wasip2
+
+      # Both sides get this branch's bench and the base's kv app, so only the node differs.
+      - name: Build the bench
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
+          git worktree add --detach "$RUNNER_TEMP/pr" "$PR"
+          git -C "$RUNNER_TEMP/pr" checkout "$BASE" -- apps/fixture-kv
+          for side in base pr; do cp crates/node/benches/request_latency.rs "$RUNNER_TEMP/$side/crates/node/benches/"; done
+          cd "$RUNNER_TEMP/${{ matrix.side }}"
+          cargo bench -p calimero-node --bench request_latency --no-run --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.json"
+          mkdir "$RUNNER_TEMP/bin"
+          cp "$(jq -r 'select(.executable and .target.name == "request_latency") | .executable' "$RUNNER_TEMP/build.json")" "$RUNNER_TEMP/bin/bench-${{ matrix.side }}"
+
+      - name: Upload the bench
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-${{ matrix.side }}
+          path: ${{ runner.temp }}/bin/
+          retention-days: 3
+
+  measure:
+    name: Machine ${{ matrix.machine }}
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2, 3]
+    steps:
+      - name: The machine
+        run: |
+          { echo "nproc $(nproc)"; lscpu | grep -E 'Model name|Thread|MHz|L3'; free -h; df -h /; } | tee "$RUNNER_TEMP/machine.txt"
+
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Setup Rust CI
+        uses: ./.github/actions/setup-rust-ci
+        with:
+          shared-key: bench
+          save-if: false
+          rust-cache: false
+          targets: wasm32-wasip2
+
+      - name: Download both benches
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: bench-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/bin
+
+      - name: Warm up, then five alternating pairs
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
+          git worktree add --detach "$RUNNER_TEMP/pr" "$PR"
+          git -C "$RUNNER_TEMP/pr" checkout "$BASE" -- apps/fixture-kv
+          for side in base pr; do cp crates/node/benches/request_latency.rs "$RUNNER_TEMP/$side/crates/node/benches/"; done
+          chmod +x "$RUNNER_TEMP"/bin/*
+          sha256sum "$RUNNER_TEMP"/bin/*
+          out="$GITHUB_WORKSPACE/results/machine-${{ matrix.machine }}"
+          mkdir -p "$out"
+          cp "$RUNNER_TEMP/machine.txt" "$out/"
+          bench() { (cd "$RUNNER_TEMP/$1/crates/node" && "$RUNNER_TEMP/bin/bench-$1" --bench --follower-load --sys-read-lease-ms 50 "${@:2}"); }
+          for side in base pr; do bench "$side" --n 100 --beside 200 --secs 3; done
+          for i in 1 2 3 4 5; do
+            if [ $((i % 2)) = 1 ]; then order="base pr"; else order="pr base"; fi
+            for side in $order; do
+              echo "== pair $i, $side"
+              vmstat -n 1 > "$out/$side-$i.vmstat" &
+              watch=$!
+              bench "$side" --n 2000 --beside 1500 --secs 15 --out "$out/$side-$i.json"
+              kill "$watch"
+            done
+          done
+
+      - name: The table
+        run: python3 .github/inline-writes-bench/compare.py machine "results/machine-${{ matrix.machine }}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: inline-writes-machine-${{ matrix.machine }}
+          path: results/
+          retention-days: 30

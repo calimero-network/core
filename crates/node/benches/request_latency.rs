@@ -86,6 +86,74 @@ where
     row
 }
 
+async fn set(c: &Client, app: &str, key: String) -> bool {
+    let args = json!({ "key": key, "value": "v" });
+    c.apps()
+        .call(app, "set", Some(args), None, None, None)
+        .await
+        .is_ok()
+}
+
+/// Writers calling `set` back to back, one per client, until stopped.
+struct Load {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    workers: Vec<tokio::task::JoinHandle<(Vec<Duration>, usize)>>,
+    started: Instant,
+}
+
+impl Load {
+    fn start(clients: Vec<Client>, app: &str) -> Self {
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let started = Instant::now();
+        let workers = clients
+            .into_iter()
+            .enumerate()
+            .map(|(w, c)| {
+                let (app, stop) = (app.to_owned(), std::sync::Arc::clone(&stop));
+                tokio::spawn(async move {
+                    let (mut times, mut errors, mut i) = (Vec::new(), 0, 0_u64);
+                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        i += 1;
+                        let t = Instant::now();
+                        if set(&c, &app, format!("w{w}-{}", i % 64)).await {
+                            times.push(t.elapsed());
+                        } else {
+                            errors += 1;
+                        }
+                    }
+                    (times, errors)
+                })
+            })
+            .collect();
+        Self {
+            stop,
+            workers,
+            started,
+        }
+    }
+
+    async fn stop(self) -> Value {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let measured = self.started.elapsed().as_secs_f64();
+        let writers = self.workers.len();
+        let (mut all, mut errors) = (Vec::new(), 0);
+        for w in self.workers {
+            let (t, e) = w.await.unwrap();
+            all.extend(t);
+            errors += e;
+        }
+        all.sort();
+        json!({
+            "writers": writers,
+            "calls": all.len(),
+            "callsPerSecond": all.len() as f64 / measured,
+            "p50Ms": pct(&all, 0.5),
+            "p99Ms": pct(&all, 0.99),
+            "errors": errors,
+        })
+    }
+}
+
 #[tokio::main(flavor = "multi_thread")]
 async fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -182,6 +250,64 @@ async fn main() {
         leader + 1,
         follower + 1
     );
+    if args.iter().any(|a| a == "--follower-load") {
+        let secs = Duration::from_secs(arg("--secs").map_or(15, |s| s.parse().unwrap()));
+        let beside: usize = arg("--beside").map_or(1500, |s| s.parse().unwrap());
+        let followers: Vec<usize> = (0..urls.len()).filter(|i| *i != leader).collect();
+        assert_eq!(followers.len(), 2, "one leader and two followers");
+        let one_call = |i: usize| {
+            let (c, app) = (&on_follower, &app);
+            async move { set(c, app, format!("k{i}")).await }
+        };
+        let leads = |when: &str| {
+            let now = local.as_ref().and_then(|c| c.app_leader(&app));
+            assert_eq!(now, Some(leader), "the leader moved: {when}");
+        };
+
+        let alone = timed("call (follower), nothing else", n, one_call).await;
+        leads("alone");
+
+        let mut on_leader = Vec::new();
+        for _ in 0..16 {
+            on_leader.push(at(leader).await);
+        }
+        let load = Load::start(on_leader, &app);
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let quiet = timed(
+            "call (follower), 16 writers on the leader",
+            beside,
+            one_call,
+        )
+        .await;
+        let busy = load.stop().await;
+        leads("beside the writers");
+
+        let mut spread = Vec::new();
+        for writers in [16, 64] {
+            let mut clients = Vec::new();
+            for w in 0..writers {
+                clients.push(at(followers[w % 2]).await);
+            }
+            let load = Load::start(clients, &app);
+            tokio::time::sleep(secs).await;
+            spread.push(load.stop().await);
+            leads("writers on the followers");
+        }
+        let report = json!({
+            "sysReadLeaseMs": lease.as_millis() as u64,
+            "alone": alone,
+            "aloneCalls": n,
+            "beside": quiet,
+            "besideCalls": beside,
+            "besideWriters": busy,
+            "followerWrites": spread,
+        });
+        println!("{report:#}");
+        if let Some(out) = arg("--out") {
+            std::fs::write(&out, serde_json::to_vec_pretty(&report).unwrap()).unwrap();
+        }
+        std::process::exit(0);
+    }
     println!("| request | p50 ms | p90 ms | p99 ms | errors |");
     println!("|---|---|---|---|---|");
     let mut rows = Vec::new();
