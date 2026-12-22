@@ -4,9 +4,7 @@
 //! (`/internal/action-stream`) and keeps judging the credential, as `events` does.
 
 use std::convert::Infallible;
-use std::future::ready;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
 
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
@@ -17,13 +15,12 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::calls::stream_slot;
-use super::{gate, still_admitted, Principal};
+use super::{gate, while_admitted};
 use crate::action_streams::{Frame, Refused, Subscription};
 use crate::error::ApiError;
 use crate::node::Node;
 use crate::types::AppRecord;
 
-const REJUDGE_EVERY: Duration = Duration::from_secs(1); // how late a revoked credential's stream ends
 const NO_SUCH_ACTION: &str = "no such action"; // all a non-starter learns
 
 pub(super) async fn stream(
@@ -38,7 +35,7 @@ pub(super) async fn stream(
     let slot = stream_slot(&node, &p, &app_id)?;
     match open(&node, &app_id, &id, &account) {
         Ok(sub) => {
-            let events = judged(node, p, app_id, events(sub)).map(move |e| {
+            let events = while_admitted(node, p, app_id, events(sub)).map(move |e| {
                 let _held = &slot;
                 Ok::<_, Infallible>(e)
             });
@@ -49,11 +46,12 @@ pub(super) async fn stream(
         Err(Refused::Absent) => {
             let addr = action_node(&node, &app)?;
             let relayed = relay(&node, &addr, &app_id, &id, &account, false).await?;
-            let body =
-                axum::body::Body::from_stream(judged(node, p, app_id, relayed).map(move |b| {
+            let body = axum::body::Body::from_stream(while_admitted(node, p, app_id, relayed).map(
+                move |b| {
                     let _held = &slot;
                     b
-                }));
+                },
+            ));
             Ok(sse_response(body))
         }
         Err(refused) => Err(refusal(&refused)),
@@ -182,36 +180,4 @@ fn events(sub: Subscription) -> impl Stream<Item = Event> {
             };
             Event::default().event(name).data(data.to_string())
         })
-}
-
-/// `items` while `p` still reaches `app_id` ([`still_admitted`]): judged again before the
-/// first item [`REJUDGE_EVERY`] after the last judgment, so a token stream costs no round each.
-fn judged<T>(
-    node: Arc<Node>,
-    p: Principal,
-    app_id: String,
-    items: impl Stream<Item = T>,
-) -> impl Stream<Item = T> {
-    let judged_at = Arc::new(Mutex::new(Instant::now()));
-    items
-        .then(move |item| {
-            let (node, p, app_id) = (Arc::clone(&node), p.clone(), app_id.clone());
-            let judged_at = Arc::clone(&judged_at);
-            async move {
-                let due = judged_at
-                    .lock()
-                    .map_or(true, |at| at.elapsed() >= REJUDGE_EVERY);
-                if due {
-                    if !still_admitted(&node, &p, &app_id).await {
-                        return None;
-                    }
-                    if let Ok(mut at) = judged_at.lock() {
-                        *at = Instant::now();
-                    }
-                }
-                Some(item)
-            }
-        })
-        .take_while(|item| ready(item.is_some()))
-        .filter_map(ready)
 }

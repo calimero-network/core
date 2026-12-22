@@ -382,6 +382,11 @@ async fn internal_raft_batch(
                 "only heartbeats travel in a batch",
             ))
         };
+        #[cfg(feature = "testing")]
+        let refused = refused.or_else(|| {
+            crate::testing::raft_cut(&node.config.public_url, item.group)
+                .then(|| ApiError::unavailable("a test cuts this node off the group"))
+        });
         match refused {
             Some(e) => answers.push(Some(calimero_log::RpcResponse::Error(e.to_string()))),
             None => {

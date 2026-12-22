@@ -11,7 +11,7 @@ use std::time::Duration;
 use calimero_client::types::OrgRole;
 use calimero_client::Client;
 use calimero_identity::testing::SoftAuthenticator;
-use futures_util::{Stream, StreamExt};
+use futures_util::{FutureExt, Stream, StreamExt};
 use serde_json::{json, Value};
 
 use crate::component_cluster::eventually;
@@ -199,6 +199,44 @@ async fn only_the_starter_watches_and_a_revoked_credential_stops_watching() {
     assert!(
         rest.iter().all(|(k, _)| k != "end") && deltas + 10 < prompt.len(),
         "a revoked key went on watching: {seen:?} then {rest:?}"
+    );
+}
+
+/// A session ended right after its stream opened gets no text made after that: each batch is
+/// judged, however soon after the last judgement it comes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_session_ended_as_its_stream_opens_gets_no_text_made_after_that() {
+    let (c, alice, mut pk, _org, app) = streaming_app().await;
+    let leader = c.app_leader(&app).expect("a leader");
+    let laptop = c.client(leader);
+    let _s = laptop.sign_in(&mut pk).await.unwrap();
+    let elsewhere = c.client((leader + 1) % 3);
+    elsewhere.use_session(laptop.session().await.unwrap()).await;
+    let _me = elsewhere.auth().me().await.unwrap();
+    let id = start_stream(&alice, &app, &"w".repeat(60), 1, 100).await;
+    let mut witness = Box::pin(alice.action_stream(&app, &id).await.unwrap());
+    let first = tokio::time::timeout(Duration::from_secs(30), witness.next()).await;
+    let first = first.unwrap().expect("the answer begins").2;
+    let ended = Box::pin(laptop.action_stream(&app, &id).await.unwrap());
+    let _r = elsewhere.auth().logout().await.unwrap();
+    // The witness may be behind: what it gets once it had to wait was made after the sign-out.
+    let mut before = first["text"].as_str().map_or(0, str::len);
+    while let Some(Some((_, _, data))) = witness.next().now_or_never() {
+        before += data["text"].as_str().map_or(0, str::len);
+    }
+    for _ in 0..2 {
+        let (_, kind, data) = tokio::time::timeout(Duration::from_secs(10), witness.next())
+            .await
+            .unwrap()
+            .expect("the answer goes on");
+        assert_eq!(kind, "delta");
+        before += data["text"].as_str().map_or(0, str::len);
+    }
+    let sent = texts(&read_all(ended).await, "delta").concat();
+    assert!(
+        sent.len() < before,
+        "text made after the sign-out was sent: {} of {before}",
+        sent.len()
     );
 }
 

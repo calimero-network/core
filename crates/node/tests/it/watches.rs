@@ -4,10 +4,13 @@
 
 use crate::common;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use calimero_client::{Client, WatchNotice, WatchStream};
 use calimero_identity::testing::SoftAuthenticator;
+use calimero_node::system::shard;
+use calimero_node::types::Caller;
 use common::{signed_up, typed, wire, Cluster};
 use futures_util::StreamExt;
 use serde_json::{json, Value};
@@ -340,6 +343,119 @@ async fn a_member_who_loses_access_gets_watch_ended_and_no_notice() {
     assert_eq!(data, &json!({ "sub": w.sub, "reason": "access-lost" }));
     let _i = set(&alice, &app, "a", "2").await;
     assert!(frames_for(&mut stream, 2000).await.is_empty());
+}
+
+/// A holder cut off while their view ran gets no answer from it, on a replica that has not
+/// applied the cut: they are judged on fresh state after the run, before the frame goes out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_holder_cut_off_while_the_view_ran_gets_no_answer() {
+    const ELECTION_MS: u64 = 5_000; // a held replica must not campaign
+    let c = Cluster::start_with(3, |cfg| {
+        cfg.raft.election_min_ms = ELECTION_MS;
+        cfg.raft.election_max_ms = ELECTION_MS + 1_000;
+        // A judgement on the held replica waits for the release.
+        cfg.read_wait = Duration::from_secs(20);
+    })
+    .await;
+    let node = |i: usize| &c.nodes[i].as_ref().unwrap().node;
+    let within = crate::harness::poll::EVENTUALLY;
+    let leader = (0..3)
+        .find(|i| node(*i).system.status().is_leader)
+        .expect("a system leader");
+    let (alice, mut a) = signed_up(&c, leader, "alice").await;
+    let (bob, mut b) = signed_up(&c, leader, "bob").await;
+    let org = alice
+        .orgs()
+        .create("Acme", None, None)
+        .await
+        .unwrap()
+        .org_id;
+    let token = alice
+        .orgs()
+        .invite_create(&org, typed(json!({ "role": "member" })), Some(&mut a))
+        .await
+        .unwrap()
+        .token;
+    let _r = bob.orgs().invite_redeem(&token).await.unwrap();
+    let bob_id = bob.auth().me().await.unwrap().account_id;
+    let lagging = crate::harness::poll::found(within, "a node leading neither", || {
+        (0..3).find(|i| node(*i).leads_org(&org))?;
+        (0..3).find(|i| *i != leader && !node(*i).leads_org(&org))
+    })
+    .await;
+    let mut app = kv_app(&alice, json!({ "org": org })).await;
+    while crate::harness::poll::found(within, "the app has a leader", || c.app_leader(&app)).await
+        == lagging
+    {
+        app = kv_app(&alice, json!({ "org": org })).await;
+    }
+
+    let held = node(lagging);
+    let dir = held.config.data_dir.clone();
+    let caller = serde_json::to_string(&Caller::Account {
+        account: bob_id.clone(),
+    })
+    .unwrap();
+    let args = json!({ "key": "a" });
+    for removed in [false, true] {
+        let (bob_here, session) = loop {
+            let bob_here = signed_in(&c, lagging, &mut b).await;
+            let token = bob_here.session().await.unwrap().refresh_token;
+            let group = shard::session_group(shard::refresh_shard(&token).unwrap());
+            if !held.session_leads().contains(&(group, true)) {
+                break (bob_here, group);
+            }
+        };
+        let mut stream = bob_here.watch_stream(&app, None).await.unwrap();
+        let w = bob_here
+            .add_watch(&app, &stream.id, "get", args.clone(), None)
+            .await
+            .unwrap();
+        let _i = set(&alice, &app, "a", &format!("before {removed}")).await;
+        let (_id, kind, _data) = frame(&mut stream, 10).await.expect("a notice before");
+        assert_eq!(kind, "view-result");
+
+        // The next run waits for its slot, its holder judged already.
+        let slot = held.watches.runs.slot((
+            app.clone(),
+            "get".to_owned(),
+            args.to_string(),
+            Some(caller.clone()),
+        ));
+        let running = slot.lock().await;
+        let idle = Arc::strong_count(&slot);
+        let _i = set(&alice, &app, "a", &format!("after {removed}")).await;
+        crate::harness::poll::until(within, "the run waits for its slot", || {
+            Arc::strong_count(&slot) > idle
+        })
+        .await;
+        let group = if removed {
+            held.sys(|s| s.tenant_groups[&org])
+        } else {
+            session
+        };
+        calimero_log::testing::hold_apply(&dir, group);
+        if removed {
+            let _r = alice
+                .orgs()
+                .remove_member(&org, &bob_id, Some(&mut a))
+                .await
+                .unwrap();
+        } else {
+            let elsewhere = c.client(leader);
+            elsewhere
+                .use_session(bob_here.session().await.unwrap())
+                .await;
+            let _r = elsewhere.auth().logout().await.unwrap();
+        }
+        drop(running);
+        let sent = frames_for(&mut stream, 1000).await;
+        calimero_log::testing::release_apply(&dir, group);
+        assert!(sent.is_empty(), "removed: {removed}, sent {sent:?}");
+        let (_id, kind, data) = frame(&mut stream, 10).await.expect("the watch ends");
+        assert_eq!(kind, "watch-ended", "removed: {removed}, {data}");
+        assert_eq!(data, json!({ "sub": w.sub, "reason": "access-lost" }));
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

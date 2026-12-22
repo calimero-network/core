@@ -3445,26 +3445,24 @@ impl Node {
     /// No round is reused within `Config::sys_read_lease`: an event made after a removal must
     /// not be judged on a round from before it
     /// ([Access is judged fresh](https://calimero-network.github.io/core/protocol/reads/#access-is-judged-fresh)).
-    pub(crate) async fn stream_caught_up(&self, app_id: &str, session: Option<&str>) -> bool {
+    /// Answers that organization, the only one to judge the app on: it may move meanwhile. `None`
+    /// when a group could not catch up, or the app is gone.
+    pub(crate) async fn stream_caught_up(
+        &self,
+        app_id: &str,
+        session: Option<&str>,
+    ) -> Option<crate::types::OrgId> {
         if !self.sys_caught_up().await {
-            return false;
+            return None;
         }
-        let org = self.sys(|s| s.apps.records.get(app_id).map(|a| a.org.clone()));
-        let (tenant, session) = tokio::join!(
-            async {
-                match &org {
-                    Some(org) => self.org_fresh_with(org, Duration::ZERO).await,
-                    None => true,
-                }
-            },
-            async {
-                match session.map(crate::system::shard::session_shard) {
-                    Some(k) => self.session_group_fresh_with(k, Duration::ZERO).await,
-                    None => true,
-                }
-            },
-        );
-        tenant && session
+        let org = self.sys(|s| s.apps.records.get(app_id).map(|a| a.org.clone()))?;
+        let (tenant, session) = tokio::join!(self.org_fresh_with(&org, Duration::ZERO), async {
+            match session.map(crate::system::shard::session_shard) {
+                Some(k) => self.session_group_fresh_with(k, Duration::ZERO).await,
+                None => true,
+            }
+        });
+        (tenant && session).then_some(org)
     }
 
     /// The index of a read-index round begun after this caller arrived,

@@ -225,8 +225,10 @@ The stream's caller is judged as an event stream's is. On every applied system
 entry that may end someone's access (anything but a token refresh, a sign count
 and the like), the node checks the caller again on its own system state; one it
 no longer admits loses every watch at once with `access-lost`. Before each
-batch of frames, the caller and each view's gate are judged again on fresh
-state. A session that ends, a key that is revoked, or a member who leaves stops
+batch of due views, the caller and each view's gate are judged again on fresh
+state, and once a view ran, the caller again before its frame is sent, since
+the run may have waited.
+Regression: `a_holder_cut_off_while_the_view_ran_gets_no_answer`. A session that ends, a key that is revoked, or a member who leaves stops
 getting answers at once.
 
 ### What protects the node
@@ -455,11 +457,18 @@ revocation never lags longer than the cluster takes to notice a lost leader, and
 seconds but written in milliseconds is refused rather than taken.
 The lease is for requests only.
 A stream that is judged again while it is open (events, presence, an action's answer, a live view) never reuses a round: `Node::stream_caught_up` runs fresh ones on every group that can end it (root, the tenant group of the app's organization, the session's group).
-Events are judged this way before every batch, so one made after a removal never reaches the removed member, whatever the lease.
+Everything a stream sends is judged this way: each batch of events, presence changes or action text that arrived together, the presence snapshot, and each live view's answer once the view ran.
+So nothing made after a removal reaches the removed member, whatever the lease, and a stream whose groups cannot confirm a leader within `Config::read_wait` ends (a live view waits and tries again).
+The app is judged only on the organization whose group was caught up: one that moved meanwhile ends the stream, which its subscriber opens again.
 Regressions: `an_access_check_lease_past_the_shortest_election_timeout_is_refused`,
 `a_removal_lags_no_longer_than_the_lease_on_a_follower_behind`,
 `an_up_to_date_replica_refuses_a_removed_member_within_the_lease`,
-`a_lease_never_delivers_an_event_made_after_a_removal_on_a_lagging_replica`.
+`a_lease_never_delivers_an_event_made_after_a_removal_on_a_lagging_replica`,
+`a_lease_never_passes_on_a_proxied_event_made_after_a_revocation`,
+`a_removed_member_gets_no_presence_snapshot_from_a_lagging_replica`,
+`an_app_moved_during_a_judgement_is_not_judged_on_an_organization_not_caught_up`,
+`a_stream_ends_when_the_organizations_group_has_no_leader`,
+`a_session_ended_as_its_stream_opens_gets_no_text_made_after_that`.
 The owner, admin and read-only checks made after `gate` (`manages_app`, `may_handle_files`,
 `read_only_in`) read the app's record again from that state (`api::fresh_record`), never the one the
 handler read before the round, so a transfer or move committed elsewhere holds too.

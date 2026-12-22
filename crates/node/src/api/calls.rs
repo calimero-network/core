@@ -502,14 +502,7 @@ async fn events(
         .map_err(|e| ApiError::unavailable(&e.to_string()))?;
     // The replica judges each event for the subscriber's account; this node judges the
     // credential that opened the stream before passing on what it sends.
-    let judged = resp
-        .bytes_stream()
-        .then(move |b| {
-            let (node, p, app_id) = (Arc::clone(&node), p.clone(), app_id.clone());
-            async move { still_admitted(&node, &p, &app_id).await.then_some(b) }
-        })
-        .take_while(|b| std::future::ready(b.is_some()))
-        .filter_map(std::future::ready);
+    let judged = while_admitted(node, p, app_id, resp.bytes_stream());
     let body = axum::body::Body::from_stream(judged.map(move |b| {
         let _held = &slot;
         b
@@ -583,9 +576,9 @@ async fn presence_get(
 }
 
 /// Presence as a stream: a `snapshot` event, then a `presence` event per change
-/// (`state: null` when someone left). Each batch of changes that arrived together (at most
-/// [`MAX_EVENT_BATCH`]) is judged again on fresh state ([`still_admitted`]): a member
-/// removed, or a key revoked, since the stream opened ends it.
+/// (`state: null` when someone left). The snapshot, and each batch of changes that arrived
+/// together, is judged on fresh state ([`while_admitted`]): `gate` alone may go ahead on a
+/// replica that lags a removal.
 async fn presence_stream(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -597,28 +590,22 @@ async fn presence_stream(
     let slot = stream_slot(&node, &p, &app_id)?;
     let (now, rx) = node.presence.subscribe(&app_id);
     let first = futures_util::stream::once(async move {
-        Ok::<_, Infallible>(
-            Event::default()
-                .event("snapshot")
-                .data(serde_json::to_string(&now).unwrap_or_default()),
-        )
+        Event::default()
+            .event("snapshot")
+            .data(serde_json::to_string(&now).unwrap_or_default())
     });
     let live = tokio_stream::wrappers::BroadcastStream::new(rx)
         .filter_map(|r| async move { r.ok() })
-        .ready_chunks(MAX_EVENT_BATCH)
-        .then(move |batch| {
-            let (node, p, app_id) = (Arc::clone(&node), p.clone(), app_id.clone());
-            async move { still_admitted(&node, &p, &app_id).await.then_some(batch) }
-        })
-        .take_while(|batch| std::future::ready(batch.is_some()))
-        .flat_map(|batch| futures_util::stream::iter(batch.unwrap_or_default()))
-        .map(move |d| {
-            let _held = &slot;
-            Ok(Event::default()
+        .map(|d| {
+            Event::default()
                 .event("presence")
-                .data(serde_json::to_string(&d).unwrap_or_default()))
+                .data(serde_json::to_string(&d).unwrap_or_default())
         });
-    Ok(Sse::new(first.chain(live))
+    let events = while_admitted(node, p, app_id, first.chain(live)).map(move |e| {
+        let _held = &slot;
+        Ok::<_, Infallible>(e)
+    });
+    Ok(Sse::new(events)
         .keep_alive(KeepAlive::default())
         .into_response())
 }

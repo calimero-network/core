@@ -710,27 +710,46 @@ pub(crate) fn misled_read_round(public_url: &str) -> Option<(String, Duration)> 
         .map(|(_, l, d)| (l.clone(), *d))
 }
 
-/// Raft groups a node refuses every Raft message for, by its public URL.
-static HELD_RAFT: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::new());
+/// Raft groups a node refuses Raft messages for, by its public URL, and whether batched
+/// heartbeats are among them.
+static HELD_RAFT: Mutex<Vec<(String, u64, bool)>> = Mutex::new(Vec::new());
 
-/// Make the node at `public_url` refuse every Raft message for `group` (`503`), as a node
-/// the leader cannot reach yet, until `hold` is `false`. A test that restarts a follower and
+/// Make the node at `public_url` refuse every Raft message for `group` (`503`) but batched
+/// heartbeats, so its leader stays, as a node the leader cannot reach yet, until `hold` is
+/// `false`. A test that restarts a follower and
 /// reads its local state holds the app's group first, so the follower is still behind when
 /// the test reads it, however fast the leader replicates.
 pub fn hold_raft(public_url: &str, group: u64, hold: bool) {
     if let Ok(mut h) = HELD_RAFT.lock() {
-        h.retain(|(u, g)| !(u == public_url && *g == group));
+        h.retain(|(u, g, _)| !(u == public_url && *g == group));
         if hold {
-            h.push((public_url.to_owned(), group));
+            h.push((public_url.to_owned(), group, false));
         }
     }
+}
+
+/// [`hold_raft`] with batched heartbeats refused too, until `hold_raft(.., false)`: held on every
+/// node, no node can confirm it leads `group`.
+pub fn cut_raft(public_url: &str, group: u64) {
+    if let Ok(mut h) = HELD_RAFT.lock() {
+        h.retain(|(u, g, _)| !(u == public_url && *g == group));
+        h.push((public_url.to_owned(), group, true));
+    }
+}
+
+/// Whether [`cut_raft`] cuts the node at `public_url` off `group`.
+pub(crate) fn raft_cut(public_url: &str, group: u64) -> bool {
+    HELD_RAFT.lock().is_ok_and(|h| {
+        h.iter()
+            .any(|(u, g, cut)| u == public_url && *g == group && *cut)
+    })
 }
 
 /// Whether [`hold_raft`] holds `group` on the node at `public_url`.
 pub(crate) fn raft_held(public_url: &str, group: u64) -> bool {
     HELD_RAFT
         .lock()
-        .is_ok_and(|h| h.iter().any(|(u, g)| u == public_url && *g == group))
+        .is_ok_and(|h| h.iter().any(|(u, g, _)| u == public_url && *g == group))
 }
 
 /// Nodes that bring no tenant's records to root's mirror, by their public URL.

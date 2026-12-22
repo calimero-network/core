@@ -316,9 +316,8 @@ async fn flush(node: &Arc<Node>, stream: &Arc<WatchStream>) -> Option<std::time:
     if due.is_empty() {
         return stream.next_due();
     }
-    // The holder is judged once per flush; each view's gate once per view. Taken before
-    // the judgement, so an entry applied during it makes each frame judge again.
-    let judged_at = node.system.read_local(|_, applied| applied);
+    // Judged once per flush before any view runs, and again before each frame (`refresh`);
+    // each view's gate once per view.
     let app = match holder_access(node, stream).await {
         Ok(app) => app,
         Err(Access::Lost) => {
@@ -344,7 +343,7 @@ async fn flush(node: &Arc<Node>, stream: &Arc<WatchStream>) -> Option<std::time:
     futures_util::stream::iter(due)
         .for_each_concurrent(concurrent_reruns(), |d| async move {
             match gates.get(&d.view) {
-                Some(Access::Granted) => refresh(node, stream, out, d, judged_at).await,
+                Some(Access::Granted) => refresh(node, stream, out, d).await,
                 Some(Access::Lost) => end(node, stream, out, d.sub, EndReason::AccessLost),
                 _ => stream.remark(&d.sub, d.index, false),
             }
@@ -369,14 +368,18 @@ async fn holder_access(
 ) -> Result<crate::types::AppRecord, Access> {
     let principal = principal_of(&stream.holder);
     let session = principal.session_id();
-    if !node.stream_caught_up(&stream.app, session).await {
-        return Err(Access::Unknown);
+    let org = node.stream_caught_up(&stream.app, session).await;
+    let admitted =
+        (org.as_ref()).is_some_and(|org| admitted_in(node, &principal, &stream.app, org));
+    let app = node
+        .sys(|s| s.apps.records.get(&stream.app).cloned())
+        .ok_or(Access::Lost)?;
+    match org {
+        Some(_) if admitted => Ok(app),
+        Some(org) if app.org == org => Err(Access::Lost),
+        // This replica is behind, or the app moved meanwhile.
+        _ => Err(Access::Unknown),
     }
-    if !admitted_here(node, &principal, &stream.app) {
-        return Err(Access::Lost);
-    }
-    node.sys(|s| s.apps.records.get(&stream.app).cloned())
-        .ok_or(Access::Lost)
 }
 
 /// Whether the admitted holder may still call `view`: their API key's methods name it and
@@ -428,13 +431,7 @@ fn refuses(e: &ApiError) -> bool {
 /// answer if it differs from the one the client holds. A view that can no longer be watched
 /// (refused, or reading past the read-set caps) ends the watch; a trap or timeout tries
 /// again after the interval; a run the node's budget refuses waits a longer one.
-async fn refresh(
-    node: &Arc<Node>,
-    stream: &WatchStream,
-    out: &mpsc::Sender<Notice>,
-    d: Due,
-    judged_at: u64,
-) {
+async fn refresh(node: &Arc<Node>, stream: &WatchStream, out: &mpsc::Sender<Notice>, d: Due) {
     let Some(g) = node.hosted(&stream.app) else {
         return;
     };
@@ -499,14 +496,13 @@ async fn refresh(
         return;
     }
     let (index, seq) = (run.last_entry.max(d.index), stream.next_seq());
-    // The holder is judged again before each frame, on a system state at least as new as
-    // the one the run read, unless none applied since the flush judged them: a removal
-    // committed while the flush waited sends nothing.
-    if node.system.read_local(|_, applied| applied) != judged_at
-        && !admitted_here(node, &principal_of(&stream.holder), &stream.app)
-    {
-        end(node, stream, out, d.sub.clone(), EndReason::AccessLost);
-        return;
+    // The run may have waited, and read a state newer than the flush's judgement.
+    match holder_access(node, stream).await {
+        Ok(_) => {}
+        Err(Access::Lost) => {
+            return end(node, stream, out, d.sub.clone(), EndReason::AccessLost);
+        }
+        Err(_) => return stream.remark(&d.sub, index, true),
     }
     let notice = if answer_bytes(&run.answer) > MAX_PUSHED_ANSWER_BYTES {
         Notice::Changed {
