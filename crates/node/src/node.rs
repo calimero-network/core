@@ -7091,11 +7091,37 @@ impl Node {
             warn!("the cluster key's copy in the backup directory is not good; the backup goes on");
             failed.push((crate::backup::KEYS.to_owned(), e));
         }
+        // Asked together: a pass on a node cut off from every leader waits once, not once each.
+        let behind: BTreeSet<&str> =
+            futures_util::future::join_all(
+                listed.iter().filter_map(|item| match item {
+                    Listed::Tenant(org, _) => Some(async move {
+                        (!self.tenant_group_fresh(org).await).then_some(org.as_str())
+                    }),
+                    _ => None,
+                }),
+            )
+            .await
+            .into_iter()
+            .flatten()
+            .collect();
         let mut covered: Vec<Covered> = Vec::new();
-        for item in listed {
+        for item in &listed {
             let subject = item.subject();
-            let mut fault = None;
-            let done = match &item {
+            let caught_up = match item {
+                Listed::Root => self.sys_fresh().await,
+                Listed::Session(k, _) => self.session_group_fresh(*k).await,
+                Listed::Tenant(org, _) => !behind.contains(org.as_str()),
+                Listed::App(..) => true,
+            };
+            let mut fault = (!caught_up).then_some(reason::BEHIND);
+            if !caught_up {
+                warn!(
+                    group = item.group(),
+                    "backing up a group this node could not bring up to its leader"
+                );
+            }
+            let done = match item {
                 Listed::Root => {
                     let done = self.back_up_group(&dir, &subject, &self.system).await;
                     if done.is_ok() {
@@ -7111,11 +7137,9 @@ impl Node {
                 // moves as it spreads over the voters, and a group backed up only by
                 // its leader could be backed up by no one). A cluster founded again
                 // folds their sessions into root's state (`Node::refound`).
-                Listed::Session(k, g) => {
-                    let _caught_up = self.session_group_fresh(*k).await;
+                Listed::Session(_, g) | Listed::Tenant(_, g) => {
                     self.back_up_group(&dir, &subject, g).await
                 }
-                Listed::Tenant(_, g) => self.back_up_group(&dir, &subject, g).await,
                 // Checked again here: a restore or an undo may have moved the app to a new
                 // group since the list was taken, and this group's snapshot is not the app's.
                 Listed::App(_, g) if !self.serves_app(g) => {
@@ -7123,7 +7147,7 @@ impl Node {
                 }
                 Listed::App(_, g) => self.back_up_group(&dir, &subject, g).await,
             };
-            if self.is_stopped(&item) {
+            if self.is_stopped(item) {
                 fault = Some(reason::STOPPED);
             }
             let index = match done {
@@ -7153,7 +7177,7 @@ impl Node {
                     }
                     b.index
                 }
-                Err(e) if !self.still_holds(&item) => {
+                Err(e) if !self.still_holds(item) => {
                     let error_kind = crate::log_safe::kind(e.as_ref());
                     info!(
                         group = item.group(),
@@ -7167,7 +7191,9 @@ impl Node {
                     let error_kind = crate::log_safe::kind(e.as_ref());
                     warn!(group = item.group(), error_kind = %error_kind, "a group was not backed up; the backup goes on");
                     failed.push((subject.clone(), e));
-                    fault = fault.or(Some(reason::FAILED));
+                    fault = fault
+                        .filter(|f| *f == reason::STOPPED)
+                        .or(Some(reason::FAILED));
                     None
                 }
             };

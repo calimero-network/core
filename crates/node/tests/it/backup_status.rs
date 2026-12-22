@@ -169,3 +169,42 @@ async fn a_stopped_group_s_backup_is_not_good() {
         "{root}"
     );
 }
+
+/// A node that cannot confirm it holds what a group's leader committed backs up what it has, and
+/// does not call it good: the copy may be an old one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_backup_of_a_group_no_leader_confirms_is_not_good() {
+    let mut c = Cluster::start_with(3, |config| {
+        config.read_wait = std::time::Duration::from_millis(500);
+    })
+    .await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let _org = home_org(&alice).await;
+    let node = std::sync::Arc::clone(&c.nodes[2].as_ref().unwrap().node);
+    let ops = c.client(2);
+    ops.use_api_key("ops-secret").await;
+    let mut groups = Vec::new();
+    for _ in 0..50 {
+        let _report = node.backup_everything().await.unwrap();
+        groups = control_groups(&ops).await;
+        if groups.len() > 5 && groups.iter().all(|g| g["backup"]["good"] == true) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    assert!(groups.len() > 5, "{groups:?}");
+    for g in &groups {
+        assert_eq!(g["backup"]["good"], true, "{g}");
+    }
+
+    c.stop(0).await;
+    c.stop(1).await;
+    let _report = node.backup_everything().await.unwrap();
+    for g in control_groups(&ops).await {
+        assert_eq!(
+            (&g["backup"]["good"], &g["backup"]["reason"]),
+            (&json!(false), &json!("behind")),
+            "{g}"
+        );
+    }
+}

@@ -295,7 +295,7 @@ Each pass also opens the copy of the cluster key it keeps for its release: one
 that does not open to K_c fails the pass, once the groups are backed up, and is
 left as it is. Once every group is backed up, the pass checks the newest backup of
 each group it covered: its manifest opens and names the file, and every frame of
-the file opens (a file that has not changed since it was read is not read again). `GET /ops/status`
+the file opens (a file that opened and has not changed since is not read again). `GET /ops/status`
 answers what the last pass found:
 
 - `backups`: when the pass ended (`checkedAt`), the key copy
@@ -307,7 +307,9 @@ answers what the last pass found:
   back the group up.
 
 A group is `good` only when the pass backed it up at what the node had applied,
-and only while the key copy is: without it no new node could open the backup.
+and only while the key copy is: without it no new node could open the backup. The
+system group, a session group or an organization's group is also brought up to its
+leader first, and is `behind` when none answered: the copy may be an old one.
 Otherwise `reason` says why: `failed`, `stopped` (the group's Raft core is stopped
 on this node), `behind`, `unreadable`, `unclear` (below) or `keyCopy`. `good` does
 not cover the contents of an app's files, which no backup holds, or code already
@@ -322,7 +324,9 @@ alone: a cluster founded again starts its logs again at a low index under the sa
 group ids, and a node that was behind writes an older state later. Where the two
 disagree nothing is chosen: a founding stops, a restore asks for a name, and the
 status answers `unclear`. A file at a higher index whose manifest does not open
-stops them too. A file not named as a backup is ignored.
+stops them too, and so do a directory that does not list, a file that does not read
+and a manifest left without its file. Only a group whose directory is missing, or
+lists no backup of it, has none. A file not named as a backup is ignored.
 
 ### Restore
 

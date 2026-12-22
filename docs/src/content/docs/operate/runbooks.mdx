@@ -169,7 +169,8 @@ backup --all` backs up every group the node holds, leader or not.
   `groups: 0` means nothing was checked: the node leads no group. A group that is
   not good says why in its `backup.reason`, in `ops status` for an app and in `ops
   groups` for the rest: `failed` (the disk is full, say), `stopped` or `behind` ask
-  for a look at the node's log, `unreadable` for moving the damaged file away, and
+  for a look at the node's log (`behind` is also a group whose leader did not answer,
+  as on the survivors of a lost majority), `unreadable` for moving the damaged file away, and
   `unclear` for moving older backups away. It reads the node's own directory, not
   where you copied it, and does not cover the contents of apps' files (no backup
   holds them) or code damaged in `code/`. A key copy that
@@ -252,8 +253,9 @@ If the restore stops half way (the seed restarts, a replica never catches
 up: `503`), the app stays in `APP_RESTORING` until the seed takes it up again,
 30 seconds after it stopped and every 30 seconds after that, while it leads
 the new group, from the backup the restore logged (its log warns `a restore
-that had stopped did not end`). Sending the same restore again also starts it
-over, in a newer group. One move or restore of an app runs at a
+that had stopped did not end`). Sending the restore again also starts it
+over, in a newer group: name the backup (`--backup <name>`), since the app is in a
+new group by then, and without a name the node looks for a backup of that one. One move or restore of an app runs at a
 time (`409 MOVE_IN_PROGRESS`).
 
 **Versions.** A backup restores on the release that wrote it or any later
@@ -282,8 +284,11 @@ cluster (the cluster identity and every app's keys derive from K_c).
 
 1. Collect the backups (every node's `--backup-dir`) into one directory:
    `system/`, `session-*/`, `tenant-*/`, `cluster-key/`, `code/` and one directory
-   per app. Leave out backups from before the cluster was last founded again. Where
-   nodes were lost, add what `ops backup --all` writes on the survivors.
+   per app. Where nodes were lost, add what `ops backup --all` writes on the survivors.
+   Then copy what you want to found from into a fresh directory, `/backups` below: all of
+   `cluster-key/` and `code/`, and for each group one `.snap` file, the newest you want,
+   with its `.snap.manifest`. One file per group leaves no doubt about which is taken, and
+   leaves out backups from before the cluster was last founded again.
 
 2. Stop every node of the cluster backed up. A founder refuses to start while
    one still answers, as a node of this cluster, at an address the new
@@ -327,7 +332,9 @@ cluster (the cluster identity and every app's keys derive from K_c).
 
 4. People sign in again with their passkeys, or refresh their sessions:
    refresh tokens come back with the system state; sessions the old nodes
-   signed answer `401` once.
+   signed answer `401` once. A sign-out made after the session backup used was
+   written (its `written_at` in the founder's log) is undone: ask the people it
+   concerns to sign in and sign out everywhere.
 
 5. Every app waits for its own backup (`409 APP_RESTORING`, hosted nowhere).
    Restore each one as in [Restore an app](#restore-an-app), on the founder or

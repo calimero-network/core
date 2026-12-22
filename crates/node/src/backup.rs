@@ -11,7 +11,7 @@
 //! swapped for another is refused ([`find`]). A restore or founding that names no
 //! backup takes the newest only where nothing contradicts it ([`find_newest`]).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -154,9 +154,8 @@ pub struct Checked {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct CheckedGroup {
     found: GroupBackup,
-    /// The newest file and its manifest as last read, and whether they opened: unchanged, they
-    /// are not read again.
-    opened: Option<([Option<FileStamp>; 2], bool)>,
+    /// The newest file and its manifest as they last opened: unchanged, they are not read again.
+    opened: Option<[Option<FileStamp>; 2]>,
     seen: Seen,
 }
 
@@ -174,9 +173,9 @@ pub(crate) struct Covered {
 /// A file as its directory lists it: path, size and modification time.
 type FileStamp = (PathBuf, u64, std::time::SystemTime);
 
-/// When each manifest read before says its backup was written (`None`: it does not open), by a
-/// hash of the manifest's [`FileStamp`]: a directory keeps one per backup.
-type Seen = HashMap<u64, Option<u64>>;
+/// When each manifest that opened before says its backup was written, by a hash of the manifest's
+/// [`FileStamp`]: a directory keeps one per backup.
+type Seen = HashMap<u64, u64>;
 
 impl Checked {
     /// `subject`'s newest backup: good only while the cluster key's copy is.
@@ -543,15 +542,23 @@ pub enum BackupError {
         highest: String,
     },
     #[error(
-        "this backup was written in backup format {format} (by merod {merod}), which this \
+        "{file} was written in backup format {format} (by merod {merod}), which this \
          release does not read (formats 0 to {FORMAT}); restore it on that release or a newer one"
     )]
-    UnknownFormat { format: u32, merod: String },
+    UnknownFormat {
+        file: String,
+        format: u32,
+        merod: String,
+    },
     #[error(
-        "this backup was written by merod {backup}, newer than this node's {own}: a release \
+        "{file} was written by merod {backup}, newer than this node's {own}: a release \
          does not restore what a newer one wrote; restore it on {backup} or newer"
     )]
-    NewerRelease { backup: String, own: String },
+    NewerRelease {
+        file: String,
+        backup: String,
+        own: String,
+    },
 }
 
 impl BackupError {
@@ -567,15 +574,18 @@ impl BackupError {
     }
 }
 
-fn bad(e: impl std::fmt::Display) -> BackupError {
-    BackupError::Bad(e.to_string())
+/// `why` the backup file `file` (`{subject}/{name}`) is not good.
+fn bad(file: &str, why: impl std::fmt::Display) -> BackupError {
+    BackupError::Bad(format!("{file}: {why}"))
 }
 
 /// A backup file found, checked against its manifest.
 #[derive(Clone, Debug)]
 pub struct Found {
     pub path: PathBuf,
-    /// The snapshot file's name in the app's backup directory.
+    /// Whose backup it is: an app's id, or a system family group's subject.
+    pub subject: String,
+    /// The snapshot file's name in the subject's backup directory.
     pub name: String,
     pub index: u64,
     /// The group the snapshot's frames and rows are sealed for.
@@ -612,6 +622,7 @@ impl Found {
         };
         if newer {
             return Err(BackupError::NewerRelease {
+                file: format!("{}/{}", self.subject, self.name),
                 backup: m.merod.clone(),
                 own: own.to_owned(),
             });
@@ -673,10 +684,13 @@ impl std::fmt::Display for Candidate {
 /// it was written last, as long as none is at a higher index. A log starts again at a low index
 /// when a cluster is founded again, and a node that was behind writes an older state later, so
 /// where the two disagree neither is taken. Nor is any while a file at a higher index has no
-/// manifest that opens. `seen` is what the manifests read before said; answers it as it is now.
+/// manifest that opens. A manifest counts without its file: there was a backup. `seen` is what the
+/// manifests that opened before said; answers it as it is now.
 ///
 /// # Errors
-/// No backup, none whose manifest opens, one in an unknown format, or no clear newest.
+/// [`BackupError::NotFound`] only where the directory is not there, or lists no backup of the
+/// group; else a directory that does not list, a backup that does not open, one in an unknown
+/// format, or no clear newest.
 fn newest(
     dir: &Path,
     cluster_key: &[u8; 32],
@@ -687,11 +701,14 @@ fn newest(
     let at = dir.join(subject);
     let mut now = Seen::new();
     let mut good: Vec<Candidate> = Vec::new();
-    let mut unread: Option<(u64, String)> = None;
-    let names = std::fs::read_dir(&at)
-        .into_iter()
-        .flatten()
-        .filter_map(|e| e.ok()?.file_name().into_string().ok());
+    let mut unread: Option<(u64, String, String)> = None;
+    let names = match backup_names(&at) {
+        Ok(names) => names,
+        Err(e) => {
+            let e = bad(subject, format_args!("the directory does not list: {e}"));
+            return (now, Err(e));
+        }
+    };
     for name in names {
         let Some((index, of, _id)) = parse_name(&name) else {
             continue;
@@ -706,42 +723,38 @@ fn newest(
         });
         let known = stamp.and_then(|s| seen.get(&s).copied());
         let written_at = match known {
-            Some(w) => w,
+            Some(w) => Ok(w),
             None => match read_manifest(&at, cluster_key, subject, &name) {
                 Err(e @ BackupError::UnknownFormat { .. }) => return (now, Err(e)),
-                m => m.ok().flatten().map(|m| m.written_at),
+                Ok(Some(m)) => Ok(m.written_at),
+                Ok(None) => Err(format!(
+                    "{subject}/{name}: it has no manifest, so nothing proves which index it is \
+                     at; copy its {MANIFEST_SUFFIX} file beside it"
+                )),
+                Err(e) => Err(e.to_string()),
             },
         };
-        if let Some(s) = stamp {
-            let _none = now.insert(s, written_at);
-        }
         match written_at {
-            Some(written_at) => good.push(Candidate {
-                written_at,
-                index,
-                name,
-            }),
-            None => unread = unread.max(Some((index, name))),
+            Ok(written_at) => {
+                if let Some(s) = stamp {
+                    let _none = now.insert(s, written_at);
+                }
+                good.push(Candidate {
+                    written_at,
+                    index,
+                    name,
+                });
+            }
+            Err(why) => unread = unread.max(Some((index, name, why))),
         }
     }
     let highest = good.iter().max_by_key(|c| (c.index, c.written_at));
-    if let Some((_, name)) = unread.filter(|(i, _)| highest.is_none_or(|h| *i > h.index)) {
-        let why = read_manifest(&at, cluster_key, subject, &name)
-            .err()
-            .map_or_else(
-                || {
-                    format!(
-                        "it has no manifest, so nothing proves which index it is at; copy its \
-                         {MANIFEST_SUFFIX} file beside it"
-                    )
-                },
-                |e| e.to_string(),
-            );
+    if let Some((_, _, why)) = unread.filter(|(i, ..)| highest.is_none_or(|h| *i > h.index)) {
         return (
             now,
             Err(BackupError::Bad(format!(
-                "{subject}/{name}, the backup at the highest log index, is not good: {why}; or \
-                 move it out of the directory"
+                "the backup at the highest log index is not good: {why}; or move it out of the \
+                 directory"
             ))),
         );
     }
@@ -758,11 +771,36 @@ fn newest(
     (now, found)
 }
 
+/// The names of the backup files `at` holds, or held: a manifest left without its file counts.
+/// None when nothing is at `at`.
+fn backup_names(at: &Path) -> std::io::Result<BTreeSet<String>> {
+    let entries = match std::fs::read_dir(at) {
+        // A link that leads nowhere is not a directory that was never made.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && at.symlink_metadata().is_err() => {
+            return Ok(BTreeSet::new())
+        }
+        entries => entries?,
+    };
+    let mut names = BTreeSet::new();
+    for entry in entries {
+        let Ok(name) = entry?.file_name().into_string() else {
+            continue;
+        };
+        let _new = names.insert(
+            name.strip_suffix(MANIFEST_SUFFIX)
+                .unwrap_or(&name)
+                .to_owned(),
+        );
+    }
+    Ok(names)
+}
+
 /// The newest backup of `subject` under `dir` (of its group `group` when given), checked as
 /// [`find`] checks one.
 ///
 /// # Errors
 /// As [`find`], or nothing says for certain which backup is the newest.
+/// [`BackupError::NotFound`] only where there is none.
 pub fn find_newest(
     dir: &Path,
     cluster_key: &[u8; 32],
@@ -770,7 +808,15 @@ pub fn find_newest(
     group: Option<u64>,
 ) -> Result<Found, BackupError> {
     let (_seen, newest) = newest(dir, cluster_key, subject, group, &Seen::new());
-    find(dir, cluster_key, subject, &newest?.name)
+    let name = newest?.name;
+    find(dir, cluster_key, subject, &name).map_err(|e| match e {
+        BackupError::NotFound(_) => bad(
+            &format!("{subject}/{name}"),
+            "its manifest is there, but not the file; copy the file beside it, or move the \
+             manifest out of the directory",
+        ),
+        e => e,
+    })
 }
 
 /// Check the newest backup of a group a pass covered: there is one ([`newest`]), at the index
@@ -804,15 +850,13 @@ pub(crate) fn check_newest(
         Ok(c) => {
             let at = dir.join(subject);
             let files = [stamp(at.join(&c.name)), stamp(manifest_path(&at, &c.name))];
-            let opens = match last.and_then(|l| l.opened.as_ref()) {
-                Some((before, opens)) if *before == files => *opens,
-                _ => find(dir, cluster_key, subject, &c.name).is_ok_and(|f| {
+            let opens = last.is_some_and(|l| l.opened.as_ref() == Some(&files))
+                || find(dir, cluster_key, subject, &c.name).is_ok_and(|f| {
                     let id = &f.snapshot_id;
                     calimero_log::read_snapshot_file(cluster_key, group, id, &f.path, |_, _| Ok(()))
                         .is_ok()
-                }),
-            };
-            opened = Some((files, opens));
+                });
+            opened = opens.then_some(files);
             let wrong = if !opens {
                 Some(reason::UNREADABLE)
             } else if covered.index.is_some_and(|i| i != c.index) {
@@ -855,25 +899,22 @@ fn read_manifest(
     app_id: &str,
     name: &str,
 ) -> Result<Option<Manifest>, BackupError> {
+    let file = format!("{app_id}/{name}");
     let bytes = match read_at_most(&manifest_path(app_dir, name), MAX_MANIFEST_BYTES) {
         Ok(Some(bytes)) => bytes,
-        Ok(None) => {
-            return Err(BackupError::Bad(
-                "the backup's manifest is too large".into(),
-            ))
-        }
+        Ok(None) => return Err(bad(&file, "its manifest is too large")),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(bad(e)),
+        Err(e) => return Err(bad(&file, format_args!("its manifest does not read: {e}"))),
     };
     let m = open_manifest(cluster_key, app_id, name, &bytes)?;
     if m.app != app_id || parse_name(name) != Some((m.index, m.group, m.snapshot_id.as_str())) {
-        return Err(not_the_one());
+        return Err(not_the_one(&file));
     }
     Ok(Some(m))
 }
 
-fn not_the_one() -> BackupError {
-    BackupError::Bad("the backup file is not the one its manifest names".into())
+fn not_the_one(file: &str) -> BackupError {
+    bad(file, "the file is not the one its manifest names")
 }
 
 /// Find the backup `name` of `app_id` under `dir`, and check it against its manifest: the
@@ -891,6 +932,7 @@ pub fn find(
     name: &str,
 ) -> Result<Found, BackupError> {
     let app_dir = dir.join(app_id);
+    let file = format!("{app_id}/{name}");
     let (index, group, snapshot_id) = parse_name(name)
         .ok_or_else(|| BackupError::Bad(format!("{name:?} is not a backup file name")))?;
     let path = app_dir.join(name);
@@ -899,17 +941,18 @@ pub fn find(
     }
     let manifest = read_manifest(&app_dir, cluster_key, app_id, name)?;
     if manifest.is_none() && snapshot_id.split('-').next() != Some(index.to_string().as_str()) {
-        return Err(BackupError::Bad(
-            "this backup has no manifest, and its name gives another index than its snapshot's"
-                .into(),
+        return Err(bad(
+            &file,
+            "it has no manifest, and its name gives another index than its snapshot's",
         ));
     }
-    let sha256 = file_sha256(&path).map_err(bad)?;
+    let sha256 = file_sha256(&path).map_err(|e| bad(&file, e))?;
     if manifest.as_ref().is_some_and(|m| m.sha256 != sha256) {
-        return Err(not_the_one());
+        return Err(not_the_one(&file));
     }
     Ok(Found {
         path,
+        subject: app_id.to_owned(),
         name: name.to_owned(),
         index,
         group,
@@ -930,26 +973,28 @@ pub fn open_manifest(
     name: &str,
     bytes: &[u8],
 ) -> Result<Manifest, BackupError> {
+    let file = format!("{app_id}/{name}");
     let sealed = bytes
         .strip_prefix(MANIFEST_MAGIC)
-        .ok_or_else(|| BackupError::Bad("not a backup manifest".into()))?;
+        .ok_or_else(|| bad(&file, "its manifest is not one"))?;
     let plain = manifest_sealer(cluster_key)
         .open(&manifest_aad(app_id, name), sealed)
         .map_err(|_| {
-            BackupError::Bad(
-                "the backup's manifest does not open: another cluster wrote it, or it belongs \
-                 to another app or file"
-                    .into(),
+            bad(
+                &file,
+                "its manifest does not open: another cluster wrote it, or it belongs to another \
+                 app or file",
             )
         })?;
-    let head: ManifestHead = serde_json::from_slice(&plain).map_err(bad)?;
+    let head: ManifestHead = serde_json::from_slice(&plain).map_err(|e| bad(&file, e))?;
     if head.format > FORMAT {
         return Err(BackupError::UnknownFormat {
+            file,
             format: head.format,
             merod: head.merod,
         });
     }
-    serde_json::from_slice(&plain).map_err(bad)
+    serde_json::from_slice(&plain).map_err(|e| bad(&file, e))
 }
 
 /// The snapshot id an app's backup carries for the live snapshot `id`: the backup is that
@@ -1190,6 +1235,7 @@ mod tests {
         assert_eq!(newest(Some(4)).unwrap().name, other);
 
         std::fs::remove_file(at.join(&second)).unwrap();
+        std::fs::remove_file(manifest_path(&at, &second)).unwrap();
         assert_eq!(newest(Some(3)).unwrap().name, behind);
 
         // One without a manifest stops it only where it could be the newest.
@@ -1270,11 +1316,13 @@ mod tests {
         put(&damaged, later);
         let unreadable = check(Some(&good));
         assert_eq!(unreadable.found, expect(Some(9), Some("unreadable")));
-        // While the file looks the same it is not read again, and once it does not, it is.
+        // One that opened is not read again while it looks the same; one that did not is, since
+        // what kept it from being read may have passed.
+        put(&damaged, written);
+        assert_eq!(check(Some(&good)).found, good.found);
         put(&bytes, later);
-        assert_eq!(check(Some(&unreadable)).found, unreadable.found);
-        put(&bytes, written);
         assert_eq!(check(Some(&unreadable)).found, good.found);
+        put(&bytes, written);
 
         // A manifest that names the file as it is does not make frames that do not open good.
         put(&damaged, later);
@@ -1319,6 +1367,7 @@ mod tests {
         let e = open_manifest(&key, "app", &name, &sealed).unwrap_err();
         assert_eq!(e.code(), "UNKNOWN_BACKUP_FORMAT", "{e}");
         assert!(e.to_string().contains("9.0.0"), "{e}");
+        assert!(e.to_string().contains(&format!("app/{name}")), "{e}");
     }
 
     #[test]
