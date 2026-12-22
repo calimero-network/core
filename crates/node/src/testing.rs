@@ -367,17 +367,40 @@ pub fn parked_call_answers(data_dir: &std::path::Path) -> u32 {
 }
 
 pub(crate) async fn park_call_answer(data_dir: &std::path::Path) {
-    if CALL_ANSWERS.update(data_dir, |(hold, n)| {
+    park(&CALL_ANSWERS, data_dir).await;
+}
+
+/// Per node: whether stream judgements wait once their groups caught up, and how many wait.
+static STREAM_JUDGEMENTS: PerNode<(bool, u32)> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` hold every judgement of an open stream once
+/// its groups caught up, before access is judged, until `hold` is `false`.
+pub fn hold_stream_judgements(data_dir: &std::path::Path, hold: bool) {
+    STREAM_JUDGEMENTS.set(data_dir, (hold, 0));
+}
+
+/// How many judgements of the node wait under [`hold_stream_judgements`].
+pub fn parked_stream_judgements(data_dir: &std::path::Path) -> u32 {
+    STREAM_JUDGEMENTS.get(data_dir).map_or(0, |(_, n)| n)
+}
+
+pub(crate) async fn park_stream_judgement(data_dir: &std::path::Path) {
+    park(&STREAM_JUDGEMENTS, data_dir).await;
+}
+
+/// Counts the caller in and waits while `held` holds the node.
+async fn park(held: &PerNode<(bool, u32)>, data_dir: &std::path::Path) {
+    if held.update(data_dir, |(hold, n)| {
         *n += u32::from(*hold);
         *hold
     }) != Some(true)
     {
         return;
     }
-    while CALL_ANSWERS.get(data_dir).is_some_and(|(hold, _)| hold) {
+    while held.get(data_dir).is_some_and(|(hold, _)| hold) {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    let _left = CALL_ANSWERS.update(data_dir, |(_, n)| *n = n.saturating_sub(1));
+    let _left = held.update(data_dir, |(_, n)| *n = n.saturating_sub(1));
 }
 
 /// Nodes whose `GET /internal/segment/{hash}` answers late, by public URL.

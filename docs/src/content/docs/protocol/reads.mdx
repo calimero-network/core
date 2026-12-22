@@ -226,9 +226,14 @@ entry that may end someone's access (anything but a token refresh, a sign count
 and the like), the node checks the caller again on its own system state; one it
 no longer admits loses every watch at once with `access-lost`. Before each
 batch of due views, the caller and each view's gate are judged again on fresh
-state, and once a view ran, the caller again before its frame is sent, since
-the run may have waited.
-Regression: `a_holder_cut_off_while_the_view_ran_gets_no_answer`. A session that ends, a key that is revoked, or a member who leaves stops
+state, and once a view ran, the caller again before its frame is sent (an
+answer, or the egress log's refusal of the run), since the run may have waited.
+Once one of these judgements cannot catch up, the batch's other views are put
+back for their next interval without waiting for their own.
+Regressions: `a_holder_cut_off_while_the_view_ran_gets_no_answer`,
+`a_refused_refresh_is_not_told_to_a_watcher_signed_out_meanwhile`,
+`a_group_without_a_leader_holds_a_flush_up_once_not_once_per_view`.
+A session that ends, a key that is revoked, or a member who leaves stops
 getting answers at once.
 
 ### What protects the node

@@ -389,7 +389,6 @@ async fn a_removed_member_gets_no_presence_snapshot_from_a_lagging_replica() {
 /// not judged on its new organization, whose removals this replica may not have applied.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_app_moved_during_a_judgement_is_not_judged_on_an_organization_not_caught_up() {
-    use calimero_node::system::shard;
     let c = leased_cluster(3).await;
     let node = |i: usize| &c.nodes[i].as_ref().unwrap().node;
     let leader = root_leader(&c);
@@ -407,15 +406,8 @@ async fn an_app_moved_during_a_judgement_is_not_judged_on_an_organization_not_ca
         }
     };
     let app = app_led_elsewhere(&c, &alice, &from, first_app, lagging).await;
-    let session_group = |token: &str| shard::session_group(shard::refresh_shard(token).unwrap());
-    let (bob_here, session) = loop {
-        let bob_here = c.client(lagging);
-        let _s = bob_here.sign_in(&mut b).await.unwrap();
-        let group = session_group(&bob_here.session().await.unwrap().refresh_token);
-        if !node(lagging).session_leads().contains(&(group, true)) {
-            break (bob_here, group);
-        }
-    };
+    let bob_here = c.client(lagging);
+    let _s = bob_here.sign_in(&mut b).await.unwrap();
     let mut presence = Box::pin(bob_here.presence_stream(&app).await.unwrap());
     let snapshot = tokio::time::timeout(Duration::from_secs(10), presence.next()).await;
     assert_eq!(snapshot.unwrap().unwrap().1, "snapshot");
@@ -430,27 +422,17 @@ async fn an_app_moved_during_a_judgement_is_not_judged_on_an_organization_not_ca
         .remove_member(&to, &bob_id, Some(&mut a))
         .await
         .unwrap();
-    // The judgement of the next change waits for his session's group while the app moves.
-    calimero_log::testing::hold_apply(&dir, session);
-    loop {
-        let other = c.client(leader);
-        let _s = other.sign_in(&mut b).await.unwrap();
-        if session_group(&other.session().await.unwrap().refresh_token) == session {
-            break;
-        }
-    }
-    let asked = held.leader_index_counts().groups;
+    // The next change is judged with the app's first organization caught up, and waits there.
+    calimero_node::testing::hold_stream_judgements(&dir, true);
     let _r = alice
         .apps()
         .presence_publish(&app, 1, Some(Some(hex::encode(b"here")).as_deref()))
         .await
         .unwrap();
     let within = crate::harness::poll::EVENTUALLY;
-    crate::harness::poll::until(
-        within,
-        "root's, the old group's and the session's round",
-        || held.leader_index_counts().groups >= asked + 3,
-    )
+    crate::harness::poll::until(within, "the judgement waits", || {
+        calimero_node::testing::parked_stream_judgements(&dir) > 0
+    })
     .await;
     let _r = alice
         .apps()
@@ -461,7 +443,7 @@ async fn an_app_moved_during_a_judgement_is_not_judged_on_an_organization_not_ca
         held.sys(|s| s.apps.records[&app].org == to)
     })
     .await;
-    calimero_log::testing::release_apply(&dir, session);
+    calimero_node::testing::hold_stream_judgements(&dir, false);
     let got = tokio::time::timeout(Duration::from_secs(10), presence.next()).await;
     calimero_log::testing::release_apply(&dir, target);
     let got = got.expect("the stream ends");

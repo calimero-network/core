@@ -11,6 +11,7 @@ use calimero_client::{Client, WatchNotice, WatchStream};
 use calimero_identity::testing::SoftAuthenticator;
 use calimero_node::system::shard;
 use calimero_node::types::Caller;
+use calimero_node::watch::MAX_WATCHES_PER_STREAM;
 use common::{signed_up, typed, wire, Cluster};
 use futures_util::StreamExt;
 use serde_json::{json, Value};
@@ -456,6 +457,71 @@ async fn a_holder_cut_off_while_the_view_ran_gets_no_answer() {
         assert_eq!(kind, "watch-ended", "removed: {removed}, {data}");
         assert_eq!(data, json!({ "sub": w.sub, "reason": "access-lost" }));
     }
+}
+
+/// Once one judgement of a flush cannot catch up, the flush's other views do not wait for theirs:
+/// a session that ended meanwhile loses its watches after about one judgement's wait.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_group_without_a_leader_holds_a_flush_up_once_not_once_per_view() {
+    let c = Cluster::start(3).await;
+    let within = crate::harness::poll::EVENTUALLY;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let org = alice
+        .orgs()
+        .create("Acme", None, None)
+        .await
+        .unwrap()
+        .org_id;
+    let app = kv_app(&alice, json!({ "org": org })).await;
+    let mut stream = alice.watch_stream(&app, None).await.unwrap();
+    let args = json!({ "key": "a" });
+    // The longest interval, so a view put back is not due again while the test looks.
+    for _ in 0..MAX_WATCHES_PER_STREAM {
+        let _w = alice
+            .add_watch(&app, &stream.id, "get", args.clone(), Some(u64::MAX))
+            .await
+            .unwrap();
+    }
+
+    // Every view waits for the one run they share, their holder judged already.
+    let holder: usize = stream.id.split('.').next().unwrap().parse().unwrap();
+    let node = &c.nodes[holder - 1].as_ref().unwrap().node;
+    let account = alice.auth().me().await.unwrap().account_id;
+    let slot = node.watches.runs.slot((
+        app.clone(),
+        "get".to_owned(),
+        args.to_string(),
+        Some(serde_json::to_string(&Caller::Account { account }).unwrap()),
+    ));
+    let running = slot.lock().await;
+    let idle = Arc::strong_count(&slot);
+    let _i = set(&alice, &app, "a", "1").await;
+    crate::harness::poll::until(within, "the views wait for their run", || {
+        Arc::strong_count(&slot) > idle
+    })
+    .await;
+    let elsewhere = c.client(1);
+    elsewhere.use_session(alice.session().await.unwrap()).await;
+    let _r = elsewhere.auth().logout().await.unwrap();
+    let tenant = node.sys(|s| s.tenant_groups[&org]);
+    for url in &c.urls {
+        calimero_node::testing::cut_raft(url, tenant);
+    }
+    // Its last leader answers reads on its own for less than an election timeout.
+    tokio::time::sleep(Duration::from_millis(c.configs[0].raft.election_max_ms)).await;
+
+    drop(running);
+    let asked = tokio::time::Instant::now();
+    let ended = frame(&mut stream, 60).await;
+    let took = asked.elapsed();
+    for url in &c.urls {
+        calimero_node::testing::hold_raft(url, tenant, false);
+    }
+    let (_id, kind, data) = ended.expect("the watches end");
+    assert_eq!(kind, "watch-ended", "{data}");
+    assert_eq!(data["reason"], "access-lost");
+    // One judgement takes about 4 s here, and at most 16 of the 64 run at once.
+    assert!(took.as_secs() < 10, "waited once per view: {took:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

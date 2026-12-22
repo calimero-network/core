@@ -27,7 +27,7 @@
 )]
 use super::*;
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use calimero_identity::{b64url, from_b64url, random};
 use tokio::sync::{broadcast, mpsc};
@@ -340,10 +340,12 @@ async fn flush(node: &Arc<Node>, stream: &Arc<WatchStream>) -> Option<std::time:
     }
     let out = &out;
     let gates = &gates;
+    let behind = &AtomicBool::new(false);
     futures_util::stream::iter(due)
         .for_each_concurrent(concurrent_reruns(), |d| async move {
             match gates.get(&d.view) {
-                Some(Access::Granted) => refresh(node, stream, out, d).await,
+                _ if behind.load(Ordering::Relaxed) => stream.remark(&d.sub, d.index, false),
+                Some(Access::Granted) => refresh(node, stream, out, d, behind).await,
                 Some(Access::Lost) => end(node, stream, out, d.sub, EndReason::AccessLost),
                 _ => stream.remark(&d.sub, d.index, false),
             }
@@ -431,7 +433,13 @@ fn refuses(e: &ApiError) -> bool {
 /// answer if it differs from the one the client holds. A view that can no longer be watched
 /// (refused, or reading past the read-set caps) ends the watch; a trap or timeout tries
 /// again after the interval; a run the node's budget refuses waits a longer one.
-async fn refresh(node: &Arc<Node>, stream: &WatchStream, out: &mpsc::Sender<Notice>, d: Due) {
+async fn refresh(
+    node: &Arc<Node>,
+    stream: &WatchStream,
+    out: &mpsc::Sender<Notice>,
+    d: Due,
+    behind: &AtomicBool,
+) {
     let Some(g) = node.hosted(&stream.app) else {
         return;
     };
@@ -467,8 +475,14 @@ async fn refresh(node: &Arc<Node>, stream: &WatchStream, out: &mpsc::Sender<Noti
                     crate::metrics::live_view(crate::metrics::LiveView::Deferred);
                     return stream.defer(&d.sub, d.index);
                 }
-                let Some(run) = run_view(node, &g, stream, out, &d, version).await else {
-                    return;
+                let run = match run_view(node, &g, stream, out, &d, version).await {
+                    Ok(run) => run,
+                    Err(None) => return,
+                    Err(Some(e)) => {
+                        // Judged with the slot free: a judgement may wait.
+                        drop(held);
+                        return refused_refresh(node, stream, out, &d, &e, behind).await;
+                    }
                 };
                 // An answer too large to push is not kept for others: each client reads
                 // it itself, and the node holds no copy of it.
@@ -496,13 +510,8 @@ async fn refresh(node: &Arc<Node>, stream: &WatchStream, out: &mpsc::Sender<Noti
         return;
     }
     let (index, seq) = (run.last_entry.max(d.index), stream.next_seq());
-    // The run may have waited, and read a state newer than the flush's judgement.
-    match holder_access(node, stream).await {
-        Ok(_) => {}
-        Err(Access::Lost) => {
-            return end(node, stream, out, d.sub.clone(), EndReason::AccessLost);
-        }
-        Err(_) => return stream.remark(&d.sub, index, true),
+    if !may_send(node, stream, out, &d.sub, index, behind).await {
+        return;
     }
     let notice = if answer_bytes(&run.answer) > MAX_PUSHED_ANSWER_BYTES {
         Notice::Changed {
@@ -523,6 +532,32 @@ async fn refresh(node: &Arc<Node>, stream: &WatchStream, out: &mpsc::Sender<Noti
     }
 }
 
+/// Whether the holder, judged now that the run is over (it may have waited, and read a state
+/// newer than the flush's judgement), may be sent its answer; if not, the watch is ended or put
+/// back. `behind` is set once a judgement of this flush could not catch up: each later one would
+/// wait as long in vain, and hold up the stream's own `access-lost`.
+async fn may_send(
+    node: &Node,
+    stream: &WatchStream,
+    out: &mpsc::Sender<Notice>,
+    sub: &str,
+    index: u64,
+    behind: &AtomicBool,
+) -> bool {
+    if !behind.load(Ordering::Relaxed) {
+        match holder_access(node, stream).await {
+            Ok(_) => return true,
+            Err(Access::Lost) => {
+                end(node, stream, out, sub.to_owned(), EndReason::AccessLost);
+                return false;
+            }
+            Err(_) => behind.store(true, Ordering::Relaxed),
+        }
+    }
+    stream.remark(sub, index, true);
+    false
+}
+
 /// The bytes of an answer as a frame carries it.
 fn answer_bytes(answer: &Result<Value, Value>) -> usize {
     match answer {
@@ -530,8 +565,9 @@ fn answer_bytes(answer: &Result<Value, Value>) -> usize {
     }
 }
 
-/// Runs the view for watch `d` within the node's concurrent runs; `None` once it has dealt
-/// with an outcome no other watch may share (the watch ended or was marked again).
+/// Runs the view for watch `d` within the node's concurrent runs; the error the
+/// egress log refused it with, or none once it has dealt with an outcome no other watch may share
+/// (the watch ended or was marked again).
 async fn run_view(
     node: &Arc<Node>,
     g: &calimero_log::Group<AppMachine>,
@@ -539,7 +575,7 @@ async fn run_view(
     out: &mpsc::Sender<Notice>,
     d: &Due,
     version: (u64, u64),
-) -> Option<Arc<SharedRun>> {
+) -> Result<Arc<SharedRun>, Option<ApiError>> {
     let req = ViewRequest {
         strong: false,
         ..ViewRequest::new(
@@ -550,7 +586,13 @@ async fn run_view(
         )
     };
     let run = {
-        let _permit = node.watches.runs.permits.acquire().await.ok()?;
+        let _permit = node
+            .watches
+            .runs
+            .permits
+            .acquire()
+            .await
+            .map_err(|_| None)?;
         let _ = node
             .watches
             .runs
@@ -564,11 +606,11 @@ async fn run_view(
         Ok(run) => run,
         Err(e) if refuses(&e) => {
             end(node, stream, out, d.sub.clone(), EndReason::ViewRefused);
-            return None;
+            return Err(None);
         }
         Err(_) => {
             stream.remark(&d.sub, d.index, false);
-            return None;
+            return Err(None);
         }
     };
     let held = &stream.holder;
@@ -580,21 +622,18 @@ async fn run_view(
         true,
     ))
     .await;
-    if let Err(e) = logged {
-        refused_refresh(stream, out, d, &e);
-        return None;
-    }
+    logged.map_err(Some)?;
     let answer = match run.answer.status {
         Status::Ok => Ok(run.answer.result),
         Status::AppError => Err(run.answer.error),
         _ => {
             stream.remark(&d.sub, d.index, false);
-            return None;
+            return Err(None);
         }
     };
     let Some(read_set) = run.read_set else {
         stream.remark(&d.sub, d.index, false);
-        return None;
+        return Err(None);
     };
     if read_set.unbounded().is_some() {
         end(
@@ -604,9 +643,9 @@ async fn run_view(
             d.sub.clone(),
             EndReason::ReadSetUnbounded,
         );
-        return None;
+        return Err(None);
     }
-    Some(Arc::new(SharedRun {
+    Ok(Arc::new(SharedRun {
         version,
         answer,
         read_set,
@@ -623,7 +662,14 @@ fn told(e: &ApiError) -> bool {
 
 /// A refresh the egress log refused is told to the watcher as an error answer, once; the watch
 /// tries again after its interval.
-fn refused_refresh(stream: &WatchStream, out: &mpsc::Sender<Notice>, d: &Due, e: &ApiError) {
+async fn refused_refresh(
+    node: &Node,
+    stream: &WatchStream,
+    out: &mpsc::Sender<Notice>,
+    d: &Due,
+    e: &ApiError,
+    behind: &AtomicBool,
+) {
     stream.remark(&d.sub, d.index, false);
     if !told(e) {
         return;
@@ -632,9 +678,12 @@ fn refused_refresh(stream: &WatchStream, out: &mpsc::Sender<Notice>, d: &Due, e:
     if !stream.answer_changed(&d.sub, &answer) {
         return;
     }
-    let (sub, index, seq) = (d.sub.clone(), d.index, stream.next_seq());
+    let (index, seq) = (d.index, stream.next_seq());
+    if !may_send(node, stream, out, &d.sub, index, behind).await {
+        return;
+    }
     let notice = Notice::Result {
-        sub,
+        sub: d.sub.clone(),
         index,
         seq,
         answer,

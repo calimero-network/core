@@ -11,7 +11,8 @@ use std::time::Duration;
 use calimero_client::types::OrgRole;
 use calimero_client::Client;
 use calimero_identity::testing::SoftAuthenticator;
-use futures_util::{FutureExt, Stream, StreamExt};
+use calimero_node::action_streams::Frame;
+use futures_util::{Stream, StreamExt};
 use serde_json::{json, Value};
 
 use crate::component_cluster::eventually;
@@ -212,29 +213,26 @@ async fn a_session_ended_as_its_stream_opens_gets_no_text_made_after_that() {
     let _s = laptop.sign_in(&mut pk).await.unwrap();
     let elsewhere = c.client((leader + 1) % 3);
     elsewhere.use_session(laptop.session().await.unwrap()).await;
-    let _me = elsewhere.auth().me().await.unwrap();
+    let alice_id = elsewhere.auth().me().await.unwrap().account_id;
     let id = start_stream(&alice, &app, &"w".repeat(60), 1, 100).await;
     let mut witness = Box::pin(alice.action_stream(&app, &id).await.unwrap());
     let first = tokio::time::timeout(Duration::from_secs(30), witness.next()).await;
-    let first = first.unwrap().expect("the answer begins").2;
+    assert_eq!(first.unwrap().expect("the answer begins").1, "delta");
     let ended = Box::pin(laptop.action_stream(&app, &id).await.unwrap());
     let _r = elsewhere.auth().logout().await.unwrap();
-    // The witness may be behind: what it gets once it had to wait was made after the sign-out.
-    let mut before = first["text"].as_str().map_or(0, str::len);
-    while let Some(Some((_, _, data))) = witness.next().now_or_never() {
-        before += data["text"].as_str().map_or(0, str::len);
-    }
-    for _ in 0..2 {
-        let (_, kind, data) = tokio::time::timeout(Duration::from_secs(10), witness.next())
-            .await
-            .unwrap()
-            .expect("the answer goes on");
-        assert_eq!(kind, "delta");
-        before += data["text"].as_str().map_or(0, str::len);
-    }
+    // The node's own buffer, read after the sign-out: all the text that may have been judged before.
+    let node = &c.nodes[leader].as_ref().unwrap().node;
+    let mut made = (node.action_streams)
+        .subscribe(&app, &id, &alice_id, || None)
+        .expect("the action streams here");
+    let next = tokio::time::timeout(Duration::from_secs(10), made.live.recv()).await;
+    assert!(matches!(next.unwrap(), Some(Frame::Text(_))), "it goes on");
+    let before: usize = (made.buffered.iter())
+        .map(|f| if let Frame::Text(t) = f { t.len() } else { 0 })
+        .sum();
     let sent = texts(&read_all(ended).await, "delta").concat();
     assert!(
-        sent.len() < before,
+        sent.len() <= before,
         "text made after the sign-out was sent: {} of {before}",
         sent.len()
     );

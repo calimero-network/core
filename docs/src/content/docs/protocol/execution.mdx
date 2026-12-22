@@ -292,6 +292,7 @@ An action whose request asks for a streamed answer (the header `calimero-stream:
 - **What.** Only redacted text: the one redaction that runs across the events releases each piece once no later piece can complete a secret in it, so a key split across events never reaches a subscriber. Several requests in one attempt add to the same stream.
 - **Where.** On the node running the action, in memory only: nothing is logged, stored or replicated. Another node forwards the subscription to the app's leader. A subscriber first gets everything sent so far.
 - **Bounds.** 1 MiB of text per action, 64 MiB and 256 streams per node. Past a byte cap the stream ends with `end { failed: "stream too large" }`; the app's answer stays whole. An ended stream stays 60 s for late subscribers. When the action moves to another leader its streams close without an `end`, and the subscriber opens them again: a retry's stream on the new leader begins with `reset`.
+- **Closed without an `end`.** A stream also closes this way when its credential is no longer admitted, or when the node cannot confirm that it is within `Config::read_wait`. The subscriber may open it again: a credential that lost access is refused, any other gets everything sent so far from the start, with no `reset` before it. So a client drops the text it holds whenever it opens the stream, as it does on `reset`; one that appends shows the text twice.
 
 ## Outbound HTTP from component calls
 

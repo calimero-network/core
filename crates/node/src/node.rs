@@ -3462,6 +3462,8 @@ impl Node {
                 None => true,
             }
         });
+        #[cfg(feature = "testing")]
+        crate::testing::park_stream_judgement(&self.config.data_dir).await;
         (tenant && session).then_some(org)
     }
 
