@@ -1286,11 +1286,9 @@ async fn a_snapshot_install_carries_the_marks() {
         let group = f.node(lagging).hosted(&f.app);
         let installed = group.as_ref().is_some_and(|g| {
             g.applied() >= target
-                && f.node(lagging)
-                    .engine
-                    .snapshot_file(g.id())
-                    .unwrap()
-                    .is_some_and(|(index, _, _)| index > lagging_applied)
+                && g.metrics()
+                    .snapshot
+                    .is_some_and(|l| l.index > lagging_applied)
         });
         if installed {
             break;
