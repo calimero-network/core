@@ -422,6 +422,15 @@ async fn main() {
     } else {
         None
     };
+    // As `merod` does in the background: what a side gates on the cluster version is on.
+    if let Some(c) = &local {
+        for _ in 0..20 {
+            for n in c.nodes.iter().flatten() {
+                let _pass = n.node.raise_cluster_version_once().await;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
     let urls = local.as_ref().map_or(urls, |c| c.urls.clone());
     let policy = Policy {
         allow_mock: local.is_some() || args.iter().any(|a| a == "--allow-mock"),
@@ -680,7 +689,7 @@ async fn main() {
                 (times, errors)
             }));
         }
-        let started = Instant::now();
+        let (started, cpu) = (Instant::now(), node_cpu());
         tokio::time::sleep(secs).await;
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         let measured = started.elapsed().as_secs_f64();
@@ -690,6 +699,7 @@ async fn main() {
             all.extend(t);
             errors += e;
         }
+        let cpu = node_cpu() - cpu; // the clients' too: they share the nodes' threads here
         all.sort();
         let rate = all.len() as f64 / measured;
         println!(
@@ -700,13 +710,17 @@ async fn main() {
         throughput.push(json!({
             "writers": n_clients,
             "callsPerSecond": rate,
+            "cpuUsPerCall": cpu * 1e6 / all.len().max(1) as f64,
             "p50Ms": pct(&all, 0.5),
             "p99Ms": pct(&all, 0.99),
             "errors": errors,
         }));
     }
+    let usage = wire(on_leader.apps().usage(&app).await.unwrap());
+    println!("the usage book: {}", usage["today"]);
     if let Some(out) = arg("--out") {
         let report = json!({
+            "usage": usage["today"],
             "nodes": urls.len(),
             "sysReadLeaseMs": lease.as_millis() as u64,
             "rows": rows,
