@@ -9,7 +9,8 @@ and takes 50 apps from the first.
 The rule, written before the first run, on two of three machines: in the idle time the change may
 not write more than 3 % more to disk, use more than 3 % more CPU, or add more files to the backup
 directory than the base. What must improve: snapshot files on the followers' disks.
-Reported, not judged: snapshot files made (all, and the most for one group), and the latencies.
+Reported, not judged: memory a node takes before the apps and after the idle time, so per idle
+app; snapshot files made (all, and the most for one group), and the latencies.
 """
 
 import collections
@@ -75,6 +76,16 @@ def spent(fleet):
     return {"cpuSeconds": cpu, "writtenMB": wrote / 1e6}
 
 
+def memory(fleet):
+    """Each node's resident memory in MB (Linux only)."""
+    out = []
+    for i in sorted(fleet.running()):
+        status = Path(f"/proc/{fleet.procs[i].pid}/status")
+        rss = re.search(r"^VmRSS:\s+(\d+)", status.read_text(), re.M) if status.exists() else None
+        out.append(round(int(rss[1]) / 1024) if rss else 0)
+    return out
+
+
 def files(path):
     return sum(1 for p in Path(path).rglob("*") if p.is_file())
 
@@ -118,10 +129,13 @@ def one(binary, meroctl, wasm, count, idle, work):
         head = {"authorization": f"Bearer {owner.key}"}
         bundle = rv2.http("GET", fleet.url(1) + f"apps/{first}", headers=head)["bundle"]
         began = time.time()
+        report["memoryMB"] = {"oneApp": memory(fleet)}
 
         def make(n):
             for attempt in range(20):
                 try:
+                    if n % 250 == 0:
+                        print(f"making app {n}, {time.time() - began:.0f} s", flush=True)
                     app = rv2.http("POST", fleet.url(n % 3 + 1) + "apps", {"name": f"app-{n}", "bundle": bundle}, head, 60)["appId"]
                     break
                 except Exception:  # noqa: BLE001 -- a loaded node answers 503: again
@@ -145,10 +159,12 @@ def one(binary, meroctl, wasm, count, idle, work):
         backups, snapshots = work / "backups", [fleet.dir(i) / "snapshots" for i in fleet.ids]
         report["atRest"] = {"snapshotFiles": [files(s) for s in snapshots], "snapshotMB": [round(disk(s) / 1e6, 1) for s in snapshots],
                             "nodeMB": [round(disk(fleet.dir(i)) / 1e6, 1) for i in fleet.ids]}
+        report["memoryMB"]["allApps"] = memory(fleet)
         watch, was = Sealed(snapshots), spent(fleet)
         backed = files(backups), disk(backups)
         time.sleep(idle)
         now = spent(fleet)
+        report["memoryMB"]["afterIdle"] = memory(fleet)
         report["idle"] = {"seconds": idle, "sealed": watch.end(), **{k: round(now[k] - was[k], 1) for k in now},
                           "backupFilesAdded": files(backups) - backed[0], "backupMBAdded": round((disk(backups) - backed[1]) / 1e6, 1)}
 
