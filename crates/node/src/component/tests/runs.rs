@@ -1168,6 +1168,7 @@ fn an_output_the_app_holds_is_that_file_and_one_listed_twice_is_refused() {
         egressed: None,
         opened: None,
         page_key: false,
+        ring_events: false,
         via: None,
         outcome: Outcome {
             files: vec![out(1)],
