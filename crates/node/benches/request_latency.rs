@@ -177,17 +177,19 @@ async fn fill(urls: &[String], policy: &Policy, arg: &dyn Fn(&str) -> Option<Str
         c.use_api_key(key).await;
         c.follow_leaders(true);
         let bundle = c.packages().bundle_put(wasm.clone()).await.unwrap().hash;
-        owners.push((std::sync::Arc::new(c), bundle));
+        // Made first: apps created at once without one would each bring their own.
+        let org = c.orgs().create("Bench", None, None).await.unwrap().org_id;
+        owners.push((std::sync::Arc::new(c), bundle, org));
     }
     let places = std::sync::Arc::new(tokio::sync::Semaphore::new(8));
     let mut filling = Vec::new();
     for i in 0..apps {
-        let (c, bundle) = owners[i % owners.len()].clone();
+        let (c, bundle, org) = owners[i % owners.len()].clone();
         let key = keys[i % keys.len()].clone();
         let places = std::sync::Arc::clone(&places);
         filling.push(tokio::spawn(async move {
             let _place = places.acquire_owned().await.unwrap();
-            let new = json!({ "name": format!("kv{i}"), "bundle": bundle });
+            let new = json!({ "name": format!("kv{i}"), "bundle": bundle, "org": org });
             let app = c.apps().create(typed(new)).await.unwrap().app_id;
             let mut kinds: Vec<_> = (realistic::APPS.iter())
                 .map(|kind| realistic::Records::new(kind, SEED + i as u64))
