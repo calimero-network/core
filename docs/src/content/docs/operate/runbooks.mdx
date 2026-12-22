@@ -155,7 +155,7 @@ backup --all` backs up every group the node holds, leader or not.
   release that wrote it, sealed under a key derived from K_c and bound to the
   app and the file name. Only a node holding this cluster's K_c, on any
   release, opens either.
-- Only leaders write, so collect `--backup-dir` from every node into one
+- Only the leader of an app's group backs that app up on the schedule, and the system group's leader the control-plane groups it holds, so collect `--backup-dir` from every node into one
   place; the newest file per app (and under `system/`) is the newest backup.
   Copy the manifest with its file: a backup without one is taken only as a
   pre-manifest backup (below). Keep `cluster-key/` and `code/` with them:
