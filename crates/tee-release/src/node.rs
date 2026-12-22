@@ -258,6 +258,7 @@ impl PublishedProfile {
 }
 
 /// One `(mrtd, rtmr0)` pair as published.
+#[doc(hidden)] // exported for kms-client
 #[derive(Debug, Deserialize)]
 #[serde(remote = "Self", deny_unknown_fields)]
 pub struct FirmwarePair {
@@ -286,6 +287,7 @@ impl<'de> Deserialize<'de> for FirmwarePair {
 
 /// For `#[serde(default, deserialize_with = "pair_list")]`: absent is `None`,
 /// but a present `null` is an error, not an absent list.
+#[doc(hidden)] // exported for kms-client
 pub fn pair_list<'de, D>(d: D) -> Result<Option<Vec<FirmwarePair>>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -297,6 +299,7 @@ where
 /// legacy lists apply. A present list that is empty, over
 /// `MAX_FIRMWARE_PAIRS`, or holds a malformed value is an error, never a
 /// fallback to the legacy lists.
+#[doc(hidden)] // exported for kms-client
 pub fn firmware_pairs(
     list: Option<Vec<FirmwarePair>>,
     field: &str,
