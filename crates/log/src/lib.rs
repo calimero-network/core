@@ -36,6 +36,7 @@ pub mod quiet;
 pub mod store;
 #[cfg(feature = "testing")]
 pub mod testing;
+pub mod timings;
 pub mod tuning;
 pub mod types;
 
