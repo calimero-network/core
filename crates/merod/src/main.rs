@@ -242,11 +242,12 @@ struct LocalArgs {
     /// The domain app frontends are served under, at `{label}.{domain}`.
     #[arg(long, default_value = "localhost")]
     apps_domain: String,
-    /// Applied entries between a group's snapshots [default: 1000]; as `merod run --snapshot-every`.
+    /// Applied entries between a group's snapshots [default: 1000], with
+    /// `--snapshot-scale-bytes 0` only; as `merod run --snapshot-every`.
     #[arg(long, env = "MEROD_SNAPSHOT_EVERY", value_parser = clap::value_parser!(u64).range(1..))]
     snapshot_every: Option<u64>,
-    /// The state size one snapshot interval covers [default: 16777216, 16 MiB]; 0: off, a
-    /// fixed cadence. As `merod run --snapshot-scale-bytes`.
+    /// 0: a snapshot every `--snapshot-every` entries, else only when a log needs one. As
+    /// `merod run --snapshot-scale-bytes`.
     #[arg(long, env = "MEROD_SNAPSHOT_SCALE_BYTES")]
     snapshot_scale_bytes: Option<u64>,
 }
@@ -857,21 +858,12 @@ mod local_tests {
         local_options(&args)
     }
 
-    /// `merod local` takes `merod run`'s snapshot flags: left out, the log's
-    /// size-aware default; `--snapshot-scale-bytes 0`, the fixed cadence.
+    /// `merod local` takes `merod run`'s snapshot flags.
     #[test]
     fn merod_local_takes_the_snapshot_flags() {
-        let default = options(&[]).raft;
-        assert_eq!(default.snapshot_every, 1000);
-        assert_eq!(
-            default.snapshot_scale_bytes,
-            Some(calimero_log::DEFAULT_SNAPSHOT_SCALE_BYTES)
-        );
+        assert_eq!(options(&[]).raft.snapshot_every, None);
         let set = options(&["--snapshot-every", "50", "--snapshot-scale-bytes", "0"]).raft;
-        assert_eq!(set.snapshot_every, 50);
-        assert_eq!(set.snapshot_scale_bytes, None);
-        let scaled = options(&["--snapshot-scale-bytes", "4096"]).raft;
-        assert_eq!(scaled.snapshot_scale_bytes, Some(4096));
+        assert_eq!(set.snapshot_every, Some(50));
     }
 }
 

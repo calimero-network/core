@@ -347,7 +347,7 @@ async fn usage_on_every_node(
 /// counts each run once: the `init`, every call that committed and the tick.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn usage_survives_a_leader_change_and_a_snapshot_install() {
-    let mut c = Cluster::start_with(3, |cfg| cfg.raft.snapshot_every = 20).await;
+    let mut c = Cluster::start_with(3, |cfg| cfg.raft.snapshot_every = Some(20)).await;
     let (alice, mut pk) = signed_up(&c, 0, "alice").await;
     let bundle = alice
         .packages()
@@ -388,7 +388,7 @@ async fn usage_survives_a_leader_change_and_a_snapshot_install() {
         cut_log(&g, behind).await;
     }
     c.restart(lagging, |cfg| {
-        cfg.raft.snapshot_every = 1_000_000;
+        cfg.raft.snapshot_every = Some(1_000_000);
         cfg.clock_offset_ms = HOUR;
     })
     .await;

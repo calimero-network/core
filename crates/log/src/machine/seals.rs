@@ -196,7 +196,7 @@ async fn a_seal_that_panics_backs_off_until_a_build_succeeds() {
     assert!(failed.is_err());
     assert!(sm.state.flags.seal_retry.waits());
 
-    // A backup's build, or the cadence's.
+    // A build openraft asked for.
     let mut builder = sm.get_snapshot_builder().await;
     let _built = builder.build_snapshot().await.unwrap();
     assert!(!sm.state.flags.seal_retry.waits());
@@ -347,7 +347,7 @@ fn a_check_does_not_wait_for_a_snapshot_being_recorded() {
     assert!(sm.state.flags.led_elsewhere.load(Ordering::Acquire));
 }
 
-/// A backup's build, or the cadence's, waits for no other group.
+/// A build openraft asked for waits for no other group.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_build_does_not_wait_behind_the_seals_of_other_groups() {
     let dir = tempfile::tempdir().unwrap();

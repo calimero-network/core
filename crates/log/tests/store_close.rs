@@ -29,8 +29,7 @@ fn open(dir: &std::path::Path) -> eyre::Result<Arc<Engine>> {
         heartbeat_ms: 50,
         election_min_ms: 150,
         election_max_ms: 300,
-        snapshot_every: 1000,
-        snapshot_scale_bytes: None,
+        snapshot_every: Some(1000),
         log_budget: Default::default(),
         memory: Default::default(),
     };

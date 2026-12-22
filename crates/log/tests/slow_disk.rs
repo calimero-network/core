@@ -168,8 +168,7 @@ async fn a_slow_disk_under_one_group_does_not_stall_the_others() {
         heartbeat_ms: 50,
         election_min_ms: 300,
         election_max_ms: 600,
-        snapshot_every: 1000,
-        snapshot_scale_bytes: None,
+        snapshot_every: Some(1000),
         log_budget: Default::default(),
         memory: Default::default(),
     };
@@ -677,8 +676,7 @@ async fn an_append_is_acknowledged_only_once_synced() {
         heartbeat_ms: 50,
         election_min_ms: 2_000,
         election_max_ms: 4_000,
-        snapshot_every: 1000,
-        snapshot_scale_bytes: None,
+        snapshot_every: Some(1000),
         log_budget: Default::default(),
         memory: Default::default(),
     };

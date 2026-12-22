@@ -213,8 +213,7 @@ mod tests {
     fn every_node_takes_the_clusters_raft_config() {
         let options = Options {
             raft: calimero_log::Config {
-                snapshot_every: 50,
-                snapshot_scale_bytes: None,
+                snapshot_every: Some(50),
                 ..calimero_log::Config::default()
             },
             ..Options::new(3, 2500, vec!["http://localhost:3000".into()], None)
@@ -222,8 +221,7 @@ mod tests {
         let configs = node_configs(Path::new(".merod-local"), "token", &options).unwrap();
         assert_eq!(configs.len(), 3);
         for c in &configs {
-            assert_eq!(c.raft.snapshot_every, 50, "node {}", c.node_id);
-            assert_eq!(c.raft.snapshot_scale_bytes, None, "node {}", c.node_id);
+            assert_eq!(c.raft.snapshot_every, Some(50), "node {}", c.node_id);
         }
     }
 

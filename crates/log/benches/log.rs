@@ -84,8 +84,7 @@ async fn cluster(n: u64) -> Cluster {
         election_min_ms: 300,
         election_max_ms: 600,
         // Off the measured path: a snapshot every few thousand entries.
-        snapshot_every: 5_000,
-        snapshot_scale_bytes: None,
+        snapshot_every: Some(5_000),
         log_budget: Default::default(),
         memory: Default::default(),
     };

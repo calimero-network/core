@@ -68,28 +68,10 @@ pub struct Config {
     pub heartbeat_ms: u64,
     pub election_min_ms: u64,
     pub election_max_ms: u64,
-    /// Build a snapshot after this many applied entries. When
-    /// [`Config::snapshot_scale_bytes`] is `None` this is the fixed cadence
-    /// (openraft's `LogsSinceLast`); when it is `Some`, this is the cadence for
-    /// a state small enough to fit one scale unit, and the engine widens it in
-    /// proportion to a larger state.
-    pub snapshot_every: u64,
-    /// Make the snapshot cadence size-aware (on by default, at
-    /// [`DEFAULT_SNAPSHOT_SCALE_BYTES`]; `None` keeps the fixed cadence). A full
-    /// snapshot re-seals the whole state, so building one every
-    /// [`Config::snapshot_every`] entries whatever the state's size makes a
-    /// large app re-seal hundreds of MB for a few MB of new log — write
-    /// amplification that competes with the write path. When set, a group
-    /// snapshots every `snapshot_every * clamp(state_bytes / scale, 1,
-    /// MAX_SNAPSHOT_SCALE)` applied entries, where `state_bytes` is the size of
-    /// its state rows at its last snapshot, or now ([`Engine::state_bytes`]) if they
-    /// shrank since: a state within one `scale` keeps the base
-    /// cadence, a `k`-unit state snapshots every `k` intervals (capped at
-    /// [`MAX_SNAPSHOT_SCALE`]), so the re-seal stays a bounded fraction of the
-    /// bytes written. The engine drives these builds itself, since openraft's
-    /// policies are only `LogsSinceLast(n)` and `Never`, on the leader alone:
-    /// a follower snapshots when it needs one to cut its log ([`LogBudget`]).
-    pub snapshot_scale_bytes: Option<u64>,
+    /// Build a snapshot after this many applied entries (openraft's `LogsSinceLast`). `None`, the
+    /// default: a replica takes one only when it needs it to cut its log ([`LogBudget`]), so the
+    /// whole state is sealed once for at least a fifth of its size in log.
+    pub snapshot_every: Option<u64>,
     /// The bytes a group's log may take before a replica cuts it.
     pub log_budget: LogBudget,
     /// The memory the node's database may use for its block cache and memtables,
@@ -103,27 +85,12 @@ impl Default for Config {
             heartbeat_ms: 200,
             election_min_ms: 1200,
             election_max_ms: 2400,
-            snapshot_every: 1000,
-            snapshot_scale_bytes: Some(DEFAULT_SNAPSHOT_SCALE_BYTES),
+            snapshot_every: None,
             log_budget: LogBudget::default(),
             memory: store::MemoryBudget::default(),
         }
     }
 }
-
-/// The default [`Config::snapshot_scale_bytes`]: 16 MiB. A state under it keeps
-/// the base cadence (a build of it is short); above it the whole-state re-seal
-/// is bounded to about this over [`Config::snapshot_every`] bytes per applied
-/// entry (16 KiB at the default 1,000), up to the [`MAX_SNAPSHOT_SCALE`] cap at
-/// 1 GiB. Chosen from a measurement in `docs/design/core-performance.md`
-/// (item 14).
-pub const DEFAULT_SNAPSHOT_SCALE_BYTES: u64 = 16 * 1024 * 1024;
-
-/// The most [`Config::snapshot_every`] is multiplied by for a large state: a
-/// state this many `snapshot_scale_bytes` units or larger snapshots at this
-/// multiple of the base cadence and no wider, so the log between snapshots
-/// (and a new replica's replay) stays bounded however large the state grows.
-pub const MAX_SNAPSHOT_SCALE: u64 = 64;
 
 /// Why a proposal or a strong read did not complete.
 #[derive(Debug, thiserror::Error)]
@@ -545,13 +512,6 @@ trait RpcTarget: Send + Sync {
     /// (`enable_heartbeat: false`), so every group's go out together and
     /// those to one peer join one batch.
     fn tick(&self) -> BoxFuture<()>;
-    /// The size-aware snapshot check ([`snapshot_supervisor`]): if this node
-    /// has applied enough entries past the group's last snapshot
-    /// for the state's size (`snapshot_every * clamp(state_bytes / scale, 1,
-    /// MAX_SNAPSHOT_SCALE)`), trigger a build. A follower keeps no file and records a
-    /// snapshot only to cut its log ([`RpcTarget::cut_log`]). A stopped core or a
-    /// group without the entries does nothing.
-    fn snapshot_if_due(&self, every: u64, scale: u64) -> BoxFuture<()>;
     /// Keep the snapshot file at rest only where the group is led ([`snapshot_supervisor`]).
     /// While no leader is known, whatever was kept stays.
     fn follow_leader(&self) -> BoxFuture<()>;
@@ -660,7 +620,7 @@ impl<M: Machine> Group<M> {
         }
         let purged = m.purged.map_or(0, |l| l.index);
         // Just after a start openraft has not reported the snapshot it holds.
-        let covered = m.snapshot.map(|l| l.index).or(recorded.map(|(at, _)| at));
+        let covered = m.snapshot.map(|l| l.index).or(recorded);
         let log = cut::Extent {
             purged,
             applied: self.applied(),
@@ -1908,9 +1868,7 @@ impl<M: Machine> Group<M> {
         loop {
             let recorded = machine::last_snapshot(&self.state.db, self.id)?;
             let known = self.raft().metrics().borrow_watched().snapshot;
-            if recorded.is_some_and(|(at, _)| at >= index)
-                && known.is_some_and(|l| l.index >= index)
-            {
+            if recorded.is_some_and(|at| at >= index) && known.is_some_and(|l| l.index >= index) {
                 return Ok(());
             }
             if tokio::time::Instant::now() >= deadline {
@@ -2051,33 +2009,6 @@ impl<M: Machine> RpcTarget for Group<M> {
         Box::pin(async move {
             // A follower ignores it; a stopped core answers an error.
             let _ = raft.trigger().heartbeat().await;
-        })
-    }
-
-    fn snapshot_if_due(&self, every: u64, scale: u64) -> BoxFuture<()> {
-        let status = self.status();
-        // A stopped core would answer an error.
-        if status.stopped.is_some() || self.state.flags.led_elsewhere.load(Ordering::Acquire) {
-            return Box::pin(std::future::ready(()));
-        }
-        // No snapshot yet: both 0, so the first build lands at the base cadence, as
-        // `LogsSinceLast(every)` would.
-        let Ok(last) = machine::last_snapshot(&self.reopen.db, self.id) else {
-            return Box::pin(std::future::ready(()));
-        };
-        let (at, bytes) = last.unwrap_or_default();
-        let raft = self.raft();
-        // openraft cuts the log only up to a snapshot it knows of, and a seal for a follower
-        // moves the record alone.
-        let known = raft.metrics().borrow_watched().snapshot;
-        let at = cadence_from(at, known.map(|l| l.index));
-        if !snapshot_due(status.applied, at, bytes, every, scale) {
-            return Box::pin(std::future::ready(()));
-        }
-        Box::pin(async move {
-            // openraft serializes builds and ignores a trigger while one runs,
-            // so a few extra triggers before a build records its file are no-ops.
-            let _ = raft.trigger().snapshot().await;
         })
     }
 
@@ -2593,13 +2524,12 @@ impl Engine {
             heartbeat_interval: self.config.heartbeat_ms,
             election_timeout_min: self.config.election_min_ms,
             election_timeout_max: self.config.election_max_ms,
-            // With a size-aware cadence the engine triggers builds itself
-            // (`snapshot_supervisor`), so openraft's own policy is `Never`.
-            snapshot_policy: if self.config.snapshot_scale_bytes.is_some() {
-                openraft::SnapshotPolicy::Never
-            } else {
-                openraft::SnapshotPolicy::LogsSinceLast(self.config.snapshot_every)
-            },
+            // `Never`: the engine asks for a snapshot when it needs one to cut the log
+            // ([`snapshot_supervisor`]).
+            snapshot_policy: self.config.snapshot_every.map_or(
+                openraft::SnapshotPolicy::Never,
+                openraft::SnapshotPolicy::LogsSinceLast,
+            ),
             // The engine cuts the log itself, by its size ([`cut`]).
             max_in_snapshot_log_to_keep: u64::MAX,
             // Snapshot chunks travel as JSON RPC bodies: keep each well under
@@ -2647,8 +2577,6 @@ impl Engine {
         if !self.snapshotting.swap(true, Ordering::AcqRel) {
             drop(tokio::spawn(snapshot_supervisor(
                 Arc::downgrade(&self.groups),
-                self.config.snapshot_every,
-                self.config.snapshot_scale_bytes,
                 self.config.log_budget,
             )));
         }
@@ -2993,39 +2921,16 @@ fn entries_needed(
         })
 }
 
-/// What the snapshot cadence counts from: the record's index `at`, or openraft's where that is
-/// older. Just after a start openraft has not reported one yet.
-fn cadence_from(at: u64, known: Option<u64>) -> u64 {
-    known.map_or(at, |k| at.min(k))
-}
-
-/// Whether a group that has applied up to `applied`, whose last snapshot
-/// covered `snapshot_at` and whose state then took `bytes`, should snapshot
-/// now: the base cadence `every` widened in proportion to the state's size over
-/// `scale` (`clamp(bytes / scale, 1, MAX_SNAPSHOT_SCALE)` intervals). `bytes`
-/// and `snapshot_at` are 0 before the first snapshot, so the first lands at the
-/// base cadence, exactly where `LogsSinceLast(every)` would put it.
-fn snapshot_due(applied: u64, snapshot_at: u64, bytes: u64, every: u64, scale: u64) -> bool {
-    let units = (bytes / scale.max(1)).clamp(1, MAX_SNAPSHOT_SCALE);
-    applied.saturating_sub(snapshot_at) >= every.saturating_mul(units)
-}
-
-/// How often the size-aware snapshot supervisor checks each group. A snapshot
-/// is a coarse event (the base cadence is [`Config::snapshot_every`] applied
-/// entries), so a check a second is plenty and stays off the write path.
+/// How often [`snapshot_supervisor`] checks each group: a log outgrows its budget slowly.
 const SNAPSHOT_CHECK_EVERY: Duration = Duration::from_secs(1);
 const CHECKS_AT_ONCE: usize = 8; // groups
 
 /// Every [`SNAPSHOT_CHECK_EVERY`], have each group keep its snapshot file only where it is led
-/// ([`RpcTarget::follow_leader`]) and, under a size-aware cadence
-/// ([`Config::snapshot_scale_bytes`]; openraft's own policy is then `Never`), build a snapshot if
-/// it has applied enough entries here past its last one for the state's size
-/// ([`RpcTarget::snapshot_if_due`]); then have it cut its log if that outgrew its budget
-/// ([`RpcTarget::cut_log`]). Spawned once; ends when the engine drops.
+/// ([`RpcTarget::follow_leader`]) and cut its log if that outgrew its budget, after a snapshot
+/// when the last one is too old for it ([`RpcTarget::cut_log`]). Spawned once; ends when the
+/// engine drops.
 async fn snapshot_supervisor(
     groups: Weak<RwLock<HashMap<GroupId, Arc<dyn RpcTarget>>>>,
-    every: u64,
-    scale: Option<u64>,
     budget: LogBudget,
 ) {
     let mut tick = tokio::time::interval(SNAPSHOT_CHECK_EVERY);
@@ -3047,89 +2952,9 @@ async fn snapshot_supervisor(
         let checks = futures_util::stream::iter(targets);
         let check = |t: Arc<dyn RpcTarget>| async move {
             t.follow_leader().await;
-            if let Some(scale) = scale {
-                t.snapshot_if_due(every, scale).await;
-            }
             t.cut_log(budget).await;
         };
         checks.for_each_concurrent(CHECKS_AT_ONCE, check).await;
-    }
-}
-
-#[cfg(test)]
-mod snapshot_cadence {
-    use super::{
-        cadence_from, snapshot_due, Config, DEFAULT_SNAPSHOT_SCALE_BYTES, MAX_SNAPSHOT_SCALE,
-    };
-
-    // A node that sets nothing snapshots in proportion to its state's size.
-    #[test]
-    fn the_default_cadence_is_size_aware() {
-        assert_eq!(
-            Config::default().snapshot_scale_bytes,
-            Some(16 * 1024 * 1024)
-        );
-        // A 16 MiB state keeps the base cadence; 1 GiB reaches the cap.
-        let (every, scale) = (1000, DEFAULT_SNAPSHOT_SCALE_BYTES);
-        assert!(snapshot_due(1000, 0, scale, every, scale));
-        assert!(!snapshot_due(63_999, 0, 1 << 30, every, scale));
-        assert!(snapshot_due(64_000, 0, 1 << 30, every, scale));
-    }
-
-    #[test]
-    fn a_start_makes_no_snapshot_due_before_openraft_reports_its_own() {
-        assert_eq!(cadence_from(500, None), 500);
-        assert_eq!(cadence_from(500, Some(480)), 480);
-    }
-
-    // Before the first snapshot (bytes and snapshot_at both 0) the cadence is
-    // exactly the base one, where `LogsSinceLast(every)` would put it.
-    #[test]
-    fn the_first_snapshot_lands_at_the_base_cadence() {
-        assert!(!snapshot_due(19, 0, 0, 20, 4096));
-        assert!(snapshot_due(20, 0, 0, 20, 4096));
-    }
-
-    // A state within one scale unit keeps the base cadence.
-    #[test]
-    fn a_small_state_keeps_the_base_cadence() {
-        let (every, scale) = (20, 4096);
-        // 3 KiB state, last snapshot at index 100: due again at 120, not before.
-        assert!(!snapshot_due(119, 100, 3 * 1024, every, scale));
-        assert!(snapshot_due(120, 100, 3 * 1024, every, scale));
-    }
-
-    // A k-unit state widens the interval to k times the base cadence.
-    #[test]
-    fn a_large_state_widens_the_interval_in_proportion() {
-        let (every, scale) = (20, 4096);
-        // 5 scale units of state: due every 5 * 20 = 100 entries, not every 20.
-        let bytes = 5 * scale;
-        assert!(
-            !snapshot_due(199, 100, bytes, every, scale),
-            "would be premature"
-        );
-        assert!(snapshot_due(200, 100, bytes, every, scale));
-    }
-
-    // However large the state, the interval never exceeds the cap, so the log
-    // between snapshots (and a catch-up's replay) stays bounded.
-    #[test]
-    fn the_interval_is_capped() {
-        let (every, scale) = (20, 4096);
-        // 1000 scale units would be 1000x without the cap; it stays at MAX.
-        let bytes = 1000 * scale;
-        let cap = every * MAX_SNAPSHOT_SCALE;
-        assert!(!snapshot_due(cap - 1, 0, bytes, every, scale));
-        assert!(snapshot_due(cap, 0, bytes, every, scale));
-    }
-
-    // A zero scale never divides by zero: it is treated as one byte per unit,
-    // so any non-trivial state is capped at the widest interval, not a panic.
-    #[test]
-    fn a_zero_scale_does_not_panic() {
-        assert!(!snapshot_due(20, 0, 999, 20, 0));
-        assert!(snapshot_due(20 * MAX_SNAPSHOT_SCALE, 0, 999, 20, 0));
     }
 }
 

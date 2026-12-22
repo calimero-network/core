@@ -232,10 +232,6 @@ struct SnapshotRecord {
     meta: SnapshotMeta,
     id: String,
     file: String,
-    /// The bytes of the state's rows it holds. `None` in a record of a release without it,
-    /// which in turn reads past the field.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    bytes: Option<u64>,
 }
 
 /// The group meta row the state digest at the applied index lives in
@@ -658,7 +654,7 @@ impl<M: Machine> StateMachine<M> {
             recorded: VecDeque::new(),
         };
         load(&db, &state, &mut applied)?;
-        if let Some((at, _)) = last_snapshot(&db, group)? {
+        if let Some(at) = last_snapshot(&db, group)? {
             state.flags.reported.store(at, Ordering::Release);
         }
         let _ = applied_tx.send(applied.applied_index());
@@ -860,7 +856,7 @@ impl<M: Machine> StateMachine<M> {
         // the checkpoint.
         self.refuse_if_removed()?;
         let generation = self.state.generation.load(Ordering::Acquire);
-        let mut record = self.stand(&st, generation)?;
+        let record = self.stand(&st, generation)?;
         let file = self.db.leases.create(self.snapshot_path(&record.file));
         let mut out = BufWriter::new(std::fs::File::create(&file)?);
         out.write_all(&first_line())?;
@@ -897,7 +893,6 @@ impl<M: Machine> StateMachine<M> {
         if !M::IN_MEMORY && then.known() != Some(bytes) {
             settle_state(&self.state, &self.shared, bytes, then, &|| false)?;
         }
-        record.bytes = Some(bytes);
         Ok((record, file, generation))
     }
 
@@ -952,7 +947,6 @@ impl<M: Machine> StateMachine<M> {
             meta,
             file: format!("g{}-{id}.snap", self.group),
             id,
-            bytes: self.db.state_bytes(self.group)?,
         })
     }
 
@@ -1158,7 +1152,6 @@ impl<M: Machine> StateMachine<M> {
             meta: meta.clone(),
             id,
             file: name,
-            bytes: Some(bytes),
         };
         let _served = self.keep_snapshot(record, Some(path))?;
         self.state
@@ -1558,20 +1551,10 @@ pub(crate) fn current_snapshot_file(
         .and_then(|(r, file)| Some((r.meta.last_log_id.map_or(0, |l| l.index), r.id, file?))))
 }
 
-/// The index of the snapshot a group recorded, its file there or not, and the state size its next
-/// one is judged by: the size at that snapshot, so a growing state does not put its next one off,
-/// or the size now if the state shrank since. A record without the size stands by its file's.
-pub(crate) fn last_snapshot(db: &Db, group: GroupId) -> eyre::Result<Option<(u64, u64)>> {
-    let Some(s) = db.get_meta::<SnapshotRecord>(group, "snapshot")? else {
-        return Ok(None);
-    };
-    let file = || std::fs::metadata(db.snapshot_dir.join(&s.file)).map_or(0, |f| f.len());
-    let then = s.bytes.unwrap_or_else(file);
-    let now = db.state_bytes(group).ok().flatten().unwrap_or(then);
-    Ok(Some((
-        s.meta.last_log_id.map_or(0, |l| l.index),
-        then.min(now),
-    )))
+/// The index of the snapshot a group recorded, its file there or not.
+pub(crate) fn last_snapshot(db: &Db, group: GroupId) -> eyre::Result<Option<u64>> {
+    let recorded = db.get_meta::<SnapshotRecord>(group, "snapshot")?;
+    Ok(recorded.map(|s| s.meta.last_log_id.map_or(0, |l| l.index)))
 }
 
 /// Read a snapshot file this cluster wrote, with its storage key alone:

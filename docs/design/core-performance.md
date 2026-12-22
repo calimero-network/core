@@ -39,7 +39,7 @@ node.
 | 11 | Admission control: refuse early (`503`) rather than collapse past saturation | scale test | **Built**: `--max-inflight-requests` (512), jittered client retries |
 | 12 | The sealed handshake cap (100/s per node) and the client's retry of `busy` | scale test | **Built**: `--sealed-handshakes-per-second`, five retries |
 | 13 | The sign-up rate default (30 per node per minute) | scale test | Decision |
-| 14 | Size-aware snapshots (`snapshot_scale_bytes`) are off by default | this note | **Decided and built** (below): on by default at 16 MiB; `--snapshot-scale-bytes 0` turns it off |
+| 14 | Size-aware snapshots (`snapshot_scale_bytes`) are off by default | this note | **Decided and built** (below): on by default at 16 MiB; `--snapshot-scale-bytes 0` turns it off. Replaced since: a snapshot is taken when the log needs one to be cut, by its size |
 | 15 | The system state is one JSON document (~100 MB per 100,000 people) | scale test | Not started |
 
 Decisions rather than tasks (Docs): a JSON type in the app interface; parallel logs within one
@@ -225,6 +225,6 @@ Decided: `Config::snapshot_scale_bytes` defaults to 16 MiB (`DEFAULT_SNAPSHOT_SC
 
 Building it found that the engine-driven cadence triggered builds on the leader only, so under a
 size-aware cadence a follower never snapshotted and never purged its log. Every replica now
-cuts its own by size (`every_replica_cuts_its_log_when_the_cadence_is_size_aware`). Snapshots are each replica's own and their format does not change, so nodes
+cuts its own by size (`every_replica_cuts_its_log_by_default`). Snapshots are each replica's own and their format does not change, so nodes
 on different settings (a rolling upgrade from the fixed cadence) share a log safely: no Feature
 gate, no format raise.

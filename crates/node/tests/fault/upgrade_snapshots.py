@@ -39,14 +39,15 @@ VALUE = "0123456789abcdef" * 768  # 12 KiB, within an event's 16
 
 
 class Snapshots(Fleet):
-    """A fleet that snapshots every 20 entries, but for the nodes in `none_of_its_own`."""
+    """A fleet whose nodes on the release snapshot every 20 entries; those on this tree do when
+    their log outgrows its budget, their default. None in `none_of_its_own` does."""
 
     none_of_its_own: set[int] = set()
 
     def args(self, i):
-        every = "1000000" if i in self.none_of_its_own else "20"
-        return super().args(i) + ["--snapshot-every", every, "--snapshot-scale-bytes", "0",
-                                  "--metrics-listen", f"127.0.0.1:{METRICS_PORT + i}"]
+        args = super().args(i) + ["--metrics-listen", f"127.0.0.1:{METRICS_PORT + i}"]
+        every = "1000000" if i in self.none_of_its_own else "20" if self.binaries[i] == self.binaries[2] else None
+        return args + (["--snapshot-every", every, "--snapshot-scale-bytes", "0"] if every else [])
 
     def snapshot_index(self, i, group):
         with urllib.request.urlopen(f"http://127.0.0.1:{METRICS_PORT + i}/metrics", timeout=10) as r:

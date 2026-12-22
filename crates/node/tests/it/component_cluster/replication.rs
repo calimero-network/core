@@ -249,7 +249,7 @@ async fn ops_moves_an_app_and_points_followers_at_the_leader() {
 async fn a_backup_during_a_transfer_and_the_transfer_both_end_whole() {
     use calimero_log::testing::{build_waiting, hold_build, release_build, BuildPoint};
 
-    let mut c = Cluster::start_with(3, |cfg| cfg.raft.snapshot_every = 1_000_000).await;
+    let mut c = Cluster::start_with(3, |cfg| cfg.raft.snapshot_every = Some(1_000_000)).await;
     let (alice, mut pk) = signed_up(&c, 0, "alice").await;
     let bundle = alice.packages().bundle_put(kv_wasm()).await.unwrap().hash;
     let app = alice
@@ -327,7 +327,7 @@ async fn a_backup_during_a_transfer_and_the_transfer_both_end_whole() {
 /// runs twice.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_snapshot_install_carries_a_components_host_records() {
-    let mut c = Cluster::start_with(3, |cfg| cfg.raft.snapshot_every = 20).await;
+    let mut c = Cluster::start_with(3, |cfg| cfg.raft.snapshot_every = Some(20)).await;
     let (alice, mut pk) = signed_up(&c, 0, "alice").await;
     let _org = alice.orgs().create("alice org", None, None).await.unwrap();
     let bundle = alice
@@ -371,7 +371,7 @@ async fn a_snapshot_install_carries_a_components_host_records() {
     // It comes back (its own snapshots off, so a snapshot it holds is the leader's)
     // on app time as the others see it.
     c.restart(lagging, |cfg| {
-        cfg.raft.snapshot_every = 1_000_000;
+        cfg.raft.snapshot_every = Some(1_000_000);
         cfg.clock_offset_ms = HOUR;
     })
     .await;
