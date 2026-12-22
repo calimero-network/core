@@ -42,6 +42,7 @@ jobs:
           git -C "$RUNNER_TEMP/pr" checkout "$BASE" -- apps/fixture-kv
           for side in base pr; do cp crates/node/benches/request_latency.rs "$RUNNER_TEMP/$side/crates/node/benches/"; done
           cd "$RUNNER_TEMP/${{ matrix.side }}"
+          export CARGO_PROFILE_RELEASE_STRIP=none # so a crash's stack has names
           cargo bench -p calimero-node --bench request_latency --no-run --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.json"
           mkdir "$RUNNER_TEMP/bin"
           cp "$(jq -r 'select(.executable and .target.name == "request_latency") | .executable' "$RUNNER_TEMP/build.json")" "$RUNNER_TEMP/bin/bench-${{ matrix.side }}"
@@ -101,6 +102,8 @@ jobs:
           out="$GITHUB_WORKSPACE/results/machine-${{ matrix.machine }}"
           mkdir -p "$out"
           cp "$RUNNER_TEMP/machine.txt" "$out/"
+          command -v gdb || (sudo apt-get update -q && sudo apt-get install -yq gdb)
+          sudo sysctl -w kernel.core_pattern=/tmp/cores/core.%p kernel.core_uses_pid=0
           bash .github/inline-writes-bench/pairs.sh "$RUNNER_TEMP/bin" "$out"
 
       - name: The table
@@ -112,6 +115,15 @@ jobs:
         with:
           name: inline-writes-machine-${{ matrix.machine }}
           path: results/
+          retention-days: 30
+
+      - name: Upload what a crash left
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crash-machine-${{ matrix.machine }}
+          path: ${{ runner.temp }}/crashes/
+          if-no-files-found: ignore
           retention-days: 30
 
   verdict:
