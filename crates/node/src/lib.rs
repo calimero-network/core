@@ -181,6 +181,11 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
         ),
         api::router(Arc::clone(&node)),
     );
+    // Envelope requests timed whole, outside the envelope (`metrics::sealed`).
+    let app = tower::Layer::layer(
+        &axum::middleware::from_fn_with_state(Arc::clone(&node.transport), metrics::sealed),
+        app,
+    );
     // Browser apps on the configured origins (the same ones passkeys are bound
     // to) may reach the node. Outermost, so a preflight is answered before the
     // sealed envelope sees it; what travels sealed needs no header of its own.

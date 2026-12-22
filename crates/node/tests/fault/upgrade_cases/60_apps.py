@@ -5,13 +5,14 @@ from __future__ import annotations
 
 import hashlib
 import time
+import uuid
 
 import ed25519_sign
-from rv2 import items
+from rv2 import HttpError, items
 from upgrade_deep import (VOLATILE, _http, DeepCase, Failed, anyone, check, decision, decisions, eq, events, host,
-                          hosts, install, join, kv_wasm, new_org, people, person, same_decisions, same_read, scrub, snap, subset,
-                          team_id, until)
-from upgrade_deep import not_covered
+                          hosts, install, join, kv_wasm, new_org, ops, people, person, same_decisions, same_read, scrub, snap,
+                          subset, team_id, until)
+from upgrade_deep import OLD_RUN_TRIES, _retry_after, _timed_out, not_covered, release_key
 from upgrade_path import case
 
 
@@ -78,6 +79,95 @@ class History(DeepCase):
         eq(more[:len(old)], old, "the history after a write on the new release")
         check(len(more) == len(old) + 1, f"the new write's event: {len(more)} events, want {len(old) + 1}")
         self._record(w, s)
+
+
+RING_REPLAY = "1.0.3"  # the cluster version that brings `Feature::RingReplayEvents`
+
+
+def _ring_gate_on(w):
+    version = ops(w, "GET", "ops/placement")["clusterVersion"] or "0.0.0"
+    return release_key(version) >= release_key(RING_REPLAY)
+
+
+def _advertised(w):
+    healths = [w.fleet.health(n) for n in w.members()]
+    check(all(healths), "every node answers /health")
+    return sorted((h["clusterVersion"] for h in healths), key=release_key)
+
+
+def _keyed(hal, app, key, k, v):
+    """`set k v` under the idempotency key `key`, sent again with it while a node of the old release times out."""
+    body = {"method": "set", "args": {"key": k, "value": v}, "idempotencyKey": key}
+    for attempt in range(OLD_RUN_TRIES):
+        try:
+            return hal.http("POST", f"apps/{app}/intents", body)
+        except HttpError as e:
+            if not _timed_out(e) or attempt == OLD_RUN_TRIES - 1:
+                raise
+            time.sleep(_retry_after(e))
+
+
+@case
+class NodeKeyReplay(DeepCase):
+    name = "node-key-replay"
+    since = "1.0.0-rc.42"
+    group = "node-key-replay"  # the two cases share an account
+    area = "Apps"
+    seeds = "a write under a `node:` idempotency key on the old release, and its answer with its events"
+    verifies = ("the key sent again through every node answers the same events and result: after the roll, "
+                "in the mixed cluster, and for writes made then and after the cluster version brings "
+                "`ringReplayEvents` (the record points at the event ring); the feature stays off while a node "
+                "of a release without it is in the cluster")
+
+    def populate(self, w):
+        zeke = person(w, "zeke")
+        s = {"app": zeke.deploy(kv_wasm(w), "node-key-replay"), "calls": {}}
+        self.call(zeke, s, "first")
+        return s
+
+    def call(self, zeke, s, name):
+        key = f"node:upgrade-{uuid.uuid4().hex}"
+        answer = _keyed(zeke, s["app"], key, name, f"value-{name}")
+        check(answer["events"], f"{name}: the write answers its event")
+        s["calls"][name] = {"key": key, "answer": answer}
+
+    def replays(self, zeke, s):
+        for name, c in s["calls"].items():
+            for n in zeke.w.members():
+                again = zeke.http("POST", f"apps/{s['app']}/intents", {
+                    "method": "set", "args": {"key": name, "value": f"value-{name}"},
+                    "idempotencyKey": c["key"]}, node=n)
+                eq(again["events"], c["answer"]["events"], f"{name}'s events replayed through node {n}")
+                eq(again["result"], c["answer"]["result"], f"{name}'s result replayed through node {n}")
+
+    def check(self, w, s):
+        self.replays(person(w, "zeke"), s)
+
+    def during_mix(self, w, s):
+        zeke = person(w, "zeke")
+        self.call(zeke, s, "mixed")
+        self.replays(zeke, s)
+        oldest, *_, newest = _advertised(w)
+        check(release_key(newest) >= release_key(RING_REPLAY), f"a node of this tree advertises {RING_REPLAY}: {newest}")
+        if release_key(oldest) < release_key(RING_REPLAY):
+            check(not _ring_gate_on(w), "ringReplayEvents is off while an old node is in the cluster")
+
+    def exercise(self, w, s):
+        until("the cluster version brings ringReplayEvents", lambda: check(_ring_gate_on(w), "not yet"), timeout=120)
+        self.call(person(w, "zeke"), s, "ring")
+        self.check(w, s)
+
+
+@case
+class RingReplay(NodeKeyReplay):
+    name = "ring-replay"
+    since = RING_REPLAY
+    seeds = "once the cluster version 1.0.3 is logged: a write under a `node:` key, whose record points at the event ring"
+    verifies = "the key sent again through every node answers the events the first answer had, read back from the ring"
+
+    def populate(self, w):
+        until("the cluster version brings ringReplayEvents", lambda: check(_ring_gate_on(w), "not yet"), timeout=120)
+        return super().populate(w)
 
 
 @case

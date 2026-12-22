@@ -526,7 +526,8 @@ impl RaftNetworkV2<TypeConfig> for Connection {
         option: RPCOption,
     ) -> Result<AppendResult<TypeConfig>, RPCError<TypeConfig>> {
         // A heartbeat (nothing to append) joins the peer's batch; entries
-        // always go on their own.
+        // always go on their own, and their round is timed (`timings::APPEND`).
+        let started = (!rpc.entries.is_empty()).then(std::time::Instant::now);
         let send = async {
             if rpc.entries.is_empty() {
                 answered(
@@ -541,6 +542,9 @@ impl RaftNetworkV2<TypeConfig> for Connection {
         let answer = self
             .within(RPCTypes::AppendEntries, option.hard_ttl(), send)
             .await?;
+        if let Some(started) = started {
+            crate::timings::APPEND.observe(started.elapsed());
+        }
         match answer {
             RpcResponse::Append(r) => Ok(r.map_err(Into::into)),
             _ => Err(unexpected()),

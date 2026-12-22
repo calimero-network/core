@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 sys.dont_write_bytecode = True  # imports a sibling script; leave no __pycache__ in the tree
@@ -18,20 +19,64 @@ spec = importlib.util.spec_from_file_location("pins", ROOT / "scripts" / "releas
 pins = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(pins)
 
+# The tests' own copies of the two files, so a change to the live releases/*.yaml (a staged
+# candidate, a promotion) does not change what the tests see. Same shape as the live files.
+STAGING_FIXTURE = """\
+# What staging runs (test fixture).
+#
+# Edited by scripts/release/pins.py; keep this shape (two-space indent, quoted values).
+environment: staging
+manager: https://manager.staging.example
+frozen: null
+platform:
+  core: "1.0.0-rc.46"
+  build: "rc.46"
+  mero_tee: "2.3.173"
+rings:
+  candidate: platform
+  production-line: production
+  services: production
+"""
+PRODUCTION_FIXTURE = """\
+# What production runs (test fixture).
+#
+# Edited by scripts/release/pins.py; keep this shape (two-space indent, quoted values).
+environment: production
+manager: https://manager.production.example
+platform:
+  # The core release tag production runs.
+  core: "1.0.0-rc.44"
+  # Its build counter.
+  build: "rc.44"
+  # The mero-tee release.
+  mero_tee: "2.3.169"
+"""
 
-class Files(unittest.TestCase):
+
+class Fixture(unittest.TestCase):
+    """Each test gets fresh fixture files in a temp dir; pins.FILES points at them, so the
+    default-path calls (load, plan) read the fixture too."""
+
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())
         self.staging = self.dir / "staging.yaml"
         self.production = self.dir / "production.yaml"
-        shutil.copy(pins.STAGING, self.staging)
-        shutil.copy(pins.PRODUCTION, self.production)
+        self.staging.write_text(STAGING_FIXTURE)
+        self.production.write_text(PRODUCTION_FIXTURE)
+        files = mock.patch.dict(pins.FILES, {"staging": self.staging, "production": self.production})
+        files.start()
+        self.addCleanup(files.stop)
 
     def tearDown(self):
         shutil.rmtree(self.dir)
 
+
+class Repository(unittest.TestCase):
     def test_the_repository_files_are_valid(self):
         self.assertEqual(pins.main(["check"]), 0)
+
+
+class Files(Fixture):
 
     def test_stage_writes_the_candidate_set_and_keeps_comments(self):
         before = self.staging.read_text()
@@ -82,16 +127,13 @@ class Files(unittest.TestCase):
             pins.validate("production", dict(pins.load("production"), platform={"core": "1.0.0-rc.44", "build": "rc.45", "mero_tee": "2.3.1"}))
 
 
-class Plan(unittest.TestCase):
+class Plan(Fixture):
     def test_production_pins_its_set_with_no_ring(self):
-        p = pins.load("production")["platform"]
-        self.assertEqual(pins.plan("production"), [{"version": p["mero_tee"], "ring": None, "core": p["core"], "build": p["build"]}])
+        self.assertEqual(pins.plan("production"), [{"version": "2.3.169", "ring": None, "core": "1.0.0-rc.44", "build": "rc.44"}])
 
     def test_staging_rings_follow_their_source(self):
         calls = {c["ring"]: c["version"] for c in pins.plan("staging")}
-        self.assertEqual(calls["candidate"], pins.load("staging")["platform"]["mero_tee"])
-        self.assertEqual(calls["production-line"], pins.load("production")["platform"]["mero_tee"])
-        self.assertEqual(calls["services"], pins.load("production")["platform"]["mero_tee"])
+        self.assertEqual(calls, {"candidate": "2.3.173", "production-line": "2.3.169", "services": "2.3.169"})
 
 
 class Gates(unittest.TestCase):
@@ -135,7 +177,7 @@ class Gates(unittest.TestCase):
             )
             git("init", "-q", at=1)
             (repo / "releases").mkdir()
-            text = pins.STAGING.read_text()
+            text = STAGING_FIXTURE
             for at, (n, rc) in ((1700000000, ("2.3.170", "45")), (1700001000, ("2.3.170", "45")), (1700004000, ("2.3.171", "46"))):
                 text = pins.rewrite(text, platform={"core": f"1.0.0-rc.{rc}", "build": f"rc.{rc}", "mero_tee": n})
                 (repo / "releases" / "staging.yaml").write_text(text + ("\n" if at == 1700001000 else ""))
