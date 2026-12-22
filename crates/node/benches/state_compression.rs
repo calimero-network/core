@@ -26,6 +26,7 @@ use serde_json::{json, Value};
 )]
 mod realistic;
 
+const CKV: u8 = b'c'; // the row family of an app's own rows (`rows::CKV`)
 const SEED: u64 = 7; // fixed: the same bytes every run
 const BATCH_BYTES: usize = 4 << 20; // one synced write per this many bytes
 
@@ -51,7 +52,7 @@ fn measure(app: &str, target: u64) -> Value {
         let (key, value) = records.record(rows);
         billed += (key.len() + value.len()) as u64;
         batch += key.len() + value.len();
-        tx.put(key, value);
+        tx.put_hidden(CKV, &key, &value); // as an app's own rows are stored
         rows += 1;
         if batch >= BATCH_BYTES {
             tx.commit().unwrap();

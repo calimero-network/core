@@ -1,13 +1,13 @@
 {
   "mb": 40,
   "diskPerBilledByte": {
-    "crm": 0.3739,
-    "chat": 0.389,
-    "wiki": 0.3512,
-    "issues": 0.3641,
-    "booking": 0.3851,
-    "iot": 0.3946,
-    "docs": 0.3551,
-    "agent": 0.6441
+    "crm": 0.4472,
+    "chat": 0.5542,
+    "wiki": 0.3613,
+    "issues": 0.407,
+    "booking": 0.5753,
+    "iot": 0.7281,
+    "docs": 0.3713,
+    "agent": 0.6503
   }
 }
