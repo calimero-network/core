@@ -1,0 +1,101 @@
+# Measures what a write costs on quiet apps, three `merod` processes against one. Never merged.
+# Rule, fixed before any number was read: build a change only if the split shows that 20 % or more
+# of a quiet write's CPU can be saved without a worse p99.
+name: Quiet writes bench
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches: ["test/bench-quiet"]
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/setup-rust-ci
+        with:
+          shared-key: bench
+          save-if: false
+          rust-cache: false
+          targets: wasm32-wasip2
+      # merod as released, and once more with frame pointers and symbols for the profile.
+      - name: Build merod twice and the bench
+        run: |
+          set -euo pipefail
+          set -a; . .github/inline-writes-bench/pair.env; set +a
+          git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
+          cp crates/node/benches/{request_latency.rs,served.rs,realistic.rs,english.txt} "$RUNNER_TEMP/base/crates/node/benches/"
+          cp apps/fixture-kv/src/lib.rs "$RUNNER_TEMP/base/apps/fixture-kv/src/lib.rs"
+          mkdir "$RUNNER_TEMP/bin"
+          cd "$RUNNER_TEMP/base"
+          cargo build --release -p merod
+          cp target/release/merod "$RUNNER_TEMP/bin/merod"
+          cargo bench -p calimero-node --bench request_latency --no-run --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.json"
+          cp "$(jq -r 'select(.executable and .target.name == "request_latency") | .executable' "$RUNNER_TEMP/build.json")" "$RUNNER_TEMP/bin/bench"
+          (cd crates/node && "$RUNNER_TEMP/bin/bench" --bench --emit-app "$RUNNER_TEMP/bin/kv.wasm")
+          CARGO_PROFILE_PROFILING_DEBUG=0 RUSTFLAGS="-C force-frame-pointers=yes" cargo build --profile profiling -p merod
+          cp target/profiling/merod "$RUNNER_TEMP/bin/merod-symbols"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bin
+          path: ${{ runner.temp }}/bin/
+          retention-days: 7
+
+  measure:
+    name: Machine ${{ matrix.machine }}
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bin
+          path: ${{ runner.temp }}/bin
+      - name: Five alternating pairs, three nodes and one
+        run: |
+          set -euo pipefail
+          chmod +x "$RUNNER_TEMP"/bin/*; mkdir -p out
+          one() { python3 -I .github/inline-writes-bench/processes.py --merod "$RUNNER_TEMP/bin/$1" --bench "$RUNNER_TEMP/bin/bench" --app "$RUNNER_TEMP/bin/kv.wasm" --nodes "$2" --out "$3" -- "${@:4}"; }
+          one merod 3 "$RUNNER_TEMP/warm.json" --trickle --secs 4
+          for i in 1 2 3 4 5; do
+            order="3 1"; [ $((i % 2)) = 0 ] && order="1 3"
+            for n in $order; do one merod "$n" "out/nodes$n-$i.json" --trickle --secs 30; done
+          done
+      - name: Profile
+        if: matrix.machine == 1
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends linux-tools-common linux-tools-generic "linux-tools-$(uname -r)" \
+            || sudo apt-get install -y -q --no-install-recommends linux-tools-common linux-tools-generic
+          perf="/usr/lib/linux-tools/$(uname -r)/perf"
+          [ -x "$perf" ] || perf=$(find /usr/lib/linux-tools -name perf -type f | sort -V | tail -n1)
+          sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+          for n in 3 1; do
+            python3 -I .github/inline-writes-bench/processes.py --merod "$RUNNER_TEMP/bin/merod-symbols" --bench "$RUNNER_TEMP/bin/bench" --app "$RUNNER_TEMP/bin/kv.wasm" \
+              --nodes $n --out "out/profiled$n.json" -- --trickle --secs 30 --perf "$perf" --perf-out "$PWD/out/perf$n"
+          done
+          for f in out/perf?.*; do
+            "$perf" script --no-inline -F comm,ip,sym -i "$f" 2>/dev/null | python3 -I .github/inline-writes-bench/fold.py | gzip > "$f.folded.gz"
+            rm "$f"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: quiet-${{ matrix.machine }}
+          path: out/
+          retention-days: 30
