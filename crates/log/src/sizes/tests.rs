@@ -395,8 +395,8 @@ async fn a_cut_of_much_log_leaves_its_size_to_a_count() {
         log.append(entries(1, 18), IOFlushed::noop()).await.unwrap();
         cut(log.clone()).await;
         assert_eq!(db.log_bytes(GROUP).unwrap(), None, "{what}");
-        let asked = log.state().recount.notified();
-        tokio::time::timeout(Duration::from_secs(5), asked)
+        let state = log.state();
+        tokio::time::timeout(Duration::from_secs(5), state.flags.recount.notified())
             .await
             .expect(what);
 
@@ -533,7 +533,7 @@ async fn a_build_corrects_the_size_the_state_has_by_then() {
         if removed {
             // As `RpcTarget::drop_data` does.
             let _applied = shared.write().unwrap();
-            state.removed.store(true, Ordering::Release);
+            state.flags.removed.store(true, Ordering::Release);
             db.drop_group(GROUP).unwrap();
         } else {
             apply(&mut sm, 3, &["c=in between", "a"]).await;
