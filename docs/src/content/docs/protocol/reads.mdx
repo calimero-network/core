@@ -250,15 +250,35 @@ Every limit is in [Limits](/protocol/limits/#node-limits).
 
 A run may emit events (`env::emit(event, audience)`). They are part of the
 outcome, so they are committed with the entry and applied on every replica:
-each replica appends them to the app's event ring (`EVENT_RING`, the last
-10 000 events) with their audience and the account that caused them.
+each replica appends them to the app's event ring with their audience and the
+account that caused them.
+The ring keeps the last 10 000 events (`EVENT_RING`) and 8 MiB of them
+(`EVENT_RING_BYTES`, their stored size), whichever is reached first:
+
+- The newest event always stays, even one larger than the whole byte limit.
+- The byte limit is soft while a node key's idempotency record points at events
+  ([Idempotency](/protocol/write-path/#idempotency)): they stay until it expires,
+  about 10 minutes later, so its retry answers all of them. A burst of keyless
+  writes can hold more than 8 MiB for that long, up to the 10 000 events, which
+  is a hard limit. The next entry after the records expire drops them, so an app
+  that goes idle keeps them until its next write.
+- The limit is in the app's state, set by the log: once the cluster version
+  brings `eventByteBudget`, the leader puts the number in the app's next call or
+  tick entry (`eventBudget`), and every replica keeps it beside the ring's byte
+  total and trims by it. That entry counts the ring of an app from before,
+  from the newest event back until the limit is passed; what is older goes, at
+  most about 8 MiB per entry.
 
 `GET /apps/{app}/events?from=N` is a server-sent event stream: first the
 ring's events from entry `N` on, then live ones as entries apply. Each event
 is an SSE event named by its kind, with its data as JSON and the id
 `index:seq`, so a client that reconnects passes the last index it saw
-and misses nothing the ring still holds. A node that hosts no replica proxies
-the stream from one. Inside the sealed channel the stream is sealed frame by
+and misses nothing the ring still holds. When the ring may have dropped an
+event of entry `N` or later, the stream starts with `event: events-reset`,
+`data: {}` and no id (an app's own events always have one): the client reads its
+state again with a view, then goes on with the events that follow. A client that
+starts at `0` gets it on every app whose ring has dropped anything. A node that
+hosts no replica proxies the stream from one. Inside the sealed channel the stream is sealed frame by
 frame like any other response.
 
 - A subscriber receives an event only while it reaches the app and is in the

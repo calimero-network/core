@@ -31,6 +31,9 @@ pub const WASMER_GONE: &str = "this app is an SDK 0.12 (wasmer) app, which this 
 
 /// Events kept for resuming subscriptions.
 pub const EVENT_RING: usize = 10_000;
+/// Bytes of events kept, as the leader stamps it into an entry; apply reads the app's own
+/// ([`RingBytes::budget`]), so a log replays the same whatever this is.
+pub const EVENT_RING_BYTES: u64 = 8 * 1024 * 1024;
 
 /// One storage write.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -134,6 +137,21 @@ impl KvView {
 
 use crate::idempotency::Ring;
 
+/// The event ring's byte limit, from the first entry that carries one
+/// ([Events](https://calimero-network.github.io/core/protocol/reads/#events)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RingBytes {
+    /// The limit the log set last.
+    pub budget: u64,
+    /// The stored bytes of the events from `counted_from` on.
+    pub total: u64,
+    /// The first event `total` counts; those before it are over the budget whatever their size.
+    pub counted_from: u64,
+    /// The first `node:` receipt that may still hold events; those before it hold none.
+    pub receipts_from: u64,
+}
+
 /// What an app's state machine keeps besides its storage: small, rewritten
 /// with every entry.
 ///
@@ -158,6 +176,8 @@ struct Head {
     events_first: u64,
     #[serde(default)]
     events_next: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ring_bytes: Option<RingBytes>,
     #[serde(default)]
     expiry: [Ring; 2],
     #[serde(default)]
@@ -187,8 +207,9 @@ pub struct AppState {
     /// Why `init` failed, if it did (`{ status, error }`).
     pub init_error: Option<Value>,
     pub last_index: u64,
-    events_first: u64,
+    pub(crate) events_first: u64,
     events_next: u64,
+    pub(crate) ring_bytes: Option<RingBytes>,
     /// An SDK 0.12 app's rows of [`Head`], kept as they were.
     legacy: Legacy,
     /// The executor the `init` entry recorded; see [`Self::executor`].
@@ -229,6 +250,7 @@ impl AppState {
             timer_ticks: self.legacy.timer_ticks.clone(),
             events_first: self.events_first,
             events_next: self.events_next,
+            ring_bytes: self.ring_bytes,
             expiry: self.legacy.expiry,
             newest_ts_ms: self.legacy.newest_ts_ms,
             executor: self.executor,
@@ -251,6 +273,7 @@ impl AppState {
         };
         self.events_first = h.events_first;
         self.events_next = h.events_next;
+        self.ring_bytes = h.ring_bytes;
         self.executor = h.executor;
         self.component.head = h.component.unwrap_or_default();
     }
@@ -309,15 +332,96 @@ impl AppMachine {
     /// and hand it to live subscribers.
     pub(crate) fn push_event(&mut self, tx: &mut StateTx<'_>, rec: EventRecord) {
         match crate::stored::row(&rec) {
-            Ok(v) => tx.put(rows::event(self.state.events_next), v),
+            Ok(v) => {
+                if let Some(ring) = &mut self.state.ring_bytes {
+                    ring.total += v.len() as u64;
+                }
+                tx.put(rows::event(self.state.events_next), v);
+            }
             Err(e) => tx.fail(e),
         }
         self.state.events_next += 1;
         while self.state.events_next - self.state.events_first > EVENT_RING as u64 {
-            tx.delete(rows::event(self.state.events_first));
-            self.state.events_first += 1;
+            let _bytes = self.drop_oldest_event(tx);
         }
         let _receivers = self.events_tx.send(rec);
+    }
+
+    /// Drop the oldest event and answer its stored bytes (0 while the ring has no byte limit).
+    fn drop_oldest_event(&mut self, tx: &mut StateTx<'_>) -> u64 {
+        let first = self.state.events_first;
+        let mut bytes = 0;
+        if let Some(ring) = &mut self.state.ring_bytes {
+            bytes = stored_len(tx, first);
+            if first >= ring.counted_from {
+                ring.total = ring.total.saturating_sub(bytes);
+            }
+        }
+        tx.delete(rows::event(first));
+        self.state.events_first += 1;
+        bytes
+    }
+
+    /// Take `budget` as the event ring's byte limit. The first one counts the ring from its
+    /// newest event back, and only until it is over: a whole old ring can be over 150 MB.
+    pub(crate) fn set_event_budget(&mut self, tx: &StateTx<'_>, budget: u64) {
+        if let Some(ring) = &mut self.state.ring_bytes {
+            ring.budget = budget;
+            return;
+        }
+        let mut ring = RingBytes {
+            budget,
+            total: 0,
+            counted_from: self.state.events_next,
+            receipts_from: 0,
+        };
+        while ring.counted_from > self.state.events_first && ring.total <= budget {
+            ring.counted_from -= 1;
+            ring.total += stored_len(tx, ring.counted_from);
+        }
+        self.state.ring_bytes = Some(ring);
+    }
+
+    /// The byte limit the leader stamps into its next entry: `None` once the app has it.
+    #[must_use]
+    pub(crate) fn event_budget_to_stamp(&self) -> Option<u64> {
+        let held = self.state.ring_bytes.map(|r| r.budget);
+        (held != Some(EVENT_RING_BYTES)).then_some(EVENT_RING_BYTES)
+    }
+
+    /// Drop the oldest events past the ring's byte limit, never the newest event nor one a live
+    /// receipt points at, and about one budget of bytes per entry: the rest waits for the next.
+    pub(crate) fn trim_events(&mut self, tx: &mut StateTx<'_>, now_ms: u64) {
+        let over = |s: &AppState| {
+            s.events_next - s.events_first > 1
+                && (s.ring_bytes)
+                    .is_some_and(|r| r.total > r.budget || s.events_first < r.counted_from)
+        };
+        let Some(budget) = self.state.ring_bytes.map(|r| r.budget) else {
+            return;
+        };
+        if !over(&self.state) {
+            return;
+        }
+        let held = self.oldest_held_event(tx, now_ms);
+        let mut dropped = 0;
+        while over(&self.state) && self.state.events_first < held && dropped < budget {
+            dropped += self.drop_oldest_event(tx);
+        }
+    }
+
+    /// Whether the ring may have dropped an event of entry `from` or later. It errs towards
+    /// yes: a dropped event's own entry is not kept, only the oldest kept event's.
+    #[must_use]
+    pub fn events_dropped_since(&self, from: u64) -> bool {
+        if self.state.events_first == 0 {
+            return false;
+        }
+        let oldest = (self.state.kv.state.as_ref())
+            .and_then(|s| s.try_get(&rows::event(self.state.events_first)).ok())
+            .flatten()
+            .and_then(|v| crate::stored::read::<EventRecord>(&v).ok());
+        oldest.is_none_or(|e| (e.index, e.seq) > (from, 0))
     }
 
     /// The events kept for resuming subscriptions, from entry `from` on.
@@ -507,6 +611,11 @@ impl AppMachine {
             },
         )
     }
+}
+
+/// The bytes event `n`'s row holds, as the batch leaves it.
+fn stored_len(tx: &StateTx<'_>, n: u64) -> u64 {
+    tx.get(&rows::event(n)).map_or(0, |v| v.len() as u64)
 }
 
 /// An applied entry's answer (an [`Applied`] or a component's) as bytes, never empty.

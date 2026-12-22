@@ -644,6 +644,10 @@ pub struct CallEntry {
     /// a `node:` key's record keeps where the call's events sit in the event ring, not a copy.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ring_events: bool,
+    /// The byte limit the app's event ring takes, while its state holds another: set only once
+    /// the cluster version brings `Feature::EventByteBudget`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_budget: Option<u64>,
     /// The app a person's call came through (`CallRequest::via`), as the leader ran it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
@@ -691,6 +695,9 @@ pub struct TickEntry {
     pub id_term: u64,
     pub id_seq: u64,
     pub outcome: Outcome,
+    /// As [`CallEntry::event_budget`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_budget: Option<u64>,
 }
 
 /// The entry format this release writes, and the only one it reads ([`entry_format`]): a
@@ -1787,6 +1794,35 @@ impl AppMachine {
         );
     }
 
+    /// The ring position of the oldest event a live `node:` receipt points at (`u64::MAX` for
+    /// none; 0, so nothing is dropped, while there are more receipts to look at than one entry
+    /// may). Receipts found to hold nothing are not looked at again.
+    pub(crate) fn oldest_held_event(&mut self, tx: &StateTx<'_>, now_ms: u64) -> u64 {
+        let receipts = self.state.component.head.idempotency[1];
+        let oldest = self.state.events_first;
+        let Some(ring) = &mut self.state.ring_bytes else {
+            return u64::MAX;
+        };
+        ring.receipts_from = ring.receipts_from.max(receipts.first);
+        for _ in 0..self.idem_limits.step {
+            if ring.receipts_from >= receipts.next {
+                return u64::MAX;
+            }
+            let held = tx
+                .get(&rows::corder(1, ring.receipts_from))
+                .and_then(|key| tx.get_hidden(rows::CIDEM, &key))
+                .and_then(|raw| decode_in::<IdemRecord>(tx, rows::CIDEM, &raw))
+                .filter(|r| r.expires_ms > now_ms)
+                .and_then(|r| r.ring)
+                .filter(|span| span.first + u64::from(span.count) > oldest);
+            if let Some(span) = held {
+                return span.first;
+            }
+            ring.receipts_from += 1;
+        }
+        0
+    }
+
     /// A call the head's job delivery method does not pair with its delivery: refused, and a
     /// delivery to a release marking no method ends; one marking another is retried with it.
     fn unpaired_call(&mut self, index: u64, call: &CallEntry) -> Applied {
@@ -1991,6 +2027,11 @@ impl AppMachine {
                 | ComponentCmd::Restored { .. },
             )
             | Err(_) => None,
+        };
+        let event_budget = match &cmd {
+            Ok(ComponentCmd::Call(call)) => call.event_budget,
+            Ok(ComponentCmd::Tick(tick)) => tick.event_budget,
+            _ => None,
         };
         match &cmd {
             Ok(ComponentCmd::Init {
@@ -2382,10 +2423,15 @@ impl AppMachine {
             }
         };
         self.expire_component(tx, entry_ts_ms);
+        if let Some(budget) = event_budget.filter(|_| !applied.conflict) {
+            self.set_event_budget(tx, budget);
+        }
         if let Some(now) =
             idempotency::expiry_now(self.state.component.head.last_ts_ms, entry_ts_ms)
         {
             self.state.component.expire_blobs(tx, now);
+            // Last, so the entry's own receipt holds its events.
+            self.trim_events(tx, now);
         }
         crate::app::applied_bytes(index, &applied)
     }
@@ -2956,6 +3002,7 @@ mod tests {
                     opened: None,
                     page_key: false,
                     ring_events: false,
+                    event_budget: None,
                     judged: false,
                     via: None,
                     max_usage: None,
@@ -3009,6 +3056,7 @@ mod tests {
                     id_term: ids.id_term,
                     id_seq: ids.id_seq,
                     outcome: Outcome::from_host(out.clone()),
+                    event_budget: None,
                 }));
                 let of = EntryOf::Tick {
                     timer: "sweep",
@@ -3221,6 +3269,7 @@ mod tests {
                 opened: None,
                 page_key: false,
                 ring_events: false,
+                event_budget: None,
                 judged: false,
                 via: None,
                 max_usage: None,
@@ -3249,6 +3298,7 @@ mod tests {
                 id_term: 1,
                 id_seq: 1,
                 outcome,
+                event_budget: None,
             })))
             .unwrap();
             for bytes in [call, timer] {
@@ -3473,6 +3523,7 @@ mod tests {
             opened: None,
             page_key: false,
             ring_events: false,
+            event_budget: None,
             judged: false,
             via: None,
             max_usage: None,
@@ -3511,6 +3562,7 @@ mod tests {
                 diff,
                 ..Outcome::default()
             },
+            event_budget: None,
         })))
         .unwrap()
     }
@@ -4845,6 +4897,225 @@ mod tests {
         assert_eq!(rec.applied.events.len(), 2);
         assert_eq!(rec.ring, None);
         assert_eq!(replayed_events(&r, "mine"), ["Set0", "Set1"]);
+    }
+
+    /// A call at `ts_ms` under `key`, its receipt pointing at the ring, that emits an event of
+    /// each of `sizes` bytes and stamps `budget`.
+    fn emitting(
+        base: u64,
+        (key, ts_ms): (Option<&str>, u64),
+        sizes: &[usize],
+        budget: Option<u64>,
+    ) -> Vec<u8> {
+        let mut cmd: ComponentCmd = decode_entry(&call(base, key, Vec::new())).unwrap();
+        if let ComponentCmd::Call(c) = &mut cmd {
+            c.ts_ms = ts_ms;
+            c.ring_events = true;
+            c.event_budget = budget;
+            c.outcome.events = (sizes.iter())
+                .map(|bytes| EventOut {
+                    kind: "Set".to_owned(),
+                    data: json!("v".repeat(*bytes)),
+                    audience: Audience::All,
+                })
+                .collect();
+        }
+        encode_entry(&cmd)
+    }
+
+    /// The entries whose events the ring holds, one per event.
+    fn ring(r: &Rig) -> Vec<u64> {
+        r.machine.events_from(0).iter().map(|e| e.index).collect()
+    }
+
+    /// The stored bytes of the events the ring holds.
+    fn ring_bytes(r: &Rig) -> u64 {
+        (r.machine.events_from(0).iter())
+            .map(|e| crate::stored::row(e).unwrap().len() as u64)
+            .sum()
+    }
+
+    /// Every row of the app's group, as the state digest is taken over them.
+    fn state_rows(r: &Rig) -> Vec<(Vec<u8>, Vec<u8>)> {
+        let mut out = Vec::new();
+        (r.engine.group_state(5))
+            .scan(&[], |k, v| {
+                out.push((k.to_vec(), v.to_vec()));
+                Ok(true)
+            })
+            .unwrap();
+        out
+    }
+
+    /// Past its byte limit the ring drops its oldest events, on the entry that stamps the limit
+    /// and on later ones that do not, and its total stays the bytes it holds.
+    #[test]
+    fn the_event_ring_drops_its_oldest_events_past_the_byte_limit() {
+        let mut r = Rig::new();
+        let _i = r.apply(1, &init(0));
+        let _a = r.apply(2, &emitting(1, (None, 1), &[1_000], Some(3_500)));
+        for index in 3..=4 {
+            let _a = r.apply(index, &emitting(index - 1, (None, 1), &[1_000], None));
+        }
+        assert_eq!(ring(&r), [2, 3, 4], "under the limit nothing goes");
+        let _a = r.apply(5, &emitting(4, (None, 1), &[1_000], None));
+        assert_eq!(ring(&r), [3, 4, 5]);
+        let _a = r.apply(6, &emitting(5, (None, 1), &[10, 10], None));
+        assert_eq!(ring(&r), [3, 4, 5, 6, 6]);
+        assert_eq!(
+            r.machine.state.ring_bytes.unwrap().total,
+            ring_bytes(&r),
+            "the total is what the ring holds"
+        );
+    }
+
+    /// The count limit still holds under a byte limit that is never reached, and what it drops
+    /// leaves the byte total.
+    #[test]
+    fn the_event_ring_still_drops_past_its_count() {
+        let mut r = Rig::new();
+        let _i = r.apply(1, &init(0));
+        let _a = r.apply(2, &emitting(1, (None, 1), &[500; 3], Some(u64::MAX)));
+        let fill = vec![1; crate::app::EVENT_RING - 1];
+        let _b = r.apply(3, &emitting(2, (None, 1), &fill, None));
+        let held = ring(&r);
+        assert_eq!(
+            (held.len(), held[0], held[1]),
+            (crate::app::EVENT_RING, 2, 3)
+        );
+        assert_eq!(r.machine.state.ring_bytes.unwrap().total, ring_bytes(&r));
+    }
+
+    /// Events a live `node:` receipt points at stay past the byte limit, so its retry answers all
+    /// of them; the first entry after the receipt expires drops them, though the class's floor
+    /// still keeps the receipt.
+    #[test]
+    fn a_live_receipt_holds_its_events_past_the_byte_limit() {
+        let ttl = idempotency::ttl_ms(1);
+        let mut r = Rig::new();
+        let _i = r.apply(1, &init(0));
+        let _a = r.apply(2, &emitting(1, (None, 1_000), &[1_000], Some(1_500)));
+        // A receipt with no events in front of the one that holds some.
+        let _b = r.apply(3, &emitting(2, (Some("node:c-none"), 1_000), &[], None));
+        let kept = emitting(3, (Some("node:c-kept"), 1_000), &[1_000; 3], None);
+        let _c = r.apply(4, &kept);
+        assert_eq!(ring(&r), [4, 4, 4], "only what no receipt points at goes");
+        let _d = r.apply(5, &emitting(4, (None, 999 + ttl), &[1_000], None));
+        assert_eq!(ring(&r), [4, 4, 4, 5]);
+        assert_eq!(replayed_events(&r, "node:c-kept").len(), 3);
+
+        let _e = r.apply(6, &emitting(5, (None, 1_000 + ttl), &[], None));
+        assert!(honoured(&r, "node:c-kept"), "the floor keeps the receipt");
+        // A budget of bytes at most goes per entry: 1,500 is two of these events.
+        assert_eq!(ring(&r), [4, 5]);
+        let _f = r.apply(7, &emitting(6, (None, 1_000 + ttl), &[], None));
+        assert_eq!(ring(&r), [5]);
+    }
+
+    /// An event larger than the whole limit empties nothing but what is older than it: the newest
+    /// event always stays, and goes once a newer one is there.
+    #[test]
+    fn an_event_larger_than_the_byte_limit_stays_while_it_is_the_newest() {
+        let mut r = Rig::new();
+        let _i = r.apply(1, &init(0));
+        let _a = r.apply(2, &emitting(1, (None, 1), &[100], Some(1_000)));
+        let _b = r.apply(3, &emitting(2, (None, 1), &[5_000], None));
+        assert_eq!(ring(&r), [3]);
+        let _c = r.apply(4, &emitting(3, (None, 1), &[100], None));
+        assert_eq!(ring(&r), [4]);
+        assert_eq!(r.machine.state.ring_bytes.unwrap().total, ring_bytes(&r));
+    }
+
+    /// An app from before the limit has no total: the first stamped entry counts its ring from
+    /// the newest event back until it is over, so the older ones go unread, a budget of bytes per
+    /// entry. An entry with no stamp changes nothing, however large the ring.
+    #[test]
+    fn an_old_apps_ring_is_counted_by_the_first_stamped_entry() {
+        let mut r = Rig::new();
+        let _i = r.apply(1, &init(0));
+        for index in 2..=11 {
+            let _a = r.apply(index, &emitting(index - 1, (None, 1), &[1_000], None));
+        }
+        assert_eq!(ring(&r).len(), 10);
+        let head = r.machine.state.kv.group().unwrap().get(rows::HEAD).unwrap();
+        assert!(
+            !head.windows(9).any(|w| w == b"ringBytes"),
+            "an app with no limit keeps the head it had"
+        );
+
+        let _s = r.apply(12, &emitting(11, (None, 1), &[], Some(2_500)));
+        let counted = r.machine.state.ring_bytes.unwrap();
+        assert_eq!(counted.counted_from, 7, "three of the ten events were read");
+        assert_eq!(ring(&r), [5, 6, 7, 8, 9, 10, 11]);
+        for index in 13..=14 {
+            let _a = r.apply(index, &emitting(index - 1, (None, 1), &[], None));
+        }
+        assert_eq!(ring(&r), [10, 11]);
+        assert_eq!(r.machine.state.ring_bytes.unwrap().total, ring_bytes(&r));
+    }
+
+    /// Every way a replica gets through one log ends on the same rows: entry by entry, in one
+    /// batch, and restarted between entries, across the first fill, a held and an expired
+    /// receipt, a changed limit, a tick's stamp and a refused entry's, which counts for nothing.
+    #[test]
+    fn replicas_and_a_replay_trim_the_event_ring_alike() {
+        let ttl = idempotency::ttl_ms(1);
+        let mut stamped: ComponentCmd =
+            decode_entry(&tick(9, 3 * ttl, Status::Ok, vec![])).unwrap();
+        if let ComponentCmd::Tick(t) = &mut stamped {
+            t.event_budget = Some(1_200);
+        }
+        let cmds = [
+            init(0),
+            emitting(1, (Some("node:c-old"), 1_000), &[900; 6], None),
+            emitting(1, (None, 1_000), &[], Some(1)),
+            emitting(3, (Some("mine"), 1_000), &[700], Some(4_000)),
+            emitting(4, (Some("node:c-new"), 2_000), &[800; 2], None),
+            emitting(5, (None, 1_500 + ttl), &[600], None),
+            emitting(6, (None, 2_000 + ttl), &[500], None),
+            emitting(7, (None, 2_100 + ttl), &[400; 4], Some(2_500)),
+            emitting(8, (None, 2_200 + ttl), &[], None),
+            encode_entry(&stamped),
+        ];
+        let mut one_by_one = Rig::new();
+        let mut restarted = Rig::new();
+        for (cmd, index) in cmds.iter().zip(1..) {
+            let a = one_by_one.apply(index, cmd);
+            assert_eq!(a.conflict, index == 3, "entry {index}: {a:?}");
+            let limited = one_by_one.machine.state.ring_bytes.is_some();
+            assert_eq!(limited, index > 3, "entry {index}");
+            let _a = restarted.apply(index, cmd);
+            restarted.machine = AppMachine::new("app".into());
+            let state = restarted.engine.group_state(5);
+            calimero_log::Machine::attach(&mut restarted.machine, state);
+            calimero_log::Machine::restore(&mut restarted.machine, &[]).unwrap();
+            assert_eq!(state_rows(&restarted), state_rows(&one_by_one), "{index}");
+        }
+        let mut batched = Rig::new();
+        let _a = batched.apply_batch(1, &cmds);
+        assert_eq!(state_rows(&batched), state_rows(&one_by_one));
+        let limit = one_by_one.machine.state.ring_bytes.unwrap();
+        assert_eq!(
+            (limit.budget, limit.total),
+            (1_200, ring_bytes(&one_by_one))
+        );
+        assert_eq!(ring(&one_by_one), [8, 8]);
+    }
+
+    /// A subscriber is told when the ring may have dropped an event it asks for, and never when
+    /// everything from its entry on is there.
+    #[test]
+    fn a_subscriber_behind_the_event_ring_is_told() {
+        let mut r = Rig::new();
+        let _i = r.apply(1, &init(0));
+        let _a = r.apply(2, &emitting(1, (None, 1), &[1_000], None));
+        assert!(!r.machine.events_dropped_since(0), "nothing was dropped");
+        let _b = r.apply(3, &emitting(2, (None, 1), &[1_000; 2], Some(1_500)));
+        let _c = r.apply(4, &emitting(3, (None, 1), &[10], None));
+        assert_eq!(ring(&r), [3, 4], "entry 3 lost one of its two events");
+        for (from, told) in [(0, true), (2, true), (3, true), (4, false), (9, false)] {
+            assert_eq!(r.machine.events_dropped_since(from), told, "from {from}");
+        }
     }
 
     /// The idempotency cap never takes a class below its floor. A burst of keyless

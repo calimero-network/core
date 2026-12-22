@@ -552,3 +552,96 @@ async fn event_stream_delivers_each_audience_only_to_its_members() {
         "carol: an admin, named"
     );
 }
+
+/// `app`'s event frames from entry `from` up to the event that says `last`: each one's kind and
+/// its data's size.
+async fn frames(client: &Client, app: &str, from: u64, last: &str) -> Vec<(String, usize)> {
+    let mut stream = client.events(app, from).await.unwrap();
+    let mut out = Vec::new();
+    loop {
+        let (id, kind, data) = tokio::time::timeout(Duration::from_secs(20), stream.next())
+            .await
+            .unwrap_or_else(|_| panic!("no `{last}` after {} frames", out.len()))
+            .unwrap();
+        assert_eq!(id.is_empty(), kind == "events-reset", "{kind}: `{id}`");
+        out.push((kind, data.to_string().len()));
+        if data["text"] == last {
+            return out;
+        }
+    }
+}
+
+/// While one node is on a release without the byte limit, an app's ring keeps every event. Once
+/// the cluster version brings it, the next write trims the ring on every replica alike, and a
+/// subscriber asking for what went is told `events-reset` first, through any node.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_event_ring_is_trimmed_by_bytes_once_every_node_can_and_subscribers_are_told() {
+    let c = Cluster::start_with(3, |cfg| {
+        if cfg.node_id == 3 {
+            // The newest cluster version a node of the release before supports.
+            calimero_node::testing::advertise_cluster_version(&cfg.public_url, Some("1.0.2"));
+        }
+    })
+    .await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let mut through = Vec::new();
+    for i in 0..3 {
+        let client = c.client(i);
+        let _session = client.sign_in(&mut pk).await.unwrap();
+        through.push(client);
+    }
+    let bundle = alice.packages().bundle_put(kv_wasm()).await.unwrap().hash;
+    let app = alice
+        .apps()
+        .create(typed(json!({ "name": "kv", "bundle": bundle })))
+        .await
+        .map(|a| a.app_id)
+        .unwrap();
+    let call = |method: &'static str, args: Value, key: String| {
+        let (alice, app) = (&alice, &app);
+        async move {
+            // A key of the caller's own: a `node:` key's receipt would hold the events.
+            let done = (alice.apps())
+                .call(app, method, Some(args), Some(&key), None, None)
+                .await;
+            wire(done.unwrap())["index"].as_u64().unwrap()
+        }
+    };
+    let tell = |text: &'static str| {
+        let args = json!({ "to": "all", "text": text });
+        call("tell", args, text.to_owned())
+    };
+    // 30 events of 15 kB each time: 9 MB.
+    for n in 0..20 {
+        let _index = call("fill", json!({ "n": 30, "size": 15_000 }), format!("k{n}")).await;
+    }
+    let _index = tell("mixed").await;
+    let got = frames(&through[2], &app, 0, "mixed").await;
+    assert_eq!(got.len(), 20 * 30 + 1, "every event is kept");
+
+    crate::common::egress::activate(&c).await;
+    let last = tell("limited").await;
+    let limit = usize::try_from(calimero_node::app::EVENT_RING_BYTES).unwrap();
+    for (i, client) in through.iter().enumerate() {
+        let group = c.nodes[i].as_ref().unwrap().node.hosted(&app).unwrap();
+        assert!(group.wait_applied(last, Duration::from_secs(10)).await);
+        let got = frames(client, &app, 0, "limited").await;
+        assert_eq!(got[0].0, "events-reset", "node {i}");
+        let bytes: usize = got[1..].iter().map(|(_, bytes)| bytes).sum();
+        // A stored event is a little larger than its data.
+        assert!(bytes <= limit && bytes > limit / 10 * 9, "{bytes} bytes");
+        let newest = frames(client, &app, last, "limited").await;
+        assert_eq!(newest.len(), 1, "a subscriber within the ring is not told");
+    }
+
+    let leader = c.app_leader(&app).unwrap();
+    let node = &c.nodes[leader].as_ref().unwrap().node;
+    let id = node.hosted(&app).unwrap().id();
+    let found: Vec<_> = (node.compare_digests().await.into_iter())
+        .filter(|x| x.group == id)
+        .collect();
+    let agree = |x: &calimero_node::node::digests::Compared| {
+        matches!(x.outcome, calimero_log::Comparison::Agree { .. })
+    };
+    assert!(found.len() == 2 && found.iter().all(agree), "{found:?}");
+}

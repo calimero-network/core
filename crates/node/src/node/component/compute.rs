@@ -1889,6 +1889,7 @@ impl Drive<'_> {
                             secrets: m.instance_secrets(),
                             egress_epoch: m.state.component.blobs.egress_epoch(),
                             unreferenced: 0,
+                            event_budget: None,
                         },
                         current.result_method.clone(),
                     ))
