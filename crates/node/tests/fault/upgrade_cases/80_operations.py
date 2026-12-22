@@ -601,7 +601,9 @@ class ReplicaCounts(DeepCase):
         org = new_org(ona, "One Replica Org")
         set_one = json.dumps({"org": org, "replicasPerApp": 1})
         until("the cluster version brings replica counts", lambda: w.fleet.operate("set-quotas", set_one), 120)
-        s = {"one": ona.deploy(kv_wasm(w), "one-replica", org=org), "three": ona.deploy(kv_wasm(w), "three-replicas")}
+        other = new_org(ona, "Default Replicas Org")
+        s = {"one": ona.deploy(kv_wasm(w), "one-replica", org=org),
+             "three": ona.deploy(kv_wasm(w), "three-replicas", org=other)}
         for app in s.values():
             ona.call(app, "set", {"key": "kept", "value": "v"})
         s["count"] = 1
