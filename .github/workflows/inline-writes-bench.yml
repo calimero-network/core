@@ -64,19 +64,16 @@ jobs:
           path: ${{ runner.temp }}/bin/
           retention-days: 3
 
-  catch-up:
-    name: Catch-up ${{ matrix.mb }} MB, ${{ matrix.pr == 'base' && 'base against itself' || format('machine {0}', matrix.machine) }}
+  many-groups:
+    name: ${{ matrix.apps }} apps, machine ${{ matrix.machine }}
     needs: merod
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 350
     strategy:
       fail-fast: false
       matrix:
-        mb: [100, 1000]
+        apps: [1000, 10000]
         machine: [1, 2, 3]
-        pr: [pr]
-        include:
-          - { mb: 100, machine: 0, pr: base }
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -90,22 +87,24 @@ jobs:
           merge-multiple: true
           path: ${{ runner.temp }}/bin
 
-      - name: Bring a follower back, five pairs
+      - name: Leave many apps alone, then restart and replace a node
         run: |
           set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y -qq inotify-tools
           chmod +x "$RUNNER_TEMP"/bin/*/*
-          df -h /
-          python3 .github/inline-writes-bench/catch_up.py "$RUNNER_TEMP/bin/base/merod" "$RUNNER_TEMP/bin/${{ matrix.pr }}/merod" \
-            "$RUNNER_TEMP/bin/base/meroctl" "$RUNNER_TEMP/bin/base/kv.mpk" "$RUNNER_TEMP/bin/base/records" ${{ matrix.mb }} catch-up \
+          ulimit -n 1048576 || ulimit -n "$(ulimit -Hn)"
+          first=$([ ${{ matrix.machine }} = 2 ] && echo pr || echo base)
+          python3 .github/inline-writes-bench/many_groups.py "$RUNNER_TEMP/bin/base/merod" "$RUNNER_TEMP/bin/pr/merod" \
+            "$RUNNER_TEMP/bin/base/meroctl" "$RUNNER_TEMP/bin/base/kv.mpk" ${{ matrix.apps }} 900 "$first" many-groups \
             | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: catch-up-${{ matrix.mb }}-${{ matrix.pr }}-${{ matrix.machine }}
+          name: many-groups-${{ matrix.apps }}-${{ matrix.machine }}
           path: |
-            catch-up/catch-up.json
-            catch-up/*/node*.log
+            many-groups/many-groups.json
+            many-groups/*/node*.log
           if-no-files-found: ignore
           retention-days: 30

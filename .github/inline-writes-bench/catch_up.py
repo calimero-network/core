@@ -241,4 +241,5 @@ def main():
             shutil.rmtree(d)
 
 
-main()
+if __name__ == "__main__":
+    main()
