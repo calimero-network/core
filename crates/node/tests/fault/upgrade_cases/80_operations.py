@@ -263,7 +263,7 @@ class BackupStatus(DeepCase):
                 "and so does the newest backup of every group it covered, and some node reports the app's")
 
     def populate(self, w):
-        s = {"app": person(w, "bex").deploy(kv_wasm(w, self.since), "backup-status")}
+        s = {"app": person(w, "bodil").deploy(kv_wasm(w, self.since), "backup-status")}
         self.check(w, s)
         return s
 
