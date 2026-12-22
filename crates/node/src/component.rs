@@ -1741,9 +1741,8 @@ impl AppMachine {
         // The class (and so the TTL) is the call's key's prefix.
         let class = idempotency::class_of(key, page_key);
         let mut applied = applied.clone();
-        // A `node:` key is only the node's own retry, seconds after the call, while the ring
-        // still holds the call's events (it keeps `EVENT_RING`): its record points at them
-        // rather than copy them, so a burst of writes keeps each event once, not twice.
+        // A `node:` key serves quick retries, the node's own or an SDK's (`node:c-…`), so its record
+        // points at the ring's events; a retry after the ring dropped them answers without them.
         let ring = (ring_events && class == 1)
             .then(|| self.ring_span(applied.events.len()))
             .flatten()
@@ -4805,6 +4804,34 @@ mod tests {
             applied.events[0].data["value"].as_str().unwrap().len(),
             1_000
         );
+    }
+
+    /// A retry that comes after the event ring dropped the call's events still answers the call's
+    /// status and index, with only the events the ring holds, never another call's.
+    #[test]
+    fn a_node_keys_replay_answers_without_the_events_the_ring_dropped() {
+        let mut r = Rig::new();
+        let later = |base: u64, key: &str, count: usize| {
+            let mut cmd: ComponentCmd =
+                decode_entry(&call_with_events(base, key, 1, true)).unwrap();
+            if let ComponentCmd::Call(c) = &mut cmd {
+                c.outcome.events = vec![c.outcome.events[0].clone(); count];
+            }
+            encode_entry(&cmd)
+        };
+        let _i = r.apply(1, &init(0));
+        let _a = r.apply(2, &call_with_events(1, "node:c-early", 1, true));
+
+        let _b = r.apply(3, &later(2, "node:c-fill", crate::app::EVENT_RING - 1));
+        assert_eq!(replayed_events(&r, "node:c-early"), ["Set1"]);
+
+        let _c = r.apply(4, &later(3, "node:c-last", 1));
+        assert!(replayed_events(&r, "node:c-early").is_empty());
+        let who = Caller::Account {
+            account: "a".into(),
+        };
+        let applied = r.machine.component_replay(&who, "node:c-early").unwrap();
+        assert_eq!((applied.status, applied.index), (Status::Ok, 2));
     }
 
     /// A caller's own key keeps its copy of the events even on a marked entry: its record lives

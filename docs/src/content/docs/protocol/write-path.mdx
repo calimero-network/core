@@ -136,7 +136,8 @@ call with that key, the stored answer is replayed and nothing is appended.
   calls; an app keeps at most 100 000 records of both kinds together
   (`IDEMPOTENCY_MAX_RECORDS`), oldest dropped first, at most 4096 per applied
   entry.
-- A call without a key gets a node key (`node:…`) before routing, remembered
+- A call without a key gets a node key (`node:…`) before routing, or one from
+  the SDK that sends it (`node:c-…`), remembered
   10 minutes (the newest 1 000 always), so a retried forward of a call that
   did commit replays instead of running twice. Once the cluster version brings
   `ringReplayEvents`, the leader marks the entry and a node key's record keeps
