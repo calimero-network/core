@@ -106,7 +106,8 @@ client that was away longer gets `events-reset` (no id, data `{}`) as its first
 event: it reads the view again, then goes on with the stream
 ([Events](/protocol/reads/#events)).
 That event has no id, so a client that saves the last id to resume from keeps
-the one it has, and it counts as one of the events a client's `limit` stops after.
+the one it has.
+The Python client's `limit` and `meroctl instance watch --limit` don't count it.
 To keep a view's answer on screen current, [watch the view](/build/guides/live-views/)
 instead of reading it again on each event.
 

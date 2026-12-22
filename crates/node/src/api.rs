@@ -3195,8 +3195,7 @@ pub(crate) enum AppScope {
 
 /// `409`: a write that only this release, or a newer one, understands, refused while
 /// a registered node runs an older release or could not be attested
-/// (`Node::nodes_behind_release`). Today: a non-zero `maxFuelPerDeveloperPerDay`. One
-/// code for every such gate, so the version gate on new entry shapes can share it.
+/// (`Node::require_current_release`, whose callers are what it refuses).
 pub const UPGRADE_PENDING: &str = "UPGRADE_PENDING";
 
 /// `409`: a command (or a field of one) that a node of the cluster does not

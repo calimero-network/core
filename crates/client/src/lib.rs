@@ -9,7 +9,7 @@
 //! Crate guide: [`crates/client/AGENTS.md`](https://github.com/calimero-network/core/blob/master/crates/client/AGENTS.md).
 
 use calimero_identity::{Assertion, Registration};
-use futures_util::Stream;
+use futures_util::{Stream, StreamExt};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -568,6 +568,23 @@ impl Client {
     }
 }
 
+/// The first `limit` events of [`Client::events`]. The node's `events-reset` frame passes through
+/// and takes no place: counted, a reader of one event at a time behind the ring gets no event.
+pub fn take_events(
+    stream: impl Stream<Item = (String, String, Value)>,
+    limit: usize,
+) -> impl Stream<Item = (String, String, Value)> {
+    futures_util::stream::unfold((Box::pin(stream), limit), |(mut stream, left)| async move {
+        if left == 0 {
+            return None;
+        }
+        let frame = stream.next().await?;
+        // An app's own event always has an id, whatever its name.
+        let reset = frame.0.is_empty() && frame.1 == "events-reset";
+        Some((frame, (stream, left - usize::from(!reset))))
+    })
+}
+
 /// One URL path segment: everything but unreserved characters escaped, so an
 /// id cannot reach another route.
 fn path_segment(s: &str) -> String {
@@ -768,6 +785,31 @@ mod retry_tests {
         .await;
         assert!(matches!(out, Err(Error::Api { status: 503, .. })));
         assert_eq!(*sent.lock().unwrap(), CALL_RETRIES + 1);
+    }
+}
+
+#[cfg(test)]
+mod take_events_tests {
+    use futures_util::StreamExt;
+    use serde_json::Value;
+
+    use super::take_events;
+
+    async fn taken(frames: &[(&str, &str)], limit: usize) -> Vec<String> {
+        let frame = |(id, kind): &(&str, &str)| ((*id).to_owned(), (*kind).to_owned(), Value::Null);
+        // Never ends, as a live stream: what is taken must not wait for one more frame.
+        let live = futures_util::stream::iter(frames.iter().map(frame).collect::<Vec<_>>())
+            .chain(futures_util::stream::pending());
+        take_events(live, limit).map(|(id, ..)| id).collect().await
+    }
+
+    #[tokio::test]
+    async fn only_the_nodes_reset_takes_no_place_of_the_limit() {
+        let frames = [("", "events-reset"), ("7:0", "Set"), ("8:0", "Set")];
+        assert_eq!(taken(&frames, 1).await, ["", "7:0"]);
+        assert_eq!(taken(&frames, 0).await, [""; 0]);
+        let apps_own = [("7:0", "events-reset"), ("8:0", "Set")];
+        assert_eq!(taken(&apps_own, 1).await, ["7:0"]);
     }
 }
 

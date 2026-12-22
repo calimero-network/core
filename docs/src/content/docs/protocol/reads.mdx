@@ -281,7 +281,10 @@ starts at `0` gets it on every app whose ring has dropped anything. For events
 dropped before the byte limit was on, the ring does not know their entries, so a
 client that starts at the oldest kept event's entry gets it too. It goes to every
 caller who reaches the app, whatever the dropped events' audience: it shows that
-there were events, and nothing about them. A node that
+there were events, and nothing about them. None of this holds across a restore of
+the app or an undone upgrade: the app's new log starts its indexes again near 1,
+so an index a client saved from the old log can skip events with no
+`events-reset`, and the client must read its state again. A node that
 hosts no replica proxies the stream from one. Inside the sealed channel the stream is sealed frame by
 frame like any other response.
 
