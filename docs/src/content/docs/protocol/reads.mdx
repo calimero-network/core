@@ -442,34 +442,43 @@ every client call's leader read the system state through `sys_fresh` (a read ind
 committed elsewhere holds before the next request; an event stream judges each event the same way
 ([events](/protocol/execution/)).
 
-By default every newly-arrived request runs its own read-index round (requests waiting at the same
+A node may run every newly-arrived request's own read-index round (requests waiting at the same
 moment share one, `ReadRounds`), so a removal, revocation or demotion is enforced the moment its
-write commits. A node may instead be given a **read-index lease** (`Config::sys_read_lease`,
-`--sys-read-lease-ms`, zero by default): within the lease a check serves access from the last
-confirmed index rather than running a round of its own (`Node::sys_round`). The lease is the
-**maximum a revocation may lag on a replica that has not yet applied it** — a write committed during
-the lease is enforced once the lease lapses and a fresh round runs, or sooner once the write has
-replicated and applied to that node (a check reads the local applied state, which a round only sets
-a floor under). It never weakens the leader or an up-to-date replica, which apply the write at once,
-and never skips judging the credential; it is a governance trade of a bounded revocation delay for
-fewer rounds, so set it only to a bound the deployment accepts. The bound is two-sided and
-fail-closed: a just-written credential (a session or grant committed on another node) may be judged
-against the pre-write view and refused until it replicates here or the lease lapses, so a lease
-longer than a client's own retry spacing can transiently reject a credential it just rotated — the
-default zero keeps every credential judged the moment it commits. The lease is at most the shortest
+write commits: `--sys-read-lease-ms 0`. By default `merod` gives it a **read-index lease** instead
+(`Config::sys_read_lease`, `--sys-read-lease-ms`, 50 ms, `node::DEFAULT_SYS_READ_LEASE`): within
+the lease a check serves access from the last confirmed index rather than running a round of its
+own (`Node::sys_round`). The lease is the **maximum a revocation may lag on a replica that has not
+yet applied it** — a write committed during the lease is enforced once the lease lapses and a fresh
+round runs, or sooner once the write has replicated and applied to that node (a check reads the
+local applied state, which a round only sets a floor under). It never weakens the leader or an
+up-to-date replica, which apply the write at once, and never skips judging the credential; it is a
+governance trade of a bounded revocation delay for fewer rounds (on a quiet 3-node app, a read's
+node CPU drops about fivefold), so an operator whose governance accepts no delay sets it to zero.
+The trade is one-sided. The lease is used only inside an access check (`Node::leased`): the
+credential (`api::credential`), the gate (`api::gate`), and the reach checks of
+`GET /apps/{app}` and the routes that admit as it does (`api::upgrades::readable_app`). A check
+that refuses, for any reason, is judged again from the start with every round its own before the
+refusal is answered, so nothing made through another node a moment ago (an API key, a session, a
+passkey or origin, a grant or membership, a public link, a release approval) is refused for the
+lease, and an API key is remembered as unknown (`UnknownApiKeys`) only after a miss on a round of
+its own. Outside an access check every fresh read takes a round of its own (`node::access_lease`
+answers zero there), so code that looks again after a refresh (a passkey's origin, an
+organization made a moment ago, a session to revoke) never reads a leased state. Regressions:
+`under_a_lease_a_key_made_elsewhere_is_accepted_at_once`,
+`under_a_lease_a_grant_committed_elsewhere_is_honoured_at_once`,
+`under_a_lease_an_app_granted_elsewhere_is_readable_at_once`,
+`under_a_lease_a_fresh_read_outside_an_access_check_takes_its_own_round`. The lease is at most the shortest
 election timeout (`node::max_sys_read_lease`): a node does not start with a longer one, so a
 revocation never lags longer than the cluster takes to notice a lost leader, and a value meant in
 seconds but written in milliseconds is refused rather than taken.
-The lease is for requests only.
-A stream that is judged again while it is open (events, presence, an action's answer, a live view) never reuses a round: `Node::stream_caught_up` runs fresh ones on every group that can end it (root, the tenant group of the app's organization, the session's group).
+An open stream (events, presence, an action's answer, a live view) never reuses a round: `Node::stream_caught_up` takes one of its own on every group that can end it (root, the tenant group of the app's organization, the session's group), even inside an access check.
 Everything a stream sends is judged this way: each batch of events, presence changes or action text that arrived together, the presence snapshot, and each live view's answer once the view ran.
 So nothing made after a removal reaches the removed member, whatever the lease, and a stream whose groups cannot confirm a leader within `Config::read_wait` ends (a live view waits and tries again).
 The app is judged only on the organization whose group was caught up: one that moved meanwhile ends the stream, which its subscriber opens again.
 Regressions: `an_access_check_lease_past_the_shortest_election_timeout_is_refused`,
 `a_removal_lags_no_longer_than_the_lease_on_a_follower_behind`,
-`an_up_to_date_replica_refuses_a_removed_member_within_the_lease`,
-`a_lease_never_delivers_an_event_made_after_a_removal_on_a_lagging_replica`,
-`a_lease_never_passes_on_a_proxied_event_made_after_a_revocation`,
+`an_event_after_a_removal_never_reaches_the_member_while_the_organizations_group_lags`,
+`a_stream_judged_inside_an_access_check_never_uses_a_leased_round`,
 `a_removed_member_gets_no_presence_snapshot_from_a_lagging_replica`,
 `an_app_moved_during_a_judgement_is_not_judged_on_an_organization_not_caught_up`,
 `a_stream_ends_when_the_organizations_group_has_no_leader`,

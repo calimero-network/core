@@ -4,6 +4,7 @@
 //! method and subject, newest first. A refresh is no sign-in. Nobody else
 //! sees it: another account reads only its own, and an API key is refused.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use calimero_identity::testing::SoftAuthenticator;
@@ -17,6 +18,73 @@ use harness::{signed_up, typed, wire, Cluster, ORIGIN};
 /// The listed entries, newest first.
 fn entries(list: &Value) -> Vec<Value> {
     list["items"].as_array().unwrap().clone()
+}
+
+/// A passkey that moves every node's app clock while it signs: the time a person takes
+/// between a ceremony's two requests.
+struct SlowPasskey {
+    inner: SoftAuthenticator,
+    nodes: Vec<Arc<calimero_node::Node>>,
+    ms: i64,
+}
+
+impl calimero_client::Passkey for SlowPasskey {
+    fn create(&mut self, options: &Value) -> calimero_identity::Registration {
+        calimero_client::Passkey::create(&mut self.inner, options)
+    }
+
+    fn get(&mut self, challenge: &[u8]) -> calimero_identity::Assertion {
+        for n in &self.nodes {
+            n.advance_clock(self.ms);
+        }
+        calimero_client::Passkey::get(&mut self.inner, challenge)
+    }
+}
+
+/// A sign-up's sign-in is listed at the time the sign-up committed (its passkey's
+/// `lastSignInAt`), and its passkey was added when the sign-up began (the account's
+/// `createdAt`, which the passkey signs, `system::account_args`): seconds apart when the
+/// person takes seconds between the two requests, and a second apart whenever the two
+/// straddle one. `sign_ins_and_approvals_are_listed_with_their_passkey` took them as one time
+/// and failed then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_slow_sign_up_is_listed_at_its_commit() {
+    let c = Cluster::start(3).await;
+    c.nodes[0]
+        .as_ref()
+        .unwrap()
+        .node
+        .require_features(&[Feature::ChangeWaits])
+        .await
+        .unwrap();
+    let nodes = c
+        .nodes
+        .iter()
+        .flatten()
+        .map(|r| Arc::clone(&r.node))
+        .collect();
+    let mut pk = SlowPasskey {
+        inner: SoftAuthenticator::new("localhost", ORIGIN),
+        nodes,
+        ms: 3_000,
+    };
+    let laptop = c.client(0);
+    let _s = laptop.sign_up(&mut pk, "alice").await.unwrap();
+    let me = laptop.auth().me().await.map(wire).unwrap();
+    let added = me["passkeys"][0]["addedAt"].as_u64().unwrap();
+    let signed_in = me["passkeys"][0]["lastSignInAt"].as_u64().unwrap();
+    let list = laptop
+        .auth()
+        .activity_list(None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    assert_eq!(entries(&list)[0]["at"].as_u64(), Some(signed_in), "{list}");
+    assert!(
+        signed_in >= added + 3,
+        "the passkey was added when the sign-up began, three seconds before it signed in: \
+         added {added}, signed in {signed_in}"
+    );
 }
 
 /// A sign-up is a sign-in; later sign-ins and step-ups are listed newest
@@ -37,6 +105,13 @@ async fn sign_ins_and_approvals_are_listed_with_their_passkey() {
     let me = laptop.auth().me().await.map(wire).unwrap();
     let cred = me["passkeyId"].clone();
     let added = me["passkeys"][0]["addedAt"].as_u64().unwrap();
+    // The sign-up's sign-in is at its commit, the passkey added as it began, at most
+    // as long before as the ceremony took (`a_slow_sign_up_is_listed_at_its_commit`).
+    let signed_in = me["passkeys"][0]["lastSignInAt"].as_u64().unwrap();
+    assert!(
+        added <= signed_in,
+        "added {added} after signing in {signed_in}"
+    );
 
     let list = laptop
         .auth()
@@ -49,7 +124,7 @@ async fn sign_ins_and_approvals_are_listed_with_their_passkey() {
     assert_eq!(
         entries(&list),
         vec![json!({
-            "at": added, "passkey": cred, "kind": "signIn", "app": null, "origin": null,
+            "at": signed_in, "passkey": cred, "kind": "signIn", "app": null, "origin": null,
             "method": null, "subject": null,
             "credentialId": null, "change": null, "readyAt": null,
         })],

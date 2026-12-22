@@ -2359,6 +2359,18 @@ pub(super) async fn readable_app(
     headers: &HeaderMap,
     app_id: &str,
 ) -> Result<(crate::types::AppRecord, Option<Principal>), ApiError> {
+    // Under the read-index lease, and again on rounds of its own when it refuses
+    // ([`Node::leased`]), as `GET /apps/{app}`.
+    node.leased(|| readable_app_once(node, headers, app_id))
+        .await
+}
+
+/// [`readable_app`], judged once on the rounds the current lease allows.
+async fn readable_app_once(
+    node: &Node,
+    headers: &HeaderMap,
+    app_id: &str,
+) -> Result<(crate::types::AppRecord, Option<Principal>), ApiError> {
     let app_id = node.canonical_app_id(app_id);
     let p = principal(node, headers).await?;
     // As `GET /apps/{app}`: an anonymous caller is judged on fresh state too.
