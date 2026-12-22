@@ -208,9 +208,7 @@ async fn fill(urls: &[String], policy: &Policy, arg: &dyn Fn(&str) -> Option<Str
                 let (c, app) = (std::sync::Arc::clone(&c), app.clone());
                 let _task = writes.spawn(async move {
                     let args = json!({ "rows": rows });
-                    let done = c
-                        .apps()
-                        .call(&app, "set_many", Some(args), None, None, None);
+                    let done = c.apps().call(&app, "setMany", Some(args), None, None, None);
                     let _out = done.await.unwrap();
                 });
                 if writes.len() >= 4 {

@@ -4,6 +4,7 @@ name: Inline writes bench
 
 permissions:
   contents: read
+  actions: read
 
 on:
   push:
@@ -30,10 +31,19 @@ jobs:
           targets: wasm32-wasip2
 
       - name: Build merod at the base and at the change
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           set -a; . .github/inline-writes-bench/pair.env; set +a
+          if [ -n "${NODES_RUN:-}" ]; then
+            gh run download "$NODES_RUN" --name bin-nodes --dir "$RUNNER_TEMP/bin"
+            cat "$RUNNER_TEMP/bin/commits.txt" || true
+            sha256sum "$RUNNER_TEMP"/bin/*
+            exit
+          fi
           mkdir "$RUNNER_TEMP/bin"
+          echo "base $BASE, change $PR" > "$RUNNER_TEMP/bin/commits.txt"
           git worktree add --detach "$RUNNER_TEMP/tree" "$BASE"
           cd "$RUNNER_TEMP/tree"
           cargo build --release -p merod
