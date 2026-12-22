@@ -1321,23 +1321,33 @@ pub struct GroupState {
     pub(crate) db: Arc<Db>,
     pub(crate) group: GroupId,
     pub(crate) generation: Arc<AtomicU32>,
+    pub(crate) flags: Arc<GroupFlags>,
+    /// The rows a speculative copy of the machine wrote ahead of the log (a pipelined
+    /// proposal's, [`crate::Group::propose_pipelined`]), read before the database. `None`
+    /// for the group's own state.
+    overlay: Option<Arc<Overlay>>,
+}
+
+/// The node's futures hold about twenty of them by value, and a debug build's request handlers
+/// come close to a worker's 2 MiB stack.
+const _: () = assert!(std::mem::size_of::<GroupState>() <= 40);
+
+/// The locks and flags every copy of a group's [`GroupState`] shares.
+#[derive(Default)]
+pub(crate) struct GroupFlags {
     /// Held while the snapshot a group serves is recorded, and while an
     /// install or a replace switches the generation and records (or drops)
     /// it: see [`GroupState::lock_snapshot_record`].
-    pub(crate) snapshot_record: Arc<Mutex<()>>,
+    pub(crate) snapshot_record: Mutex<()>,
     /// Held while a snapshot file of the group is written, so whoever else needs one waits for
     /// it instead of writing its own.
     pub(crate) sealing: Arc<tokio::sync::Mutex<()>>,
     /// Set (under the snapshot-record lock and the applied-state write lock)
     /// when the engine removes the group: a snapshot build still running then
     /// writes and records nothing more for it.
-    pub(crate) removed: Arc<AtomicBool>,
+    pub(crate) removed: AtomicBool,
     /// Asks the group's supervisor to count a size that is not known ([`crate::sizes`]).
-    pub(crate) recount: Arc<tokio::sync::Notify>,
-    /// The rows a speculative copy of the machine wrote ahead of the log (a pipelined
-    /// proposal's, [`crate::Group::propose_pipelined`]), read before the database. `None`
-    /// for the group's own state.
-    overlay: Option<Arc<Overlay>>,
+    pub(crate) recount: tokio::sync::Notify,
 }
 
 /// Rows written ahead of the log, by key: `None` deletes. A persistent map, so a copy that
@@ -1353,10 +1363,7 @@ impl GroupState {
             db,
             group,
             generation: Arc::new(AtomicU32::new(generation)),
-            snapshot_record: Arc::default(),
-            sealing: Arc::default(),
-            removed: Arc::default(),
-            recount: Arc::default(),
+            flags: Arc::default(),
             overlay: None,
         }
     }
@@ -1389,7 +1396,8 @@ impl GroupState {
     /// held, so the two cannot deadlock. It guards no data, so a holder that
     /// panicked leaves nothing torn: a poisoned lock is taken all the same.
     pub(crate) fn lock_snapshot_record(&self) -> MutexGuard<'_, ()> {
-        self.snapshot_record
+        self.flags
+            .snapshot_record
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
