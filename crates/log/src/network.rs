@@ -484,6 +484,10 @@ impl Connection {
         pending: Pending,
         ttl: Duration,
     ) -> Result<SnapshotResponse<TypeConfig>, StreamingError<TypeConfig>> {
+        if pending.waits_to_retry() {
+            let why = "the last seal failed just now";
+            return Err(StreamingError::Unreachable(unreachable(&why)));
+        }
         // A heartbeat, the one question every release answers.
         let ask = self.call(RpcRequest::Append(AppendEntriesRequest {
             vote,

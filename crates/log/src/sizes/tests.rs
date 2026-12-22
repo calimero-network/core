@@ -6,6 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use openraft::async_runtime::WatchReceiver;
 use openraft::storage::{IOFlushed, RaftLogStorage, RaftStateMachine};
 use openraft::{EntryPayload, RaftSnapshotBuilder};
 use tokio::sync::watch;
@@ -884,4 +885,43 @@ async fn an_unreadable_snapshot_record_makes_no_snapshot_due() {
     crate::testing::release_build(dir.path(), GROUP);
     engine.shutdown().await;
     assert!(!built);
+}
+
+/// A seal for a follower moves the record and not openraft's view, which the log is cut by: the
+/// cadence counts from the older of the two.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_seal_for_a_follower_does_not_put_off_the_next_log_cut() {
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, group) = engine(dir.path()).await;
+    propose(&group, "a=one").await;
+    group
+        .snapshot_through(group.applied(), Duration::from_secs(5))
+        .await
+        .unwrap();
+    let file = engine.snapshot_file(GROUP).unwrap().unwrap().2;
+    std::fs::remove_file(&file).unwrap();
+    for i in 0..120 {
+        propose(&group, &format!("a={i}")).await;
+    }
+    let mut sm = StateMachine::reopened(
+        GROUP,
+        Arc::clone(&engine.db),
+        group.state().clone(),
+        Arc::clone(&group.shared),
+        Arc::new(watch::channel(0).0),
+    );
+    let snapshot = sm.get_current_snapshot().await.unwrap().unwrap();
+    let SnapshotData::Pending(pending) = snapshot.snapshot else {
+        panic!("the file is gone");
+    };
+    pending.seal().await.unwrap();
+    let sealed = engine.snapshot_file(GROUP).unwrap().unwrap().0;
+    assert_eq!(sealed, group.applied());
+
+    crate::RpcTarget::snapshot_if_due(&*group, 100, u64::MAX).await;
+    until("the log is cut", || {
+        group.raft().metrics().borrow_watched().purged.is_some()
+    })
+    .await;
+    engine.shutdown().await;
 }

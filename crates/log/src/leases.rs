@@ -8,9 +8,15 @@ use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::Duration;
+
+use tokio::time::Instant;
 
 /// How many snapshot files a node seals at once for followers that wait for one.
 pub(crate) const MAX_SEALS: usize = 2;
+/// How long a group waits after a seal failed, doubled with each further failure.
+const SEAL_RETRY_FIRST: Duration = Duration::from_secs(1);
+const SEAL_RETRY_MAX: Duration = Duration::from_secs(60);
 
 /// A snapshot file in use. A clone is another lease on the same file.
 #[derive(Clone, Debug)]
@@ -25,8 +31,17 @@ struct Held {
 
 impl Drop for Held {
     fn drop(&mut self) {
-        if !self.served.load(Ordering::Acquire) {
-            let _removed = std::fs::remove_file(&self.path);
+        if self.served.load(Ordering::Acquire) {
+            return;
+        }
+        let path = std::mem::take(&mut self.path);
+        let delete = move || {
+            let _removed = std::fs::remove_file(path);
+        };
+        match tokio::runtime::Handle::try_current() {
+            // The last reader may be on an async worker, and a large file takes a while to go.
+            Ok(runtime) => drop(runtime.spawn_blocking(delete)),
+            Err(_) => delete(),
         }
     }
 }
@@ -84,13 +99,24 @@ impl Leases {
     /// The file at `path` is no longer the one its group serves: deleted now, or with its last
     /// lease.
     pub(crate) fn retire(&self, path: &Path) {
-        let leases = self.lock();
-        let held = leases.get(path).and_then(|l| l.held.upgrade());
-        match held {
-            Some(held) => held.served.store(false, Ordering::Release),
-            None => {
-                let _removed = std::fs::remove_file(path);
+        let held = {
+            let mut leases = self.lock();
+            let held = leases.get(path).and_then(|l| l.held.upgrade());
+            match &held {
+                Some(held) => held.served.store(false, Ordering::Release),
+                // Noted before it goes, so no one gets a lease on it meanwhile.
+                None => {
+                    let gone = Leased {
+                        held: Weak::new(),
+                        served: Arc::default(),
+                    };
+                    let _dead = leases.insert(path.to_owned(), gone);
+                }
             }
+            held
+        };
+        if held.is_none() {
+            let _removed = std::fs::remove_file(path);
         }
     }
 
@@ -112,6 +138,26 @@ impl Leases {
     }
 
     fn lock(&self) -> MutexGuard<'_, HashMap<PathBuf, Leased>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// When a group may try to seal again after a seal failed.
+#[derive(Default)]
+pub(crate) struct SealRetry(Mutex<Option<(Instant, Duration)>>);
+
+impl SealRetry {
+    pub(crate) fn waits(&self) -> bool {
+        self.lock().is_some_and(|(until, _)| Instant::now() < until)
+    }
+
+    pub(crate) fn note(&self, failed: bool) {
+        let mut retry = self.lock();
+        let wait = retry.map_or(SEAL_RETRY_FIRST, |(_, w)| (w * 2).min(SEAL_RETRY_MAX));
+        *retry = failed.then(|| (Instant::now() + wait, wait));
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Option<(Instant, Duration)>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -159,6 +205,37 @@ mod tests {
         drop(one.unwrap());
         assert!(!path.exists());
         assert!(leases.served(path).is_none(), "gone");
+    }
+
+    /// The delete fails, as if it were still running: what stands at the path is a directory.
+    #[test]
+    fn a_retired_file_gets_no_lease_while_it_goes() {
+        let dir = tempfile::tempdir().unwrap();
+        let leases = Leases::default();
+        leases.retire(dir.path());
+        assert!(dir.path().exists());
+        assert!(leases.served(dir.path().to_owned()).is_none());
+    }
+
+    #[test]
+    fn a_file_dropped_on_an_async_worker_goes_on_the_blocking_pool() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.snap");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let there = runtime.block_on(async {
+            let _busy = tokio::task::spawn_blocking(move || held.recv());
+            drop(written(&Leases::default(), &path));
+            let there = path.exists();
+            release.send(()).unwrap();
+            tokio::task::spawn_blocking(|| ()).await.unwrap();
+            there
+        });
+        assert!(there, "deleted on the worker");
+        assert!(!path.exists());
     }
 
     #[test]

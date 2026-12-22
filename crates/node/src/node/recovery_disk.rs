@@ -267,6 +267,7 @@ impl Node {
                         )
                     })
                 })?;
+                drop(file);
                 if wrote.is_some() {
                     pass.written += 1;
                 }
