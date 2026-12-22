@@ -64,16 +64,15 @@ jobs:
           path: ${{ runner.temp }}/bin/
           retention-days: 3
 
-  many-groups:
-    name: ${{ matrix.apps }} apps, machine ${{ matrix.machine }}
+  small-state:
+    name: Small state, machine ${{ matrix.machine }}
     needs: merod
     runs-on: ubuntu-24.04
-    timeout-minutes: 350
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        apps: [3000]
-        machine: [1, 2, 3]
+        machine: [1, 2, 3, 4, 5, 6]
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -87,27 +86,41 @@ jobs:
           merge-multiple: true
           path: ${{ runner.temp }}/bin
 
-      - name: Leave many apps alone, then restart and replace a node
+      - name: Small writes, five pairs
         run: |
           set -euo pipefail
           sudo apt-get update -qq && sudo apt-get install -y -qq inotify-tools
           chmod +x "$RUNNER_TEMP"/bin/*/*
-          ulimit -n "$(ulimit -Hn)"
-          free -m; df -m /
-          mkdir -p watch; bash .github/inline-writes-bench/watch.sh watch/memory.log &
-          first=$([ ${{ matrix.machine }} = 2 ] && echo pr || echo base)
-          python3 .github/inline-writes-bench/many_groups.py "$RUNNER_TEMP/bin/base/merod" "$RUNNER_TEMP/bin/pr/merod" \
-            "$RUNNER_TEMP/bin/base/meroctl" "$RUNNER_TEMP/bin/base/kv.mpk" ${{ matrix.apps }} 900 "$first" many-groups \
-            | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 .github/inline-writes-bench/small_state.py run "$RUNNER_TEMP/bin/base/merod" "$RUNNER_TEMP/bin/pr/merod" \
+            "$RUNNER_TEMP/bin/base/meroctl" "$RUNNER_TEMP/bin/base/kv.mpk" "$RUNNER_TEMP/bin/base/records" \
+            results/machine-${{ matrix.machine }} | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: many-groups-${{ matrix.apps }}-${{ matrix.machine }}
-          path: |
-            many-groups/many-groups.json
-            watch/memory.log
-            many-groups/*/node*.log
+          name: small-state-${{ matrix.machine }}
+          path: results/*/small-state.json
           if-no-files-found: ignore
           retention-days: 30
+
+  verdict:
+    name: Verdict
+    needs: small-state
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the reports
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: small-state-*
+          path: reports
+
+      - name: Judge them
+        run: python3 .github/inline-writes-bench/small_state.py verdict $(dirname $(find reports -name small-state.json)) | tee -a "$GITHUB_STEP_SUMMARY"
