@@ -1,5 +1,6 @@
 """Runs the tests a branch adds or changes, then takes each guard out once and says which test
-noticed: checks.py CASES. Run in the branch's checkout."""
+noticed: checks.py CASES [tests | I/N], all of it, the tests alone or the I-th of N parts of the
+breaks. Run in the branch's checkout."""
 
 import re
 import subprocess
@@ -66,6 +67,12 @@ def run(command):
 
 def main():
     tests, breaks = CASES[sys.argv[1]]
+    part = sys.argv[2] if len(sys.argv) > 2 else ""
+    if part == "tests":
+        breaks = []
+    elif part:
+        i, n = map(int, part.split("/"))
+        tests, breaks = [], breaks[i - 1::n]
     bad = False
     print("| run | result |\n|---|---|")
     for command in tests:
