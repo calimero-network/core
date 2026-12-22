@@ -126,9 +126,9 @@ def found(c, side, figures):
     """Founds the cluster again, on new disks, from every node's backups."""
     work = Path(tempfile.mkdtemp(prefix="founded-", dir=c.workdir))
     store = work / "store"
+    c.stop()  # first: a running node's temporary files come and go
     for i in c.ids:
-        shutil.copytree(c.backups(i), store, dirs_exist_ok=True)
-    c.stop()
+        shutil.copytree(c.backups(i), store, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".*"))
     new = Cluster(work, base_port=7640, cluster=c.cluster, binary=str(A.bin / f"merod-{side}"))
     new.restore_from = store
     drop_caches()
