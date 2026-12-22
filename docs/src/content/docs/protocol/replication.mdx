@@ -289,6 +289,12 @@ generation is still the one it read: a build that an install or a backup
 restore overtook is made again, and never replaces the newer snapshot or
 deletes its file (`machine::build_races` in `crates/log`).
 
+A node keeps the last snapshot of each group it holds.
+Whoever reads the file (a transfer to a follower, a backup, an export, a restore point, the recovery disk) holds a **lease** on it: a newer snapshot replaces it in the group's record at once, and the file is deleted when its last reader is done.
+If the recorded file is missing when a follower needs it, the leader asks the follower whether it answers, seals a new file and sends that one.
+Followers that wait together share one seal, a node seals at most two files at once for followers, and the group goes on taking writes meanwhile.
+A file no group's record names, left by a crash during a seal, a transfer or a receive, is deleted when the node opens its store.
+
 ## Groups come and go with the directory
 
 The system group's app directory decides which nodes host which app groups.
