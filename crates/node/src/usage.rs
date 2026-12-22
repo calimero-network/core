@@ -204,6 +204,8 @@ struct AppUsage {
     outbound: Arc<AtomicU64>,
     /// The last sample: (state bytes, blob bytes).
     stored: Option<(u64, u64)>,
+    /// The last sample of the disk its rows take.
+    disk: Option<u64>,
     /// What the compute runs this node ended for the app measured.
     compute: ReportUsage,
     /// Compute attempts this node left behind with no signed report.
@@ -320,6 +322,12 @@ impl Usage {
     pub fn stored(&self, app: &str, billed: &Billed, state: u64, blobs: u64) {
         let mut apps = lock(&self.apps);
         Self::entry(&mut apps, app, billed).stored = Some((state, blobs));
+    }
+
+    /// Record a sample of the disk `app`'s rows take on this replica.
+    pub fn on_disk(&self, app: &str, billed: &Billed, bytes: u64) {
+        let mut apps = lock(&self.apps);
+        Self::entry(&mut apps, app, billed).disk = Some(bytes);
     }
 
     /// Drop the series of every app `hosted` does not name.
@@ -459,6 +467,14 @@ impl Usage {
             "Key and value bytes of an app's state on this replica, sampled.",
             rows.iter()
                 .filter_map(|(app, u)| u.stored.map(|(s, _)| (labels(app, u), s.to_string())))
+                .collect(),
+        );
+        family(
+            "calimero_app_disk_bytes",
+            "gauge",
+            "Approximate disk an app's log, state and metadata rows take on this replica, from table files (compressed, with indexes), sampled.",
+            rows.iter()
+                .filter_map(|(app, u)| u.disk.map(|d| (labels(app, u), d.to_string())))
                 .collect(),
         );
         family(
@@ -645,18 +661,24 @@ mod tests {
         let _prev = sent.fetch_add(3, Ordering::Relaxed);
         u.stored("app1", &billed("account:alice", "account:alice"), 120, 0);
         u.stored("app2", &billed("org2", "org2"), 10, 4096);
+        u.on_disk("app2", &billed("org2", "org2"), 8192);
         let text = rendered(&u);
         for line in [
             "calimero_app_outbound_requests_total{app=\"app1\",org=\"account:alice\",developer=\"account:alice\"} 3",
             "calimero_app_state_bytes{app=\"app1\",org=\"account:alice\",developer=\"account:alice\"} 120",
             "calimero_app_state_bytes{app=\"app2\",org=\"org2\",developer=\"org2\"} 10",
             "calimero_app_blob_bytes{app=\"app2\",org=\"org2\",developer=\"org2\"} 4096",
+            "calimero_app_disk_bytes{app=\"app2\",org=\"org2\",developer=\"org2\"} 8192",
         ] {
             assert!(text.lines().any(|l| l == line), "no `{line}` in\n{text}");
         }
         assert!(
             !text.contains("calimero_app_blob_bytes{app=\"app1\""),
             "{text}"
+        );
+        assert!(
+            !text.contains("calimero_app_disk_bytes{app=\"app1\""),
+            "not sampled yet: {text}"
         );
     }
 
