@@ -6,14 +6,17 @@
 The rules, the same for every comparison and never changed after a result was seen:
 
 - A machine is discarded when CPU steal averages over 2 % across its measured runs, or over 5 %
-  in two or more of them. Fewer than two machines left: inconclusive.
+  in two or more of them.
+- A figure is judged on a machine only when the base was steady there: its 5 runs lie within 15 %
+  of their median, from lowest to highest. This reads the base alone, never the change.
+- Fewer than three machines left for a figure: INCONCLUSIVE for it, with no verdict.
 - Judged: every calls/s, every p99 and every CPU figure. A figure is worse on a machine when its median over the 5
   runs is more than 3 % lower (calls/s) or at least 10 % higher (p99, CPU), and better when it is at
   least 5 % higher (calls/s), 10 % lower (p99) or 5 % lower (CPU), each with at least 4 of the 5 pairs that way.
 - WORSE: worse on at least two machines, or more request errors or crashes on the change than on
   the base on any kept machine. Find the cause before a merge.
 - OPEN: worse on one machine only. Report it with its five pairs.
-- GAIN: better on at least two machines. No line at all: no clear change.
+- GAIN: better on at least two machines.
 """
 
 import json
@@ -22,6 +25,8 @@ import sys
 from pathlib import Path
 
 PAIRS = range(1, 6)
+STEADY = 15  # percent
+MACHINES = 3  # steady ones a figure needs
 SIDES = ("base", "pr")
 
 
@@ -75,6 +80,16 @@ def measures(report):
     return out, sum(part["errors"] for _, _, part in parts)
 
 
+def spread(row):
+    """How far the base's own runs lie apart, in percent of their median."""
+    base = row["base"]
+    return 100 * (max(base) - min(base)) / statistics.median(base) if any(base) else 0
+
+
+def judged(name):
+    return name.endswith(("calls/s", "p99 ms", ": CPU us", ": CPU ms"))
+
+
 def change_of(name, row):
     """-1 when `name` is worse, 1 when better, else 0."""
     up = sum(p > 0 for p in row["pairs"]) >= 4
@@ -122,13 +137,15 @@ def machine(d):
           f"Idle {statistics.mean(c[1] for c in cpu):.1f} % in the busiest 25 s of a run. "
           f"Errors: base {errors['base']}, change {errors['pr']}. "
           f"Crashes: base {crashes['base']}, change {crashes['pr']}.\n")
-    print("| figure | base (median) | change (median) | difference | the 5 pairs, base to change | |")
-    print("|---|---|---|---|---|---|")
+    print("| figure | base (median) | change (median) | difference | base's spread | the 5 pairs, base to change | |")
+    print("|---|---|---|---|---|---|---|")
     for name, r in rows.items():
         pairs = ", ".join(f"{b:.2f} to {p:.2f}" for b, p in zip(r["base"], r["pr"]))
         flag = {-1: "WORSE", 1: "better", 0: ""}[change_of(name, r)]
+        if judged(name) and spread(r) > STEADY:
+            flag = "base not steady"
         print(f"| {name} | {statistics.median(r['base']):.2f} | {statistics.median(r['pr']):.2f} "
-              f"| {r['change']:+.1f} % | {pairs} | {flag} |")
+              f"| {r['change']:+.1f} % | {spread(r):.0f} % | {pairs} | {flag} |")
     print()
 
 
@@ -136,22 +153,29 @@ def verdict(dirs):
     all_ = [json.loads((d / "machine.json").read_text()) for d in dirs]
     kept = [m for m in all_ if m["kept"]]
     print(f"{len(kept)} of {len(all_)} machines kept.")
-    if len(kept) < 2:
-        return print("INCONCLUSIVE: fewer than two machines without heavy steal.")
     for what in ("errors", "crashes"):
         for m in kept:
             if m[what]["pr"] > m[what]["base"]:
                 print(f"WORSE: {what} on {m['machine']}: base {m[what]['base']}, change {m[what]['pr']}")
     for name in kept[0]["rows"]:
-        moved = {m["machine"]: change_of(name, m["rows"][name]) for m in kept}
+        if not judged(name):
+            continue
+        spreads = ", ".join(f"{spread(m['rows'][name]):.0f} %" for m in kept)
+        steady = [m for m in kept if spread(m["rows"][name]) <= STEADY]
+        if len(steady) < MACHINES:
+            print(f"INCONCLUSIVE: {name}: base steady on {len(steady)} machines (its spread: {spreads})")
+            continue
+        moved = {m["machine"]: change_of(name, m["rows"][name]) for m in steady}
         worse = [m for m, c in moved.items() if c < 0]
         better = [m for m, c in moved.items() if c > 0]
         if len(worse) >= 2:
-            print(f"WORSE: {name} on {', '.join(worse)}")
+            print(f"WORSE: {name} on {', '.join(worse)} (base's spread: {spreads})")
         elif worse:
-            print(f"OPEN: {name} on {worse[0]} only")
+            print(f"OPEN: {name} on {worse[0]} only (base's spread: {spreads})")
         if len(better) >= 2:
-            print(f"GAIN: {name} on {', '.join(better)}")
+            print(f"GAIN: {name} on {', '.join(better)} (base's spread: {spreads})")
+        if not worse and len(better) < 2:
+            print(f"no clear change: {name} (base's spread: {spreads})")
 
 
 if sys.argv[1] == "machine":
