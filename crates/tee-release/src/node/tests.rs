@@ -234,6 +234,7 @@ fn a_malformed_pair_list_is_refused_not_ignored() {
         json!([{ "mrtd": "z".repeat(96), "rtmr0": hex('0') }]),
         json!([{ "mrtd": hex('a'), "rtmr0": hex('0'), "extra": 1 }]),
         json!("not a list"),
+        json!([[hex('a'), hex('0')]]),
         json!(null),
         json!([{ "mrtd": format!("0x{}", &hex('a')[2..]), "rtmr0": hex('0') }]),
         json!([{ "mrtd": format!(" {} ", hex('a')), "rtmr0": hex('0') }]),

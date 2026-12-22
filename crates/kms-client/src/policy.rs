@@ -1003,6 +1003,7 @@ mod tests {
             serde_json::json!([{ "mrtd": h("cc"), "rtmr0": "abcd" }]),
             serde_json::json!([{ "mrtd": "zz".repeat(48), "rtmr0": h("dd") }]),
             serde_json::json!("nope"),
+            serde_json::json!([[h("cc"), h("dd")]]),
             serde_json::Value::Null,
             serde_json::json!([{ "mrtd": format!("0x{}", h("cc")[2..].to_owned()), "rtmr0": h("dd") }]),
             serde_json::json!([{ "mrtd": format!(" {} ", h("cc")), "rtmr0": h("dd") }]),

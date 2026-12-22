@@ -9,9 +9,12 @@
 //! Spec: [What the verifier checks](https://calimero-network.github.io/core/protocol/tee-attestation/#what-the-verifier-checks).
 
 use std::collections::{BTreeMap, HashMap};
+use std::fmt;
 use std::sync::{Arc, OnceLock};
 
 use eyre::{bail, eyre, Result as EyreResult};
+use serde::de::value::MapAccessDeserializer;
+use serde::de::{MapAccess, Visitor};
 use serde::Deserialize;
 use tokio::sync::Mutex;
 use tracing::warn;
@@ -256,10 +259,29 @@ impl PublishedProfile {
 
 /// One `(mrtd, rtmr0)` pair as published.
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(remote = "Self", deny_unknown_fields)]
 pub struct FirmwarePair {
     mrtd: String,
     rtmr0: String,
+}
+
+// The derived impl alone also reads a pair written as an array, so ask for an object.
+impl<'de> Deserialize<'de> for FirmwarePair {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Object;
+        impl<'de> Visitor<'de> for Object {
+            type Value = FirmwarePair;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("an object with mrtd and rtmr0")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<FirmwarePair, A::Error> {
+                FirmwarePair::deserialize(MapAccessDeserializer::new(map))
+            }
+        }
+        d.deserialize_map(Object)
+    }
 }
 
 /// For `#[serde(default, deserialize_with = "pair_list")]`: absent is `None`,
