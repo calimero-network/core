@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock, Weak};
 use std::time::Duration;
 
-use futures_util::FutureExt;
+use futures_util::{FutureExt, StreamExt as _};
 use openraft::error::{ClientWriteError, InitializeError, LinearizableReadError, RaftError};
 use openraft::{BasicNode, ReadPolicy, ServerState};
 use tokio::sync::{watch, Mutex, Semaphore};
@@ -1780,7 +1780,8 @@ impl<M: Machine> Group<M> {
             })??;
         // openraft takes this file as its snapshot, writing none, and may cut the log up to it.
         if self.state.flags.reported.load(Ordering::Acquire) < sealed.0 {
-            self.snapshot_now().await?;
+            // Its core may have stopped: the file is as good.
+            let _told = self.snapshot_now().await;
         }
         Ok(sealed)
     }
@@ -2915,6 +2916,7 @@ fn snapshot_due(applied: u64, snapshot_at: u64, bytes: u64, every: u64, scale: u
 /// is a coarse event (the base cadence is [`Config::snapshot_every`] applied
 /// entries), so a check a second is plenty and stays off the write path.
 const SNAPSHOT_CHECK_EVERY: Duration = Duration::from_secs(1);
+const CHECKS_AT_ONCE: usize = 8; // groups
 
 /// Every [`SNAPSHOT_CHECK_EVERY`], have each group keep its snapshot file only where it is led
 /// ([`RpcTarget::follow_leader`]) and, under a size-aware cadence
@@ -2940,14 +2942,16 @@ async fn snapshot_supervisor(
             .cloned()
             .collect();
         drop(groups);
-        let checks = targets.iter().map(|t| async move {
+        // A few at once: a group whose file is slow to go holds up few others, and a change of
+        // many leaders leaves the blocking pool to applies.
+        let checks = futures_util::stream::iter(targets);
+        let check = |t: Arc<dyn RpcTarget>| async move {
             t.follow_leader().await;
             if let Some(scale) = scale {
                 t.snapshot_if_due(every, scale).await;
             }
-        });
-        // At once: a group whose file is slow to go holds up no other.
-        let _done = futures_util::future::join_all(checks).await;
+        };
+        checks.for_each_concurrent(CHECKS_AT_ONCE, check).await;
     }
 }
 
