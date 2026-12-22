@@ -220,9 +220,8 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   becomes `Never` and the engine drives builds itself (`snapshot_supervisor`, a
   per-engine 1 s loop; spawned only when the option is set). A group then snapshots every
   `snapshot_every * clamp(state_bytes / scale, 1, MAX_SNAPSHOT_SCALE)` applied
-  entries, where `state_bytes` is its last snapshot file's size (a disk machine
-  streams its snapshot from RocksDB, never holding it in memory, so the file is
-  the cheapest size estimate): a small state keeps the base cadence, a `k`-unit
+  entries, where `state_bytes` is the size of its state rows now (Sizes, below; the last
+  snapshot file's while they are still being counted): a small state keeps the base cadence, a `k`-unit
   state re-seals every `k` intervals (so `k` times less often, capped), at the
   cost of a longer log between snapshots. `snapshot_due` decides it; every
   replica triggers its own builds (a snapshot and the log purge after it are each
@@ -248,6 +247,17 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   `replicas_that_applied_the_same_entries_hold_the_same_digest`,
   `a_replica_that_applied_differently_is_told_apart`,
   `a_row_changed_under_a_replica_shows_once_an_entry_rewrites_it`.
+- Sizes (`sizes.rs`): `Engine::state_bytes` and `Engine::log_bytes` read a group's `meta` rows
+  `state-bytes` (its state rows' keys and values as stored, and the applied index they were
+  counted at) and `log-bytes` (its entries' values), the numbers `Db::summary` finds by scanning.
+  Each moves in the write batch of the rows it counts: an apply with the row each write
+  replaces (which the digest reads anyway), an install or `replace_state*` by summing what it
+  writes, an append by adding, a truncation by reading what it drops, a purge by reading the few
+  entries it keeps. They are this node's own: in no snapshot, digest or message.
+  A store without the rows (an earlier release's), or whose state row is at another index, opens
+  at once and answers `None` until `count_sizes` has scanned it in the background, one group of
+  the node at a time, over a pinned view while entries go on applying. Tests: `sizes::tests`,
+  and `tests/sim.rs` compares both with a scan each time a node stops.
 - Node rows: `Engine::put_node_meta`/`get_node_meta` keep rows of the node's own in
   `meta` under group id `NODE_ROWS` (`u64::MAX`, which no group takes), sealed and
   synced like a vote: the node's rollback counter lives in the same store as the
@@ -344,7 +354,8 @@ a disk machine restarting without replay, a ~6 MiB state streamed to a new node)
 the store format (`format::tests`), and a seeded fault simulator (`tests/sim.rs`:
 writes, crashes losing unsynced writes, restarts, partitions, dropped and delayed
 messages, snapshot builds and log purges; then no acknowledged write lost, strong
-reads see them, every replica's digest equal at one index). One test per seed in
+reads see them, every replica's digest equal at one index, and each stopped node's kept
+sizes equal to a scan). One test per seed in
 `ci_seeds!`; `SIM_SEED`, `SIM_RUNS` and `SIM_TRACE` replay, widen and print
 (docs: contribute/testing, "Seeded faults").
 

@@ -7,7 +7,7 @@
 //! | Column | Key | Holds |
 //! | --- | --- | --- |
 //! | `log` | `group ‖ index` | Raft entries |
-//! | `meta` | `group ‖ name` | vote, committed, purged, applied, generation, snapshot |
+//! | `meta` | `group ‖ name` | vote, committed, purged, applied, generation, snapshot, sizes |
 //! | `state` | `group ‖ generation ‖ machine key` | the state machines |
 //! | `blobs` | `name` | content kept outside every log |
 //!
@@ -51,6 +51,7 @@ use rocksdb::{
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
+use crate::sizes::{row_change, Tally, LOG_BYTES_META, STATE_BYTES_META};
 use crate::types::{Entry, GroupId, LogId, StorageError, TypeConfig, Vote};
 
 /// Seals and opens values with one key.
@@ -225,6 +226,8 @@ type Rocks = DBWithThreadMode<MultiThreaded>;
 /// Writes staged for one atomic batch.
 #[derive(Default)]
 pub(crate) struct Transaction {
+    /// Ranges to delete (the end excluded), before `ops`.
+    ranges: Vec<(Column, Vec<u8>, Vec<u8>)>,
     ops: Vec<(Column, Vec<u8>, Option<Vec<u8>>)>,
 }
 
@@ -238,7 +241,7 @@ impl Transaction {
     }
 
     fn is_empty(&self) -> bool {
-        self.ops.is_empty()
+        self.ops.is_empty() && self.ranges.is_empty()
     }
 }
 
@@ -283,7 +286,7 @@ pub(crate) fn meta_key(group: GroupId, name: &str) -> Vec<u8> {
     k
 }
 
-fn state_prefix(group: GroupId, generation: u32) -> Vec<u8> {
+pub(crate) fn state_prefix(group: GroupId, generation: u32) -> Vec<u8> {
     let mut k = group_prefix(group).to_vec();
     k.extend_from_slice(&generation.to_be_bytes());
     k
@@ -797,6 +800,9 @@ impl Db {
 
     fn write_batch(&self, tx: &Transaction, synced: bool) -> eyre::Result<()> {
         let mut batch = WriteBatch::default();
+        for (col, lo, hi) in &tx.ranges {
+            batch.delete_range_cf(&self.cf(*col)?, lo, hi);
+        }
         for (col, key, value) in &tx.ops {
             let cf = self.cf(*col)?;
             match value {
@@ -817,14 +823,14 @@ impl Db {
 
     /// Delete every range of `ranges` in one batch: all of them or none.
     fn delete_ranges(&self, ranges: &[(Column, &[u8], &[u8])]) -> eyre::Result<()> {
-        let mut batch = WriteBatch::default();
-        for (col, lo, hi) in ranges {
-            batch.delete_range_cf(&self.cf(*col)?, lo, hi);
-        }
-        #[cfg(feature = "testing")]
-        let _path = self.join_write_path();
-        self.db.write(batch)?;
-        Ok(())
+        let tx = Transaction {
+            ranges: ranges
+                .iter()
+                .map(|(col, lo, hi)| (*col, lo.to_vec(), hi.to_vec()))
+                .collect(),
+            ..Transaction::default()
+        };
+        self.write(&tx, false)
     }
 
     /// A node row ([`NODE_ROWS`]): sealed, as every one is (see [`Db::stage_meta`]).
@@ -969,17 +975,58 @@ impl Db {
     }
 
     /// Write `entries` of `group` unsynced: readable once it returns, durable at the next
-    /// [`Db::sync`] (or any synced write after it).
-    pub(crate) fn put_entries(&self, group: GroupId, entries: &[Entry]) -> eyre::Result<()> {
+    /// [`Db::sync`] (or any synced write after it). `size` is the log's, moved with them.
+    fn put_entries(&self, group: GroupId, entries: &[Entry], size: &mut Tally) -> eyre::Result<()> {
         let mut tx = Transaction::default();
+        let mut added = 0_i64;
         for e in entries {
-            tx.raw_put(
-                Column::Log,
-                log_key(group, e.log_id.index),
-                calimero_cbor::to_vec_in_order(e)?,
-            );
+            let row = calimero_cbor::to_vec_in_order(e)?;
+            added = added.saturating_add(i64::try_from(row.len())?);
+            tx.raw_put(Column::Log, log_key(group, e.log_id.index), row);
         }
-        self.write(&tx, false)
+        self.write_log(group, tx, size, size.plus(added))
+    }
+
+    /// Write a change to `group`'s log with the size it leaves it at.
+    fn write_log(
+        &self,
+        group: GroupId,
+        mut tx: Transaction,
+        size: &mut Tally,
+        after: Tally,
+    ) -> eyre::Result<()> {
+        if let Some(bytes) = after.known() {
+            self.stage_meta(&mut tx, group, LOG_BYTES_META, &bytes)?;
+        }
+        self.write(&tx, false)?;
+        *size = after;
+        Ok(())
+    }
+
+    /// The bytes of `group`'s log entries from index `from` on, as stored.
+    fn log_bytes_from(&self, group: GroupId, from: u64) -> eyre::Result<u64> {
+        let mut bytes = 0;
+        self.scan(Column::Log, &log_key(group, from), |k, v| {
+            let ours = k.starts_with(&group_prefix(group));
+            if ours {
+                bytes += v.len() as u64;
+            }
+            Ok(ours)
+        })?;
+        Ok(bytes)
+    }
+
+    /// The bytes of `group`'s state rows (keys and values, as stored), without reading them;
+    /// `None` while a store from a release that kept no count is being counted.
+    pub fn state_bytes(&self, group: GroupId) -> eyre::Result<Option<u64>> {
+        Ok(self
+            .get_meta::<crate::sizes::StateBytesAt>(group, STATE_BYTES_META)?
+            .map(|at| at.bytes))
+    }
+
+    /// The bytes of `group`'s log entries as stored, as [`Db::state_bytes`] answers them.
+    pub fn log_bytes(&self, group: GroupId) -> eyre::Result<Option<u64>> {
+        self.get_meta(group, LOG_BYTES_META)
     }
 
     fn range(&self, group: GroupId, lo: u64, hi_incl: u64) -> eyre::Result<Vec<Entry>> {
@@ -1015,12 +1062,29 @@ impl Db {
         Ok(None)
     }
 
-    fn delete_log(&self, group: GroupId, lo: u64, hi_incl: u64) -> eyre::Result<()> {
-        let hi = match hi_incl.checked_add(1) {
-            Some(h) => log_key(group, h),
-            None => group_end(group),
+    /// Delete `group`'s entries from index `from` on. Few as a rule, so their bytes are read
+    /// and taken off `size`.
+    fn truncate_log(&self, group: GroupId, from: u64, size: &mut Tally) -> eyre::Result<()> {
+        let gone = i64::try_from(self.log_bytes_from(group, from)?)?;
+        let tx = Transaction {
+            ranges: vec![(Column::Log, log_key(group, from), group_end(group))],
+            ..Transaction::default()
         };
-        self.delete_range(Column::Log, &log_key(group, lo), &hi)
+        self.write_log(group, tx, size, size.plus(-gone))
+    }
+
+    /// Delete `group`'s entries through index `through`. A purge keeps few entries as a rule,
+    /// so `size` is what is left, counted anew.
+    fn purge_log(&self, group: GroupId, through: u64, size: &mut Tally) -> eyre::Result<()> {
+        let (end, left) = match through.checked_add(1) {
+            Some(next) => (log_key(group, next), self.log_bytes_from(group, next)?),
+            None => (group_end(group), 0),
+        };
+        let tx = Transaction {
+            ranges: vec![(Column::Log, log_key(group, 0), end)],
+            ..Transaction::default()
+        };
+        self.write_log(group, tx, size, Tally::of(left))
     }
 
     /// Visit the rows of `col` from `from` on, in key order, until `f` answers
@@ -1111,16 +1175,17 @@ impl Db {
         Ok(true)
     }
 
-    /// [`Db::scan`] over a consistent point-in-time view of the state column.
-    pub(crate) fn scan_state_snapshot(
+    /// [`Db::scan`] over a consistent point-in-time view of the column.
+    pub(crate) fn scan_pinned(
         &self,
+        col: Column,
         from: &[u8],
         mut f: impl FnMut(&[u8], &[u8]) -> eyre::Result<bool>,
     ) -> eyre::Result<()> {
         let snapshot = self.db.snapshot();
         let mut opts = ReadOptions::default();
         opts.set_snapshot(&snapshot);
-        let mut it = self.db.raw_iterator_cf_opt(&self.cf(Column::State)?, opts);
+        let mut it = self.db.raw_iterator_cf_opt(&self.cf(col)?, opts);
         it.seek(from);
         while it.valid() {
             let (Some(k), Some(v)) = (it.key(), it.value()) else {
@@ -1479,6 +1544,8 @@ pub struct StateTx<'a> {
     /// How the batch's writes so far move the group's state digest
     /// ([`crate::digest`]): each row it writes less the row that write replaces.
     delta: crate::digest::StateDigest,
+    /// How they move its size, counted beside the digest.
+    grown: i64,
     /// The state's digest before the batch ([`StateTx::digest`]).
     base: crate::digest::StateDigest,
 }
@@ -1491,6 +1558,7 @@ impl<'a> StateTx<'a> {
             staged: BTreeMap::new(),
             error: Mutex::new(None),
             delta: crate::digest::StateDigest::default(),
+            grown: 0,
             base: crate::digest::StateDigest::default(),
         }
     }
@@ -1525,6 +1593,11 @@ impl<'a> StateTx<'a> {
     #[must_use]
     pub(crate) const fn digest_delta(&self) -> crate::digest::StateDigest {
         self.delta
+    }
+
+    /// How this batch's writes so far move the group's state size.
+    pub(crate) const fn size_change(&self) -> i64 {
+        self.grown
     }
 
     /// Row `key` as this batch left it, for the digest of a write that replaces
@@ -1569,12 +1642,14 @@ impl<'a> StateTx<'a> {
     pub fn put(&mut self, key: Vec<u8>, value: Vec<u8>) {
         let old = self.replaced(&key);
         self.delta = self.delta.replace(&key, old.as_deref(), Some(&value));
+        self.grown += row_change(&key, old.as_deref(), Some(&value));
         let _prev = self.staged.insert(key, Some(value));
     }
 
     pub fn delete(&mut self, key: Vec<u8>) {
         let old = self.replaced(&key);
         self.delta = self.delta.replace(&key, old.as_deref(), None);
+        self.grown += row_change(&key, old.as_deref(), None);
         let _prev = self.staged.insert(key, None);
     }
 
@@ -1634,8 +1709,8 @@ impl<'a> StateTx<'a> {
     /// working on a group that is not running. A running group commits its
     /// batches itself, with the index they bring it to.
     ///
-    /// The group's stored state digest no longer describes its rows, which
-    /// changed outside the log: it is dropped, and taken again from the rows
+    /// The group's stored state digest and size no longer describe its rows, which
+    /// changed outside the log: they are dropped, and taken again from the rows
     /// when the group next opens.
     pub fn commit(self) -> eyre::Result<()> {
         self.commit_synced(true)
@@ -1656,6 +1731,7 @@ impl<'a> StateTx<'a> {
         let mut tx = Transaction::default();
         self.into_batch(&mut tx)?;
         db.stage_drop_meta(&mut tx, group, crate::machine::DIGEST_META);
+        db.stage_drop_meta(&mut tx, group, STATE_BYTES_META);
         db.commit(&tx, synced)
     }
 
@@ -1717,12 +1793,66 @@ pub(crate) fn wait_off_workers<R>(f: impl FnOnce() -> R) -> R {
 pub struct LogStore {
     group: GroupId,
     db: Arc<Db>,
+    /// The bytes of the group's entries, shared by every handle and held while they change.
+    size: Arc<Mutex<Tally>>,
 }
 
 impl LogStore {
-    #[must_use]
-    pub fn new(group: GroupId, db: Arc<Db>) -> Self {
-        Self { group, db }
+    /// A group's log as the disk holds it.
+    pub fn open(group: GroupId, db: Arc<Db>) -> eyre::Result<Self> {
+        let size = match db.log_bytes(group)? {
+            Some(bytes) => Tally::of(bytes),
+            None if db.last(group)?.is_none() => Tally::of(0),
+            None => Tally::default(),
+        };
+        Ok(Self {
+            group,
+            db,
+            size: Arc::new(Mutex::new(size)),
+        })
+    }
+
+    /// Hold off every change to the log and its size while the guard lives. A holder that
+    /// panicked changed neither, so a poisoned lock is taken all the same.
+    pub(crate) fn lock_size(&self) -> MutexGuard<'_, Tally> {
+        self.size.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Count a log that opened without its size, as [`crate::sizes::count_state`] does a
+    /// state: appends go on meanwhile.
+    pub(crate) fn count(&self, stop: &dyn Fn() -> bool) -> eyre::Result<()> {
+        let size = self.lock_size();
+        if size.known().is_some() {
+            return Ok(());
+        }
+        let then = *size;
+        let prefix = group_prefix(self.group);
+        let mut guard = Some(size);
+        let mut counted = 0_u64;
+        self.db.scan_pinned(Column::Log, &prefix, |k, v| {
+            // The view is pinned: let appends continue.
+            drop(guard.take());
+            if stop() || !k.starts_with(&prefix) {
+                return Ok(false);
+            }
+            counted += v.len() as u64;
+            Ok(true)
+        })?;
+        drop(guard);
+        let mut size = self.lock_size();
+        // Known by now: a purge counted what it left.
+        if stop() || size.known().is_some() {
+            return Ok(());
+        }
+        let after = size.settled(counted, then);
+        self.db
+            .write_log(self.group, Transaction::default(), &mut size, after)?;
+        tracing::info!(
+            group = self.group,
+            bytes = after.known(),
+            "the log's size was counted from its entries"
+        );
+        Ok(())
     }
 }
 
@@ -1816,10 +1946,16 @@ impl RaftLogStorage<TypeConfig> for LogStore {
         I::IntoIter: OptionalSend,
     {
         let entries: Vec<Entry> = entries.into_iter().collect();
-        let (db, group) = (Arc::clone(&self.db), self.group);
+        let log = self.clone();
         // Written unsynced first: readable when this returns, as openraft needs to
         // replicate them, so a leader sends its entries while its own fsync runs.
-        let written = off_workers(move || db.put_entries(group, &entries).map_err(io)).await;
+        let written = off_workers(move || {
+            let mut size = log.lock_size();
+            log.db
+                .put_entries(log.group, &entries, &mut size)
+                .map_err(io)
+        })
+        .await;
         if let Err(e) = written {
             callback.io_completed(Err(io(&e)));
             return Err(e);
@@ -1838,16 +1974,23 @@ impl RaftLogStorage<TypeConfig> for LogStore {
     }
 
     async fn truncate_after(&mut self, last: Option<LogId>) -> Result<(), StorageError> {
-        let (db, group) = (Arc::clone(&self.db), self.group);
+        let log = self.clone();
         let from = last.map_or(0, |l| l.index + 1);
-        off_workers(move || db.delete_log(group, from, u64::MAX).map_err(io)).await
+        off_workers(move || {
+            let mut size = log.lock_size();
+            log.db.truncate_log(log.group, from, &mut size).map_err(io)
+        })
+        .await
     }
 
     async fn purge(&mut self, log_id: LogId) -> Result<(), StorageError> {
-        let (db, group) = (Arc::clone(&self.db), self.group);
+        let log = self.clone();
         off_workers(move || {
-            db.put_meta(group, "purged", &log_id).map_err(io)?;
-            db.delete_log(group, 0, log_id.index).map_err(io)
+            log.db.put_meta(log.group, "purged", &log_id).map_err(io)?;
+            let mut size = log.lock_size();
+            log.db
+                .purge_log(log.group, log_id.index, &mut size)
+                .map_err(io)
         })
         .await
     }

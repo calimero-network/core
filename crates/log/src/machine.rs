@@ -29,8 +29,9 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 use crate::digest::{DigestAt, StateDigest, DIGEST_EVERY, DIGEST_KEPT};
+use crate::sizes::{row_bytes, stage_state_bytes, StateBytesAt, Tally, STATE_BYTES_META};
 use crate::store::{
-    load_generation, off_workers, wait_off_workers, Db, GroupState, StateTx, Transaction,
+    load_generation, off_workers, wait_off_workers, Column, Db, GroupState, StateTx, Transaction,
 };
 use crate::types::{
     Bytes, Entry, GroupId, LogId, SnapshotMeta, StorageError, StoredMembership, TypeConfig,
@@ -109,6 +110,9 @@ pub struct Applied<M> {
     /// The digest of a disk machine's state rows at `last_applied`
     /// ([`crate::digest`]); the empty digest for an in-memory machine.
     pub digest: StateDigest,
+    /// The bytes of the state's rows ([`crate::sizes`]); an in-memory machine's are its
+    /// checkpoint's, which the disk alone keeps.
+    pub(crate) size: Tally,
     /// Its digests at the latest indexes that are multiples of
     /// [`crate::digest::DIGEST_EVERY`] this node applied, oldest first.
     pub recorded: VecDeque<DigestAt>,
@@ -169,15 +173,16 @@ fn record(recorded: &mut VecDeque<DigestAt>, at: DigestAt) {
     }
 }
 
-/// The digest of a group generation's state rows, taken from all of them: for a
+/// The digest and size of a group generation's state rows, taken from all of them: for a
 /// state whose stored digest is missing or stale.
-fn digest_of_rows(db: &Db, group: GroupId, generation: u32) -> eyre::Result<StateDigest> {
-    let mut d = StateDigest::default();
+fn totals_of_rows(db: &Db, group: GroupId, generation: u32) -> eyre::Result<(StateDigest, Tally)> {
+    let (mut d, mut bytes) = (StateDigest::default(), 0);
     db.scan_state(group, generation, &[], |k, v| {
         d = d.plus(StateDigest::of_row(k, v));
+        bytes += row_bytes(k, v);
         Ok(true)
     })?;
-    Ok(d)
+    Ok((d, Tally::of(bytes)))
 }
 
 /// The state row an in-memory machine's checkpoint lives in (and so where a
@@ -461,28 +466,46 @@ fn load<M: Machine>(db: &Db, state: &GroupState, st: &mut Applied<M>) -> eyre::R
     st.membership = applied.membership;
     // What was recorded in memory may be of batches that never committed.
     st.recorded.clear();
-    st.digest = if M::IN_MEMORY {
-        StateDigest::default()
-    } else {
-        let group = state.group();
-        let index = st.applied_index();
-        match db.get_meta::<DigestAt>(group, DIGEST_META)? {
-            Some(d) if d.index == index => d.digest,
-            stored => {
-                // Rows changed outside the log (`StateTx::commit`), or kept by a
-                // release before the digest: taken from the rows once.
-                let d = digest_of_rows(db, group, state.generation.load(Ordering::Acquire))?;
-                tracing::info!(
-                    group,
-                    index,
-                    had = stored.is_some(),
-                    "the state digest was taken from the rows"
-                );
-                d
-            }
+    let (group, index) = (state.group(), st.applied_index());
+    let generation = state.generation.load(Ordering::Acquire);
+    let sized = db.get_meta::<StateBytesAt>(group, STATE_BYTES_META)?;
+    let size = sized
+        .filter(|s| s.index == index)
+        .map(|s| Tally::of(s.bytes));
+    if M::IN_MEMORY {
+        st.digest = StateDigest::default();
+        st.size = match size {
+            Some(size) => size,
+            // One row, the checkpoint read above.
+            None => totals_of_rows(db, group, generation)?.1,
+        };
+        return Ok(());
+    }
+    match db.get_meta::<DigestAt>(group, DIGEST_META)? {
+        Some(d) if d.index == index => {
+            st.digest = d.digest;
+            // Without it the state may be large: counted once the group runs.
+            st.size = size.unwrap_or(st.size.forget());
         }
-    };
-    Ok(())
+        stored => {
+            // Rows changed outside the log (`StateTx::commit`), or kept by a
+            // release before the digest: taken from the rows once.
+            (st.digest, st.size) = totals_of_rows(db, group, generation)?;
+            tracing::info!(
+                group,
+                index,
+                had = stored.is_some(),
+                "the state digest was taken from the rows"
+            );
+        }
+    }
+    let mut tx = Transaction::default();
+    if st.size.known().is_none() && sized.is_some() {
+        db.stage_drop_meta(&mut tx, group, STATE_BYTES_META);
+    } else if size.is_none() {
+        stage_state_bytes(db, &mut tx, group, index, st.size)?;
+    }
+    db.commit(&tx, false)
 }
 
 /// Drop what a group applied in memory and read its state from the disk
@@ -559,6 +582,7 @@ impl<M: Machine> StateMachine<M> {
             last_applied: None,
             membership: StoredMembership::default(),
             digest: StateDigest::default(),
+            size: Tally::default(),
             recorded: VecDeque::new(),
         };
         load(&db, &state, &mut applied)?;
@@ -643,11 +667,13 @@ impl<M: Machine> StateMachine<M> {
             }
         }
         let digest = st.digest.plus(tx.digest_delta());
+        let size = st.size.plus(tx.size_change());
         // The batch's writes and the index they bring the state to land
         // together; readers, held off by the lock, see neither until then.
         let mut batch = Transaction::default();
         tx.into_batch(&mut batch).map_err(io)?;
         if !M::IN_MEMORY && last > 0 {
+            stage_state_bytes(&self.db, &mut batch, self.group, last, size).map_err(io)?;
             self.db
                 .stage_meta(
                     &mut batch,
@@ -683,6 +709,7 @@ impl<M: Machine> StateMachine<M> {
         st.machine.committed();
         if !M::IN_MEMORY {
             st.digest = digest;
+            st.size = size;
             for at in recorded {
                 record(&mut st.recorded, at);
             }
@@ -772,16 +799,25 @@ impl<M: Machine> StateMachine<M> {
         );
         if M::IN_MEMORY {
             let mut batch = Transaction::default();
+            let checkpoint = st.machine.snapshot().map_err(|e| {
+                tracing::error!(group = self.group, error = %e,
+                    "the machine could not serialize its state: no snapshot is built");
+                e
+            })?;
             self.db.stage_state(
                 &mut batch,
                 self.group,
                 generation,
                 CHECKPOINT_KEY,
-                Some(&st.machine.snapshot().map_err(|e| {
-                    tracing::error!(group = self.group, error = %e,
-                        "the machine could not serialize its state: no snapshot is built");
-                    e
-                })?),
+                Some(&checkpoint),
+            )?;
+            let size = Tally::of(row_bytes(CHECKPOINT_KEY, &checkpoint));
+            stage_state_bytes(
+                &self.db,
+                &mut batch,
+                self.group,
+                last.map_or(0, |l| l.index),
+                size,
             )?;
             self.db.stage_meta(
                 &mut batch,
@@ -813,7 +849,7 @@ impl<M: Machine> StateMachine<M> {
             p
         };
         let mut guard = Some(st);
-        self.db.scan_state_snapshot(&prefix, |k, v| {
+        self.db.scan_pinned(Column::State, &prefix, |k, v| {
             // The view is open: let applies continue.
             drop(guard.take());
             let Some(key) = k.strip_prefix(prefix.as_slice()) else {
@@ -901,10 +937,11 @@ impl<M: Machine> StateMachine<M> {
         let group = self.group;
         let db = Arc::clone(&self.db);
         let file = std::fs::File::open(&path)?;
-        let mut digest = StateDigest::default();
+        let (mut digest, mut bytes) = (StateDigest::default(), 0);
         let read = read_frames(&db.snapshot_sealer, group, &id, file, |key, sealed| {
             let plain = db.open_state(group, key, sealed)?;
             digest = digest.plus(StateDigest::of_row(key, &plain));
+            bytes += row_bytes(key, &plain);
             db.stage_state(&mut batch, group, next, key, Some(&plain))?;
             pending += key.len() + plain.len();
             if pending >= INSTALL_BATCH_BYTES {
@@ -946,8 +983,11 @@ impl<M: Machine> StateMachine<M> {
             if !M::IN_MEMORY {
                 db.stage_meta(&mut switch, group, DIGEST_META, &at)?;
             }
+            let size = Tally::of(bytes);
+            stage_state_bytes(&db, &mut switch, group, at.index, size)?;
             db.commit(&switch, true)?;
             self.state.generation.store(next, Ordering::Release);
+            st.size = size;
             // A state that came by snapshot, not by the entries recorded before.
             st.recorded.clear();
             if !M::IN_MEMORY {
@@ -1192,7 +1232,7 @@ pub(crate) fn replace_state<M: Machine>(
     let mut batch = Transaction::default();
     let mut pending = 0_usize;
     let mut rows = 0_u64;
-    let mut digest = StateDigest::default();
+    let (mut digest, mut bytes) = (StateDigest::default(), 0);
     let read = read_frames(
         &db.snapshot_sealer,
         from,
@@ -1202,6 +1242,7 @@ pub(crate) fn replace_state<M: Machine>(
             let plain = db.open_state(from, key, sealed)?;
             let key = rehide(db, from, group, key, &plain);
             digest = digest.plus(StateDigest::of_row(&key, &plain));
+            bytes += row_bytes(&key, &plain);
             db.stage_state(&mut batch, group, next, &key, Some(&plain))?;
             pending += key.len() + plain.len();
             rows += 1;
@@ -1229,8 +1270,11 @@ pub(crate) fn replace_state<M: Machine>(
             digest,
         };
         db.stage_meta(&mut switch, group, DIGEST_META, &at)?;
+        let size = Tally::of(bytes);
+        stage_state_bytes(db, &mut switch, group, at.index, size)?;
         db.commit(&switch, true)?;
         state.generation.store(next, Ordering::Release);
+        st.size = size;
         st.machine.restore(&[])?;
         // Another state at the same index: what was recorded before no longer holds.
         st.digest = digest;
@@ -1474,7 +1518,7 @@ pub(crate) fn replace_state_rows<M: Machine>(
     let mut batch = Transaction::default();
     let mut pending = 0_usize;
     let mut count = 0_u64;
-    let mut digest = StateDigest::default();
+    let (mut digest, mut bytes) = (StateDigest::default(), 0);
     let mut stage = |row: PortableRow| -> eyre::Result<()> {
         let (key, value) = match row {
             PortableRow::Plain { key, value } => (key, value),
@@ -1483,6 +1527,7 @@ pub(crate) fn replace_state_rows<M: Machine>(
             }
         };
         digest = digest.plus(StateDigest::of_row(&key, &value));
+        bytes += row_bytes(&key, &value);
         db.stage_state(&mut batch, group, next, &key, Some(&value))?;
         pending += key.len() + value.len();
         count += 1;
@@ -1510,8 +1555,11 @@ pub(crate) fn replace_state_rows<M: Machine>(
             digest,
         };
         db.stage_meta(&mut switch, group, DIGEST_META, &at)?;
+        let size = Tally::of(bytes);
+        stage_state_bytes(db, &mut switch, group, at.index, size)?;
         db.commit(&switch, true)?;
         state.generation.store(next, Ordering::Release);
+        st.size = size;
         st.machine.restore(&[])?;
         // Another state at the same index: what was recorded before no longer holds.
         st.digest = digest;

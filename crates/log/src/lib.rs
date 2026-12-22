@@ -26,13 +26,14 @@ use std::time::Duration;
 use futures_util::FutureExt;
 use openraft::error::{ClientWriteError, InitializeError, LinearizableReadError, RaftError};
 use openraft::{BasicNode, ReadPolicy, ServerState};
-use tokio::sync::{watch, Mutex};
+use tokio::sync::{watch, Mutex, Semaphore};
 
 pub mod digest;
 pub mod format;
 pub mod machine;
 pub mod network;
 pub mod quiet;
+mod sizes;
 pub mod store;
 #[cfg(feature = "testing")]
 pub mod testing;
@@ -77,7 +78,7 @@ pub struct Config {
     /// amplification that competes with the write path. When set, a group
     /// snapshots every `snapshot_every * clamp(state_bytes / scale, 1,
     /// MAX_SNAPSHOT_SCALE)` applied entries, where `state_bytes` is the size of
-    /// its last snapshot file: a state within one `scale` keeps the base
+    /// its state rows now ([`Engine::state_bytes`]): a state within one `scale` keeps the base
     /// cadence, a `k`-unit state snapshots every `k` intervals (capped at
     /// [`MAX_SNAPSHOT_SCALE`]), so the re-seal stays a bounded fraction of the
     /// bytes written. The engine drives these builds itself, since openraft's
@@ -495,6 +496,9 @@ struct Reopen {
     /// Whether this group's leader serves strong reads from a lease
     /// ([`Group::set_read_lease`]).
     read_lease: AtomicBool,
+    log: LogStore,
+    /// See [`Engine::counting`].
+    counting: Arc<Semaphore>,
 }
 
 /// A leader's read lease ([`Group::read_strong`]): until `until`, no other leader can have
@@ -683,7 +687,7 @@ impl<M: Machine> Group<M> {
             Arc::clone(&self.shared),
             Arc::clone(&self.reopen.applied_tx),
         );
-        let log = LogStore::new(self.id, Arc::clone(&self.reopen.db));
+        let log = self.reopen.log.clone();
         let network = network::Network {
             node: self.node,
             group: self.id,
@@ -1978,17 +1982,7 @@ impl<M: Machine> RpcTarget for Group<M> {
         if status.stopped.is_some() {
             return Box::pin(std::future::ready(()));
         }
-        // The last snapshot's covered index and the size of its file stand in
-        // for the state's size (a disk machine streams its snapshot from
-        // RocksDB, never holding it in memory, so the file is the cheapest size
-        // we have). No snapshot yet: `since` is every applied entry and the
-        // state counts as under one scale unit, so the first build lands at the
-        // base cadence, as `LogsSinceLast(every)` would.
-        let (at, bytes) = match machine::current_snapshot_file(&self.reopen.db, self.id) {
-            Ok(Some((at, _, path))) => (at, std::fs::metadata(&path).map_or(0, |m| m.len())),
-            Ok(None) => (0, 0),
-            Err(_) => (0, 0),
-        };
+        let (at, bytes) = last_snapshot(&self.reopen.db, self.id);
         if !snapshot_due(status.applied, at, bytes, every, scale) {
             return Box::pin(std::future::ready(()));
         }
@@ -2011,6 +2005,8 @@ impl<M: Machine> RpcTarget for Group<M> {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.state.removed.store(true, Ordering::Release);
+        // A count of the log still running writes nothing after this.
+        let _log = self.reopen.log.lock_size();
         self.state.db.drop_group(self.id)
     }
 }
@@ -2134,11 +2130,39 @@ async fn supervise<M: Machine>(group: Weak<Group<M>>) {
         }
         started = tokio::time::Instant::now();
         match g.restart().await {
-            Ok(()) => tracing::warn!(group = g.id, "the group's Raft core restarted"),
+            Ok(()) => {
+                tracing::warn!(group = g.id, "the group's Raft core restarted");
+                drop(tokio::spawn(count_sizes(Weak::clone(&group))));
+            }
             Err(e) => tracing::error!(group = g.id, error = %e,
                 "the group's Raft core could not restart; it tries again"),
         }
     }
+}
+
+/// Count the state and log of a group whose store was written by a release that did not keep
+/// their sizes, off the workers; nothing to do for any other. Weak until its turn comes, and
+/// given up once the group closes, so it never keeps the store open.
+async fn count_sizes<M: Machine>(group: Weak<Group<M>>) {
+    let Some(counting) = group.upgrade().map(|g| Arc::clone(&g.reopen.counting)) else {
+        return;
+    };
+    let Ok(_turn) = counting.acquire().await else {
+        return;
+    };
+    let Some(g) = group.upgrade() else {
+        return;
+    };
+    let _done = tokio::task::spawn_blocking(move || {
+        let stop = || g.reopen.closed.load(Ordering::Acquire);
+        let counted =
+            sizes::count_state(&g.state, &g.shared, &stop).and_then(|()| g.reopen.log.count(&stop));
+        if let Err(e) = counted {
+            tracing::error!(group = g.id, error = %e,
+                "the group's sizes could not be counted; tried again at its next start");
+        }
+    })
+    .await;
 }
 
 /// `wait`, give or take a quarter, so the replicas of a group that stopped
@@ -2182,6 +2206,9 @@ pub struct Engine {
     snapshotting: AtomicBool,
     factory: RwLock<Option<GroupFactory>>,
     removals: Removals,
+    /// One turn: groups an earlier release left uncounted are counted one at a time
+    /// ([`count_sizes`]), so an upgraded node's disk is not read by all of them at once.
+    counting: Arc<Semaphore>,
 }
 
 /// The groups whose data a removal is deleting now ([`Engine::remove_group`]),
@@ -2269,6 +2296,7 @@ impl Engine {
             snapshotting: AtomicBool::new(false),
             factory: RwLock::new(None),
             removals: Removals::default(),
+            counting: Arc::new(Semaphore::new(1)),
         }))
     }
 
@@ -2290,6 +2318,16 @@ impl Engine {
     pub fn group_state(&self, group: GroupId) -> GroupState {
         let generation = store::load_generation(&self.db, group).unwrap_or(0);
         GroupState::new(Arc::clone(&self.db), group, generation)
+    }
+
+    /// The bytes of `group`'s state on this node ([`store::Db::state_bytes`]).
+    pub fn state_bytes(&self, group: GroupId) -> eyre::Result<Option<u64>> {
+        self.db.state_bytes(group)
+    }
+
+    /// The bytes of `group`'s log on this node ([`store::Db::log_bytes`]).
+    pub fn log_bytes(&self, group: GroupId) -> eyre::Result<Option<u64>> {
+        self.db.log_bytes(group)
     }
 
     /// The snapshot `group` serves on this node: its index, id and sealed file.
@@ -2429,22 +2467,22 @@ impl Engine {
         let applied_tx = Arc::new(applied_tx);
         // Reads the group's state from the disk (an in-memory machine's whole
         // checkpoint): on the blocking pool, not an async worker.
-        let sm = {
+        let (sm, log) = {
             let (db, applied_tx) = (Arc::clone(&self.db), Arc::clone(&applied_tx));
             tokio::task::spawn_blocking(move || {
-                machine::StateMachine::open(id, db, machine, applied_tx)
+                let log = LogStore::open(id, Arc::clone(&db))?;
+                machine::StateMachine::open(id, db, machine, applied_tx).map(|sm| (sm, log))
             })
             .await??
         };
         let shared = sm.shared();
         let state = sm.state();
-        let log = LogStore::new(id, Arc::clone(&self.db));
         let network = network::Network {
             node: self.node,
             group: id,
             batcher: Arc::clone(&self.batcher),
         };
-        let raft = Raft::new(self.node, Arc::clone(&config), network, log, sm).await?;
+        let raft = Raft::new(self.node, Arc::clone(&config), network, log.clone(), sm).await?;
         if !self.ticking.swap(true, Ordering::AcqRel) {
             drop(tokio::spawn(heartbeat_ticker(
                 Arc::downgrade(&self.groups),
@@ -2476,6 +2514,8 @@ impl Engine {
                 closed: AtomicBool::new(false),
                 restarts: AtomicU64::new(0),
                 read_lease: AtomicBool::new(false),
+                log,
+                counting: Arc::clone(&self.counting),
             },
             shared,
             state,
@@ -2507,6 +2547,7 @@ impl Engine {
             group.shutdown().await;
             eyre::bail!("group {id} is being removed from this node");
         }
+        drop(tokio::spawn(count_sizes(Arc::downgrade(&group))));
         drop(tokio::spawn(supervise(Arc::downgrade(&group))));
         Ok(group)
     }
@@ -2778,6 +2819,19 @@ async fn heartbeat_ticker(
         }
         quiet.after_tick(&transport, election_timeout, &targets);
     }
+}
+
+/// The index of the snapshot `group` serves here and the size of its state now: what
+/// [`snapshot_due`] judges. No snapshot yet: both 0, so `since` is every applied entry and the
+/// first build lands at the base cadence, as `LogsSinceLast` would. The file's size stands in
+/// while an earlier release's state is still being counted.
+fn last_snapshot(db: &Db, group: GroupId) -> (u64, u64) {
+    let Ok(Some((at, _, path))) = machine::current_snapshot_file(db, group) else {
+        return (0, 0);
+    };
+    let file = || std::fs::metadata(&path).map_or(0, |m| m.len());
+    let counted = db.state_bytes(group).ok().flatten();
+    (at, counted.unwrap_or_else(file))
 }
 
 /// Whether a group that has applied up to `applied`, whose last snapshot

@@ -1613,7 +1613,7 @@ pub(super) struct ControlGroup {
     lag: u64,
     voters: Vec<u64>,
     learners: Vec<u64>,
-    /// Its state as last checkpointed or restored here (`None`: neither yet).
+    /// The bytes of its state's rows here (`None`: not counted yet).
     state_bytes: Option<u64>,
     /// Its Raft core here stopped (it restarts from the disk).
     stopped: bool,

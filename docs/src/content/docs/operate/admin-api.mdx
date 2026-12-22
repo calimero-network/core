@@ -499,7 +499,7 @@ Code: `GET /ops/groups` (`api/ops.rs`, `Node::control_groups`), read-only, for a
 mdma to find a hot or lagging group and where it sits.
 
 Each control-plane group this node hosts, paged by group id, with `calimero_log::Status` (leader,
-term, indexes, members) and the state size the group last checkpointed here
+term, indexes, members) and the bytes of the group's state rows here
 (`metrics::family_state_bytes_of`). It reads this node's state now, never a read index: a replica
 that lags is what it shows. The series on `/metrics` sum the same groups by family
 ([Observability](/operate/observability/)); this lists them one by one.
