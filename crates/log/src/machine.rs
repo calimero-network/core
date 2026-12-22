@@ -52,7 +52,7 @@ pub struct SnapshotFile {
 pub enum SnapshotData {
     File(SnapshotFile),
     /// The group's record has no file here. Never "no snapshot", which stops a leader's core
-    /// when a follower needs one: the network has the file sealed first ([`Pending::seal`]).
+    /// when a follower needs one: the network has the file sealed first (`Pending::seal`).
     Pending(Pending),
 }
 
