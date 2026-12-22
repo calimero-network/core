@@ -11,6 +11,20 @@ N, L = "crates/node/src/", "crates/log/src/"
 ANY_FILE = """|| std::fs::read_dir(&at).into_iter().flatten().flatten().any(|e| e.file_name().to_string_lossy()
     .split('.').next().and_then(|i| i.parse::<u64>().ok()).is_some_and(|i| i >= applied))"""
 CASES = {
+    "followers-3": (
+        [NODE + "--lib --test it -- last_written recovery_disk backup restore an_idle_apps_old_segments seal_wait",
+         "cargo clippy -p calimero-node --all-targets --all-features -- -D warnings"],
+        [
+            ("the file just written may go", N + "recovery_disk.rs", r"files\.retain\(\|path\| Some\(path\.as_path\(\)\) != written\);", "",
+             NODE + "--lib -- from_the_future"),
+            ("a replaced state stays noted", N + "node/restore.rs", r"(?s)self\.backups_written\s*\.forget\(&dir\.join\(crate::backup::SYSTEM\)\);", "let _ = dir;",
+             NODE + "--test it -- a_cluster_comes_back_from_its_recovery"),
+            ("another cluster's file counts", N + "node/recovery_disk.rs", r"&& h\.cluster == self\.config\.cluster", "", NODE + "--test it -- only_this_nodes_own"),
+            ("another node's file counts", N + "node/recovery_disk.rs", r"&& h\.node == self\.config\.node_id", "", NODE + "--test it -- only_this_nodes_own"),
+            ("a file for the old key counts", N + "node/recovery_disk.rs", r"&& h\.recipient == hex::encode\(to\)", "", NODE + "--test it -- only_this_nodes_own"),
+            ("the group is not compared", N + "last_written.rs", r"w\.group == group\s*&& ", "", NODE + "--lib -- last_written"),
+            ("a new key is not noticed", N + "node/recovery_disk.rs", r"\.join\(hex::encode\(to\)\)", "", NODE + "--test it -- only_this_nodes_own"),
+        ]),
     "followers": (
         [LOG + "--lib --test cluster -- seals:: snapshot_leases",
          NODE + "--lib --test it -- last_written recovery_disk backup restore an_idle_apps_old_segments seal_wait"],
