@@ -658,6 +658,9 @@ impl<M: Machine> StateMachine<M> {
             recorded: VecDeque::new(),
         };
         load(&db, &state, &mut applied)?;
+        if let Some((at, _)) = last_snapshot(&db, group)? {
+            state.flags.reported.store(at, Ordering::Release);
+        }
         let _ = applied_tx.send(applied.applied_index());
         Ok(Self::reopened(
             group,
@@ -980,7 +983,12 @@ impl<M: Machine> StateMachine<M> {
                 SnapshotData::Pending(Pending {
                     state: self.state.clone(),
                     through: record.meta.last_log_id,
-                    build: Box::new(move || sm.build().map(drop)),
+                    build: Box::new(move || {
+                        // Only a leader is asked for one: a new one may not have noted yet
+                        // that it leads, and would throw the file away.
+                        sm.state.flags.led_elsewhere.store(false, Ordering::Release);
+                        sm.build().map(drop)
+                    }),
                 })
             }
         };
@@ -1153,7 +1161,39 @@ impl<M: Machine> StateMachine<M> {
             bytes: Some(bytes),
         };
         let _served = self.keep_snapshot(record, Some(path))?;
+        self.state
+            .flags
+            .reported
+            .store(meta.last_log_id.map_or(0, |l| l.index), Ordering::Release);
         Ok(())
+    }
+
+    /// The snapshot sealed since openraft last heard of one, for a backup or a follower.
+    fn unreported(&self) -> eyre::Result<Option<Snapshot>> {
+        let known = self.state.flags.reported.load(Ordering::Acquire);
+        let newer = |r: &SnapshotRecord| r.meta.last_log_id.is_some_and(|l| l.index > known);
+        Ok(match served(&self.db, self.group)? {
+            Some((record, Some(file))) if newer(&record) => {
+                Some(self.as_snapshot(record, Some(file)))
+            }
+            _ => None,
+        })
+    }
+
+    /// The snapshot openraft asked for. Under a leader elsewhere no one is sent it: its point is
+    /// enough.
+    fn next_snapshot(&mut self) -> eyre::Result<Snapshot> {
+        let next = if self.state.flags.led_elsewhere.load(Ordering::Acquire) {
+            self.record_point()?
+        } else {
+            match self.unreported()? {
+                Some(sealed) => sealed,
+                None => self.build()?,
+            }
+        };
+        let at = next.meta.last_log_id.map_or(0, |l| l.index);
+        self.state.flags.reported.store(at, Ordering::Release);
+        Ok(next)
     }
 }
 
@@ -1230,12 +1270,7 @@ impl<M: Machine> RaftSnapshotBuilder<TypeConfig> for Builder<M> {
         let mut inner = self.inner.clone();
         let _turn = Arc::clone(&inner.state.flags.sealing).lock_owned().await;
         let (built, inner) = off_workers(move || {
-            // Under a leader elsewhere no one is sent this snapshot: its point is enough.
-            let built = if inner.state.flags.led_elsewhere.load(Ordering::Acquire) {
-                inner.record_point()
-            } else {
-                inner.build()
-            };
+            let built = inner.next_snapshot();
             Ok((built.map_err(io), inner))
         })
         .await?;
@@ -1492,7 +1527,12 @@ fn served(
 /// Note whether another node leads the group, for [`StateMachine::keep_snapshot`]; the file kept
 /// until then goes with its last reader, and the record stays.
 pub(crate) fn follow_leader(state: &GroupState, elsewhere: bool) -> eyre::Result<()> {
-    let _held = state.lock_snapshot_record();
+    let _held = match state.flags.snapshot_record.try_lock() {
+        // An install or a build holds it: at the next check.
+        Err(std::sync::TryLockError::WouldBlock) => return Ok(()),
+        Err(std::sync::TryLockError::Poisoned(held)) => held.into_inner(),
+        Ok(held) => held,
+    };
     if elsewhere {
         if let Some(r) = state
             .db
