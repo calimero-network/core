@@ -305,10 +305,13 @@ class QuoteVerifierTest {
     ) = """{"mrtd":"$mrtd","rtmr0":"$rtmr0"}"""
 
     /** The trust options for a release whose profile publishes [firmware] (raw JSON), or none when null. */
-    private fun trustWith(firmware: String?): TrustedImages {
+    private fun trustWith(
+        firmware: String?,
+        singles: String = """"mrtd":"${IMAGE.mrtd}","rtmr0":"${IMAGE.rtmr0}",""",
+    ): TrustedImages {
         val extra = firmware?.let { ""","allowed_firmware":$it""" }.orEmpty()
         val json =
-            """{"role":"node","tag":"2.3.78","profiles":{"locked-read-only":{"mrtd":"${IMAGE.mrtd}","rtmr0":"${IMAGE.rtmr0}",""" +
+            """{"role":"node","tag":"2.3.78","profiles":{"locked-read-only":{$singles""" +
                 """"rtmr1":"${IMAGE.rtmr1}","rtmr2":"${IMAGE.rtmr2}","rtmr3":"${IMAGE.rtmr3}"$extra}}}"""
         return trustedMeasurementsFromReleases(listOf(PublishedMrtds.fromJson(Json.parseToJsonElement(json))), "locked-read-only")
     }
@@ -331,6 +334,22 @@ class QuoteVerifierTest {
     @Test
     fun `keeps the legacy measurement when no pairs are published`() {
         assertEquals(listOf(IMAGE), trustWith(null).allowedMeasurements)
+    }
+
+    @Test
+    fun `reads a profile that publishes pairs without a single mrtd and rtmr0`() {
+        val listed = "[${pair(h("a1"), h("b1"))},${pair(h("a2"), h("b2"))}]"
+        for (singles in listOf("", """"mrtd":null,"rtmr0":null,""", """"mrtd":"${IMAGE.mrtd}",""")) {
+            assertEquals(listOf(h("a1"), h("a2")), trustWith(listed, singles).allowedMeasurements.map { it.mrtd })
+        }
+        val json = """{"profiles":{"p":{"allowed_firmware":$listed,"rtmr1":"1","rtmr2":"2","rtmr3":"3"}}}"""
+        val profile = PublishedMrtds.fromJson(Json.parseToJsonElement(json)).profiles.getValue("p")
+        assertEquals(h("a1") to h("b1"), profile.mrtd to profile.rtmr0)
+        for (bad in listOf("null", "[]", "[${pair(h("aa"), "abcd")}]")) {
+            assertRefuses("allowed_firmware") { trustWith(bad, "") }
+        }
+        assertRefuses("has no profile") { trustWith(null, "") }
+        assertRefuses("has no profile") { trustWith(listed, """"mrtd":7,""") }
     }
 
     @Test

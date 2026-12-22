@@ -484,7 +484,7 @@ data class PublishedProfile(
     val rtmr3: String,
     /** The TCB statuses the release accepts for it, in any case; `uptodate` and `outofdate` when absent. */
     val allowedTcbStatuses: List<String>? = null,
-    /** `(mrtd, rtmr0)` pairs. When present they replace [mrtd] and [rtmr0]; null is absent. */
+    /** `(mrtd, rtmr0)` pairs, replacing [mrtd] and [rtmr0]; null is absent. A file may omit those two: they then hold the first pair's. */
     val allowedFirmware: List<FirmwarePair>? = null,
 )
 
@@ -504,13 +504,24 @@ data class PublishedMrtds(
             val profiles = LinkedHashMap<String, PublishedProfile>()
             (o["profiles"] as? JsonObject)?.forEach { (name, value) ->
                 val p = value as? JsonObject ?: return@forEach
-                val registers = listOf("mrtd", "rtmr0", "rtmr1", "rtmr2", "rtmr3").map { p.string(it) }
+                val firmware = if ("allowed_firmware" in p) firmwarePairsFromJson(p.getValue("allowed_firmware")) else null
+
+                // Pairs replace mrtd and rtmr0, so a file may omit them; a bad list is refused, not skipped.
+                fun replaced(
+                    key: String,
+                    fromPair: (FirmwarePair) -> String,
+                ): String? {
+                    val absent = p[key].let { it == null || it is JsonNull }
+                    return p.string(key) ?: firmware?.takeIf { absent }?.let { fromPair(firmwarePairs(it, "The release's").first()) }
+                }
+                val registers =
+                    listOf(replaced("mrtd") { it.mrtd }, replaced("rtmr0") { it.rtmr0 }) +
+                        listOf("rtmr1", "rtmr2", "rtmr3").map { p.string(it) }
                 if (registers.any { it == null }) return@forEach
                 val statuses =
                     (p["allowed_tcb_statuses"] as? JsonArray)?.map {
                         (it as? JsonPrimitive)?.takeIf { s -> s.isString }?.content ?: refuse("The release's allowed_tcb_statuses holds a non-string")
                     }
-                val firmware = if ("allowed_firmware" in p) firmwarePairsFromJson(p.getValue("allowed_firmware")) else null
                 profiles[name] = PublishedProfile(registers[0]!!, registers[1]!!, registers[2]!!, registers[3]!!, registers[4]!!, statuses, firmware)
             }
             return PublishedMrtds(o.string("role"), o.string("tag"), profiles)
