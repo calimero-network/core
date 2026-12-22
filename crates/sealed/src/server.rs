@@ -411,6 +411,17 @@ impl SealedTransport {
             .store(sessions.len() as u64, Ordering::Relaxed);
     }
 
+    /// Which envelope endpoint `path` names, for a caller outside this crate that times or
+    /// counts envelopes apart from plain requests (the node's metrics): `"handshake"`,
+    /// `"exchange"`, or `None` for a plain request.
+    #[must_use]
+    pub fn envelope(&self, path: &str) -> Option<&'static str> {
+        self.route(path).map(|(endpoint, _)| match endpoint {
+            Endpoint::Handshake => "handshake",
+            Endpoint::Exchange => "exchange",
+        })
+    }
+
     /// Which envelope endpoint `path` names, and the mount it names it under.
     fn route(&self, path: &str) -> Option<(Endpoint, &str)> {
         self.mounts.iter().find_map(|mount| {

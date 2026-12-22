@@ -255,6 +255,18 @@ async fn a_client_does_not_fall_back_to_the_v2_paths() {
     assert_eq!(*record.lock().unwrap(), [seen("/sealed/handshake", 404)]);
 }
 
+/// `envelope` names the two envelope paths and nothing else, so the node's metrics time
+/// sealed exchanges and handshakes apart from plain requests.
+#[tokio::test]
+async fn envelope_names_the_handshake_and_the_exchange_only() {
+    let (_url, transport, _h) = serve(SealedOptions::default()).await;
+    assert_eq!(transport.envelope("/sealed/handshake"), Some("handshake"));
+    assert_eq!(transport.envelope("/sealed"), Some("exchange"));
+    for plain in ["/sealed/v2", "/sealed/v2/handshake", "/apps", "/"] {
+        assert_eq!(transport.envelope(plain), None, "{plain}");
+    }
+}
+
 /// The envelope serves only `/sealed/handshake` and `/sealed`: the v2 paths of
 /// 1.0.0-rc.29 and earlier pass by it to the router like any other path, and a
 /// node that seals everything refuses them as unsealed requests.
