@@ -383,7 +383,7 @@ private let maxFirmwarePairs = 32
 
 /// A present pair list, normalised. Empty, over the limit or malformed is an
 /// error, never a fallback to the legacy fields.
-private func firmwarePairs(_ list: [FirmwarePair], _ name: String) throws -> [(mrtd: String, rtmr0: String)] {
+func firmwarePairs(_ list: [FirmwarePair], _ name: String) throws -> [(mrtd: String, rtmr0: String)] {
     guard (1...maxFirmwarePairs).contains(list.count) else {
         throw TeeTrustError("\(name) allowed_firmware must hold 1 to \(maxFirmwarePairs) pairs")
     }
