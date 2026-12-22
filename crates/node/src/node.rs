@@ -2036,7 +2036,7 @@ impl Node {
 
     /// [`Node::org_fresh`] with a read-index lease of `lease` (zero: a round begun after the
     /// call).
-    async fn org_fresh_with(&self, org: &str, lease: Duration) -> bool {
+    pub(crate) async fn org_fresh_with(&self, org: &str, lease: Duration) -> bool {
         if !self.sys(|s| s.tenant_groups.contains_key(org)) {
             return true;
         }
@@ -7747,6 +7747,15 @@ fn with_session(cmd: SystemCmd, k: u32) -> SystemCmd {
         other => other,
     }
 }
+
+/// `merod`'s read-index lease for access checks when none is set
+/// (`--sys-read-lease-ms`): a revocation may lag at most this long on a replica
+/// that has not applied it, while a refusal is always judged again on a round of
+/// its own, so a grant or a new key is never delayed by it. Measured, it takes a
+/// read's node CPU from about 3.2 ms to 0.64 ms on a quiet 3-node app; 50 ms gave
+/// all of that gain in Confidential Docs' benchmarks
+/// ([Access is judged fresh](https://calimero-network.github.io/core/protocol/reads/#access-is-judged-fresh)).
+pub const DEFAULT_SYS_READ_LEASE: Duration = Duration::from_millis(50);
 
 /// The longest access-check lease a node takes (`Config::sys_read_lease`): the shortest
 /// election timeout. Within the lease a revocation may lag on a node that has not applied it;
