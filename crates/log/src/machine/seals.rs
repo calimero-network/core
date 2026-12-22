@@ -16,6 +16,9 @@ use crate::network::{BoxFuture, Connection, RpcRequest, RpcResponse, Transport};
 use crate::testing::{build_waiting, hold_build, release_build, BuildPoint};
 use crate::types::{NodeId, Vote};
 
+/// A follower's answer, until it is asked.
+type Answer = Arc<Mutex<Option<Result<RpcResponse, String>>>>;
+
 struct Nothing;
 
 impl Machine for Nothing {
@@ -28,8 +31,8 @@ impl Machine for Nothing {
     }
 }
 
-/// A follower that answers every message alike, once.
-struct Answers(Mutex<Option<Result<RpcResponse, String>>>);
+/// A follower that is asked once.
+struct Answers(Answer);
 
 impl Transport for Answers {
     fn send(
@@ -62,8 +65,15 @@ async fn send(
     sm: &mut StateMachine<Nothing>,
     answer: Result<RpcResponse, String>,
 ) -> Result<Vote, StreamingError<TypeConfig>> {
+    send_to(sm, Arc::new(Mutex::new(Some(answer)))).await
+}
+
+async fn send_to(
+    sm: &mut StateMachine<Nothing>,
+    answer: Answer,
+) -> Result<Vote, StreamingError<TypeConfig>> {
     let snapshot = sm.get_current_snapshot().await.unwrap().unwrap();
-    let mut to = Connection::to(Arc::new(Answers(Mutex::new(Some(answer)))));
+    let mut to = Connection::to(Arc::new(Answers(answer)));
     let never = std::future::pending::<ReplicationClosed>();
     let option = RPCOption::new(Duration::from_secs(5));
     to.full_snapshot(Vote::new(1, 1), snapshot, never, option)
@@ -109,6 +119,70 @@ async fn a_seal_that_fails_backs_off_and_leaves_no_file() {
         "{failed:?}"
     );
     assert_eq!(files(dir.path()), 0);
+}
+
+/// A full disk, say: every try is a whole build that fails.
+#[tokio::test(start_paused = true)]
+async fn failed_seals_are_tried_ever_less_often_until_one_succeeds() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(dir.path(), &[3; 32]).unwrap();
+    let mut sm = without_file(&db, 1).await;
+    let follows = || Arc::new(Mutex::new(Some(Ok(RpcResponse::Append(Ok(None))))));
+    let step = Duration::from_millis(200);
+    sm.state.flags.removed.store(true, Ordering::Release);
+    let mut tries = 0;
+    for _ in 0..300 {
+        let answer = follows();
+        let failed = send_to(&mut sm, Arc::clone(&answer)).await;
+        assert!(matches!(failed, Err(StreamingError::Unreachable(_))));
+        tries += u32::from(answer.lock().unwrap().is_none());
+        tokio::time::advance(step).await;
+    }
+    // Within a minute: at 0, 1, 3, 7, 15 and 31 s.
+    assert_eq!(tries, 6);
+
+    sm.state.flags.removed.store(false, Ordering::Release);
+    tokio::time::advance(Duration::from_secs(60)).await;
+    let sealed = send_to(&mut sm, follows()).await;
+    assert!(matches!(sealed, Err(StreamingError::Timeout(_))));
+    assert!(!sm.state.flags.seal_retry.waits());
+    assert_eq!(files(dir.path()), 1);
+}
+
+/// A backup's build, or the cadence's, waits for no other group.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_build_does_not_wait_behind_the_seals_of_other_groups() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(dir.path(), &[3; 32]).unwrap();
+    let busy = 1..=MAX_SEALS as GroupId;
+    let last = MAX_SEALS as GroupId + 1;
+    let mut seals = Vec::new();
+    let mut machines = Vec::new();
+    for group in 1..=last {
+        let mut sm = without_file(&db, group).await;
+        if busy.contains(&group) {
+            hold_build(dir.path(), group, BuildPoint::Read);
+        }
+        let snapshot = sm.get_current_snapshot().await.unwrap().unwrap();
+        let SnapshotData::Pending(pending) = snapshot.snapshot else {
+            panic!("the file is gone");
+        };
+        seals.push(tokio::spawn(pending.seal()));
+        while busy.contains(&group) && !build_waiting(dir.path(), group) {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        machines.push(sm);
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut builder = machines.pop().unwrap().get_snapshot_builder().await;
+    let built = tokio::time::timeout(Duration::from_secs(2), builder.build_snapshot()).await;
+    for group in busy {
+        release_build(dir.path(), group);
+    }
+    assert!(built.is_ok(), "the build waited");
+    for seal in seals {
+        seal.await.unwrap().unwrap();
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

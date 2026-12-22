@@ -80,6 +80,8 @@ struct Net {
     snapshots: Mutex<Vec<(NodeId, String)>>,
     /// Nodes whose snapshots stop after the first piece until they are taken out.
     paused: Mutex<BTreeSet<NodeId>>,
+    /// How long each piece of a snapshot takes, in milliseconds.
+    piece_ms: std::sync::atomic::AtomicU64,
 }
 
 struct Wire(Arc<Net>, NodeId);
@@ -104,6 +106,10 @@ impl Transport for Wire {
             _ => None,
         };
         Box::pin(async move {
+            if piece.is_some() {
+                let ms = net.piece_ms.load(std::sync::atomic::Ordering::Relaxed);
+                tokio::time::sleep(Duration::from_millis(ms)).await;
+            }
             match piece {
                 Some((id, 0)) => net.snapshots.lock().unwrap().push((target, id)),
                 Some(_) => {
@@ -2575,7 +2581,7 @@ mod snapshot_leases {
         g.purge_log_through(last, Duration::from_secs(5))
             .await
             .unwrap();
-        assert_eq!(files(&c.dir(leader)).len(), 1);
+        wait_for("one file", || files(&c.dir(leader)).len() == 1).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2732,5 +2738,47 @@ mod snapshot_leases {
         assert_eq!(opened, Vec::<String>::new());
         let _go = c.net.paused.lock().unwrap().remove(&lagging);
         assert!(g.wait_applied(last, Duration::from_secs(20)).await);
+    }
+
+    /// Entries, snapshots and log cuts go on while a new node is sent a file, which is replaced
+    /// several times over before it has arrived: the node still gets there.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_node_catches_up_while_entries_and_log_cuts_go_on() {
+        let mut c = DiskCluster::new(3).await;
+        let value = "v".repeat(256 * 1024);
+        for i in 0..12 {
+            let _index = c.put(&format!("k{i}"), &format!("{i}{value}")).await;
+        }
+        for i in 0..130 {
+            let _index = c.put("n", &format!("{i}")).await;
+        }
+        let leader = c.leader().await;
+        let purged = |c: &DiskCluster| {
+            let metrics = c.groups[&leader].raft().metrics();
+            let purged = metrics.borrow_watched().purged;
+            purged.map_or(0, |l| l.index)
+        };
+        wait_for("a log cut", || purged(&c) > 0).await;
+        let cut = purged(&c);
+        c.net
+            .piece_ms
+            .store(150, std::sync::atomic::Ordering::Relaxed);
+        let adding = c.join(leader, 4).await;
+        let since = std::time::Instant::now();
+        let mut i = 0;
+        while !adding.is_finished() && since.elapsed() < Duration::from_secs(15) {
+            let _index = c.put("n", &format!("during {i}")).await;
+            i += 1;
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(adding.is_finished(), "never caught up in {i} entries");
+        adding.await.unwrap().unwrap();
+        let last = c.put("n", "last").await;
+        assert!(
+            c.groups[&4]
+                .wait_applied(last, Duration::from_secs(10))
+                .await
+        );
+        assert!(purged(&c) > cut, "the log was cut meanwhile");
     }
 }

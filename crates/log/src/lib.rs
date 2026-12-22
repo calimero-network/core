@@ -1985,10 +1985,14 @@ impl<M: Machine> RpcTarget for Group<M> {
             return Box::pin(std::future::ready(()));
         };
         let (at, bytes) = last.unwrap_or_default();
+        let raft = self.raft();
+        // openraft cuts the log only up to a snapshot it knows of, and a seal for a follower
+        // moves the record alone.
+        let known = raft.metrics().borrow_watched().snapshot;
+        let at = at.min(known.map_or(0, |l| l.index));
         if !snapshot_due(status.applied, at, bytes, every, scale) {
             return Box::pin(std::future::ready(()));
         }
-        let raft = self.raft();
         Box::pin(async move {
             // openraft serializes builds and ignores a trigger while one runs,
             // so a few extra triggers before a build records its file are no-ops.
