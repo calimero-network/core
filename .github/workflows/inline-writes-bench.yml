@@ -54,11 +54,36 @@ jobs:
           path: ${{ runner.temp }}/bin/
           retention-days: 3
 
+  # A debug build of the bench, run briefly: a broken bench shows before the release builds end.
+  smoke:
+    name: Smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust CI
+        uses: ./.github/actions/setup-rust-ci
+        with:
+          shared-key: ci-checks
+          save-if: false
+          targets: wasm32-wasip2
+
+      - name: Run the new kinds of load
+        run: |
+          set -euo pipefail
+          run() { cargo bench --profile dev -p calimero-node --bench request_latency -- --sys-read-lease-ms 50 "$@"; }
+          run --read-load --secs 1
+          run --metrics-load --apps 120 --n 5 --secs 2
+
   measure:
     name: Machine ${{ matrix.machine }}
-    needs: build
+    needs: [build, smoke]
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix:

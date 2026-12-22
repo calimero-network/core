@@ -15,7 +15,7 @@
 //!   each calling `set` back to back for `--secs` (default 5) on the leader.
 //!
 //! ```text
-//! cargo bench -p calimero-node --bench request_latency -- [--nodes 3] [--n 300] \
+//! cargo bench -p calimero-node --bench request_latency -- [--read-load | --metrics-load --apps 1000 | --follower-load] [--nodes 3] [--n 300] \
 //!     [--sys-read-lease-ms 0] [--clients 1,4,16] [--secs 5] [--urls URL,URL,...] [--allow-mock] \
 //!     [--out FILE.json]
 //! ```
@@ -25,11 +25,13 @@
     reason = "a bench's panic is its report; clippy.toml exempts #[test] fns, not their helpers"
 )]
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use calimero_client::types::ViewsRequestConsistency;
-use calimero_client::{Client, Policy};
+use calimero_client::{Client, Policy, Session};
 use calimero_identity::testing::SoftAuthenticator;
+use futures_util::StreamExt as _;
 use serde_json::{json, Value};
 
 #[path = "../tests/harness/cluster.rs"]
@@ -39,7 +41,41 @@ use serde_json::{json, Value};
 )]
 mod harness;
 
-use harness::{kv_wasm, typed, Cluster, ORIGIN};
+use harness::{kv_wasm, signed_up, typed, Cluster, ORIGIN};
+
+const CLIENT_THREADS: &str = "bench-client"; // at most 15 bytes, as the kernel keeps them
+const APPS_PER_OWNER: usize = 100; // `Quotas::max_apps_per_account`
+const SCRAPE_EVERY: Duration = Duration::from_secs(15);
+
+fn process_cpu() -> f64 {
+    // SAFETY: getrusage writes only the struct it is handed.
+    let mut u: libc::rusage = unsafe { std::mem::zeroed() };
+    // SAFETY: as above.
+    let _ = unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut u) };
+    let t = |v: libc::timeval| v.tv_sec as f64 + v.tv_usec as f64 / 1e6;
+    t(u.ru_utime) + t(u.ru_stime)
+}
+
+/// CPU seconds of the threads named [`CLIENT_THREADS`].
+fn client_cpu() -> f64 {
+    let Ok(tasks) = std::fs::read_dir("/proc/self/task") else {
+        return 0.0;
+    };
+    let nanos = |t: std::fs::DirEntry| -> Option<u64> {
+        let name = std::fs::read_to_string(t.path().join("comm")).ok()?;
+        if !name.starts_with(CLIENT_THREADS) {
+            return None;
+        }
+        let stat = std::fs::read_to_string(t.path().join("schedstat")).ok()?;
+        stat.split_whitespace().next()?.parse().ok()
+    };
+    tasks.flatten().filter_map(nanos).sum::<u64>() as f64 / 1e9
+}
+
+/// CPU seconds so far of everything but the clients on threads of their own.
+fn node_cpu() -> f64 {
+    process_cpu() - client_cpu()
+}
 
 fn pct(sorted: &[Duration], p: f64) -> f64 {
     if sorted.is_empty() {
@@ -94,28 +130,51 @@ async fn set(c: &Client, app: &str, key: String) -> bool {
         .is_ok()
 }
 
-/// Writers calling `set` back to back, one per client, until stopped.
+/// What each client of a [`Load`] repeats.
+#[derive(Clone)]
+enum Op {
+    Set,
+    Get(ViewsRequestConsistency),
+}
+
+impl Op {
+    async fn run(&self, c: &Client, app: &str, key: String) -> bool {
+        match self {
+            Self::Set => set(c, app, key).await,
+            Self::Get(consistency) => {
+                let args = json!({ "key": "k" });
+                (c.apps())
+                    .view(app, "get", Some(args), Some(consistency.clone()), None)
+                    .await
+                    .is_ok()
+            }
+        }
+    }
+}
+
+/// Clients repeating one request back to back until stopped.
 struct Load {
-    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
     workers: Vec<tokio::task::JoinHandle<(Vec<Duration>, usize)>>,
     started: Instant,
+    cpu: f64,
 }
 
 impl Load {
-    fn start(clients: Vec<Client>, app: &str) -> Self {
-        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let started = Instant::now();
+    fn start(clients: Vec<Client>, app: &str, op: &Op) -> Self {
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (started, cpu) = (Instant::now(), node_cpu());
         let workers = clients
             .into_iter()
             .enumerate()
             .map(|(w, c)| {
-                let (app, stop) = (app.to_owned(), std::sync::Arc::clone(&stop));
+                let (app, stop, op) = (app.to_owned(), Arc::clone(&stop), op.clone());
                 tokio::spawn(async move {
                     let (mut times, mut errors, mut i) = (Vec::new(), 0, 0_u64);
                     while !stop.load(std::sync::atomic::Ordering::Relaxed) {
                         i += 1;
                         let t = Instant::now();
-                        if set(&c, &app, format!("w{w}-{}", i % 64)).await {
+                        if op.run(&c, &app, format!("w{w}-{}", i % 64)).await {
                             times.push(t.elapsed());
                         } else {
                             errors += 1;
@@ -129,12 +188,14 @@ impl Load {
             stop,
             workers,
             started,
+            cpu,
         }
     }
 
     async fn stop(self) -> Value {
         self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
         let measured = self.started.elapsed().as_secs_f64();
+        let cpu = node_cpu() - self.cpu;
         let writers = self.workers.len();
         let (mut all, mut errors) = (Vec::new(), 0);
         for w in self.workers {
@@ -149,9 +210,182 @@ impl Load {
             "callsPerSecond": all.len() as f64 / measured,
             "p50Ms": pct(&all, 0.5),
             "p99Ms": pct(&all, 0.99),
+            "cpuUsPerCall": cpu * 1e6 / all.len().max(1) as f64,
             "errors": errors,
         })
     }
+}
+
+/// `n` clients of `session` on the node at `url`, each with its sealed channel open.
+async fn connected(url: &str, session: &Session, n: usize) -> Vec<Client> {
+    let policy = Policy {
+        allow_mock: true,
+        ..Policy::default()
+    };
+    let mut clients = Vec::new();
+    for _ in 0..n {
+        let c = Client::connect(url, policy.clone()).unwrap();
+        c.use_session(session.clone()).await;
+        let _me = c.auth().me().await.unwrap();
+        clients.push(c);
+    }
+    clients
+}
+
+/// Stale, then strong reads of one key on the node at `url`, from 1, 16 and 64 clients.
+async fn read_load(url: String, session: Session, app: String, secs: Duration) -> Vec<Value> {
+    let mut rows = Vec::new();
+    for (kind, consistency) in [
+        ("stale", ViewsRequestConsistency::Stale),
+        ("strong", ViewsRequestConsistency::Strong),
+    ] {
+        for n in [1, 16, 64] {
+            let clients = connected(&url, &session, n).await;
+            let load = Load::start(clients, &app, &Op::Get(consistency.clone()));
+            tokio::time::sleep(secs).await;
+            let mut row = load.stop().await;
+            row["kind"] = json!(kind);
+            rows.push(row);
+        }
+    }
+    rows
+}
+
+/// `n` runs of `f`, one after another: their latency, and the nodes' CPU a run took beyond
+/// what they use when idle.
+async fn costed<F, Fut>(name: &str, n: usize, mut f: F) -> Value
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    let (at, cpu) = (Instant::now(), node_cpu());
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let idle = (node_cpu() - cpu) / at.elapsed().as_secs_f64();
+    for _ in 0..3 {
+        assert!(f().await, "{name}");
+    }
+    let (at, cpu) = (Instant::now(), node_cpu());
+    let (mut times, mut errors) = (Vec::new(), 0);
+    for _ in 0..n {
+        let t = Instant::now();
+        if f().await {
+            times.push(t.elapsed());
+        } else {
+            errors += 1;
+        }
+    }
+    let spent = node_cpu() - cpu - idle * at.elapsed().as_secs_f64();
+    times.sort();
+    json!({
+        "kind": name,
+        "p50Ms": pct(&times, 0.5),
+        "p99Ms": pct(&times, 0.99),
+        "cpuMs": spent * 1e3 / n as f64,
+        "idleCores": idle,
+        "errors": errors,
+    })
+}
+
+async fn scrape(http: &reqwest::Client, url: &str) -> Option<usize> {
+    let answer = http.get(url).send().await.ok()?.error_for_status().ok()?;
+    Some(answer.bytes().await.ok()?.len())
+}
+
+/// Apps beside the first until the cluster has `apps`, each with one key written.
+async fn more_apps(c: &Cluster, apps: usize) {
+    for (o, n) in (1..apps)
+        .collect::<Vec<_>>()
+        .chunks(APPS_PER_OWNER)
+        .map(<[usize]>::len)
+        .enumerate()
+    {
+        let (owner, _pk) = signed_up(c, 0, &format!("owner{o}")).await;
+        let bundle = owner.packages().bundle_put(kv_wasm()).await.unwrap().hash;
+        futures_util::stream::iter(0..n)
+            .for_each_concurrent(8, |i| {
+                let body = json!({ "name": format!("kv{i}"), "bundle": bundle });
+                let owner = &owner;
+                async move {
+                    let app = owner.apps().create(typed(body)).await.unwrap().app_id;
+                    assert!(set(owner, &app, "k".to_owned()).await, "app {i} of {o}");
+                }
+            })
+            .await;
+    }
+}
+
+/// What a scrape and a usage sample cost with `apps` apps, then 16 writers with no scrape and
+/// with one every [`SCRAPE_EVERY`].
+async fn metrics_load(
+    node: Arc<calimero_node::Node>,
+    metrics: String,
+    api: String,
+    session: Session,
+    app: String,
+    (scrapes, secs): (usize, Duration),
+) -> Value {
+    let sample = || {
+        let node = Arc::clone(&node);
+        async move {
+            tokio::task::spawn_blocking(move || {
+                // On a thread of the clients' runtime, so its CPU is reported apart.
+                let (at, cpu) = (Instant::now(), client_cpu());
+                node.sample_usage();
+                (at.elapsed(), client_cpu() - cpu)
+            })
+            .await
+            .unwrap()
+        }
+    };
+    let http = reqwest::Client::new();
+    let _first = sample().await;
+    let bytes = scrape(&http, &metrics).await.unwrap();
+    let scraped = costed("scrape", scrapes, || async {
+        scrape(&http, &metrics).await.is_some()
+    })
+    .await;
+    let (mut times, mut cpu) = (Vec::new(), 0.0);
+    for _ in 0..10 {
+        let (took, spent) = sample().await;
+        times.push(took);
+        cpu += spent;
+    }
+    times.sort();
+    let mut writes = Vec::new();
+    for scraping in [false, true] {
+        let clients = connected(&api, &session, 16).await;
+        let load = Load::start(clients, &app, &Op::Set);
+        let end = Instant::now() + secs;
+        while Instant::now() < end {
+            if scraping {
+                assert!(scrape(&http, &metrics).await.is_some());
+            }
+            let next = (Instant::now() + SCRAPE_EVERY).min(end);
+            tokio::time::sleep_until(next.into()).await;
+        }
+        let mut row = load.stop().await;
+        row["scraping"] = json!(scraping);
+        writes.push(row);
+    }
+    json!({
+        "bytes": bytes,
+        "scrape": scraped,
+        "sample": {
+            "p50Ms": pct(&times, 0.5),
+            "p99Ms": pct(&times, 0.99),
+            "cpuMs": cpu * 1e3 / times.len() as f64,
+            "errors": 0,
+        },
+        "writes": writes,
+    })
+}
+
+fn finish(arg: Option<String>, report: &Value) -> ! {
+    println!("{report:#}");
+    if let Some(out) = arg {
+        std::fs::write(&out, serde_json::to_vec_pretty(report).unwrap()).unwrap();
+    }
+    std::process::exit(0);
 }
 
 #[tokio::main(flavor = "multi_thread")]
@@ -169,6 +403,7 @@ async fn main() {
     let urls: Vec<String> = arg("--urls")
         .map(|u| u.split(',').map(str::to_owned).collect())
         .unwrap_or_default();
+    let metrics = args.iter().any(|a| a == "--metrics-load");
     let local = if urls.is_empty() {
         Some(
             Cluster::start_with(nodes, |cfg| {
@@ -176,6 +411,9 @@ async fn main() {
                 cfg.raft = calimero_log::Config::default();
                 cfg.refresh_rotate_after = calimero_node::api::REFRESH_ROTATE_AFTER;
                 cfg.sys_read_lease = lease;
+                if metrics {
+                    cfg.metrics_listen = Some("127.0.0.1:0".parse().unwrap());
+                }
             })
             .await,
         )
@@ -250,6 +488,36 @@ async fn main() {
         leader + 1,
         follower + 1
     );
+    let reads = args.iter().any(|a| a == "--read-load");
+    if reads || metrics {
+        let secs = Duration::from_secs(arg("--secs").map_or(15, |s| s.parse().unwrap()));
+        let c = local.as_ref().expect("a cluster in this process");
+        let clients = tokio::runtime::Builder::new_multi_thread()
+            .thread_name(CLIENT_THREADS)
+            // An ended thread's CPU would count as the nodes'.
+            .thread_keep_alive(Duration::from_secs(3600))
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut report = json!({ "sysReadLeaseMs": lease.as_millis() as u64 });
+        let url = urls[leader].clone();
+        if reads {
+            let load = read_load(url, session, app.clone(), secs);
+            report["reads"] = json!(clients.spawn(load).await.unwrap());
+        } else {
+            let apps: usize = arg("--apps").map_or(1, |s| s.parse().unwrap());
+            more_apps(c, apps).await;
+            tokio::time::sleep(Duration::from_secs(10)).await; // idle groups go quiet
+            let running = c.nodes[leader].as_ref().unwrap();
+            let at = format!("http://{}/metrics", running.metrics_addr.unwrap());
+            let node = Arc::clone(&running.node);
+            let load = metrics_load(node, at, url, session, app.clone(), (n, secs));
+            report["metrics"] = clients.spawn(load).await.unwrap();
+            report["apps"] = json!(apps);
+        }
+        assert_eq!(c.app_leader(&app), Some(leader), "the leader moved");
+        finish(arg("--out"), &report);
+    }
     if args.iter().any(|a| a == "--follower-load") {
         let secs = Duration::from_secs(arg("--secs").map_or(15, |s| s.parse().unwrap()));
         let beside: usize = arg("--beside").map_or(1500, |s| s.parse().unwrap());
@@ -271,7 +539,7 @@ async fn main() {
         for _ in 0..16 {
             on_leader.push(at(leader).await);
         }
-        let load = Load::start(on_leader, &app);
+        let load = Load::start(on_leader, &app, &Op::Set);
         tokio::time::sleep(Duration::from_secs(2)).await;
         let quiet = timed(
             "call (follower), 16 writers on the leader",
@@ -288,7 +556,7 @@ async fn main() {
             for w in 0..writers {
                 clients.push(at(followers[w % 2]).await);
             }
-            let load = Load::start(clients, &app);
+            let load = Load::start(clients, &app, &Op::Set);
             tokio::time::sleep(secs).await;
             spread.push(load.stop().await);
             leads("writers on the followers");
@@ -302,11 +570,7 @@ async fn main() {
             "besideWriters": busy,
             "followerWrites": spread,
         });
-        println!("{report:#}");
-        if let Some(out) = arg("--out") {
-            std::fs::write(&out, serde_json::to_vec_pretty(&report).unwrap()).unwrap();
-        }
-        std::process::exit(0);
+        finish(arg("--out"), &report);
     }
     println!("| request | p50 ms | p90 ms | p99 ms | errors |");
     println!("|---|---|---|---|---|");

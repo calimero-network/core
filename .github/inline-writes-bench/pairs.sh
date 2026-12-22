@@ -7,10 +7,16 @@ bin=$1 out=$2
 declare -A full=(
   [writes]="--n 300 --clients 1,16,64 --secs 15"
   [followers]="--follower-load --n 2000 --beside 1500 --secs 15"
+  [reads]="--read-load --secs 10"
+  [metrics1]="--metrics-load --apps 1 --n 200 --secs 45"
+  [metrics1000]="--metrics-load --apps 1000 --n 100 --secs 45"
 )
 declare -A warm=(
   [writes]="--n 50 --clients 16 --secs 5"
   [followers]="--follower-load --n 100 --beside 200 --secs 3"
+  [reads]="--read-load --secs 2"
+  [metrics1]="--metrics-load --apps 1 --n 10 --secs 3"
+  [metrics1000]="--metrics-load --apps 1000 --n 10 --secs 3"
 )
 cores=/tmp/cores
 keep_crash() { # SIDE NAME CODE

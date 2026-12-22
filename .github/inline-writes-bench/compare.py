@@ -7,9 +7,9 @@ The rules, the same for every comparison and never changed after a result was se
 
 - A machine is discarded when CPU steal averages over 2 % across its measured runs, or over 5 %
   in two or more of them. Fewer than two machines left: inconclusive.
-- Judged: every calls/s and every p99. A figure is worse on a machine when its median over the 5
-  runs is more than 3 % lower (calls/s) or at least 10 % higher (p99), and better when it is at
-  least 5 % higher or 10 % lower, each with at least 4 of the 5 pairs that way.
+- Judged: every calls/s, every p99 and every CPU figure. A figure is worse on a machine when its median over the 5
+  runs is more than 3 % lower (calls/s) or at least 10 % higher (p99, CPU), and better when it is at
+  least 5 % higher (calls/s), 10 % lower (p99) or 5 % lower (CPU), each with at least 4 of the 5 pairs that way.
 - WORSE: worse on at least two machines, or more request errors or crashes on the change than on
   the base on any kept machine. Find the cause before a merge.
 - OPEN: worse on one machine only. Report it with its five pairs.
@@ -44,6 +44,12 @@ def latency(name, r):
     return {f"{name}: p50 ms": r["p50Ms"], f"{name}: p99 ms": r["p99Ms"]}
 
 
+def costed(name, r):
+    if "cpuUsPerCall" in r:
+        return load(name, r) | {f"{name}: CPU us": r["cpuUsPerCall"]}
+    return latency(name, r) | {f"{name}: CPU ms": r["cpuMs"]}
+
+
 def measures(report):
     """Every figure of a report, by name, and its request errors."""
     parts = [(latency, r["kind"], r) for r in report.get("rows", [])]
@@ -54,6 +60,14 @@ def measures(report):
             (latency, "call (follower), nothing else running", report["alone"]),
             (latency, "call (follower) beside a busy leader", report["beside"]),
             (load, "the busy leader's 16 writers", report["besideWriters"]),
+        ]
+    parts += [(costed, f"{r['kind']} reads, {r['writers']} clients", r) for r in report.get("reads", [])]
+    if "metrics" in report:
+        apps, m = f"{report['apps']} apps", report["metrics"]
+        parts += [(costed, f"one {kind}, {apps}", m[kind]) for kind in ("scrape", "sample")]
+        parts += [
+            (load, f"16 writers, {apps}, {'a scrape every 15 s' if w['scraping'] else 'no scrape'}", w)
+            for w in m["writes"]
         ]
     out = {}
     for shape, name, part in parts:
@@ -69,6 +83,8 @@ def change_of(name, row):
         return -1 if row["change"] < -3 and down else 1 if row["change"] >= 5 and up else 0
     if name.endswith("p99 ms"):
         return -1 if row["change"] >= 10 and up else 1 if row["change"] <= -10 and down else 0
+    if name.endswith((": CPU us", ": CPU ms")):
+        return -1 if row["change"] >= 10 and up else 1 if row["change"] <= -5 and down else 0
     return 0
 
 
