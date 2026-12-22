@@ -2023,3 +2023,62 @@ async fn a_stop_ends_a_pass_that_waits_on_a_slow_replica() {
         "the pass ignored the stop"
     );
 }
+
+/// An idle app's segments stay on the recovery disk however old they are, when another app of
+/// its holder is written and the holder's directory is pruned.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_idle_apps_old_segments_stay_on_the_recovery_disk() {
+    use calimero_node::system::{Authority, BackupHolder};
+
+    let c = Cluster::start_with(3, |cfg| {
+        more_fuel(cfg);
+        cfg.governance.app_upgrades = Authority::Operator;
+    })
+    .await;
+    let f = start_with(c).await;
+    let (id, _sha, index) = f.put(1000, 1).await;
+    applied_on(&f, 0, index).await;
+    let bundle = f.node(0).sys(|s| s.apps.records[&f.app].bundle.clone());
+    let other = f.clients[0]
+        .apps()
+        .create(typed(json!({ "name": "other", "bundle": bundle })))
+        .await
+        .map(|a| a.app_id)
+        .unwrap();
+    let ops = f.c.client(0);
+    ops.use_api_key("ops-secret").await;
+    let (_secret, public) = calimero_node::recovery_disk::new_keypair();
+    let _set = ops
+        .ops()
+        .set_backup_key(&hex::encode(public), Some(&common::operator_sign))
+        .await
+        .unwrap();
+
+    let node = f.node(0);
+    let dir = node.config.recovery_dir.clone().unwrap();
+    let at = calimero_node::recovery_disk::holder_dir(&dir, &BackupHolder::Operator);
+    let segment = at.join(format!("seg-{}.{}", f.app, f.segments_of(&id)[0]));
+    for _ in 0..100 {
+        let _pass = node.write_recovery().await.unwrap();
+        if segment.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let days = |n: u64| Duration::from_secs(n * 24 * 3600);
+    let old = std::time::SystemTime::now() - days(30);
+    let file = std::fs::File::options().write(true).open(&segment).unwrap();
+    file.set_modified(old).unwrap();
+
+    let args = json!({ "len": "10", "seed": "2" });
+    let call = f.clients[0]
+        .apps()
+        .call(&other, "putFile", Some(args), None, None, None);
+    let index = call.await.unwrap().index;
+    f.until("the other app's write was not applied", || {
+        f.c.applied_on(0, &other) >= index
+    })
+    .await;
+    assert!(node.write_recovery().await.unwrap().written > 0);
+    assert!(segment.exists(), "the idle app still lists it");
+}
