@@ -194,13 +194,14 @@ def main():
     work = Path(tempfile.mkdtemp(prefix="backups-", dir=os.environ.get("RUNNER_TEMP")))
     c = Cluster(work, cluster="bench")
     c.start()
-    keys = []
+    keys, orgs = [], []
     for n in range(-(-count // APPS_PER_OWNER)):
         home, passkey = work / f"cfg{n}", work / f"passkey{n}.json"
         c.cli(1, "login", "--dev-passkey", str(passkey), "--name", f"owner{n}", "--origin", rv2.ORIGIN, home=home)
+        orgs.append(c.cli(1, "org", "create", f"bench{n}", home=home)["orgId"])
         keys.append(c.cli(1, "account", "api-key", "create", "--label", "bench", "--dev-passkey", str(passkey), home=home)["key"])
     t = time.monotonic()
-    bench("--fill", "--urls", c.url(1), "--api-keys", ",".join(keys), "--apps", count, "--bytes", size,
+    bench("--fill", "--urls", c.url(1), "--api-keys", ",".join(keys), "--orgs", ",".join(orgs), "--apps", count, "--bytes", size,
           "--wasm", A.bin / "kv.wasm", "--out", work / "apps.json")
     print(f"filled {count} apps in {time.monotonic() - t:.0f} s", flush=True)
     apps = json.loads((work / "apps.json").read_text())

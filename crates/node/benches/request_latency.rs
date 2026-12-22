@@ -160,7 +160,7 @@ impl Load {
     }
 }
 
-/// Creates `--apps` apps, the keys of `--api-keys` taking turns, and writes `--bytes` of records
+/// Creates `--apps` apps, the keys of `--api-keys` taking turns, each in its own of `--orgs`, and writes `--bytes` of records
 /// into each, app `i` of kind `i` (one app: every kind in turn). Leaves the app ids in `--out`.
 async fn fill(urls: &[String], policy: &Policy, arg: &dyn Fn(&str) -> Option<String>) {
     let wasm = std::fs::read(arg("--wasm").unwrap()).unwrap();
@@ -171,15 +171,14 @@ async fn fill(urls: &[String], policy: &Policy, arg: &dyn Fn(&str) -> Option<Str
         .collect();
     let apps: usize = arg("--apps").unwrap().parse().unwrap();
     let bytes: usize = arg("--bytes").unwrap().parse().unwrap();
+    let orgs = arg("--orgs").unwrap();
     let mut owners = Vec::new();
-    for key in &keys {
+    for (key, org) in keys.iter().zip(orgs.split(',')) {
         let c = Client::connect(&urls[0], policy.clone()).unwrap();
         c.use_api_key(key).await;
         c.follow_leaders(true);
         let bundle = c.packages().bundle_put(wasm.clone()).await.unwrap().hash;
-        // Made first: apps created at once without one would each bring their own.
-        let org = c.orgs().create("Bench", None, None).await.unwrap().org_id;
-        owners.push((std::sync::Arc::new(c), bundle, org));
+        owners.push((std::sync::Arc::new(c), bundle, org.to_owned()));
     }
     let places = std::sync::Arc::new(tokio::sync::Semaphore::new(8));
     let mut filling = Vec::new();
