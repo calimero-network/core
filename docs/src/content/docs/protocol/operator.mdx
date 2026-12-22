@@ -199,7 +199,10 @@ After creation only the operator moves an app, with `POST
 anything is written:
 
 - a node named twice (`DUPLICATE_REPLICA`), fewer than 3 nodes, or than
-  the cluster's replica nodes where it has fewer (`TOO_FEW`), an unregistered node (`UNKNOWN_NODE`) or a job
+  the cluster's replica nodes where it has fewer (`TOO_FEW`), for an app with a
+  [replica count](/protocol/replication/#how-many-replicas-an-app-has) another
+  number of nodes than that (`WRONG_REPLICA_COUNT`; `count` changes it, signed
+  with the target), an unregistered node (`UNKNOWN_NODE`) or a job
   node (`JOB_NODE`);
 - a node whose attested release is not approved for the app (`403`): a move
   is how data would reach a new image, so it obeys the same approvals as a
@@ -226,7 +229,8 @@ reads before it moves anything:
 ```json
 {
   "fresh": true,
-  "apps":  [{ "app": "…", "group": 7, "replicas": [2, 4, 5] }],
+  "apps":  [{ "app": "…", "group": 7, "replicas": [2, 4, 5] },
+            { "app": "…", "group": 9, "replicas": [2], "replicaCount": 1 }],
   "nodes": [{ "id": 2, "zone": "a", "role": "replica", "release": "2.3.131", "apps": 2 },
             { "id": 6, "zone": "",  "role": "job",     "release": "2.3.131", "apps": 0 }],
   "clusterVersion": "…"

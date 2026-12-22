@@ -2309,7 +2309,7 @@ export interface paths {
         put?: never;
         /**
          * Move an app's replicas
-         * @description Signed over `<app> / __set_replicas / { replicas }` (sorted); at least `min(3, nodes)` registered nodes, each on a release the app's owner approved. The set it already has answers `unchanged: true`. `status` is the app group's Raft status when the move finished (as the leader saw it).
+         * @description Signed over `<app> / __set_replicas / { replicas }` (sorted), with `count` where the body gives it; registered nodes, each on a release the app's owner approved. `count` (1, or 3 to 16) is how many replicas the app is kept on from here on, by restores too; without it an app that has one (`GET /ops/placement`, `replicaCount`) is moved only onto that many nodes (`400 WRONG_REPLICA_COUNT`), and any other onto at least `min(3, nodes)`. An app on one replica is unavailable while its node is down, and a lost disk loses what it wrote since its last backup. The set it already has answers `unchanged: true`. `status` is the app group's Raft status when the move finished (as the leader saw it).
          *
          *     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
          */
@@ -3023,7 +3023,7 @@ export interface paths {
         put?: never;
         /**
          * Change quotas
-         * @description Changes the limits the body names, the others keep their value; signed over `cluster / __set_quotas / { quotas }` with every limit after the change. Without `org`, the cluster's limits (`GET /ops/quotas` names them); `orgs`, which that answer carries, is ignored, so its answer may be sent back changed. With `org`: one payer's `maxConcurrentRuns`, `computeFuel` (decimal string), `maxFileBytes` and `maxOrgs` (the organizations an `account:{id}` payer owns, in place of `maxOrgsPerAccount`) (`null` clears one, back to the cluster's), and no other limit. A deployment owner's payer id holds one pool for its instances, and each customer organization's own limits cap its share of it. A property that is no limit (of the cluster's, or with `org` of a payer's) is refused `400 UNKNOWN_QUOTA`.
+         * @description Changes the limits the body names, the others keep their value; signed over `cluster / __set_quotas / { quotas }` with every limit after the change. Without `org`, the cluster's limits (`GET /ops/quotas` names them); `orgs`, which that answer carries, is ignored, so its answer may be sent back changed. With `org`: one payer's `maxConcurrentRuns`, `computeFuel` (decimal string), `maxFileBytes` and `maxOrgs` (the organizations an `account:{id}` payer owns, in place of `maxOrgsPerAccount`) (`null` clears one, back to the cluster's), `replicasPerApp` (1, or 3 to 16: the replicas each app made for that payer from here on is kept on; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.4), and no other limit. A deployment owner's payer id holds one pool for its instances, and each customer organization's own limits cap its share of it. A property that is no limit (of the cluster's, or with `org` of a payer's) is refused `400 UNKNOWN_QUOTA`.
          *
          *     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
          */
@@ -5277,12 +5277,14 @@ export interface components {
         JobCancelled: {
             job: string;
         };
-        /** @description An app's group and replica nodes. */
+        /** @description An app's group and replica nodes; `replicaCount` is how many the operator wants it on (absent: the cluster's own count). */
         PlacedApp: {
             app: string;
             /** Format: int64 */
             group: number;
             replicas: number[];
+            /** Format: int64 */
+            replicaCount?: number;
         };
         /** @description A node's zone, role, attested release (`null`: unknown) and how many apps it holds. */
         PlacedNode: {
@@ -6694,7 +6696,7 @@ export interface components {
             /** Format: int64 */
             maxRefExportStreamsPerNode: number;
         };
-        /** @description One payer's limits in place of the cluster's; a limit left out is the cluster's. `maxOrgs`, read for an `account:{id}` payer, is the organizations that account owns, in place of `maxOrgsPerAccount`. */
+        /** @description One payer's limits in place of the cluster's; a limit left out is the cluster's. `maxOrgs`, read for an `account:{id}` payer, is the organizations that account owns, in place of `maxOrgsPerAccount`; `replicasPerApp` is the replicas each app made for the payer from here on is kept on. */
         OrgQuotas: {
             /** Format: int64 */
             maxConcurrentRuns?: number;
@@ -6704,6 +6706,8 @@ export interface components {
             maxFileBytes?: number;
             /** Format: int64 */
             maxOrgs?: number;
+            /** Format: int64 */
+            replicasPerApp?: number;
         };
         /** @description `GET /ops/quotas`: the cluster's limits and, under `orgs`, each payer's overrides by payer id. */
         QuotaSettings: {
@@ -7221,6 +7225,8 @@ export interface components {
                 signerId: string;
                 floor: string;
             };
+            /** Format: int64 */
+            replicaCount?: number;
         };
         /** @description An app as `GET /apps` lists it: `package` and `version` name the release it runs where the caller may read it (`null` otherwise, and for a raw upload); `?package=` keeps the instances whose row names that package, `deployment` the deployment it was created from (`null` for none). */
         AppEntry: {
@@ -7673,7 +7679,7 @@ export interface components {
         ConfirmOnly: {
             confirm?: components["schemas"]["Confirm"];
         };
-        /** @description The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`. */
+        /** @description The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`, `replicasPerApp`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`. */
         QuotaChanges: {
             org?: string;
             operatorProof?: components["schemas"]["OperatorProof"];
@@ -7729,6 +7735,8 @@ export interface components {
             maxFileBytes?: number | null;
             /** Format: int64 */
             maxOrgs?: number | null;
+            /** Format: int64 */
+            replicasPerApp?: number | null;
         };
     };
     responses: never;
@@ -18201,6 +18209,8 @@ export interface operations {
             content: {
                 "application/json": {
                     replicas: number[];
+                    /** Format: int64 */
+                    count?: number;
                     operatorProof?: components["schemas"]["OperatorProof"];
                 };
             };
@@ -18215,7 +18225,7 @@ export interface operations {
                     "application/json": components["schemas"]["ReplicasSet"];
                 };
             };
-            /** @description `BAD_REQUEST`: the request is malformed; `DUPLICATE_REPLICA`; `JOB_NODE`; `TOO_FEW`; `UNKNOWN_NODE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `DUPLICATE_REPLICA`; `JOB_NODE`; `TOO_FEW`; `UNKNOWN_NODE`; `WRONG_REPLICA_COUNT` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -18242,7 +18252,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `MOVE_IN_PROGRESS`; `RUNTIME_TOO_OLD`. `details` of `RUNTIME_TOO_OLD`: a `RuntimeTooOld`. */
+            /** @description `FEATURE_NOT_ACTIVE`; `MOVE_IN_PROGRESS`; `RUNTIME_TOO_OLD`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`, `RUNTIME_TOO_OLD`: a `RuntimeTooOld`. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -20950,7 +20960,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `UPGRADE_PENDING`. `details` of `UPGRADE_PENDING`: a `UpgradePending`. */
+            /** @description `FEATURE_NOT_ACTIVE`; `UPGRADE_PENDING`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`, `UPGRADE_PENDING`: a `UpgradePending`. */
             409: {
                 headers: {
                     [name: string]: unknown;

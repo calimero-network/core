@@ -460,8 +460,9 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
         SystemCmd::SetReplicas {
             app_id,
             replicas,
+            count,
             proof,
-        } => authorize_replicas(proofs, app_id, replicas, proof),
+        } => authorize_replicas(proofs, app_id, replicas, *count, proof),
         SystemCmd::RestoreApp {
             app_id,
             source,
@@ -654,6 +655,7 @@ fn authorize_replicas(
     proofs: &Proofs<'_>,
     app_id: &str,
     replicas: &[u64],
+    count: Option<u32>,
     proof: &Value,
 ) -> Result<Option<String>, Rejection> {
     // A move writes the replicas twice under one signature over its
@@ -667,7 +669,10 @@ fn authorize_replicas(
     let (statement, used) = proofs.fresh(proofs.operator(proof)?)?;
     let target: BTreeSet<u64> = serde_json::from_value(statement.args()["replicas"].clone())
         .map_err(|_| CONSENT_FOR_ANOTHER_CHANGE)?;
-    let args = json!({ "replicas": target });
+    let mut args = json!({ "replicas": target });
+    if let Some(count) = count {
+        args["count"] = json!(count);
+    }
     proofs.states(&statement, app_id, "__set_replicas", &|a| *a == args)?;
     let wanted: BTreeSet<u64> = replicas.iter().copied().collect();
     if wanted.len() != replicas.len() {
@@ -838,10 +843,17 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             members,
         } => delete_app(state, app_id, actor, members),
         SystemCmd::SetReplicas {
-            app_id, replicas, ..
+            app_id,
+            replicas,
+            count,
+            ..
         } => {
+            if count.is_some_and(|n| !super::is_replica_count(n)) {
+                return Err(super::BAD_REPLICA_COUNT);
+            }
             let app = state.apps.records.get_mut(&app_id).ok_or(NO_SUCH_APP)?;
             app.replicas = replicas;
+            app.replica_count = count.or(app.replica_count);
             Ok(Value::Null)
         }
         SystemCmd::RestoreApp {
@@ -928,6 +940,11 @@ fn create_app(
     app.group = *state.apps.next_group;
     app.restore = None;
     app.lineage = state.lineage_of(app.release.as_ref(), &app.bundle, app.created_at);
+    // The operator's setting as logged, never what the entry says: a caller chooses neither.
+    app.replica_count = state.replicas_for_new_app(&app.org, app.deployment.as_deref());
+    if app.replica_count.is_some() {
+        app.replicas.truncate(app.replicas_wanted());
+    }
     let out = json!({ "appId": app.app_id, "group": app.group, "replicas": app.replicas });
     // Made where root applies it: the instance counts itself against its deployment's cap
     // from here on, so the place its install held goes (`ReserveInstance`).

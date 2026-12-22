@@ -153,6 +153,7 @@ async fn ops_placement(
                 app: a.app_id.clone(),
                 group: a.group,
                 replicas: a.replicas.clone(),
+                replica_count: a.replica_count,
             })
             .collect();
         let nodes: Vec<(u64, String, NodeRole, usize)> = s
@@ -544,8 +545,43 @@ async fn ops_remove_node(
 #[derive(Deserialize)]
 pub(super) struct ReplicaBody {
     replicas: Vec<u64>,
+    #[serde(default)]
+    count: Option<u32>,
     #[serde(default, rename = "operatorProof")]
     operator_proof: Option<OperatorProofBody>,
+}
+
+/// Refuse a move onto another number of nodes than the app is kept on, so a tool that names
+/// three nodes for every app never grows a one-replica app.
+fn check_replica_target(
+    node: &Node,
+    app: &crate::types::AppRecord,
+    named: usize,
+    count: Option<u32>,
+) -> Result<(), ApiError> {
+    if count.is_some_and(|n| !crate::system::is_replica_count(n)) {
+        return Err(crate::node::rejected(crate::system::BAD_REPLICA_COUNT));
+    }
+    let nodes = node.sys(|s| s.replica_nodes().count());
+    let Some(count) = count.or(app.replica_count) else {
+        if named < 3.min(nodes) {
+            return Err(ApiError::bad_request(
+                "TOO_FEW",
+                "an app with no replica count of its own keeps at least 3 replicas; `count` sets one",
+            ));
+        }
+        return Ok(());
+    };
+    let want = nodes.min(count as usize);
+    if named != want {
+        return Err(ApiError::bad_request(
+            "WRONG_REPLICA_COUNT",
+            &format!(
+                "the app is kept on {count} replicas: name {want} nodes, or change it with `count`"
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// The `503` of a system voter change that did not commit in time, naming the voters whose
@@ -597,12 +633,8 @@ async fn ops_set_replicas(
             "a node is named twice",
         ));
     }
-    if target.len() < 3.min(node.sys(|s| s.replica_nodes().count())) {
-        return Err(ApiError::bad_request(
-            "TOO_FEW",
-            "an app keeps at least 3 replicas",
-        ));
-    }
+    let app = node.app(&app_id).await?;
+    check_replica_target(&node, &app, target.len(), b.count)?;
     if let Some(id) = node.sys(|s| {
         target
             .iter()
@@ -625,17 +657,16 @@ async fn ops_set_replicas(
             &format!("node {id} is a job node: it holds no app"),
         ));
     }
+    let mut signed = json!({ "replicas": target });
+    if let Some(count) = b.count {
+        node.require_features(&[crate::system::cluster_version::Feature::AppReplicaCount])
+            .await?;
+        signed["count"] = json!(count);
+    }
     // One signature over the target covers both of the move's writes
     // (`system::authorize`); asked for before the leader redirect, so the
     // signed retry goes to the leader as it is.
-    let proof = operator_proof(
-        &node,
-        &app_id,
-        "__set_replicas",
-        &json!({ "replicas": target }),
-        b.operator_proof,
-    )?;
-    let app = node.app(&app_id).await?;
+    let proof = operator_proof(&node, &app_id, "__set_replicas", &signed, b.operator_proof)?;
     // The operator moves an app only onto nodes on a release its owner
     // approved: a move is how data would reach a new image.
     for id in &target {
@@ -688,7 +719,7 @@ async fn ops_set_replicas(
     };
     // The move runs to the end in a task of its own, which holds the guard:
     // a caller that disconnects does not leave it half done and unguarded.
-    tokio::spawn(move_replicas(node, app_id, target, proof, moving))
+    tokio::spawn(move_replicas(node, app_id, target, b.count, proof, moving))
         .await
         .map_err(|e| ApiError::internal(&e.to_string()))?
 }
@@ -698,19 +729,22 @@ async fn move_replicas(
     node: Arc<Node>,
     app_id: String,
     target: std::collections::BTreeSet<u64>,
+    count: Option<u32>,
     proof: Value,
     _moving: crate::node::MoveGuard,
 ) -> ApiResult {
     // The replica set as of now, not as of before the guard.
     crate::node::require_caught_up(node.sys_fresh().await)?;
     let app = node.app(&app_id).await?;
+    check_replica_target(&node, &app, target.len(), count)?;
     let g = node
         .hosted(&app_id)
         .ok_or_else(|| ApiError::bad_request("NOT_HOSTED", "send this to a current replica"))?;
     let current: std::collections::BTreeSet<u64> = app.replicas.iter().copied().collect();
     let st = g.status();
     let voters: std::collections::BTreeSet<u64> = st.voters.iter().copied().collect();
-    if current == target && voters == target {
+    let counted = count.is_none() || count == app.replica_count;
+    if current == target && voters == target && counted {
         return Ok(Json(json!(ReplicasSet {
             status: st,
             unchanged: true,
@@ -740,6 +774,7 @@ async fn move_replicas(
         .sys_write(&SystemCmd::SetReplicas {
             app_id: app_id.clone(),
             replicas: union,
+            count,
             proof: proof.clone(),
         })
         .await?;
@@ -755,12 +790,13 @@ async fn move_replicas(
     // root's set at the union and the group's voters elsewhere, so a retry cannot tell from
     // `current` which nodes joined: it hands everything to every target node but this one.
     // Otherwise a file that reached a majority without a joining node during the cut-short
-    // move would be lost with the nodes that leave.
-    let cut_short = voters != current;
+    // move would be lost with the nodes that leave. So would one a node that stays never got,
+    // where the move leaves the app on fewer nodes than hold its files now.
+    let hand_to_all = voters != current || target.len() < current.len();
     let joining: Vec<(u64, String)> = addrs
         .iter()
         .filter(|(id, _)| {
-            if cut_short {
+            if hand_to_all {
                 *id != node.config.node_id
             } else {
                 !current.contains(id)
@@ -789,12 +825,19 @@ async fn move_replicas(
     .await
     .map_err(|e| membership_err(&e))?;
     // Files made while the move ran may have reached a majority that left the joining nodes
-    // out: hand those over before the old nodes go, but never abandon the move for it.
-    let again = crate::node::retry_within(HAND_OVER_AGAIN_WITHIN, HAND_OVER_AGAIN_PAUSE, || {
-        node.hand_over_bytes(&app, &g, &joining, &handed)
-    })
-    .await;
+    // out: hand those over before the old nodes go. Only a move onto one node stops for it.
+    let again =
+        crate::node::retry_within(HAND_OVER_AGAIN_WITHIN, HAND_OVER_AGAIN_PAUSE, || async {
+            #[cfg(feature = "testing")]
+            node.hand_over_again_fault()?;
+            node.hand_over_bytes(&app, &g, &joining, &handed).await
+        })
+        .await;
     if let Err(e) = again {
+        // Nothing else would hold them: the old nodes stay in the app's set until a retry.
+        if target.len() == 1 {
+            return Err(e);
+        }
         warn!(app = %app_id, status = e.status, code = %e.code, "files made during the move were not handed over");
     }
     if !grows {
@@ -802,6 +845,7 @@ async fn move_replicas(
             .sys_write(&SystemCmd::SetReplicas {
                 app_id,
                 replicas: kept(&target),
+                count,
                 proof,
             })
             .await?;
@@ -932,6 +976,7 @@ async fn ops_org_quotas_set(
             "computeFuel",
             "maxFileBytes",
             "maxOrgs",
+            "replicasPerApp",
         ]
         .contains(&k.as_str())
         {
@@ -948,6 +993,14 @@ async fn ops_org_quotas_set(
     }
     let quotas: crate::system::OrgQuotas = serde_json::from_value(merged)
         .map_err(|e| ApiError::bad_request("BAD_REQUEST", &e.to_string()))?;
+    // Judged before the operator is asked to sign, as the cluster's caps below.
+    if let Some(count) = quotas.replicas_per_app {
+        if !crate::system::is_replica_count(count) {
+            return Err(crate::node::rejected(crate::system::BAD_REPLICA_COUNT));
+        }
+        node.require_features(&[crate::system::cluster_version::Feature::AppReplicaCount])
+            .await?;
+    }
     let proof = operator_proof(
         node,
         "cluster",
@@ -1549,12 +1602,15 @@ pub(super) struct Placement {
     cluster_version: Option<String>,
 }
 
-/// An app's group and replica nodes.
+/// An app's group and replica nodes, with how many the operator wants it on where they said.
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct PlacedApp {
     app: String,
     group: u64,
     replicas: Vec<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    replica_count: Option<u32>,
 }
 
 /// A node's zone, role, attested release (`null`: unknown) and how many apps it holds.

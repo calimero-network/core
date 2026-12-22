@@ -300,6 +300,13 @@ class MoveApps(unittest.TestCase):
         loads = [sum(n in target for _, target in plan) for n in (4, 5, 6, 7)]
         self.assertEqual(loads, [3, 3, 3, 3])
 
+    def test_a_move_names_as_many_nodes_as_the_operator_wants_the_app_on(self):
+        apps = [{"app": "one", "replicas": [1], "replicaCount": 1}, {"app": "raising", "replicas": [1], "replicaCount": 3},
+                {"app": "unset", "replicas": [1]}]
+        placement = {"nodes": [{"id": i, "apps": 0} for i in range(1, 8)]}
+        plan = rollout._plan(apps, [4, 5, 6, 7], placement)
+        self.assertEqual({app["app"]: len(target) for app, target in plan}, {"one": 1, "raising": 3, "unset": 3})
+
 
 class ThisTree(unittest.TestCase):
     def test_the_build_is_waited_for_once_however_many_cases_ask(self):

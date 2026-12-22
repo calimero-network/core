@@ -756,7 +756,12 @@ async fn an_undo_counts_lost_writes_after_the_restore_points_node_lost_the_app()
         .collect();
     let _ = ops
         .ops()
-        .set_replicas(&app, typed(json!(kept)), Some(&harness::operator_sign))
+        .set_replicas(
+            &app,
+            typed(json!(kept)),
+            None,
+            Some(&harness::operator_sign),
+        )
         .await
         .unwrap();
     let gone = &c.nodes[follower as usize - 1].as_ref().unwrap().node;

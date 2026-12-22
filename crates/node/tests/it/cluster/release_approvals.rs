@@ -97,7 +97,12 @@ async fn only_releases_the_owner_approved_hold_an_apps_data() {
     let e = ops(0)
         .await
         .ops()
-        .set_replicas(&app, typed(json!([1, 2, 3])), Some(&harness::operator_sign))
+        .set_replicas(
+            &app,
+            typed(json!([1, 2, 3])),
+            None,
+            Some(&harness::operator_sign),
+        )
         .await
         .unwrap_err();
     assert!(e.to_string().starts_with("403"), "{e}");
@@ -131,7 +136,12 @@ async fn only_releases_the_owner_approved_hold_an_apps_data() {
     let _moved = ops(leader)
         .await
         .ops()
-        .set_replicas(&app, typed(json!([1, 2, 3])), Some(&harness::operator_sign))
+        .set_replicas(
+            &app,
+            typed(json!([1, 2, 3])),
+            None,
+            Some(&harness::operator_sign),
+        )
         .await
         .unwrap();
     let session = alice.session().await.unwrap();

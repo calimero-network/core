@@ -162,7 +162,12 @@ async fn nodes_on_the_next_release_keep_the_data_of_the_ones_before() {
                 match ops_at(&c, leader)
                     .await
                     .ops()
-                    .set_replicas(app, typed(json!(next_ids)), Some(&harness::operator_sign))
+                    .set_replicas(
+                        app,
+                        typed(json!(next_ids)),
+                        None,
+                        Some(&harness::operator_sign),
+                    )
                     .await
                     .map(wire)
                 {

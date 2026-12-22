@@ -5873,7 +5873,8 @@ impl Node {
     /// marks. They would otherwise be fetched from a peer on first use, and a
     /// cluster grown from one node holds them only on that node: once it is
     /// gone, nobody could run the app. `held` names what `to` already hold; answers
-    /// everything they hold now.
+    /// everything they hold now. This node keeps a copy of each too, with nobody in `to` as well:
+    /// it may stay on as the app's only replica.
     pub async fn hand_over_bytes(
         &self,
         app: &AppRecord,
@@ -5882,9 +5883,6 @@ impl Node {
         held: &HashSet<String>,
     ) -> Result<HashSet<String>, ApiError> {
         let mut now = held.clone();
-        if to.is_empty() {
-            return Ok(now);
-        }
         let bundle = g
             .read_local(|m, _| m.state.bundle.clone())
             .unwrap_or_else(|| app.bundle.clone());
@@ -6971,7 +6969,7 @@ impl Node {
     }
 
     #[must_use]
-    /// Pick replicas for a new app among the nodes whose release is in
+    /// Pick `count` replicas for a new app among the nodes whose release is in
     /// `approved` (when the app's owner restricted releases) and not
     /// [retired](crate::system::SystemState::retired) at `now`, and whose
     /// runtime is not known to be older than `min_runtime` (its release's
@@ -6982,6 +6980,7 @@ impl Node {
     pub async fn place(
         &self,
         org: &str,
+        count: usize,
         approved: Option<&std::collections::BTreeSet<String>>,
         now: u64,
         min_runtime: Option<&semver::Version>,
@@ -7015,7 +7014,7 @@ impl Node {
                 .cloned()
                 .unwrap_or_default()
         });
-        self.sys(|s| crate::placement::replicas(s, &allowed, &voters, self.config.replicas))
+        self.sys(|s| crate::placement::replicas(s, &allowed, &voters, count))
     }
 
     /// Write encrypted snapshots of the app groups this node leads, and of

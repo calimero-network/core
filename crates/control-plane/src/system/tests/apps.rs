@@ -8,6 +8,7 @@ use super::super::apps::{
 };
 use super::*;
 use crate::limits::MAX_UNIT_DEPTH;
+use crate::system::{BAD_REPLICA_COUNT, MAX_REPLICAS_PER_APP};
 use crate::types::UnitJoin;
 
 /// An organization-wide run is consented to once; each app's upgrade
@@ -1225,6 +1226,7 @@ fn a_move_is_judged_by_the_targets_own_quota() {
             compute_fuel: None,
             max_file_bytes: Some(1_000),
             max_orgs: None,
+            replicas_per_app: None,
         },
     );
     m.state.set_app_file_bytes("na", 0);
@@ -1243,6 +1245,7 @@ fn a_move_is_judged_by_the_targets_own_quota() {
             compute_fuel: None,
             max_file_bytes: Some(50),
             max_orgs: None,
+            replicas_per_app: None,
         },
     );
     let e = m.run_unproven(cmd).unwrap_err();
@@ -1727,6 +1730,7 @@ fn a_replica_move_is_signed_once_over_its_target() {
     let set = |replicas: &[u64], proof: &serde_json::Value| SystemCmd::SetReplicas {
         app_id: "app".into(),
         replicas: replicas.to_vec(),
+        count: None,
         proof: proof.clone(),
     };
     let proof = signed("app", "__set_replicas", &json!({ "replicas": [2, 3, 4] }));
@@ -1754,6 +1758,99 @@ fn a_replica_move_is_signed_once_over_its_target() {
         "the final step replayed"
     );
     assert_eq!(m.state.apps.records["app"].replicas, [4, 3, 2]);
+}
+
+/// The operator signs a move's replica count with its target: another count, or none, is refused,
+/// as is one no app is kept on. A later move without one leaves it.
+#[test]
+fn a_move_records_the_replica_count_its_signature_names() {
+    let (mut m, ..) = proven_cluster();
+    let set = |replicas: &[u64], count: Option<u32>, proof: &Value| SystemCmd::SetReplicas {
+        app_id: "app".into(),
+        replicas: replicas.to_vec(),
+        count,
+        proof: proof.clone(),
+    };
+    let one = |count: u32| {
+        let args = json!({ "replicas": [1], "count": count });
+        signed("app", "__set_replicas", &args)
+    };
+    for other in [None, Some(3)] {
+        assert!(m.run(set(&[1], other, &one(1))).is_err(), "{other:?}");
+    }
+    for bad in [0, 2, MAX_REPLICAS_PER_APP + 1] {
+        let refused = m.run(set(&[1], Some(bad), &one(bad))).unwrap_err();
+        assert_eq!(refused, BAD_REPLICA_COUNT, "{bad}");
+    }
+    assert_eq!(m.state.apps.records["app"].replica_count, None);
+
+    let _ok = m.run(set(&[1], Some(1), &one(1))).unwrap();
+    assert_eq!(m.state.apps.records["app"].replicas, [1]);
+    assert_eq!(m.state.apps.records["app"].replica_count, Some(1));
+    let elsewhere = signed("app", "__set_replicas", &json!({ "replicas": [2] }));
+    let _ok = m.run(set(&[2], None, &elsewhere)).unwrap();
+    assert_eq!(m.state.apps.records["app"].replica_count, Some(1));
+}
+
+/// A new app takes the replica count the operator set for its payer, whatever its entry says,
+/// and none where the operator set none.
+#[test]
+fn a_new_app_takes_its_payers_replica_count_never_its_entrys() {
+    let mut m = proven_cluster().0;
+    let _ok = m.run_unproven(raw_bundle("alice", "raw", 5)).unwrap();
+    let quotas = |replicas_per_app| super::OrgQuotas {
+        replicas_per_app,
+        ..super::OrgQuotas::default()
+    };
+    let set = |count| SystemCmd::SetOrgQuotas {
+        payer: p("alice"),
+        quotas: quotas(Some(count)),
+        proof: Value::Null,
+    };
+    assert_eq!(m.run_unproven(set(2)).unwrap_err(), BAD_REPLICA_COUNT);
+    let _ok = m.run_unproven(set(1)).unwrap();
+    let asking = |id: &str, owner: &str| {
+        let mut create = instance(id, owner, "raw", None);
+        if let SystemCmd::CreateApp { app, .. } = &mut create {
+            app.replicas = vec![2, 1, 3];
+            app.replica_count = Some(3);
+        }
+        create
+    };
+    let _ok = m.run_unproven(asking("hers", "alice")).unwrap();
+    let _ok = m.run_unproven(asking("his", "bob")).unwrap();
+    let apps = &m.state.apps.records;
+    assert_eq!(
+        (&apps["hers"].replicas[..], apps["hers"].replica_count),
+        (&[2][..], Some(1))
+    );
+    assert_eq!(
+        (&apps["his"].replicas[..], apps["his"].replica_count),
+        (&[2, 1, 3][..], None)
+    );
+}
+
+/// An instance made from a deployment is kept on the count its payer, the deployment's owner,
+/// has; any other app on its own organization's.
+#[test]
+fn a_deployments_instances_take_its_owners_replica_count() {
+    let mut m = proven_cluster().0;
+    let count = |n| super::OrgQuotas {
+        replicas_per_app: Some(n),
+        ..super::OrgQuotas::default()
+    };
+    let _prev = m.state.fleet.org_quotas.insert("dev".into(), count(1));
+    let _prev = m.state.fleet.org_quotas.insert("cust".into(), count(3));
+    let deployment = serde_json::from_value(json!({
+        "id": "d", "name": "d", "owner": { "org": "dev" }, "apps": {},
+        "createdBy": "alice", "createdAt": 0
+    }))
+    .unwrap();
+    let _prev = m.state.deployments.records.insert("d".into(), deployment);
+    *m.state.cluster_version = Some("1.0.4".into());
+    assert_eq!(m.state.replicas_for_new_app("cust", Some("d")), Some(1));
+    assert_eq!(m.state.replicas_for_new_app("cust", None), Some(3));
+    assert_eq!(m.state.replicas_for_new_app("other", None), None);
 }
 
 /// A restore is the operator's decision over one backup (`<app> /

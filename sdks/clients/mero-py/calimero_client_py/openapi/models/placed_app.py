@@ -7,23 +7,27 @@ from attrs import field as _attrs_field
 from ..types import UNSET, Unset
 
 from typing import cast
+from typing import Union
 
 T = TypeVar("T", bound="PlacedApp")
 
 
 @_attrs_define
 class PlacedApp:
-    """An app's group and replica nodes.
+    """An app's group and replica nodes; `replicaCount` is how many the operator wants it on (absent: the cluster's own
+    count).
 
-    Attributes:
-        app (str):
-        group (int):
-        replicas (list[int]):
+        Attributes:
+            app (str):
+            group (int):
+            replicas (list[int]):
+            replica_count (Union[Unset, int]):
     """
 
     app: str
     group: int
     replicas: list[int]
+    replica_count: Union[Unset, int] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -32,6 +36,8 @@ class PlacedApp:
         group = self.group
 
         replicas = self.replicas
+
+        replica_count = self.replica_count
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
@@ -42,6 +48,8 @@ class PlacedApp:
                 "replicas": replicas,
             }
         )
+        if replica_count is not UNSET:
+            field_dict["replicaCount"] = replica_count
 
         return field_dict
 
@@ -54,10 +62,13 @@ class PlacedApp:
 
         replicas = cast(list[int], d.pop("replicas"))
 
+        replica_count = d.pop("replicaCount", UNSET)
+
         placed_app = cls(
             app=app,
             group=group,
             replicas=replicas,
+            replica_count=replica_count,
         )
 
         placed_app.additional_properties = d

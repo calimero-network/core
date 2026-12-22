@@ -12,7 +12,7 @@ adds new nodes on the new release beside the old ones and moves the data:
    group as a learner;
 3. **move_apps**: every app with a replica on an old node is moved onto new
    nodes (`POST /ops/apps/{app}/replicas`, signed), keeping its replica count
-   (at least min(3, registered nodes)), until the placement
+   (its `replicaCount`, else at least min(3, registered nodes)), until the placement
    (`GET /ops/placement`) shows it there. mdma moves one app at a time; here the
    first app moves alone (the mixed checks run with nothing in flight) and the
    rest `MOVE_JOBS` at a time, each with the same checks;
@@ -322,12 +322,17 @@ def move_apps(fleet: Fleet, old: set, new_ids: list[int], log, on_mixed=None, jo
     return moved
 
 
+def _wanted(app, nodes):
+    """How many nodes a move names for `app`: the operator's `replicaCount`, else at least three."""
+    return min(app.get("replicaCount") or max(len(app["replicas"]), 3), nodes)
+
+
 def _plan(on_old, new_ids, placement):
     """`(app, target)` for each app: each choice counts toward the load of the next."""
     load = {n["id"]: n.get("apps", 0) for n in placement["nodes"]}
     plan = []
     for app in on_old:
-        target = _choose(new_ids, load, max(len(app["replicas"]), min(3, len(placement["nodes"]))))
+        target = _choose(new_ids, load, _wanted(app, len(placement["nodes"])))
         for n in target:
             load[n] = load.get(n, 0) + 1
         plan.append((app, target))

@@ -33,6 +33,7 @@ import kotlinx.serialization.Contextual
  * 
  *
  * @param replicas 
+ * @param count 
  * @param operatorProof 
  */
 @Serializable
@@ -41,6 +42,9 @@ data class OpsSetReplicasRequest (
 
     @SerialName(value = "replicas")
     val replicas: kotlin.collections.List<kotlin.Long>,
+
+    @SerialName(value = "count")
+    val count: kotlin.Long? = null,
 
     @SerialName(value = "operatorProof")
     val operatorProof: OperatorProof? = null

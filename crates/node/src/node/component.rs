@@ -878,6 +878,22 @@ impl Node {
             wait;
     }
 
+    /// Make a replica move's hand-over after its voter change fail. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn fail_hand_over_again(&self, fails: bool) {
+        self.probes
+            .hand_over_again_fault
+            .store(fails, Ordering::Relaxed);
+    }
+
+    #[cfg(feature = "testing")]
+    pub(crate) fn hand_over_again_fault(&self) -> Result<(), ApiError> {
+        if self.probes.hand_over_again_fault.load(Ordering::Relaxed) {
+            return Err(ApiError::unavailable("the test fails this hand-over"));
+        }
+        Ok(())
+    }
+
     #[cfg(feature = "testing")]
     pub(crate) fn move_voters_wait(&self) -> Duration {
         *(self.probes.move_voters_wait.lock()).unwrap_or_else(std::sync::PoisonError::into_inner)

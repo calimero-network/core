@@ -91,6 +91,10 @@ pub enum Feature {
     /// events sit in the app's event ring instead of a copy of them, and a replay reads them
     /// back from the ring. An older node would keep the copy, so the replicas' rows differ.
     RingReplayEvents,
+    /// How many replicas the operator wants an app on (`AppRecord::replica_count`): a payer's
+    /// `replicasPerApp` and a move's `count`. An older node would drop the count and fill the app
+    /// up again.
+    AppReplicaCount,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -115,6 +119,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::DeploymentSignUp,
     Feature::UnitJoin,
     Feature::RingReplayEvents,
+    Feature::AppReplicaCount,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -145,6 +150,7 @@ impl Feature {
             Self::DeploymentSignUp => "deploymentSignUp",
             Self::UnitJoin => "unitJoin",
             Self::RingReplayEvents => "ringReplayEvents",
+            Self::AppReplicaCount => "appReplicaCount",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -174,6 +180,8 @@ impl Feature {
             Self::UnitJoin => "1.0.2",
             // Above 1.0.2, which rc.47 already advertises.
             Self::RingReplayEvents => "1.0.3",
+            // Above 1.0.3, which builds between releases already advertise.
+            Self::AppReplicaCount => "1.0.4",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
@@ -400,13 +408,20 @@ impl SystemCmd {
             Self::NoteOperatorSecretUse { .. } => vec![Feature::OperatorSecretLimits],
             Self::SetManagedPackage { .. } => vec![Feature::ManagedPackages],
             Self::HandOverPackage { .. } => vec![Feature::PackageHandover],
-            Self::ImportHolder { slice, .. }
-                if slice
-                    .packages
-                    .values()
-                    .any(PackageRecord::has_handover_state) =>
-            {
-                vec![Feature::PackageHandover]
+            Self::ImportHolder { slice, .. } => {
+                let handed_over = (slice.packages.values()).any(PackageRecord::has_handover_state);
+                let counted = (slice.apps.values()).any(|a| a.replica_count.is_some());
+                [
+                    (handed_over, Feature::PackageHandover),
+                    (counted, Feature::AppReplicaCount),
+                ]
+                .into_iter()
+                .filter_map(|(uses, feature)| uses.then_some(feature))
+                .collect()
+            }
+            Self::SetReplicas { count: Some(_), .. } => vec![Feature::AppReplicaCount],
+            Self::SetOrgQuotas { quotas, .. } if quotas.replicas_per_app.is_some() => {
+                vec![Feature::AppReplicaCount]
             }
             Self::UpgradeApp {
                 class: Some(class), ..
@@ -680,6 +695,52 @@ mod tests {
         };
         assert_eq!(create(Some(join)).features(), vec![Feature::UnitJoin]);
         assert!(create(None).features().is_empty());
+    }
+
+    /// An older node would drop the operator's replica count and fill the app up again, so each
+    /// entry that carries one is refused below its version; the same entries without one are not.
+    #[test]
+    fn a_replica_count_needs_its_cluster_version() {
+        let moved = |count| SystemCmd::SetReplicas {
+            app_id: "a".into(),
+            replicas: vec![1],
+            count,
+            proof: Value::Null,
+        };
+        let quotas = |replicas_per_app| SystemCmd::SetOrgQuotas {
+            payer: "org".into(),
+            quotas: crate::system::OrgQuotas {
+                replicas_per_app,
+                ..crate::system::OrgQuotas::default()
+            },
+            proof: Value::Null,
+        };
+        let import = |count: Option<u32>| {
+            let app: crate::types::AppRecord = serde_json::from_value(json!({
+                "appId": "a", "name": "a", "group": 0, "bundle": "b", "owner": "alice",
+                "org": "o", "replicas": [1], "createdAt": 0, "replicaCount": count
+            }))
+            .unwrap();
+            let holder = crate::system::BackupHolder::Org("o".into());
+            let mut slice = SystemMachine::default().state.holder_slice(&holder);
+            let _new = slice.apps.insert("a".into(), app);
+            SystemCmd::ImportHolder {
+                holder,
+                slice: Box::new(slice),
+                slice_sha256: String::new(),
+                public_key: String::new(),
+                seed: 1,
+                apps: Vec::new(),
+                at: 0,
+                proof: Value::Null,
+            }
+        };
+        for cmd in [moved(Some(1)), quotas(Some(1)), import(Some(1))] {
+            assert_gated(&cmd, Feature::AppReplicaCount);
+        }
+        for cmd in [moved(None), quotas(None), import(None)] {
+            assert!(cmd.features().is_empty(), "{cmd:?}");
+        }
     }
 
     /// A later feature's entry is proposed only after the version that brings it
@@ -1035,6 +1096,7 @@ mod tests {
             compute_fuel: Some(5),
             max_file_bytes: Some(10),
             max_orgs: None,
+            replicas_per_app: None,
         };
         let _prev = m.state.fleet.org_quotas.insert("c2".into(), c2);
         let dev_own = OrgQuotas {

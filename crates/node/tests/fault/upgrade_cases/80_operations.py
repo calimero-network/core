@@ -577,6 +577,55 @@ class StateDigests(DeepCase):
         self.check(w, s)
 
 
+REPLICA_COUNT = "1.0.4"  # the cluster version that brings `Feature::AppReplicaCount`
+
+
+def _placed(w, app):
+    """How many nodes `app` is on, and how many the operator wants it on."""
+    row = next(a for a in ops(w, "GET", "ops/placement")["apps"] if a["app"] == app)
+    return len(row["replicas"]), row.get("replicaCount")
+
+
+@case
+class ReplicaCounts(DeepCase):
+    name = "replica-counts"
+    area = "Ops"
+    since = REPLICA_COUNT
+    seeds = ("an organization whose apps the operator wants on one replica (`replicasPerApp`), an app of it with "
+             "data, and an app of an organization with no such setting")
+    verifies = ("the first is on one node and says so, the second on three and says nothing; a move of the first "
+                "naming three nodes is refused, one that names its new count too raises it with its data")
+
+    def populate(self, w):
+        ona = person(w, "ona")
+        org = new_org(ona, "One Replica Org")
+        set_one = json.dumps({"org": org, "replicasPerApp": 1})
+        until("the cluster version brings replica counts", lambda: w.fleet.operate("set-quotas", set_one), 120)
+        s = {"one": ona.deploy(kv_wasm(w), "one-replica", org=org), "three": ona.deploy(kv_wasm(w), "three-replicas")}
+        for app in s.values():
+            ona.call(app, "set", {"key": "kept", "value": "v"})
+        s["count"] = 1
+        return s
+
+    def check(self, w, s):
+        ona = person(w, "ona")
+        eq(_placed(w, s["one"]), (s["count"], s["count"]), "the app with a replica count")
+        eq(_placed(w, s["three"]), (3, None), "the app without one")
+        for app in (s["one"], s["three"]):
+            eq(ona.view(app, "get", {"key": "kept"}), "v", "what the app held")
+
+    def exercise(self, w, s):
+        if s["count"] == 1:
+            here = hosts(w, s["one"])
+            three = here + [n for n in w.members() if n not in here][:2]
+            path = f"ops/apps/{s['one']}/replicas"
+            refused("WRONG_REPLICA_COUNT", lambda: signed_ops(w, "POST", path, {"replicas": three}),
+                    "three nodes for an app kept on one")
+            w.fleet.operate("move", s["one"], "--replicas", ",".join(map(str, three)), "--count", "3")
+            s["count"] = 3
+        self.check(w, s)
+
+
 INVITE_DAYS = 30
 
 

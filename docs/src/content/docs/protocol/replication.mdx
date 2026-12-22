@@ -341,10 +341,36 @@ rest, deleting their data from that node.
   sends them every 200 ms, a sixth of `election_min_ms` (1200 ms), so a
   follower hears from its leader more often, never less.
 
+## How many replicas an app has
+
+An app is on as many nodes as the cluster gives one (`--replicas`, three by default), unless the operator said otherwise for it.
+Only the operator says so, never an app, its owner or a caller:
+
+- `POST /ops/quotas { org, replicasPerApp }` sets it for every app made from then on whose files and runs that payer pays for (an organization, or the owner of the deployment the app was made from).
+  Apps that payer has already stay as they are.
+- `POST /ops/apps/{app}/replicas { replicas, count }` sets it for one app, with the nodes it moves to.
+
+The count is `1`, or `3` to `16`.
+Two is refused: a group of two stops when either node is down, so it costs more than one replica and is up less.
+It is kept in the app's record (`replicaCount`, in `GET /ops/placement` too), and every path that picks nodes reads it: a move that names another number of nodes is refused `400 WRONG_REPLICA_COUNT`, and a restore, an undo, an import and a cluster founded again put the app back on that many.
+An app without one follows the cluster's count.
+
+**What one replica costs.**
+An app on one replica is unavailable while its node is down, a restart or an upgrade of that node included: no other node can answer for it.
+If that node's disk is lost, everything the app wrote since its last backup is lost with it, its files included.
+Three replicas lose neither to one failed node.
+
+**Raising one to three** (`{ replicas: [a, b, c], count: 3 }`, `a` being the node it is on) does not stop the app.
+The two new nodes get its bundle and files, join as learners and catch up while the first still answers alone; they vote only once they have caught up, and the first node is never dropped.
+**Lowering three to one** hands the node that stays every file it lacks before the others go, since a file is only ever promised to a majority.
+If that last hand-over fails the move answers `503` and the old nodes stay in the app's set with their copies, until the same move is sent again.
+
+The counts are refused `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.4, since an older node would drop them.
+
 ## Replica moves
 
 `POST /ops/apps/{app}/replicas { replicas }` moves an app to a new replica set
-(at least three when the cluster has three nodes). It runs on the app group's
+(as many nodes as its replica count, and at least three where it has none and the cluster has three nodes). It runs on the app group's
 leader; any other replica answers `421 NOT_LEADER` with `details.leaderUrl`
 before writing anything. The leader:
 

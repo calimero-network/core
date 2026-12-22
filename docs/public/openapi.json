@@ -19053,7 +19053,7 @@
         ],
         "x-calimero-group": "ops",
         "summary": "Move an app's replicas",
-        "description": "Signed over `<app> / __set_replicas / { replicas }` (sorted); at least `min(3, nodes)` registered nodes, each on a release the app's owner approved. The set it already has answers `unchanged: true`. `status` is the app group's Raft status when the move finished (as the leader saw it).\n\n**Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.",
+        "description": "Signed over `<app> / __set_replicas / { replicas }` (sorted), with `count` where the body gives it; registered nodes, each on a release the app's owner approved. `count` (1, or 3 to 16) is how many replicas the app is kept on from here on, by restores too; without it an app that has one (`GET /ops/placement`, `replicaCount`) is moved only onto that many nodes (`400 WRONG_REPLICA_COUNT`), and any other onto at least `min(3, nodes)`. An app on one replica is unavailable while its node is down, and a lost disk loses what it wrote since its last backup. The set it already has answers `unchanged: true`. `status` is the app group's Raft status when the move finished (as the leader saw it).\n\n**Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.",
         "security": [
           {
             "opsToken": []
@@ -19087,6 +19087,11 @@
                       "minimum": 0
                     }
                   },
+                  "count": {
+                    "type": "integer",
+                    "format": "int64",
+                    "minimum": 0
+                  },
                   "operatorProof": {
                     "$ref": "#/components/schemas/OperatorProof"
                   }
@@ -19110,7 +19115,7 @@
             }
           },
           "400": {
-            "description": "`BAD_REQUEST`: the request is malformed; `DUPLICATE_REPLICA`; `JOB_NODE`; `TOO_FEW`; `UNKNOWN_NODE`",
+            "description": "`BAD_REQUEST`: the request is malformed; `DUPLICATE_REPLICA`; `JOB_NODE`; `TOO_FEW`; `UNKNOWN_NODE`; `WRONG_REPLICA_COUNT`",
             "content": {
               "application/json": {
                 "schema": {
@@ -19123,7 +19128,8 @@
               "DUPLICATE_REPLICA",
               "JOB_NODE",
               "TOO_FEW",
-              "UNKNOWN_NODE"
+              "UNKNOWN_NODE",
+              "WRONG_REPLICA_COUNT"
             ]
           },
           "401": {
@@ -19154,7 +19160,7 @@
             ]
           },
           "409": {
-            "description": "`MOVE_IN_PROGRESS`; `RUNTIME_TOO_OLD`. `details` of `RUNTIME_TOO_OLD`: a `RuntimeTooOld`.",
+            "description": "`FEATURE_NOT_ACTIVE`; `MOVE_IN_PROGRESS`; `RUNTIME_TOO_OLD`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`, `RUNTIME_TOO_OLD`: a `RuntimeTooOld`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -19163,10 +19169,14 @@
               }
             },
             "x-calimero-codes": [
+              "FEATURE_NOT_ACTIVE",
               "MOVE_IN_PROGRESS",
               "RUNTIME_TOO_OLD"
             ],
             "x-calimero-details": {
+              "FEATURE_NOT_ACTIVE": {
+                "$ref": "#/components/schemas/FeatureNotActive"
+              },
               "RUNTIME_TOO_OLD": {
                 "$ref": "#/components/schemas/RuntimeTooOld"
               }
@@ -23713,7 +23723,7 @@
         ],
         "x-calimero-group": "ops",
         "summary": "Change quotas",
-        "description": "Changes the limits the body names, the others keep their value; signed over `cluster / __set_quotas / { quotas }` with every limit after the change. Without `org`, the cluster's limits (`GET /ops/quotas` names them); `orgs`, which that answer carries, is ignored, so its answer may be sent back changed. With `org`: one payer's `maxConcurrentRuns`, `computeFuel` (decimal string), `maxFileBytes` and `maxOrgs` (the organizations an `account:{id}` payer owns, in place of `maxOrgsPerAccount`) (`null` clears one, back to the cluster's), and no other limit. A deployment owner's payer id holds one pool for its instances, and each customer organization's own limits cap its share of it. A property that is no limit (of the cluster's, or with `org` of a payer's) is refused `400 UNKNOWN_QUOTA`.\n\n**Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.",
+        "description": "Changes the limits the body names, the others keep their value; signed over `cluster / __set_quotas / { quotas }` with every limit after the change. Without `org`, the cluster's limits (`GET /ops/quotas` names them); `orgs`, which that answer carries, is ignored, so its answer may be sent back changed. With `org`: one payer's `maxConcurrentRuns`, `computeFuel` (decimal string), `maxFileBytes` and `maxOrgs` (the organizations an `account:{id}` payer owns, in place of `maxOrgsPerAccount`) (`null` clears one, back to the cluster's), `replicasPerApp` (1, or 3 to 16: the replicas each app made for that payer from here on is kept on; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.4), and no other limit. A deployment owner's payer id holds one pool for its instances, and each customer organization's own limits cap its share of it. A property that is no limit (of the cluster's, or with `org` of a payer's) is refused `400 UNKNOWN_QUOTA`.\n\n**Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.",
         "security": [
           {
             "opsToken": []
@@ -23785,7 +23795,7 @@
             ]
           },
           "409": {
-            "description": "`UPGRADE_PENDING`. `details` of `UPGRADE_PENDING`: a `UpgradePending`.",
+            "description": "`FEATURE_NOT_ACTIVE`; `UPGRADE_PENDING`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`, `UPGRADE_PENDING`: a `UpgradePending`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -23794,9 +23804,13 @@
               }
             },
             "x-calimero-codes": [
+              "FEATURE_NOT_ACTIVE",
               "UPGRADE_PENDING"
             ],
             "x-calimero-details": {
+              "FEATURE_NOT_ACTIVE": {
+                "$ref": "#/components/schemas/FeatureNotActive"
+              },
               "UPGRADE_PENDING": {
                 "$ref": "#/components/schemas/UpgradePending"
               }
@@ -38437,6 +38451,11 @@
               "format": "int64",
               "minimum": 0
             }
+          },
+          "replicaCount": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         },
         "required": [
@@ -38444,7 +38463,7 @@
           "group",
           "replicas"
         ],
-        "description": "An app's group and replica nodes."
+        "description": "An app's group and replica nodes; `replicaCount` is how many the operator wants it on (absent: the cluster's own count)."
       },
       "PlacedNode": {
         "type": "object",
@@ -43554,9 +43573,14 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "replicasPerApp": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         },
-        "description": "One payer's limits in place of the cluster's; a limit left out is the cluster's. `maxOrgs`, read for an `account:{id}` payer, is the organizations that account owns, in place of `maxOrgsPerAccount`."
+        "description": "One payer's limits in place of the cluster's; a limit left out is the cluster's. `maxOrgs`, read for an `account:{id}` payer, is the organizations that account owns, in place of `maxOrgsPerAccount`; `replicasPerApp` is the replicas each app made for the payer from here on is kept on."
       },
       "QuotaSettings": {
         "type": "object",
@@ -45477,6 +45501,11 @@
               "signerId",
               "floor"
             ]
+          },
+          "replicaCount": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         },
         "required": [
@@ -47315,9 +47344,17 @@
             ],
             "format": "int64",
             "minimum": 0
+          },
+          "replicasPerApp": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
           }
         },
-        "description": "The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.",
+        "description": "The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`, `replicasPerApp`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.",
         "additionalProperties": false
       }
     },

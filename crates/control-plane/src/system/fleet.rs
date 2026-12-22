@@ -421,6 +421,9 @@ fn set_org_quotas(
     {
         return Err(UNKNOWN_ACCOUNT);
     }
+    if (quotas.replicas_per_app).is_some_and(|n| !super::is_replica_count(n)) {
+        return Err(super::BAD_REPLICA_COUNT);
+    }
     if !state.fleet.org_quotas.contains_key(&payer)
         && state.fleet.org_quotas.len() >= MAX_ORG_QUOTAS
     {

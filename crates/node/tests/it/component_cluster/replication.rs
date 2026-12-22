@@ -178,7 +178,7 @@ async fn ops_moves_an_app_and_points_followers_at_the_leader() {
     let err = ops(follower)
         .await
         .ops()
-        .set_replicas(&app, typed(json!(new)), Some(&common::operator_sign))
+        .set_replicas(&app, typed(json!(new)), None, Some(&common::operator_sign))
         .await
         .unwrap_err();
     assert_eq!(err.code(), Some("NOT_LEADER"), "{err}");
@@ -191,7 +191,7 @@ async fn ops_moves_an_app_and_points_followers_at_the_leader() {
     let moved = ops(leader)
         .await
         .ops()
-        .set_replicas(&app, typed(json!(new)), Some(&common::operator_sign))
+        .set_replicas(&app, typed(json!(new)), None, Some(&common::operator_sign))
         .await
         .map(wire)
         .unwrap();
