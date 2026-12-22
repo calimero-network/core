@@ -21,6 +21,57 @@ pub struct Note {
     pub body: String,
 }
 
+/// A contact, its fields in the order the record generator writes them.
+#[derive(Record)]
+#[table(key = "id")]
+pub struct Contact {
+    pub id: String,
+    pub name: String,
+    pub email: String,
+    pub company: String,
+    pub phone: String,
+    pub stage: String,
+    pub owner: String,
+    pub deal_value: u32,
+    pub created_at: String,
+    pub updated_at: String,
+    pub notes: String,
+}
+
+/// A contact as an app usually answers it: its fields in declaration order.
+#[derive(serde::Serialize, serde::Deserialize, AbiType)]
+#[serde(rename_all = "camelCase")]
+pub struct ContactOut {
+    pub id: String,
+    pub name: String,
+    pub email: String,
+    pub company: String,
+    pub phone: String,
+    pub stage: String,
+    pub owner: String,
+    pub deal_value: u32,
+    pub created_at: String,
+    pub updated_at: String,
+    pub notes: String,
+}
+
+/// The same contact with its fields in name order, the canonical form.
+#[derive(serde::Serialize, AbiType)]
+#[serde(rename_all = "camelCase")]
+pub struct ContactSorted {
+    pub company: String,
+    pub created_at: String,
+    pub deal_value: u32,
+    pub email: String,
+    pub id: String,
+    pub name: String,
+    pub notes: String,
+    pub owner: String,
+    pub phone: String,
+    pub stage: String,
+    pub updated_at: String,
+}
+
 /// One tick of `beat`, in the order the ticks were applied.
 #[derive(Record)]
 #[table(key = "n")]
@@ -53,6 +104,7 @@ pub struct Kv {
     /// Uploaded blobs by name: a typed reference keeps the blob alive.
     files: UnorderedMap<String, BlobRef>,
     notes: Table<Note>,
+    contacts: Table<Contact>,
     /// What `onXcallFailed` was told, by method: `"<app>|<reason>"`.
     xcall_failures: UnorderedMap<String, String>,
     /// What the `enrich` action brought back, by key.
@@ -405,31 +457,6 @@ impl Kv {
         }
     }
 
-    /// Grows memory by nothing `times` over, which takes long for the fuel it costs.
-    pub fn linger(&mut self, times: u32) -> app::Result<u32> {
-        #[cfg(target_arch = "wasm32")]
-        for _ in 0..times {
-            let _pages = core::arch::wasm32::memory_grow::<0>(0);
-        }
-        Ok(times)
-    }
-
-    /// Traps: past the run's memory, past its stack, or in a panic.
-    pub fn trap(&mut self, how: String) -> app::Result<()> {
-        // Keeps nothing in linear memory, whose own stack would end first.
-        #[inline(never)]
-        #[expect(unconditional_recursion, reason = "it is to run out of stack")]
-        fn deeper(n: u64) -> u64 {
-            deeper(n.wrapping_mul(31) ^ 7).rotate_left(3) ^ n
-        }
-        match how.as_str() {
-            "memory" => drop(std::hint::black_box(vec![1_u8; 128 << 20])),
-            "stack" => drop(std::hint::black_box(deeper(0))),
-            _ => panic!("asked to"),
-        }
-        Ok(())
-    }
-
     /// The entry timestamp this call ran at; writes nothing.
     pub fn stamp(&mut self) -> app::Result<u64> {
         Ok(env::time_now())
@@ -646,7 +673,13 @@ impl Kv {
 
     /// Starts the `whoAction` action for `app` and `key`; returns its key.
     pub fn start_who(&mut self, app: String, key: String) -> app::Result<String> {
-        env::start_action("whoAction", &WhoArgs { app: &app, key: &key })
+        env::start_action(
+            "whoAction",
+            &WhoArgs {
+                app: &app,
+                key: &key,
+            },
+        )
     }
 
     /// An action: asks app `app`'s `whoView` and writes what it answered, or the refusal,
@@ -1012,6 +1045,72 @@ impl Kv {
     pub fn entries(&self) -> app::Result<std::collections::BTreeMap<String, String>> {
         let page = self.entries.scan(FindOpts::default().limit(LIST_LIMIT))?;
         Ok(page.items.into_iter().map(|e| (e.key, e.value)).collect())
+    }
+
+    /// Stores `contacts`.
+    pub fn add_contacts(&mut self, contacts: Vec<ContactOut>) -> app::Result<()> {
+        for c in contacts {
+            self.contacts.upsert(Contact {
+                id: c.id,
+                name: c.name,
+                email: c.email,
+                company: c.company,
+                phone: c.phone,
+                stage: c.stage,
+                owner: c.owner,
+                deal_value: c.deal_value,
+                created_at: c.created_at,
+                updated_at: c.updated_at,
+                notes: c.notes,
+            })?;
+        }
+        Ok(())
+    }
+
+    /// The first `n` contacts.
+    #[app::view]
+    pub fn contacts(&self, n: u32) -> app::Result<Vec<ContactOut>> {
+        let page = self.contacts.scan(FindOpts::default().limit(n))?;
+        Ok(page
+            .items
+            .into_iter()
+            .map(|c| ContactOut {
+                id: c.id,
+                name: c.name,
+                email: c.email,
+                company: c.company,
+                phone: c.phone,
+                stage: c.stage,
+                owner: c.owner,
+                deal_value: c.deal_value,
+                created_at: c.created_at,
+                updated_at: c.updated_at,
+                notes: c.notes,
+            })
+            .collect())
+    }
+
+    /// [`Self::contacts`] in the canonical form.
+    #[app::view]
+    pub fn contacts_sorted(&self, n: u32) -> app::Result<Vec<ContactSorted>> {
+        let page = self.contacts.scan(FindOpts::default().limit(n))?;
+        Ok(page
+            .items
+            .into_iter()
+            .map(|c| ContactSorted {
+                id: c.id,
+                name: c.name,
+                email: c.email,
+                company: c.company,
+                phone: c.phone,
+                stage: c.stage,
+                owner: c.owner,
+                deal_value: c.deal_value,
+                created_at: c.created_at,
+                updated_at: c.updated_at,
+                notes: c.notes,
+            })
+            .collect())
     }
 
     /// How many of the keys `p0` .. `p<n-1>` are set: `n` point reads, so a watch past the

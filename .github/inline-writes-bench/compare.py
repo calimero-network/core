@@ -10,6 +10,8 @@ The rules, the same for every comparison and never changed after a result was se
 - Judged: every calls/s and every p99. A figure is worse on a machine when its median over the 5
   runs is more than 3 % lower (calls/s) or at least 10 % higher (p99), and better when it is at
   least 5 % higher or 10 % lower, each with at least 4 of the 5 pairs that way.
+- CPU ms per call (the node processes', where they run apart from the bench) is judged too: worse
+  when its median is more than 3 % higher, better when at least 5 % lower, 4 of 5 pairs that way.
 - WORSE: worse on at least two machines, or more request errors or crashes on the change than on
   the base on any kept machine. Find the cause before a merge.
 - OPEN: worse on one machine only. Report it with its five pairs.
@@ -40,6 +42,10 @@ def load(name, w):
     return {f"{name}: calls/s": w["callsPerSecond"], f"{name}: p50 ms": w["p50Ms"], f"{name}: p99 ms": w["p99Ms"]}
 
 
+def served(name, w):
+    return load(name, w) | {f"{name}: CPU ms per call": w["cpuMsPerCall"]}
+
+
 def latency(name, r):
     return {f"{name}: p50 ms": r["p50Ms"], f"{name}: p99 ms": r["p99Ms"]}
 
@@ -49,6 +55,7 @@ def measures(report):
     parts = [(latency, r["kind"], r) for r in report.get("rows", [])]
     parts += [(load, f"leader, {w['writers']} writers", w) for w in report.get("writes", [])]
     parts += [(load, f"followers, {w['writers']} writers", w) for w in report.get("followerWrites", [])]
+    parts += [(served, w["name"], w) for w in report.get("loads", [])]
     if "alone" in report:
         parts += [
             (latency, "call (follower), nothing else running", report["alone"]),
@@ -69,6 +76,8 @@ def change_of(name, row):
         return -1 if row["change"] < -3 and down else 1 if row["change"] >= 5 and up else 0
     if name.endswith("p99 ms"):
         return -1 if row["change"] >= 10 and up else 1 if row["change"] <= -10 and down else 0
+    if name.endswith("CPU ms per call"):
+        return -1 if row["change"] > 3 and up else 1 if row["change"] <= -5 and down else 0
     return 0
 
 

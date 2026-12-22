@@ -6,14 +6,24 @@ bin=$1 out=$2
 declare -A full=(
   [writes]="--n 300 --clients 1,16,64 --secs 15"
   [followers]="--follower-load --n 2000 --beside 1500 --secs 15"
+  [answers]="--answers --secs 4"
+  [quiet]="--trickle --secs 30"
 )
 declare -A warm=(
   [writes]="--n 50 --clients 16 --secs 5"
   [followers]="--follower-load --n 100 --beside 200 --secs 3"
+  [answers]="--answers --secs 1"
+  [quiet]="--trickle --secs 5"
 )
 run() { # SIDE REPORT ARGS...
   local side=$1 report=$2 code=0
   shift 2
+  case "$*" in --answers*|--trickle*)
+    python3 -I "$(dirname "$0")/processes.py" --merod "$bin/merod-$side" --bench "$bin/bench-base" --app "$bin/kv.wasm" --out "$report" -- "$@" || code=$?
+    [ "$code" = 0 ] || echo "$side $(basename "$report") exit $code" | tee -a "$out/exits.txt"
+    [ -s "$report" ]
+    return ;;
+  esac
   (cd "$RUNNER_TEMP/$side/crates/node" && "$bin/bench-$side" --bench --sys-read-lease-ms 50 --out "$report" "$@") || code=$?
   [ "$code" = 0 ] || echo "$side $(basename "$report") exit $code" | tee -a "$out/exits.txt"
   [ -s "$report" ]

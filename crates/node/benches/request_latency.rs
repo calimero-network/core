@@ -38,6 +38,9 @@ use serde_json::{json, Value};
     reason = "shared with tests/it/cluster.rs, which uses the parts this bench does not"
 )]
 mod harness;
+#[allow(dead_code, reason = "shared with the storage benches")]
+mod realistic;
+mod served;
 
 use harness::{kv_wasm, typed, Cluster, ORIGIN};
 
@@ -163,6 +166,10 @@ async fn main() {
             .and_then(|i| args.get(i + 1))
             .cloned()
     };
+    if let Some(out) = arg("--emit-app") {
+        std::fs::write(out, kv_wasm()).unwrap();
+        return;
+    }
     let nodes: u64 = arg("--nodes").map_or(3, |s| s.parse().unwrap());
     let n: usize = arg("--n").map_or(300, |s| s.parse().unwrap());
     let lease = Duration::from_millis(arg("--sys-read-lease-ms").map_or(0, |s| s.parse().unwrap()));
@@ -193,15 +200,16 @@ async fn main() {
     let owner = client_at(0);
     let mut pk = SoftAuthenticator::new("localhost", ORIGIN);
     let _s = owner.sign_up(&mut pk, "latency").await.unwrap();
+    let wasm = arg("--app").map_or_else(kv_wasm, |f| std::fs::read(f).unwrap());
     let bundle = owner
         .packages()
-        .bundle_put(kv_wasm())
+        .bundle_put(wasm)
         .await
         .map(|b| b.hash)
         .unwrap();
     let app = owner
         .apps()
-        .create(typed(json!({ "name": "kv", "bundle": bundle })))
+        .create(typed(json!({ "name": "kv", "bundle": bundle.clone() })))
         .await
         .map(|a| a.app_id)
         .unwrap();
@@ -217,6 +225,28 @@ async fn main() {
         )
         .await
         .unwrap();
+    if let Some(pids) = arg("--pids") {
+        let (to, trusted) = (urls.clone(), policy.clone());
+        let rig = served::Rig {
+            connect: Box::new(move |i| Client::connect(&to[i], trusted.clone()).unwrap()),
+            urls: urls.clone(),
+            session: owner.session().await.unwrap(),
+            pids: pids.split(',').map(|p| p.parse().unwrap()).collect(),
+            ops_token: arg("--ops-token").unwrap(),
+            secs: Duration::from_secs(arg("--secs").map_or(4, |s| s.parse().unwrap())),
+        };
+        let mut report = if args.iter().any(|a| a == "--answers") {
+            json!({ "loads": served::answers(&rig, &owner, &app).await })
+        } else {
+            let apps = arg("--apps").map_or(60, |s| s.parse().unwrap());
+            let perf = arg("--perf").zip(arg("--perf-out"));
+            let (idle, rows) = served::trickle(&rig, &owner, &bundle, apps, perf).await;
+            json!({ "idleMsPerSecond": idle, "loads": rows })
+        };
+        report["sysReadLeaseMs"] = json!(lease.as_millis() as u64);
+        std::fs::write(arg("--out").unwrap(), report.to_string()).unwrap();
+        return;
+    }
     // The app's leader and a follower, when this process can tell (else node 1
     // and node 2).
     let leader = local
