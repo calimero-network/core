@@ -124,7 +124,17 @@ So nothing the nodes share is keyed by K_r itself (`calimero_node::cluster_key`)
   it only with its own random token, which travelled only to an attested peer.
   So K_c reaches only a genuine TD at an address the operator chose, the same
   bar the shared disk identity sets for K_r (mdma stamps it only after
-  attesting the instance). At most `MAX_CONCURRENT_KEY_RELEASES` (4) requests
+  attesting the instance).
+- **Only to an approved release.** K_c opens every app's data at rest, so the
+  peer attests the waiting node first and sends the key only if the release it
+  attests may hold every app's data (`Node::may_give_cluster_key`): the
+  operator approved it, or, where owners hold
+  [release approvals](/protocol/governance/#release-approvals), every app's
+  approver did. Otherwise it answers `403 RELEASE_NOT_APPROVED` and the node
+  goes on asking, so an approval made meanwhile lets it in. A peer gives the key
+  to its own release without asking again: that image holds it already, so a
+  lost node can be replaced after a withdrawal. While the cluster is being
+  founded there is no app to ask for. At most `MAX_CONCURRENT_KEY_RELEASES` (4) requests
   are handled at once.
 
 - **Kept with backups, per release.** A node with `--backup-dir` writes K_c
@@ -136,8 +146,12 @@ So nothing the nodes share is keyed by K_r itself (`calimero_node::cluster_key`)
   ([Found a cluster again](/operate/runbooks/#found-a-cluster-again-from-its-backups)).
 
 The route takes no cluster secret, since the new node has none yet. Release
-approvals still decide which apps' data reaches the new node
-(`Node::may_send`): K_c opens what a node holds, not what it may receive.
+approvals also decide, app by app, which data reaches a node that holds K_c
+(`Node::may_send`).
+
+K_c is never taken back. Withdrawing a release stops new data and new nodes, not
+what a node on it already holds, and a node given K_c before an app existed
+keeps it whatever that app's approver approves.
 
 ### How a value is sealed
 
@@ -340,5 +354,6 @@ A node on an empty data directory (`run`, before `Node::start`) serves only `/he
 but delivers it (`cluster_key::deliver`) to the address registered for that node id, else the system
 group's membership's (`cluster_key::recipient_addr`; its own `--peers` only before genesis, while
 the founding nodes ask the founder; never a removed or job node), over a fresh sealed channel
-attested under the peer policy, with the token (`MAX_CONCURRENT_KEY_RELEASES`).
+attested under the peer policy, with the token (`MAX_CONCURRENT_KEY_RELEASES`), and only if the
+attested release may hold every app (`Node::may_give_cluster_key`; else `403 RELEASE_NOT_APPROVED`).
 A K_r that does not unwrap the file stops the node: no in-place move to a new release.

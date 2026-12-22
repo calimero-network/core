@@ -143,8 +143,9 @@ fn hosted_segment_holders(node: &Node, hash: &str) -> Vec<crate::types::AppRecor
 /// answered: to the address the cluster has for that node id
 /// (`Node::key_recipient_addr`: registered or a system member; this node's
 /// `--peers` only before genesis), inside a sealed channel to the key the TD
-/// there attests (`cluster_key::deliver`). Refused for another cluster, an unknown
-/// or removed node id; at most `MAX_CONCURRENT_KEY_RELEASES` at once.
+/// there attests (`cluster_key::deliver`), once the release it attests may hold
+/// every app's data (`Node::may_give_cluster_key`). Refused for another cluster, an
+/// unknown or removed node id, an unapproved release; at most `MAX_CONCURRENT_KEY_RELEASES` at once.
 async fn internal_cluster_key(
     State(node): State<Arc<Node>>,
     Json(body): Json<crate::cluster_key::Request>,
@@ -170,18 +171,24 @@ async fn internal_cluster_key(
             "not a node of this cluster: register it (/ops/nodes) first",
         ));
     };
-    crate::cluster_key::deliver(
-        &node.config,
-        &node.http,
-        &addr,
-        &body.token,
-        node.cluster_key(),
-    )
-    .await
-    .map_err(|e| {
+    let undelivered = |e: eyre::Report| {
         warn!(node = id, error = %format!("{e:#}"), "could not deliver the cluster key");
         ApiError::forbidden("the cluster key could not be delivered to that node's address")
-    })?;
+    };
+    let to = crate::cluster_key::attest_recipient(&node.config, &node.http, &addr)
+        .await
+        .map_err(undelivered)?;
+    if !node.may_give_cluster_key(&to.release).await {
+        warn!(node = id, release = %to.release, "no cluster key for a release not every app's approver approved");
+        return Err(ApiError::new(
+            403,
+            "RELEASE_NOT_APPROVED",
+            "that node's release is not approved for every app of this cluster: approve it first",
+        ));
+    }
+    crate::cluster_key::deliver(&node.http, &to, &body.token, node.cluster_key())
+        .await
+        .map_err(undelivered)?;
     info!(node = id, "delivered the cluster key");
     Ok(Json(json!({ "delivered": true })))
 }

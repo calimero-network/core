@@ -195,6 +195,91 @@ async fn only_releases_the_owner_approved_hold_an_apps_data() {
     assert_eq!(v.result, json!("v1"), "the new write never reached node 3");
 }
 
+/// The cluster key opens every app's data at rest, so a registered node on a
+/// new release gets it only once every app's approver approved that release;
+/// until then it waits. A node on a release the delivering node runs itself is
+/// given it whatever was withdrawn: that image holds the key already.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_cluster_key_goes_only_to_releases_every_apps_approver_approved() {
+    // Dense, never sparse (`CALIMERO_TEST_SPARSE`): it gives its nodes releases by id.
+    let mut c = Cluster::start_dense_with(3, |cfg| cfg.tee_release = Some("1.0.0".into())).await;
+    let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let (bob, mut bob_pk) = signed_up(&c, 1, "bob").await;
+    let (alices, bobs) = (home_org(&alice).await, home_org(&bob).await);
+    for who in [&alice, &bob] {
+        let _app = deploy(who, "kv", kv_wasm(), json!({})).await;
+    }
+
+    let starting = c
+        .start_registered(1, |cfg| cfg.tee_release = Some("2.0.0".into()))
+        .await;
+    still_waits_for_the_key(&c, &starting[0], "nobody approved").await;
+    let _ok = alice
+        .orgs()
+        .release_approval(&alices, "2.0.0", None, Some(&mut alice_pk))
+        .await
+        .unwrap();
+    still_waits_for_the_key(&c, &starting[0], "bob did not approve").await;
+    let _ok = bob
+        .orgs()
+        .release_approval(&bobs, "2.0.0", None, Some(&mut bob_pk))
+        .await
+        .unwrap();
+    let new = tokio::time::timeout(EVENTUALLY_DEADLINE, c.joined(starting))
+        .await
+        .expect("every approver approved: the node gets the key")[0];
+    let key = |i: usize| *c.nodes[i].as_ref().unwrap().node.cluster_key();
+    assert_eq!(key(new), key(0));
+
+    let _ok = alice
+        .orgs()
+        .release_approval(&alices, "1.0.0", Some(false), Some(&mut alice_pk))
+        .await
+        .unwrap();
+    let _new = tokio::time::timeout(
+        EVENTUALLY_DEADLINE,
+        c.join_with(|cfg| cfg.tee_release = Some("1.0.0".into())),
+    )
+    .await
+    .expect("nodes 1 to 3 run this release and hold the key");
+}
+
+/// `starting` holds no cluster key after asking its peers for some rounds (one a second).
+async fn still_waits_for_the_key(c: &Cluster, starting: &Starting, why: &str) {
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert!(
+        !starting
+            .dir
+            .path()
+            .join(calimero_node::cluster_key::FILE)
+            .exists(),
+        "{why}, yet node {} was given the cluster key",
+        starting.id
+    );
+    let health: Value = reqwest::get(format!("{}health", starting.url))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(health["waiting"].is_string(), "{why}: {health}");
+    let request = calimero_node::cluster_key::Request {
+        cluster: c.name.clone(),
+        node: starting.id,
+        token: hex::encode([1_u8; 32]),
+    };
+    let e = c
+        .client(0)
+        .transport()
+        .json(
+            Request::new(Method::POST, "internal/cluster-key")
+                .json(serde_json::to_value(request).unwrap()),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("RELEASE_NOT_APPROVED"), "{why}: {e}");
+}
+
 const APPROVE_RELEASES: u32 = 1 << 10;
 
 /// An account's id, from `/auth/me`.
