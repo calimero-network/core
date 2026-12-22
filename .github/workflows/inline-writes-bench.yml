@@ -30,13 +30,22 @@ jobs:
           chmod +x "$RUNNER_TEMP"/bin/*/*
           ulimit -n "$(ulimit -Hn)"
           free -m; df -m /
+          mkdir -p watch; bash .github/inline-writes-bench/watch.sh watch/memory.log > /dev/null &
+          # A runner that runs out is lost with its log: stop before that, and say what ran low.
           (
-            while sleep 20; do
-              rss=$(ps -C merod -o rss= | awk '{s+=$1} END {printf "%d", s/1024}')
-              threads=$(ps -C merod -o nlwp= | awk '{s+=$1} END {print s+0}')
-              groups=$(find many-groups/base/node1/snapshots -maxdepth 1 -name '*.snap' 2>/dev/null | wc -l)
-              echo "$(date +%T) used $(free -m | awk '/^Mem/ {print $3" of "$2", available "$7} /^Swap/ {print "swap "$3" of "$2}' | paste -sd' ') | merod ${rss} MB, ${threads} threads | disk used $(df -m / | awk 'NR==2 {print $3", free "$4}') MB | node1 $(du -sm many-groups/base/node1 2>/dev/null | cut -f1) MB, ${groups} snapshot files | load $(cut -d' ' -f1 /proc/loadavg)"
+            while sleep 2; do
+              available=$(free -m | awk '/^Mem/ {print $7}'); disk=$(df -m / | awk 'NR == 2 {print $4}')
+              if [ "$available" -lt 1500 ] || [ "$disk" -lt 4000 ]; then
+                echo "STOPPED: $available MB of memory and $disk MB of disk left"
+                pkill -9 -f many_groups.py; pkill -9 -x merod; exit
+              fi
             done
           ) &
-          python3 .github/inline-writes-bench/many_groups.py "$RUNNER_TEMP/bin/base/merod" "$RUNNER_TEMP/bin/pr/merod" \
-            "$RUNNER_TEMP/bin/base/meroctl" "$RUNNER_TEMP/bin/base/kv.mpk" 10000 60 base many-groups
+          timeout 70m python3 .github/inline-writes-bench/many_groups.py "$RUNNER_TEMP/bin/base/merod" "$RUNNER_TEMP/bin/pr/merod" \
+            "$RUNNER_TEMP/bin/base/meroctl" "$RUNNER_TEMP/bin/base/kv.mpk" 10000 60 base many-groups || echo "ended with $?"
+
+      - name: The figures
+        if: always()
+        run: |
+          awk 'NR % 6 == 1' watch/memory.log; echo; tail -5 watch/memory.log
+          du -sm many-groups/base/* 2>/dev/null; tail -3 many-groups/base/node1.log | cut -c1-300
