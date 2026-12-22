@@ -227,6 +227,7 @@ impl Node {
                 // A group being restored, or one this node keeps after the app
                 // moved on, is not the app's state.
                 if app.restore.is_some() || app.group != g.id() {
+                    let _kept = unpruned.insert(disk::holder_dir(&dir, &holder));
                     return Ok(());
                 }
                 let Some(to) = recipient(&holder) else {
@@ -235,6 +236,22 @@ impl Node {
                 };
                 let at = disk::holder_dir(&dir, &holder);
                 tried_at = Some(at.clone());
+                // Before anything is skipped: a segment no app lists goes once it is old.
+                let segments = || -> Vec<String> {
+                    g.read_local(|m, _| {
+                        m.state
+                            .component
+                            .blobs
+                            .records
+                            .values()
+                            .flat_map(|r| r.file.segments.clone())
+                            .collect()
+                    })
+                };
+                listed
+                    .entry(at.clone())
+                    .or_default()
+                    .extend(segments().iter().map(|h| segment_name(&app_id, h)));
                 // Before a file is sealed for it: a follower keeps none.
                 let prefix = format!("app-{app_id}.");
                 if disk::newest_index(&at, &prefix)?.is_some_and(|at| at >= g.applied()) {
@@ -271,24 +288,11 @@ impl Node {
                     pass.written += 1;
                 }
                 let _pruned = disk::prune(&at, &prefix)?;
-                let segments: Vec<String> = g.read_local(|m, _| {
-                    m.state
-                        .component
-                        .blobs
-                        .records
-                        .values()
-                        .flat_map(|r| r.file.segments.clone())
-                        .collect()
-                });
                 let file_key = crate::backup::file_key(&self.cluster_key, &app_id);
-                for hash in &segments {
+                for hash in &segments() {
                     pass.written +=
                         usize::from(self.write_recovery_segment(&at, &app_id, &file_key, hash)?);
                 }
-                listed
-                    .entry(at.clone())
-                    .or_default()
-                    .extend(segments.iter().map(|h| segment_name(&app_id, h)));
                 for hash in std::iter::once(&app.bundle).chain(app.compute_bundle.as_ref()) {
                     pass.written +=
                         usize::from(self.write_recovery_code(&at, &holder, &to, &signer, hash)?);
