@@ -21,7 +21,7 @@ part, of = int(sys.argv[1]), int(sys.argv[2])
 red, out = tests()
 print("as it is =>", red or "green", re.findall(r"^test result.*", out, re.M), flush=True)
 if red:
-    sys.exit(out[-6000:])
+    sys.exit(out[out.index("\nfailures:"):][:6000])
 missed = 0
 for name, f, a, b in M[part::of]:
     s = open(f).read()
