@@ -2,6 +2,7 @@
 //! how many files a node seals at once.
 
 use std::path::Path;
+use std::sync::atomic::AtomicUsize;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -147,6 +148,57 @@ async fn failed_seals_are_tried_ever_less_often_until_one_succeeds() {
     assert!(matches!(sealed, Err(StreamingError::Timeout(_))));
     assert!(!sm.state.flags.seal_retry.waits());
     assert_eq!(files(dir.path()), 1);
+}
+
+/// A seal of `sm`'s missing file that runs `build` for it.
+fn seal_with(
+    sm: &StateMachine<Nothing>,
+    build: impl FnOnce() -> eyre::Result<()> + Send + 'static,
+) -> impl std::future::Future<Output = eyre::Result<()>> {
+    let pending = Pending {
+        state: sm.state.clone(),
+        through: None,
+        build: Box::new(build),
+    };
+    pending.seal()
+}
+
+/// They passed the first look at the wait before any of them had failed.
+#[tokio::test]
+async fn seals_that_wait_for_a_place_do_not_each_repeat_a_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(dir.path(), &[3; 32]).unwrap();
+    let sm = without_file(&db, 1).await;
+    let builds = Arc::new(AtomicUsize::new(0));
+    let seals = [(); 3].map(|()| {
+        let builds = Arc::clone(&builds);
+        seal_with(&sm, move || {
+            let _before = builds.fetch_add(1, Ordering::Relaxed);
+            eyre::bail!("disk full")
+        })
+    });
+    let all = Arc::clone(&db.seals).acquire_many_owned(MAX_SEALS as u32);
+    let mut busy = all.await.unwrap();
+    let one = busy.split(1).unwrap();
+    let seals = futures_util::future::join_all(seals);
+    let (sealed, ()) = futures_util::future::join(seals, async { drop(one) }).await;
+    assert!(sealed.iter().all(Result::is_err));
+    assert_eq!(builds.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn a_seal_that_panics_backs_off_until_a_build_succeeds() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(dir.path(), &[3; 32]).unwrap();
+    let mut sm = without_file(&db, 1).await;
+    let failed = seal_with(&sm, || panic!("a bad row")).await;
+    assert!(failed.is_err());
+    assert!(sm.state.flags.seal_retry.waits());
+
+    // A backup's build, or the cadence's.
+    let mut builder = sm.get_snapshot_builder().await;
+    let _built = builder.build_snapshot().await.unwrap();
+    assert!(!sm.state.flags.seal_retry.waits());
 }
 
 /// A backup's build, or the cadence's, waits for no other group.

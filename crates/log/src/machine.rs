@@ -86,9 +86,14 @@ impl Pending {
         if self.is_sealed()? {
             return Ok(());
         }
+        // Again: the seal before this one may have failed while this one waited for its place.
+        eyre::ensure!(!self.waits_to_retry(), "the last seal failed just now");
         tokio::task::spawn_blocking(move || {
             let _held = (turn, place);
-            let sealed = (self.build)();
+            let sealed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(self.build))
+                .unwrap_or_else(|p| {
+                    eyre::bail!("the seal panicked: {}", panic_message(p.as_ref()))
+                });
             flags.seal_retry.note(sealed.is_err());
             sealed
         })
@@ -1154,6 +1159,9 @@ impl<M: Machine> RaftSnapshotBuilder<TypeConfig> for Builder<M> {
         let _turn = Arc::clone(&inner.state.flags.sealing).lock_owned().await;
         let (built, inner) = off_workers(move || Ok((inner.build().map_err(io), inner))).await?;
         self.inner = inner;
+        if built.is_ok() {
+            self.inner.state.flags.seal_retry.note(false);
+        }
         built
     }
 }

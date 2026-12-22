@@ -2763,15 +2763,29 @@ mod snapshot_leases {
         c.net
             .piece_ms
             .store(150, std::sync::atomic::Ordering::Relaxed);
+        let engine = c.engine(leader);
+        let _held = c.net.paused.lock().unwrap().insert(4);
         let adding = c.join(leader, 4).await;
+        let first_piece = || !c.net.snapshots.lock().unwrap().is_empty();
+        wait_for("the transfer", first_piece).await;
         let since = std::time::Instant::now();
+        let mut served = BTreeSet::new();
         let mut i = 0;
-        while !adding.is_finished() && since.elapsed() < Duration::from_secs(15) {
+        while !adding.is_finished() || purged(&c) <= cut {
+            assert!(
+                since.elapsed() < Duration::from_secs(15),
+                "not there after {i} entries and {} files",
+                served.len()
+            );
             let _index = c.put("n", &format!("during {i}")).await;
             i += 1;
+            let _new = served.insert(engine.snapshot_file(1).unwrap().unwrap().1);
+            if served.len() > 3 {
+                let _go = c.net.paused.lock().unwrap().remove(&4);
+            }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        assert!(adding.is_finished(), "never caught up in {i} entries");
+        assert!(served.len() > 3, "replaced several times over");
         adding.await.unwrap().unwrap();
         let last = c.put("n", "last").await;
         assert!(
@@ -2779,6 +2793,5 @@ mod snapshot_leases {
                 .wait_applied(last, Duration::from_secs(10))
                 .await
         );
-        assert!(purged(&c) > cut, "the log was cut meanwhile");
     }
 }
