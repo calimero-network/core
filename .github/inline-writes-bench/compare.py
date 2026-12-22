@@ -23,6 +23,13 @@ from pathlib import Path
 
 PAIRS = range(1, 6)
 SIDES = ("base", "pr")
+# How much more than the base, in percent, a backup figure may take (BACKUPS.md).
+LIMITS = {
+    "first round: seconds": 100,
+    "first round: CPU s": 100,
+    "round with nothing changed: CPU s": 10,
+    "found the cluster: seconds": 10,
+}
 
 
 def vmstat(path):
@@ -46,6 +53,8 @@ def latency(name, r):
 
 def measures(report):
     """Every figure of a report, by name, and its request errors."""
+    if "figures" in report:
+        return report["figures"], report["errors"]
     parts = [(latency, r["kind"], r) for r in report.get("rows", [])]
     parts += [(load, f"leader, {w['writers']} writers", w) for w in report.get("writes", [])]
     parts += [(load, f"followers, {w['writers']} writers", w) for w in report.get("followerWrites", [])]
@@ -61,12 +70,20 @@ def measures(report):
     return out, sum(part["errors"] for _, _, part in parts)
 
 
+def percent(base, pr):
+    """How much more than `base`; nothing where the base is nothing."""
+    return 100 * (pr / base - 1) if base else 0.0
+
+
 def change_of(name, row):
     """-1 when `name` is worse, 1 when better, else 0."""
     up = sum(p > 0 for p in row["pairs"]) >= 4
     down = sum(p < 0 for p in row["pairs"]) >= 4
     if name.endswith("calls/s"):
         return -1 if row["change"] < -3 and down else 1 if row["change"] >= 5 and up else 0
+    if name in LIMITS or name.endswith("CPU ms/call"):
+        most = LIMITS.get(name, 3)
+        return -1 if row["change"] > most and up else 1 if row["change"] <= -5 and down else 0
     if name.endswith("p99 ms"):
         return -1 if row["change"] >= 10 and up else 1 if row["change"] <= -10 and down else 0
     return 0
@@ -96,8 +113,8 @@ def machine(d):
         rows[name] = {
             "base": base,
             "pr": pr,
-            "change": 100 * (statistics.median(pr) / statistics.median(base) - 1),
-            "pairs": [100 * (p / b - 1) for b, p in zip(base, pr)],
+            "change": percent(statistics.median(base), statistics.median(pr)),
+            "pairs": [percent(b, p) for b, p in zip(base, pr)],
         }
     out = {"machine": d.name, "kept": kept, "errors": errors, "crashes": crashes, "rows": rows}
     (d / "machine.json").write_text(json.dumps(out, indent=1))

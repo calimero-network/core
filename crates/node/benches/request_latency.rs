@@ -41,6 +41,12 @@ mod harness;
 
 use harness::{kv_wasm, typed, Cluster, ORIGIN};
 
+mod realistic;
+
+const SEED: u64 = 7; // fixed: the same records every run
+const BATCH_BYTES: usize = 256 << 10; // records written by one call of the fill
+const BATCH_ROWS: usize = 1000;
+
 fn pct(sorted: &[Duration], p: f64) -> f64 {
     if sorted.is_empty() {
         return 0.0;
@@ -154,6 +160,128 @@ impl Load {
     }
 }
 
+/// Creates `--apps` apps, the keys of `--api-keys` taking turns, and writes `--bytes` of records
+/// into each, app `i` of kind `i` (one app: every kind in turn). Leaves the app ids in `--out`.
+async fn fill(urls: &[String], policy: &Policy, arg: &dyn Fn(&str) -> Option<String>) {
+    let wasm = std::fs::read(arg("--wasm").unwrap()).unwrap();
+    let keys: Vec<String> = arg("--api-keys")
+        .unwrap()
+        .split(',')
+        .map(str::to_owned)
+        .collect();
+    let apps: usize = arg("--apps").unwrap().parse().unwrap();
+    let bytes: usize = arg("--bytes").unwrap().parse().unwrap();
+    let mut owners = Vec::new();
+    for key in &keys {
+        let c = Client::connect(&urls[0], policy.clone()).unwrap();
+        c.use_api_key(key).await;
+        c.follow_leaders(true);
+        let bundle = c.packages().bundle_put(wasm.clone()).await.unwrap().hash;
+        owners.push((c, bundle));
+    }
+    let places = std::sync::Arc::new(tokio::sync::Semaphore::new(8));
+    let mut filling = Vec::new();
+    for i in 0..apps {
+        let (c, bundle) = owners[i % owners.len()].clone();
+        let key = keys[i % keys.len()].clone();
+        let places = std::sync::Arc::clone(&places);
+        filling.push(tokio::spawn(async move {
+            let _place = places.acquire_owned().await.unwrap();
+            let new = json!({ "name": format!("kv{i}"), "bundle": bundle });
+            let app = c.apps().create(typed(new)).await.unwrap().app_id;
+            let mut kinds: Vec<_> = (realistic::APPS.iter())
+                .map(|kind| realistic::Records::new(kind, SEED + i as u64))
+                .collect();
+            let (mut written, mut row, mut batches) = (0, 0_u64, 0);
+            let mut writes = tokio::task::JoinSet::new();
+            while written < bytes {
+                let kind = if apps == 1 { batches } else { i } % kinds.len();
+                let (mut rows, mut size) = (serde_json::Map::new(), 0);
+                while size < BATCH_BYTES && rows.len() < BATCH_ROWS && written + size < bytes {
+                    let value = kinds[kind].json(row);
+                    size += value.len();
+                    let _none = rows.insert(format!("r{row}"), Value::String(value));
+                    row += 1;
+                }
+                written += size;
+                batches += 1;
+                let (c, app) = (c.clone(), app.clone());
+                let _task = writes.spawn(async move {
+                    let args = json!({ "rows": rows });
+                    let done = c
+                        .apps()
+                        .call(&app, "set_many", Some(args), None, None, None);
+                    let _out = done.await.unwrap();
+                });
+                if writes.len() >= 4 {
+                    writes.join_next().await.unwrap().unwrap();
+                }
+            }
+            while let Some(done) = writes.join_next().await {
+                done.unwrap();
+            }
+            json!({ "app": app, "key": key })
+        }));
+    }
+    let mut out = Vec::new();
+    for f in filling {
+        out.push(f.await.unwrap());
+    }
+    std::fs::write(arg("--out").unwrap(), serde_json::to_vec(&out).unwrap()).unwrap();
+}
+
+/// `--writers` clients writing records of every kind to `--app` for `--secs`, on `--urls`' first.
+async fn write_records(url: &str, policy: &Policy, arg: &dyn Fn(&str) -> Option<String>) {
+    let (app, key) = (arg("--app").unwrap(), arg("--api-key").unwrap());
+    let writers: usize = arg("--writers").unwrap().parse().unwrap();
+    let until = Instant::now() + Duration::from_secs(arg("--secs").unwrap().parse().unwrap());
+    let mut workers = Vec::new();
+    for w in 0..writers {
+        let c = Client::connect(url, policy.clone()).unwrap();
+        c.use_api_key(&key).await;
+        let app = app.clone();
+        workers.push(tokio::spawn(async move {
+            let kind = realistic::APPS[w % realistic::APPS.len()];
+            let mut records = realistic::Records::new(kind, SEED + w as u64);
+            let (mut times, mut errors, mut i) = (Vec::new(), 0, 0_u64);
+            while Instant::now() < until {
+                i += 1;
+                let args = json!({ "key": format!("w{w}-{}", i % 512), "value": records.json(i) });
+                let t = Instant::now();
+                match c
+                    .apps()
+                    .call(&app, "set", Some(args), None, None, None)
+                    .await
+                {
+                    Ok(_) => times.push(t.elapsed()),
+                    Err(e) => {
+                        errors += 1;
+                        eprintln!("write refused: {:?}", e.code());
+                    }
+                }
+            }
+            (times, errors)
+        }));
+    }
+    let started = Instant::now();
+    let (mut all, mut errors) = (Vec::new(), 0);
+    for w in workers {
+        let (t, e) = w.await.unwrap();
+        all.extend(t);
+        errors += e;
+    }
+    let secs = started.elapsed().as_secs_f64();
+    all.sort();
+    let report = json!({
+        "calls": all.len(),
+        "callsPerSecond": all.len() as f64 / secs,
+        "p50Ms": pct(&all, 0.5),
+        "p99Ms": pct(&all, 0.99),
+        "errors": errors,
+    });
+    std::fs::write(arg("--out").unwrap(), serde_json::to_vec(&report).unwrap()).unwrap();
+}
+
 #[tokio::main(flavor = "multi_thread")]
 async fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -169,6 +297,16 @@ async fn main() {
     let urls: Vec<String> = arg("--urls")
         .map(|u| u.split(',').map(str::to_owned).collect())
         .unwrap_or_default();
+    let mock = Policy {
+        allow_mock: true,
+        ..Policy::default()
+    };
+    if args.iter().any(|a| a == "--fill") {
+        return fill(&urls, &mock, &arg).await;
+    }
+    if args.iter().any(|a| a == "--write-records") {
+        return write_records(&urls[0], &mock, &arg).await;
+    }
     let local = if urls.is_empty() {
         Some(
             Cluster::start_with(nodes, |cfg| {

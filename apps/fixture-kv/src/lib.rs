@@ -279,6 +279,17 @@ impl Kv {
         Ok(())
     }
 
+    /// Sets every row of `rows`, without events.
+    pub fn set_many(
+        &mut self,
+        rows: std::collections::BTreeMap<String, String>,
+    ) -> app::Result<()> {
+        for (key, value) in &rows {
+            let _event = self.upsert(key, value)?;
+        }
+        Ok(())
+    }
+
     /// Emits `Told { text }` to `to`: `all`, `caller`, `org`, `admins`, `team:<id>`
     /// or `accounts:<a>,<b>`.
     pub fn tell(&mut self, to: String, text: String) -> app::Result<()> {
@@ -646,7 +657,13 @@ impl Kv {
 
     /// Starts the `whoAction` action for `app` and `key`; returns its key.
     pub fn start_who(&mut self, app: String, key: String) -> app::Result<String> {
-        env::start_action("whoAction", &WhoArgs { app: &app, key: &key })
+        env::start_action(
+            "whoAction",
+            &WhoArgs {
+                app: &app,
+                key: &key,
+            },
+        )
     }
 
     /// An action: asks app `app`'s `whoView` and writes what it answered, or the refusal,
