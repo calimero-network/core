@@ -61,7 +61,7 @@ def costed(name, r):
 def measures(report):
     """Every figure of a report, by name, and its request errors."""
     parts = [(latency, r["kind"], r) for r in report.get("rows", [])]
-    parts += [(load, f"leader, {w['writers']} writers", w) for w in report.get("writes", [])]
+    parts += [(costed, f"leader, {w['writers']} writers", w) for w in report.get("writes", [])]
     parts += [(load, f"followers, {w['writers']} writers", w) for w in report.get("followerWrites", [])]
     if "alone" in report:
         parts += [
