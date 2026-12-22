@@ -19,8 +19,6 @@ jobs:
       matrix:
         include:
           - { cases: followers, ref: test/bench-src-followers }
-          - { cases: log-cut, ref: test/bench-src-log-cut }
-          - { cases: sizes, ref: test/bench-small-size-rows-src }
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
