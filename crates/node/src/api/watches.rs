@@ -278,20 +278,6 @@ async fn session_effect(
     }
 }
 
-/// Whether this replica's system state still admits the holder to the app
-/// (`Principal::admitted_on`), their session not revoked where it lives (its session group
-/// when this node hosts it, and root's copy).
-fn admitted_here(node: &Node, stream: &WatchStream, principal: &Principal) -> bool {
-    let org = node
-        .sys(|s| s.apps.records.get(&stream.app).map(|a| a.org.clone()))
-        .and_then(|o| node.org_of(&o));
-    let revoked = principal.session.as_ref().is_some_and(|c| {
-        let revoked = |s: &SystemState| s.sessions.is_revoked(&c.session);
-        node.session_sys(&c.session, revoked)
-    });
-    !revoked && node.sys(|s| principal.admitted_on(s, &stream.app, now_secs(), org.as_ref()))
-}
-
 /// An applied system entry: unless it is [`SysEffect::Quiet`] (a token refreshed, a sign
 /// count), a holder this replica's system state no longer admits loses every watch at once
 /// (the next frame would judge it on fresh state anyway); the views that read a system fact
@@ -300,7 +286,7 @@ fn system_changed(node: &Node, stream: &WatchStream, effect: &SysEffect) {
     if *effect == SysEffect::Quiet {
         return;
     }
-    if !admitted_here(node, stream, &principal_of(&stream.holder)) {
+    if !admitted_here(node, &principal_of(&stream.holder), &stream.app) {
         if let Some(out) = stream.out() {
             for sub in stream.subs() {
                 end(node, stream, &out, sub, EndReason::AccessLost);
@@ -382,15 +368,11 @@ async fn holder_access(
     stream: &WatchStream,
 ) -> Result<crate::types::AppRecord, Access> {
     let principal = principal_of(&stream.holder);
-    if !node.sys_caught_up().await {
+    let session = principal.session_id();
+    if !node.stream_caught_up(&stream.app, session).await {
         return Err(Access::Unknown);
     }
-    let org = node
-        .sys(|s| s.apps.records.get(&stream.app).map(|a| a.org.clone()))
-        .and_then(|o| node.org_of(&o));
-    if !node.sys(|s| principal.admitted_on(s, &stream.app, now_secs(), org.as_ref()))
-        || !session_live(node, &principal).await
-    {
+    if !admitted_here(node, &principal, &stream.app) {
         return Err(Access::Lost);
     }
     node.sys(|s| s.apps.records.get(&stream.app).cloned())
@@ -521,7 +503,7 @@ async fn refresh(
     // the one the run read, unless none applied since the flush judged them: a removal
     // committed while the flush waited sends nothing.
     if node.system.read_local(|_, applied| applied) != judged_at
-        && !admitted_here(node, stream, &principal_of(&stream.holder))
+        && !admitted_here(node, &principal_of(&stream.holder), &stream.app)
     {
         end(node, stream, out, d.sub.clone(), EndReason::AccessLost);
         return;

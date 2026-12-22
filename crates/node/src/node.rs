@@ -3398,15 +3398,16 @@ impl Node {
     }
 
     /// [`Node::sys_fresh`] that never goes ahead on its own: true only once this
-    /// replica applied the index of a round begun after the call, so its state holds
-    /// every system write committed before; a round no leader answers is tried again
-    /// every [`SYS_FRESH_RETRY`] until `Config::read_wait` has passed. For what is
-    /// judged with no request to answer, an event stream (`api::local_events`), which
-    /// ends rather than judge on a state a removal may postdate.
+    /// replica applied the index of a round begun after the call (never one reused within
+    /// `Config::sys_read_lease`), so its state holds every system write committed before; a
+    /// round no leader answers is tried again every [`SYS_FRESH_RETRY`] until
+    /// `Config::read_wait` has passed. For what is judged with no request to answer, an event
+    /// stream (`Node::stream_caught_up`), which ends rather than judge on a state a removal
+    /// may postdate.
     pub async fn sys_caught_up(&self) -> bool {
         let deadline = tokio::time::Instant::now() + self.config.read_wait;
         loop {
-            if let (Some(_), caught_up) = self.sys_fresh_index().await {
+            if let (Some(_), caught_up) = self.sys_fresh_with(Duration::ZERO).await {
                 return caught_up;
             }
             if tokio::time::Instant::now() >= deadline {
@@ -3414,6 +3415,33 @@ impl Node {
             }
             tokio::time::sleep(SYS_FRESH_RETRY).await;
         }
+    }
+
+    /// [`Node::sys_caught_up`] for every group that can end a stream on `app_id`: root, then
+    /// the tenant group of the organization root names for the app, and `session`'s group.
+    /// No round is reused within `Config::sys_read_lease`: an event made after a removal must
+    /// not be judged on a round from before it
+    /// ([Access is judged fresh](https://calimero-network.github.io/core/protocol/reads/#access-is-judged-fresh)).
+    pub(crate) async fn stream_caught_up(&self, app_id: &str, session: Option<&str>) -> bool {
+        if !self.sys_caught_up().await {
+            return false;
+        }
+        let org = self.sys(|s| s.apps.records.get(app_id).map(|a| a.org.clone()));
+        let (tenant, session) = tokio::join!(
+            async {
+                match &org {
+                    Some(org) => self.org_fresh_with(org, Duration::ZERO).await,
+                    None => true,
+                }
+            },
+            async {
+                match session.map(crate::system::shard::session_shard) {
+                    Some(k) => self.session_group_fresh_with(k, Duration::ZERO).await,
+                    None => true,
+                }
+            },
+        );
+        tenant && session
     }
 
     /// The index of a read-index round begun after this caller arrived,

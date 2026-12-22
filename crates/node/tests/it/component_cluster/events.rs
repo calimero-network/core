@@ -1,6 +1,8 @@
 //! Event and presence streams: each audience reaches only its members, and a
 //! removal or revocation ends a stream.
 
+use std::collections::VecDeque;
+
 use super::*;
 
 /// A member removed from the organization stops receiving its apps' events.
@@ -238,6 +240,173 @@ async fn an_event_after_a_removal_never_reaches_the_removed_member_on_a_lagging_
         !matches!(got, Ok(Some(_))),
         "a removed member still received {got:?}"
     );
+}
+
+/// With an access-check lease (`Config::sys_read_lease`) an event stream still judges each event
+/// on every group that can end it, as of a round begun after the event: a member removed (the
+/// organization's group), an API key revoked (root) and a session ended (its session group)
+/// through other nodes, each on a replica behind on that group alone, get no later event.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_lease_never_delivers_an_event_made_after_a_removal_on_a_lagging_replica() {
+    use calimero_node::system::shard;
+    const ELECTION_MS: u64 = 5_000; // a lease may be no longer
+    let c = Cluster::start_with(3, |cfg| {
+        cfg.raft.election_min_ms = ELECTION_MS;
+        cfg.raft.election_max_ms = ELECTION_MS + 1_000;
+        cfg.sys_read_lease = Duration::from_millis(ELECTION_MS);
+        // A judgement on the held replica waits for the release.
+        cfg.read_wait = Duration::from_secs(20);
+    })
+    .await;
+    let node = |i: usize| &c.nodes[i].as_ref().unwrap().node;
+    let leader = (0..3)
+        .find(|i| node(*i).system.status().is_leader)
+        .expect("a system leader");
+    let (alice, mut a) = signed_up(&c, leader, "alice").await;
+    let (bob, mut b) = signed_up(&c, leader, "bob").await;
+    let (carol, mut c_pk) = signed_up(&c, leader, "carol").await;
+    let (org, first_app, bob_id) = acme_with_bob_and_carol(&alice, &mut a, &bob, &carol).await;
+    let lagging = crate::harness::poll::found(
+        crate::harness::poll::EVENTUALLY,
+        "a node leading neither",
+        || {
+            let leads_org = |i: &usize| node(*i).leads_org(&org);
+            (0..3).find(leads_org)?;
+            (0..3).find(|i| *i != leader && !leads_org(i))
+        },
+    )
+    .await;
+
+    // The held node must lead neither the app, whose calls judge on its state, nor the session
+    // group the sign-out is written to.
+    let bundle = node(leader).sys(|s| s.apps.records[&first_app].bundle.clone());
+    let mut app = first_app;
+    loop {
+        let app_leader = crate::harness::poll::found(
+            crate::harness::poll::EVENTUALLY,
+            "the app has a leader",
+            || (0..3).find(|i| node(*i).hosted(&app).is_some_and(|g| g.status().is_leader)),
+        )
+        .await;
+        if app_leader != lagging {
+            break;
+        }
+        app = alice
+            .apps()
+            .create(typed(
+                json!({ "name": "notes", "bundle": &bundle, "org": org }),
+            ))
+            .await
+            .unwrap()
+            .app_id;
+    }
+    let (laptop, session_group) = loop {
+        let laptop = c.client(lagging);
+        let _s = laptop.sign_in(&mut c_pk).await.unwrap();
+        let token = laptop.session().await.unwrap().refresh_token;
+        let group = shard::session_group(shard::refresh_shard(&token).unwrap());
+        if !node(lagging).session_leads().contains(&(group, true)) {
+            break (laptop, group);
+        }
+    };
+    // The same session, signed out through the leader.
+    let laptop_at_leader = c.client(leader);
+    laptop_at_leader
+        .use_session(laptop.session().await.unwrap())
+        .await;
+    let bob_here = c.client(lagging);
+    let _s = bob_here.sign_in(&mut b).await.unwrap();
+    let made = carol
+        .auth()
+        .apikey_create(typed(json!({ "label": "ci" })), Some(&mut c_pk))
+        .await
+        .unwrap();
+    let machine = c.client(lagging);
+    machine.use_api_key(&made.key).await;
+
+    let held = node(lagging);
+    let tenant = held.sys(|s| s.tenant_groups[&org]);
+    let root = calimero_node::node::SYSTEM_GROUP;
+    let mut streams = [
+        ("a removed member", tenant, bob_here.events(&app, 0).await),
+        ("a revoked API key", root, machine.events(&app, 0).await),
+        (
+            "an ended session",
+            session_group,
+            laptop.events(&app, 0).await,
+        ),
+    ]
+    .into_iter()
+    .map(|(who, group, stream)| (who, group, Box::pin(stream.unwrap())))
+    .collect::<VecDeque<_>>();
+    let announce = |text: String| {
+        let (alice, app) = (&alice, &app);
+        async move {
+            let args = Some(json!({ "text": text }));
+            let _r = alice
+                .apps()
+                .call(app, "announce", args, None, None, None)
+                .await
+                .unwrap();
+        }
+    };
+    let applied = |i: usize| {
+        node(i)
+            .hosted(&app)
+            .unwrap()
+            .read_local(|m, _| m.state.last_index)
+    };
+    let dir = held.config.data_dir.clone();
+    // One group held at a time, so a leased round on it is not hidden by a fresh one on another.
+    while !streams.is_empty() {
+        let (who, group) = (streams[0].0, streams[0].1);
+        let (before, after) = (format!("before {who}"), format!("after {who}"));
+        announce(before.clone()).await;
+        for (reader, _, stream) in &mut streams {
+            assert_eq!(next_text(stream).await, Some(json!(before)), "{reader}");
+        }
+
+        calimero_log::testing::hold_apply(&dir, group);
+        if group == tenant {
+            let _r = alice
+                .orgs()
+                .remove_member(&org, &bob_id, Some(&mut a))
+                .await
+                .unwrap();
+        } else if group == root {
+            let _r = carol
+                .auth()
+                .apikey_revoke(&made.key_id, Some(&mut c_pk))
+                .await
+                .unwrap();
+        } else {
+            let _r = laptop_at_leader.auth().logout().await.unwrap();
+        }
+        announce(after.clone()).await;
+        crate::harness::poll::until(
+            crate::harness::poll::EVENTUALLY,
+            "the event reaches the replica",
+            || applied(lagging) >= applied(leader),
+        )
+        .await;
+        let (_, _, mut cut) = streams.pop_front().unwrap();
+        let sent = tokio::time::timeout(Duration::from_millis(500), cut.next()).await;
+        calimero_log::testing::release_apply(&dir, group);
+        assert!(sent.is_err(), "{who}, on the state held back: {sent:?}");
+        assert_eq!(next_text(&mut cut).await, None, "{who}'s stream ends");
+        for (reader, _, stream) in &mut streams {
+            assert_eq!(next_text(stream).await, Some(json!(after)), "{reader}");
+        }
+    }
+}
+
+/// The text of the next event of `stream`, `None` once it ended.
+async fn next_text(
+    stream: &mut (impl futures_util::Stream<Item = (String, String, Value)> + Unpin),
+) -> Option<Value> {
+    let next = tokio::time::timeout(Duration::from_secs(10), stream.next()).await;
+    let (_id, _kind, data) = next.expect("an event, or the stream's end")?;
+    Some(data["text"].clone())
 }
 
 /// Alice's organization "Acme" with Bob and Carol as members, and a team-space app in it:

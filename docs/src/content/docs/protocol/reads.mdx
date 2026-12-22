@@ -453,7 +453,13 @@ default zero keeps every credential judged the moment it commits. The lease is a
 election timeout (`node::max_sys_read_lease`): a node does not start with a longer one, so a
 revocation never lags longer than the cluster takes to notice a lost leader, and a value meant in
 seconds but written in milliseconds is refused rather than taken.
-Regression: `an_access_check_lease_past_the_shortest_election_timeout_is_refused`.
+The lease is for requests only.
+A stream that is judged again while it is open (events, presence, an action's answer, a live view) never reuses a round: `Node::stream_caught_up` runs fresh ones on every group that can end it (root, the tenant group of the app's organization, the session's group).
+Events are judged this way before every batch, so one made after a removal never reaches the removed member, whatever the lease.
+Regressions: `an_access_check_lease_past_the_shortest_election_timeout_is_refused`,
+`a_removal_lags_no_longer_than_the_lease_on_a_follower_behind`,
+`an_up_to_date_replica_refuses_a_removed_member_within_the_lease`,
+`a_lease_never_delivers_an_event_made_after_a_removal_on_a_lagging_replica`.
 The owner, admin and read-only checks made after `gate` (`manages_app`, `may_handle_files`,
 `read_only_in`) read the app's record again from that state (`api::fresh_record`), never the one the
 handler read before the round, so a transfer or move committed elsewhere holds too.
