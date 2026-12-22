@@ -27502,7 +27502,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FEATURE_NOT_ACTIVE`; `NO_BACKUP_DIR`; `OUTSIDE_LINEAGE`; `RECOVERY_SEGMENTS_MISSING`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
+            /** @description `FEATURE_NOT_ACTIVE`; `NO_BACKUP_DIR`; `OUTSIDE_LINEAGE`; `RECOVERY_SEGMENTS_MISSING`; `UPGRADE_PENDING`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`, `UPGRADE_PENDING`: a `UpgradePending`. */
             409: {
                 headers: {
                     [name: string]: unknown;

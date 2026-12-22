@@ -273,11 +273,15 @@ The ring keeps the last 10 000 events (`EVENT_RING`) and 8 MiB of them
 ring's events from entry `N` on, then live ones as entries apply. Each event
 is an SSE event named by its kind, with its data as JSON and the id
 `index:seq`, so a client that reconnects passes the last index it saw
-and misses nothing the ring still holds. When the ring may have dropped an
-event of entry `N` or later, the stream starts with `event: events-reset`,
+and misses nothing the ring still holds. When the ring dropped an event of
+entry `N` or later, the stream starts with `event: events-reset`,
 `data: {}` and no id (an app's own events always have one): the client reads its
 state again with a view, then goes on with the events that follow. A client that
-starts at `0` gets it on every app whose ring has dropped anything. A node that
+starts at `0` gets it on every app whose ring has dropped anything. For events
+dropped before the byte limit was on, the ring does not know their entries, so a
+client that starts at the oldest kept event's entry gets it too. It goes to every
+caller who reaches the app, whatever the dropped events' audience: it shows that
+there were events, and nothing about them. A node that
 hosts no replica proxies the stream from one. Inside the sealed channel the stream is sealed frame by
 frame like any other response.
 

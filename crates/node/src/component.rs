@@ -1796,7 +1796,8 @@ impl AppMachine {
 
     /// The ring position of the oldest event a live `node:` receipt points at (`u64::MAX` for
     /// none; 0, so nothing is dropped, while there are more receipts to look at than one entry
-    /// may). Receipts found to hold nothing are not looked at again.
+    /// may, by count or by a budget of bytes: an old one holds a copy of its events). Receipts
+    /// found to hold nothing are not looked at again.
     pub(crate) fn oldest_held_event(&mut self, tx: &StateTx<'_>, now_ms: u64) -> u64 {
         let receipts = self.state.component.head.idempotency[1];
         let oldest = self.state.events_first;
@@ -1804,13 +1805,19 @@ impl AppMachine {
             return u64::MAX;
         };
         ring.receipts_from = ring.receipts_from.max(receipts.first);
+        let mut read = 0;
         for _ in 0..self.idem_limits.step {
             if ring.receipts_from >= receipts.next {
                 return u64::MAX;
             }
-            let held = tx
+            if read > ring.budget {
+                return 0;
+            }
+            let raw = tx
                 .get(&rows::corder(1, ring.receipts_from))
-                .and_then(|key| tx.get_hidden(rows::CIDEM, &key))
+                .and_then(|key| tx.get_hidden(rows::CIDEM, &key));
+            read += raw.as_ref().map_or(0, |raw| raw.len() as u64);
+            let held = raw
                 .and_then(|raw| decode_in::<IdemRecord>(tx, rows::CIDEM, &raw))
                 .filter(|r| r.expires_ms > now_ms)
                 .and_then(|r| r.ring)
@@ -4923,6 +4930,43 @@ mod tests {
         encode_entry(&cmd)
     }
 
+    /// `cmd`, its receipt keeping a copy of its events: a call from before `ringReplayEvents`.
+    fn copied(cmd: &[u8]) -> Vec<u8> {
+        let mut cmd: ComponentCmd = decode_entry(cmd).unwrap();
+        if let ComponentCmd::Call(c) = &mut cmd {
+            c.ring_events = false;
+        }
+        encode_entry(&cmd)
+    }
+
+    /// `cmd` with an action refused at once: its `ActionFailed` event goes ahead of the entry's own.
+    fn refusing(cmd: &[u8]) -> Vec<u8> {
+        let mut cmd: ComponentCmd = decode_entry(cmd).unwrap();
+        if let ComponentCmd::Call(c) = &mut cmd {
+            let action = ActionOut {
+                id: "same".into(),
+                method: "work".into(),
+                args: json!({}),
+            };
+            c.outcome.actions = vec![action.clone(), action];
+        }
+        encode_entry(&cmd)
+    }
+
+    /// Replaces every row of `to` with those of `from`, as a snapshot install does.
+    fn install_into(from: &Rig, to: &mut Rig) {
+        let state = to.engine.group_state(5);
+        let mut tx = StateTx::new(&state);
+        for (k, _) in state_rows(to) {
+            tx.delete(k);
+        }
+        for (k, v) in state_rows(from) {
+            tx.put(k, v);
+        }
+        tx.commit().unwrap();
+        calimero_log::Machine::restore(&mut to.machine, &[]).unwrap();
+    }
+
     /// The entries whose events the ring holds, one per event.
     fn ring(r: &Rig) -> Vec<u64> {
         r.machine.events_from(0).iter().map(|e| e.index).collect()
@@ -5102,8 +5146,8 @@ mod tests {
         assert_eq!(ring(&one_by_one), [8, 8]);
     }
 
-    /// A subscriber is told when the ring may have dropped an event it asks for, and never when
-    /// everything from its entry on is there.
+    /// A subscriber is told when the ring dropped an event it asks for, and never when everything
+    /// from its entry on is there, even with no event of that entry.
     #[test]
     fn a_subscriber_behind_the_event_ring_is_told() {
         let mut r = Rig::new();
@@ -5115,6 +5159,108 @@ mod tests {
         assert_eq!(ring(&r), [3, 4], "entry 3 lost one of its two events");
         for (from, told) in [(0, true), (2, true), (3, true), (4, false), (9, false)] {
             assert_eq!(r.machine.events_dropped_since(from), told, "from {from}");
+        }
+        let _d = r.apply(5, &emitting(4, (None, 1), &[], None));
+        let _e = r.apply(6, &emitting(5, (None, 1), &[1_450], None));
+        assert_eq!(ring(&r), [6]);
+        for (from, told) in [(4, true), (5, false), (6, false)] {
+            assert_eq!(r.machine.events_dropped_since(from), told, "from {from}");
+        }
+    }
+
+    /// An entry's `ActionFailed` event goes ahead of its own events: a subscriber is told when
+    /// only that one was dropped, or its client never learns that the action failed.
+    #[test]
+    fn a_subscriber_is_told_of_a_dropped_action_failure() {
+        let mut r = Rig::new();
+        let _i = r.apply(1, &init(0));
+        let _a = r.apply(2, &refusing(&emitting(1, (None, 1), &[1_000], None)));
+        assert_eq!(r.machine.events_from(0)[0].kind, "ActionFailed");
+        let budget = ring_bytes(&r) - 1;
+        let _b = r.apply(3, &emitting(2, (None, 1), &[], Some(budget)));
+        assert_eq!(ring(&r), [2], "only the failure is gone");
+        assert!(r.machine.events_dropped_since(2));
+        assert!(!r.machine.events_dropped_since(3));
+    }
+
+    /// A ring that dropped events by count before the byte limit does not know which: the entry
+    /// of its oldest event counts as cut. A drop by count under the limit is known again.
+    #[test]
+    fn a_subscriber_is_told_of_events_dropped_by_count() {
+        let mut r = Rig::new();
+        let _i = r.apply(1, &init(0));
+        let _a = r.apply(2, &refusing(&emitting(1, (None, 1), &[1], None)));
+        let fill = vec![1; crate::app::EVENT_RING - 1];
+        let _b = r.apply(3, &emitting(2, (None, 1), &fill, None));
+        let told = |r: &Rig| [2, 3, 4].map(|from| r.machine.events_dropped_since(from));
+        assert_eq!(ring(&r)[..2], [2, 3], "only the failure is gone");
+        assert_eq!(told(&r), [true, false, false]);
+        let _c = r.apply(4, &emitting(3, (None, 1), &[], Some(u64::MAX)));
+        assert_eq!(told(&r), [true, false, false], "the limit drops nothing");
+        let _d = r.apply(5, &emitting(4, (None, 1), &[1], None));
+        assert_eq!(ring(&r)[0], 3, "entry 2 is gone, entry 3 whole");
+        assert_eq!(told(&r), [true, false, false]);
+        let _e = r.apply(6, &emitting(5, (None, 1), &[1], None));
+        assert_eq!(told(&r), [true, true, false]);
+    }
+
+    /// While an entry may not look at every receipt, nothing is trimmed: one it did not reach may
+    /// hold the oldest event. Each entry goes on where the last stopped.
+    #[test]
+    fn nothing_is_trimmed_until_every_receipt_was_looked_at() {
+        let mut r = Rig::new();
+        r.machine.idem_limits.step = 2;
+        let _i = r.apply(1, &init(0));
+        for index in 2..=6 {
+            let key = format!("node:c-{index}");
+            let _a = r.apply(index, &emitting(index - 1, (Some(&key), 1), &[], None));
+        }
+        let _a = r.apply(7, &emitting(6, (None, 1), &[1_000; 4], None));
+        let _b = r.apply(8, &emitting(7, (None, 1), &[], Some(2_500)));
+        assert_eq!(ring(&r).len(), 4, "two of five receipts looked at");
+        let _c = r.apply(9, &emitting(8, (None, 1), &[], None));
+        assert_eq!(ring(&r).len(), 4, "four of five");
+        let _d = r.apply(10, &emitting(9, (None, 1), &[], None));
+        assert_eq!(ring(&r).len(), 2);
+    }
+
+    /// An app as the limit finds it: an old ring, and live receipts that each hold a copy of their
+    /// events. One entry reads about one budget of those, however many there are, so the trim
+    /// starts once they are all read. A replica that lagged and installs the rows in the middle of
+    /// that, or of the trim, goes on as the others do.
+    #[test]
+    fn old_receipts_are_read_a_budget_at_a_time_and_a_snapshot_carries_the_trim() {
+        let mut r = Rig::new();
+        let mut lagging = [Rig::new(), Rig::new()];
+        for r in lagging.iter_mut().chain([&mut r]) {
+            let _i = r.apply(1, &init(0));
+        }
+        for index in 2..=9 {
+            let key = format!("node:c-{index}");
+            let old = copied(&emitting(index - 1, (Some(&key), 1), &[1_000], None));
+            let _a = r.apply(index, &old);
+        }
+        let quiet = |index: u64| emitting(index - 1, (None, 1), &[], None);
+        let _s = r.apply(10, &emitting(9, (None, 1), &[], Some(3_000)));
+        assert_eq!(ring(&r).len(), 8, "three of eight receipts read");
+        install_into(&r, &mut lagging[0]);
+        let mut held = Vec::new();
+        for index in 11..=15 {
+            let _a = r.apply(index, &quiet(index));
+            let _b = lagging[0].apply(index, &quiet(index));
+            if index == 12 {
+                install_into(&r, &mut lagging[1]);
+            } else if index > 12 {
+                let _c = lagging[1].apply(index, &quiet(index));
+                assert_eq!(state_rows(&lagging[1]), state_rows(&r), "{index}");
+            }
+            assert_eq!(state_rows(&lagging[0]), state_rows(&r), "{index}");
+            held.push(ring(&r).len());
+        }
+        assert_eq!(held, [8, 5, 2, 2, 2]);
+        for replica in &lagging {
+            let told = [7, 8].map(|from| replica.machine.events_dropped_since(from));
+            assert_eq!(told, [true, false]);
         }
     }
 

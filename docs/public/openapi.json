@@ -35213,7 +35213,7 @@
             ]
           },
           "409": {
-            "description": "`FEATURE_NOT_ACTIVE`; `NO_BACKUP_DIR`; `OUTSIDE_LINEAGE`; `RECOVERY_SEGMENTS_MISSING`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`.",
+            "description": "`FEATURE_NOT_ACTIVE`; `NO_BACKUP_DIR`; `OUTSIDE_LINEAGE`; `RECOVERY_SEGMENTS_MISSING`; `UPGRADE_PENDING`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`, `UPGRADE_PENDING`: a `UpgradePending`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -35225,11 +35225,15 @@
               "FEATURE_NOT_ACTIVE",
               "NO_BACKUP_DIR",
               "OUTSIDE_LINEAGE",
-              "RECOVERY_SEGMENTS_MISSING"
+              "RECOVERY_SEGMENTS_MISSING",
+              "UPGRADE_PENDING"
             ],
             "x-calimero-details": {
               "FEATURE_NOT_ACTIVE": {
                 "$ref": "#/components/schemas/FeatureNotActive"
+              },
+              "UPGRADE_PENDING": {
+                "$ref": "#/components/schemas/UpgradePending"
               }
             }
           },

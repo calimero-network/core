@@ -124,6 +124,9 @@ pub(super) async fn recover_holder(
             "send the import to a registered node that holds app replicas",
         ));
     }
+    // Nodes of an earlier release would drop what they do not know of the files' state.
+    node.require_current_release("importing a holder's apps")
+        .await?;
     let at = disk::holder_dir(&dir, &holder);
     let open = |f: &RecoveryFileBody, kind: Kind| -> Result<_, ApiError> {
         let opened = off_workers(|| disk::read(&disk::path_in(&at, &f.file)?)).map_err(bad)?;

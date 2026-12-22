@@ -32,7 +32,7 @@ pub const WASMER_GONE: &str = "this app is an SDK 0.12 (wasmer) app, which this 
 /// Events kept for resuming subscriptions.
 pub const EVENT_RING: usize = 10_000;
 /// Bytes of events kept, as the leader stamps it into an entry; apply reads the app's own
-/// ([`RingBytes::budget`]), so a log replays the same whatever this is.
+/// (`RingBytes::budget`), so a log replays the same whatever this is.
 pub const EVENT_RING_BYTES: u64 = 8 * 1024 * 1024;
 
 /// One storage write.
@@ -150,6 +150,9 @@ pub(crate) struct RingBytes {
     pub counted_from: u64,
     /// The first `node:` receipt that may still hold events; those before it hold none.
     pub receipts_from: u64,
+    /// The entry of the last event dropped; none until one is dropped under this limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_dropped: Option<u64>,
 }
 
 /// What an app's state machine keeps besides its storage: small, rewritten
@@ -352,7 +355,11 @@ impl AppMachine {
         let first = self.state.events_first;
         let mut bytes = 0;
         if let Some(ring) = &mut self.state.ring_bytes {
-            bytes = stored_len(tx, first);
+            let row = tx.get(&rows::event(first));
+            bytes = row.as_ref().map_or(0, |v| v.len() as u64);
+            ring.last_dropped = row
+                .and_then(|v| crate::stored::read::<EventRecord>(&v).ok())
+                .map(|e| e.index);
             if first >= ring.counted_from {
                 ring.total = ring.total.saturating_sub(bytes);
             }
@@ -374,6 +381,7 @@ impl AppMachine {
             total: 0,
             counted_from: self.state.events_next,
             receipts_from: 0,
+            last_dropped: None,
         };
         while ring.counted_from > self.state.events_first && ring.total <= budget {
             ring.counted_from -= 1;
@@ -410,18 +418,22 @@ impl AppMachine {
         }
     }
 
-    /// Whether the ring may have dropped an event of entry `from` or later. It errs towards
-    /// yes: a dropped event's own entry is not kept, only the oldest kept event's.
+    /// Whether the ring dropped an event of entry `from` or later. What it dropped before it had
+    /// a byte limit is not known: the oldest kept event's entry then counts as cut.
     #[must_use]
     pub fn events_dropped_since(&self, from: u64) -> bool {
         if self.state.events_first == 0 {
             return false;
         }
-        let oldest = (self.state.kv.state.as_ref())
-            .and_then(|s| s.try_get(&rows::event(self.state.events_first)).ok())
-            .flatten()
-            .and_then(|v| crate::stored::read::<EventRecord>(&v).ok());
-        oldest.is_none_or(|e| (e.index, e.seq) > (from, 0))
+        let oldest_kept = || {
+            let state = self.state.kv.state.as_ref()?;
+            let row = state.try_get(&rows::event(self.state.events_first)).ok()?;
+            let event: EventRecord = crate::stored::read(&row?).ok()?;
+            Some(event.index)
+        };
+        (self.state.ring_bytes.and_then(|r| r.last_dropped))
+            .or_else(oldest_kept)
+            .is_none_or(|last| from <= last)
     }
 
     /// The events kept for resuming subscriptions, from entry `from` on.
