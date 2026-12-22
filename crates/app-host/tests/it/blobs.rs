@@ -2,7 +2,9 @@
 
 use std::sync::Arc;
 
-use calimero_app_host::{parse_blob_id, HostDenied, InvocationKind, MemoryFiles, Status, Usage};
+use calimero_app_host::{
+    parse_blob_id, HostDenied, InvocationKind, MemoryFiles, Status, Usage, MAX_RUN_BYTES,
+};
 
 use crate::common::{base, blob_ref, core_for, inv};
 
@@ -42,5 +44,9 @@ fn an_attempt_decodes_no_large_value() {
         .unwrap()
         .unwrap();
     assert!(attempt.storage_put(b"large", &large).is_err());
+    // One past what a run may write is not even looked through; the run in full refuses it.
+    let past = vec![0; MAX_RUN_BYTES + 1];
+    assert!(attempt.storage_put(b"past", &past).is_err());
+    assert!(host().storage_put(b"past", &past).unwrap().is_err());
     host().storage_put(b"large", &large).unwrap().unwrap();
 }

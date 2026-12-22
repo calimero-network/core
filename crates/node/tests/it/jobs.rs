@@ -349,7 +349,10 @@ async fn a_cut_delivery_reaches_the_app_once() {
     let _job_node = with_job_node(&c).await;
     let nodes = || c.nodes.iter().flatten().map(|n| &n.node);
     for n in nodes() {
-        n.set_attempt_wall(Duration::ZERO, Duration::ZERO);
+        n.set_attempt_limits(calimero_node::node::AttemptLimits {
+            host_calls: Duration::ZERO,
+            ..Default::default()
+        });
     }
     let cut = || nodes().map(|n| n.attempts()[1]).sum::<u64>();
     let before = cut();

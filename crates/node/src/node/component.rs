@@ -126,16 +126,30 @@ pub use calimero_primitives::limits::MAX_ARGS_BYTES;
 /// How often an app group's leader looks for due timer ticks
 /// ([Timers](https://calimero-network.github.io/core/protocol/execution/#timers)).
 pub const TIMER_POLL: Duration = Duration::from_millis(100);
-/// The fuel of a run attempted on an async worker: about 1 ms of guest code.
-const ATTEMPT_FUEL: u64 = 10_000_000;
-/// How long an attempt may go on making host calls.
-pub(crate) const ATTEMPT_WALL: Duration = Duration::from_millis(1);
-/// The clock on an attempt's guest code, for what fuel undercounts: two epoch ticks, so a
-/// run the system paused is not cut at the first.
-const ATTEMPT_GUEST_WALL: Duration = Duration::from_millis(20);
-/// An attempt that held its worker this long, a few times [`ATTEMPT_WALL`], counts as cut, even
-/// one that finished.
-const ATTEMPT_LONG: Duration = Duration::from_millis(4);
+/// What caps a run attempted on an async worker.
+#[derive(Clone, Copy, Debug)]
+pub struct AttemptLimits {
+    /// About 1 ms of guest code.
+    pub fuel: u64,
+    /// How long it may go on making host calls.
+    pub host_calls: Duration,
+    /// The clock on its guest code, for what fuel undercounts: two epoch ticks, so a run the
+    /// system paused is not cut at the first.
+    pub clock: Duration,
+    /// One that held its worker this long counts as cut, even if it finished.
+    pub long: Duration,
+}
+
+impl Default for AttemptLimits {
+    fn default() -> Self {
+        Self {
+            fuel: 10_000_000,
+            host_calls: Duration::from_millis(1),
+            clock: Duration::from_millis(20),
+            long: Duration::from_millis(4),
+        }
+    }
+}
 
 /// How often a node asks every peer, at once, what the apps it replicates used today,
 /// for the cap on a developer's daily fuel (`max_fuel_per_developer_per_day`). The cap
@@ -924,40 +938,36 @@ impl Node {
         self.probes.sweep_scans.load(Ordering::Relaxed)
     }
 
-    /// How long an attempt may make host calls.
-    fn attempt_wall(&self) -> Duration {
+    fn attempt_limits(&self) -> AttemptLimits {
         #[cfg(feature = "testing")]
-        return (self.probes.attempt_wall.lock()).map_or(ATTEMPT_WALL, |w| *w);
-        #[cfg(not(feature = "testing"))]
-        ATTEMPT_WALL
+        if let Ok(limits) = self.probes.attempt_limits.lock() {
+            return *limits;
+        }
+        AttemptLimits::default()
     }
 
-    /// How long an attempt that finished may have held its worker and still count as light.
-    fn attempt_long(&self) -> Duration {
-        #[cfg(feature = "testing")]
-        return (self.probes.attempt_long.lock()).map_or(ATTEMPT_LONG, |w| *w);
-        #[cfg(not(feature = "testing"))]
-        ATTEMPT_LONG
-    }
-
-    /// Lets attempts make host calls for `wall`, and one that finished run for `long` and count
-    /// as light: a debug build is slower than `ATTEMPT_WALL`
-    /// allows for. Tests only.
+    /// Replaces what caps an attempt: a debug build or a loaded machine is slower than the
+    /// default allows for. Tests only.
     #[cfg(feature = "testing")]
-    pub fn set_attempt_wall(&self, wall: Duration, long: Duration) {
-        for (limit, to) in [
-            (&self.probes.attempt_wall, wall),
-            (&self.probes.attempt_long, long),
-        ] {
-            if let Ok(mut w) = limit.lock() {
-                *w = to;
-            }
+    pub fn set_attempt_limits(&self, limits: AttemptLimits) {
+        if let Ok(mut l) = self.probes.attempt_limits.lock() {
+            *l = limits;
         }
     }
 
     #[cfg(feature = "testing")]
-    fn note_attempt(&self, finished: bool, ahead: bool) {
+    fn note_attempt(&self, ran: &Ran, ahead: bool) {
+        let finished = ran.outcome.status != Status::Trap;
         let _n = self.probes.attempts.fetch_add(1, Ordering::Relaxed);
+        if !finished {
+            if let Ok(mut last) = self.probes.last_cut.lock() {
+                last.clone_from(&ran.outcome.error);
+            }
+            let then = self.probes.on_cut.lock().ok().and_then(|mut f| f.take());
+            if let Some(then) = then {
+                then();
+            }
+        }
         let p = &self.probes;
         let ended = match (finished, ahead) {
             (true, true) => &p.attempts_kept_ahead,
@@ -989,6 +999,46 @@ impl Node {
     #[must_use]
     pub fn remembers_cuts_of(&self, app: &str) -> bool {
         self.engines.remembers_cuts_of(app)
+    }
+
+    /// Forgets every attempt cut here, so each method is attempted next. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn forget_cuts(&self) {
+        self.engines.keep_cuts_of(|_| false);
+    }
+
+    /// The error of the last attempt cut here. Tests only.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn last_cut(&self) -> Value {
+        (self.probes.last_cut.lock()).map_or(Value::Null, |e| e.clone())
+    }
+
+    /// Runs `then` once, between the next attempt cut here and its run in full. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn on_next_cut(&self, then: impl FnOnce() + Send + 'static) {
+        if let Ok(mut f) = self.probes.on_cut.lock() {
+            *f = Some(Box::new(then));
+        }
+    }
+
+    /// Writes `row` as this node's record of `app`'s run `run`, outside the log, and answers
+    /// the row it replaced. Tests only.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn swap_run_row(&self, app: &str, run: &str, row: &[u8]) -> Option<Vec<u8>> {
+        use crate::app::rows::TABLES;
+        let group = self.sys(|s| s.apps.records.get(app).map(|a| a.group))?;
+        let state = self.engine.group_state(group);
+        let key = crate::component::tables::record_key(
+            "runs",
+            &[calimero_collections::KeyPart::Str(run.to_owned())],
+        );
+        let was = state.get_hidden(TABLES, &key)?;
+        let mut tx = calimero_log::StateTx::new(&state);
+        tx.put_hidden(TABLES, &key, row);
+        tx.commit().ok()?;
+        Some(was)
     }
 
     /// How many times this node went to delete segments. Tests only.
@@ -1405,8 +1455,9 @@ impl Node {
     ) -> Ran {
         let mut budget = self.budget();
         if extras.attempt {
-            budget.fuel = budget.fuel.min(ATTEMPT_FUEL);
-            budget.wall_clock = budget.wall_clock.min(ATTEMPT_GUEST_WALL);
+            let limits = self.attempt_limits();
+            budget.fuel = budget.fuel.min(limits.fuel);
+            budget.wall_clock = budget.wall_clock.min(limits.clock);
         }
         // The run's wall clock, which its host calls keep too (`HostCore::with_deadline`).
         let started = Instant::now();
@@ -1487,7 +1538,7 @@ impl Node {
                     .with_files(files.clone())
                     .with_logs(self.config.app_logs);
                 let host = if extras.attempt {
-                    host.with_attempt(started + self.attempt_wall())
+                    host.with_attempt(started + self.attempt_limits().host_calls)
                 } else {
                     host
                 };
@@ -1594,10 +1645,10 @@ impl Node {
                 )
             });
             let finished = ran.outcome.status != Status::Trap;
-            let light = finished && run.wall < self.attempt_long();
+            let light = finished && run.wall < self.attempt_limits().long;
             self.engines.attempted(app_id, bundle, method, light);
             #[cfg(feature = "testing")]
-            self.note_attempt(finished, extras.ahead.is_some());
+            self.note_attempt(&ran, extras.ahead.is_some());
             if finished {
                 self.count_run(meter, invocation.kind, run, ran.outcome.peak_memory);
                 return ran;

@@ -160,7 +160,7 @@ that implements it. A module's own detail is in its `//!` doc. Read
   replays the same on every replica.
 - **Runs leave the async workers.** A WASM run inside a group's proposal lock goes through
   `node::off_workers` (`block_in_place`), so Raft heartbeats and HTTP keep their workers.
-  `Node::run_logged` first attempts it on the worker under the `ATTEMPT_*` caps; an attempt that
+  `Node::run_logged` first attempts it on the worker under `AttemptLimits`; an attempt that
   traps is discarded and the run made in full off the workers, and an app's method that was cut
   or ran long lately skips the attempt (`Engines::may_attempt`). A host call that waits or has an outside effect must call
   `HostCore::begin_heavy_call` first. Regressions: `tests/it/component_cluster/attempts.rs`.

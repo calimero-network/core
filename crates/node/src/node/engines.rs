@@ -150,9 +150,15 @@ impl Engines {
         }
     }
 
-    /// Forgets the attempts of every app but those `hosted` here.
+    /// Forgets the attempts of every app but those `hosted` here, which is asked without the
+    /// lock: it may wait for the disk, and every write takes the lock on its async worker.
     pub(super) fn keep_cuts_of(&self, hosted: impl Fn(&str) -> bool) {
-        self.cuts().retain(|app, _| hosted(app));
+        let mut left: Vec<String> = self.cuts().keys().cloned().collect();
+        left.retain(|app| !hosted(app));
+        let mut cuts = self.cuts();
+        for app in &left {
+            let _cuts = cuts.remove(app);
+        }
     }
 
     /// Whether the attempts of `app` cut here are remembered (feature `testing`).
@@ -295,6 +301,41 @@ mod tests {
         assert_eq!(skipped(&engines, "a"), 0);
         engines.attempted("a", "b", "heavy", false);
         assert_eq!(skipped(&engines, "a"), 1, "counted afresh");
+    }
+
+    /// Which apps are hosted is read from the system group's state, which waits while an apply
+    /// commits behind another write's fsync: a write must not wait with it on its worker.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn asking_which_apps_are_hosted_behind_the_disk_leaves_the_worker_free() {
+        let (engines, _dir) = engines();
+        keep(&engines, "b", &["b"]);
+        engines.attempted("a", "b", "heavy", false);
+        let engines = Arc::new(engines);
+        let (asked, was_asked) = std::sync::mpsc::channel();
+        let (disk, healed) = std::sync::mpsc::channel::<()>();
+        let pass = {
+            let engines = Arc::clone(&engines);
+            std::thread::spawn(move || {
+                engines.keep_cuts_of(|_| {
+                    asked.send(()).unwrap();
+                    let _healed = healed.recv();
+                    false
+                });
+            })
+        };
+        was_asked.recv().unwrap();
+        let (ran, has_run) = std::sync::mpsc::channel();
+        let write = {
+            let engines = Arc::clone(&engines);
+            tokio::spawn(async move { ran.send(engines.may_attempt("a", "b", "heavy")) })
+        };
+        // This thread waits, not the runtime, whose only worker may be blocked.
+        let attempted = has_run.recv_timeout(std::time::Duration::from_secs(5));
+        drop(disk);
+        pass.join().unwrap();
+        write.await.unwrap().unwrap();
+        assert_eq!(attempted, Ok(false), "the write waited for the disk");
+        assert!(engines.cuts().is_empty(), "the app that left is forgotten");
     }
 
     #[test]

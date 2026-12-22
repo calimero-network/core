@@ -1856,6 +1856,10 @@ async fn a_call_checks_a_turnstile_token_through_a_captcha_service() {
     };
     let before = cut_ahead();
     for round in 0..60 {
+        // Else the runs a cut sends straight off double, and few rounds attempt any.
+        for n in c.nodes.iter().flatten() {
+            n.node.forget_cuts();
+        }
         let checks = callers.iter().enumerate().map(|(i, app)| {
             let args = human("v", &format!("tok-{round}-{i}"));
             alice

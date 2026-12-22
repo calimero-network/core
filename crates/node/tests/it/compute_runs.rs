@@ -8,6 +8,7 @@
 use crate::common;
 use common::UploadBytes as _;
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use calimero_client::types::{AppCreateRequest, ViewsRequestConsistency};
@@ -366,6 +367,37 @@ fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(calimero_identity::sha256(bytes))
 }
 
+/// A run record an attempt could not read ends the attempt only: the run in full reads it again,
+/// and its next read of the app's records does not end on the attempt's fault.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_run_record_unreadable_in_an_attempt_is_read_again_in_full() {
+    let rig = Rig::start(&[]).await;
+    let file = rig.upload(&input()).await;
+    let run = rig.begin("startDigest", json!({ "inputs": [file] })).await;
+    let leader = rig.c.app_leader(&rig.app).unwrap();
+    let node = Arc::clone(&rig.c.nodes[leader].as_ref().unwrap().node);
+    let ample = Duration::from_secs(30);
+    node.set_attempt_limits(calimero_node::node::AttemptLimits {
+        host_calls: ample,
+        clock: ample,
+        ..Default::default()
+    });
+    node.forget_cuts();
+    let good = node.swap_run_row(&rig.app, &run, b"not cbor").unwrap();
+    let (healer, app, id) = (Arc::clone(&node), rig.app.clone(), run.clone());
+    let (healed, was_healed) = std::sync::mpsc::channel();
+    node.on_next_cut(move || {
+        let bad = healer.swap_run_row(&app, &id, &good);
+        healed.send(bad).unwrap();
+    });
+    let args = json!({ "run": run, "job": "none" });
+    let answer = rig.begin("cancelBoth", args).await;
+    assert_eq!(was_healed.try_recv().unwrap().unwrap(), b"not cbor");
+    assert_eq!(node.last_cut()["kind"], "HostDenied", "{}", node.last_cut());
+    assert_eq!(answer, calimero_app_host::NO_SUCH_JOB);
+    assert!(rig.record(&run).cancel_requested);
+}
+
 /// The output the `digest` fixture writes: the input XOR the run's seeded random stream.
 fn expected_output(plain: &[u8], seed: [u8; 32]) -> Vec<u8> {
     let mut rng = ChaCha20Rng::from_seed(seed);
@@ -384,7 +416,10 @@ async fn a_run_ends_with_its_output_usage_and_one_result() {
     // Its runs are cut on the async worker, and take effect once all the same.
     let nodes = || rig.c.nodes.iter().flatten().map(|n| &n.node);
     for n in nodes() {
-        n.set_attempt_wall(Duration::ZERO, Duration::ZERO);
+        n.set_attempt_limits(calimero_node::node::AttemptLimits {
+            host_calls: Duration::ZERO,
+            ..Default::default()
+        });
     }
     let cut = || nodes().map(|n| n.attempts()[1]).sum::<u64>();
     let plain = input();

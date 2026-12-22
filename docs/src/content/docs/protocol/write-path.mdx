@@ -314,7 +314,7 @@ proposal lock, so it cannot move to `spawn_blocking`; it goes through `block_in_
 the worker's other tasks (Raft heartbeats, the system group, HTTP) to another worker meanwhile.
 
 That hand-off can cost more than a short run when processors are scarce, so a run is first attempted on the worker under a small cap: 10 million fuel (about 1 ms of guest code), no host call that does work begun after 1 ms (every call that costs fuel is checked), and a 20 ms clock on guest code that spends little fuel.
-The attempt also ends at any host call that waits, reaches outside the run, or costs much more than its fuel: outbound requests, synchronous xcalls, opening, making or joining a file, stream reads and writes (printing included), waiting on a pollable or a stream, creating a UDP socket, more than 64 KiB of random bytes at once, and storing a value over 64 KiB that holds file references.
+The attempt also ends at any host call that waits, reaches outside the run, or costs much more than its fuel: outbound requests, synchronous xcalls, opening, making or joining a file, stream reads and writes (printing included), waiting on a pollable or a stream, creating a UDP socket, more than 64 KiB of random bytes at once, and storing a value over 64 KiB that holds file references, or any value over the 1 MiB a run may write.
 It ends before the call does anything, so running again never repeats an outside effect.
 
 An attempt that finishes, or that the app ends with its own error, is the run.

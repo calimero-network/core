@@ -57,7 +57,7 @@ pub const COMPONENT_CACHE_SWEEP_EVERY: std::time::Duration =
 const OLD_SEARCH_DIR: &str = "search";
 
 #[cfg(feature = "testing")]
-pub use component::ComputeLimits;
+pub use component::{AttemptLimits, ComputeLimits};
 pub(crate) use job::JobAttestError;
 pub use job::{JobPeer, JOB_CONTROL_TIMEOUT, MAX_INFLIGHT_JOB_OPS};
 pub use peers::{

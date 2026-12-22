@@ -1,18 +1,36 @@
 //! Runs attempted on an async worker, and run in full off it when they are cut
 //! ([Runs leave the async workers](https://calimero-network.github.io/core/protocol/write-path/#runs-leave-the-async-workers)).
 
-use calimero_node::node::Node;
+use calimero_node::node::{AttemptLimits, Node};
 
 use super::*;
 
 /// Long enough that a debug build on a loaded machine cuts no attempt by its time.
 const AMPLE: Duration = Duration::from_secs(30);
 
-/// A cluster whose attempts may run and make host calls for `wall`, and `alice`'s app on it.
-async fn kv_app(wall: Duration) -> (Cluster, Client, String) {
+/// Attempts that only their fuel cuts, or a host call that is heavy or waits.
+fn untimed() -> AttemptLimits {
+    AttemptLimits {
+        host_calls: AMPLE,
+        clock: AMPLE,
+        long: AMPLE,
+        ..AttemptLimits::default()
+    }
+}
+
+/// Attempts cut at their first host call.
+fn no_host_calls() -> AttemptLimits {
+    AttemptLimits {
+        host_calls: Duration::ZERO,
+        ..untimed()
+    }
+}
+
+/// A cluster whose attempts are capped by `limits`, and `alice`'s app on it.
+async fn kv_app(limits: AttemptLimits) -> (Cluster, Client, String) {
     let c = Cluster::start(3).await;
     for n in c.nodes.iter().flatten() {
-        n.node.set_attempt_wall(wall, wall);
+        n.node.set_attempt_limits(limits);
     }
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
     let app = new_app(&alice).await;
@@ -68,7 +86,7 @@ fn counts_of_all(c: &Cluster) -> [u64; 3] {
 async fn increments_attempted_together_lose_none() {
     const CALLERS: u64 = 16;
     const EACH: u64 = 20;
-    let (c, alice, app) = kv_app(AMPLE).await;
+    let (c, alice, app) = kv_app(untimed()).await;
     let caller = || async {
         let mut counts = Vec::new();
         for _ in 0..EACH {
@@ -94,18 +112,19 @@ async fn increments_attempted_together_lose_none() {
 /// and no error of the attempt's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cut_attempt_runs_again_once_with_one_effect() {
-    let (c, alice, app) = kv_app(AMPLE).await;
+    let (c, alice, app) = kv_app(untimed()).await;
     let node = leader(&c, &app);
 
     // Past its fuel: 2,000 new keys, all light host calls.
     let before = counts(&node);
     let _filled = call(&alice, &app, "fillQuiet", json!({ "n": 2_000, "size": 8 })).await;
     assert_eq!(since(&node, before), [1, 1, 1]);
+    assert_eq!(node.last_cut()["kind"], "OutOfFuel");
     let last = strong_view(&alice, &app, "get", json!({ "key": "quiet-1999" })).await;
     assert_eq!(last, json!("xxxxxxxx"));
 
     // Past its time, at its first host call.
-    node.set_attempt_wall(Duration::ZERO, AMPLE);
+    node.set_attempt_limits(no_host_calls());
     let before = counts(&node);
     let args = json!({ "key": "k", "spins": 0 });
     assert_eq!(call(&alice, &app, "slowBump", args).await, json!(1));
@@ -119,7 +138,7 @@ async fn a_cut_attempt_runs_again_once_with_one_effect() {
 /// one run, then two, between its attempts, and holds back no other method's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_heavy_method_is_cut_early_then_seldom_attempted() {
-    let (c, alice, app) = kv_app(AMPLE).await;
+    let (c, alice, app) = kv_app(untimed()).await;
     let node = leader(&c, &app);
     let start = counts(&node);
     let mut cut = Vec::new();
@@ -133,7 +152,7 @@ async fn a_heavy_method_is_cut_early_then_seldom_attempted() {
     }
     assert_eq!(cut, [1, 0, 1, 0, 0, 1, 0]);
     let _set = call(&alice, &app, "set", json!({ "key": "a", "value": "b" })).await;
-    assert_eq!(since(&node, start), [8, 4, 3]);
+    assert_eq!(since(&node, start), [8, 4, 3], "{}", node.last_cut());
 
     assert!(node.remembers_cuts_of(&app));
     let _gone = alice.apps().delete(&app).await.unwrap();
@@ -148,7 +167,7 @@ async fn a_heavy_method_is_cut_early_then_seldom_attempted() {
 /// A call that calls two other apps is cut before either hears of it, then calls each once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_call_to_other_apps_leaves_the_worker_first_and_calls_each_once() {
-    let (c, alice, source) = kv_app(AMPLE).await;
+    let (c, alice, source) = kv_app(untimed()).await;
     let (a, b) = (new_app(&alice).await, new_app(&alice).await);
     let before = counts_of_all(&c);
     let args = json!({ "a": a, "b": b, "key": "k", "spins": 0 });
@@ -162,7 +181,7 @@ async fn a_call_to_other_apps_leaves_the_worker_first_and_calls_each_once() {
 /// goes straight off the workers.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_attempt_that_finished_late_is_kept_and_its_method_then_skips_one() {
-    let (c, alice, app) = kv_app(AMPLE).await;
+    let (c, alice, app) = kv_app(untimed()).await;
     let node = leader(&c, &app);
     let light = async || {
         let before = counts(&node);
@@ -175,7 +194,10 @@ async fn an_attempt_that_finished_late_is_kept_and_its_method_then_skips_one() {
         [1, 1, 0],
         "in time, it is attempted each run"
     );
-    node.set_attempt_wall(AMPLE, Duration::ZERO);
+    node.set_attempt_limits(AttemptLimits {
+        long: Duration::ZERO,
+        ..untimed()
+    });
     assert_eq!(light().await, [1, 1, 0], "kept, though late");
     assert_eq!(light().await, [1, 0, 0]);
 }
@@ -184,19 +206,27 @@ async fn an_attempt_that_finished_late_is_kept_and_its_method_then_skips_one() {
 /// in full.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_attempt_past_its_clock_runs_again_in_full() {
-    let (c, alice, app) = kv_app(AMPLE).await;
+    let (c, alice, app) = kv_app(AttemptLimits {
+        // Room for a loop many times longer than the clock.
+        fuel: 1_000_000_000,
+        clock: AttemptLimits::default().clock,
+        ..untimed()
+    })
+    .await;
     let node = leader(&c, &app);
     let before = counts(&node);
-    let answer = call(&alice, &app, "linger", json!({ "times": 1_000_000 })).await;
-    assert_eq!(answer, json!(1_000_000));
+    let answer = call(&alice, &app, "linger", json!({ "times": 10_000_000 })).await;
+    assert_eq!(answer, json!(10_000_000));
     assert_eq!(since(&node, before), [1, 1, 1]);
+    let cut = node.last_cut();
+    assert_eq!(cut["kind"], "Timeout", "{cut}");
 }
 
 /// A run that traps by its own fault is attempted, made once more in full, and answers the
 /// full run's trap; another app's first run of the method is still attempted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_run_that_traps_answers_the_full_runs_trap() {
-    let (c, alice, _app) = kv_app(AMPLE).await;
+    let (c, alice, _app) = kv_app(untimed()).await;
     for (how, kind) in [
         ("memory", "OutOfMemory"),
         ("stack", "StackOverflow"),
@@ -220,13 +250,15 @@ async fn a_run_that_traps_answers_the_full_runs_trap() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn calls_to_other_apps_attempted_ahead_of_the_log_call_each_once() {
     const TOGETHER: u64 = 4;
-    let (c, alice, source) = kv_app(AMPLE).await;
+    let (c, alice, source) = kv_app(untimed()).await;
     let (a, b) = (new_app(&alice).await, new_app(&alice).await);
     let node = leader(&c, &source);
     let mut counts = Vec::new();
     let before = node.attempts()[3];
     // Whether an attempt is built ahead is a race, which light calls beside it make likely.
     for round in 0..40 {
+        // Else the runs a cut sends straight off double, and few rounds attempt any.
+        node.forget_cuts();
         let light = (0..TOGETHER).map(|_| {
             let args = json!({ "key": "light", "spins": 0 });
             call(&alice, &source, "slowBump", args)
@@ -256,7 +288,7 @@ async fn calls_to_other_apps_attempted_ahead_of_the_log_call_each_once() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cut_init_and_a_cut_tick_take_effect_once() {
     let publisher = ed25519_dalek::SigningKey::from_bytes(&[13; 32]);
-    let (c, alice, _app) = kv_app(Duration::ZERO).await;
+    let (c, alice, _app) = kv_app(no_host_calls()).await;
     let uses = json!({
         "kv": { "package": "com.calimero.unit-kv", "range": "^0.1", "version": "0.1.0" },
     });
