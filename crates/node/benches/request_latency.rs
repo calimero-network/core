@@ -41,6 +41,8 @@ mod harness;
 
 use harness::{kv_wasm, typed, Cluster, ORIGIN};
 
+mod event_ring;
+
 fn pct(sorted: &[Duration], p: f64) -> f64 {
     if sorted.is_empty() {
         return 0.0;
@@ -89,6 +91,9 @@ where
 #[tokio::main(flavor = "multi_thread")]
 async fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--event-ring") {
+        return event_ring::main(args).await;
+    }
     let arg = |name: &str| {
         args.iter()
             .position(|a| a == name)
