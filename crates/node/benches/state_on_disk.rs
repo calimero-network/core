@@ -1,7 +1,9 @@
-//! Bytes on disk per byte of app state the node bills: a 3-node cluster in one
-//! process (the real node, sealed channels, mock attestation, the kv fixture,
-//! merod's Raft timing), one app, `--keys` keys of `--value-bytes` each written
-//! with 64 calls in flight, then overwritten `--rewrites` times. After each phase,
+//! Bytes on disk per byte of app state the node bills: a cluster of `--nodes` (3 by default)
+//! in one process (the real node, sealed channels, mock attestation, the kv fixture,
+//! merod's Raft timing), one app, `--keys` keys written with 64 calls in flight, then
+//! overwritten `--rewrites` times. A value is a record of `--app` (one of `realistic::APPS`,
+//! or `mixed`: all of them in turn) as JSON text, with that app's field names, ids,
+//! timestamps and English (`realistic.rs`). After each phase,
 //! and again after `--settle-secs`, it prints the app's billed state
 //! (`calimero_app_state_bytes`, one replica's key and value bytes) and each node's
 //! data directory by top-level entry, so the ratio of the cluster's disk to the
@@ -9,9 +11,14 @@
 //!
 //! ```text
 //! cargo bench -p calimero-node --bench state_on_disk --features testing -- \
-//!     [--keys 20000] [--value-bytes 1024] [--rewrites 2] [--settle-secs 75] \
+//!     [--nodes 3] [--app mixed] [--keys 20000] [--rewrites 2] [--settle-secs 75] \
 //!     [--expire-wait-secs 0] [--out FILE.json]
 //! ```
+//!
+//! `--urls URL,URL,...` writes the same rounds to a running cluster instead (started with
+//! `--dev`), through a client that follows the app's leader, prints `app ID` once it is
+//! created, and writes each round's writes per second, p50 / p99 and value bytes to `--out`;
+//! whoever started the nodes measures their disk and CPU.
 //!
 //! With `--expire-wait-secs` past the node's idempotency keys' ten minutes
 //! (`calimero_node::idempotency::NODE_KEY_TTL_MS`), it then writes a few keys again, so apply
@@ -43,7 +50,14 @@ mod harness;
 
 use harness::{kv_wasm, signed_up, typed, Cluster};
 
+#[allow(
+    dead_code,
+    reason = "shared with state_compression, which uses the CBOR form"
+)]
+mod realistic;
+
 const IN_FLIGHT: usize = 64;
+const SEED: u64 = 7; // fixed: the same records every run
 
 fn du(path: &Path) -> u64 {
     let Ok(meta) = std::fs::symlink_metadata(path) else {
@@ -60,9 +74,12 @@ fn du(path: &Path) -> u64 {
     }
 }
 
-/// This process's CPU seconds so far (user + system): the three nodes and the client together.
+/// This process's CPU seconds so far (user + system): the nodes and the client together; 0
+/// where there is no `/proc` (macOS).
 fn cpu_secs() -> f64 {
-    let stat = std::fs::read_to_string("/proc/self/stat").unwrap();
+    let Ok(stat) = std::fs::read_to_string("/proc/self/stat") else {
+        return 0.0;
+    };
     let fields: Vec<&str> = stat.rsplit_once(") ").unwrap().1.split(' ').collect();
     let ticks: f64 = fields[11].parse::<f64>().unwrap() + fields[12].parse::<f64>().unwrap();
     ticks / 100.0
@@ -189,33 +206,43 @@ async fn write_all(
     client: Arc<calimero_client::Client>,
     app: &str,
     keys: usize,
-    value: Arc<String>,
+    kind: Arc<str>,
     round: usize,
-) -> (f64, usize) {
+) -> Written {
     let next = Arc::new(AtomicUsize::new(0));
+    let value_bytes = Arc::new(AtomicUsize::new(0));
     let errors = Arc::new(AtomicUsize::new(0));
     let start = Instant::now();
     let cpu0 = cpu_secs();
     let mut tasks = Vec::new();
     for _ in 0..IN_FLIGHT {
-        let (client, next, errors, value, app) = (
+        let (client, next, errors, kind, app, value_bytes) = (
             Arc::clone(&client),
             Arc::clone(&next),
             Arc::clone(&errors),
-            Arc::clone(&value),
+            Arc::clone(&kind),
             app.to_owned(),
+            Arc::clone(&value_bytes),
         );
         tasks.push(tokio::spawn(async move {
+            let mut times = Vec::new();
             loop {
                 let i = next.fetch_add(1, Ordering::Relaxed);
                 if i >= keys {
                     break;
                 }
-                // Same length every round, so the billed size stays put.
-                let mut v = value.as_str().to_owned();
-                v.replace_range(0..1, &((round % 10).to_string()));
+                // A new record of the same kind each round: the billed size stays about put.
+                let app_kind = if &*kind == "mixed" {
+                    realistic::APPS[i % realistic::APPS.len()]
+                } else {
+                    &*kind
+                };
+                let v = realistic::Records::new(app_kind, SEED ^ ((round as u64) << 40 | i as u64))
+                    .json(i as u64);
+                let _ = value_bytes.fetch_add(v.len(), Ordering::Relaxed);
                 let args = json!({ "key": format!("k{i:08}"), "value": v });
                 let mut ok = false;
+                let sent = Instant::now();
                 for _ in 0..5 {
                     if client
                         .apps()
@@ -228,24 +255,73 @@ async fn write_all(
                     }
                     tokio::time::sleep(Duration::from_millis(50)).await;
                 }
+                times.push(sent.elapsed());
                 if !ok {
                     errors.fetch_add(1, Ordering::Relaxed);
                 }
             }
+            times
         }));
     }
+    let mut times = Vec::new();
     for t in tasks {
-        t.await.unwrap();
+        times.extend(t.await.unwrap());
     }
+    times.sort();
     let cpu = cpu_secs() - cpu0;
     println!(
         "  process CPU {cpu:.1} s for {keys} writes = {:.2} ms per write",
         cpu / keys as f64 * 1e3
     );
-    (
-        start.elapsed().as_secs_f64(),
-        errors.load(Ordering::Relaxed),
-    )
+    Written {
+        secs: start.elapsed().as_secs_f64(),
+        errors: errors.load(Ordering::Relaxed),
+        value_bytes: value_bytes.load(Ordering::Relaxed),
+        times,
+    }
+}
+
+/// What one [`write_all`] took: every write's latency, sorted, retries included.
+struct Written {
+    secs: f64,
+    errors: usize,
+    value_bytes: usize,
+    times: Vec<Duration>,
+}
+
+/// The rounds against a running cluster (`--urls`).
+async fn against(urls: &[String], keys: usize, kind: Arc<str>, rewrites: usize, out: &str) {
+    let policy = calimero_client::Policy {
+        allow_mock: true,
+        ..calimero_client::Policy::default()
+    };
+    let client = calimero_client::Client::connect(&urls[0], policy).unwrap();
+    client.follow_leaders(true);
+    let mut pk = calimero_identity::testing::SoftAuthenticator::new("localhost", harness::ORIGIN);
+    let _session = client.sign_up(&mut pk, "bench").await.unwrap();
+    let bundle = client.packages().bundle_put(kv_wasm()).await.unwrap().hash;
+    let app = client
+        .apps()
+        .create(typed(json!({ "name": "state", "bundle": &bundle })))
+        .await
+        .unwrap()
+        .app_id;
+    println!("app {app}");
+    let client = Arc::new(client);
+    // Unmeasured: the component's first compile, the leader's address, the sessions.
+    let _ = write_all(Arc::clone(&client), &app, 500, Arc::clone(&kind), 9).await;
+    println!("measuring");
+    let mut rounds = Vec::new();
+    for r in 0..=rewrites {
+        let w = write_all(Arc::clone(&client), &app, keys, Arc::clone(&kind), r).await;
+        let pct =
+            |p: f64| w.times[((w.times.len() - 1) as f64 * p).round() as usize].as_secs_f64() * 1e3;
+        rounds.push(json!({
+            "writes": keys, "seconds": w.secs, "writesPerSecond": keys as f64 / w.secs,
+            "p50Ms": pct(0.5), "p99Ms": pct(0.99), "errors": w.errors, "valueBytes": w.value_bytes,
+        }));
+    }
+    std::fs::write(out, json!({ "app": app, "rounds": rounds }).to_string()).unwrap();
 }
 
 #[tokio::main(flavor = "multi_thread")]
@@ -259,7 +335,8 @@ async fn main() {
             .unwrap_or_else(|| default.to_owned())
     };
     let keys: usize = arg("--keys", "20000").parse().unwrap();
-    let value_bytes: usize = arg("--value-bytes", "1024").parse().unwrap();
+    let nodes: u64 = arg("--nodes", "3").parse().unwrap();
+    let kind: Arc<str> = arg("--app", "mixed").into();
     let rewrites: usize = arg("--rewrites", "2").parse().unwrap();
     let settle = Duration::from_secs(arg("--settle-secs", "75").parse().unwrap());
     let expire_wait = Duration::from_secs(arg("--expire-wait-secs", "0").parse().unwrap());
@@ -268,8 +345,14 @@ async fn main() {
         .position(|a| a == "--out")
         .and_then(|i| args.get(i + 1))
         .cloned();
+    let urls = arg("--urls", "");
+    if !urls.is_empty() {
+        let urls: Vec<String> = urls.split(',').map(str::to_owned).collect();
+        against(&urls, keys, kind, rewrites, &out.expect("--out")).await;
+        return;
+    }
 
-    let mut c = Cluster::start_with(3, |cfg| {
+    let mut c = Cluster::start_with(nodes, |cfg| {
         cfg.raft = calimero_log::Config::default();
         cfg.metrics_listen = Some("127.0.0.1:0".parse().unwrap());
     })
@@ -302,7 +385,7 @@ async fn main() {
     tokio::time::sleep(Duration::from_secs(3)).await;
     let baseline: Vec<u64> = c._dirs.iter().map(|d| du(d.path())).collect();
     println!(
-        "keys {keys}, value {value_bytes} B, rewrites {rewrites}; baseline per node {:?} MB",
+        "nodes {nodes}, app {kind}, keys {keys}, rewrites {rewrites}; baseline per node {:?} MB",
         baseline
             .iter()
             .map(|b| format!("{:.2}", *b as f64 / 1e6))
@@ -310,17 +393,17 @@ async fn main() {
     );
 
     let client = Arc::new(owner);
-    let value = Arc::new("v".repeat(value_bytes));
     let mut phases = Vec::new();
-    let (secs, errors) = write_all(Arc::clone(&client), &app, keys, Arc::clone(&value), 0).await;
+    let Written { secs, errors, .. } =
+        write_all(Arc::clone(&client), &app, keys, Arc::clone(&kind), 0).await;
     println!(
         "inserted {keys} keys in {secs:.1} s ({:.0} writes/s), {errors} errors",
         keys as f64 / secs
     );
     phases.push(report(&c, &app, "after insert", &baseline).await);
     for r in 1..=rewrites {
-        let (secs, errors) =
-            write_all(Arc::clone(&client), &app, keys, Arc::clone(&value), r).await;
+        let Written { secs, errors, .. } =
+            write_all(Arc::clone(&client), &app, keys, Arc::clone(&kind), r).await;
         println!("rewrite {r}: {secs:.1} s, {errors} errors");
         phases.push(report(&c, &app, &format!("after rewrite {r}"), &baseline).await);
     }
@@ -350,7 +433,8 @@ async fn main() {
         );
         tokio::time::sleep(expire_wait).await;
         // Each entry's apply drops at most `EXPIRY_STEP` records: enough entries to drop them all.
-        let (secs, errors) = write_all(Arc::clone(&client), &app, 200, Arc::clone(&value), 9).await;
+        let Written { secs, errors, .. } =
+            write_all(Arc::clone(&client), &app, 200, Arc::clone(&kind), 9).await;
         println!("200 writes to expire: {secs:.1} s, {errors} errors");
         tokio::time::sleep(settle).await;
         phases.push(report(&c, &app, "expired", &baseline).await);
@@ -405,7 +489,7 @@ async fn main() {
         std::fs::write(
             out,
             serde_json::to_vec_pretty(&json!({
-                "keys": keys, "valueBytes": value_bytes, "rewrites": rewrites, "phases": phases,
+                "nodes": nodes, "app": &*kind, "keys": keys, "rewrites": rewrites, "phases": phases,
                 "stores": stores
             }))
             .unwrap(),

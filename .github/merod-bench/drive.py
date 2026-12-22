@@ -1,0 +1,178 @@
+"""One measured run of three release `merod` processes, driven by the `state_on_disk` bench.
+
+    drive.py --merod BIN --bench BIN --out FILE.json [--env NAME=VALUE ...] [--keys N] [--rewrites N]
+
+Starts a fresh cluster (`rv2.Cluster`, one process per node, real HTTP), has the bench write
+realistic records through it, and samples each node from outside: its directory and write-ahead
+log every 250 ms, its CPU (`/proc/PID/stat`) and the bytes it wrote to disk (`/proc/PID/io`) over
+the measured writes. Then it kills all three nodes at once with SIGKILL and times each one's
+restart, from its start to its first answer on `/health`.
+"""
+
+import argparse
+import json
+import os
+import shutil
+import statistics as st
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "crates/node/tests/fault"))
+import rv2  # noqa: E402
+
+CORES = Path("/tmp/cores")  # the workflow points kernel.core_pattern here
+TICKS = os.sysconf("SC_CLK_TCK")
+
+
+def files(d):
+    """The node's allocated bytes, and those of its write-ahead log."""
+    total = wal = 0
+    for base, _, names in os.walk(d):
+        for n in names:
+            try:
+                size = os.stat(os.path.join(base, n)).st_blocks * 512
+            except FileNotFoundError:
+                continue
+            total += size
+            if n.endswith(".log"):
+                wal += size
+    return total, wal
+
+
+def cpu(pid):
+    f = Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1].split()
+    return (int(f[11]) + int(f[12])) / TICKS
+
+
+def written(pid):
+    return int(Path(f"/proc/{pid}/io").read_text().split("\nwrite_bytes: ")[1].split("\n")[0])
+
+
+def counters(cl):
+    pids = [cl.procs[i].pid for i in cl.ids]
+    return [cpu(p) for p in pids], [written(p) for p in pids]
+
+
+def answers(cl, i, since, times):
+    while time.monotonic() - since < 120:
+        if cl.health(i):
+            times[i] = time.monotonic() - since
+            return
+        time.sleep(0.005)
+
+
+def crash_restart(cl):
+    """Seconds from each node's start to its first answer, all three killed at once."""
+    for p in cl.procs.values():
+        p.kill()
+    for i in cl.ids:
+        cl.kill(i)
+    times, waits = {}, []
+    for i in cl.ids:
+        since = time.monotonic()
+        cl.start_node(i, wait=False)
+        waits.append(threading.Thread(target=answers, args=(cl, i, since, times)))
+        waits[-1].start()
+    for w in waits:
+        w.join()
+    assert len(times) == len(cl.ids), f"a node never answered again: {times}"
+    return [times[i] for i in cl.ids]
+
+
+def keep_crashes(cl, bench, merod, bench_bin):
+    """Keep the core, binary, stacks and log of every process that died on its own; whether any did."""
+    dead = [("bench", bench_bin, bench.pid, bench.poll())] if bench.poll() else []
+    dead += [(f"node{i}", merod, p.pid, p.poll()) for i, p in cl.procs.items() if p.poll() is not None]
+    for name, binary, pid, code in dead:
+        kept = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / "crashes" / f"{name}-{pid}"
+        kept.mkdir(parents=True)
+        print(f"::error title=merod bench crash::{name} exited {code}", flush=True)
+        shutil.copy(binary, kept)
+        for log in cl.workdir.glob("*.log"):
+            shutil.copy(log, kept)
+        core = CORES / f"core.{pid}"
+        if not core.exists():
+            print(f"no core of {name}")
+            continue
+        stacks = subprocess.run(["gdb", "-batch", "-ex", "p $_siginfo", "-ex", "bt 60", "-ex",
+                                 "thread apply all bt 30", binary, str(core)], capture_output=True, text=True)
+        (kept / "stacks.txt").write_text(stacks.stdout + stacks.stderr)
+        print("\n".join([line for line in stacks.stdout.splitlines() if line.startswith("#")][:16]), flush=True)
+        subprocess.run(["zstd", "-q", "-T0", "--rm", str(core), "-o", str(kept / "core.zst")], check=True)
+    return bool(dead)
+
+
+def main():
+    a = argparse.ArgumentParser()
+    a.add_argument("--merod", required=True)
+    a.add_argument("--bench", required=True)
+    a.add_argument("--out", required=True)
+    a.add_argument("--env", action="append", default=[])
+    a.add_argument("--keys", default="25000")
+    a.add_argument("--rewrites", default="2")
+    a.add_argument("--settle", type=float, default=15)
+    a = a.parse_args()
+    work = Path(tempfile.mkdtemp(prefix="merod-bench-"))
+    cl = rv2.Cluster(work, binary=a.merod)
+    for i in cl.ids:
+        cl.node_env[i] = dict(e.split("=", 1) for e in a.env)
+    cl.start()
+    done, samples = threading.Event(), []
+
+    def sample():
+        while not done.wait(0.25):
+            samples.append([files(cl.dir(i)) for i in cl.ids])
+
+    raw = work / "bench.json"
+    bench = subprocess.Popen(
+        [a.bench, "--bench", "--urls", ",".join(cl.url(i) for i in cl.ids), "--keys", a.keys,
+         "--rewrites", a.rewrites, "--out", str(raw)],
+        cwd=ROOT / "crates/node", stdout=subprocess.PIPE, text=True)
+    for line in bench.stdout:
+        print(line, end="", flush=True)
+        if line == "measuring\n":
+            before = counters(cl)
+            sampler = threading.Thread(target=sample)
+            sampler.start()
+    bench.wait()
+    if keep_crashes(cl, bench, a.merod, a.bench):
+        done.set()
+        sys.exit("a process died during the run")
+    after = counters(cl)
+    done.set()
+    sampler.join()
+    r = json.loads(raw.read_text())
+    rounds = r["rounds"]
+    writes = sum(x["writes"] for x in rounds)
+    stored = sum(x["valueBytes"] for x in rounds)
+    time.sleep(a.settle)
+    settled = [files(cl.dir(i)) for i in cl.ids]
+    restart = crash_restart(cl)
+    nodes = range(len(cl.ids))
+    out = {
+        "writes/s": writes / sum(x["seconds"] for x in rounds),
+        "p50 ms": st.median(x["p50Ms"] for x in rounds),
+        "p99 ms": st.median(x["p99Ms"] for x in rounds),
+        "node CPU per write, ms": 1e3 * sum(after[0][n] - before[0][n] for n in nodes) / writes,
+        "written to disk per byte stored": sum(after[1][n] - before[1][n] for n in nodes) / len(nodes) / stored,
+        "disk per node under load, mean MB": st.mean(s[n][0] for s in samples for n in nodes) / 1e6,
+        "disk per node under load, peak MB": max(s[n][0] for s in samples for n in nodes) / 1e6,
+        "of it the log (WAL), mean MB": st.mean(s[n][1] for s in samples for n in nodes) / 1e6,
+        "of it the log (WAL), peak MB": max(s[n][1] for s in samples for n in nodes) / 1e6,
+        "disk per node after 15 s, MB": st.mean(s[0] for s in settled) / 1e6,
+        "restart after a crash, s": st.mean(restart),
+        "failed writes": sum(x["errors"] for x in rounds),
+    }
+    Path(a.out).write_text(json.dumps({"figures": out, "rounds": rounds, "restarts": restart,
+                                       "walAtCrash": [s[1] for s in settled]}, indent=1))
+    print(json.dumps(out, indent=1))
+    cl.stop()
+    shutil.rmtree(work)
+
+
+main()

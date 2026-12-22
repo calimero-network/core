@@ -1,0 +1,131 @@
+# Three release merod processes under realistic writes, two commits built on one runner: disk, CPU,
+# bytes written and crash restart (.github/merod-bench/drive.py). Never merged.
+name: merod bench
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches: ["test/bench-wal-size"]
+
+jobs:
+  build:
+    name: Build both sides
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/setup-rust-ci
+        with:
+          shared-key: bench
+          save-if: false
+          rust-cache: false
+          targets: wasm32-wasip2
+      # The bench first: it is what this branch changes, so a mistake in it fails early.
+      - name: Build the bench and both merods
+        run: |
+          set -euo pipefail
+          . .github/inline-writes-bench/pair.env
+          mkdir "$RUNNER_TEMP/bin"
+          export CARGO_PROFILE_RELEASE_STRIP=none # so a crash's stack has names
+          CARGO_PROFILE_BENCH_LTO=false CARGO_PROFILE_BENCH_CODEGEN_UNITS=16 cargo bench -p calimero-node --bench state_on_disk --features testing --no-run --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.json"
+          cp "$(jq -r 'select(.executable and .target.name == "state_on_disk") | .executable' "$RUNNER_TEMP/build.json")" "$RUNNER_TEMP/bin/bench"
+          rm -rf target/release
+          for side in base head; do
+            commit=$BASE; [ $side = base ] || commit=$PR
+            git worktree add --detach "$RUNNER_TEMP/src" "$commit"
+            (cd "$RUNNER_TEMP/src" && time CARGO_TARGET_DIR="$RUNNER_TEMP/target" cargo build --release -p merod)
+            cp "$RUNNER_TEMP/target/release/merod" "$RUNNER_TEMP/bin/merod-$side"
+            git worktree remove --force "$RUNNER_TEMP/src"
+          done
+          sha256sum "$RUNNER_TEMP"/bin/*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: merod-bench-bin
+          path: ${{ runner.temp }}/bin/
+          retention-days: 7
+
+  measure:
+    name: merod, machine ${{ matrix.machine }}
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust-ci
+        with:
+          shared-key: bench
+          save-if: false
+          rust-cache: false
+          targets: wasm32-wasip2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: merod-bench-bin
+          path: ${{ runner.temp }}/bin
+      - name: A warm-up, then five repetitions of every arm, the order turned each time
+        run: |
+          set -euo pipefail
+          chmod +x "$RUNNER_TEMP"/bin/*
+          command -v gdb || (sudo apt-get update -q && sudo apt-get install -yq gdb)
+          sudo sysctl -w kernel.core_pattern=/tmp/cores/core.%p kernel.core_uses_pid=0
+          mkdir -p /tmp/cores
+          ulimit -c unlimited
+          out="$GITHUB_WORKSPACE/results/machine-${{ matrix.machine }}"
+          mkdir -p "$out"
+          { echo "nproc $(nproc)"; lscpu | grep -E 'Model name|L3'; free -h; df -h /; } | tee "$out/../machine-${{ matrix.machine }}.txt"
+          run() { # ARM REPORT ARGS...
+            local arm=$1 report=$2 side=head env=()
+            shift 2
+            if [ "$arm" = base ]; then side=base; else env=(--env "MEROD_MAX_WAL_MIB=${arm#head-}"); fi
+            python3 .github/merod-bench/drive.py --merod "$RUNNER_TEMP/bin/merod-$side" --bench "$RUNNER_TEMP/bin/bench" --out "$report" "${env[@]}" "$@"
+          }
+          for arm in base head-256; do run "$arm" "$RUNNER_TEMP/warm.json" --keys 2000 --rewrites 0 --settle 1; done
+          arms=(base head-256 head-128 head-64)
+          for rep in 1 2 3 4 5; do
+            for i in 0 1 2 3; do
+              arm=${arms[$(((i + rep + ${{ matrix.machine }}) % 4))]}
+              echo "== repetition $rep, $arm"
+              vmstat -n 1 > "$out/$arm-$rep.vmstat" & watch=$!
+              run "$arm" "$out/$arm-$rep.json"
+              kill "$watch"
+            done
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: merod-machine-${{ matrix.machine }}
+          path: results/
+          retention-days: 30
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: merod-crash-machine-${{ matrix.machine }}
+          path: ${{ runner.temp }}/crashes/
+          if-no-files-found: ignore
+          retention-days: 30
+
+  verdict:
+    name: merod verdict
+    needs: measure
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: merod-machine-*
+          path: results
+          merge-multiple: true
+      - run: python3 .github/merod-bench/compare.py results head-256,head-128,head-64 | tee "$GITHUB_STEP_SUMMARY"
