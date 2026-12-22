@@ -198,7 +198,7 @@ pub async fn answers(rig: &Rig, owner: &Client, app: &str) -> Vec<Value> {
     ] {
         for (size, bytes) in SIZES {
             let args = json!({ "n": sized(bytes) });
-            let view = |c: Arc<Client>, app: String, args: Value| async move {
+            let view = move |c: Arc<Client>, app: String, args: Value| async move {
                 let stale = Some(ViewsRequestConsistency::Stale);
                 c.apps().view(&app, method, Some(args), stale, None).await
             };

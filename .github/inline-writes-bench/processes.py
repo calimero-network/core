@@ -38,7 +38,9 @@ with tempfile.TemporaryDirectory() as d:
         if alive != nodes.ids or done.returncode:
             for i in nodes.ids:
                 print(f"--- node {i}\n{(Path(d) / f'node{i}.log').read_text()[-3000:]}", file=sys.stderr)
-        assert alive == nodes.ids, f"only nodes {alive} still run"
+        # A node that died on a signal exits as a shell would say it, so its core is kept.
+        died = [-nodes.procs[i].returncode for i in nodes.ids if i not in alive]
+        code = 128 + max(died) if any(d > 0 for d in died) else int(bool(died or done.returncode))
     finally:
         nodes.stop()
-sys.exit(done.returncode)
+sys.exit(code)
