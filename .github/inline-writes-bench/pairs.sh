@@ -3,18 +3,25 @@
 # A bench that crashes after it wrote its report is counted in exits.txt, not lost.
 set -euo pipefail
 bin=$1 out=$2
+here=$(cd "$(dirname "$0")" && pwd)
 declare -A full=(
   [writes]="--n 300 --clients 1,16,64 --secs 15"
+  [writes1]="--n 50 --clients 1 --secs 15"
+  [writes16]="--n 50 --clients 16 --secs 15"
+  [writes64]="--n 50 --clients 64 --secs 15"
   [followers]="--follower-load --n 2000 --beside 1500 --secs 15"
 )
 declare -A warm=(
   [writes]="--n 50 --clients 16 --secs 5"
+  [writes1]="--n 50 --clients 1 --secs 5"
+  [writes16]="--n 50 --clients 16 --secs 5"
+  [writes64]="--n 50 --clients 64 --secs 5"
   [followers]="--follower-load --n 100 --beside 200 --secs 3"
 )
 run() { # SIDE REPORT ARGS...
   local side=$1 report=$2 code=0
   shift 2
-  (cd "$RUNNER_TEMP/$side/crates/node" && "$bin/bench-$side" --bench --sys-read-lease-ms 50 --out "$report" "$@") || code=$?
+  (cd "$RUNNER_TEMP/$side/crates/node" && python3 "$here/spent.py" "${report%.json}.spent.json" "$bin/bench-$side" --bench --sys-read-lease-ms 50 --out "$report" "$@") || code=$?
   [ "$code" = 0 ] || echo "$side $(basename "$report") exit $code" | tee -a "$out/exits.txt"
   [ -s "$report" ]
 }

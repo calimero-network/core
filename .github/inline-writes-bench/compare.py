@@ -73,7 +73,7 @@ def change_of(name, row):
 
 
 def machine(d):
-    suites = sorted({p.stem.split("-", 2)[2] for p in d.glob("base-1-*.json")})
+    suites = sorted({p.stem.split("-", 2)[2] for p in d.glob("base-1-*.json") if ".spent" not in p.name})
     assert suites, f"no reports in {d}"
     got, errors = {s: [{} for _ in PAIRS] for s in SIDES}, dict.fromkeys(SIDES, 0)
     cpu = []
