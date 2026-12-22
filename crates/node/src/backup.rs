@@ -10,8 +10,11 @@
 //! holds this cluster's K_c, and a file moved under another app's name or
 //! swapped for another is refused ([`find`]).
 
+use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+use std::time::SystemTime;
 
 use calimero_log::store::Sealer;
 use ring::hmac;
@@ -580,6 +583,59 @@ pub fn find(
     })
 }
 
+/// Which backups this process has read whole and found good: each is hashed once, not on every
+/// pass over an idle group.
+#[derive(Default)]
+pub struct Checked(Mutex<HashMap<PathBuf, Seen>>);
+
+/// A file's length and the time it was last written.
+type Seen = (u64, Option<SystemTime>);
+
+impl Checked {
+    /// Whether `dir` holds a good backup of `subject`'s `group` at `index` or later: one that
+    /// has its manifest and matches it.
+    pub fn holds(
+        &self,
+        dir: &Path,
+        cluster_key: &[u8; 32],
+        subject: &str,
+        group: u64,
+        index: u64,
+    ) -> bool {
+        let entries = std::fs::read_dir(dir.join(subject)).into_iter().flatten();
+        let candidates: Vec<(String, PathBuf, Seen)> = entries
+            .filter_map(Result::ok)
+            .filter_map(|entry| {
+                let name = entry.file_name().into_string().ok()?;
+                let mut parts = name.splitn(3, '.').map(str::parse::<u64>);
+                let (at, of) = (parts.next()?.ok()?, parts.next()?.ok()?);
+                let meta = entry.metadata().ok()?;
+                let seen = (meta.len(), meta.modified().ok());
+                let covers = at >= index && of == group && valid_name(&name);
+                covers.then(|| (name, entry.path(), seen))
+            })
+            .collect();
+        let known = || self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if candidates
+            .iter()
+            .any(|(_, path, seen)| known().get(path) == Some(seen))
+        {
+            return true;
+        }
+        let good = candidates.into_iter().find(|(name, ..)| {
+            find(dir, cluster_key, subject, Some(name)).is_ok_and(|f| f.manifest.is_some())
+        });
+        let Some((_, path, seen)) = good else {
+            return false;
+        };
+        let mut known = known();
+        // One entry a subject: its newest.
+        known.retain(|p, _| p.parent() != path.parent());
+        let _earlier = known.insert(path, seen);
+        true
+    }
+}
+
 /// Open a manifest sealed for `app_id`'s backup file `name`.
 ///
 /// # Errors
@@ -691,6 +747,37 @@ mod tests {
         );
         assert_ne!(key, app_mac_key(&[9; 32], "app-b"));
         assert_ne!(key, app_mac_key(&[8; 32], "app-a"));
+    }
+
+    #[test]
+    fn a_backup_counts_as_stored_only_while_it_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let (key, app) = ([9; 32], "app-a");
+        let at = dir.path().join(app);
+        std::fs::create_dir_all(&at).unwrap();
+        let store = |index, id: &str| {
+            let name = file_name(index, 7, id);
+            let mut m = manifest(app, &name);
+            std::fs::write(at.join(&name), id).unwrap();
+            m.sha256 = file_sha256(&at.join(&name)).unwrap();
+            let sealed = seal_manifest(&key, &name, &m).unwrap();
+            std::fs::write(at.join(format!("{name}{MANIFEST_SUFFIX}")), sealed).unwrap();
+            at.join(name)
+        };
+        let checked = Checked::default();
+        let holds = |group, index| checked.holds(dir.path(), &key, app, group, index);
+        assert!(!holds(7, 5), "none");
+        let file = store(5, "one");
+        assert!(holds(7, 5) && holds(7, 4));
+        assert!(!holds(7, 6), "older than asked for");
+        assert!(!holds(8, 5), "another group's");
+        std::fs::write(&file, "torn").unwrap();
+        assert!(!holds(7, 5), "changed since it was checked");
+        let _good = store(5, "two");
+        assert!(holds(7, 5), "beside the bad one");
+        let bare = store(9, "three");
+        std::fs::remove_file(format!("{}{MANIFEST_SUFFIX}", bare.display())).unwrap();
+        assert!(!holds(7, 9), "no manifest");
     }
 
     fn manifest(app: &str, name: &str) -> Manifest {

@@ -19,6 +19,7 @@ use std::time::Duration;
 
 use calimero_client::types::ViewsRequestConsistency;
 use calimero_client::{Client, Policy};
+use calimero_log::testing::{hold_build, release_build, BuildPoint};
 use calimero_node::recovery_disk::{self as disk, Kind};
 use calimero_node::system::{Authority, BackupHolder};
 use serde_json::{json, Value};
@@ -117,7 +118,9 @@ async fn a_cluster_comes_back_from_its_recovery_disk_after_every_kms_is_gone() {
     }
 
     // Without a key nothing is written.
-    let survivor = old.nodes[1].as_ref().unwrap().node.clone();
+    // A replica that does not lead the app: it keeps no snapshot file.
+    let survivor = (old.app_leader(&kv).unwrap() + 1) % 3;
+    let survivor = old.nodes[survivor].as_ref().unwrap().node.clone();
     let pass = survivor.write_recovery().await.unwrap();
     assert_eq!(pass.written, 0);
     assert!(pass.without_key >= 1, "{pass:?}");
@@ -145,8 +148,14 @@ async fn a_cluster_comes_back_from_its_recovery_disk_after_every_kms_is_gone() {
     assert!(written >= 3, "the system, the app and its code: {written}");
     let recovery: PathBuf = survivor.config.recovery_dir.clone().unwrap();
     let at = disk::holder_dir(&recovery, &BackupHolder::Operator);
-    // A second pass with nothing new writes nothing.
-    assert_eq!(survivor.write_recovery().await.unwrap().written, 0);
+    // A second pass with nothing new writes nothing, and seals no file to find that out.
+    let group = survivor.hosted(&kv).unwrap().id();
+    let data = survivor.config.data_dir.clone();
+    hold_build(&data, group, BuildPoint::Read);
+    let pass = tokio::time::timeout(Duration::from_secs(20), survivor.write_recovery());
+    let pass = pass.await;
+    release_build(&data, group);
+    assert_eq!(pass.expect("no file is sealed").unwrap().written, 0);
     // Only the holder's key opens a file.
     let app_file = newest(&at, &format!("app-{kv}."));
     let header = disk::read(&at.join(&app_file)).unwrap().header;
