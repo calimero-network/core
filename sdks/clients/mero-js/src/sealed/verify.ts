@@ -348,7 +348,7 @@ const MAX_FIRMWARE_PAIRS = 32;
  * {@link MAX_FIRMWARE_PAIRS} or holds a malformed pair is an error, never a
  * fallback to the legacy fields.
  */
-function firmwarePairs(list: unknown, name: string): { mrtd: string; rtmr0: string }[] {
+export function firmwarePairs(list: unknown, name: string): { mrtd: string; rtmr0: string }[] {
   if (!Array.isArray(list) || list.length === 0 || list.length > MAX_FIRMWARE_PAIRS) {
     throw new Error(`${name} allowed_firmware must hold 1 to ${MAX_FIRMWARE_PAIRS} pairs`);
   }
