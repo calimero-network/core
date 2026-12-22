@@ -102,7 +102,7 @@ async fn a_seal_that_fails_backs_off_and_leaves_no_file() {
     let dir = tempfile::tempdir().unwrap();
     let db = Db::open(dir.path(), &[3; 32]).unwrap();
     let mut sm = without_file(&db, 1).await;
-    sm.state.removed.store(true, Ordering::Release);
+    sm.state.flags.removed.store(true, Ordering::Release);
     let failed = send(&mut sm, Ok(RpcResponse::Append(Ok(None)))).await;
     assert!(
         matches!(failed, Err(StreamingError::Unreachable(_))),
