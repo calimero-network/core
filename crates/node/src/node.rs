@@ -889,6 +889,10 @@ pub struct Node {
     /// Read-index rounds this node began on the system group
     /// (`calimero_system_read_rounds_total`).
     pub sys_rounds: std::sync::atomic::AtomicU64,
+    /// Checks that asked for fresh system state (`Node::sys_round`), whether they ran a
+    /// round, shared one or were served from the lease
+    /// (`calimero_system_read_checks_total`).
+    pub sys_checks: std::sync::atomic::AtomicU64,
     /// Read-index rounds this node began for the strong views of its apps (`Node::app_round`):
     /// strong views of one app that arrive together share one.
     pub app_read_rounds: std::sync::atomic::AtomicU64,
@@ -1510,6 +1514,7 @@ impl Node {
             clock_sources: Mutex::default(),
             app_reads: Mutex::default(),
             sys_rounds: std::sync::atomic::AtomicU64::new(0),
+            sys_checks: std::sync::atomic::AtomicU64::new(0),
             app_read_rounds: std::sync::atomic::AtomicU64::new(0),
             replica_strong_views: std::sync::atomic::AtomicU64::new(0),
             conflicts: std::sync::atomic::AtomicU64::new(0),
@@ -3428,6 +3433,9 @@ impl Node {
             return None;
         }
 
+        let _prev = self
+            .sys_checks
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         // A check served from a leased index runs no round of its own
         // (`Config::sys_read_lease`).
         self.sys_reads

@@ -154,6 +154,91 @@ async fn the_control_planes_share_of_a_node_is_on_its_metrics() {
     );
 }
 
+/// Where a write's time goes and what the sealed envelope costs, on `/metrics`: this node's
+/// WAL syncs, its appends to followers, sealed exchanges and handshakes timed apart from the
+/// requests they carry, and the system read checks beside their rounds
+/// ([Observability](https://calimero-network.github.io/core/operate/observability/#where-a-writes-time-goes)).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_writes_sync_and_appends_and_the_sealed_envelope_are_timed() {
+    let c = Cluster::start_with(3, |cfg| {
+        cfg.metrics_listen = Some("127.0.0.1:0".parse().unwrap());
+    })
+    .await;
+    let (alice, _pk) = signed_up(&c, 0, "alice-the-synced").await;
+    let (app, _) = deploy(&alice, "kv", kv_wasm(), json!({})).await;
+    for i in 0..3 {
+        let _ = alice
+            .apps()
+            .call(
+                &app,
+                "set",
+                Some(json!({ "key": format!("k{i}"), "value": "v" })),
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+    }
+
+    // The registries are the process's: any node's text holds every node's.
+    let addr = c.nodes[0].as_ref().unwrap().metrics_addr.unwrap();
+    let text = reqwest::Client::new()
+        .get(format!("http://{addr}/metrics"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let plain = |metric: &str| {
+        let head = format!("{metric} ");
+        text.lines()
+            .find_map(|l| l.strip_prefix(&head))
+            .map(|v| v.parse::<f64>().unwrap())
+            .unwrap_or_else(|| panic!("no `{metric}` in\n{text}"))
+    };
+    for name in [
+        "calimero_log_wal_sync_seconds",
+        "calimero_log_synced_write_seconds",
+        "calimero_raft_append_seconds",
+    ] {
+        assert!(text.contains(&format!("# TYPE {name} histogram")), "{name}");
+        let n = plain(&format!("{name}_count"));
+        assert!(n >= 1.0, "{name}: {n}");
+        let all = sample(&text, &format!("{name}_bucket"), "le=\"+Inf\"");
+        assert_eq!(all, Some(n), "{name}");
+        assert!(plain(&format!("{name}_sum")) > 0.0, "{name}");
+    }
+    assert!(text.contains("# TYPE calimero_sealed_request_duration_seconds histogram"));
+    for endpoint in ["handshake", "exchange"] {
+        let labels = format!("endpoint=\"{endpoint}\"");
+        let n = sample(&text, "calimero_sealed_request_duration_seconds_count", &labels);
+        assert!(n.is_some_and(|n| n >= 1.0), "{endpoint}: {n:?} in\n{text}");
+    }
+    // An exchange carries a request the router also times, so the envelope's count covers
+    // at least the calls made through it.
+    let exchanges = sample(
+        &text,
+        "calimero_sealed_request_duration_seconds_count",
+        "endpoint=\"exchange\"",
+    )
+    .unwrap();
+    assert!(exchanges >= 3.0, "{exchanges}");
+    let rounds = plain("calimero_system_read_rounds_total");
+    let checks = plain("calimero_system_read_checks_total");
+    assert!(checks >= 1.0 && checks >= rounds, "checks {checks}, rounds {rounds}");
+    for line in text.lines().filter(|l| {
+        l.starts_with("calimero_log_")
+            || l.starts_with("calimero_raft_append")
+            || l.starts_with("calimero_sealed_")
+    }) {
+        for secret in [app.as_str(), "set", "alice-the-synced"] {
+            assert!(!line.contains(secret), "{secret} in {line}");
+        }
+    }
+}
+
 /// The value of the `metric{labels}` series in a Prometheus text, if present.
 /// `labels` is the inside of the braces, in the order the node writes them.
 fn sample(text: &str, metric: &str, labels: &str) -> Option<f64> {

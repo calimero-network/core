@@ -2882,6 +2882,11 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
     );
     let _r = writeln!(
         out,
+        "# HELP calimero_system_read_checks_total Checks that asked for fresh system state, whether they began a round, shared one with requests that waited together, or were served from the read-index lease (--sys-read-lease-ms). 1 - rounds/checks is the share no round of its own served.\n# TYPE calimero_system_read_checks_total counter\ncalimero_system_read_checks_total {}",
+        node.sys_checks.load(std::sync::atomic::Ordering::Relaxed)
+    );
+    let _r = writeln!(
+        out,
         "# HELP calimero_replica_strong_views_total Strong views this replica answered itself after a read index from the app's leader, instead of sending them to the leader.\n# TYPE calimero_replica_strong_views_total counter\ncalimero_replica_strong_views_total {}",
         node.replica_strong_views.load(std::sync::atomic::Ordering::Relaxed)
     );
