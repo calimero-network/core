@@ -133,8 +133,8 @@ So nothing the nodes share is keyed by K_r itself (`calimero_node::cluster_key`)
   approver did. Otherwise it answers `403 RELEASE_NOT_APPROVED` and the node
   goes on asking, so an approval made meanwhile lets it in. A peer gives the key
   to its own release without asking again: that image holds it already, so a
-  lost node can be replaced after a withdrawal. While the cluster is being
-  founded there is no app to ask for. At most `MAX_CONCURRENT_KEY_RELEASES` (4) requests
+  lost node can be replaced after a withdrawal. A cluster being founded, or with
+  no app yet, has no approver to ask. At most `MAX_CONCURRENT_KEY_RELEASES` (4) requests
   are handled at once.
 
 - **Kept with backups, per release.** A node with `--backup-dir` writes K_c

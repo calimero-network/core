@@ -6018,17 +6018,13 @@ impl SystemState {
     }
 
     /// Whether a node on `release` may be given the cluster key, which opens
-    /// every app's data at rest: the operator approved it, where it holds
-    /// release approvals; else every app's approver did
-    /// ([`Self::release_may_hold`]).
+    /// every app's data at rest: every app's approver approved it
+    /// ([`Self::release_may_hold`]; the operator is every app's, where it holds
+    /// release approvals). A cluster with no app has none to ask.
     ///
     /// Spec: [The cluster key](https://calimero-network.github.io/core/protocol/encryption/#the-cluster-key-k_c)
     #[must_use]
     pub fn release_may_hold_every_app(&self, release: &str) -> bool {
-        if self.governance().releases == Authority::Operator {
-            let set = &self.approvals.operator_releases;
-            return set.is_empty() || set.contains(release);
-        }
         self.apps
             .records
             .values()
