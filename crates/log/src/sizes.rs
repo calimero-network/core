@@ -135,7 +135,7 @@ impl Tally {
 
     /// Not known, nor followed any more: a count under way is void, and a new one is asked for.
     pub(crate) fn lost(self, state: &GroupState) -> Self {
-        state.recount.notify_one();
+        state.flags.recount.notify_one();
         self.reset(0).forget()
     }
 
@@ -150,7 +150,7 @@ impl Tally {
             bytes = self.bytes,
             "a kept size fell below zero: it is counted again"
         );
-        state.recount.notify_one();
+        state.flags.recount.notify_one();
         self.forget()
     }
 
@@ -250,7 +250,7 @@ pub(crate) fn settle_state<M>(
         .db
         .pause_build(state.group, crate::testing::BuildPoint::Settle);
     let mut st = shared.write().map_err(|e| eyre::eyre!("{e}"))?;
-    if stop() || state.removed.load(Ordering::Acquire) {
+    if stop() || state.flags.removed.load(Ordering::Acquire) {
         return Ok(());
     }
     let Some(size) = st.size.settled(counted, then) else {
