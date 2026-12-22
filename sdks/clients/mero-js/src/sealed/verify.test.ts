@@ -347,6 +347,18 @@ describe('trustedMeasurementsFromReleases', () => {
       ]);
     });
 
+    it('reads a profile that publishes pairs without a single mrtd and rtmr0', () => {
+      const published = withPairs([A, B]);
+      const profile = published.profiles['locked-read-only'] as { mrtd?: string; rtmr0?: string };
+      delete profile.mrtd;
+      delete profile.rtmr0;
+      const options = trustedMeasurementsFromReleases([published], { profile: 'locked-read-only' });
+      expect(options.allowedMeasurements).toEqual([
+        { ...A, ...rest },
+        { ...B, ...rest },
+      ]);
+    });
+
     it('lower-cases upper-case pair values', () => {
       const upper = { mrtd: A.mrtd.toUpperCase(), rtmr0: A.rtmr0.toUpperCase() };
       expect(trust([upper]).allowedMeasurements).toEqual([{ ...A, ...rest }]);
