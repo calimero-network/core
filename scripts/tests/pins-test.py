@@ -244,6 +244,44 @@ class PrereleaseException(unittest.TestCase):
             pins.validate("production", {"environment": "production", "manager": "https://m", "platform": exc["platform"]})
             self.assertTrue(exc["reason"])
             datetime.date.fromisoformat(exc["expires"])
+            for check, why in (exc.get("waives") or {}).items():
+                self.assertIn(check, pins.WAIVABLE)
+                self.assertTrue(why)
+
+    # check-pr's gates, as staging's history and the PR would give them: no staging history,
+    # no BACKUP_STATUS_URL, a flag day.
+    def gates(self, platform, today, approved=("a", "b"), drift_ok=True):
+        with mock.patch.dict("os.environ", {"BACKUP_STATUS_URL": ""}), mock.patch("sys.stdout", io.StringIO()):
+            return pins.promotion_problems(
+                platform,
+                soak=lambda: pins.soak_problem(platform, [], 72, 1),
+                releases=[],
+                drift_ok=drift_ok,
+                cut=[{"since": "1.0.0-rc.47", "ref": "core#6078"}],
+                approved=lambda: set(approved),
+                backup=pins.backup_problem,
+                today=today,
+            )
+
+    def test_waives_soak_and_backup_for_its_set_only(self):
+        self.assertEqual(self.gates(self.SET, self.BEFORE), [])
+        other = {"core": "1.0.0-rc.48", "build": "rc.48", "mero_tee": "2.3.175"}
+        problems = self.gates(other, self.BEFORE)
+        self.assertTrue(any("never ran" in p for p in problems), problems)
+        self.assertTrue(any("backup" in p for p in problems), problems)
+
+    def test_keeps_approvers_and_drift_for_its_set(self):
+        problems = self.gates(self.SET, self.BEFORE, approved=("a",))
+        self.assertEqual(len(problems), 1)
+        self.assertIn("two approvers", problems[0])
+        problems = self.gates(self.SET, self.BEFORE, drift_ok=False)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("drift", problems[0])
+
+    def test_waivers_stop_after_expiry(self):
+        problems = self.gates(self.SET, self.AFTER)
+        self.assertTrue(any("never ran" in p for p in problems), problems)
+        self.assertTrue(any("backup" in p for p in problems), problems)
 
 
 if __name__ == "__main__":
