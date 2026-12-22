@@ -445,7 +445,7 @@ data class FirmwarePair(
 private const val MAX_FIRMWARE_PAIRS = 32
 
 /** A present pair list, read strictly: null, a non-list or a pair with other than `mrtd` and `rtmr0` is refused. */
-private fun firmwarePairsFromJson(element: JsonElement): List<FirmwarePair> {
+internal fun firmwarePairsFromJson(element: JsonElement): List<FirmwarePair> {
     val list = element as? JsonArray ?: refuse("The release's allowed_firmware is not a list")
     return list.map { item ->
         val o = item as? JsonObject
@@ -461,7 +461,7 @@ private fun firmwarePairsFromJson(element: JsonElement): List<FirmwarePair> {
  * A present pair list, normalised. Empty, over the limit or malformed is refused, never a
  * fallback to the legacy fields.
  */
-private fun firmwarePairs(
+internal fun firmwarePairs(
     list: List<FirmwarePair>,
     name: String,
 ): List<FirmwarePair> {
