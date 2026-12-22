@@ -407,6 +407,7 @@ impl Kv {
 
     /// Grows memory by nothing `times` over, which takes long for the fuel it costs.
     pub fn linger(&mut self, times: u32) -> app::Result<u32> {
+        #[cfg(target_arch = "wasm32")]
         for _ in 0..times {
             let _pages = core::arch::wasm32::memory_grow::<0>(0);
         }
