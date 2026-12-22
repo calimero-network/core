@@ -2006,7 +2006,7 @@ impl<M: Machine> RpcTarget for Group<M> {
             .shared
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.state.removed.store(true, Ordering::Release);
+        self.state.flags.removed.store(true, Ordering::Release);
         // A count of the log still running writes nothing after this.
         let _log = self.reopen.log.lock_size();
         self.state.db.drop_group(self.id)
@@ -2096,8 +2096,8 @@ async fn supervise<M: Machine>(group: Weak<Group<M>>) {
     loop {
         let watched = group
             .upgrade()
-            .map(|g| (g.raft().metrics(), Arc::clone(&g.state.recount)));
-        let Some((mut metrics, recount)) = watched else {
+            .map(|g| (g.raft().metrics(), Arc::clone(&g.state.flags)));
+        let Some((mut metrics, flags)) = watched else {
             return;
         };
         while metrics.borrow_and_update().running_state.is_ok() {
@@ -2105,7 +2105,7 @@ async fn supervise<M: Machine>(group: Weak<Group<M>>) {
                 changed = metrics.changed() => if changed.is_err() {
                     break;
                 },
-                () = recount.notified() => {
+                () = flags.recount.notified() => {
                     drop(tokio::spawn(count_sizes(Weak::clone(&group))));
                 }
             }
@@ -2140,7 +2140,7 @@ async fn supervise<M: Machine>(group: Weak<Group<M>>) {
         match g.restart().await {
             Ok(()) => {
                 tracing::warn!(group = g.id, "the group's Raft core restarted");
-                g.state.recount.notify_one();
+                g.state.flags.recount.notify_one();
             }
             Err(e) => tracing::error!(group = g.id, error = %e,
                 "the group's Raft core could not restart; it tries again"),
@@ -2563,7 +2563,7 @@ impl Engine {
             group.shutdown().await;
             eyre::bail!("group {id} is being removed from this node");
         }
-        group.state.recount.notify_one();
+        group.state.flags.recount.notify_one();
         drop(tokio::spawn(supervise(Arc::downgrade(&group))));
         Ok(group)
     }

@@ -68,7 +68,7 @@ impl Pending {
     /// Seal the file, or wait for the one being sealed; the group then serves it. Given up on
     /// while it waits its turn, it seals nothing; once begun, a seal runs to its end.
     pub(crate) async fn seal(self) -> eyre::Result<()> {
-        let turn = Arc::clone(&self.state.sealing).lock_owned().await;
+        let turn = Arc::clone(&self.state.flags.sealing).lock_owned().await;
         let there = served(&self.state.db, self.state.group)?;
         if there.is_some_and(|(r, f)| f.is_some() && r.meta.last_log_id >= self.through) {
             return Ok(());
@@ -918,7 +918,7 @@ impl<M: Machine> StateMachine<M> {
     /// the file it wrote goes with its lease. The caller holds the snapshot-record
     /// lock or the applied-state lock, which the removal takes both of.
     fn refuse_if_removed(&self) -> eyre::Result<()> {
-        if !self.state.removed.load(Ordering::Acquire) {
+        if !self.state.flags.removed.load(Ordering::Acquire) {
             return Ok(());
         }
         eyre::bail!("group {} was removed: no snapshot is built", self.group)
@@ -1127,7 +1127,7 @@ impl<M: Machine> RaftSnapshotBuilder<TypeConfig> for Builder<M> {
     async fn build_snapshot(&mut self) -> Result<Snapshot, StorageError> {
         // The file is written on the blocking pool, not on an async worker.
         let mut inner = self.inner.clone();
-        let _turn = Arc::clone(&inner.state.sealing).lock_owned().await;
+        let _turn = Arc::clone(&inner.state.flags.sealing).lock_owned().await;
         let (built, inner) = off_workers(move || Ok((inner.build().map_err(io), inner))).await?;
         self.inner = inner;
         built

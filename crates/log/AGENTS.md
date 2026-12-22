@@ -218,7 +218,7 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   stops a leader's core when a follower needs a snapshot and there is none.
   `Connection::seal_first` then asks the follower with an empty append (one that is down costs no
   seal), has the file sealed and answers a timeout, so openraft asks again at once and gets the
-  file. One seal runs per group (`GroupState::sealing`, which every build openraft starts takes
+  file. One seal runs per group (`GroupFlags::sealing`, which every build openraft starts takes
   too), and `leases::MAX_SEALS` run for followers on a node. openraft does not hear of such a seal,
   so `Group::snapshot_through` waits for both the record and openraft's metrics.
   Regressions: `tests/cluster.rs`'s `snapshot_leases`, `machine::seals`, `leases::tests`.
@@ -273,7 +273,7 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   match its applied index or its log's ends (an earlier release ran on it), opens at once and answers `None` until `count_sizes` has scanned it
   in the background, one group of the node at a time, over a pinned view while entries go on
   applying. A size that falls below zero is given up and counted again the same way
-  (`GroupState::recount`), and each snapshot build, which reads every state row, corrects a state
+  (`GroupFlags::recount`), and each snapshot build, which reads every state row, corrects a state
   size that drifted; both log a warning. Tests: `sizes::tests`,
   and `tests/sim.rs` compares both with a scan each time a node stops.
 - Node rows: `Engine::put_node_meta`/`get_node_meta` keep rows of the node's own in
