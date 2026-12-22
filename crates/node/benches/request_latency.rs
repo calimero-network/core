@@ -41,7 +41,7 @@ use serde_json::{json, Value};
 )]
 mod harness;
 
-use harness::{kv_wasm, signed_up, typed, Cluster, ORIGIN};
+use harness::{kv_wasm, signed_up, typed, wire, Cluster, ORIGIN};
 
 const CLIENT_THREADS: &str = "bench-client"; // at most 15 bytes, as the kernel keeps them
 const APPS_PER_OWNER: usize = 100; // `Quotas::max_apps_per_account`
@@ -300,10 +300,12 @@ async fn more_apps(c: &Cluster, apps: usize) {
         .enumerate()
     {
         let (owner, _pk) = signed_up(c, 0, &format!("owner{o}")).await;
+        let org = owner.orgs().create("Bench", None, None).await.unwrap();
+        let org = wire(org)["orgId"].as_str().unwrap().to_owned();
         let bundle = owner.packages().bundle_put(kv_wasm()).await.unwrap().hash;
         futures_util::stream::iter(0..n)
             .for_each_concurrent(8, |i| {
-                let body = json!({ "name": format!("kv{i}"), "bundle": bundle });
+                let body = json!({ "name": format!("kv{i}"), "bundle": bundle, "org": org });
                 let owner = &owner;
                 async move {
                     let app = owner.apps().create(typed(body)).await.unwrap().app_id;
