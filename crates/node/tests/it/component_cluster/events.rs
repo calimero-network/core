@@ -571,8 +571,11 @@ async fn frames(client: &Client, app: &str, from: u64, last: &str) -> Vec<(Strin
     }
 }
 
+/// An entry counts or drops 64 KiB of an old ring: enough of them for the test's 9 MB.
+const WRITES_TO_TRIM: usize = 160;
+
 /// While one node is on a release without the byte limit, an app's ring keeps every event. Once
-/// the cluster version brings it, the next write trims the ring on every replica alike, and a
+/// the cluster version brings it, the next writes trim the ring on every replica alike, and a
 /// subscriber asking for what went is told `events-reset` first, through any node.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn the_event_ring_is_trimmed_by_bytes_once_every_node_can_and_subscribers_are_told() {
@@ -620,6 +623,10 @@ async fn the_event_ring_is_trimmed_by_bytes_once_every_node_can_and_subscribers_
     assert_eq!(got.len(), 20 * 30 + 1, "every event is kept");
 
     crate::common::egress::activate(&c).await;
+    for n in 0..WRITES_TO_TRIM {
+        let args = json!({ "to": "all", "text": "more" });
+        let _index = call("tell", args, format!("more{n}")).await;
+    }
     let last = tell("limited").await;
     let limit = usize::try_from(calimero_node::app::EVENT_RING_BYTES).unwrap();
     for (i, client) in through.iter().enumerate() {

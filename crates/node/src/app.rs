@@ -34,6 +34,9 @@ pub const EVENT_RING: usize = 10_000;
 /// Bytes of events kept, as the leader stamps it into an entry; apply reads the app's own
 /// (`RingBytes::budget`), so a log replays the same whatever this is.
 pub const EVENT_RING_BYTES: u64 = 8 * 1024 * 1024;
+/// The share of the ring's byte limit one entry may count, look through or drop (64 KiB of 8 MiB).
+/// Every replica applies it, so another value needs a feature gate.
+const EVENT_TRIM_SHARE: u64 = 128;
 
 /// One storage write.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -146,13 +149,26 @@ pub(crate) struct RingBytes {
     pub budget: u64,
     /// The stored bytes of the events from `counted_from` on.
     pub total: u64,
-    /// The first event `total` counts; those before it are over the budget whatever their size.
+    /// The first event `total` counts; once `total` is over the budget, so is all before it.
     pub counted_from: u64,
     /// The first `node:` receipt that may still hold events; those before it hold none.
     pub receipts_from: u64,
     /// The entry of the last event dropped; none until one is dropped under this limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_dropped: Option<u64>,
+}
+
+impl RingBytes {
+    /// The bytes one entry may count, look through or drop, so an old ring slows no single write.
+    pub(crate) const fn step(&self) -> u64 {
+        self.budget / EVENT_TRIM_SHARE + 1
+    }
+}
+
+/// The one field of a stored [`EventRecord`] a drop needs.
+#[derive(Deserialize)]
+struct EventIndex {
+    index: u64,
 }
 
 /// What an app's state machine keeps besides its storage: small, rewritten
@@ -353,41 +369,51 @@ impl AppMachine {
     /// Drop the oldest event and answer its stored bytes (0 while the ring has no byte limit).
     fn drop_oldest_event(&mut self, tx: &mut StateTx<'_>) -> u64 {
         let first = self.state.events_first;
+        let row = tx.take(rows::event(first));
         let mut bytes = 0;
         if let Some(ring) = &mut self.state.ring_bytes {
-            let row = tx.get(&rows::event(first));
             bytes = row.as_ref().map_or(0, |v| v.len() as u64);
             ring.last_dropped = row
-                .and_then(|v| crate::stored::read::<EventRecord>(&v).ok())
+                .and_then(|v| crate::stored::read::<EventIndex>(&v).ok())
                 .map(|e| e.index);
             if first >= ring.counted_from {
                 ring.total = ring.total.saturating_sub(bytes);
             }
         }
-        tx.delete(rows::event(first));
         self.state.events_first += 1;
         bytes
     }
 
-    /// Take `budget` as the event ring's byte limit. The first one counts the ring from its
-    /// newest event back, and only until it is over: a whole old ring can be over 150 MB.
-    pub(crate) fn set_event_budget(&mut self, tx: &StateTx<'_>, budget: u64) {
-        if let Some(ring) = &mut self.state.ring_bytes {
-            ring.budget = budget;
+    /// Take `budget` as the event ring's byte limit; [`Self::trim_events`] counts what is there.
+    pub(crate) fn set_event_budget(&mut self, budget: u64) {
+        let counted_from = self.state.events_next;
+        (self.state.ring_bytes)
+            .get_or_insert(RingBytes {
+                budget,
+                total: 0,
+                counted_from,
+                receipts_from: 0,
+                last_dropped: None,
+            })
+            .budget = budget;
+    }
+
+    /// Count the ring from its newest uncounted event back, a step per entry and only until it is
+    /// over: a whole old ring can be over 150 MB.
+    fn count_events(&mut self, tx: &StateTx<'_>) {
+        let Some(ring) = &mut self.state.ring_bytes else {
             return;
-        }
-        let mut ring = RingBytes {
-            budget,
-            total: 0,
-            counted_from: self.state.events_next,
-            receipts_from: 0,
-            last_dropped: None,
         };
-        while ring.counted_from > self.state.events_first && ring.total <= budget {
+        let mut read = 0;
+        while ring.counted_from > self.state.events_first
+            && ring.total <= ring.budget
+            && read < ring.step()
+        {
             ring.counted_from -= 1;
-            ring.total += stored_len(tx, ring.counted_from);
+            let bytes = stored_len(tx, ring.counted_from);
+            ring.total += bytes;
+            read += bytes;
         }
-        self.state.ring_bytes = Some(ring);
     }
 
     /// The byte limit the leader stamps into its next entry: `None` once the app has it.
@@ -398,22 +424,25 @@ impl AppMachine {
     }
 
     /// Drop the oldest events past the ring's byte limit, never the newest event nor one a live
-    /// receipt points at, and about one budget of bytes per entry: the rest waits for the next.
-    pub(crate) fn trim_events(&mut self, tx: &mut StateTx<'_>, now_ms: u64) {
+    /// receipt points at. An entry, whose own events start at `added_from`, drops a step more
+    /// than it added: a busy ring still shrinks, and the rest waits for the next entry.
+    pub(crate) fn trim_events(&mut self, tx: &mut StateTx<'_>, now_ms: u64, added_from: u64) {
         let over = |s: &AppState| {
-            s.events_next - s.events_first > 1
-                && (s.ring_bytes)
-                    .is_some_and(|r| r.total > r.budget || s.events_first < r.counted_from)
+            s.events_next - s.events_first > 1 && s.ring_bytes.is_some_and(|r| r.total > r.budget)
         };
-        let Some(budget) = self.state.ring_bytes.map(|r| r.budget) else {
+        self.count_events(tx);
+        let Some(step) = self.state.ring_bytes.map(|r| r.step()) else {
             return;
         };
         if !over(&self.state) {
             return;
         }
         let held = self.oldest_held_event(tx, now_ms);
+        let added: u64 = (added_from..self.state.events_next)
+            .map(|n| stored_len(tx, n))
+            .sum();
         let mut dropped = 0;
-        while over(&self.state) && self.state.events_first < held && dropped < budget {
+        while over(&self.state) && self.state.events_first < held && dropped < step + added {
             dropped += self.drop_oldest_event(tx);
         }
     }

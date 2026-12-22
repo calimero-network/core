@@ -182,10 +182,11 @@ class EventRingBytes(DeepCase):
     group = "event-ring-bytes"
     area = "Apps"
     seeds = "10 MB of events in one app, which a release without the byte limit keeps whole"
-    verifies = ("every event is still served while a node of a release without the limit is in the cluster; the first "
-                "write after the cluster version brings `eventByteBudget` leaves the newest 8 MiB on every node alike, "
+    verifies = ("every event is still served while a node of a release without the limit is in the cluster; the "
+                "writes after the cluster version brings `eventByteBudget` leave the newest 8 MiB on every node alike, "
                 "and a subscriber asking for the rest is told `events-reset` first")
     FILLS, EACH = 22, 30
+    WRITES_TO_TRIM = 180  # a write counts or drops 64 KiB of an old ring
 
     def populate(self, w):
         yuri = person(w, "yuri")
@@ -238,6 +239,8 @@ class EventRingBytes(DeepCase):
         until("the cluster version brings eventByteBudget", lambda: check(self.limited(w), "not yet"), timeout=120)
         yuri = person(w, "yuri")
         s["whole"] = False
+        for n in range(self.WRITES_TO_TRIM):
+            self.tell(yuri, s, f"more-{n}")
         self.tell(yuri, s, "limited")
         self.check(w, s)
         first = None
