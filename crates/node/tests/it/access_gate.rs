@@ -1590,6 +1590,27 @@ async fn a_removal_lags_no_longer_than_the_lease_on_a_follower_behind() {
     assert_eq!(e.code(), Some("UNAUTHENTICATED"), "{e}");
 }
 
+/// The lease reuses an index, never an answer: a replica that applied the removal refuses at
+/// once, while the round that let the member and the key in is still leased.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_up_to_date_replica_refuses_a_removed_member_within_the_lease() {
+    let mut l = Leased::start().await;
+    l.prime().await;
+    l.cut_off().await;
+    crate::harness::poll::until(
+        crate::harness::poll::EVENTUALLY,
+        "the follower applies the removals",
+        || l.follower_holds() == (false, false),
+    )
+    .await;
+    let member = l.bob.apps().presence_get(&l.app).await;
+    let key = l.machine.auth().me().await;
+    let e = member.expect_err("a removed member is refused at once");
+    assert_eq!(e.code(), Some("NOT_FOUND"), "{e}");
+    let e = key.expect_err("a revoked key is refused at once");
+    assert_eq!(e.code(), Some("UNAUTHENTICATED"), "{e}");
+}
+
 /// A credential that cannot be valid is refused before the request costs a
 /// read-index round on the system group, and is not held open: junk, a
 /// malformed API key, a visitor credential whose signature does not hold and a

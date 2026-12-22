@@ -244,7 +244,7 @@ async fn an_event_after_a_removal_never_reaches_the_removed_member_on_a_lagging_
 /// does not cover it, so the stream waits for a round of that group too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_event_after_a_removal_never_reaches_the_member_while_the_organizations_group_lags() {
-    let c = leased_cluster().await;
+    let c = leased_cluster(3).await;
     let node = |i: usize| &c.nodes[i].as_ref().unwrap().node;
     let leader = root_leader(&c);
     let (alice, mut a) = signed_up(&c, leader, "alice").await;
@@ -280,7 +280,7 @@ async fn an_event_after_a_removal_never_reaches_the_member_while_the_organizatio
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_stream_judged_inside_an_access_check_never_uses_a_leased_round() {
     use calimero_node::system::shard;
-    let c = leased_cluster().await;
+    let c = leased_cluster(3).await;
     let leader = root_leader(&c);
     let (alice, mut a) = signed_up(&c, leader, "alice").await;
     let (bob, _b) = signed_up(&c, leader, "bob").await;
@@ -374,7 +374,7 @@ async fn a_removed_member_gets_no_presence_snapshot_from_a_lagging_replica() {
 /// not judged on its new organization, whose removals this replica may not have applied.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_app_moved_during_a_judgement_is_not_judged_on_an_organization_not_caught_up() {
-    let c = leased_cluster().await;
+    let c = leased_cluster(3).await;
     let node = |i: usize| &c.nodes[i].as_ref().unwrap().node;
     let leader = root_leader(&c);
     let (alice, mut a) = signed_up(&c, leader, "alice").await;
@@ -435,6 +435,54 @@ async fn an_app_moved_during_a_judgement_is_not_judged_on_an_organization_not_ca
     assert_eq!(got, None, "judged on an organization with no round");
 }
 
+/// A stream proxied from a peer is judged here, on rounds of this node's own: a key
+/// revoked through another node gets no later event while this node lags the revocation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_proxied_event_made_after_a_revocation_is_never_passed_on() {
+    let c = leased_cluster(2).await;
+    let node = |i: usize| &c.nodes[i].as_ref().unwrap().node;
+    let leader = root_leader(&c);
+    let (alice, mut a) = signed_up(&c, leader, "alice").await;
+    let (bob, _b) = signed_up(&c, leader, "bob").await;
+    let (carol, mut c_pk) = signed_up(&c, leader, "carol").await;
+    let (org, first, _) = acme_with_bob_and_carol(&alice, &mut a, &bob, &carol).await;
+    let mut app = first;
+    let outsider = loop {
+        let without = |i: &usize| *i != leader && node(*i).hosted(&app).is_none();
+        let settled = || (0..3).filter(|i| node(*i).hosted(&app).is_some()).count() == 2;
+        let within = crate::harness::poll::EVENTUALLY;
+        crate::harness::poll::until(within, "the app on two nodes", settled).await;
+        if let Some(i) = (0..3).find(without) {
+            break i;
+        }
+        app = another_app(&c, &alice, &org, &app).await;
+    };
+    let made = carol
+        .auth()
+        .apikey_create(typed(json!({ "label": "ci" })), Some(&mut c_pk))
+        .await
+        .unwrap();
+    let machine = c.client(outsider);
+    machine.use_api_key(&made.key).await;
+    let mut events = Box::pin(machine.events(&app, 0).await.unwrap());
+    announce(&alice, &app, "before").await;
+    assert_eq!(next_text(&mut events).await, Some(json!("before")));
+
+    let dir = node(outsider).config.data_dir.clone();
+    let root = calimero_node::node::SYSTEM_GROUP;
+    calimero_log::testing::hold_apply(&dir, root);
+    let _r = carol
+        .auth()
+        .apikey_revoke(&made.key_id, Some(&mut c_pk))
+        .await
+        .unwrap();
+    announce(&alice, &app, "after").await;
+    let sent = tokio::time::timeout(Duration::from_secs(1), events.next()).await;
+    calimero_log::testing::release_apply(&dir, root);
+    assert!(sent.is_err(), "on the state held back: {sent:?}");
+    assert_eq!(next_text(&mut events).await, None, "the stream ends");
+}
+
 /// An organization whose group has no leader cannot confirm its members, so its apps' streams end
 /// rather than deliver on what this replica last knew.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -466,9 +514,11 @@ async fn a_stream_ends_when_the_organizations_group_has_no_leader() {
 
 const ELECTION_MS: u64 = 5_000; // a held replica must not campaign; a lease may be no longer
 
-/// Three nodes whose access checks reuse a round for as long as a lease may last.
-async fn leased_cluster() -> Cluster {
+/// Three nodes, each app on `replicas` of them, whose access checks reuse a round for as long as
+/// a lease may last.
+async fn leased_cluster(replicas: usize) -> Cluster {
     Cluster::start_with(3, |cfg| {
+        cfg.replicas = replicas;
         cfg.raft.election_min_ms = ELECTION_MS;
         cfg.raft.election_max_ms = ELECTION_MS + 1_000;
         cfg.sys_read_lease = Duration::from_millis(ELECTION_MS);
