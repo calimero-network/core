@@ -4,6 +4,7 @@ name: merod bench
 
 permissions:
   contents: read
+  actions: read
 
 on:
   push:
@@ -16,7 +17,7 @@ jobs:
     timeout-minutes: 150
     strategy:
       matrix:
-        part: [bench, base, head]
+        part: [bench] # base and head: run 51189747833 built them, from the commits in pair.env
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -77,9 +78,16 @@ jobs:
           targets: wasm32-wasip2
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: merod-bench-bin-*
+          pattern: merod-bench-bin-bench
           merge-multiple: true
           path: ${{ runner.temp }}/bin
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: merod-bench-bin-{base,head}
+          merge-multiple: true
+          path: ${{ runner.temp }}/bin
+          run-id: 51189747833
+          github-token: ${{ github.token }}
       - name: A warm-up, then five repetitions of every arm, the order turned each time
         run: |
           set -euo pipefail
@@ -99,6 +107,7 @@ jobs:
             python3 .github/merod-bench/drive.py --merod "$RUNNER_TEMP/bin/merod-$side" --bench "$RUNNER_TEMP/bin/bench" --out "$report" "${count[@]}" "$@"
           }
           for arm in base head-3 head-1; do run "$arm" "$RUNNER_TEMP/warm.json" --keys 2000 --rewrites 0 --settle 1; done
+          run head-1 "$RUNNER_TEMP/warm.json" --raise-mb 5
           arms=(base head-3 head-1)
           for rep in 1 2 3 4 5; do
             for i in 0 1 2; do

@@ -338,7 +338,8 @@ async fn against(
     let _ = write_all(Arc::clone(&client), &app, 500, Arc::clone(&kind), 9).await;
     println!("measuring");
     if fill_mb > 0 {
-        let report = raised(client, &app, kind, fill_mb).await;
+        let mut report = raised(Arc::clone(&client), &app, kind, fill_mb).await;
+        report["billedBytes"] = json!(billed_now(&client, &app).await);
         std::fs::write(out, report.to_string()).unwrap();
         return;
     }
@@ -352,7 +353,14 @@ async fn against(
             "p50Ms": pct(0.5), "p99Ms": pct(0.99), "errors": w.errors, "valueBytes": w.value_bytes,
         }));
     }
-    std::fs::write(out, json!({ "app": app, "rounds": rounds }).to_string()).unwrap();
+    let billed = billed_now(&client, &app).await;
+    let report = json!({ "app": app, "rounds": rounds, "billedBytes": billed });
+    std::fs::write(out, report.to_string()).unwrap();
+}
+
+/// What `calimero_app_state_bytes` samples every five minutes, now.
+async fn billed_now(client: &calimero_client::Client, app: &str) -> u64 {
+    client.apps().storage(app).await.unwrap().bytes
 }
 
 /// Fills the app with `fill_mb` MB of values, then writes before, during and after whatever is

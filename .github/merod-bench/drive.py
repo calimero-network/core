@@ -24,7 +24,6 @@ import sys
 import tempfile
 import threading
 import time
-import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -139,18 +138,6 @@ def move(cl, app, nodes, count):
         time.sleep(1)
 
 
-def billed(cl, app):
-    """The app's billed bytes: one replica's (`calimero_app_state_bytes`)."""
-    seen = []
-    for i in cl.ids:
-        req = urllib.request.Request(cl.url(i) + "ops/metrics", headers={"authorization": f"Bearer {cl.ops_token}"})
-        with urllib.request.urlopen(req, timeout=30) as r:
-            for line in r.read().decode().splitlines():
-                if line.startswith("calimero_app_state_bytes{") and f'app="{app}"' in line:
-                    seen.append(float(line.split()[-1]))
-    return max(seen)
-
-
 def main():
     a = argparse.ArgumentParser()
     a.add_argument("--merod", required=True)
@@ -223,7 +210,7 @@ def main():
     r = json.loads(raw.read_text())
     if a.raise_mb:
         assert len(replicas(cl, app)) == 3
-        r |= raised | {"billed MB": billed(cl, app) / 1e6}
+        r |= raised | {"billed MB": r["billedBytes"] / 1e6}
         Path(a.out).write_text(json.dumps(r, indent=1))
         print(json.dumps(r, indent=1))
         cl.stop()
@@ -233,7 +220,7 @@ def main():
     stored = sum(x["valueBytes"] for x in rounds)
     time.sleep(a.settle)
     settled = [files(cl.dir(i)) for i in cl.ids]
-    per_billed = sum(s[0] - e for s, e in zip(settled, empty)) / billed(cl, app)
+    per_billed = sum(s[0] - e for s, e in zip(settled, empty)) / r["billedBytes"]
     restart = crash_restart(cl)
     nodes = range(len(cl.ids))
     out = {
