@@ -139,6 +139,7 @@ async fn cluster() -> Cluster {
         election_max_ms: ELECTION_MAX_MS,
         snapshot_every: 1_000,
         snapshot_scale_bytes: None,
+        log_budget: Default::default(),
         memory: Default::default(),
     };
     let net = Arc::new(Net::default());

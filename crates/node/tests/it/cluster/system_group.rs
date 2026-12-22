@@ -246,12 +246,7 @@ async fn a_lagging_system_replica_installs_a_snapshot_of_roots_rows() {
     let target = c.nodes[leader].as_ref().unwrap().node.system.applied();
     for i in (0..3).filter(|i| *i != lagging) {
         let g = &c.nodes[i].as_ref().unwrap().node.system;
-        g.snapshot_through(target, Duration::from_secs(30))
-            .await
-            .unwrap();
-        g.purge_log_through(target, Duration::from_secs(30))
-            .await
-            .unwrap();
+        crate::common::cut_log(g, target).await;
     }
 
     c.start_again(lagging).await;
