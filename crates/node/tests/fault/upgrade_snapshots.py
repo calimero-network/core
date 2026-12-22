@@ -13,8 +13,10 @@ nothing there says whether a snapshot crossed. Here the returning node takes non
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
+import subprocess
 import sys
 import tarfile
 import time
@@ -51,6 +53,13 @@ class Snapshots(Fleet):
             lines = r.read().decode().splitlines()
         name = f'calimero_group_snapshot_index{{group="{group}"}} '
         return next((int(float(ln[len(name):])) for ln in lines if ln.startswith(name)), 0)
+
+
+    def log_entries(self, i, group):
+        """What the stopped node's log holds of `group`."""
+        out = subprocess.run([self.binaries[i], "inspect", "--data-dir", str(self.dir(i))],
+                             capture_output=True, text=True, check=True).stdout
+        return json.loads(out)["groups"][str(group)]["logEntries"]
 
 
 def put(owner, app, node, key, value):
@@ -106,14 +115,19 @@ def rolls_back(fleet, owner, app, group, leader, last, binary):
     wait(f"node {node} applied it all and keeps no file", lambda: not files() and
          fleet.app_status(node, app)["applied"] >= last and fleet.snapshot_index(node, group) > WRITES / 2)
     at = fleet.snapshot_index(node, group)
+    fleet.kill(node)
+    entries = fleet.log_entries(node, group)
+    assert entries < last / 2, f"node {node} holds {entries} of {last} log entries: its log was not cut"
     fleet.none_of_its_own = fleet.none_of_its_own | {node}
-    fleet.restart(node, binary)
+    fleet.binaries[node] = binary
+    fleet.start_node(node)
     wait(f"the release on node {node}'s data", lambda: files() and fleet.app_status(node, app)["applied"] >= last)
-    got = owner.view(app, "get", {"key": "first"}, node=node, stale=True)
-    assert got["result"] == "kept", f"after the rollback: {got}"
-    after = owner.call(app, "set", {"key": "after", "value": "rollback"}, node=leader)["index"]
+    after = put(owner, app, leader, "after", "rollback")
     wait(f"node {node} goes on applying", lambda: fleet.app_status(node, app)["applied"] >= after)
-    print(f"   node {node} had its snapshot at {at} and no file; the release made {files()[0].name}", flush=True)
+    for key in ("first", *(f"k{n}" for n in range(10)), "after"):
+        here, there = (owner.view(app, "get", {"key": key}, node=i, stale=True)["result"] for i in (node, leader))
+        assert here is not None and here == there, f"{key} on node {node}: {str(here)[:60]}, on the leader: {str(there)[:60]}"
+    print(f"   node {node} had its snapshot at {at}, {entries} of {last} log entries and no file; the release made {files()[0].name}", flush=True)
 
 
 def main():

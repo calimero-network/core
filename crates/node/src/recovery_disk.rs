@@ -507,8 +507,10 @@ pub fn files_of(dir: &Path, prefix: &str) -> EyreResult<Vec<PathBuf>> {
 
 /// Keep the [`KEEP`] files of one subject written last; answers how many went. Not those at the
 /// highest index: a restored app's group, or a cluster founded again, starts at a low one.
-pub fn prune(dir: &Path, prefix: &str) -> EyreResult<usize> {
+/// `written`, the file this pass wrote, stays whatever the clock says.
+pub fn prune(dir: &Path, prefix: &str, written: Option<&Path>) -> EyreResult<usize> {
     let mut files = files_of(dir, prefix)?;
+    files.retain(|path| Some(path.as_path()) != written);
     files.sort_by_key(|path| {
         let name = path.file_name().and_then(|n| n.to_str());
         let at = name.and_then(|n| {
@@ -520,7 +522,8 @@ pub fn prune(dir: &Path, prefix: &str) -> EyreResult<usize> {
         });
         at.unwrap_or_default()
     });
-    let excess = files.len().saturating_sub(KEEP);
+    let keep = KEEP - usize::from(written.is_some());
+    let excess = files.len().saturating_sub(keep);
     for old in &files[..excess] {
         std::fs::remove_file(old)?;
     }
@@ -679,7 +682,7 @@ mod tests {
             s.index = index;
             let _path = write(dir.path(), s, &public, &signer, |out| out(b"")).unwrap();
         }
-        assert_eq!(prune(dir.path(), "app-app.").unwrap(), 2);
+        assert_eq!(prune(dir.path(), "app-app.", None).unwrap(), 2);
         let left = files_of(dir.path(), "app-app.").unwrap();
         assert_eq!(left.len(), KEEP);
         assert!(left[0].to_string_lossy().contains(&format!("{:020}", 3)));
@@ -688,8 +691,35 @@ mod tests {
         let mut restored = subject(Kind::App);
         (restored.index, restored.written_at) = (1, restored.written_at + 60);
         let path = write(dir.path(), restored, &public, &signer, |out| out(b"")).unwrap();
-        assert_eq!(prune(dir.path(), "app-app.").unwrap(), 1);
+        assert_eq!(prune(dir.path(), "app-app.", None).unwrap(), 1);
         assert!(path.unwrap().exists());
+    }
+
+    /// The clock was set back: three files stand dated in the future, and the one just written
+    /// is older than all of them.
+    #[test]
+    fn the_file_just_written_is_kept_beside_files_from_the_future() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_secret, public) = new_keypair();
+        let key = signer_key();
+        let signer = NodeSigner {
+            key: &key,
+            attestation: &Value::Null,
+        };
+        let store = |index, later| {
+            let mut s = subject(Kind::App);
+            (s.index, s.written_at) = (index, s.written_at + later);
+            let path = write(dir.path(), s, &public, &signer, |out| out(b"")).unwrap();
+            path.unwrap()
+        };
+        let ahead: Vec<_> = (1..=3).map(|i| store(i, 1000 + i)).collect();
+        for index in 4..=5 {
+            let new = store(index, 0);
+            assert_eq!(prune(dir.path(), "app-app.", Some(&new)).unwrap(), 1);
+            assert!(new.exists());
+            assert_eq!(files_of(dir.path(), "app-app.").unwrap().len(), KEEP);
+        }
+        assert!(ahead[2].exists(), "the newest of the others");
     }
 
     #[test]

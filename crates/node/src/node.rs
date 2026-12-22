@@ -7077,9 +7077,8 @@ impl Node {
     /// stopped holding meanwhile (an organization's tenant group it is no longer
     /// meant to hold, an app deleted or moved off) fails its snapshot with the
     /// group stopped: that group is skipped and named, and the rest are backed
-    /// up. Any other group's failure fails the backup, once the rest have been tried: a group
-    /// that fails every time (its Raft core stopped on an entry this release cannot decode) did
-    /// not keep every group listed after it from being backed up
+    /// up. Any other group's failure (a full disk) fails the backup, once the rest have been
+    /// tried. A group whose Raft core stopped is backed up as far as it has applied
     /// ([operator](https://github.com/calimero-network/core/blob/master/docs/src/content/docs/protocol/operator.mdx#backups)).
     ///
     /// A backup is the group's snapshot file as the log wrote it: streamed

@@ -255,17 +255,24 @@ impl Node {
                     .extend(segments().iter().map(|h| segment_name(&app_id, h)));
                 // Before a file is sealed for it: a follower keeps none.
                 let prefix = format!("app-{app_id}.");
-                let written = at.join(&prefix);
+                // A new backup key seals the app again.
+                let written = at.join(&prefix).join(hex::encode(to));
                 if self.recovery.apps.holds(&written, g.id(), g.applied()) {
                     return Ok(());
                 }
                 let (index, snapshot_id, file) = self.fresh_snapshot(&g).await?;
                 // Written before this process started.
                 let there = disk::files_of(&at, &format!("{prefix}{index:020}."))?;
-                let of_group = |p: &std::path::PathBuf| {
-                    disk::read(p).is_ok_and(|opened| opened.header.group == g.id())
+                let same = |p: &std::path::PathBuf| {
+                    disk::read(p).is_ok_and(|opened| {
+                        let h = opened.header;
+                        h.group == g.id()
+                            && h.cluster == self.config.cluster
+                            && h.node == self.config.node_id
+                            && h.recipient == hex::encode(to)
+                    })
                 };
-                if let Some(path) = there.into_iter().find(of_group) {
+                if let Some(path) = there.into_iter().find(same) {
                     self.recovery.apps.note(written, g.id(), index, vec![path]);
                     return Ok(());
                 }
@@ -295,11 +302,12 @@ impl Node {
                     })
                 })?;
                 drop(file);
-                if let Some(path) = wrote {
+                if let Some(path) = &wrote {
                     pass.written += 1;
-                    self.recovery.apps.note(written, g.id(), index, vec![path]);
+                    let files = vec![path.clone()];
+                    self.recovery.apps.note(written, g.id(), index, files);
                 }
-                let _pruned = disk::prune(&at, &prefix)?;
+                let _pruned = disk::prune(&at, &prefix, wrote.as_deref())?;
                 let file_key = crate::backup::file_key(&self.cluster_key, &app_id);
                 for hash in &segments() {
                     pass.written +=
@@ -364,7 +372,7 @@ impl Node {
             if wrote.is_some() {
                 pass.written += 1;
             }
-            let _pruned = disk::prune(&at, &format!("{}.", kind.name()))?;
+            let _pruned = disk::prune(&at, &format!("{}.", kind.name()), wrote.as_deref())?;
             if let Ok(mut l) = self.recovery.last.lock() {
                 let _prev = l.insert(name.clone(), digest);
             }
