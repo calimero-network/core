@@ -213,7 +213,11 @@ async fn a_writes_sync_and_appends_and_the_sealed_envelope_are_timed() {
     assert!(text.contains("# TYPE calimero_sealed_request_duration_seconds histogram"));
     for endpoint in ["handshake", "exchange"] {
         let labels = format!("endpoint=\"{endpoint}\"");
-        let n = sample(&text, "calimero_sealed_request_duration_seconds_count", &labels);
+        let n = sample(
+            &text,
+            "calimero_sealed_request_duration_seconds_count",
+            &labels,
+        );
         assert!(n.is_some_and(|n| n >= 1.0), "{endpoint}: {n:?} in\n{text}");
     }
     // An exchange carries a request the router also times, so the envelope's count covers
@@ -227,7 +231,10 @@ async fn a_writes_sync_and_appends_and_the_sealed_envelope_are_timed() {
     assert!(exchanges >= 3.0, "{exchanges}");
     let rounds = plain("calimero_system_read_rounds_total");
     let checks = plain("calimero_system_read_checks_total");
-    assert!(checks >= 1.0 && checks >= rounds, "checks {checks}, rounds {rounds}");
+    assert!(
+        checks >= 1.0 && checks >= rounds,
+        "checks {checks}, rounds {rounds}"
+    );
     for line in text.lines().filter(|l| {
         l.starts_with("calimero_log_")
             || l.starts_with("calimero_raft_append")
