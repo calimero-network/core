@@ -248,6 +248,25 @@ def retry_busy(f, tries=BUSY_TRIES):
             time.sleep(1)
 
 
+# What a node of the release rolled from answers a move into an organization made a moment ago.
+NEW_ORG_NOT_READY = ("503 UNAVAILABLE: the target organization's leader did not answer",
+                     "403 FORBIDDEN: only an admin or the owner of the target organization may move an app into it")
+NEW_ORG_WAIT_S = 20
+
+
+def into_new_org(f):
+    """`f()`, a seed's move into an organization the case has just made, again for a bounded time:
+    the new organization's group may still be electing its leader."""
+    deadline = time.time() + NEW_ORG_WAIT_S
+    while True:
+        try:
+            return f()
+        except CliError as e:
+            if not any(answer in e.stderr for answer in NEW_ORG_NOT_READY) or time.time() > deadline:
+                raise
+            time.sleep(0.5)
+
+
 class Decision(str):
     """A decision, equal to its code, that keeps the refusal's body for a failure to show."""
 
