@@ -12,6 +12,17 @@ N, L = "crates/node/src/", "crates/log/src/"
 ANY_FILE = """|| std::fs::read_dir(&at).into_iter().flatten().flatten().any(|e| e.file_name().to_string_lossy()
     .split('.').next().and_then(|i| i.parse::<u64>().ok()).is_some_and(|i| i >= applied))"""
 CASES = {
+    "log-cut-2": (
+        [LOG.replace("--all-features", "--all-features --lib --tests"),
+         "cargo test -p merod --no-fail-fast -- snapshot_flags",
+         NODE + "--test it -- replication usage_survives component_files::a_snapshot_install",
+         "cargo clippy -p calimero-log -p calimero-node -p merod --all-targets --all-features -- -D warnings"],
+        [
+            ("no snapshot to cut to", L + "lib.rs", r"if cut\.snapshot \{", "if false {", LOG + "--test cluster -- by_default"),
+            ("a count drifts", L + "machine.rs", r"st\.size\.plus\(tx\.size_change\(\)\)", "st.size.plus(tx.size_change() / 2)", LOG + "--lib -- the_counts_stay_exact"),
+            ("the flag counts without a fixed cadence", "crates/merod/src/node_config.rs", r"snapshot_scale_bytes == Some\(0\)", "{ let _ = snapshot_scale_bytes; true }",
+             "cargo test -p merod --no-fail-fast -- snapshot_flags"),
+        ]),
     "followers-3": (
         [NODE + "--lib --test it -- last_written recovery_disk backup restore an_idle_apps_old_segments seal_wait",
          "cargo clippy -p calimero-node --all-targets --all-features -- -D warnings"],
