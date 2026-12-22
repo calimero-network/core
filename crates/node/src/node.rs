@@ -1930,8 +1930,7 @@ impl Node {
     /// once it confirmed it leads (asked of the leader when this node is not
     /// it), applied here; reused within `Config::sys_read_lease`.
     async fn session_group_fresh(&self, k: u32) -> bool {
-        self.session_group_fresh_with(k, self.config.sys_read_lease)
-            .await
+        self.session_group_fresh_with(k, self.read_lease()).await
     }
 
     /// [`Node::session_group_fresh`] with a read-index lease of `lease` (zero:
@@ -2031,7 +2030,7 @@ impl Node {
     /// True at once for an organization root names no tenant group for (root holds it).
     /// Regression: `a_member_removed_from_the_org_does_not_reach_its_app_on_a_follower_behind`.
     pub(crate) async fn org_fresh(&self, org: &str) -> bool {
-        self.org_fresh_with(org, self.config.sys_read_lease).await
+        self.org_fresh_with(org, self.read_lease()).await
     }
 
     /// [`Node::org_fresh`] with a read-index lease of `lease` (zero: a round begun after the
@@ -3358,7 +3357,31 @@ impl Node {
     /// when no leader answered), for a request to carry to the other checks it
     /// makes ([`Node::sys_fresh_from`]), here or on the app's leader.
     pub async fn sys_fresh_index(&self) -> (Option<u64>, bool) {
-        self.sys_fresh_with(self.config.sys_read_lease).await
+        self.sys_fresh_with(self.read_lease()).await
+    }
+
+    /// `Config::sys_read_lease`, as [`Node::keep_read_leases`] stretches it in a test.
+    fn read_lease(&self) -> Duration {
+        #[cfg(feature = "testing")]
+        if !self.config.sys_read_lease.is_zero()
+            && self
+                .probes
+                .read_leases_kept
+                .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Duration::MAX;
+        }
+        self.config.sys_read_lease
+    }
+
+    /// Keep every leased read-index round of this node reusable while `on`, whatever its age, so
+    /// a test asks within the lease however slow the runner is. A node with no lease keeps none.
+    /// Tests only.
+    #[cfg(feature = "testing")]
+    pub fn keep_read_leases(&self, on: bool) {
+        self.probes
+            .read_leases_kept
+            .store(on, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// [`Node::sys_fresh_index`] with a read-index lease of `lease` (zero: a

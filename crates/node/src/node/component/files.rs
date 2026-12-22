@@ -183,6 +183,8 @@ pub(crate) struct Probes {
     pub leader_indexes_held: std::sync::atomic::AtomicBool,
     /// Wakes the senders [`Probes::leader_indexes_held`] holds once it is lifted.
     pub leader_indexes_go: tokio::sync::Notify,
+    /// While set, a leased round is reused whatever its age (`Node::keep_read_leases`).
+    pub read_leases_kept: std::sync::atomic::AtomicBool,
     /// While set, the leader's delivery round waits before each job delivery.
     pub deliveries_held: std::sync::atomic::AtomicBool,
     /// Wakes the round [`Probes::deliveries_held`] holds once it is lifted.
@@ -271,6 +273,7 @@ impl Default for Probes {
             read_index_route_gone: std::sync::atomic::AtomicBool::new(false),
             leader_indexes_held: std::sync::atomic::AtomicBool::new(false),
             leader_indexes_go: tokio::sync::Notify::new(),
+            read_leases_kept: std::sync::atomic::AtomicBool::new(false),
             deliveries_held: std::sync::atomic::AtomicBool::new(false),
             deliveries_go: tokio::sync::Notify::new(),
             system_log_held: std::sync::atomic::AtomicBool::new(false),
