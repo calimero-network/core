@@ -29,11 +29,12 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * A group's newest backup in the node's `--backup-dir`: the log index it is at (`null`: there is none) and when it was written (Unix seconds, `null` when it is not good). `good`: its manifest, every frame of its file and the cluster key's copy for this node's release opened. An idle group's backup stays the newest while `index` is what the group applied.
+ * A group's newest backup in the node's `--backup-dir`: the log index it is at and when it was written (Unix seconds; both `null` when no backup can be named the newest). `good`: the last pass backed the group up, and the backup's manifest, every frame of its file and the cluster key's copy for this node's release opened. `reason` says why it is not good (`null` when it is): `failed` (the pass could not back it up), `stopped` (the group is stopped on this node), `behind` (backed up behind what the node had applied), `unreadable`, `unclear` (the backup written last is not the one at the highest log index) or `keyCopy`. An idle group's backup stays the newest while `index` is what the group applied.
  *
  * @param index 
  * @param writtenAt 
  * @param good 
+ * @param reason 
  */
 @Serializable
 
@@ -46,7 +47,10 @@ data class GroupBackup (
     val writtenAt: kotlin.Long?,
 
     @SerialName(value = "good")
-    val good: kotlin.Boolean
+    val good: kotlin.Boolean,
+
+    @SerialName(value = "reason")
+    val reason: kotlin.String?
 
 ) {
 

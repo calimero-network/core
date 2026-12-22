@@ -202,11 +202,6 @@ pub(crate) fn backup_code(
 /// at its old address, before founding the cluster again.
 pub const OLD_NODE_PROBE: Duration = Duration::from_secs(3);
 
-/// The system state a system backup holds: its rows, read into a state held whole.
-fn system_state_of(cluster_key: &[u8; 32], found: &Found) -> eyre::Result<SystemState> {
-    state_of_group(cluster_key, found, SYSTEM_GROUP)
-}
-
 /// The state a backup of system-family group `group` (the system group, or a
 /// session group) holds: its rows, read into a state held whole.
 fn state_of_group(cluster_key: &[u8; 32], found: &Found, group: u64) -> eyre::Result<SystemState> {
@@ -224,33 +219,40 @@ fn state_of_group(cluster_key: &[u8; 32], found: &Found, group: u64) -> eyre::Re
             Ok(())
         },
     )?;
-    if rows.is_empty() {
+    if rows.is_empty() && group == SYSTEM_GROUP {
         eyre::bail!("{} holds no system state", found.name);
     }
     SystemState::from_rows(rows.iter().map(|(k, v)| (k.as_slice(), v.as_slice())))
 }
 
-/// The state of session or tenant group `group` from its newest backup in `dir`; `None`, and the
-/// founding goes on without it, when there is none to take.
-fn family_state(
+/// The state to found group `group` of the system family from: its newest backup in `dir`; `None`
+/// when there is none. Any that is not good stops the founding, before anything is seeded.
+fn founding_state(
     dir: &std::path::Path,
     cluster_key: &[u8; 32],
     subject: &str,
     group: u64,
-) -> Option<SystemState> {
-    let found = match crate::backup::find_for_founding(dir, cluster_key, subject) {
-        Err(crate::backup::BackupError::NotFound(_)) => return None,
-        found => found.map_err(eyre::Report::from),
+) -> eyre::Result<Option<SystemState>> {
+    let refused = |e: crate::backup::BackupError| eyre::eyre!("{}: {e}", e.code());
+    let found = match crate::backup::find_newest(dir, cluster_key, subject, Some(group)) {
+        Err(crate::backup::BackupError::NotFound(_)) => {
+            warn!(group, "a cluster founded again has no backup of a group");
+            return Ok(None);
+        }
+        found => found.map_err(refused)?,
     };
     found
-        .and_then(|f| state_of_group(cluster_key, &f, group))
-        .inspect_err(|_| {
-            warn!(
-                group,
-                "founding without a group's backup, which is not good"
-            )
-        })
-        .ok()
+        .check_release(env!("CARGO_PKG_VERSION"))
+        .map_err(refused)?;
+    let state = state_of_group(cluster_key, &found, group)
+        .map_err(|e| eyre::eyre!("BAD_BACKUP: {subject}/{} does not open: {e:#}", found.name))?;
+    info!(
+        group,
+        index = found.index,
+        written_at = found.manifest.as_ref().map(|m| m.written_at),
+        "founding a group again from its backup"
+    );
+    Ok(Some(state))
 }
 
 /// Refuse a system backup an earlier release than the sharded system group wrote: it holds
@@ -281,8 +283,8 @@ impl Node {
     /// `DIR`, made the state of this fleet (`system::refound`), and make that
     /// the only way the other nodes catch up.
     ///
-    /// Refused, leaving the state empty, when the backup has no manifest or is not this
-    /// release's to read, when it names another governance or operator key
+    /// Refused, leaving the state empty, when a backup of the system group, a session group or a
+    /// tenant group is not good ([`founding_state`]), when the system's names another governance or operator key
     /// than this node's configuration (the node attests its governance), or
     /// while a replica node of the cluster backed up still answers at an
     /// address the new fleet does not reuse: two live clusters must never
@@ -292,18 +294,16 @@ impl Node {
             return Ok(());
         };
         let key = self.cluster_key;
-        let found = super::off_workers(|| {
-            crate::backup::find_for_founding(&dir, &key, crate::backup::SYSTEM)
-        })?;
-        found.check_release(env!("CARGO_PKG_VERSION"))?;
-        let mut state = super::off_workers(|| system_state_of(&key, &found))?;
+        let mut state =
+            super::off_workers(|| founding_state(&dir, &key, crate::backup::SYSTEM, SYSTEM_GROUP))?
+                .ok_or_else(|| eyre::eyre!("{} holds no system backup", dir.display()))?;
         refuse_unsharded(&state)?;
         // The sessions the session groups held, folded into root's state: each
         // moves back into its group on its first refresh.
         for k in 0..crate::system::shard::SESSION_SHARDS {
             let subject = crate::backup::session_subject(k);
             let group = crate::system::shard::session_group(k);
-            let Some(session) = super::off_workers(|| family_state(&dir, &key, &subject, group))
+            let Some(session) = super::off_workers(|| founding_state(&dir, &key, &subject, group))?
             else {
                 continue;
             };
@@ -318,7 +318,7 @@ impl Node {
             .collect();
         for (org, group) in tenants {
             let subject = crate::backup::tenant_subject(&org);
-            let Some(tenant) = super::off_workers(|| family_state(&dir, &key, &subject, group))
+            let Some(tenant) = super::off_workers(|| founding_state(&dir, &key, &subject, group))?
             else {
                 continue;
             };
@@ -346,8 +346,6 @@ impl Node {
         }
         let (apps, accounts) = self.seed_system(state).await?;
         info!(
-            backup = %found.name,
-            index = found.index,
             apps,
             accounts,
             "founded the cluster again from its system backup; restore each app from its own"
@@ -788,7 +786,7 @@ impl Node {
         ];
         let found = super::off_workers(|| {
             dirs.iter().flatten().find_map(|dir| {
-                crate::backup::find(dir, &key, &app.app_id, Some(&source.name))
+                crate::backup::find(dir, &key, &app.app_id, &source.name)
                     .ok()
                     .filter(|f| f.sha256 == source.sha256)
             })

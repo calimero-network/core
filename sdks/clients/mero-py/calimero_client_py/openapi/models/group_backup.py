@@ -13,20 +13,25 @@ T = TypeVar("T", bound="GroupBackup")
 
 @_attrs_define
 class GroupBackup:
-    """A group's newest backup in the node's `--backup-dir`: the log index it is at (`null`: there is none) and when it was
-    written (Unix seconds, `null` when it is not good). `good`: its manifest, every frame of its file and the cluster
-    key's copy for this node's release opened. An idle group's backup stays the newest while `index` is what the group
-    applied.
+    """A group's newest backup in the node's `--backup-dir`: the log index it is at and when it was written (Unix seconds;
+    both `null` when no backup can be named the newest). `good`: the last pass backed the group up, and the backup's
+    manifest, every frame of its file and the cluster key's copy for this node's release opened. `reason` says why it is
+    not good (`null` when it is): `failed` (the pass could not back it up), `stopped` (the group is stopped on this
+    node), `behind` (backed up behind what the node had applied), `unreadable`, `unclear` (the backup written last is
+    not the one at the highest log index) or `keyCopy`. An idle group's backup stays the newest while `index` is what
+    the group applied.
 
         Attributes:
             index (Union[None, int]):
             written_at (Union[None, int]):
             good (bool):
+            reason (Union[None, str]):
     """
 
     index: Union[None, int]
     written_at: Union[None, int]
     good: bool
+    reason: Union[None, str]
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -38,6 +43,9 @@ class GroupBackup:
 
         good = self.good
 
+        reason: Union[None, str]
+        reason = self.reason
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -45,6 +53,7 @@ class GroupBackup:
                 "index": index,
                 "writtenAt": written_at,
                 "good": good,
+                "reason": reason,
             }
         )
 
@@ -70,10 +79,18 @@ class GroupBackup:
 
         good = d.pop("good")
 
+        def _parse_reason(data: object) -> Union[None, str]:
+            if data is None:
+                return data
+            return cast(Union[None, str], data)
+
+        reason = _parse_reason(d.pop("reason"))
+
         group_backup = cls(
             index=index,
             written_at=written_at,
             good=good,
+            reason=reason,
         )
 
         group_backup.additional_properties = d

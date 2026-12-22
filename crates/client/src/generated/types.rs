@@ -1533,7 +1533,7 @@ pub struct BackupsStatusKeyCopy {
     pub extra: Map<String, Value>,
 }
 
-/// A node's `--backup-dir` as its last backup pass, which ended at `checkedAt` (Unix seconds), found it: the cluster key's copy for this node's release (`keyCopy`), how many groups the pass covered and how many of those have a good newest backup. `null` and 0 before the first pass.
+/// A node's `--backup-dir` as its last backup pass, which ended at `checkedAt` (Unix seconds), found it: the cluster key's copy for this node's release (`keyCopy`), how many groups the pass covered and how many of those have a good newest backup. 0 groups: nothing was checked (the node leads no group). `null` and 0 before the first pass.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct BackupsStatus {
     #[serde(rename = "checkedAt")]
@@ -1547,13 +1547,14 @@ pub struct BackupsStatus {
     pub extra: Map<String, Value>,
 }
 
-/// A group's newest backup in the node's `--backup-dir`: the log index it is at (`null`: there is none) and when it was written (Unix seconds, `null` when it is not good). `good`: its manifest, every frame of its file and the cluster key's copy for this node's release opened. An idle group's backup stays the newest while `index` is what the group applied.
+/// A group's newest backup in the node's `--backup-dir`: the log index it is at and when it was written (Unix seconds; both `null` when no backup can be named the newest). `good`: the last pass backed the group up, and the backup's manifest, every frame of its file and the cluster key's copy for this node's release opened. `reason` says why it is not good (`null` when it is): `failed` (the pass could not back it up), `stopped` (the group is stopped on this node), `behind` (backed up behind what the node had applied), `unreadable`, `unclear` (the backup written last is not the one at the highest log index) or `keyCopy`. An idle group's backup stays the newest while `index` is what the group applied.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct GroupBackup {
     pub index: Option<u64>,
     #[serde(rename = "writtenAt")]
     pub written_at: Option<u64>,
     pub good: bool,
+    pub reason: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,

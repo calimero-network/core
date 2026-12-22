@@ -267,7 +267,7 @@ under the cluster key K_c, stored as
 backup format and the `merod` and mero-tee release that wrote it, sealed under
 `HMAC-SHA256(K_c, "calimero.backup.manifest.v1")` and bound to the app and the
 file name. Only a node holding the cluster's K_c can open either
-(`backup::find`, `backup::latest`). The directory stands in for object storage.
+(`backup::find`, `backup::find_newest`). The directory stands in for object storage.
 
 A backup lists the groups it takes, then backs each up in turn, and answers
 what it did with each (`backup::BackupReport`): `backedUp`, the groups whose
@@ -293,23 +293,36 @@ failure.
 
 Each pass also opens the copy of the cluster key it keeps for its release: one
 that does not open to K_c fails the pass, once the groups are backed up, and is
-left as it is. The pass then checks the newest backup of each group it covered:
-its manifest opens and names the file, and every frame of the file opens (a
-file that has not changed since it opened is not read again). `GET /ops/status`
+left as it is. Once every group is backed up, the pass checks the newest backup of
+each group it covered: its manifest opens and names the file, and every frame of
+the file opens (a file that has not changed since it was read is not read again). `GET /ops/status`
 answers what the last pass found:
 
 - `backups`: when the pass ended (`checkedAt`), the key copy
   (`keyCopy: { release, writtenAt, good }`), and how many groups it covered and
-  how many of them are good (`groups`, `good`);
-- each hosted app's `backup: { index, writtenAt, good }`, and the same for each
+  how many of them are good (`groups`, `good`); `groups: 0` means nothing was
+  checked;
+- each hosted app's `backup: { index, writtenAt, good, reason }`, and the same for each
   control-plane group in `GET /ops/groups`, left out while this node does not
   back the group up.
 
-A backup is `good` only while the key copy is: without it no new node could open
-the backup. A group that is idle is not written again, so its backup is current
+A group is `good` only when the pass backed it up at what the node had applied,
+and only while the key copy is: without it no new node could open the backup.
+Otherwise `reason` says why: `failed`, `stopped` (the group's Raft core is stopped
+on this node), `behind`, `unreadable`, `unclear` (below) or `keyCopy`. `good` does
+not cover the contents of an app's files, which no backup holds, or code already
+in `code/`. A group that is idle is not written again, so its backup is current
 while its `index` is what the group applied, however old `writtenAt` is. Each
 node reports its own directory and the groups it leads, so read every node, and
 take a group no node reports as not backed up.
+
+**The newest backup** is the one whose manifest says it was written last, as long
+as no other is at a higher log index (`backup::find_newest`). Neither says it
+alone: a cluster founded again starts its logs again at a low index under the same
+group ids, and a node that was behind writes an older state later. Where the two
+disagree nothing is chosen: a founding stops, a restore asks for a name, and the
+status answers `unclear`. A file at a higher index whose manifest does not open
+stops them too. A file not named as a backup is ignored.
 
 ### Restore
 
@@ -327,9 +340,11 @@ the restored state carries (D52). The old group is dropped everywhere.
 The system group's leader backs up the system group the same way
 (`{dir}/system/`), with the code it names and K_c wrapped for its release;
 `merod run --bootstrap --restore-from DIR` founds the cluster again from them,
-and every app then waits for its own restore. A founder takes a system backup
-only with its manifest, which seals the index it is at: a newest one without a
-manifest stops the founding, and a session or tenant group's is left out. A node of a cluster that lost
+and every app then waits for its own restore. A founder takes a backup of the
+system group, a session group or a tenant group only with its manifest, which
+seals the index it is at and when it was written. One of them that is not good, or
+no clear newest one, stops the founding before anything is seeded; a group with no
+backup at all is warned about and left out. A node of a cluster that lost
 its system majority backs up every group it holds with `POST
 /ops/backup?all=true`.
 

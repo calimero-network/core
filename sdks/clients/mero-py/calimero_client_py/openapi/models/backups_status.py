@@ -20,7 +20,7 @@ T = TypeVar("T", bound="BackupsStatus")
 class BackupsStatus:
     """A node's `--backup-dir` as its last backup pass, which ended at `checkedAt` (Unix seconds), found it: the cluster
     key's copy for this node's release (`keyCopy`), how many groups the pass covered and how many of those have a good
-    newest backup. `null` and 0 before the first pass.
+    newest backup. 0 groups: nothing was checked (the node leads no group). `null` and 0 before the first pass.
 
         Attributes:
             checked_at (Union[None, int]):

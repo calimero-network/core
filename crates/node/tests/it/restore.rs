@@ -14,6 +14,7 @@
     reason = "the helpers pass on calimero_client::Error as the client returns it"
 )]
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use calimero_client::types::ViewsRequestConsistency;
@@ -786,11 +787,159 @@ fn newest_system_backup(store: &std::path::Path) -> String {
     names.pop().expect("a system backup")
 }
 
-/// A founder takes the system group's state, and the sessions, only from backups whose
-/// manifest says which index they are at: a file name alone is sealed by nothing. A system
-/// backup without one stops the founding, which goes on once that file is gone.
+/// The configuration of a node, the only one of cluster `name`, that founds it again from `store`
+/// and backs up into it, as the runbook's command does.
+fn founder_config(
+    name: &str,
+    store: &std::path::Path,
+    data: &std::path::Path,
+) -> calimero_node::Config {
+    let url = format!("http://127.0.0.1:{}/", harness::free_port());
+    let peers: std::collections::BTreeMap<u64, String> = [(1, url)].into_iter().collect();
+    let mut config = harness::node_config(1, &peers, data);
+    config.cluster = name.to_owned();
+    config.restore_from = Some(store.to_owned());
+    config.backup_dir = Some(store.to_owned());
+    config
+}
+
+/// The names of the accounts `node` holds, in order.
+fn account_names(node: &calimero_node::Node) -> Vec<String> {
+    let mut names: Vec<String> = node.sys(|s| {
+        s.accounts
+            .records
+            .values()
+            .map(|a| a.name.clone())
+            .collect()
+    });
+    names.sort();
+    names
+}
+
+/// Waits for the next second: manifests say when a backup was written in whole seconds.
+async fn next_second() {
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+}
+
+/// Run a founder of cluster `name` from `store`, its state empty: the accounts it holds once it
+/// led the system group and tried to found the cluster.
+async fn accounts_founded(name: &str, store: &std::path::Path) -> Vec<String> {
+    let data = tempfile::tempdir().unwrap();
+    let founder = calimero_node::run(founder_config(name, store, data.path()))
+        .await
+        .unwrap();
+    crate::harness::poll::until(
+        crate::harness::poll::EVENTUALLY,
+        "the founder leads the system group",
+        || founder.node.system.status().is_leader,
+    )
+    .await;
+    founder.node.reconcile().await;
+    let names = account_names(&founder.node);
+    founder.stop().await;
+    names
+}
+
+/// The backup files and manifests under `store`, but not the key and code directories'.
+fn backup_files(store: &std::path::Path) -> Vec<PathBuf> {
+    std::fs::read_dir(store)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|d| !["cluster-key", "code"].contains(&d.file_name().to_str().unwrap()))
+        .flat_map(|d| std::fs::read_dir(d.path()).unwrap().filter_map(Result::ok))
+        .map(|f| f.path())
+        .collect()
+}
+
+/// A cluster founded again starts its log again at a low index while its system group keeps its
+/// id: a second founding from the same directory takes neither the first cluster's backups nor
+/// the second's until the ones not wanted are moved away.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_cluster_is_not_founded_again_from_a_system_backup_without_a_manifest() {
+async fn a_cluster_is_founded_twice_from_one_directory_once_the_old_backups_are_moved() {
+    let store = tempfile::tempdir().unwrap();
+    let mut old = Cluster::start(1).await;
+    for i in 0..12 {
+        let _account = signed_up(&old, 0, &format!("a{i}")).await;
+    }
+    let node = &old.nodes[0].as_ref().unwrap().node;
+    let _report = node.backup_everything().await.unwrap();
+    collect(&backup_dir(&old, 0), store.path());
+    let name = old.name.clone();
+    old.stop(0).await;
+    let before = newest_system_backup(store.path());
+    let first = backup_files(store.path());
+    next_second().await;
+
+    let mut second = Cluster::start_with(1, |config| {
+        config.cluster.clone_from(&name);
+        config.restore_from = Some(store.path().to_owned());
+        config.backup_dir = Some(store.path().to_owned());
+    })
+    .await;
+    let _late = signed_up(&second, 0, "late").await;
+    let node = &second.nodes[0].as_ref().unwrap().node;
+    let _report = node.backup_everything().await.unwrap();
+    second.stop(0).await;
+    assert_eq!(
+        newest_system_backup(store.path()),
+        before,
+        "the first cluster's backup is still the one at the highest index"
+    );
+
+    assert_eq!(
+        accounts_founded(&name, store.path()).await,
+        Vec::<String>::new(),
+        "which is the newest is not clear, so nothing was founded"
+    );
+    for file in first {
+        std::fs::remove_file(file).unwrap();
+    }
+    let names = accounts_founded(&name, store.path()).await;
+    assert!(names.contains(&"late".to_owned()), "{names:?}");
+}
+
+/// A restore moves an app to a new group, whose log starts again: a later restore that names no
+/// backup takes the new group's latest one, not the old group's at a higher index.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_restore_without_a_name_takes_a_backup_of_the_apps_current_group() {
+    let c = Cluster::start(1).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let kv = deploy(&alice, "kv").await;
+    for i in 0..12 {
+        let _i = set(&alice, &kv, "a", &i.to_string()).await;
+    }
+    let (_at, first) = back_up(&c, &kv).await;
+    next_second().await;
+    let _out = restore(&c, 0, &kv, json!({ "backup": first }))
+        .await
+        .unwrap();
+    let _i = set(&alice, &kv, "a", "since").await;
+    let (_at, highest) = back_up(&c, &kv).await;
+    assert_eq!(highest, first, "the old group's is at the highest index");
+    let _i = set(&alice, &kv, "a", "after").await;
+
+    let out = restore(&c, 0, &kv, json!({})).await.unwrap();
+    assert_ne!(out["backup"]["name"], json!(first), "{out}");
+    let v = alice
+        .apps()
+        .view(
+            &kv,
+            "get",
+            Some(json!({ "key": "a" })),
+            Some(ViewsRequestConsistency::Strong),
+            None,
+        )
+        .await
+        .unwrap()
+        .result;
+    assert_eq!(v, json!("since"));
+}
+
+/// A founding needs every backup it finds to be good: one group's files without a manifest stop
+/// it, and so does a system backup at a higher index that no manifest vouches for. It goes on once
+/// the files are whole or gone. Files not named as backups are passed over.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_cluster_is_not_founded_again_while_a_session_backup_is_not_good() {
     let mut old = Cluster::start(1).await;
     let (alice, _pk) = signed_up(&old, 0, "alice").await;
     // Exchanged once, so a session group holds what root does not: the token rotated out.
@@ -800,6 +949,7 @@ async fn a_cluster_is_not_founded_again_from_a_system_backup_without_a_manifest(
     let store = tempfile::tempdir().unwrap();
     collect(&backup_dir(&old, 0), store.path());
     let earlier = newest_system_backup(store.path());
+    next_second().await;
     let _bob = signed_up(&old, 0, "bob").await;
     let _report = node.backup_everything().await.unwrap();
     collect(&backup_dir(&old, 0), store.path());
@@ -811,21 +961,23 @@ async fn a_cluster_is_not_founded_again_from_a_system_backup_without_a_manifest(
     let (_index, rest) = earlier.split_once('.').unwrap();
     let unsealed = system.join(format!("{:020}.{rest}", u64::MAX));
     let _bytes = std::fs::copy(system.join(&earlier), &unsealed).unwrap();
+    let aside = tempfile::tempdir().unwrap();
     for k in 0..calimero_node::system::shard::SESSION_SHARDS {
-        let dir = store.path().join(format!("session-{k}"));
+        let session = format!("session-{k}");
+        let dir = store.path().join(&session);
+        std::fs::write(dir.join("zz.snap"), b"no backup").unwrap();
+        std::fs::create_dir(aside.path().join(&session)).unwrap();
         for entry in std::fs::read_dir(dir).unwrap().filter_map(Result::ok) {
             if entry.path().extension().is_some_and(|x| x == "manifest") {
-                std::fs::remove_file(entry.path()).unwrap();
+                let to = aside.path().join(&session).join(entry.file_name());
+                std::fs::rename(entry.path(), to).unwrap();
             }
         }
     }
 
     let data = tempfile::tempdir().unwrap();
-    let url = format!("http://127.0.0.1:{}/", harness::free_port());
-    let peers: std::collections::BTreeMap<u64, String> = [(1, url)].into_iter().collect();
-    let mut config = harness::node_config(1, &peers, data.path());
-    config.cluster.clone_from(&old.name);
-    config.restore_from = Some(store.path().to_owned());
+    let mut config = founder_config(&old.name, store.path(), data.path());
+    config.backup_dir = None;
     old.stop(0).await;
     let founder = calimero_node::run(config).await.unwrap();
     crate::harness::poll::until(
@@ -834,30 +986,82 @@ async fn a_cluster_is_not_founded_again_from_a_system_backup_without_a_manifest(
         || founder.node.system.status().is_leader,
     )
     .await;
-    let names = || {
-        founder.node.sys(|s| {
-            let mut names: Vec<String> = s
-                .accounts
-                .records
-                .values()
-                .map(|a| a.name.clone())
-                .collect();
-            names.sort();
-            names
-        })
-    };
     founder.node.reconcile().await;
-    assert_eq!(names(), Vec::<String>::new(), "nothing was founded");
+    assert_eq!(
+        account_names(&founder.node),
+        Vec::<String>::new(),
+        "nothing was founded"
+    );
 
     std::fs::remove_file(&unsealed).unwrap();
     founder.node.reconcile().await;
-    assert_eq!(names(), ["alice", "bob"], "founded from the newest backup");
+    assert_eq!(
+        account_names(&founder.node),
+        Vec::<String>::new(),
+        "nothing was founded without the sessions"
+    );
+
+    collect(aside.path(), store.path());
+    founder.node.reconcile().await;
+    assert_eq!(
+        account_names(&founder.node),
+        ["alice", "bob"],
+        "founded from the newest backup"
+    );
     assert_eq!(
         founder.node.sys(|s| s.sessions.rotated_refresh.len()),
-        0,
-        "no session state comes back from a backup without a manifest"
+        1,
+        "the sessions came back"
     );
     founder.stop().await;
+}
+
+/// A node that was behind when it backed up everything writes an older state later than the
+/// leader's last backup: a founding from both takes neither, and the leader's once the other is
+/// gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_survivor_that_was_behind_does_not_pass_for_the_newest_backup() {
+    let mut old = Cluster::start(3).await;
+    let _alice = signed_up(&old, 0, "alice").await;
+    let system = calimero_node::node::SYSTEM_GROUP;
+    let leader = old
+        .nodes
+        .iter()
+        .position(|n| n.as_ref().unwrap().node.system.status().is_leader)
+        .unwrap();
+    let behind = (leader + 1) % 3;
+    calimero_node::testing::hold_raft(&old.urls[behind], system, true);
+    let _bob = signed_up(&old, leader, "bob").await;
+    let store = tempfile::tempdir().unwrap();
+    let node = |c: &Cluster, i: usize| Arc::clone(&c.nodes[i].as_ref().unwrap().node);
+    let _report = node(&old, leader).backup_everything().await.unwrap();
+    collect(&backup_dir(&old, leader), store.path());
+    next_second().await;
+    old.stop(leader).await;
+    old.stop((leader + 2) % 3).await;
+    let _report = node(&old, behind).backup_everything().await.unwrap();
+    let survivor = backup_dir(&old, behind);
+    assert!(newest_system_backup(&survivor) < newest_system_backup(store.path()));
+    collect(&survivor, store.path());
+    let name = old.name.clone();
+    old.stop(behind).await;
+    calimero_node::testing::hold_raft(&old.urls[behind], system, false);
+
+    assert_eq!(
+        accounts_founded(&name, store.path()).await,
+        Vec::<String>::new(),
+        "nothing was founded"
+    );
+    for file in backup_files(&survivor) {
+        let in_store = store.path().join(file.strip_prefix(&survivor).unwrap());
+        std::fs::remove_file(in_store).unwrap();
+    }
+    // A group with no backup at all does not stop it.
+    std::fs::remove_dir_all(store.path().join("session-0")).unwrap();
+    assert_eq!(
+        accounts_founded(&name, store.path()).await,
+        ["alice", "bob"]
+    );
 }
 
 /// The cluster key the store keeps for the test release, as its nodes wrapped it.

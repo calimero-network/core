@@ -5276,7 +5276,7 @@ export interface components {
             };
             backups?: components["schemas"]["BackupsStatus"];
         };
-        /** @description A node's `--backup-dir` as its last backup pass, which ended at `checkedAt` (Unix seconds), found it: the cluster key's copy for this node's release (`keyCopy`), how many groups the pass covered and how many of those have a good newest backup. `null` and 0 before the first pass. */
+        /** @description A node's `--backup-dir` as its last backup pass, which ended at `checkedAt` (Unix seconds), found it: the cluster key's copy for this node's release (`keyCopy`), how many groups the pass covered and how many of those have a good newest backup. 0 groups: nothing was checked (the node leads no group). `null` and 0 before the first pass. */
         BackupsStatus: {
             /** Format: int64 */
             checkedAt: number | null;
@@ -5291,13 +5291,14 @@ export interface components {
             /** Format: int64 */
             good: number;
         };
-        /** @description A group's newest backup in the node's `--backup-dir`: the log index it is at (`null`: there is none) and when it was written (Unix seconds, `null` when it is not good). `good`: its manifest, every frame of its file and the cluster key's copy for this node's release opened. An idle group's backup stays the newest while `index` is what the group applied. */
+        /** @description A group's newest backup in the node's `--backup-dir`: the log index it is at and when it was written (Unix seconds; both `null` when no backup can be named the newest). `good`: the last pass backed the group up, and the backup's manifest, every frame of its file and the cluster key's copy for this node's release opened. `reason` says why it is not good (`null` when it is): `failed` (the pass could not back it up), `stopped` (the group is stopped on this node), `behind` (backed up behind what the node had applied), `unreadable`, `unclear` (the backup written last is not the one at the highest log index) or `keyCopy`. An idle group's backup stays the newest while `index` is what the group applied. */
         GroupBackup: {
             /** Format: int64 */
             index: number | null;
             /** Format: int64 */
             writtenAt: number | null;
             good: boolean;
+            reason: string | null;
         };
         /** @description What `POST /apps/{app}/jobs/{job}/cancel` answers: the job cancelled. */
         JobCancelled: {

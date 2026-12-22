@@ -75,6 +75,7 @@ async fn the_status_says_whether_the_backups_and_the_key_copy_open() {
     assert_eq!(s["backups"]["keyCopy"]["good"], false, "{s}");
     assert_eq!(s["backups"]["good"], 0, "{s}");
     assert_eq!(s["items"][0]["backup"]["good"], false, "{s}");
+    assert_eq!(s["items"][0]["backup"]["reason"], "keyCopy", "{s}");
     assert_eq!(control_groups(&ops).await[0]["backup"]["good"], false);
 
     // Moved away, it is written again; the app's backup then loses its manifest.
@@ -95,8 +96,76 @@ async fn the_status_says_whether_the_backups_and_the_key_copy_open() {
     );
     let backup = &s["items"][0]["backup"];
     assert_eq!(
-        (&backup["good"], &backup["writtenAt"]),
-        (&json!(false), &Value::Null),
+        (&backup["good"], &backup["reason"]),
+        (&json!(false), &json!("unreadable")),
         "{s}"
+    );
+}
+
+/// A group whose backup fails is not reported good on the strength of an earlier one.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_group_whose_backup_fails_is_not_good() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let c = Cluster::start_dense(1).await;
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let dir = node.config.backup_dir.clone().unwrap();
+    let ops = c.client(0);
+    ops.use_api_key("ops-secret").await;
+    let _account = signed_up(&c, 0, "alice").await;
+    let _report = node.backup_everything().await.unwrap();
+    let s = status(&ops).await;
+    assert_eq!(s["backups"]["good"], s["backups"]["groups"], "{s}");
+    let earlier = control_groups(&ops).await[0]["backup"].clone();
+
+    let _account = signed_up(&c, 0, "bob").await;
+    let system = dir.join("system");
+    let mode = |m| std::fs::set_permissions(&system, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o500);
+    let e = node.backup_everything().await.unwrap_err();
+    mode(0o700);
+    assert!(format!("{e:#}").contains("system"), "{e:#}");
+    let s = status(&ops).await;
+    let (good, groups) = (&s["backups"]["good"], &s["backups"]["groups"]);
+    assert_eq!(good.as_u64().unwrap() + 1, groups.as_u64().unwrap(), "{s}");
+    let root = control_groups(&ops).await[0]["backup"].clone();
+    assert_eq!(root["good"], false, "{root}");
+    assert_eq!(root["reason"], "failed", "{root}");
+    assert_eq!(root["index"], earlier["index"], "{root}");
+    assert_eq!(root["writtenAt"], earlier["writtenAt"], "{root}");
+}
+
+/// A group whose Raft core stopped on a node stays where it stopped: its backup there is whole and
+/// at what the node applied, and still not good.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_stopped_group_s_backup_is_not_good() {
+    let c = Cluster::start(3).await;
+    let _account = signed_up(&c, 0, "alice").await;
+    let leading = |i: &usize| c.nodes[*i].as_ref().unwrap().node.system.status().is_leader;
+    let leader = (0..3).find(leading).unwrap();
+    let follower = (leader + 1) % 3;
+    let node = &c.nodes[follower].as_ref().unwrap().node;
+    let ops = c.client(follower);
+    ops.use_api_key("ops-secret").await;
+    let _report = node.backup_everything().await.unwrap();
+    let root = control_groups(&ops).await[0]["backup"].clone();
+    assert_eq!(root["good"], true, "{root}");
+
+    let system = calimero_node::node::SYSTEM_GROUP;
+    calimero_log::testing::fail_applies(c._dirs[follower].path(), system, u32::MAX);
+    let _account = signed_up(&c, leader, "bob").await;
+    crate::harness::poll::until(
+        crate::harness::poll::EVENTUALLY,
+        "the follower's system group stops",
+        || node.system.stopped().is_some(),
+    )
+    .await;
+    let _report = node.backup_everything().await;
+    let root = control_groups(&ops).await[0]["backup"].clone();
+    assert_eq!(
+        (&root["good"], &root["reason"]),
+        (&json!(false), &json!("stopped")),
+        "{root}"
     );
 }

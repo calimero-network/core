@@ -17,6 +17,7 @@ use url::Url;
 
 use crate::app::{AppMachine, Applied, Status};
 use crate::attest::{HttpAttestor, Mode, Policy};
+use crate::backup::{reason, Covered};
 use crate::error::ApiError;
 use crate::membership::{grow_voters, PROMOTE_MAX_LAG, SYSTEM_VOTERS};
 use crate::system::{output, Rejection, SystemCmd, SystemMachine, SystemState};
@@ -7047,7 +7048,7 @@ impl Node {
     /// that fails every time (its Raft core stopped on an entry this release cannot decode) did
     /// not keep every group listed after it from being backed up
     /// ([operator](https://github.com/calimero-network/core/blob/master/docs/src/content/docs/protocol/operator.mdx#backups)).
-    /// So does a copy of K_c that does not open. Whatever failed, the pass then checks each
+    /// So does a copy of K_c that does not open. Whatever failed, the pass ends by checking each
     /// group's newest backup in the directory ([`crate::backup::check_newest`]) for
     /// [`Self::backups_checked`].
     ///
@@ -7090,14 +7091,17 @@ impl Node {
             warn!("the cluster key's copy in the backup directory is not good; the backup goes on");
             failed.push((crate::backup::KEYS.to_owned(), e));
         }
+        let mut covered: Vec<Covered> = Vec::new();
         for item in listed {
             let subject = item.subject();
+            let mut fault = None;
             let done = match &item {
                 Listed::Root => {
                     let done = self.back_up_group(&dir, &subject, &self.system).await;
                     if done.is_ok() {
                         if let Err(e) = off_workers(|| self.keep_code(&dir)) {
                             failed.push(("code".to_owned(), e));
+                            fault = Some(reason::FAILED);
                         }
                     }
                     done
@@ -7119,8 +7123,14 @@ impl Node {
                 }
                 Listed::App(_, g) => self.back_up_group(&dir, &subject, g).await,
             };
-            match done {
+            if self.is_stopped(&item) {
+                fault = Some(reason::STOPPED);
+            }
+            let index = match done {
                 Ok(b) => {
+                    if b.behind.is_some() {
+                        fault = fault.or(Some(reason::BEHIND));
+                    }
                     if b.written {
                         report.written += 1;
                     }
@@ -7141,6 +7151,7 @@ impl Node {
                     if has_backup {
                         report.backed_up.push(subject.clone());
                     }
+                    b.index
                 }
                 Err(e) if !self.still_holds(&item) => {
                     let error_kind = crate::log_safe::kind(e.as_ref());
@@ -7156,14 +7167,23 @@ impl Node {
                     let error_kind = crate::log_safe::kind(e.as_ref());
                     warn!(group = item.group(), error_kind = %error_kind, "a group was not backed up; the backup goes on");
                     failed.push((subject.clone(), e));
+                    fault = fault.or(Some(reason::FAILED));
+                    None
                 }
-            }
-            let newest = off_workers(|| {
-                let last = last.as_ref().and_then(|l| l.groups.get(&subject));
-                let group = item.group().unwrap_or(self.system.id());
-                crate::backup::check_newest(&dir, &self.cluster_key, &subject, group, last)
+            };
+            covered.push(Covered {
+                subject,
+                group: item.group().unwrap_or(self.system.id()),
+                index,
+                fault,
             });
-            let _none = checked.groups.insert(subject, newest);
+        }
+        for c in covered {
+            let newest = off_workers(|| {
+                let last = last.as_ref().and_then(|l| l.groups.get(&c.subject));
+                crate::backup::check_newest(&dir, &self.cluster_key, &c, last)
+            });
+            let _none = checked.groups.insert(c.subject, newest);
         }
         checked.at = crate::types::now_secs();
         let (groups, good) = checked.counts();
@@ -7188,6 +7208,17 @@ impl Node {
             "backing up {first}{also}; {} other groups were backed up",
             report.backed_up.len()
         )))
+    }
+
+    /// Whether the Raft core of a group a backup listed is stopped here, so its snapshot stays
+    /// where it stopped.
+    fn is_stopped(&self, item: &Listed) -> bool {
+        match item {
+            Listed::Root => self.system.stopped(),
+            Listed::Session(_, g) | Listed::Tenant(_, g) => g.stopped(),
+            Listed::App(_, g) => g.stopped(),
+        }
+        .is_some()
     }
 
     /// The groups a backup takes, in the order it takes them: with `everything`
@@ -7314,6 +7345,7 @@ impl Node {
         };
         let Some((index, snapshot_id, file)) = snap else {
             return Ok(GroupBackedUp {
+                index: None,
                 written: false,
                 behind,
             });
@@ -7332,7 +7364,11 @@ impl Node {
         };
         let written =
             off_workers(|| crate::backup::write(dir, &self.cluster_key, &file, &manifest))?;
-        Ok(GroupBackedUp { written, behind })
+        Ok(GroupBackedUp {
+            index: Some(index),
+            written,
+            behind,
+        })
     }
 
     /// Keep in `dir` the code the system state names that this node holds:
@@ -7399,6 +7435,8 @@ impl Listed {
 
 /// What [`Node::back_up_group`] did with one group.
 struct GroupBackedUp {
+    /// The index of the backup the directory now holds.
+    index: Option<u64>,
     /// Whether it wrote a backup (`false`: the directory holds that snapshot already).
     written: bool,
     /// Set when the snapshot it backed up (or found none of) is behind what the node applied.

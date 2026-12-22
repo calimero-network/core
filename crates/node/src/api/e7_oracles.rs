@@ -240,7 +240,7 @@ fn ops_answers_answer_as_before() {
         "governance": { "releases": "owner", "appUpgrades": "owner", "outbound": "owner" },
         "items": [
             { "app": "a1", "status": status() },
-            { "app": "a2", "status": status(), "backup": { "index": 4, "writtenAt": 5, "good": true } },
+            { "app": "a2", "status": status(), "backup": { "index": 4, "writtenAt": 5, "good": true, "reason": null } },
         ],
         "next": null,
         "nodes": [{ "id": 1, "addr": "http://n1", "zone": "", "role": "replica" }],
