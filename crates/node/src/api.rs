@@ -1231,7 +1231,16 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
 /// system leader nothing: an API key's shape ([`api_key_shaped`]) and the
 /// keys a fresh read found missing ([`UnknownApiKeys`]), a visitor's signature,
 /// a session token's signature under its issuer's attested key and its expiry.
+///
+/// Judged under the read-index lease, and judged again on rounds of its own when it
+/// refuses ([`Node::leased`]): a key, session, passkey or origin made through another node
+/// a moment ago is never refused for the lease.
 async fn credential(node: &Node, headers: &HeaderMap) -> Result<Option<Principal>, ApiError> {
+    node.leased(|| credential_once(node, headers)).await
+}
+
+/// [`credential`], judged once on the rounds the current lease allows.
+async fn credential_once(node: &Node, headers: &HeaderMap) -> Result<Option<Principal>, ApiError> {
     let Some(token) = bearer(headers) else {
         return Ok(None);
     };
@@ -1351,28 +1360,18 @@ async fn api_key(node: &Node, token: &str) -> Result<Principal, ApiError> {
     if node.api_limits.unknown_api_keys().holds(&hash) {
         return Err(unknown());
     }
-    let (mut sys_index, mut caught_up) = node.sys_fresh_index().await;
+    let (sys_index, caught_up) = node.sys_fresh_index().await;
     let find = |s: &SystemState| s.accounts.api_keys.get(&hash).cloned();
-    let mut found = if caught_up {
+    let found = if caught_up {
         node.sys(find)
     } else {
         node.sys_until(find).await
     };
-    // A leased index (`Config::sys_read_lease`) can predate a key made through
-    // another node a moment ago: a missing key is looked for again after a
-    // round of its own before it is refused, and only that round's answer is
-    // remembered in `UnknownApiKeys`, so the lease never refuses a key that
-    // exists (https://calimero-network.github.io/core/protocol/reads/#access-is-judged-fresh).
-    if found.is_none() && !node.config.sys_read_lease.is_zero() {
-        (sys_index, caught_up) = node.sys_fresh_with(Duration::ZERO).await;
-        found = if caught_up {
-            node.sys(find)
-        } else {
-            node.sys_until(find).await
-        };
-    }
     let Some(rec) = found else {
-        if caught_up {
+        // Remembered as unknown only on a round of its own: a leased index can predate a
+        // key made through another node a moment ago, and `credential` looks again
+        // (https://calimero-network.github.io/core/protocol/reads/#access-is-judged-fresh).
+        if caught_up && crate::node::access_lease().is_zero() {
             node.api_limits.unknown_api_keys().add(hash);
         }
         return Err(unknown());
@@ -2164,6 +2163,21 @@ async fn gate_for(
     method: &str,
     write: bool,
 ) -> Result<Principal, ApiError> {
+    // Under the read-index lease, and again on rounds of its own when it refuses
+    // ([`Node::leased`]): a grant, membership, public link or release approval committed
+    // through another node within the lease is honoured at once.
+    node.leased(|| gate_once(node, headers, app, method, write))
+        .await
+}
+
+/// [`gate_for`], judged once on the rounds the current lease allows.
+async fn gate_once(
+    node: &Node,
+    headers: &HeaderMap,
+    app: &crate::types::AppRecord,
+    method: &str,
+    write: bool,
+) -> Result<Principal, ApiError> {
     // The organization's own state (members, roles, teams) lives in its tenant group, which
     // root's round in `credential` does not cover: both rounds run together.
     let (p, _org_fresh) = tokio::join!(credential(node, headers), node.org_fresh(&app.org));
@@ -2189,26 +2203,11 @@ async fn gate_for(
     // next request, read or write, and a grant is seen at once, never judged
     // on lagging local state. `principal` already read fresh
     // for a request that carries a credential.
-    let mut sys_index = match &p {
+    let sys_index = match &p {
         Some(p) => p.sys_index,
         None => node.sys_fresh_index().await.0,
     };
-    let mut reached = p.is_some() && principal_reaches(node, app, p.as_ref());
-    // A refusal judged on a leased index (`Config::sys_read_lease`) is judged
-    // again on rounds of their own, root's and the organization's: a grant or
-    // membership committed through another node within the lease is honoured
-    // at once, so the lease only ever delays a revocation, never a grant
-    // (https://calimero-network.github.io/core/protocol/reads/#access-is-judged-fresh).
-    let mut refreshed = None;
-    if !reached && p.is_some() && !node.config.sys_read_lease.is_zero() {
-        let ((index, _caught_up), _org_fresh) = tokio::join!(
-            node.sys_fresh_with(Duration::ZERO),
-            node.org_fresh_with(&app.org, Duration::ZERO)
-        );
-        sys_index = index;
-        refreshed = Some(index);
-        reached = principal_reaches(node, app, p.as_ref());
-    }
+    let reached = p.is_some() && principal_reaches(node, app, p.as_ref());
     if !reached {
         return Err(if p.is_none() {
             ApiError::unauthenticated("sign in to use this app")
@@ -2232,13 +2231,6 @@ async fn gate_for(
             return Err(ApiError::forbidden("API key not scoped to this method"));
         }
     }
-    // The principal carries the index its access was judged at, for the app's leader.
-    let p = p.map(|mut p| {
-        if let Some(index) = refreshed {
-            p.sys_index = index;
-        }
-        p
-    });
     Ok(p.unwrap_or(Principal {
         caller: Caller::Public,
         session: None,

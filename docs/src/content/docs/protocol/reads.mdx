@@ -447,15 +447,20 @@ local applied state, which a round only sets a floor under). It never weakens th
 up-to-date replica, which apply the write at once, and never skips judging the credential; it is a
 governance trade of a bounded revocation delay for fewer rounds (on a quiet 3-node app, a read's
 node CPU drops about fivefold), so an operator whose governance accepts no delay sets it to zero.
-The trade is one-sided: a refusal judged on a leased index is judged again on a round of its own
-before it is answered, so a just-written credential or grant (a key, a session, a grant or a
-membership committed on another node) is not refused for the lease at the gate; other refusals
-made on the leased state, such as a read-only row, are not yet judged again. An API key the leased state
-does not hold is looked for again after a fresh round, and only that round's answer is remembered
-as unknown (`UnknownApiKeys`); a caller the leased state does not let reach the app is judged
-again after fresh rounds of root and its organization's group (`api::gate`). Regressions:
+The trade is one-sided. The lease is used only inside an access check (`Node::leased`): the
+credential (`api::credential`), the gate (`api::gate`), and the reach checks of
+`GET /apps/{app}` and the routes that admit as it does (`api::upgrades::readable_app`). A check
+that refuses, for any reason, is judged again from the start with every round its own before the
+refusal is answered, so nothing made through another node a moment ago (an API key, a session, a
+passkey or origin, a grant or membership, a public link, a release approval) is refused for the
+lease, and an API key is remembered as unknown (`UnknownApiKeys`) only after a miss on a round of
+its own. Outside an access check every fresh read takes a round of its own (`node::access_lease`
+answers zero there), so code that looks again after a refresh (a passkey's origin, an
+organization made a moment ago, a session to revoke) never reads a leased state. Regressions:
 `under_a_lease_a_key_made_elsewhere_is_accepted_at_once`,
-`under_a_lease_a_grant_committed_elsewhere_is_honoured_at_once`. The lease is at most the shortest
+`under_a_lease_a_grant_committed_elsewhere_is_honoured_at_once`,
+`under_a_lease_an_app_granted_elsewhere_is_readable_at_once`,
+`under_a_lease_a_fresh_read_outside_an_access_check_takes_its_own_round`. The lease is at most the shortest
 election timeout (`node::max_sys_read_lease`): a node does not start with a longer one, so a
 revocation never lags longer than the cluster takes to notice a lost leader, and a value meant in
 seconds but written in milliseconds is refused rather than taken.

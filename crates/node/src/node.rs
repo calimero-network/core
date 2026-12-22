@@ -684,6 +684,20 @@ impl Drop for MoveGuard {
     }
 }
 
+tokio::task_local! {
+    /// The read-index lease the access check running on this task may reuse rounds within
+    /// ([`Node::leased`]); unset everywhere else, which means a round of its own.
+    static ACCESS_LEASE: Duration;
+}
+
+/// The lease a freshness helper may reuse a round within here: the access check's
+/// ([`Node::leased`]), or none.
+pub(crate) fn access_lease() -> Duration {
+    ACCESS_LEASE
+        .try_with(|lease| *lease)
+        .unwrap_or(Duration::ZERO)
+}
+
 /// Shared node state.
 pub struct Node {
     pub config: Config,
@@ -1928,10 +1942,10 @@ impl Node {
 
     /// A read-index round on session group `k`: its leader's applied index
     /// once it confirmed it leads (asked of the leader when this node is not
-    /// it), applied here; reused within `Config::sys_read_lease`.
+    /// it), applied here; reused within the lease only inside an access check
+    /// ([`Node::leased`]).
     async fn session_group_fresh(&self, k: u32) -> bool {
-        self.session_group_fresh_with(k, self.config.sys_read_lease)
-            .await
+        self.session_group_fresh_with(k, access_lease()).await
     }
 
     /// [`Node::session_group_fresh`] with a read-index lease of `lease` (zero:
@@ -2024,19 +2038,19 @@ impl Node {
     /// Organization `org`'s own state, fresh for an access check or a standing a command
     /// carries: once this node applied a read index of the org's tenant group, taken in a
     /// round begun after the call (shared with the callers that arrive together, and
-    /// reused within `Config::sys_read_lease` as root's are), so a removal or demotion
+    /// reused within the lease only inside an access check, [`Node::leased`]), so a removal or demotion
     /// committed there before the request holds. Root's round (`Node::sys_fresh`) does not
     /// cover it: the organization's members, roles and teams live in its tenant group
     /// ([Access is judged fresh](https://calimero-network.github.io/core/protocol/reads/#access-is-judged-fresh)).
     /// True at once for an organization root names no tenant group for (root holds it).
     /// Regression: `a_member_removed_from_the_org_does_not_reach_its_app_on_a_follower_behind`.
     pub(crate) async fn org_fresh(&self, org: &str) -> bool {
-        self.org_fresh_with(org, self.config.sys_read_lease).await
+        self.org_fresh_with(org, access_lease()).await
     }
 
     /// [`Node::org_fresh`] with a read-index lease of `lease` (zero: a round begun after the
     /// call).
-    pub(crate) async fn org_fresh_with(&self, org: &str, lease: Duration) -> bool {
+    async fn org_fresh_with(&self, org: &str, lease: Duration) -> bool {
         if !self.sys(|s| s.tenant_groups.contains_key(org)) {
             return true;
         }
@@ -3356,9 +3370,35 @@ impl Node {
 
     /// [`Node::sys_fresh`], answering also the index the round named (`None`
     /// when no leader answered), for a request to carry to the other checks it
-    /// makes ([`Node::sys_fresh_from`]), here or on the app's leader.
+    /// makes ([`Node::sys_fresh_from`]), here or on the app's leader. A round of
+    /// its own, or the leased one inside an access check ([`Node::leased`]).
     pub async fn sys_fresh_index(&self) -> (Option<u64>, bool) {
-        self.sys_fresh_with(self.config.sys_read_lease).await
+        self.sys_fresh_with(access_lease()).await
+    }
+
+    /// Run access check `check` under the read-index lease (`Config::sys_read_lease`):
+    /// root's, the organizations' and the session groups' freshness helpers it calls reuse
+    /// a round confirmed within the lease. A check that refuses (any error) is run again with
+    /// no lease, every round its own, so the lease only ever delays a revocation, never a
+    /// grant, a key, a session or anything else made through another node a moment ago
+    /// ([Access is judged fresh](https://calimero-network.github.io/core/protocol/reads/#access-is-judged-fresh)).
+    /// Outside such a check every helper takes a round of its own, so code that looks again
+    /// after a refresh (a passkey's origin, an organization made a moment ago, a session to
+    /// revoke) never reads a leased state. A check inside another runs once: the outer one
+    /// runs it again. Regressions: `access_gate::under_a_lease_*`.
+    pub(crate) async fn leased<T, E, F, Fut>(&self, check: F) -> Result<T, E>
+    where
+        F: Fn() -> Fut,
+        Fut: std::future::Future<Output = Result<T, E>>,
+    {
+        let lease = self.config.sys_read_lease;
+        if lease.is_zero() || ACCESS_LEASE.try_with(|_| ()).is_ok() {
+            return check().await;
+        }
+        match ACCESS_LEASE.scope(lease, check()).await {
+            Ok(t) => Ok(t),
+            Err(_) => ACCESS_LEASE.scope(Duration::ZERO, check()).await,
+        }
     }
 
     /// [`Node::sys_fresh_index`] with a read-index lease of `lease` (zero: a
