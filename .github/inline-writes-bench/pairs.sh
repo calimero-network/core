@@ -9,7 +9,7 @@ declare -A full=(
   [writes]="--n 300 --clients 1,16,64 --secs 15"
   [writes1]="--n 50 --clients 1 --secs 15"
   [writes16]="--n 50 --clients 16 --secs 15"
-  [writes64]="--n 50 --clients 64 --secs 15"
+  [writes64]="--n 300 --clients 64 --secs 15"
   [followers]="--follower-load --n 2000 --beside 1500 --secs 15"
 )
 declare -A warm=(
