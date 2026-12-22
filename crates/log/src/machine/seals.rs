@@ -279,6 +279,67 @@ async fn a_replica_led_elsewhere_keeps_no_file() {
     assert!(sm.clone().file_through(2).await.is_err());
 }
 
+/// openraft hears of a file a backup sealed without a second one written, and may then cut the
+/// log up to it; with nothing sealed since, it gets a new one.
+#[tokio::test]
+async fn openraft_takes_the_file_a_backup_sealed() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(dir.path(), &[3; 32]).unwrap();
+    let applied = Arc::new(watch::channel(0).0);
+    let mut sm = StateMachine::open(1, Arc::clone(&db), Nothing, applied).unwrap();
+    let id = CommittedLeaderId {
+        term: 1,
+        node_id: 1,
+    };
+    let entry = |index| Entry {
+        log_id: LogId::new(id, index),
+        payload: EntryPayload::Blank,
+    };
+    sm.apply_entries(vec![entry(1)]).await.unwrap();
+    let (_, sealed, _file) = sm.clone().file_through(1).await.unwrap();
+    sm.apply_entries(vec![entry(2)]).await.unwrap();
+    let mut told = Vec::new();
+    for _ in 0..2 {
+        let built = sm.get_snapshot_builder().await.build_snapshot().await;
+        told.push(built.unwrap());
+    }
+    let at = |s: &Snapshot| s.meta.last_log_id.unwrap().index;
+    assert_eq!((at(&told[0]), at(&told[1])), (1, 2));
+    assert_eq!(told.remove(0).snapshot.file().id, sealed);
+}
+
+/// A new leader that has not noted yet that it leads: the file a follower waits for stays.
+#[tokio::test]
+async fn a_file_sealed_for_a_follower_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(dir.path(), &[3; 32]).unwrap();
+    let applied = Arc::new(watch::channel(0).0);
+    let mut sm = StateMachine::open(1, Arc::clone(&db), Nothing, applied).unwrap();
+    follow_leader(&sm.state, true).unwrap();
+    let point = sm.get_snapshot_builder().await.build_snapshot().await;
+    let SnapshotData::Pending(pending) = point.unwrap().snapshot else {
+        panic!("a point has no file");
+    };
+    pending.seal().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(files(dir.path()), 1);
+}
+
+/// While an install or a build records a snapshot, the check goes on to the other groups.
+#[test]
+fn a_check_does_not_wait_for_a_snapshot_being_recorded() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(dir.path(), &[3; 32]).unwrap();
+    let applied = Arc::new(watch::channel(0).0);
+    let sm = StateMachine::open(1, db, Nothing, applied).unwrap();
+    let held = sm.state.lock_snapshot_record();
+    follow_leader(&sm.state, true).unwrap();
+    assert!(!sm.state.flags.led_elsewhere.load(Ordering::Acquire));
+    drop(held);
+    follow_leader(&sm.state, true).unwrap();
+    assert!(sm.state.flags.led_elsewhere.load(Ordering::Acquire));
+}
+
 /// A backup's build, or the cadence's, waits for no other group.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_build_does_not_wait_behind_the_seals_of_other_groups() {
