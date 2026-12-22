@@ -21003,7 +21003,7 @@
         ],
         "x-calimero-group": "ops",
         "summary": "The control-plane groups on this node",
-        "description": "Root, every tenant group (`key`: its organization) and every session group (`key`: its shard) this node hosts, by group id: this node's `role` in each (`leader`, `voter`, `learner`, `none`), the leader, members, `lastLog`, `applied`, `lag` (entries logged here and not yet applied) and `stateBytes` (as last checkpointed here). Ids and counts only, as this node sees them now. Two reads' `applied` give a group's entries per second; `after` is a group id.\n\n**Who:** the ops token.",
+        "description": "Root, every tenant group (`key`: its organization) and every session group (`key`: its shard) this node hosts, by group id: this node's `role` in each (`leader`, `voter`, `learner`, `none`), the leader, members, `lastLog`, `applied`, `lag` (entries logged here and not yet applied) and `stateBytes` (as last checkpointed here) and `backup` (its newest backup, while this node backs it up). Ids and counts only, as this node sees them now. Two reads' `applied` give a group's entries per second; `after` is a group id.\n\n**Who:** the ops token.",
         "security": [
           {
             "opsToken": []
@@ -38011,6 +38011,9 @@
                 },
                 "stopped": {
                   "type": "boolean"
+                },
+                "backup": {
+                  "$ref": "#/components/schemas/GroupBackup"
                 }
               },
               "required": [
@@ -38332,6 +38335,9 @@
                 },
                 "status": {
                   "$ref": "#/components/schemas/GroupStatus"
+                },
+                "backup": {
+                  "$ref": "#/components/schemas/GroupBackup"
                 }
               },
               "required": [
@@ -38392,6 +38398,9 @@
               "anyHost",
               "hosts"
             ]
+          },
+          "backups": {
+            "$ref": "#/components/schemas/BackupsStatus"
           }
         },
         "required": [
@@ -38405,7 +38414,94 @@
           "accounts",
           "rollback"
         ],
-        "description": "`GET /ops/status`: this node's view of the cluster: its system group, governance, a page of the app groups it hosts (`next` is the `cursor` of the next page, `null` on the last), the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret."
+        "description": "`GET /ops/status`: this node's view of the cluster: its system group, governance, a page of the app groups it hosts (`next` is the `cursor` of the next page, `null` on the last), the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret. `backups` is its `--backup-dir` (left out without one), and an item's `backup` the app's newest backup there, while this node backs the app up."
+      },
+      "BackupsStatus": {
+        "type": "object",
+        "properties": {
+          "checkedAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "keyCopy": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "release": {
+                "type": "string"
+              },
+              "writtenAt": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "minimum": 0
+              },
+              "good": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "release",
+              "writtenAt",
+              "good"
+            ]
+          },
+          "groups": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "good": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "checkedAt",
+          "keyCopy",
+          "groups",
+          "good"
+        ],
+        "description": "A node's `--backup-dir` as its last backup pass, which ended at `checkedAt` (Unix seconds), found it: the cluster key's copy for this node's release (`keyCopy`), how many groups the pass covered and how many of those have a good newest backup. `null` and 0 before the first pass."
+      },
+      "GroupBackup": {
+        "type": "object",
+        "properties": {
+          "index": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "writtenAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "good": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "index",
+          "writtenAt",
+          "good"
+        ],
+        "description": "A group's newest backup in the node's `--backup-dir`: the log index it is at (`null`: there is none) and when it was written (Unix seconds, `null` when it is not good). `good`: its manifest, every frame of its file and the cluster key's copy for this node's release opened. An idle group's backup stays the newest while `index` is what the group applied."
       },
       "JobCancelled": {
         "type": "object",

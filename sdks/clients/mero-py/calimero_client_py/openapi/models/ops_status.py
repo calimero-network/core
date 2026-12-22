@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from ..models.group_status import GroupStatus
     from ..models.governance import Governance
     from ..models.rollback_status import RollbackStatus
+    from ..models.backups_status import BackupsStatus
     from ..models.ops_status_outbound import OpsStatusOutbound
     from ..models.node_record import NodeRecord
     from ..models.ops_status_items_item import OpsStatusItemsItem
@@ -27,7 +28,8 @@ class OpsStatus:
     """`GET /ops/status`: this node's view of the cluster: its system group, governance, a page of the app groups it hosts
     (`next` is the `cursor` of the next page, `null` on the last), the registered nodes, counts, its rollback counter
     (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app
-    declares (`*`), and how many hosts it names; never which hosts or any secret.
+    declares (`*`), and how many hosts it names; never which hosts or any secret. `backups` is its `--backup-dir` (left
+    out without one), and an item's `backup` the app's newest backup there, while this node backs the app up.
 
         Attributes:
             node (int):
@@ -43,6 +45,9 @@ class OpsStatus:
             accounts (int):
             rollback (Union['RollbackStatus', None]):
             outbound (Union[Unset, OpsStatusOutbound]):
+            backups (Union[Unset, BackupsStatus]): A node's `--backup-dir` as its last backup pass, which ended at
+                `checkedAt` (Unix seconds), found it: the cluster key's copy for this node's release (`keyCopy`), how many
+                groups the pass covered and how many of those have a good newest backup. `null` and 0 before the first pass.
     """
 
     node: int
@@ -55,12 +60,14 @@ class OpsStatus:
     accounts: int
     rollback: Union["RollbackStatus", None]
     outbound: Union[Unset, "OpsStatusOutbound"] = UNSET
+    backups: Union[Unset, "BackupsStatus"] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         from ..models.group_status import GroupStatus
         from ..models.governance import Governance
         from ..models.rollback_status import RollbackStatus
+        from ..models.backups_status import BackupsStatus
         from ..models.ops_status_outbound import OpsStatusOutbound
         from ..models.node_record import NodeRecord
         from ..models.ops_status_items_item import OpsStatusItemsItem
@@ -98,6 +105,10 @@ class OpsStatus:
         if not isinstance(self.outbound, Unset):
             outbound = self.outbound.to_dict()
 
+        backups: Union[Unset, dict[str, Any]] = UNSET
+        if not isinstance(self.backups, Unset):
+            backups = self.backups.to_dict()
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -115,6 +126,8 @@ class OpsStatus:
         )
         if outbound is not UNSET:
             field_dict["outbound"] = outbound
+        if backups is not UNSET:
+            field_dict["backups"] = backups
 
         return field_dict
 
@@ -123,6 +136,7 @@ class OpsStatus:
         from ..models.group_status import GroupStatus
         from ..models.governance import Governance
         from ..models.rollback_status import RollbackStatus
+        from ..models.backups_status import BackupsStatus
         from ..models.ops_status_outbound import OpsStatusOutbound
         from ..models.node_record import NodeRecord
         from ..models.ops_status_items_item import OpsStatusItemsItem
@@ -181,6 +195,13 @@ class OpsStatus:
         else:
             outbound = OpsStatusOutbound.from_dict(_outbound)
 
+        _backups = d.pop("backups", UNSET)
+        backups: Union[Unset, BackupsStatus]
+        if isinstance(_backups, Unset):
+            backups = UNSET
+        else:
+            backups = BackupsStatus.from_dict(_backups)
+
         ops_status = cls(
             node=node,
             system=system,
@@ -192,6 +213,7 @@ class OpsStatus:
             accounts=accounts,
             rollback=rollback,
             outbound=outbound,
+            backups=backups,
         )
 
         ops_status.additional_properties = d

@@ -230,6 +230,29 @@ fn state_of_group(cluster_key: &[u8; 32], found: &Found, group: u64) -> eyre::Re
     SystemState::from_rows(rows.iter().map(|(k, v)| (k.as_slice(), v.as_slice())))
 }
 
+/// The state of session or tenant group `group` from its newest backup in `dir`; `None`, and the
+/// founding goes on without it, when there is none to take.
+fn family_state(
+    dir: &std::path::Path,
+    cluster_key: &[u8; 32],
+    subject: &str,
+    group: u64,
+) -> Option<SystemState> {
+    let found = match crate::backup::find_for_founding(dir, cluster_key, subject) {
+        Err(crate::backup::BackupError::NotFound(_)) => return None,
+        found => found.map_err(eyre::Report::from),
+    };
+    found
+        .and_then(|f| state_of_group(cluster_key, &f, group))
+        .inspect_err(|_| {
+            warn!(
+                group,
+                "founding without a group's backup, which is not good"
+            )
+        })
+        .ok()
+}
+
 /// Refuse a system backup an earlier release than the sharded system group wrote: it holds
 /// organizations no tenant group holds, which no group of this release serves (their every
 /// write would wait and be refused as on the wrong shard). 1.0.0-rc.40 is a hard cutover
@@ -258,7 +281,7 @@ impl Node {
     /// `DIR`, made the state of this fleet (`system::refound`), and make that
     /// the only way the other nodes catch up.
     ///
-    /// Refused, leaving the state empty, when the backup is not this
+    /// Refused, leaving the state empty, when the backup has no manifest or is not this
     /// release's to read, when it names another governance or operator key
     /// than this node's configuration (the node attests its governance), or
     /// while a replica node of the cluster backed up still answers at an
@@ -269,8 +292,9 @@ impl Node {
             return Ok(());
         };
         let key = self.cluster_key;
-        let found =
-            super::off_workers(|| crate::backup::find(&dir, &key, crate::backup::SYSTEM, None))?;
+        let found = super::off_workers(|| {
+            crate::backup::find_for_founding(&dir, &key, crate::backup::SYSTEM)
+        })?;
         found.check_release(env!("CARGO_PKG_VERSION"))?;
         let mut state = super::off_workers(|| system_state_of(&key, &found))?;
         refuse_unsharded(&state)?;
@@ -279,11 +303,8 @@ impl Node {
         for k in 0..crate::system::shard::SESSION_SHARDS {
             let subject = crate::backup::session_subject(k);
             let group = crate::system::shard::session_group(k);
-            let Ok(session) = super::off_workers(|| {
-                crate::backup::find(&dir, &key, &subject, None)
-                    .map_err(|e| eyre::eyre!("{e}"))
-                    .and_then(|f| state_of_group(&key, &f, group))
-            }) else {
+            let Some(session) = super::off_workers(|| family_state(&dir, &key, &subject, group))
+            else {
                 continue;
             };
             crate::system::fold_sessions(&mut state, &session);
@@ -297,11 +318,8 @@ impl Node {
             .collect();
         for (org, group) in tenants {
             let subject = crate::backup::tenant_subject(&org);
-            let Ok(tenant) = super::off_workers(|| {
-                crate::backup::find(&dir, &key, &subject, None)
-                    .map_err(|e| eyre::eyre!("{e}"))
-                    .and_then(|f| state_of_group(&key, &f, group))
-            }) else {
+            let Some(tenant) = super::off_workers(|| family_state(&dir, &key, &subject, group))
+            else {
                 continue;
             };
             let invites: Vec<(String, crate::types::Invite)> = tenant

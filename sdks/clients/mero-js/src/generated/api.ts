@@ -2603,7 +2603,7 @@ export interface paths {
         };
         /**
          * The control-plane groups on this node
-         * @description Root, every tenant group (`key`: its organization) and every session group (`key`: its shard) this node hosts, by group id: this node's `role` in each (`leader`, `voter`, `learner`, `none`), the leader, members, `lastLog`, `applied`, `lag` (entries logged here and not yet applied) and `stateBytes` (as last checkpointed here). Ids and counts only, as this node sees them now. Two reads' `applied` give a group's entries per second; `after` is a group id.
+         * @description Root, every tenant group (`key`: its organization) and every session group (`key`: its shard) this node hosts, by group id: this node's `role` in each (`leader`, `voter`, `learner`, `none`), the leader, members, `lastLog`, `applied`, `lag` (entries logged here and not yet applied) and `stateBytes` (as last checkpointed here) and `backup` (its newest backup, while this node backs it up). Ids and counts only, as this node sees them now. Two reads' `applied` give a group's entries per second; `after` is a group id.
          *
          *     **Who:** the ops token.
          */
@@ -5169,6 +5169,7 @@ export interface components {
                 /** Format: int64 */
                 stateBytes: number | null;
                 stopped: boolean;
+                backup?: components["schemas"]["GroupBackup"];
             }[];
             next: string | null;
         };
@@ -5249,7 +5250,7 @@ export interface components {
         OperatorSecretCleared: {
             name: string;
         };
-        /** @description `GET /ops/status`: this node's view of the cluster: its system group, governance, a page of the app groups it hosts (`next` is the `cursor` of the next page, `null` on the last), the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret. */
+        /** @description `GET /ops/status`: this node's view of the cluster: its system group, governance, a page of the app groups it hosts (`next` is the `cursor` of the next page, `null` on the last), the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret. `backups` is its `--backup-dir` (left out without one), and an item's `backup` the app's newest backup there, while this node backs the app up. */
         OpsStatus: {
             /** Format: int64 */
             node: number;
@@ -5258,6 +5259,7 @@ export interface components {
             items: {
                 app: string;
                 status: components["schemas"]["GroupStatus"];
+                backup?: components["schemas"]["GroupBackup"];
             }[];
             next: string | null;
             nodes: components["schemas"]["NodeRecord"][];
@@ -5272,6 +5274,30 @@ export interface components {
                 /** Format: int64 */
                 hosts: number;
             };
+            backups?: components["schemas"]["BackupsStatus"];
+        };
+        /** @description A node's `--backup-dir` as its last backup pass, which ended at `checkedAt` (Unix seconds), found it: the cluster key's copy for this node's release (`keyCopy`), how many groups the pass covered and how many of those have a good newest backup. `null` and 0 before the first pass. */
+        BackupsStatus: {
+            /** Format: int64 */
+            checkedAt: number | null;
+            keyCopy: {
+                release: string;
+                /** Format: int64 */
+                writtenAt: number | null;
+                good: boolean;
+            } | null;
+            /** Format: int64 */
+            groups: number;
+            /** Format: int64 */
+            good: number;
+        };
+        /** @description A group's newest backup in the node's `--backup-dir`: the log index it is at (`null`: there is none) and when it was written (Unix seconds, `null` when it is not good). `good`: its manifest, every frame of its file and the cluster key's copy for this node's release opened. An idle group's backup stays the newest while `index` is what the group applied. */
+        GroupBackup: {
+            /** Format: int64 */
+            index: number | null;
+            /** Format: int64 */
+            writtenAt: number | null;
+            good: boolean;
         };
         /** @description What `POST /apps/{app}/jobs/{job}/cancel` answers: the job cancelled. */
         JobCancelled: {

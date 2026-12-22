@@ -878,7 +878,7 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * GET /ops/groups
      * The control-plane groups on this node
-     * Root, every tenant group (&#x60;key&#x60;: its organization) and every session group (&#x60;key&#x60;: its shard) this node hosts, by group id: this node&#39;s &#x60;role&#x60; in each (&#x60;leader&#x60;, &#x60;voter&#x60;, &#x60;learner&#x60;, &#x60;none&#x60;), the leader, members, &#x60;lastLog&#x60;, &#x60;applied&#x60;, &#x60;lag&#x60; (entries logged here and not yet applied) and &#x60;stateBytes&#x60; (as last checkpointed here). Ids and counts only, as this node sees them now. Two reads&#39; &#x60;applied&#x60; give a group&#39;s entries per second; &#x60;after&#x60; is a group id.  **Who:** the ops token.
+     * Root, every tenant group (&#x60;key&#x60;: its organization) and every session group (&#x60;key&#x60;: its shard) this node hosts, by group id: this node&#39;s &#x60;role&#x60; in each (&#x60;leader&#x60;, &#x60;voter&#x60;, &#x60;learner&#x60;, &#x60;none&#x60;), the leader, members, &#x60;lastLog&#x60;, &#x60;applied&#x60;, &#x60;lag&#x60; (entries logged here and not yet applied) and &#x60;stateBytes&#x60; (as last checkpointed here) and &#x60;backup&#x60; (its newest backup, while this node backs it up). Ids and counts only, as this node sees them now. Two reads&#39; &#x60;applied&#x60; give a group&#39;s entries per second; &#x60;after&#x60; is a group id.  **Who:** the ops token.
      * @param cursor  (optional)
      * @param limit  (optional)
      * @return OpsGroups
@@ -911,7 +911,7 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * GET /ops/groups
      * The control-plane groups on this node
-     * Root, every tenant group (&#x60;key&#x60;: its organization) and every session group (&#x60;key&#x60;: its shard) this node hosts, by group id: this node&#39;s &#x60;role&#x60; in each (&#x60;leader&#x60;, &#x60;voter&#x60;, &#x60;learner&#x60;, &#x60;none&#x60;), the leader, members, &#x60;lastLog&#x60;, &#x60;applied&#x60;, &#x60;lag&#x60; (entries logged here and not yet applied) and &#x60;stateBytes&#x60; (as last checkpointed here). Ids and counts only, as this node sees them now. Two reads&#39; &#x60;applied&#x60; give a group&#39;s entries per second; &#x60;after&#x60; is a group id.  **Who:** the ops token.
+     * Root, every tenant group (&#x60;key&#x60;: its organization) and every session group (&#x60;key&#x60;: its shard) this node hosts, by group id: this node&#39;s &#x60;role&#x60; in each (&#x60;leader&#x60;, &#x60;voter&#x60;, &#x60;learner&#x60;, &#x60;none&#x60;), the leader, members, &#x60;lastLog&#x60;, &#x60;applied&#x60;, &#x60;lag&#x60; (entries logged here and not yet applied) and &#x60;stateBytes&#x60; (as last checkpointed here) and &#x60;backup&#x60; (its newest backup, while this node backs it up). Ids and counts only, as this node sees them now. Two reads&#39; &#x60;applied&#x60; give a group&#39;s entries per second; &#x60;after&#x60; is a group id.  **Who:** the ops token.
      * @param cursor  (optional)
      * @param limit  (optional)
      * @return ApiResponse<OpsGroups?>

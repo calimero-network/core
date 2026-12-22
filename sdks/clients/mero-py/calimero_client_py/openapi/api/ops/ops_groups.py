@@ -88,8 +88,9 @@ def sync_detailed(
      Root, every tenant group (`key`: its organization) and every session group (`key`: its shard) this
     node hosts, by group id: this node's `role` in each (`leader`, `voter`, `learner`, `none`), the
     leader, members, `lastLog`, `applied`, `lag` (entries logged here and not yet applied) and
-    `stateBytes` (as last checkpointed here). Ids and counts only, as this node sees them now. Two
-    reads' `applied` give a group's entries per second; `after` is a group id.
+    `stateBytes` (as last checkpointed here) and `backup` (its newest backup, while this node backs it
+    up). Ids and counts only, as this node sees them now. Two reads' `applied` give a group's entries
+    per second; `after` is a group id.
 
     **Who:** the ops token.
 
@@ -128,8 +129,9 @@ def sync(
      Root, every tenant group (`key`: its organization) and every session group (`key`: its shard) this
     node hosts, by group id: this node's `role` in each (`leader`, `voter`, `learner`, `none`), the
     leader, members, `lastLog`, `applied`, `lag` (entries logged here and not yet applied) and
-    `stateBytes` (as last checkpointed here). Ids and counts only, as this node sees them now. Two
-    reads' `applied` give a group's entries per second; `after` is a group id.
+    `stateBytes` (as last checkpointed here) and `backup` (its newest backup, while this node backs it
+    up). Ids and counts only, as this node sees them now. Two reads' `applied` give a group's entries
+    per second; `after` is a group id.
 
     **Who:** the ops token.
 
@@ -163,8 +165,9 @@ async def asyncio_detailed(
      Root, every tenant group (`key`: its organization) and every session group (`key`: its shard) this
     node hosts, by group id: this node's `role` in each (`leader`, `voter`, `learner`, `none`), the
     leader, members, `lastLog`, `applied`, `lag` (entries logged here and not yet applied) and
-    `stateBytes` (as last checkpointed here). Ids and counts only, as this node sees them now. Two
-    reads' `applied` give a group's entries per second; `after` is a group id.
+    `stateBytes` (as last checkpointed here) and `backup` (its newest backup, while this node backs it
+    up). Ids and counts only, as this node sees them now. Two reads' `applied` give a group's entries
+    per second; `after` is a group id.
 
     **Who:** the ops token.
 
@@ -201,8 +204,9 @@ async def asyncio(
      Root, every tenant group (`key`: its organization) and every session group (`key`: its shard) this
     node hosts, by group id: this node's `role` in each (`leader`, `voter`, `learner`, `none`), the
     leader, members, `lastLog`, `applied`, `lag` (entries logged here and not yet applied) and
-    `stateBytes` (as last checkpointed here). Ids and counts only, as this node sees them now. Two
-    reads' `applied` give a group's entries per second; `after` is a group id.
+    `stateBytes` (as last checkpointed here) and `backup` (its newest backup, while this node backs it
+    up). Ids and counts only, as this node sees them now. Two reads' `applied` give a group's entries
+    per second; `after` is a group id.
 
     **Who:** the ops token.
 

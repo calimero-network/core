@@ -10,6 +10,7 @@
 //! holds this cluster's K_c, and a file moved under another app's name or
 //! swapped for another is refused ([`find`]).
 
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -101,6 +102,73 @@ pub struct BehindGroup {
     pub applied: u64,
 }
 
+/// The copy of K_c a backup directory keeps for a release, as the last backup pass found it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyCopy {
+    pub release: String,
+    /// When the file was written, Unix seconds (`None`: there is none).
+    pub written_at: Option<u64>,
+    /// Whether it opened with this node's K_r, to this cluster's K_c.
+    pub good: bool,
+}
+
+/// The newest backup of a group, as the last backup pass found it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupBackup {
+    /// The log index it is at (`None`: the group has no backup).
+    pub index: Option<u64>,
+    /// When its manifest says it was written, Unix seconds (`None`: it is not good).
+    pub written_at: Option<u64>,
+    /// Whether it, its manifest and the cluster key's copy all opened.
+    pub good: bool,
+}
+
+/// What a backup pass found in the directory once it had written there
+/// ([operator](https://github.com/calimero-network/core/blob/master/docs/src/content/docs/protocol/operator.mdx#backups)).
+#[derive(Clone, Debug)]
+pub struct Checked {
+    /// When the pass ended, Unix seconds.
+    pub at: u64,
+    pub key_copy: KeyCopy,
+    /// By subject, each group the pass backed up or failed to.
+    pub(crate) groups: BTreeMap<String, CheckedGroup>,
+}
+
+/// A group's newest backup, judged without the cluster key's copy.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct CheckedGroup {
+    found: GroupBackup,
+    /// The files it was read from, when it opened: unchanged, they are not read again.
+    files: Option<[FileStamp; 2]>,
+}
+
+/// A file as its directory lists it: path, size and modification time.
+type FileStamp = (PathBuf, u64, std::time::SystemTime);
+
+impl Checked {
+    /// `subject`'s newest backup: good only while the cluster key's copy is.
+    #[must_use]
+    pub fn group(&self, subject: &str) -> Option<GroupBackup> {
+        self.groups.get(subject).map(|g| self.judged(g))
+    }
+
+    /// How many groups the pass covered, and how many have a good newest backup.
+    #[must_use]
+    pub fn counts(&self) -> (usize, usize) {
+        let good = self.groups.values().filter(|g| self.judged(g).good);
+        (self.groups.len(), good.count())
+    }
+
+    fn judged(&self, group: &CheckedGroup) -> GroupBackup {
+        GroupBackup {
+            good: group.found.good && self.key_copy.good,
+            ..group.found.clone()
+        }
+    }
+}
+
 /// The subject of the system group's backups: `{backup-dir}/system/`, where
 /// an app's id would be. No app id is this word.
 pub const SYSTEM: &str = "system";
@@ -154,7 +222,11 @@ fn plain_name(name: &str) -> bool {
 }
 
 /// Keep K_c in `dir` wrapped under `storage_key`, the K_r of `release`, once
-/// per release. Answers whether it wrote one.
+/// per release, and open the copy kept. Answers whether it wrote one.
+///
+/// # Errors
+/// The copy does not open to `cluster_key`. It is left as it is: it may be another cluster's
+/// only copy.
 pub fn keep_cluster_key(
     dir: &Path,
     release: &str,
@@ -165,17 +237,38 @@ pub fn keep_cluster_key(
         eyre::bail!("release {release:?} cannot name a file");
     }
     let path = dir.join(KEYS);
-    if path.join(release).exists() {
-        return Ok(false);
+    let file = path.join(release);
+    let missing = !file.exists();
+    if missing {
+        #[cfg(feature = "testing")]
+        crate::testing::backup_file_write(dir);
+        crate::cluster_key::write_secret(
+            &path,
+            release,
+            &crate::cluster_key::wrap(storage_key, cluster_key)?,
+        )?;
     }
-    #[cfg(feature = "testing")]
-    crate::testing::backup_file_write(dir);
-    crate::cluster_key::write_secret(
-        &path,
-        release,
-        &crate::cluster_key::wrap(storage_key, cluster_key)?,
-    )?;
-    Ok(true)
+    if std::fs::metadata(&file)?.len() > MAX_KEY_FILE_BYTES
+        || crate::cluster_key::unwrap(storage_key, &std::fs::read(&file)?).ok()
+            != Some(*cluster_key)
+    {
+        eyre::bail!(
+            "{} does not open to this cluster's key with this node's storage key; move it away \
+             and the next backup writes a new copy",
+            file.display()
+        );
+    }
+    Ok(missing)
+}
+
+/// When `dir`'s copy of K_c for `release` was written, Unix seconds.
+#[must_use]
+pub fn key_copy_written_at(dir: &Path, release: &str) -> Option<u64> {
+    let written = std::fs::metadata(dir.join(KEYS).join(release))
+        .and_then(|m| m.modified())
+        .ok()?;
+    let since = written.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(since.as_secs())
 }
 
 /// The cluster key K_c a backup directory keeps, unwrapped with this node's
@@ -494,12 +587,92 @@ pub fn file_sha256(path: &Path) -> eyre::Result<String> {
     Ok(hex::encode(ctx.finish()))
 }
 
+/// The newest backup file in `app_dir` that `wanted` takes, by its name.
+fn newest_name(app_dir: &Path, wanted: impl Fn(&str) -> bool) -> Option<String> {
+    std::fs::read_dir(app_dir)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| valid_name(n) && wanted(n))
+        .max()
+}
+
+/// The newest backup of `subject`, for founding a cluster again: only one whose manifest says
+/// which index it is at, since nothing seals a file name.
+///
+/// # Errors
+/// As [`find`], and a newest backup without a manifest.
+pub fn find_for_founding(
+    dir: &Path,
+    cluster_key: &[u8; 32],
+    subject: &str,
+) -> Result<Found, BackupError> {
+    let found = find(dir, cluster_key, subject, None)?;
+    if found.manifest.is_none() {
+        return Err(BackupError::Bad(format!(
+            "the newest backup in {subject}/, {}, has no manifest, so nothing proves which index \
+             it is at; copy its {MANIFEST_SUFFIX} file beside it, or move it out of the directory",
+            found.name
+        )));
+    }
+    Ok(found)
+}
+
+/// Check the newest backup of `subject`'s group `group` in `dir`: its manifest opens and names
+/// the file, and every frame of the file opens. `last`, what the pass before found, stands while
+/// the files are the ones it read.
+pub(crate) fn check_newest(
+    dir: &Path,
+    cluster_key: &[u8; 32],
+    subject: &str,
+    group: u64,
+    last: Option<&CheckedGroup>,
+) -> CheckedGroup {
+    let at = dir.join(subject);
+    // An app restored earlier left backups of its old group beside this one's.
+    let of_group = |name: &str| name.split('.').nth(1).and_then(|g| g.parse().ok()) == Some(group);
+    let Some(name) = newest_name(&at, of_group) else {
+        return CheckedGroup::default();
+    };
+    let files = stamp(at.join(&name)).zip(stamp(at.join(format!("{name}{MANIFEST_SUFFIX}"))));
+    let files = files.map(|(snapshot, manifest)| [snapshot, manifest]);
+    if let Some(last) = last.filter(|l| l.files.is_some() && l.files == files) {
+        return last.clone();
+    }
+    let written_at = find(dir, cluster_key, subject, Some(&name))
+        .ok()
+        .and_then(|f| {
+            calimero_log::read_snapshot_file(
+                cluster_key,
+                group,
+                &f.snapshot_id,
+                &f.path,
+                |_, _| Ok(()),
+            )
+            .ok()?;
+            f.manifest.map(|m| m.written_at)
+        });
+    CheckedGroup {
+        found: GroupBackup {
+            index: name.split('.').next().and_then(|i| i.parse().ok()),
+            written_at,
+            good: written_at.is_some(),
+        },
+        files: files.filter(|_| written_at.is_some()),
+    }
+}
+
+fn stamp(path: PathBuf) -> Option<FileStamp> {
+    let m = std::fs::metadata(&path).ok()?;
+    Some((path, m.len(), m.modified().ok()?))
+}
+
 /// Find the backup `name` of `app_id` under `dir` (the newest when `None`),
 /// and check it against its manifest: the manifest opens under this cluster's
 /// key for this app and file name, its format is one this release reads, and
 /// it names the file's index, group, snapshot and SHA-256. A file without a
 /// manifest is format 0, judged by its name alone (the caller checks that its
-/// group is the app's).
+/// group is the app's; a founding takes none, [`find_for_founding`]).
 ///
 /// # Errors
 /// No such backup, a manifest that does not open or match, or an unknown format.
@@ -516,16 +689,7 @@ pub fn find(
         }
         Some(n) => n.to_owned(),
         None => {
-            let mut names: Vec<String> = std::fs::read_dir(&app_dir)
-                .map_err(|_| BackupError::NotFound("(any)".into()))?
-                .filter_map(Result::ok)
-                .filter_map(|e| e.file_name().into_string().ok())
-                .filter(|n| valid_name(n))
-                .collect();
-            names.sort();
-            names
-                .pop()
-                .ok_or_else(|| BackupError::NotFound("(any)".into()))?
+            newest_name(&app_dir, |_| true).ok_or_else(|| BackupError::NotFound("(any)".into()))?
         }
     };
     let path = app_dir.join(&name);
@@ -806,6 +970,65 @@ mod tests {
     }
 
     #[test]
+    fn founding_takes_no_backup_without_a_manifest() {
+        let key = [7; 32];
+        let name = file_name(4, 1, "4-1-abc");
+        let dir = backed_up(&key, SYSTEM, &name);
+        assert_eq!(
+            find_for_founding(dir.path(), &key, SYSTEM).unwrap().index,
+            4
+        );
+        std::fs::remove_file(dir.path().join(SYSTEM).join(format!("{name}.manifest"))).unwrap();
+        let e = find_for_founding(dir.path(), &key, SYSTEM).unwrap_err();
+        assert_eq!(e.code(), "BAD_BACKUP", "{e}");
+        assert!(e.to_string().contains(&name), "{e}");
+    }
+
+    #[test]
+    fn the_newest_backup_of_a_group_is_good_only_while_it_opens() {
+        let key = [7; 32];
+        let name = file_name(9, 3, "9-1-abc");
+        let dir = backed_up(&key, "app", &name);
+        let at = dir.path().join("app");
+        // Of the group the app was in before a restore, at a later index.
+        std::fs::write(at.join(file_name(50, 2, "50-1-old")), b"old").unwrap();
+        let check = |last: Option<&CheckedGroup>| check_newest(dir.path(), &key, "app", 3, last);
+        let good = check(None);
+        let expect = |written_at, good| GroupBackup {
+            index: Some(9),
+            written_at,
+            good,
+        };
+        assert_eq!(good.found, expect(Some(0), true));
+        assert_eq!(check(Some(&good)).found, good.found);
+
+        // Damaged since: the last pass's answer does not stand.
+        let file = at.join(stored_name("app", &name));
+        let bytes = std::fs::read(&file).unwrap();
+        std::fs::write(&file, &bytes[..bytes.len() - 1]).unwrap();
+        assert_eq!(check(Some(&good)).found, expect(None, false));
+
+        // A manifest that names the file as it is does not make frames that do not open good.
+        let mut m = manifest("app", &stored_name("app", &name));
+        m.sha256 = file_sha256(&file).unwrap();
+        let sealed = seal_manifest(&key, &stored_name("app", &name), &m).unwrap();
+        let manifest_file = at.join(format!("{}.manifest", stored_name("app", &name)));
+        std::fs::write(&manifest_file, sealed).unwrap();
+        assert_eq!(check(None).found, expect(None, false));
+
+        // Whole again, but with no manifest.
+        std::fs::write(&file, &bytes).unwrap();
+        std::fs::remove_file(&manifest_file).unwrap();
+        assert_eq!(check(None).found, expect(None, false));
+
+        assert_eq!(
+            check_newest(dir.path(), &key, "app", 4, None).found,
+            GroupBackup::default(),
+            "no backup of the group"
+        );
+    }
+
+    #[test]
     fn a_newer_release_or_format_is_refused_clearly() {
         let key = [7; 32];
         let name = file_name(1, 2, "1-1-abc");
@@ -834,6 +1057,9 @@ mod tests {
         assert!(!keep_cluster_key(dir.path(), "1.0.0", &[1; 32], &k_c).unwrap());
         assert!(keep_cluster_key(dir.path(), "1.1.0", &[2; 32], &k_c).unwrap());
         assert!(keep_cluster_key(dir.path(), "../x", &[2; 32], &k_c).is_err());
+        // A kept copy that opens to nothing, or to another key, is refused and left in place.
+        assert!(keep_cluster_key(dir.path(), "1.0.0", &[9; 32], &k_c).is_err());
+        assert!(keep_cluster_key(dir.path(), "1.0.0", &[1; 32], &[4; 32]).is_err());
         assert_eq!(cluster_key_from(dir.path(), &[1; 32]).unwrap(), k_c);
         assert_eq!(cluster_key_from(dir.path(), &[2; 32]).unwrap(), k_c);
         let e = cluster_key_from(dir.path(), &[9; 32]).unwrap_err();

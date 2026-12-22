@@ -734,6 +734,8 @@ pub struct Node {
     /// one the operator asks for would otherwise copy the same snapshot into the same
     /// temporary file of `--backup-dir`, and the second to rename it fails.
     backing_up: tokio::sync::Mutex<()>,
+    /// What this node's last backup pass found in `--backup-dir` (`GET /ops/status`).
+    backups_checked: Mutex<Option<Arc<crate::backup::Checked>>>,
     /// Held while this node places a new tenant or session group and records it
     /// (`FoundGroup`), so the groups it founds in one reconcile each count the ones before
     /// in their load rather than all picking the same voters.
@@ -1464,6 +1466,7 @@ impl Node {
             founding_seen: Mutex::default(),
             unmeant_since: Mutex::default(),
             backing_up: tokio::sync::Mutex::new(()),
+            backups_checked: Mutex::new(None),
             placing: tokio::sync::Mutex::new(()),
             inflight,
             apps: RwLock::new(HashMap::new()),
@@ -7021,6 +7024,14 @@ impl Node {
         self.back_up(true).await
     }
 
+    /// What the last backup pass found in `--backup-dir` (`None`: none ended yet).
+    pub(crate) fn backups_checked(&self) -> Option<Arc<crate::backup::Checked>> {
+        self.backups_checked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
     /// Write backups into `--backup-dir`: a snapshot of each group this node
     /// leads (all of them with `everything`), each with its manifest
     /// ([`crate::backup`]), and beside them K_c wrapped under this node's K_r
@@ -7036,6 +7047,9 @@ impl Node {
     /// that fails every time (its Raft core stopped on an entry this release cannot decode) did
     /// not keep every group listed after it from being backed up
     /// ([operator](https://github.com/calimero-network/core/blob/master/docs/src/content/docs/protocol/operator.mdx#backups)).
+    /// So does a copy of K_c that does not open. Whatever failed, the pass then checks each
+    /// group's newest backup in the directory ([`crate::backup::check_newest`]) for
+    /// [`Self::backups_checked`].
     ///
     /// A backup is the group's snapshot file as the log wrote it: streamed
     /// from disk, sealed frame by frame, never the whole state in memory.
@@ -7049,18 +7063,33 @@ impl Node {
         // One backup at a time on this node: two of one snapshot share its temporary file.
         let _one = self.backing_up.lock().await;
         let release = self.own_release();
-        let _kept = off_workers(|| {
-            crate::backup::keep_cluster_key(
+        let (kept, written_at) = off_workers(|| {
+            let kept = crate::backup::keep_cluster_key(
                 &dir,
                 &release,
                 &self.config.storage_key,
                 &self.cluster_key,
-            )
-        })?;
+            );
+            (kept, crate::backup::key_copy_written_at(&dir, &release))
+        });
+        let last = self.backups_checked();
+        let mut checked = crate::backup::Checked {
+            at: 0,
+            key_copy: crate::backup::KeyCopy {
+                release,
+                written_at,
+                good: kept.is_ok(),
+            },
+            groups: BTreeMap::new(),
+        };
         let listed = self.backup_groups(everything);
         #[cfg(feature = "testing")]
         crate::testing::backup_listed(&dir).await;
         let mut failed: Vec<(String, eyre::Report)> = Vec::new();
+        if let Err(e) = kept {
+            warn!("the cluster key's copy in the backup directory is not good; the backup goes on");
+            failed.push((crate::backup::KEYS.to_owned(), e));
+        }
         for item in listed {
             let subject = item.subject();
             let done = match &item {
@@ -7110,7 +7139,7 @@ impl Node {
                         });
                     }
                     if has_backup {
-                        report.backed_up.push(subject);
+                        report.backed_up.push(subject.clone());
                     }
                 }
                 Err(e) if !self.still_holds(&item) => {
@@ -7121,14 +7150,30 @@ impl Node {
                         "skipped backing up a group this node stopped holding"
                     );
                     report.skipped.push(subject);
+                    continue;
                 }
                 Err(e) => {
                     let error_kind = crate::log_safe::kind(e.as_ref());
                     warn!(group = item.group(), error_kind = %error_kind, "a group was not backed up; the backup goes on");
-                    failed.push((subject, e));
+                    failed.push((subject.clone(), e));
                 }
             }
+            let newest = off_workers(|| {
+                let last = last.as_ref().and_then(|l| l.groups.get(&subject));
+                let group = item.group().unwrap_or(self.system.id());
+                crate::backup::check_newest(&dir, &self.cluster_key, &subject, group, last)
+            });
+            let _none = checked.groups.insert(subject, newest);
         }
+        checked.at = crate::types::now_secs();
+        let (groups, good) = checked.counts();
+        if good < groups {
+            warn!(groups, good, "not every group's newest backup is good");
+        }
+        *self
+            .backups_checked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::new(checked));
         let mut failures = failed.into_iter();
         let Some((first, e)) = failures.next() else {
             return Ok(report);

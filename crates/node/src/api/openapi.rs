@@ -1100,7 +1100,7 @@ fn components() -> Vec<Component> {
         component(
             "OpsGroups",
             "`GET /ops/groups`: a page of the control-plane groups node `node` hosts, by group id.",
-            "{ node: uint, items: { family: string, key: string, group: uint, role: string, leader: uint | null, term: uint, lastLog: uint | null, applied: uint, lag: uint, voters: uint[], learners: uint[], stateBytes: uint | null, stopped: bool }[], next: string | null }",
+            "{ node: uint, items: { family: string, key: string, group: uint, role: string, leader: uint | null, term: uint, lastLog: uint | null, applied: uint, lag: uint, voters: uint[], learners: uint[], stateBytes: uint | null, stopped: bool, backup?: #GroupBackup }[], next: string | null }",
         )
         .of::<super::ops::OpsGroups>(),
         component(
@@ -1147,10 +1147,22 @@ fn components() -> Vec<Component> {
         .of::<crate::system::OperatorSecretCleared>(),
         component(
             "OpsStatus",
-            "`GET /ops/status`: this node's view of the cluster: its system group, governance, a page of the app groups it hosts (`next` is the `cursor` of the next page, `null` on the last), the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret.",
-            "{ node: uint, system: #GroupStatus, governance: #Governance, items: { app: string, status: #GroupStatus }[], next: string | null, nodes: #NodeRecord[], apps: uint, accounts: uint, rollback: #RollbackStatus | null, outbound?: { enabled: bool, anyHost: bool, hosts: uint } }",
+            "`GET /ops/status`: this node's view of the cluster: its system group, governance, a page of the app groups it hosts (`next` is the `cursor` of the next page, `null` on the last), the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret. `backups` is its `--backup-dir` (left out without one), and an item's `backup` the app's newest backup there, while this node backs the app up.",
+            "{ node: uint, system: #GroupStatus, governance: #Governance, items: { app: string, status: #GroupStatus, backup?: #GroupBackup }[], next: string | null, nodes: #NodeRecord[], apps: uint, accounts: uint, rollback: #RollbackStatus | null, outbound?: { enabled: bool, anyHost: bool, hosts: uint }, backups?: #BackupsStatus }",
         )
         .of::<super::ops::OpsStatus>(),
+        component(
+            "BackupsStatus",
+            "A node's `--backup-dir` as its last backup pass, which ended at `checkedAt` (Unix seconds), found it: the cluster key's copy for this node's release (`keyCopy`), how many groups the pass covered and how many of those have a good newest backup. `null` and 0 before the first pass.",
+            "{ checkedAt: uint | null, keyCopy: { release: string, writtenAt: uint | null, good: bool } | null, groups: uint, good: uint }",
+        )
+        .of::<super::ops::BackupsStatus>(),
+        component(
+            "GroupBackup",
+            "A group's newest backup in the node's `--backup-dir`: the log index it is at (`null`: there is none) and when it was written (Unix seconds, `null` when it is not good). `good`: its manifest, every frame of its file and the cluster key's copy for this node's release opened. An idle group's backup stays the newest while `index` is what the group applied.",
+            "{ index: uint | null, writtenAt: uint | null, good: bool }",
+        )
+        .of::<crate::backup::GroupBackup>(),
         component(
             "JobCancelled",
             "What `POST /apps/{app}/jobs/{job}/cancel` answers: the job cancelled.",
@@ -3332,7 +3344,7 @@ fn operations() -> Vec<Op> {
             .query::<super::PageQuery>(PAGE)
             .ok("#OpsOrgs"),
         get("/ops/groups", "ops_groups", Ops, "The control-plane groups on this node")
-            .about("Root, every tenant group (`key`: its organization) and every session group (`key`: its shard) this node hosts, by group id: this node's `role` in each (`leader`, `voter`, `learner`, `none`), the leader, members, `lastLog`, `applied`, `lag` (entries logged here and not yet applied) and `stateBytes` (as last checkpointed here). Ids and counts only, as this node sees them now. Two reads' `applied` give a group's entries per second; `after` is a group id.")
+            .about("Root, every tenant group (`key`: its organization) and every session group (`key`: its shard) this node hosts, by group id: this node's `role` in each (`leader`, `voter`, `learner`, `none`), the leader, members, `lastLog`, `applied`, `lag` (entries logged here and not yet applied) and `stateBytes` (as last checkpointed here) and `backup` (its newest backup, while this node backs it up). Ids and counts only, as this node sees them now. Two reads' `applied` give a group's entries per second; `after` is a group id.")
             .query::<super::PageQuery>(PAGE)
             .ok("#OpsGroups")
             .errors(&[(400, "BAD_CURSOR")]),

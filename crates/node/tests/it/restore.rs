@@ -774,6 +774,92 @@ async fn a_cluster_is_founded_again_from_its_backups() {
     alice_and_her_app_come_back(&new, &alice, &kv, &[("a", "1"), ("b", "2")]).await;
 }
 
+/// The newest system backup in `store`, by its file name.
+fn newest_system_backup(store: &std::path::Path) -> String {
+    let mut names: Vec<String> = std::fs::read_dir(store.join("system"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| e.file_name().into_string().unwrap())
+        .filter(|n| n.ends_with(".snap"))
+        .collect();
+    names.sort();
+    names.pop().expect("a system backup")
+}
+
+/// A founder takes the system group's state, and the sessions, only from backups whose
+/// manifest says which index they are at: a file name alone is sealed by nothing. A system
+/// backup without one stops the founding, which goes on once that file is gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_cluster_is_not_founded_again_from_a_system_backup_without_a_manifest() {
+    let mut old = Cluster::start(1).await;
+    let (alice, _pk) = signed_up(&old, 0, "alice").await;
+    // Exchanged once, so a session group holds what root does not: the token rotated out.
+    let _second = alice.refresh().await.unwrap();
+    let node = &old.nodes[0].as_ref().unwrap().node;
+    let _report = node.backup_everything().await.unwrap();
+    let store = tempfile::tempdir().unwrap();
+    collect(&backup_dir(&old, 0), store.path());
+    let earlier = newest_system_backup(store.path());
+    let _bob = signed_up(&old, 0, "bob").await;
+    let _report = node.backup_everything().await.unwrap();
+    collect(&backup_dir(&old, 0), store.path());
+    let newest = newest_system_backup(store.path());
+    assert!(newest > earlier, "{newest} is after {earlier}");
+
+    // The earlier state under a later index, with no manifest to say otherwise.
+    let system = store.path().join("system");
+    let (_index, rest) = earlier.split_once('.').unwrap();
+    let unsealed = system.join(format!("{:020}.{rest}", u64::MAX));
+    let _bytes = std::fs::copy(system.join(&earlier), &unsealed).unwrap();
+    for k in 0..calimero_node::system::shard::SESSION_SHARDS {
+        let dir = store.path().join(format!("session-{k}"));
+        for entry in std::fs::read_dir(dir).unwrap().filter_map(Result::ok) {
+            if entry.path().extension().is_some_and(|x| x == "manifest") {
+                std::fs::remove_file(entry.path()).unwrap();
+            }
+        }
+    }
+
+    let data = tempfile::tempdir().unwrap();
+    let url = format!("http://127.0.0.1:{}/", harness::free_port());
+    let peers: std::collections::BTreeMap<u64, String> = [(1, url)].into_iter().collect();
+    let mut config = harness::node_config(1, &peers, data.path());
+    config.cluster.clone_from(&old.name);
+    config.restore_from = Some(store.path().to_owned());
+    old.stop(0).await;
+    let founder = calimero_node::run(config).await.unwrap();
+    crate::harness::poll::until(
+        crate::harness::poll::EVENTUALLY,
+        "the founder leads the system group",
+        || founder.node.system.status().is_leader,
+    )
+    .await;
+    let names = || {
+        founder.node.sys(|s| {
+            let mut names: Vec<String> = s
+                .accounts
+                .records
+                .values()
+                .map(|a| a.name.clone())
+                .collect();
+            names.sort();
+            names
+        })
+    };
+    founder.node.reconcile().await;
+    assert_eq!(names(), Vec::<String>::new(), "nothing was founded");
+
+    std::fs::remove_file(&unsealed).unwrap();
+    founder.node.reconcile().await;
+    assert_eq!(names(), ["alice", "bob"], "founded from the newest backup");
+    assert_eq!(
+        founder.node.sys(|s| s.sessions.rotated_refresh.len()),
+        0,
+        "no session state comes back from a backup without a manifest"
+    );
+    founder.stop().await;
+}
+
 /// The cluster key the store keeps for the test release, as its nodes wrapped it.
 fn old_key(store: &std::path::Path) -> [u8; 32] {
     calimero_node::backup::cluster_key_from(store, &[42; 32]).unwrap()

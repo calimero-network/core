@@ -160,6 +160,13 @@ backup --all` backs up every group the node holds, leader or not.
   Copy the manifest with its file: a backup without one is taken only as a
   pre-manifest backup (below). Keep `cluster-key/` and `code/` with them:
   without a kept cluster key no new node can open any of it.
+- Check them with `meroctl ops status` on every node: `backups.keyCopy.good`
+  says the cluster key's copy for that node's release opens, and
+  `backups.good` equals `backups.groups` when the newest backup of every group
+  the node backs up does too ([what it checks](/protocol/operator/#backups)).
+  It reads the node's own directory, not where you copied it. A key copy that
+  is not good is never overwritten: move `cluster-key/{release}` away and the
+  next backup writes a new one.
 - Copy them off the machine; the directory stands in for object storage.
 
 ### Schedule, RPO and RTO
@@ -179,8 +186,9 @@ backup --all` backs up every group the node holds, leader or not.
   downgraded, and a bad release is otherwise only fixed forward), take a
   backup by hand: `meroctl ops backup` on the app's leader.
 - Test a restore regularly, on a development cluster or on a scratch app.
-- Before a release upgrade, check that `cluster-key/` holds a copy for the new
-  release (a node of it writes one once it joined): a cluster can be founded
+- During a release upgrade, before the last node of the old release goes, check
+  that `cluster-key/` holds a copy for the new release that opens (a node of it
+  writes one once it joined, and reports it as `backups.keyCopy`): a cluster can be founded
   again only on a release that kept one and whose mero-kms still serves.
 
 ## Restore an app
@@ -244,7 +252,8 @@ refuses, by name, a format it has no reader for. A backup is never restored
 on an older release than the one that wrote it. A backup from before
 manifests (format 0, a lone `.snap` file) restores only into the group it
 was taken from, since nothing seals its file name: take a new backup once
-the cluster runs a release that writes manifests.
+the cluster runs a release that writes manifests. A cluster is never founded
+again from a system backup without one.
 
 **Trust.** A backup is sealed under the cluster key K_c, so only a node of
 the same cluster opens it, whatever its release; the operator holding the
@@ -279,7 +288,9 @@ cluster (the cluster identity and every app's keys derive from K_c).
    It opens `cluster-key/{release}` with its storage key (`no cluster key in
    ... opens with this node's storage key` names the releases that kept one),
    forms the system group alone, seeds it with the newest system backup and
-   loads the code. The fleet becomes `--peers`; replica nodes of the old fleet
+   loads the code. If that backup has no manifest the founder logs `the cluster
+   was not founded again from its backups`, naming the file, and tries again
+   until you copy the manifest beside it or move the file out of `system/`. The fleet becomes `--peers`; replica nodes of the old fleet
    that are not in it are removed, job nodes stay. Start the other `--peers`
    as in [Add a node](#add-a-node), without `--bootstrap`: they get K_c from
    the founder and join as learners, and the first two become voters.

@@ -63,7 +63,7 @@ refused by the log. With no key recorded, operator decisions are refused
 
 | Route | What |
 | --- | --- |
-| `GET /ops/status` | This node, the system group's Raft status, the Raft status of the app groups hosted here (by app id), the node list, the governance, and counts of apps and accounts |
+| `GET /ops/status` | This node, the system group's Raft status, the Raft status of the app groups hosted here (by app id), the node list, the governance, counts of apps and accounts, and whether the newest backups and the cluster key's copy open ([Backups](#backups)) |
 | `GET /ops/metrics` | Prometheus text: nodes, apps, accounts, organizations, packages, bundle bytes; groups hosted and led here; open streams; system applied index, leadership, voters, learners; each hosted group's applied index; the build release |
 | `GET /ops/placement` | Each app's group and replica node ids; each node's zone, attested release and app count |
 | `GET /ops/apps` | What each app runs and which releases may hold it (below) |
@@ -291,6 +291,26 @@ runs waits for it, rather than both copying a snapshot into the same file. A
 backup that fails answers `500` naming the groups that failed and the first
 failure.
 
+Each pass also opens the copy of the cluster key it keeps for its release: one
+that does not open to K_c fails the pass, once the groups are backed up, and is
+left as it is. The pass then checks the newest backup of each group it covered:
+its manifest opens and names the file, and every frame of the file opens (a
+file that has not changed since it opened is not read again). `GET /ops/status`
+answers what the last pass found:
+
+- `backups`: when the pass ended (`checkedAt`), the key copy
+  (`keyCopy: { release, writtenAt, good }`), and how many groups it covered and
+  how many of them are good (`groups`, `good`);
+- each hosted app's `backup: { index, writtenAt, good }`, and the same for each
+  control-plane group in `GET /ops/groups`, left out while this node does not
+  back the group up.
+
+A backup is `good` only while the key copy is: without it no new node could open
+the backup. A group that is idle is not written again, so its backup is current
+while its `index` is what the group applied, however old `writtenAt` is. Each
+node reports its own directory and the groups it leads, so read every node, and
+take a group no node reports as not backed up.
+
 ### Restore
 
 `POST /ops/apps/{app}/restore` puts an app back to a backup the receiving node
@@ -307,7 +327,9 @@ the restored state carries (D52). The old group is dropped everywhere.
 The system group's leader backs up the system group the same way
 (`{dir}/system/`), with the code it names and K_c wrapped for its release;
 `merod run --bootstrap --restore-from DIR` founds the cluster again from them,
-and every app then waits for its own restore. A node of a cluster that lost
+and every app then waits for its own restore. A founder takes a system backup
+only with its manifest, which seals the index it is at: a newest one without a
+manifest stops the founding, and a session or tenant group's is left out. A node of a cluster that lost
 its system majority backs up every group it holds with `POST
 /ops/backup?all=true`.
 
