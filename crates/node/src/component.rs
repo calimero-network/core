@@ -5046,9 +5046,13 @@ mod tests {
         let _b = r.apply(3, &emitting(2, (Some("node:c-none"), 1_000), &[], None));
         let kept = emitting(3, (Some("node:c-kept"), 1_000), &[1_000; 3], None);
         let _c = r.apply(4, &kept);
-        assert_eq!(ring(&r), [4, 4, 4], "only what no receipt points at goes");
+        assert_eq!(ring(&r), [2, 4, 4, 4], "one receipt a step: not all seen");
         let _d = r.apply(5, &emitting(4, (None, 999 + ttl), &[1_000], None));
-        assert_eq!(ring(&r), [4, 4, 4, 5]);
+        assert_eq!(
+            ring(&r),
+            [4, 4, 4, 5],
+            "only what no receipt points at goes"
+        );
         assert_eq!(replayed_events(&r, "node:c-kept").len(), 3);
 
         let _e = r.apply(6, &emitting(5, (None, 1_000 + ttl), &[], None));
@@ -5269,8 +5273,8 @@ mod tests {
                 }
             }
         }
-        // Over at entry 12, whose receipts entries 12 to 19 read, one each.
-        assert_eq!(held, [8, 8, 8, 8, 8, 8, 8, 8, 8, 7, 6, 5, 4, 3, 2, 2]);
+        // Over at entry 12: entries 12 to 19 read a receipt each, and entry 19 drops the first.
+        assert_eq!(held, [8, 8, 8, 8, 8, 8, 8, 8, 7, 6, 5, 4, 3, 2, 2, 2]);
         for replica in &lagging {
             let told = [7, 8].map(|from| replica.machine.events_dropped_since(from));
             assert_eq!(told, [true, false]);
