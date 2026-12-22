@@ -2631,7 +2631,7 @@ mod snapshot_leases {
             assert!(g.wait_applied(last, Duration::from_secs(10)).await, "{id}");
             assert_eq!(g.status().restarts, 0, "node {id}");
         }
-        wait_for("one file", || files(&dir).len() == 1).await;
+        wait_for("the old leader's file to go", || files(&dir).is_empty()).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2888,6 +2888,19 @@ mod snapshot_leases {
             })
             .await;
         }
+    }
+
+    /// openraft cannot be told of the file: it is handed out all the same.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_sealed_snapshot_comes_though_the_core_has_stopped() {
+        let c = DiskCluster::new(3).await;
+        let last = c.put("k", "kept").await;
+        let follower = c.leader().await % 3 + 1;
+        let g = &c.groups[&follower];
+        assert!(g.wait_applied(last, Duration::from_secs(5)).await);
+        g.raft().shutdown().await.unwrap();
+        let (at, _, file) = g.sealed_snapshot(Duration::from_secs(10)).await.unwrap();
+        assert!(at >= last && file.exists());
     }
 
     /// Entries, snapshots and log cuts go on while a new node is sent a file, which is replaced
