@@ -117,6 +117,9 @@ impl Leases {
         };
         if held.is_none() {
             let _removed = std::fs::remove_file(path);
+            if !path.exists() {
+                let _noted = self.lock().remove(path);
+            }
         }
     }
 

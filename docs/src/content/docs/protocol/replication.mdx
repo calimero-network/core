@@ -289,9 +289,13 @@ generation is still the one it read: a build that an install or a backup
 restore overtook is made again, and never replaces the newer snapshot or
 deletes its file (`machine::build_races` in `crates/log`).
 
-A node keeps the last snapshot of each group it holds.
+Only a group's leader keeps the file at rest.
+On every other replica a snapshot is a **point**: the index, the membership and the size of the state in the group's record, and no file, which is all openraft needs to cut the log.
+A replica that learns another node leads drops the file it kept, an earlier release's too; while no leader is known the file stays.
+A new leader writes a file at its next regular snapshot, or earlier when a follower needs one.
+A backup, an export, a restore point or the recovery disk gets a file of everything the node has applied, on any replica: the one there is, or one sealed for it, never an older one.
 Whoever reads the file (a transfer to a follower, a backup, an export, a restore point, the recovery disk) holds a **lease** on it: a newer snapshot replaces it in the group's record at once, and the file is deleted when its last reader is done.
-If the recorded file is missing when a follower needs it, the leader asks the follower whether it answers, seals a new file and sends that one.
+If the leader has no file when a follower needs one, it asks the follower whether it answers, seals a new file and sends that one.
 Followers that wait together share one seal, a node seals at most two files at once for followers, and the group goes on taking writes meanwhile.
 A seal that fails (a full disk) is tried again after a second, then ever less often, up to once a minute.
 A file no group's record names, left by a crash during a seal, a transfer or a receive, is deleted when the node opens its store.

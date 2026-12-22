@@ -1149,6 +1149,9 @@ fn forwarded_view_error(e: eyre::Report) -> ApiError {
 
 /// How long a forwarded call or read waits for the leader before retrying.
 pub const FORWARD_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a backup, an export or a restore point waits for a sealed file of a group's state:
+/// far past what sealing the largest one takes.
+const SNAPSHOT_SEAL_WAIT: Duration = Duration::from_secs(600);
 
 /// How long a node keeps a tenant group it is no longer meant to hold (`Node::meant_to_hold`)
 /// before it drops its copy: long enough that a move of the group's voters, or of an app's
@@ -7096,27 +7099,9 @@ impl Node {
                 Listed::App(_, g) => self.back_up_group(&dir, &subject, g).await,
             };
             match done {
-                Ok(b) => {
-                    if b.written {
-                        report.written += 1;
-                    }
-                    // A group with no snapshot at all has no backup to name.
-                    let has_backup = b.behind.as_ref().is_none_or(|x| x.index.is_some());
-                    if let Some(behind) = b.behind {
-                        warn!(
-                            group = item.group(),
-                            index = ?behind.index,
-                            applied = behind.applied,
-                            "backed up a snapshot behind what this node applied"
-                        );
-                        report.behind.push(crate::backup::BehindGroup {
-                            subject: subject.clone(),
-                            ..behind
-                        });
-                    }
-                    if has_backup {
-                        report.backed_up.push(subject);
-                    }
+                Ok(written) => {
+                    report.written += usize::from(written);
+                    report.backed_up.push(subject);
                 }
                 Err(e) if !self.still_holds(&item) => {
                     let error_kind = crate::log_safe::kind(e.as_ref());
@@ -7228,57 +7213,24 @@ impl Node {
         }
     }
 
-    /// Group `g`'s snapshot file, first brought up to what this node has
-    /// applied (waiting up to 5 s for it): `(index, snapshot id, file)`, or
-    /// `None` while it has none. The file stays while its lease is held.
+    /// A sealed file of what this node has applied of group `g`: its index, snapshot id and the
+    /// lease that keeps it. Never an older one: a seal that fails or takes too long is an error.
     pub(crate) async fn fresh_snapshot<M: calimero_log::Machine>(
         &self,
         g: &Group<M>,
-    ) -> eyre::Result<Option<(u64, String, SnapshotLease)>> {
-        let applied = g.applied();
-        let fresh =
-            |s: &Option<(u64, String, SnapshotLease)>| s.as_ref().is_some_and(|s| s.0 >= applied);
-        let mut snap = self.engine.snapshot_file(g.id())?;
-        if !fresh(&snap) {
-            g.snapshot_now().await?;
-            for _ in 0..100 {
-                snap = self.engine.snapshot_file(g.id())?;
-                if fresh(&snap) {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        }
-        Ok(snap)
+    ) -> eyre::Result<(u64, String, SnapshotLease)> {
+        g.sealed_snapshot(SNAPSHOT_SEAL_WAIT).await
     }
 
-    /// Back up group `g` of `subject` (an app id, or `backup::SYSTEM`) into
-    /// `dir`, first bringing its snapshot up to what this node has applied:
-    /// whether it wrote one (`false`: that snapshot is there already, or the
-    /// group has none), and how far behind what this node applied the snapshot
-    /// is when [`Self::fresh_snapshot`] gave up waiting for a fresh one.
+    /// Back up group `g` of `subject` (an app id, or `backup::SYSTEM`) into `dir`, as this node
+    /// has applied it: whether it wrote one (`false`: that snapshot is there already).
     async fn back_up_group<M: calimero_log::Machine>(
         &self,
         dir: &std::path::Path,
         subject: &str,
         g: &Group<M>,
-    ) -> eyre::Result<GroupBackedUp> {
-        let applied = g.applied();
-        let snap = self.fresh_snapshot(g).await?;
-        let behind = match &snap {
-            Some((index, ..)) if *index >= applied => None,
-            snap => Some(crate::backup::BehindGroup {
-                subject: String::new(),
-                index: snap.as_ref().map(|s| s.0),
-                applied,
-            }),
-        };
-        let Some((index, snapshot_id, file)) = snap else {
-            return Ok(GroupBackedUp {
-                written: false,
-                behind,
-            });
-        };
+    ) -> eyre::Result<bool> {
+        let (index, snapshot_id, file) = self.fresh_snapshot(g).await?;
         let manifest = crate::backup::Manifest {
             format: crate::backup::FORMAT,
             merod: env!("CARGO_PKG_VERSION").to_owned(),
@@ -7291,9 +7243,7 @@ impl Node {
             written_at: crate::types::now_secs(),
             node: self.config.node_id,
         };
-        let written =
-            off_workers(|| crate::backup::write(dir, &self.cluster_key, &file, &manifest))?;
-        Ok(GroupBackedUp { written, behind })
+        off_workers(|| crate::backup::write(dir, &self.cluster_key, &file, &manifest))
     }
 
     /// Keep in `dir` the code the system state names that this node holds:
@@ -7356,14 +7306,6 @@ impl Listed {
             Self::App(_, g) => Some(g.id()),
         }
     }
-}
-
-/// What [`Node::back_up_group`] did with one group.
-struct GroupBackedUp {
-    /// Whether it wrote a backup (`false`: the directory holds that snapshot already).
-    written: bool,
-    /// Set when the snapshot it backed up (or found none of) is behind what the node applied.
-    behind: Option<crate::backup::BehindGroup>,
 }
 
 /// The key this cluster's nodes prove an identified sealed handshake a peer's
