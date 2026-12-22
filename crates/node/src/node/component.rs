@@ -126,6 +126,13 @@ pub use calimero_primitives::limits::MAX_ARGS_BYTES;
 /// How often an app group's leader looks for due timer ticks
 /// ([Timers](https://calimero-network.github.io/core/protocol/execution/#timers)).
 pub const TIMER_POLL: Duration = Duration::from_millis(100);
+/// The fuel of a run attempted on an async worker: about 1 ms of guest code.
+const ATTEMPT_FUEL: u64 = 10_000_000;
+/// How long an attempt may go on making host calls.
+pub(crate) const ATTEMPT_WALL: Duration = Duration::from_millis(1);
+/// The clock on an attempt's guest code, for what fuel undercounts: two epoch ticks, so a
+/// run the system paused is not cut at the first.
+const ATTEMPT_GUEST_WALL: Duration = Duration::from_millis(20);
 
 /// How often a node asks every peer, at once, what the apps it replicates used today,
 /// for the cap on a developer's daily fuel (`max_fuel_per_developer_per_day`). The cap
@@ -914,6 +921,49 @@ impl Node {
         self.probes.sweep_scans.load(Ordering::Relaxed)
     }
 
+    /// How long an attempt may make host calls.
+    fn attempt_wall(&self) -> Duration {
+        #[cfg(feature = "testing")]
+        return (self.probes.attempt_wall.lock()).map_or(ATTEMPT_WALL, |w| *w);
+        #[cfg(not(feature = "testing"))]
+        ATTEMPT_WALL
+    }
+
+    /// Lets attempts make host calls for `wall`: a debug build is slower than `ATTEMPT_WALL`
+    /// allows for. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn set_attempt_wall(&self, wall: Duration) {
+        if let Ok(mut w) = self.probes.attempt_wall.lock() {
+            *w = wall;
+        }
+    }
+
+    #[cfg(feature = "testing")]
+    fn note_attempt(&self, finished: bool, ahead: bool) {
+        let _n = self.probes.attempts.fetch_add(1, Ordering::Relaxed);
+        if !finished {
+            let _n = self.probes.attempts_cut.fetch_add(1, Ordering::Relaxed);
+        } else if ahead {
+            let _n = (self.probes.attempts_kept_ahead).fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// How many logged runs this node attempted on an async worker, how many of those were
+    /// cut, and how many built ahead of the log finished. Tests only.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn attempts(&self) -> [u64; 3] {
+        let p = &self.probes;
+        [&p.attempts, &p.attempts_cut, &p.attempts_kept_ahead].map(|n| n.load(Ordering::Relaxed))
+    }
+
+    /// How many times this node went to delete segments. Tests only.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn segment_deletes(&self) -> u64 {
+        self.probes.segment_deletes.load(Ordering::Relaxed)
+    }
+
     /// How many runs this node made for entries it was to log. Tests only.
     #[cfg(feature = "testing")]
     #[must_use]
@@ -1319,8 +1369,14 @@ impl Node {
         invocation: Invocation,
         extras: RunExtras,
     ) -> Ran {
+        let mut budget = self.budget();
+        if extras.attempt {
+            budget.fuel = budget.fuel.min(ATTEMPT_FUEL);
+            budget.wall_clock = budget.wall_clock.min(ATTEMPT_GUEST_WALL);
+        }
         // The run's wall clock, which its host calls keep too (`HostCore::with_deadline`).
-        let deadline = Instant::now() + self.budget().wall_clock;
+        let started = Instant::now();
+        let deadline = started + budget.wall_clock;
         let http = extras.outbound.then(|| {
             let meter = self.meter(app_id, &prepared.hash);
             Arc::new(TimedHttp {
@@ -1396,6 +1452,11 @@ impl Node {
                     .with_mac_key(crate::backup::app_mac_key(&self.cluster_key, app_id))
                     .with_files(files.clone())
                     .with_logs(self.config.app_logs);
+                let host = if extras.attempt {
+                    host.with_attempt(started + self.attempt_wall())
+                } else {
+                    host
+                };
                 let host = match extras.runs {
                     Some(runs) => host
                         .with_compute(prepared.abi.clone(), runs)
@@ -1416,10 +1477,14 @@ impl Node {
                 } else {
                     host
                 };
-                let mut out = self.engines.app().invoke(prepared, host, self.budget());
+                let mut out = self.engines.app().invoke(prepared, host, budget);
                 let read_set = out.read_set.take();
                 let (opened, from) = (files.opened(), files.opened_from());
-                print_app_logs(app_id, kind, &method, &out.logs);
+                // A cut attempt runs again and prints its lines then.
+                if !(extras.attempt && matches!(out.status, calimero_app_host::Status::Trap { .. }))
+                {
+                    print_app_logs(app_id, kind, &method, &out.logs);
+                }
                 // A joined file lists segments the app holds already: nothing to store.
                 let joined: Vec<&str> = out.joined.iter().map(|j| j.id.as_str()).collect();
                 let blobs: Vec<Blob> = (out.new_files.iter_mut())
@@ -1463,8 +1528,12 @@ impl Node {
     /// [`Self::run_component`] for a run that becomes a log entry (call, tick,
     /// `init`, a compute run's result), which runs inside `Group::propose_led_staged`'s run
     /// step: under the group's proposal lock, not the applied state's read lock (it runs on
-    /// a [`LoggedRun`] taken in the read step), for up to its deadline, off the async
-    /// workers ([`Node::metered`], which adds what it took to `meter`'s app).
+    /// a [`LoggedRun`] taken in the read step).
+    ///
+    /// It is attempted on the async worker under a small cap, since leaving the worker can
+    /// cost more than the run. An attempt that traps, by the cap or by its own fault, is
+    /// discarded and billed to nobody, and the run is made in full, for up to its deadline,
+    /// off the async workers ([`Node::metered`]).
     #[allow(clippy::too_many_arguments)]
     fn run_logged(
         &self,
@@ -1478,6 +1547,30 @@ impl Node {
     ) -> Ran {
         #[cfg(feature = "testing")]
         let _runs = self.probes.logged_runs.fetch_add(1, Ordering::Relaxed);
+        let (bundle, method) = (&prepared.hash, &invocation.method);
+        if self.engines.may_attempt(bundle, method) {
+            let (ran, run) = crate::usage::measure(|| {
+                self.run_component(
+                    prepared,
+                    app_id,
+                    (Arc::clone(&state.0), Arc::clone(&state.1)),
+                    applied,
+                    invocation.clone(),
+                    RunExtras {
+                        attempt: true,
+                        ..extras.clone()
+                    },
+                )
+            });
+            let finished = ran.outcome.status != Status::Trap;
+            self.engines.attempted(bundle, method, finished);
+            #[cfg(feature = "testing")]
+            self.note_attempt(finished, extras.ahead.is_some());
+            if finished {
+                self.count_run(meter, invocation.kind, run, ran.outcome.peak_memory);
+                return ran;
+            }
+        }
         self.metered(
             meter,
             invocation.kind,
@@ -2058,6 +2151,7 @@ impl Node {
                                 read_set: false,
                                 body: None,
                                 received: Vec::new(),
+                                attempt: false,
                             },
                         );
                         let outcome = ran.outcome;
@@ -2425,6 +2519,7 @@ impl Node {
                                     .filter(|b| !b.known || req.delivery.is_some())
                                     .cloned()
                                     .collect(),
+                                attempt: false,
                             },
                         );
                         ran_for = Some(started.elapsed());
@@ -3438,6 +3533,7 @@ impl Node {
                         read_set: record,
                         body: None,
                         received: Vec::new(),
+                        attempt: false,
                     },
                 )
             })
@@ -4787,6 +4883,8 @@ struct RunExtras {
     body: Option<CallBody>,
     /// The refs a delivered xcall carries (`CallRequest::refs`): `bytes.received` here.
     received: Vec<CallBody>,
+    /// An attempt on the async worker, under the `ATTEMPT_*` caps ([`Node::run_logged`]).
+    attempt: bool,
 }
 
 /// How long a call, timer or delivery waits for one outbound response: within the

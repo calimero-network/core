@@ -2,7 +2,7 @@
 //! refused arguments, stdout past a full log; and the search interface's stub.
 
 use std::collections::BTreeMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use calimero_app_host::{
     stored_key, Budget, Engine, HostCore, InvocationKind, Outcome, Status, TrapKind,
@@ -175,4 +175,41 @@ fn stdout_costs_fuel_after_the_log_is_full() {
         count(&out),
         out.usage.fuel
     );
+}
+
+/// An attempt ends at its first host call once its time is up, and before a stream call, which
+/// waits on the runtime; a light one within its time ends as the run in full does.
+#[test]
+fn an_attempt_ends_at_a_late_or_a_waiting_host_call() {
+    let fx = Fixture::new();
+    let app = fx.prepare("host_work");
+    let run = |kind, method: &str, until: Option<Instant>| {
+        let host = host_work(kind, method, 1);
+        let host = match until {
+            Some(until) => host.with_attempt(until),
+            None => host,
+        };
+        fx.engine.invoke(&app, host, heavy())
+    };
+    let far = Instant::now() + Duration::from_secs(60);
+
+    assert_trap(
+        &run(InvocationKind::View, "reads", Some(Instant::now())),
+        TrapKind::HostDenied,
+    );
+    let (light, full) = (
+        run(InvocationKind::View, "reads", Some(far)),
+        run(InvocationKind::View, "reads", None),
+    );
+    assert_ok(&light);
+    assert_eq!(
+        (count(&light), light.usage.fuel),
+        (count(&full), full.usage.fuel)
+    );
+
+    assert_trap(
+        &run(InvocationKind::Call, "shout", Some(far)),
+        TrapKind::HostDenied,
+    );
+    assert_ok(&run(InvocationKind::Call, "shout", None));
 }

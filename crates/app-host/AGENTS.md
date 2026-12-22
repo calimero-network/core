@@ -205,6 +205,10 @@ The core adds to what the run owes; the engine takes it with `take_host_fuel()` 
 
 `HostCore::with_deadline(Instant)` (the node passes `now + budget.wall_clock`, the same instant it hands its waiting hosts). Every host call that may block (`http_send`, `xcall_call`, `xcall_view`, `xcall_batch`, `action_view`, `action_call`, all through `blocking`) is refused `HostDenied(WALL_CLOCK_EXCEEDED)` once the deadline has passed and answers the same when it returns past it; `finish` then answers `Trap(Timeout, WALL_CLOCK_EXCEEDED)` whatever status the engine reports, the outcome an overrun in the guest's own code gets, and keeps no diff, events or exchange of it. No deadline set: hosts wait as long as they do. `WALL_CLOCK_EXCEEDED` lives here (the engine re-exports it). Test: `a_host_call_past_the_runs_deadline_ends_it_timed_out`.
 
+### An attempt
+
+`HostCore::with_attempt(until)` makes a run an attempt its embedder discards on any trap and makes again in full ([Runs leave the async workers](https://calimero-network.github.io/core/protocol/write-path/#runs-leave-the-async-workers)). `begin_call`, which the engine asks before every charged host call, is `HostDenied` from `until` on. `begin_heavy_call` is `HostDenied` in any attempt: a host call that may wait, has an effect outside the run or costs much more than its fuel asks it before its provider hears of it (everything through `blocking`, `files_create*`, `files_join`, `bytes_open`; the engine's stream calls, pollables and large random requests). Tests: `an_attempt_ends_before_a_call_that_waits_reaches_its_host`, `an_attempt_calls_no_other_app`, `an_attempt_opens_makes_and_joins_no_file`.
+
 ### Blob references
 
 - `storage_put` refuses (`HostDenied("unknown blob")`) a value holding a `BlobRef` (CBOR tag `BLOB_REF_TAG` = 0xCA1B around 32 bytes, found by `blob_refs`) to a file the app does not hold; the node counts the references at apply.

@@ -12,13 +12,25 @@
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use calimero_app_engine_wasmtime::{CacheSweep, WasmtimeEngine};
 use calimero_app_host::{Engine as _, Prepared};
 
 use super::component::BAD_BUNDLE;
 use crate::error::ApiError;
+
+/// The most runs of a method in a row that go straight off the async workers.
+const MAX_SKIPPED_ATTEMPTS: u32 = 1024;
+
+/// A method whose latest attempts on an async worker were cut.
+#[derive(Default)]
+struct Cuts {
+    /// How many runs its latest cut sent off the workers; the next cut sends twice as many.
+    sent: u32,
+    /// How many of those are still to come.
+    left: u32,
+}
 
 /// The engines and what is prepared on them.
 pub(crate) struct Engines {
@@ -34,6 +46,8 @@ pub(crate) struct Engines {
     /// One lock per bundle being prepared, so concurrent first uses wait for one
     /// prepare instead of each compiling it.
     preparing: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Per prepared bundle and method, the attempts cut lately ([`Self::may_attempt`]).
+    cuts: Mutex<HashMap<String, HashMap<String, Cuts>>>,
     /// How many times this node ran the engine's `prepare` (feature `testing`).
     #[cfg(feature = "testing")]
     prepares: std::sync::atomic::AtomicU64,
@@ -46,6 +60,7 @@ impl Engines {
             compute,
             prepared: Mutex::new(HashMap::new()),
             preparing: Mutex::new(HashMap::new()),
+            cuts: Mutex::default(),
             #[cfg(feature = "testing")]
             prepares: std::sync::atomic::AtomicU64::new(0),
         }
@@ -124,7 +139,47 @@ impl Engines {
         if let Ok(mut m) = self.prepared.lock() {
             m.retain(|hash, _| live.contains(hash));
             let _prev = m.insert(bundle.to_owned(), prepared);
+            self.cuts().retain(|hash, _| m.contains_key(hash));
         }
+    }
+
+    /// Whether this run of `method` is attempted on the async worker, or goes straight off it
+    /// because its latest attempt was cut. Each cut in a row doubles how many runs go
+    /// straight off, up to [`MAX_SKIPPED_ATTEMPTS`]; then one is attempted again.
+    pub(super) fn may_attempt(&self, bundle: &str, method: &str) -> bool {
+        let mut cuts = self.cuts();
+        let Some(cut) = cuts.get_mut(bundle).and_then(|m| m.get_mut(method)) else {
+            return true;
+        };
+        let skipped = cut.left > 0;
+        cut.left = cut.left.saturating_sub(1);
+        !skipped
+    }
+
+    /// Note how an attempt ended: one that finished clears its method's cuts. Kept only for
+    /// a prepared bundle, by methods of its ABI, so the ABI bounds what is remembered.
+    pub(super) fn attempted(&self, bundle: &str, method: &str, finished: bool) {
+        if finished {
+            if let Some(methods) = self.cuts().get_mut(bundle) {
+                let _cleared = methods.remove(method);
+            }
+            return;
+        }
+        let Ok(prepared) = self.prepared.lock() else {
+            return;
+        };
+        if prepared.contains_key(bundle) {
+            let mut cuts = self.cuts();
+            let methods = cuts.entry(bundle.to_owned()).or_default();
+            let cut = methods.entry(method.to_owned()).or_default();
+            cut.sent = cut.sent.saturating_mul(2).clamp(1, MAX_SKIPPED_ATTEMPTS);
+            cut.left = cut.sent;
+        }
+    }
+
+    /// Taken after `prepared` when both are held.
+    fn cuts(&self) -> MutexGuard<'_, HashMap<String, HashMap<String, Cuts>>> {
+        self.cuts.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Run the app engine's `prepare` on `component` (validation, ABI, compilation),
@@ -164,5 +219,64 @@ impl Engines {
     #[cfg(feature = "testing")]
     pub(super) fn prepares(&self) -> u64 {
         self.prepares.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn engines() -> (Engines, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let app = WasmtimeEngine::new(dir.path().join("components"), &[1; 32]).unwrap();
+        let compute = WasmtimeEngine::for_compute().unwrap();
+        (Engines::new(Arc::new(app), Arc::new(compute)), dir)
+    }
+
+    fn keep(engines: &Engines, bundle: &str, live: &[&str]) {
+        let prepared = Prepared {
+            hash: bundle.to_owned(),
+            abi: Default::default(),
+            inner: Arc::new(()),
+        };
+        let live = live.iter().map(|b| (*b).to_owned()).collect();
+        engines.keep(bundle, prepared, &live);
+    }
+
+    /// How many runs of `heavy` in a row go straight off the workers.
+    fn skipped(engines: &Engines) -> u32 {
+        let mut n = 0;
+        while !engines.may_attempt("b", "heavy") {
+            n += 1;
+        }
+        n
+    }
+
+    #[test]
+    fn each_cut_in_a_row_doubles_the_runs_sent_off_and_a_finished_attempt_clears_them() {
+        let (engines, _dir) = engines();
+        keep(&engines, "b", &["b"]);
+        assert_eq!(skipped(&engines), 0, "a method starts with an attempt");
+        for expected in [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 1024] {
+            engines.attempted("b", "heavy", false);
+            assert!(engines.may_attempt("b", "light"), "only the method cut");
+            assert_eq!(skipped(&engines), expected);
+        }
+        engines.attempted("b", "heavy", true);
+        assert_eq!(skipped(&engines), 0);
+        engines.attempted("b", "heavy", false);
+        assert_eq!(skipped(&engines), 1, "counted afresh");
+    }
+
+    #[test]
+    fn cuts_are_kept_for_a_prepared_bundle_only_and_go_with_it() {
+        let (engines, _dir) = engines();
+        engines.attempted("b", "heavy", false);
+        assert!(engines.cuts().is_empty(), "not a prepared bundle");
+        keep(&engines, "b", &["b"]);
+        engines.attempted("b", "heavy", false);
+        assert_eq!(engines.cuts().len(), 1);
+        keep(&engines, "next", &["next"]);
+        assert!(engines.cuts().is_empty());
     }
 }

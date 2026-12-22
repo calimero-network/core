@@ -307,11 +307,25 @@ app's calls then follow the leader as above. Test:
 
 ### Runs leave the async workers
 
-Code: `node::off_workers`.
+Code: `node::off_workers`, `Node::run_logged`, `Engines::may_attempt`, `HostCore::with_attempt`.
 
 A logged WASM run (call, timer tick, init, a compute run's result method) happens inside the group's
 proposal lock, so it cannot move to `spawn_blocking`; it goes through `block_in_place`, which hands
 the worker's other tasks (Raft heartbeats, the system group, HTTP) to another worker meanwhile.
+
+That hand-off can cost more than a short run when processors are scarce, so a run is first attempted on the worker under a small cap: 10 million fuel (about 1 ms of guest code), no host call begun after 1 ms, and a 20 ms clock on guest code that spends little fuel.
+The attempt also ends at any host call that waits, reaches outside the run, or costs much more than its fuel: outbound requests, synchronous xcalls, opening, making or joining a file, stream reads and writes (printing included), waiting on a pollable, and more than 64 KiB of random bytes at once.
+It ends before the call does anything, so running again never repeats an outside effect.
+
+An attempt that finishes, or that the app ends with its own error, is the run.
+One that traps for any reason is discarded, with its diff, events and log lines, and the run is made again in full off the workers, so a caller never sees the cap.
+The discarded attempt is not added to the app's usage; `calimero_wasm_run_phase_seconds` does count it.
+
+A method whose attempt was cut goes straight off the workers for its next run; each further cut in a row doubles that number, up to 1,024, and then one run is attempted again.
+An attempt that finishes clears the count.
+Each node keeps it in memory, by bundle and method, and drops it with the prepared bundle.
+
+One light host call that began in time is not interrupted, so an attempt can hold its worker past 1 ms by the length of that call (a 4 MiB range batch, for example).
 
 ### Logged runs hold no read lock
 

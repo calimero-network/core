@@ -160,6 +160,10 @@ that implements it. A module's own detail is in its `//!` doc. Read
   replays the same on every replica.
 - **Runs leave the async workers.** A WASM run inside a group's proposal lock goes through
   `node::off_workers` (`block_in_place`), so Raft heartbeats and HTTP keep their workers.
+  `Node::run_logged` first attempts it on the worker under the `ATTEMPT_*` caps; an attempt that
+  traps is discarded and the run made in full off the workers, and a method cut lately skips the
+  attempt (`Engines::may_attempt`). A host call that waits or has an outside effect must call
+  `HostCore::begin_heavy_call` first. Regressions: `tests/it/component_cluster/attempts.rs`.
 - **Logged runs hold no read lock.** `Group::propose_led_staged` reads the applied state, drops
   the lock, then runs the guest; an entry that commits meanwhile makes the run a `conflict`.
 - **Calls overlap their commits.** A call builds through `Group::propose_pipelined` on a fork of the app's machine (`AppMachine::fork`)
@@ -295,7 +299,8 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
 6. **Identity from proofs.** A caller is who its credential or signature says, never a field.
 7. **Bound every input.** Each input from outside has a named limit constant, checked before the
    costly work.
-8. **Nothing slow on the async workers.** WASM runs go through `off_workers`, store writes
+8. **Nothing slow on the async workers.** WASM runs go through `off_workers` (past a logged
+   run's capped attempt), store writes
    through `Disk`, quotes and compiles through their bounded pools (`attest::Quoter`,
    `compile::Compiler`).
 9. **No user data at `info` and above.** Log what the node names; use `log_safe` for errors.

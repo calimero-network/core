@@ -437,7 +437,7 @@ Code: `component::ComponentState`.
 
 ### Calls
 
-`Node::call_component` runs inside `Group::propose_led`, off the async workers (`node::off_workers`, which every run uses).
+`Node::call_component` runs inside `Group::propose_led`: attempted on the async worker under a small cap, else off it ([Runs leave the async workers](/protocol/write-path/#runs-leave-the-async-workers)).
 `base_index` is the app's last entry (`AppState::last_index`), and answers carry the node's receipt.
 
 ### ABI gate

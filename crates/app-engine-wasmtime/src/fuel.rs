@@ -19,6 +19,7 @@ use wasmtime::{StoreContextMut, Trap};
 use wasmtime_wasi::p2::bindings::sync::io::streams;
 use wasmtime_wasi::p2::{DynInputStream, DynOutputStream, StreamResult};
 
+use crate::errors::denied;
 use crate::store::StoreData;
 use crate::World;
 
@@ -33,6 +34,12 @@ pub(crate) fn pay(store: &mut Ctx<'_>, fuel: u64) -> wasmtime::Result<()> {
         return Err(wasmtime::Error::new(Trap::OutOfFuel));
     }
     store.set_fuel(left - fuel)
+}
+
+/// Starts a host call: refused once an attempt's time is up, then the base fuel.
+pub(crate) fn begin(store: &mut Ctx<'_>) -> wasmtime::Result<()> {
+    store.data().host.begin_call().map_err(denied)?;
+    pay(store, FUEL_HOST_CALL)
 }
 
 /// Pays what the host core says the run's calls owe.
@@ -53,7 +60,7 @@ macro_rules! charged {
         $inst.func_wrap(
             $name,
             |mut store: ::wasmtime::StoreContextMut<'_, $crate::store::StoreData>, ($($a,)*): ($($t,)*)| -> ::wasmtime::Result<()> {
-                $crate::fuel::pay(&mut store, ::calimero_app_host::FUEL_HOST_CALL)?;
+                $crate::fuel::begin(&mut store)?;
                 let out = {
                     let $d = store.data_mut();
                     $body
@@ -67,7 +74,7 @@ macro_rules! charged {
         $inst.func_wrap(
             $name,
             |mut store: ::wasmtime::StoreContextMut<'_, $crate::store::StoreData>, ($($a,)*): ($($t,)*)| {
-                $crate::fuel::pay(&mut store, ::calimero_app_host::FUEL_HOST_CALL)?;
+                $crate::fuel::begin(&mut store)?;
                 let out = {
                     let $d = store.data_mut();
                     $body
@@ -202,6 +209,8 @@ fn write<T>(
     bytes_fuel: u64,
     call: impl FnOnce(&mut ResourceTable) -> StreamResult<T>,
 ) -> StreamAnswer<T> {
+    // Its blocking forms wait on the runtime, which an async worker refuses with a panic.
+    store.data().host.begin_heavy_call().map_err(denied)?;
     pay(store, FUEL_HOST_CALL.saturating_add(bytes_fuel))?;
     let table = &mut store.data_mut().table;
     let result = call(table);
@@ -213,6 +222,7 @@ fn read(
     store: &mut Ctx<'_>,
     call: impl FnOnce(&mut ResourceTable) -> StreamResult<Vec<u8>>,
 ) -> StreamAnswer<Vec<u8>> {
+    store.data().host.begin_heavy_call().map_err(denied)?;
     pay(store, FUEL_HOST_CALL)?;
     let result = call(&mut store.data_mut().table);
     pay(

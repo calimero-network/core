@@ -6321,9 +6321,20 @@ impl Node {
         peak: impl FnOnce(&R) -> Option<u64>,
     ) -> R {
         let (out, run) = off_workers(|| crate::usage::measure(f));
-        self.usage.ran(meter, run, peak(&out));
-        crate::metrics::wasm_run(kind, run.wall);
+        self.count_run(meter, kind, run, peak(&out));
         out
+    }
+
+    /// Adds one finished WASM run to `meter`'s app and to the metrics ([`Self::metered`]).
+    pub(crate) fn count_run(
+        &self,
+        meter: &Meter,
+        kind: calimero_app_host::InvocationKind,
+        run: crate::usage::Run,
+        peak: Option<u64>,
+    ) {
+        self.usage.ran(meter, run, peak);
+        crate::metrics::wasm_run(kind, run.wall);
     }
 
     /// Sample the state and blob bytes of every app hosted here
