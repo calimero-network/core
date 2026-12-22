@@ -29,7 +29,7 @@ tracing.workspace = true
 calimero-log = { workspace = true, features = ["testing"] }
 criterion.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 
 [features]
 # `Engine::lose_unsynced_writes`: a deterministic crash before the commit index

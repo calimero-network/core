@@ -68,17 +68,41 @@ impl Pending {
     /// Seal the file, or wait for the one being sealed; the group then serves it. Given up on
     /// while it waits its turn, it seals nothing; once begun, a seal runs to its end.
     pub(crate) async fn seal(self) -> eyre::Result<()> {
-        let turn = Arc::clone(&self.state.flags.sealing).lock_owned().await;
-        let there = served(&self.state.db, self.state.group)?;
-        if there.is_some_and(|(r, f)| f.is_some() && r.meta.last_log_id >= self.through) {
+        let flags = Arc::clone(&self.state.flags);
+        let (turn, place) = loop {
+            eyre::ensure!(!self.waits_to_retry(), "the last seal failed just now");
+            let place = Arc::clone(&self.state.db.seals).acquire_owned().await?;
+            if let Ok(turn) = Arc::clone(&flags.sealing).try_lock_owned() {
+                break (turn, place);
+            }
+            // Never one while waiting for the other: a build of this group needs the turn, and
+            // other groups the place.
+            drop(place);
+            drop(flags.sealing.lock().await);
+            if self.is_sealed()? {
+                return Ok(());
+            }
+        };
+        if self.is_sealed()? {
             return Ok(());
         }
-        let place = Arc::clone(&self.state.db.seals).acquire_owned().await?;
         tokio::task::spawn_blocking(move || {
             let _held = (turn, place);
-            (self.build)()
+            let sealed = (self.build)();
+            flags.seal_retry.note(sealed.is_err());
+            sealed
         })
         .await?
+    }
+
+    /// Whether a seal of the group failed so lately that none is tried yet.
+    pub(crate) fn waits_to_retry(&self) -> bool {
+        self.state.flags.seal_retry.waits()
+    }
+
+    fn is_sealed(&self) -> eyre::Result<bool> {
+        let there = served(&self.state.db, self.state.group)?;
+        Ok(there.is_some_and(|(r, f)| f.is_some() && r.meta.last_log_id >= self.through))
     }
 }
 
