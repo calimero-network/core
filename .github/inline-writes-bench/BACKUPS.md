@@ -11,7 +11,8 @@ Measured in every run:
 
 - the first round of backups of every app and the round after it with nothing changed: time, CPU and disk reads of the three nodes;
 - 16 writers on one app with no backup asked for, then with a round of changed apps every 20 s: writes per second, p99, node CPU per write;
-- the time a new node takes to found the cluster again from those backups.
+- the time a new node takes to found the cluster again from those backups, until its system state names every app.
+  Each app is then restored by the operator's own signed call, which is not measured here.
 
 A node also backs up by itself every 60 s, on both sides, as in production.
 

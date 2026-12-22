@@ -122,7 +122,15 @@ def write_load(c, leader, app, name, figures, beside=None):
     return r["errors"]
 
 
-def found(c, side, figures):
+def founded_apps(c):
+    """How many apps the system state of the founder holds: none until it is founded."""
+    try:
+        return c.ops_status(1)["apps"]
+    except Exception:
+        return 0
+
+
+def found(c, side, figures, apps):
     """Founds the cluster again, on new disks, from every node's backups."""
     work = Path(tempfile.mkdtemp(prefix="founded-", dir=c.workdir))
     store = work / "store"
@@ -134,9 +142,9 @@ def found(c, side, figures):
     drop_caches()
     t = time.monotonic()
     new.start_node(1, wait=False)
-    while not (new.health(1) or {}).get("systemLeader"):
-        assert new.procs[1].poll() is None, (work / "node1.log").read_text()[-3000:]
-        assert time.monotonic() - t < 300, "the cluster was not founded"
+    while founded_apps(new) != apps:
+        if new.procs[1].poll() is not None or time.monotonic() - t > 300:
+            raise SystemExit("the cluster was not founded: " + (work / "node1.log").read_text()[-3000:])
         time.sleep(0.01)
     figures["found the cluster: seconds"] = time.monotonic() - t
     figures["found the cluster: CPU s"] = new.used()[0]
@@ -182,7 +190,7 @@ def one_run(c, apps, side):
 
     errors += write_load(c, leader, apps[0], "16 writers beside backups", figures, change_and_back_up)
     figures["round beside writers: seconds"] = sum(rounds) / len(rounds)
-    found(c, side, figures)
+    found(c, side, figures, len(apps))
     assert written >= len(apps), f"{written} backups of {len(apps)} apps"
     return {"sysReadLeaseMs": 50, "figures": figures, "errors": errors, "written": written}
 
