@@ -211,7 +211,6 @@
   }
   function render(m) {
     model = m;
-    document.querySelectorAll(".host").forEach(function (h) { h.textContent = location.host; });
     var app = m.app || {};
     var name = app.name || app.package;
     $("who-name").textContent = name;
@@ -247,7 +246,6 @@
     .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.message || r.status); return j; }); })
     .then(function (m) { render(m); if (!gated()) return begin(); })
     .catch(function (e) {
-      document.querySelectorAll(".host").forEach(function (h) { h.textContent = location.host; });
       if (!model) $("headline").textContent = "Nothing to do here";
       $("status").textContent = failure(e);
     });
