@@ -1,5 +1,6 @@
 """Snapshots across releases: a follower on one release, down while its app's log is cut, comes
-back and is sent a snapshot by a leader on the other, in both directions.
+back and is sent a snapshot by a leader on the other, in both directions. In between, a node on
+this tree that has cut its log goes back to the release.
 
 `upgrade_path.py` rolls whole nodes and never puts an old one behind a new leader's log cut, so
 nothing there says whether a snapshot crossed. Here the returning node takes none of its own
@@ -75,13 +76,32 @@ def snapshot_crosses(fleet, owner, wasm, replicas, behind, writes):
     fleet.start_node(behind)
     wait(f"node {behind} has caught up", lambda: fleet.app_status(behind, app)["applied"] >= last)
     at = fleet.snapshot_index(behind, group)
-    sides = {i: "this tree" if i in NEW else "the release" for i in (leader, behind)}
+    sides = {i: "the release" if fleet.binaries[i] == fleet.binaries[2] else "this tree" for i in (leader, behind)}
     print(f"   node {behind} ({sides[behind]}) had {had}, caught up to {last} from node {leader} "
           f"({sides[leader]}); its snapshot is at {at}", flush=True)
     assert at > had, f"no snapshot was sent to node {behind}: its own is at {at}, it had applied {had}"
     # Read on the node itself: its own copy, not a relayed answer.
     got = owner.view(app, "get", {"key": "first"}, node=behind, stale=True)
     assert got["result"] == "kept", f"what the snapshot carried: {got}"
+    return app, group, leader, last
+
+
+def rolls_back(fleet, owner, app, group, leader, last, binary):
+    """A follower on this tree has cut its log and holds no snapshot file: the release starts on
+    its data, makes its own snapshot and goes on."""
+    node = next(i for i in NEW if i != leader)
+    files = lambda: list((fleet.dir(node) / "snapshots").glob(f"g{group}-*.snap"))  # noqa: E731
+    wait(f"node {node} applied it all and keeps no file", lambda: not files() and
+         fleet.app_status(node, app)["applied"] >= last and fleet.snapshot_index(node, group) > WRITES / 2)
+    at = fleet.snapshot_index(node, group)
+    fleet.none_of_its_own = fleet.none_of_its_own | {node}
+    fleet.restart(node, binary)
+    wait(f"the release on node {node}'s data", lambda: files() and fleet.app_status(node, app)["applied"] >= last)
+    got = owner.view(app, "get", {"key": "first"}, node=node, stale=True)
+    assert got["result"] == "kept", f"after the rollback: {got}"
+    after = owner.call(app, "set", {"key": "after", "value": "rollback"}, node=leader)["index"]
+    wait(f"node {node} goes on applying", lambda: fleet.app_status(node, app)["applied"] >= after)
+    print(f"   node {node} had its snapshot at {at} and no file; the release made {files()[0].name}", flush=True)
 
 
 def main():
@@ -108,12 +128,15 @@ def main():
         for i in NEW:
             fleet.join(i, str(Path(args.to_merod).resolve()), TO_RELEASE)
         print("== a leader on this tree, a follower on the release", flush=True)
-        snapshot_crosses(fleet, owner, wd / "kv.wasm", [1, 4, 5], 1, args.writes)
+        done = snapshot_crosses(fleet, owner, wd / "kv.wasm", [1, 4, 5], 1, args.writes)
+        print("== a node goes back to the release after it cut its log", flush=True)
+        rolls_back(fleet, owner, *done, str(frm / "merod"))
         print("== a leader on the release, a follower on this tree", flush=True)
-        snapshot_crosses(fleet, owner, wd / "kv.wasm", [2, 3, 4], 4, args.writes)
+        behind = next(i for i in NEW if fleet.binaries[i] != str(frm / "merod"))
+        snapshot_crosses(fleet, owner, wd / "kv.wasm", [2, 3, behind], behind, args.writes)
     finally:
         fleet.stop()
-    print(f"DONE both directions in {time.time() - began:.0f}s")
+    print(f"DONE in {time.time() - began:.0f}s")
     shutil.rmtree(wd, ignore_errors=True)
 
 
