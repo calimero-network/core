@@ -50,6 +50,11 @@ jobs:
             "$RUNNER_TEMP/bin/base/meroctl" app build apps/fixture-kv --out "$RUNNER_TEMP/kv.wasm"
             "$RUNNER_TEMP/bin/base/meroctl" app pack --wasm "$RUNNER_TEMP/kv.wasm" --package com.calimero.kv-store \
               --app-version 1.0.0 --out "$RUNNER_TEMP/bin/base/kv.mpk"
+            mkdir -p crates/node/examples
+            cp "$GITHUB_WORKSPACE/.github/inline-writes-bench/records.rs" crates/node/examples/
+            cp "$GITHUB_WORKSPACE/.github/inline-writes-bench/"{realistic.rs,english.txt} crates/node/benches/
+            cargo build --release -p calimero-node --example records --message-format=json-render-diagnostics > "$RUNNER_TEMP/records.json"
+            cp "$(jq -r 'select(.executable and .target.name == "records") | .executable' "$RUNNER_TEMP/records.json")" "$RUNNER_TEMP/bin/base/"
           fi
 
       - name: Upload it
@@ -59,15 +64,19 @@ jobs:
           path: ${{ runner.temp }}/bin/
           retention-days: 3
 
-  first-count:
-    name: First count, machine ${{ matrix.machine }}
+  catch-up:
+    name: Catch-up ${{ matrix.mb }} MB, ${{ matrix.pr == 'base' && 'base against itself' || format('machine {0}', matrix.machine) }}
     needs: merod
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
+        mb: [100, 1000]
         machine: [1, 2, 3]
+        pr: [pr]
+        include:
+          - { mb: 100, machine: 0, pr: base }
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -81,20 +90,22 @@ jobs:
           merge-multiple: true
           path: ${{ runner.temp }}/bin
 
-      - name: Fill a store, then start it on each side
+      - name: Bring a follower back, five pairs
         run: |
           set -euo pipefail
-          chmod +x "$RUNNER_TEMP"/bin/*/mero*
+          chmod +x "$RUNNER_TEMP"/bin/*/*
           df -h /
-          python3 .github/inline-writes-bench/first_count.py "$RUNNER_TEMP/bin/base/merod" "$RUNNER_TEMP/bin/pr/merod" \
-            "$RUNNER_TEMP/bin/base/meroctl" "$RUNNER_TEMP/bin/base/kv.mpk" 3 first-count.json | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 .github/inline-writes-bench/catch_up.py "$RUNNER_TEMP/bin/base/merod" "$RUNNER_TEMP/bin/${{ matrix.pr }}/merod" \
+            "$RUNNER_TEMP/bin/base/meroctl" "$RUNNER_TEMP/bin/base/kv.mpk" "$RUNNER_TEMP/bin/base/records" ${{ matrix.mb }} catch-up \
+            | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload the logs
+      - name: Upload the reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: first-count-machine-${{ matrix.machine }}
+          name: catch-up-${{ matrix.mb }}-${{ matrix.pr }}-${{ matrix.machine }}
           path: |
-            first-count.json
-            first-count/*.log
+            catch-up/catch-up.json
+            catch-up/*/node*.log
+          if-no-files-found: ignore
           retention-days: 30
