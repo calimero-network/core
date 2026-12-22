@@ -447,6 +447,24 @@ fn two_firmware_pairs_admit_either_and_refuse_a_mixed_pair() {
 }
 
 #[test]
+fn firmware_pairs_compare_case_insensitively() {
+    let mut policy = policy();
+    let upper = MRTD_OK.to_uppercase();
+    assert_ne!(upper, MRTD_OK);
+    policy.allowed_firmware = vec![pair(&upper, "R0")];
+    assert_eq!(result_with("UpToDate").policy_valid(&policy), Ok(()));
+
+    // A listed MRTD in another case still reports RTMR0 as the mismatch.
+    policy.allowed_firmware = vec![pair(&upper, "x0")];
+    assert_eq!(
+        result_with("UpToDate").policy_valid(&policy),
+        Err(PolicyRejection::MeasurementMismatch {
+            register: MeasurementRegister::Rtmr0
+        })
+    );
+}
+
+#[test]
 fn legacy_lists_are_ignored_when_firmware_pairs_are_present() {
     let mut policy = policy();
     policy.allowed_rtmr0 = vec!["r0".to_owned()];

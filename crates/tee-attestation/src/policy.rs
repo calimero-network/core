@@ -379,9 +379,9 @@ impl VerificationResult {
     ///    [`PolicyRejection::TcbEvaluationDataTooOld`] too.
     /// 3. **Measurements**: with `allowed_firmware`, MRTD and RTMR0 must be one
     ///    listed pair. Without it, MRTD must match a non-empty `allowed_mrtd`
-    ///    (else [`PolicyRejection::EmptyMrtdAllowlist`]), and RTMR0 must match
-    ///    a non-empty `allowed_rtmr0`. RTMR1-3 each need a non-empty allowlist
-    ///    (else [`PolicyRejection::EmptyImageAllowlist`]).
+    ///    (else [`PolicyRejection::EmptyMrtdAllowlist`]), and RTMR0 is checked
+    ///    only when `allowed_rtmr0` is non-empty. RTMR1-3 each need a non-empty
+    ///    allowlist (else [`PolicyRejection::EmptyImageAllowlist`]).
     ///
     /// A missing `tcb_status` (`None`, which `verify_attestation` only produces
     /// when the crypto verification failed) is treated as not allowed.
@@ -460,12 +460,14 @@ impl VerificationResult {
 
         if paired {
             let body = &self.quote.body;
-            let admitted = policy
-                .allowed_firmware
-                .iter()
-                .any(|(mrtd, rtmr0)| *mrtd == body.mrtd && *rtmr0 == body.rtmr0);
+            let admitted = policy.allowed_firmware.iter().any(|(mrtd, rtmr0)| {
+                mrtd.eq_ignore_ascii_case(&body.mrtd) && rtmr0.eq_ignore_ascii_case(&body.rtmr0)
+            });
             if !admitted {
-                let mrtd_listed = policy.allowed_firmware.iter().any(|(m, _)| *m == body.mrtd);
+                let mrtd_listed = policy
+                    .allowed_firmware
+                    .iter()
+                    .any(|(m, _)| m.eq_ignore_ascii_case(&body.mrtd));
                 let register = if mrtd_listed {
                     MeasurementRegister::Rtmr0
                 } else {
