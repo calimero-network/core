@@ -27,7 +27,7 @@ keep_crash() { # SIDE NAME CODE
   gdb -batch -ex 'p $_siginfo' -ex 'info registers' -ex 'x/6i $pc' -ex 'bt 60' -ex 'info threads' \
     -ex 'thread apply all bt 30' "$bin/bench-$1" "$core" >"$dir/stacks.txt" 2>&1 || echo "gdb failed on $2"
   zstd -q -T0 --rm "$core" -o "$dir/core.zst"
-  grep -m1 -A15 '^#0' "$dir/stacks.txt" || echo "no stack in $dir/stacks.txt"
+  grep -m16 '^#' "$dir/stacks.txt" || echo "no stack in $dir/stacks.txt"
 }
 run() { # SIDE REPORT ARGS...
   local side=$1 report=$2 code=0
