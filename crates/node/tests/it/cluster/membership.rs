@@ -109,7 +109,8 @@ async fn a_node_added_to_a_running_cluster_hosts_replicas() {
 /// written to and read all through the raise, and every new replica holds what it wrote.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_app_stays_on_one_replica_until_the_operator_raises_it() {
-    let c = Cluster::start(3).await;
+    // Dense: the raise names the nodes, and must include the one the app is on.
+    let c = Cluster::start_dense(3).await;
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
     let ops = |i: usize| {
         let client = c.client(i);
