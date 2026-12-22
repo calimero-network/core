@@ -789,6 +789,7 @@ pub struct Node {
     ticking: Mutex<HashSet<GroupId>>,
     /// When this node last asked each app it leads whether a sweep is due (app clock).
     swept: Mutex<HashMap<GroupId, u64>>,
+    backups_checked: crate::backup::Checked,
     /// What each peer's replicas last said its apps used today, for the fuel cap
     /// (`component::USAGE_REFRESH`).
     peer_usage: Mutex<component::PeerUsage>,
@@ -1150,8 +1151,16 @@ fn forwarded_view_error(e: eyre::Report) -> ApiError {
 /// How long a forwarded call or read waits for the leader before retrying.
 pub const FORWARD_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a backup, an export or a restore point waits for a sealed file of a group's state:
-/// far past what sealing the largest one takes.
-const SNAPSHOT_SEAL_WAIT: Duration = Duration::from_secs(600);
+/// this, and the time the state takes at [`SEAL_BYTES_PER_SEC`], well under what a disk does.
+const SEAL_WAIT: Duration = Duration::from_secs(60);
+const SEAL_BYTES_PER_SEC: u64 = 20 * 1024 * 1024;
+const SEAL_WAIT_UNKNOWN: Duration = Duration::from_secs(600); // a state still being counted
+
+fn seal_wait(state_bytes: Option<u64>) -> Duration {
+    state_bytes.map_or(SEAL_WAIT_UNKNOWN, |bytes| {
+        SEAL_WAIT + Duration::from_secs(bytes / SEAL_BYTES_PER_SEC)
+    })
+}
 
 /// How long a node keeps a tenant group it is no longer meant to hold (`Node::meant_to_hold`)
 /// before it drops its copy: long enough that a move of the group's voters, or of an app's
@@ -1493,6 +1502,7 @@ impl Node {
             id_seqs: Mutex::new(HashMap::new()),
             ticking: Mutex::new(HashSet::new()),
             swept: Mutex::new(HashMap::new()),
+            backups_checked: crate::backup::Checked::default(),
             peer_usage: Mutex::default(),
             xcall_retry: Mutex::new(HashMap::new()),
             delivery_retry: Mutex::new(HashMap::new()),
@@ -7219,17 +7229,26 @@ impl Node {
         &self,
         g: &Group<M>,
     ) -> eyre::Result<(u64, String, SnapshotLease)> {
-        g.sealed_snapshot(SNAPSHOT_SEAL_WAIT).await
+        let bytes = self.engine.state_bytes(g.id())?;
+        g.sealed_snapshot(seal_wait(bytes)).await
     }
 
     /// Back up group `g` of `subject` (an app id, or `backup::SYSTEM`) into `dir`, as this node
-    /// has applied it: whether it wrote one (`false`: that snapshot is there already).
+    /// has applied it: whether it wrote one (`false`: a good one of that state is there already).
     async fn back_up_group<M: calimero_log::Machine>(
         &self,
         dir: &std::path::Path,
         subject: &str,
         g: &Group<M>,
     ) -> eyre::Result<bool> {
+        let (key, applied) = (&self.cluster_key, g.applied());
+        let stored = || {
+            self.backups_checked
+                .holds(dir, key, subject, g.id(), applied)
+        };
+        if off_workers(stored) {
+            return Ok(false);
+        }
         let (index, snapshot_id, file) = self.fresh_snapshot(g).await?;
         let manifest = crate::backup::Manifest {
             format: crate::backup::FORMAT,
@@ -7815,5 +7834,18 @@ mod stats_wire_tests {
         });
         let stats: StorageStats = serde_json::from_value::<StatsWire>(new).unwrap().into();
         assert_eq!(stats.hidden_files, 4);
+    }
+}
+
+#[cfg(test)]
+mod seal_wait_tests {
+    use super::*;
+
+    #[test]
+    fn a_small_group_that_hangs_is_given_up_long_before_a_large_one() {
+        let secs = |bytes| seal_wait(bytes).as_secs();
+        assert_eq!(secs(Some(0)), 60);
+        assert_eq!(secs(Some(10 << 30)), 60 + 512);
+        assert_eq!(secs(None), 600);
     }
 }
