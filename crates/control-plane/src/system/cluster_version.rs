@@ -172,7 +172,8 @@ impl Feature {
             Self::ChangeWaits => "1.0.2",
             Self::DeploymentSignUp => "1.0.2",
             Self::UnitJoin => "1.0.2",
-            Self::RingReplayEvents => "1.0.2",
+            // Above 1.0.2, which rc.47 already advertises.
+            Self::RingReplayEvents => "1.0.3",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
@@ -477,14 +478,15 @@ mod tests {
     const V1_1: &str = "1.1.0";
     const V1_2: &str = "1.2.0";
     // The newest cluster version a published release advertises, and the features it knows.
-    const NEWEST_SHIPPED: &str = "1.0.1";
-    const KNOWN_TO_IT: usize = 7;
+    const NEWEST_SHIPPED: &str = "1.0.2";
+    const KNOWN_TO_IT: usize = 16;
+    const BEFORE_1_0_2: &str = "1.0.1"; // refuses the features 1.0.2 brings
 
-    /// `cmd` uses exactly `feature`: refused `409 FEATURE_NOT_ACTIVE` naming it at the newest
-    /// shipped cluster version, and let through at the one this build supports.
+    /// `cmd` uses exactly `feature`: refused `409 FEATURE_NOT_ACTIVE` naming it at the
+    /// cluster version before 1.0.2, and let through at the one this build supports.
     fn assert_gated(cmd: &SystemCmd, feature: Feature) {
         assert_eq!(cmd.features(), vec![feature], "{cmd:?}");
-        let refused = check(Some(NEWEST_SHIPPED), &cmd.features()).unwrap_err();
+        let refused = check(Some(BEFORE_1_0_2), &cmd.features()).unwrap_err();
         assert_eq!(refused.details()["feature"], feature.name());
         assert!(check(Some(supported()), &cmd.features()).is_ok());
     }
@@ -558,7 +560,7 @@ mod tests {
         let named = json!({ "url": "https://gate.example/", "key": "k" });
         for cmd in [gate(Some(named)), gate(None)] {
             assert_eq!(cmd.features(), vec![Feature::DeploymentGates], "{cmd:?}");
-            let refused = check(Some(NEWEST_SHIPPED), &cmd.features()).unwrap_err();
+            let refused = check(Some(BEFORE_1_0_2), &cmd.features()).unwrap_err();
             assert_eq!(refused.details()["feature"], "deploymentGates");
             assert!(check(Some(supported()), &cmd.features()).is_ok());
         }
@@ -608,7 +610,7 @@ mod tests {
         for cmd in [reserve, release, cap] {
             assert_gated(&cmd, Feature::InstanceCaps);
             assert!(matches!(
-                admit(Some(NEWEST_SHIPPED), Some(NEWEST_SHIPPED), &cmd.features()),
+                admit(Some(BEFORE_1_0_2), Some(BEFORE_1_0_2), &cmd.features()),
                 Admission::Refused(_)
             ));
         }
@@ -647,7 +649,7 @@ mod tests {
         for cmd in &gated {
             assert_gated(cmd, Feature::DeploymentSignUp);
             assert!(matches!(
-                admit(Some(NEWEST_SHIPPED), Some(NEWEST_SHIPPED), &cmd.features()),
+                admit(Some(BEFORE_1_0_2), Some(BEFORE_1_0_2), &cmd.features()),
                 Admission::Refused(_)
             ));
         }
@@ -885,8 +887,7 @@ mod tests {
     /// must need more, or a node of that release passes the gate and stops on an entry it cannot decode.
     #[test]
     fn features_outside_the_shipped_list_need_more_than_it_advertises() {
-        const SHIPPED_ADVERTISES: &str = "1.0.1";
-        const SHIPPED: [&str; 7] = [
+        const SHIPPED: [&str; 16] = [
             "clusterVersion",
             "foundingUntilVoters",
             "operatorSecretLimits",
@@ -894,15 +895,24 @@ mod tests {
             "deploymentGrants",
             "callEgressRows",
             "pageKeyRetention",
+            "packageHandover",
+            "lineageMove",
+            "declaredXcalls",
+            "deploymentQuotaPayer",
+            "deploymentGates",
+            "instanceCaps",
+            "changeWaits",
+            "deploymentSignUp",
+            "unitJoin",
         ];
         for &f in FEATURES.iter().filter(|f| !SHIPPED.contains(&f.name())) {
             assert_eq!(
-                compare_versions(f.since(), SHIPPED_ADVERTISES),
+                compare_versions(f.since(), NEWEST_SHIPPED),
                 std::cmp::Ordering::Greater,
-                "{f:?} needs {} and a shipped node advertises {SHIPPED_ADVERTISES}",
+                "{f:?} needs {} and a shipped node advertises {NEWEST_SHIPPED}",
                 f.since()
             );
-            assert!(check(Some(SHIPPED_ADVERTISES), &[f]).is_err(), "{f:?}");
+            assert!(check(Some(NEWEST_SHIPPED), &[f]).is_err(), "{f:?}");
         }
     }
 
