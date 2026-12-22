@@ -151,8 +151,8 @@ and each cut of it is numbered by CI; the rules above still apply to every title
 ### How a release is cut
 
 - **Version.** The one release of every public crate, `merod` and `meroctl` is `version` under `[workspace.metadata.workspaces]` in the root
-  `Cargo.toml` (`1.0.0-rc.45` at the time of writing). Only its `X.Y.Z` names the
-  release; a candidate suffix the commit still carries (`-rc.45`) is ignored by a cut.
+  `Cargo.toml` (`1.0.0-rc.47` at the time of writing). Only its `X.Y.Z` names the
+  release; a candidate suffix the commit still carries (`-rc.47`) is ignored by a cut.
   The SDKs' root `VERSION` states the same (`python3 scripts/sdks.py version-sync`
   writes it into every SDK's version files; the `SDK scope` job fails while they differ).
 - **The cut's name.** A cut of `X.Y.Z` is named `X.Y.Z-rc.N`, where `N` is one more
