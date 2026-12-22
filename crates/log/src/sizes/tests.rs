@@ -6,7 +6,6 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use openraft::impls::leader_id_adv::LeaderId as CommittedLeaderId;
 use openraft::storage::{IOFlushed, RaftLogStorage, RaftStateMachine};
 use openraft::{EntryPayload, RaftSnapshotBuilder};
 use tokio::sync::watch;
@@ -68,6 +67,30 @@ fn log_id(index: u64) -> LogId {
 
 fn log_id_of(term: u64, index: u64) -> LogId {
     LogId::new(CommittedLeaderId { term, node_id: 1 }, index)
+}
+
+/// Every batch of every replica writes both: with field names they were a few times this.
+#[test]
+fn the_stored_sizes_are_small_and_read_back() {
+    let state = StateBytesAt {
+        index: 5_000_000,
+        bytes: 300_000_000,
+    };
+    let log = LogBytesAt {
+        last: Some(log_id_of(300, 5_000_000)),
+        purged: Some(log_id_of(299, 4_900_000)),
+        bytes: 60_000_000,
+    };
+    let (s, l) = (
+        calimero_cbor::to_vec(&state).unwrap(),
+        calimero_cbor::to_vec(&log).unwrap(),
+    );
+    assert!(s.len() <= 11 && l.len() <= 32, "{} {}", s.len(), l.len());
+    assert_eq!(
+        calimero_cbor::from_slice::<StateBytesAt>(&s).unwrap(),
+        state
+    );
+    assert_eq!(calimero_cbor::from_slice::<LogBytesAt>(&l).unwrap(), log);
 }
 
 fn entry(index: u64, command: &str) -> Entry {

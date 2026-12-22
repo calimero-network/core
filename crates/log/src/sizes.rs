@@ -10,11 +10,12 @@
 
 use std::sync::atomic::Ordering;
 
+use openraft::impls::leader_id_adv::LeaderId as CommittedLeaderId;
 use serde::{Deserialize, Serialize};
 
 use crate::machine::Shared;
 use crate::store::{Column, Db, GroupState, Transaction};
-use crate::types::{GroupId, LogId};
+use crate::types::{GroupId, LogId, NodeId};
 
 /// The group meta row its state's size lives in ([`StateBytesAt`]).
 pub(crate) const STATE_BYTES_META: &str = "state-bytes";
@@ -24,21 +25,61 @@ pub(crate) const LOG_BYTES_META: &str = "log-bytes";
 const STATE_PREFIX_BYTES: usize = 12;
 
 /// A state's size and the applied index it was counted at: a row at another index was left
-/// behind by a release that does not keep it.
+/// behind by a release that does not keep it. Stored without field names, as [`LogBytesAt`] is:
+/// every batch writes both to the write-ahead log.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "(u64, u64)", into = "(u64, u64)")]
 pub(crate) struct StateBytesAt {
     pub index: u64,
     pub bytes: u64,
+}
+
+impl From<(u64, u64)> for StateBytesAt {
+    fn from((index, bytes): (u64, u64)) -> Self {
+        Self { index, bytes }
+    }
+}
+
+impl From<StateBytesAt> for (u64, u64) {
+    fn from(at: StateBytesAt) -> Self {
+        (at.index, at.bytes)
+    }
 }
 
 /// A log's size and the ends of the log it was counted over: with others, a release that does
 /// not keep it wrote or purged entries since. Ids, not indexes, so entries replaced by a later
 /// leader's up to the same index show too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "StoredLogBytes", into = "StoredLogBytes")]
 pub(crate) struct LogBytesAt {
     pub last: Option<LogId>,
     pub purged: Option<LogId>,
     pub bytes: u64,
+}
+
+/// A log id's term, node and index.
+type StoredId = (u64, NodeId, u64);
+type StoredLogBytes = (Option<StoredId>, Option<StoredId>, u64);
+
+impl From<StoredLogBytes> for LogBytesAt {
+    fn from((last, purged, bytes): StoredLogBytes) -> Self {
+        let id = |(term, node_id, index)| LogId::new(CommittedLeaderId { term, node_id }, index);
+        Self {
+            last: last.map(id),
+            purged: purged.map(id),
+            bytes,
+        }
+    }
+}
+
+impl From<LogBytesAt> for StoredLogBytes {
+    fn from(at: LogBytesAt) -> Self {
+        let parts = |l: LogId| {
+            let leader = l.committed_leader_id();
+            (leader.term, leader.node_id, l.index)
+        };
+        (at.last.map(parts), at.purged.map(parts), at.bytes)
+    }
 }
 
 /// A size kept by adding what each write changes. While it is not `known`, `bytes` is only
