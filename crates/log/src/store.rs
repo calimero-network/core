@@ -1341,7 +1341,7 @@ impl Db {
         let prefix = format!("g{group}-");
         for entry in std::fs::read_dir(&self.snapshot_dir)?.filter_map(Result::ok) {
             if entry.file_name().to_string_lossy().starts_with(&prefix) {
-                let _removed = std::fs::remove_file(entry.path());
+                self.leases.retire(&entry.path());
             }
         }
         Ok(())
@@ -1378,6 +1378,7 @@ pub(crate) struct GroupFlags {
     /// Held while a snapshot file of the group is written, so whoever else needs one waits for
     /// it instead of writing its own.
     pub(crate) sealing: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) seal_retry: crate::leases::SealRetry,
     /// Set (under the snapshot-record lock and the applied-state write lock)
     /// when the engine removes the group: a snapshot build still running then
     /// writes and records nothing more for it.
