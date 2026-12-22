@@ -26,6 +26,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import rollout  # noqa: E402
+import rv2  # noqa: E402
 import suite  # noqa: E402
 from rollout import Fleet, wait  # noqa: E402
 
@@ -61,14 +62,26 @@ class Snapshots(Fleet):
         return json.loads(out)["groups"][str(group)]["logEntries"]
 
 
+def put(owner, app, node, key, value):
+    """A write, sent again as a client does while the app elects a leader (a move ends in one)."""
+    deadline = time.time() + 30
+    while True:
+        try:
+            return owner.call(app, "set", {"key": key, "value": value}, node=node)["index"]
+        except rv2.HttpError as e:
+            if e.status != 503 or time.time() > deadline:
+                raise
+            time.sleep(0.2)
+
+
 def snapshot_crosses(fleet, owner, wasm, replicas, behind, writes):
     """An app on `replicas`, whose node `behind` is down while the others write and cut."""
     app = owner.deploy(wasm, f"behind-{behind}")
     fleet.operate("move", app, "--replicas", ",".join(map(str, replicas)))
     wait(f"{app} on {replicas}", lambda: rollout._placed(fleet, app, replicas))
-    first = owner.call(app, "set", {"key": "first", "value": "kept"}, node=replicas[1])
+    first = put(owner, app, replicas[1], "first", "kept")
     wait("every replica has it", lambda: all(
-        (fleet.app_status(i, app) or {"applied": 0})["applied"] >= first["index"] for i in replicas))
+        (fleet.app_status(i, app) or {"applied": 0})["applied"] >= first for i in replicas))
     status = fleet.app_status(behind, app)
     group, had = status["group"], status["applied"]
     fleet.kill(behind)
@@ -77,8 +90,7 @@ def snapshot_crosses(fleet, owner, wasm, replicas, behind, writes):
     assert leader in others, f"node {leader} leads, not one of {others}"
 
     with ThreadPoolExecutor(8) as pool:
-        put = lambda n: owner.call(app, "set", {"key": f"k{n % 10}", "value": f"{n}{VALUE}"}, node=leader)  # noqa: E731
-        last = max(r["index"] for r in pool.map(put, range(writes)))
+        last = max(pool.map(lambda n: put(owner, app, leader, f"k{n % 10}", f"{n}{VALUE}"), range(writes)))
     # The leader's own snapshot, after which it cuts.
     time.sleep(3)
     fleet.none_of_its_own = fleet.none_of_its_own | {behind}
@@ -110,7 +122,7 @@ def rolls_back(fleet, owner, app, group, leader, last, binary):
     fleet.binaries[node] = binary
     fleet.start_node(node)
     wait(f"the release on node {node}'s data", lambda: files() and fleet.app_status(node, app)["applied"] >= last)
-    after = owner.call(app, "set", {"key": "after", "value": "rollback"}, node=leader)["index"]
+    after = put(owner, app, leader, "after", "rollback")
     wait(f"node {node} goes on applying", lambda: fleet.app_status(node, app)["applied"] >= after)
     for key in ("first", *(f"k{n}" for n in range(10)), "after"):
         here, there = (owner.view(app, "get", {"key": key}, node=i, stale=True)["result"] for i in (node, leader))
