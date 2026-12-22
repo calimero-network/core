@@ -1,10 +1,26 @@
 //! Test hooks (feature `testing`, never in a release build).
 
+use std::cell::Cell;
 use std::sync::Mutex;
 use std::time::Duration;
 
 /// The tag of the state rows that hold a blob record.
 pub const BLOB_ROWS: u8 = crate::app::rows::CBLOB;
+
+thread_local! {
+    static IDENTITY_KEYS_DERIVED: Cell<u64> = const { Cell::new(0) };
+}
+
+pub(crate) fn identity_key_derived() {
+    IDENTITY_KEYS_DERIVED.with(|n| n.set(n.get() + 1));
+}
+
+/// How many times this thread derived a cluster's identity key; on a current-thread runtime
+/// that is every node of the test.
+#[must_use]
+pub fn identity_keys_derived() -> u64 {
+    IDENTITY_KEYS_DERIVED.with(Cell::get)
+}
 
 /// Nodes whose `/attestation` answers late, by public URL.
 static SLOW_ATTESTATION: Mutex<Vec<(String, Duration)>> = Mutex::new(Vec::new());

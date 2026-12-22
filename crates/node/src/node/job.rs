@@ -393,10 +393,8 @@ impl Node {
     /// The cluster's identity key (public half): what a job node is started with to take this
     /// cluster's work.
     #[must_use]
-    pub fn cluster_identity(&self) -> [u8; 32] {
-        crate::backup::cluster_identity_key(&self.cluster_key)
-            .verifying_key()
-            .to_bytes()
+    pub const fn cluster_identity(&self) -> [u8; 32] {
+        self.cluster_identity
     }
 
     /// The cluster identity's signature (hex) over `assignment`.

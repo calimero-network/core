@@ -53,6 +53,8 @@ pub fn app_mac_key(cluster_key: &[u8; 32], app_id: &str) -> [u8; 32] {
 /// signature proves a node of this cluster signed. Its public half names the cluster to job nodes.
 #[must_use]
 pub fn cluster_identity_key(cluster_key: &[u8; 32]) -> ed25519_dalek::SigningKey {
+    #[cfg(feature = "testing")]
+    crate::testing::identity_key_derived();
     ed25519_dalek::SigningKey::from_bytes(&tag(cluster_key, "calimero.cluster-identity.v1"))
 }
 
