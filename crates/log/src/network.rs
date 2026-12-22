@@ -167,7 +167,7 @@ pub const MAX_HEARTBEATS_PER_BATCH: usize = 1024;
 /// read-index confirm ([`HeartbeatPacing`]). openraft gives
 /// a heartbeat one `heartbeat_ms` (200 ms by default) to be answered, so this
 /// stays a small part of it.
-pub const HEARTBEAT_BATCH_WINDOW: Duration = Duration::from_millis(5);
+pub const HEARTBEAT_BATCH_WINDOW: Duration = Duration::from_millis(0);
 
 type Waiter = oneshot::Sender<Result<RpcResponse, String>>;
 type Queued = (GroupId, AppendEntriesRequest<TypeConfig>, Waiter);
