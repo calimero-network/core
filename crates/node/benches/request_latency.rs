@@ -382,10 +382,21 @@ async fn metrics_load(
     })
 }
 
-fn finish(arg: Option<String>, report: &Value) -> ! {
+async fn finish(local: Option<Cluster>, out: Option<String>, report: &Value) -> ! {
     println!("{report:#}");
-    if let Some(out) = arg {
+    if let Some(out) = out {
         std::fs::write(&out, serde_json::to_vec_pretty(report).unwrap()).unwrap();
+    }
+    // An exit frees RocksDB's caches: a node still writing a snapshot would crash on them.
+    if let Some(mut cluster) = local {
+        for (i, node) in cluster.nodes.iter_mut().enumerate() {
+            let running = node.take().unwrap();
+            let store = running.node.engine.store_watch();
+            running.stop().await;
+            if store.is_open() {
+                eprintln!("node {}'s store is still open at the exit", i + 1);
+            }
+        }
     }
     std::process::exit(0);
 }
@@ -518,7 +529,7 @@ async fn main() {
             report["apps"] = json!(apps);
         }
         assert_eq!(c.app_leader(&app), Some(leader), "the leader moved");
-        finish(arg("--out"), &report);
+        finish(local, arg("--out"), &report).await;
     }
     if args.iter().any(|a| a == "--follower-load") {
         let secs = Duration::from_secs(arg("--secs").map_or(15, |s| s.parse().unwrap()));
@@ -572,7 +583,7 @@ async fn main() {
             "besideWriters": busy,
             "followerWrites": spread,
         });
-        finish(arg("--out"), &report);
+        finish(local, arg("--out"), &report).await;
     }
     println!("| request | p50 ms | p90 ms | p99 ms | errors |");
     println!("|---|---|---|---|---|");
@@ -705,15 +716,11 @@ async fn main() {
             "errors": errors,
         }));
     }
-    if let Some(out) = arg("--out") {
-        let report = json!({
-            "nodes": urls.len(),
-            "sysReadLeaseMs": lease.as_millis() as u64,
-            "rows": rows,
-            "writes": throughput,
-        });
-        std::fs::write(&out, serde_json::to_vec_pretty(&report).unwrap()).unwrap();
-        println!("wrote {out}");
-    }
-    std::process::exit(0);
+    let report = json!({
+        "nodes": urls.len(),
+        "sysReadLeaseMs": lease.as_millis() as u64,
+        "rows": rows,
+        "writes": throughput,
+    });
+    finish(local, arg("--out"), &report).await;
 }
