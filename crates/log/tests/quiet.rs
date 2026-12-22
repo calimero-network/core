@@ -137,8 +137,7 @@ async fn cluster() -> Cluster {
         heartbeat_ms: HEARTBEAT_MS,
         election_min_ms: 300,
         election_max_ms: ELECTION_MAX_MS,
-        snapshot_every: 1_000,
-        snapshot_scale_bytes: None,
+        snapshot_every: Some(1_000),
         log_budget: Default::default(),
         memory: Default::default(),
     };

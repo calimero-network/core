@@ -186,8 +186,7 @@ fn config() -> Config {
         heartbeat_ms: 50,
         election_min_ms: 300,
         election_max_ms: 600,
-        snapshot_every: 15,
-        snapshot_scale_bytes: None,
+        snapshot_every: Some(15),
         log_budget: SMALL_LOG,
         memory: Default::default(),
     }

@@ -1235,7 +1235,7 @@ async fn a_snapshot_install_carries_the_marks() {
     let mut f = start_with(
         Cluster::start_with(3, |cfg| {
             more_fuel(cfg);
-            cfg.raft.snapshot_every = 20;
+            cfg.raft.snapshot_every = Some(20);
         })
         .await,
     )
@@ -1265,7 +1265,7 @@ async fn a_snapshot_install_carries_the_marks() {
         cut_log(&g, index).await;
     }
 
-    f.c.restart(lagging, |cfg| cfg.raft.snapshot_every = 1_000_000)
+    f.c.restart(lagging, |cfg| cfg.raft.snapshot_every = Some(1_000_000))
         .await;
     let target = f.c.applied_on(leader, &f.app);
     let deadline = std::time::Instant::now() + Duration::from_secs(60);

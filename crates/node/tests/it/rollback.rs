@@ -47,8 +47,7 @@ fn config(dir: &Path, node_id: u64, counter: Option<Arc<MemoryCounter>>) -> Conf
             heartbeat_ms: 100,
             election_min_ms: 500,
             election_max_ms: 1000,
-            snapshot_every: 200,
-            snapshot_scale_bytes: None,
+            snapshot_every: Some(200),
             ..calimero_log::Config::default()
         },
         read_wait: Duration::from_secs(2),

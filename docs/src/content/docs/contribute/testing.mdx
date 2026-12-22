@@ -1232,32 +1232,10 @@ p99 of kept refreshes rose about 5 ms. A round's request can now wait for the re
 leader that is already in flight.
 All three nodes share the machine's cores, so separate machines still need `scale_load --urls`.
 
-**Size-aware snapshot cadence.** A full snapshot re-seals the whole state, so
-building one every `snapshot_every` (1000) applied entries whatever the size is
-write amplification for a large app — it competes with the write path and is a
-root cause of the single-app throughput drop and p99 spikes as state grows.
-`Config::snapshot_scale_bytes` (`--snapshot-scale-bytes`, 16 MiB by default, `0` for off) widens
-the interval in proportion to the state's size, so the whole-state re-seal stays
-a bounded fraction of the bytes written (`calimero-log`, [AGENTS.md](https://github.com/calimero-network/core/blob/master/crates/log/AGENTS.md)).
-`snapshot_amplification` measures it directly — every build calls
-`Machine::snapshot`, so the count is exactly the whole-state re-seals — over 400
-entries at a ~1 MiB state (`snapshot_every` 20, scale 128 KiB):
-
-| Cadence | Whole-state re-seals | Final snapshot covers |
-| --- | --- | --- |
-| fixed (`LogsSinceLast(20)`) | 20 | index 399 |
-| size-aware (scale 128 KiB) | 1 | index 401 |
-
-The fixed cadence re-sealed the ~1 MiB state 20 times for 400 small entries
-(~20 MiB of re-seal work); the size-aware one re-sealed it once and still purged
-the log (its single snapshot covers every entry). The precise interval math is
-unit-tested in `snapshot_cadence`; the engine-driven path (openraft's policy is
-`Never` when the cadence is size-aware) in
-`the_engine_drives_snapshots_when_the_cadence_is_size_aware`, and that every
-replica, not only the leader, builds its own in
-`every_replica_snapshots_when_the_cadence_is_size_aware`. End-to-end
-large-state throughput and leader RSS as a single app grows into the hundreds of
-MB are validated separately with the store-growth harness, not here.
+**When a snapshot is taken.** A snapshot seals the whole state again, so one every few entries is write amplification: the larger the app, the worse.
+By default a replica takes one only when it needs it to cut its log, so once for at least a fifth of the state's size in log ([Cutting the log](/protocol/replication/#state-restarts-and-snapshots)).
+`snapshot_amplification` in `crates/log/tests/cluster.rs` counts the whole-state seals of the same workload with a snapshot every 20 entries and by default.
+Large-state throughput and leader RSS as a single app grows into the hundreds of MB are validated separately with the store-growth harness, not here.
 
 <Aside type="note" title="Fuzzing">
   `fuzz/` fuzzes what a node reads from untrusted bytes (`sealed_request`,

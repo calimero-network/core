@@ -6,7 +6,6 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use openraft::async_runtime::WatchReceiver;
 use openraft::storage::{IOFlushed, RaftLogStorage, RaftStateMachine};
 use openraft::{EntryPayload, RaftSnapshotBuilder};
 use tokio::sync::watch;
@@ -422,6 +421,35 @@ async fn a_cut_of_much_log_leaves_its_size_to_a_count() {
     }
 }
 
+/// A file build corrects a wrong state size, and by default one may be long in coming: many
+/// writes of every kind leave the count exact without any.
+#[tokio::test]
+async fn the_counts_stay_exact_over_many_writes_without_a_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(dir.path(), &KEY).unwrap();
+    let mut sm = open_state(&db, Rows);
+    let mut log = open_log(&db, GROUP);
+    for round in 0..100_u64 {
+        // New keys, overwrites by longer and shorter values, deletes, deletes of nothing.
+        let commands: Vec<String> = (0..50)
+            .map(|i| {
+                let n = (round * 50 + i).wrapping_mul(7919);
+                match n % 5 {
+                    0 => format!("k{}", n % 97),
+                    _ => format!("k{}={}", n % 97, "v".repeat((n % 211) as usize)),
+                }
+            })
+            .collect();
+        let commands: Vec<&str> = commands.iter().map(String::as_str).collect();
+        let first = round * 50 + 1;
+        apply(&mut sm, first, &commands).await;
+        append(&mut log, first..=first + 49).await;
+    }
+    let snapshots = std::fs::read_dir(dir.path().join("snapshots")).unwrap();
+    assert_eq!(snapshots.count(), 0);
+    assert!(assert_state_counted(&db) > 0 && assert_log_counted(&db) > 0);
+}
+
 /// A size row that does not decode is a missing one: the group opens and counts again.
 #[tokio::test]
 async fn a_size_row_that_does_not_decode_is_counted_again() {
@@ -442,51 +470,6 @@ async fn a_size_row_that_does_not_decode_is_counted_again() {
     log.count(&|| false).unwrap();
     assert_state_counted(&db);
     assert_log_counted(&db);
-}
-
-/// The cadence judges by the state at the last snapshot, so growth does not put the next one
-/// off; by the state now once it shrank; and by the file where the record has no size.
-#[tokio::test]
-async fn the_cadence_judges_by_the_state_at_the_last_snapshot() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = Db::open(dir.path(), &KEY).unwrap();
-    let mut sm = open_state(&db, Rows);
-    let judged_by = || crate::machine::last_snapshot(&db, GROUP).unwrap();
-    apply(&mut sm, 1, &["a=one", "b=two"]).await;
-    assert_eq!(judged_by(), None);
-    let mut builder = sm.get_snapshot_builder().await;
-    let built = builder.build_snapshot().await.unwrap().snapshot.file();
-    let then = assert_state_counted(&db);
-    assert_eq!(judged_by(), Some((2, then)));
-    apply(&mut sm, 3, &["c=much more than before"]).await;
-    assert!(assert_state_counted(&db) > then);
-    assert_eq!(judged_by(), Some((2, then)));
-    apply(&mut sm, 4, &["c", "b"]).await;
-    let now = assert_state_counted(&db);
-    assert!(now < then);
-    assert_eq!(judged_by(), Some((2, now)));
-
-    db.put_meta(GROUP, STATE_BYTES_META, &"no size").unwrap();
-    assert_eq!(judged_by(), Some((2, then)));
-    // The record says all of it: the file need not be there.
-    let aside = dir.path().join("aside");
-    std::fs::rename(&built.path, &aside).unwrap();
-    assert_eq!(judged_by(), Some((2, then)));
-    std::fs::rename(&aside, &built.path).unwrap();
-
-    // The record as a release without the size reads it, and writes it.
-    #[derive(Serialize, Deserialize)]
-    struct Before {
-        meta: crate::types::SnapshotMeta,
-        id: String,
-        file: String,
-    }
-    let record: Before = db.get_meta(GROUP, "snapshot").unwrap().unwrap();
-    assert_eq!(record.id, built.id);
-    db.put_meta(GROUP, "snapshot", &record).unwrap();
-    forget_sizes(&db);
-    let file = std::fs::metadata(&built.path).unwrap().len();
-    assert_eq!(judged_by(), Some((2, file)));
 }
 
 /// A build reads every row, so it corrects a size that drifted and one not counted yet.
@@ -839,65 +822,4 @@ async fn a_node_stopped_during_a_count_lets_the_store_go() {
     let db = reopen(dir.path()).await;
     assert_eq!(db.state_bytes(GROUP).unwrap(), None);
     assert_eq!(db.log_bytes(GROUP).unwrap(), None);
-}
-
-/// A snapshot record that does not read says nothing about when the next one is due.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_unreadable_snapshot_record_makes_no_snapshot_due() {
-    let dir = tempfile::tempdir().unwrap();
-    let (engine, group) = engine(dir.path()).await;
-    propose(&group, "a=one").await;
-    crate::testing::hold_build(dir.path(), GROUP, crate::testing::BuildPoint::Read);
-    let building = || crate::testing::build_waiting(dir.path(), GROUP);
-    engine.db.put_meta(GROUP, "snapshot", &"none").unwrap();
-    crate::RpcTarget::snapshot_if_due(&*group, 1, 1).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let built = building();
-    engine.db.drop_meta(GROUP, "snapshot").unwrap();
-    crate::RpcTarget::snapshot_if_due(&*group, 1, 1).await;
-    until("a build starts", building).await;
-    // Let go before the assert: a held build would keep a failed test from ending.
-    crate::testing::release_build(dir.path(), GROUP);
-    engine.shutdown().await;
-    assert!(!built);
-}
-
-/// A seal for a follower moves the record and not openraft's view, which the log is cut to: the
-/// cadence counts from the older of the two.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_seal_for_a_follower_does_not_put_off_the_next_snapshot() {
-    let dir = tempfile::tempdir().unwrap();
-    let (engine, group) = engine(dir.path()).await;
-    propose(&group, "a=one").await;
-    group
-        .snapshot_through(group.applied(), Duration::from_secs(5))
-        .await
-        .unwrap();
-    let file = engine.snapshot_file(GROUP).unwrap().unwrap().2;
-    std::fs::remove_file(&file).unwrap();
-    for i in 0..120 {
-        propose(&group, &format!("a={i}")).await;
-    }
-    let mut sm = StateMachine::reopened(
-        GROUP,
-        Arc::clone(&engine.db),
-        group.state().clone(),
-        Arc::clone(&group.shared),
-        Arc::new(watch::channel(0).0),
-    );
-    let snapshot = sm.get_current_snapshot().await.unwrap().unwrap();
-    let SnapshotData::Pending(pending) = snapshot.snapshot else {
-        panic!("the file is gone");
-    };
-    pending.seal().await.unwrap();
-    let sealed = engine.snapshot_file(GROUP).unwrap().unwrap().0;
-    assert_eq!(sealed, group.applied());
-
-    crate::RpcTarget::snapshot_if_due(&*group, 100, u64::MAX).await;
-    until("openraft knows a snapshot as new", || {
-        let known = group.raft().metrics().borrow_watched().snapshot;
-        known.is_some_and(|l| l.index >= sealed)
-    })
-    .await;
-    engine.shutdown().await;
 }
