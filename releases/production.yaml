@@ -11,10 +11,11 @@
 environment: production
 manager: https://manager.cloud.calimero.network
 platform:
-  # The core release tag production runs: a clean X.Y.Z once promoted. The value below
-  # predates the first promotion (a candidate tag) and is grandfathered until it changes.
-  core: "1.0.0-rc.44"
+  # The core release tag production runs: a clean X.Y.Z once promoted. The set below is a
+  # one-time pre-release exception (pins.py PRERELEASE_EXCEPTIONS, expires 2027-01-15):
+  # production runs staging's RC to test apps before breaking API changes land.
+  core: "1.0.0-rc.47"
   # Its build counter: the binaries report X.Y.Z+<build>.
-  build: "rc.44"
+  build: "rc.47"
   # The mero-tee release (mero-tee-vN, mero-kms-vN) whose images production pins.
-  mero_tee: "2.3.169"
+  mero_tee: "2.3.174"
