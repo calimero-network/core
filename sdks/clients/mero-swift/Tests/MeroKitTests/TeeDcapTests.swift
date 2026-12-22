@@ -444,11 +444,12 @@ final class TeeDcapTests: XCTestCase {
     private func pairJSON(_ mrtd: String, _ rtmr0: String) -> String { "{\"mrtd\":\"\(mrtd)\",\"rtmr0\":\"\(rtmr0)\"}" }
 
     /// The trust options for a release whose profile publishes `firmware` (a raw JSON value), or none when `nil`.
-    private func trustOptions(firmware: String?) throws -> TrustedReleaseOptions {
+    private func trustOptions(firmware: String?, singles: String? = nil) throws -> TrustedReleaseOptions {
         let image = TeeFixture.image
+        let singles = singles ?? "\"mrtd\":\"\(image.mrtd)\",\"rtmr0\":\"\(image.rtmr0)\","
         let extra = firmware.map { ",\"allowed_firmware\":\($0)" } ?? ""
         let json = """
-            {"role":"node","tag":"2.3.78","profiles":{"locked-read-only":{"mrtd":"\(image.mrtd)","rtmr0":"\(image.rtmr0)",
+            {"role":"node","tag":"2.3.78","profiles":{"locked-read-only":{\(singles)
             "rtmr1":"\(image.rtmr1)","rtmr2":"\(image.rtmr2)","rtmr3":"\(image.rtmr3)"\(extra)}}}
             """
         let release = try MeroJSON.decode(PublishedMrtds.self, from: Data(json.utf8))
@@ -478,6 +479,24 @@ final class TeeDcapTests: XCTestCase {
 
     func testKeepsTheLegacyMeasurementWhenNoPairsArePublished() throws {
         XCTAssertEqual(try trustOptions(firmware: nil).allowedMeasurements, [TeeFixture.image])
+    }
+
+    func testReadsAProfileThatPublishesPairsWithoutASingleMrtdAndRtmr0() throws {
+        let a = (String(repeating: "a1", count: 48), String(repeating: "b1", count: 48))
+        let b = (String(repeating: "a2", count: 48), String(repeating: "b2", count: 48))
+        let listed = "[\(pairJSON(a.0, a.1)),\(pairJSON(b.0, b.1))]"
+        for singles in ["", "\"mrtd\":null,\"rtmr0\":null,", "\"mrtd\":\"\(TeeFixture.image.mrtd)\","] {
+            let options = try trustOptions(firmware: listed, singles: singles)
+            XCTAssertEqual(options.allowedMeasurements.map(\.mrtd), [a.0, b.0])
+        }
+        let json = "{\"allowed_firmware\":\(listed),\"rtmr1\":\"1\",\"rtmr2\":\"2\",\"rtmr3\":\"3\"}"
+        let profile = try MeroJSON.decode(PublishedProfile.self, from: Data(json.utf8))
+        XCTAssertEqual([profile.mrtd, profile.rtmr0], [a.0, a.1])
+        for bad in ["null", "[]", "[\(pairJSON(a.0, "abcd"))]"] {
+            XCTAssertThrowsError(try trustOptions(firmware: bad, singles: ""), bad)
+        }
+        XCTAssertThrowsError(try trustOptions(firmware: nil, singles: ""))
+        XCTAssertThrowsError(try trustOptions(firmware: listed, singles: "\"mrtd\":7,"))
     }
 
     func testAdmitsEitherListedFirmwareAndRefusesAMixedPair() async throws {

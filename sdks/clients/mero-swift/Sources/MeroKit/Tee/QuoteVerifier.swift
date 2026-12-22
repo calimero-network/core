@@ -342,7 +342,8 @@ public struct PublishedProfile: Sendable, Equatable, Codable {
     public var rtmr3: String
     /// The TCB statuses this image is accepted at, in any case (`uptodate`).
     public var allowedTcbStatuses: [String]?
-    /// `(mrtd, rtmr0)` pairs. When present they replace `mrtd` and `rtmr0`; `nil` is absent.
+    /// `(mrtd, rtmr0)` pairs, replacing `mrtd` and `rtmr0`; `nil` is absent. A file may omit those two:
+    /// they then hold the first pair's.
     public var allowedFirmware: [FirmwarePair]?
 
     enum CodingKeys: String, CodingKey {
@@ -353,15 +354,22 @@ public struct PublishedProfile: Sendable, Equatable, Codable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        mrtd = try c.decode(String.self, forKey: .mrtd)
-        rtmr0 = try c.decode(String.self, forKey: .rtmr0)
+        // A present null is an error, not an absent list.
+        let pairs =
+            c.contains(.allowedFirmware) ? try c.decode([FirmwarePair].self, forKey: .allowedFirmware) : nil
+        // Pairs replace mrtd and rtmr0, so a file may omit them; a bad list still throws.
+        func replaced(_ key: CodingKeys, _ fromPair: ((mrtd: String, rtmr0: String)) -> String) throws -> String {
+            if let value = try c.decodeIfPresent(String.self, forKey: key) { return value }
+            if let pairs { return fromPair(try firmwarePairs(pairs, "The release's")[0]) }
+            return try c.decode(String.self, forKey: key)
+        }
+        mrtd = try replaced(.mrtd) { $0.mrtd }
+        rtmr0 = try replaced(.rtmr0) { $0.rtmr0 }
         rtmr1 = try c.decode(String.self, forKey: .rtmr1)
         rtmr2 = try c.decode(String.self, forKey: .rtmr2)
         rtmr3 = try c.decode(String.self, forKey: .rtmr3)
         allowedTcbStatuses = try c.decodeIfPresent([String].self, forKey: .allowedTcbStatuses)
-        // A present null is an error, not an absent list.
-        allowedFirmware =
-            c.contains(.allowedFirmware) ? try c.decode([FirmwarePair].self, forKey: .allowedFirmware) : nil
+        allowedFirmware = pairs
     }
 
     public init(
