@@ -1989,7 +1989,7 @@ impl<M: Machine> RpcTarget for Group<M> {
         // openraft cuts the log only up to a snapshot it knows of, and a seal for a follower
         // moves the record alone.
         let known = raft.metrics().borrow_watched().snapshot;
-        let at = at.min(known.map_or(0, |l| l.index));
+        let at = cadence_from(at, known.map(|l| l.index));
         if !snapshot_due(status.applied, at, bytes, every, scale) {
             return Box::pin(std::future::ready(()));
         }
@@ -2841,6 +2841,12 @@ async fn heartbeat_ticker(
     }
 }
 
+/// What the snapshot cadence counts from: the record's index `at`, or openraft's where that is
+/// older. Just after a start openraft has not reported one yet.
+fn cadence_from(at: u64, known: Option<u64>) -> u64 {
+    known.map_or(at, |k| at.min(k))
+}
+
 /// Whether a group that has applied up to `applied`, whose last snapshot
 /// covered `snapshot_at` and whose state then took `bytes`, should snapshot
 /// now: the base cadence `every` widened in proportion to the state's size over
@@ -2890,7 +2896,9 @@ async fn snapshot_supervisor(
 
 #[cfg(test)]
 mod snapshot_cadence {
-    use super::{snapshot_due, Config, DEFAULT_SNAPSHOT_SCALE_BYTES, MAX_SNAPSHOT_SCALE};
+    use super::{
+        cadence_from, snapshot_due, Config, DEFAULT_SNAPSHOT_SCALE_BYTES, MAX_SNAPSHOT_SCALE,
+    };
 
     // A node that sets nothing snapshots in proportion to its state's size.
     #[test]
@@ -2904,6 +2912,12 @@ mod snapshot_cadence {
         assert!(snapshot_due(1000, 0, scale, every, scale));
         assert!(!snapshot_due(63_999, 0, 1 << 30, every, scale));
         assert!(snapshot_due(64_000, 0, 1 << 30, every, scale));
+    }
+
+    #[test]
+    fn a_start_makes_no_snapshot_due_before_openraft_reports_its_own() {
+        assert_eq!(cadence_from(500, None), 500);
+        assert_eq!(cadence_from(500, Some(480)), 480);
     }
 
     // Before the first snapshot (bytes and snapshot_at both 0) the cadence is
