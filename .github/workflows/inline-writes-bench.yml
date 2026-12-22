@@ -3,6 +3,7 @@ name: Inline writes bench
 
 permissions:
   contents: read
+  actions: read
 
 on:
   push:
@@ -14,7 +15,7 @@ env:
 
 jobs:
   build:
-    name: Build ${{ matrix.side }}
+    name: Build ${{ matrix.side }} with symbols
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
@@ -39,6 +40,7 @@ jobs:
       - name: Build the bench
         run: |
           set -euo pipefail
+          export CARGO_PROFILE_RELEASE_STRIP=none
           git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
           git worktree add --detach "$RUNNER_TEMP/pr" "$PR"
           git -C "$RUNNER_TEMP/pr" checkout "$BASE" -- apps/fixture-kv
@@ -51,19 +53,18 @@ jobs:
       - name: Upload the bench
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: bench-${{ matrix.side }}
+          name: symbols-${{ matrix.side }}
           path: ${{ runner.temp }}/bin/
           retention-days: 3
 
-  measure:
-    name: Machine ${{ matrix.machine }}
-    needs: build
+  exits:
+    name: Exits ${{ matrix.machine }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        machine: [1, 2, 3]
+        machine: [1, 2, 3, 4]
     steps:
       - name: The machine
         run: |
@@ -87,10 +88,12 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: bench-*
+          run-id: 51131454090
+          github-token: ${{ github.token }}
           merge-multiple: true
           path: ${{ runner.temp }}/bin
 
-      - name: Warm up, then five alternating pairs
+      - name: Start, load and exit, over and over
         run: |
           set -euo pipefail
           git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
@@ -98,30 +101,14 @@ jobs:
           git -C "$RUNNER_TEMP/pr" checkout "$BASE" -- apps/fixture-kv
           for side in base pr; do cp crates/node/benches/request_latency.rs "$RUNNER_TEMP/$side/crates/node/benches/"; done
           chmod +x "$RUNNER_TEMP"/bin/*
-          sha256sum "$RUNNER_TEMP"/bin/*
-          out="$GITHUB_WORKSPACE/results/machine-${{ matrix.machine }}"
-          mkdir -p "$out"
-          cp "$RUNNER_TEMP/machine.txt" "$out/"
-          bench() { (cd "$RUNNER_TEMP/$1/crates/node" && "$RUNNER_TEMP/bin/bench-$1" --bench --follower-load --sys-read-lease-ms 50 "${@:2}"); }
-          for side in base pr; do bench "$side" --n 100 --beside 200 --secs 3; done
-          for i in 1 2 3 4 5; do
-            if [ $((i % 2)) = 1 ]; then order="base pr"; else order="pr base"; fi
-            for side in $order; do
-              echo "== pair $i, $side"
-              vmstat -n 1 > "$out/$side-$i.vmstat" &
-              watch=$!
-              bench "$side" --n 2000 --beside 1500 --secs 15 --out "$out/$side-$i.json"
-              kill "$watch"
-            done
-          done
+          command -v gdb || (sudo apt-get update -q && sudo apt-get install -yq gdb)
+          sudo sysctl -w kernel.core_pattern=/tmp/cores/core.%p kernel.core_uses_pid=0
+          bash .github/inline-writes-bench/exits.sh "$RUNNER_TEMP/bin" "$GITHUB_WORKSPACE/results/exits-${{ matrix.machine }}" 1200 | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: The table
-        run: python3 .github/inline-writes-bench/compare.py machine "results/machine-${{ matrix.machine }}" | tee -a "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload the reports
+      - name: Upload the exits
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: inline-writes-machine-${{ matrix.machine }}
+          name: exits-${{ matrix.machine }}
           path: results/
           retention-days: 30
