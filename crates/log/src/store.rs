@@ -618,11 +618,14 @@ impl Db {
     /// fsync would, and shows in [`crate::testing::synced_write_waiting`]
     /// meanwhile. Blocks the calling thread.
     fn synced_write(&self, group: GroupId, tx: &Transaction) -> eyre::Result<()> {
-        self.syncing(
+        let started = std::time::Instant::now();
+        let written = self.syncing(
             group,
             || self.write_batch(tx, true),
             || self.write(tx, true),
-        )
+        );
+        crate::timings::SYNCED_WRITE.observe(started.elapsed());
+        written
     }
 
     /// Make every write before it durable: one fsync of the write-ahead log, which every
@@ -630,8 +633,11 @@ impl Db {
     /// writes its entries unsynced first). Slowed as [`Db::synced_write`] is. Blocks the
     /// calling thread.
     pub(crate) fn sync(&self, group: GroupId) -> eyre::Result<()> {
+        let started = std::time::Instant::now();
         let flush = || Ok(self.db.flush_wal(true)?);
-        self.syncing(group, flush, flush)
+        let synced = self.syncing(group, flush, flush);
+        crate::timings::WAL_SYNC.observe(started.elapsed());
+        synced
     }
 
     /// Run `sync`, a write that waits for the disk, as [`crate::testing::slow_synced_writes`]

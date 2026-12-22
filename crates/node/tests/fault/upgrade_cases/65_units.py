@@ -260,11 +260,11 @@ def _free(s):
 class AttachedAppDelegation(DeepCase):
     name = "attached-app-delegation"
     area = "Apps"
-    since = "1.0.0-rc.42"
+    since = "1.0.0-rc.47"
     seeds = ("a booking page whose release `uses` a calendar with `mode = \"attach\"` and the methods it calls as the "
-             "person; its owner attaches their calendar instance (`PUT /apps/{app}/links/calendar`); a member books "
-             "a slot before granting it (on the release that runs it then, the event is booking's own), grants it with their passkey "
-             "(`PUT /apps/{app}/delegations/{target}`) and books one that lands in their own calendar")
+             "person; its owner attaches their calendar instance (`PUT /apps/{app}/links/calendar`); a member's "
+             "booking is refused before they grant it; they grant it with their passkey "
+             "(`PUT /apps/{app}/delegations/{target}`) and book one that lands in their own calendar")
     verifies = ("the attached app (`attached`, the link's row with its release and `inRange`) and the member's grant "
                 "with its methods; booking reaches the attached calendar (`env::linked`) and acts as the member there "
                 "(`env::via`): the member's own events, each one's free slots through every node, and a private "
@@ -285,9 +285,11 @@ class AttachedAppDelegation(DeepCase):
         eq((row.get("app"), row.get("mode"), row.get("inRange")), (cal, "attach", True), "the attached calendar")
         # Only the owner as themselves (`Caller::Account`, a passkey session) sets the slots.
         bran.raw("post", f"apps/{booking}/intents", {"method": "setSlots", "args": {"slots": self.SLOTS}})
-        s = {"org": org, "cal": cal, "booking": [], "mine": [], "app": booking, "slots": self.SLOTS,
+        s = {"org": org, "cal": cal, "mine": [], "app": booking, "slots": self.SLOTS,
              "granted": False}
-        self._book(w, s, self.SLOTS[0], "before the grant")
+        self._ungranted(w, s)
+        _delegation_required(lambda: bree.call(booking, "book", {"at": self.SLOTS[0], "title": "before the grant"}),
+                             "a booking before the grant")
         bree.raw("put", f"apps/{booking}/delegations/{cal}", {})
         s["granted"] = True
         self._book(w, s, self.SLOTS[1], "with the grant")
@@ -299,7 +301,13 @@ class AttachedAppDelegation(DeepCase):
 
     def _book(self, w, s, at, title):
         person(w, "bree").call(s["app"], "book", {"at": at, "title": title})
-        (s["mine"] if s["granted"] else s["booking"]).append({"title": title, "at": at, "private": False})
+        s["mine"].append({"title": title, "at": at, "private": False})
+
+    @staticmethod
+    def _ungranted(w, s):
+        """Waits until an ungranted call is refused: the feature is on once its cluster version is logged."""
+        until("the cluster version brings declaredXcalls",
+              lambda: _delegation_required(lambda: person(w, "bree").result(s["app"], "freeSlots"), "bree's free slots"), 90)
 
     @staticmethod
     def _link(bran, s):
@@ -329,10 +337,8 @@ class AttachedAppDelegation(DeepCase):
         eq(bree.result(s["cal"], "myEvents"), s["mine"], "the booking on the new release in bree's calendar")
         bree.raw("delete", f"apps/{s['app']}/delegations/{s['cal']}", approve=False)
         s["granted"] = False
-        until("the cluster version brings declaredXcalls",
-              lambda: "DELEGATION_REQUIRED" in str(getattr(decision(lambda: bree.result(s["app"], "freeSlots")), "detail", "")), 90)
+        self._ungranted(w, s)
         _delegation_required(lambda: bree.call(s["app"], "book", {"at": self.SLOTS[2], "title": "after the grant"}),
                              "a booking once the grant is taken back")
-        _delegation_required(lambda: bree.result(s["app"], "freeSlots"), "bree's free slots without the grant")
         _delegation_required(lambda: bran.result(s["app"], "freeSlots"), "bran's free slots without a grant")
         self.check(w, s)
