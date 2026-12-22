@@ -8,8 +8,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use openraft::error::{
@@ -340,9 +340,24 @@ pub struct Batcher {
     /// Whether a leader leaving a group sends [`RpcRequest::TransferLeader`]: only once every
     /// node decodes it (`Engine::set_transfer_leader`).
     pub(crate) transfer: AtomicBool,
+    /// The snapshots being sent, by group and peer, with the index each is at: the peer needs
+    /// every entry after it next.
+    sending: Mutex<HashMap<(GroupId, NodeId), u64>>,
     /// A test's own limit for the answer to a snapshot piece.
     #[cfg(feature = "testing")]
     pub(crate) answer_limit: Mutex<Option<Duration>>,
+}
+
+/// One entry of [`Batcher::sending`], for as long as it lives.
+struct Sending<'a> {
+    batcher: &'a Batcher,
+    key: (GroupId, NodeId),
+}
+
+impl Drop for Sending<'_> {
+    fn drop(&mut self) {
+        let _index = self.batcher.lock_sending().remove(&self.key);
+    }
 }
 
 impl Batcher {
@@ -353,6 +368,7 @@ impl Batcher {
             queues: Mutex::new(Queues::default()),
             room: Mutex::new(Some(Rooms::new())),
             transfer: AtomicBool::new(false),
+            sending: Mutex::default(),
             #[cfg(feature = "testing")]
             answer_limit: Mutex::default(),
         }
@@ -397,6 +413,23 @@ impl Batcher {
         let mut room = self.room.lock().unwrap_or_else(PoisonError::into_inner);
         let peers = room.take().unwrap_or_default();
         peers.values().for_each(|room| room.close());
+    }
+
+    fn lock_sending(&self) -> MutexGuard<'_, HashMap<(GroupId, NodeId), u64>> {
+        self.sending.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn sending(&self, group: GroupId, target: NodeId, index: u64) -> Sending<'_> {
+        let key = (group, target);
+        let _earlier = self.lock_sending().insert(key, index);
+        Sending { batcher: self, key }
+    }
+
+    /// The index of the oldest snapshot of `group` being sent.
+    pub(crate) fn oldest_sent(&self, group: GroupId) -> Option<u64> {
+        let sending = self.lock_sending();
+        let of_group = sending.iter().filter(|((g, _), _)| *g == group);
+        of_group.map(|(_, index)| *index).min()
     }
 
     /// Send one group's empty append to `target` and wait for its answer: the tick's
@@ -838,6 +871,8 @@ impl RaftNetworkV2<TypeConfig> for Connection {
         let ttl = (self.batcher.answer_limit.lock())
             .unwrap_or_else(PoisonError::into_inner)
             .unwrap_or(ttl);
+        let index = snapshot.meta.last_log_id.map_or(0, |l| l.index);
+        let _sending = self.batcher.sending(self.group, self.target, index);
         let send = async {
             match snapshot.snapshot {
                 SnapshotData::File(file) => {

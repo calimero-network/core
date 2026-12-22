@@ -983,6 +983,8 @@ pub struct RaftSample {
     pub stopped: bool,
     /// How many times this node tried to restart the group's core.
     pub restarts: u64,
+    /// How many times this node, leading, cut the log past what a follower still needed.
+    pub holds_broken: u64,
 }
 
 /// Read `g`'s Raft metrics; `status` says whether this node counts as its leader.
@@ -1017,6 +1019,7 @@ pub fn raft_sample<M: calimero_log::Machine>(
         snapshot: m.snapshot.map(|l| l.index),
         stopped: status.stopped.is_some(),
         restarts: status.restarts,
+        holds_broken: status.holds_broken,
     }
 }
 
@@ -1113,6 +1116,17 @@ pub fn render_raft(out: &mut String, samples: &[RaftSample]) {
             out,
             "calimero_group_restarts_total{{group=\"{}\"}} {}",
             s.group, s.restarts
+        );
+    }
+    let _w = writeln!(
+        out,
+        "# HELP calimero_group_log_holds_broken_total Times this node, leading the group, cut its log past what a follower still needed because the log outgrew its cap, since the group started here.\n# TYPE calimero_group_log_holds_broken_total counter"
+    );
+    for s in samples {
+        let _w = writeln!(
+            out,
+            "calimero_group_log_holds_broken_total{{group=\"{}\"}} {}",
+            s.group, s.holds_broken
         );
     }
     family(

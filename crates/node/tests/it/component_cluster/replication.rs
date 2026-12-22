@@ -276,13 +276,7 @@ async fn a_backup_during_a_transfer_and_the_transfer_both_end_whole() {
     }
     for i in [leader, 3 - leader - lagging] {
         let g = hosted_on(&c, i, &app).await;
-        assert!(g.wait_applied(last, Duration::from_secs(10)).await);
-        g.snapshot_through(last, Duration::from_secs(30))
-            .await
-            .unwrap();
-        g.purge_log_through(last, Duration::from_secs(30))
-            .await
-            .unwrap();
+        cut_log(&g, last).await;
     }
 
     let group = hosted_on(&c, leader, &app).await.id();
@@ -356,18 +350,22 @@ async fn a_snapshot_install_carries_a_components_host_records() {
     let lagging_applied = c.caught_up_on(lagging, &app).await;
     c.stop(lagging).await;
 
-    // While it is down: a tick, and enough entries that the leader's log no
-    // longer reaches back to where the stopped node is (it keeps 100 past a snapshot).
+    // While it is down: a tick and some calls, then the live nodes cut their logs, so only a
+    // snapshot brings it up.
     c.advance_all(HOUR);
     let cl = c.client(other);
     let _s = cl.sign_in(&mut pk).await.unwrap();
     let ticked = beats_reach(&cl, &app, 1, 10).await;
-    for _ in 0..300 {
+    for _ in 0..10 {
         issued.push(new_id(&cl, &app).await);
+    }
+    let behind = c.applied_on(leader, &app);
+    for i in [leader, other] {
+        let g = hosted_on(&c, i, &app).await;
+        cut_log(&g, behind).await;
     }
     let held = {
         let g = c.nodes[leader].as_ref().unwrap().node.hosted(&app).unwrap();
-        g.snapshot_now().await.unwrap();
         g.read_local(|m, _| m.state.component.head.clone())
     };
 
