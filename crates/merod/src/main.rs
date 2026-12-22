@@ -19,6 +19,14 @@ use serde::{Deserialize, Serialize};
 
 mod node_config;
 
+/// The node's allocator: jemalloc, not the system's. A request allocates and frees a
+/// great deal (JSON, the sealed channel, the receipt); with glibc's malloc that was
+/// about a quarter of a read's CPU, and jemalloc cut a read's node CPU by about 15%
+/// and raised merged writes by 15-20% in the measurements behind this choice. Rust's
+/// allocations only: RocksDB's C++ keeps the system allocator.
+#[global_allocator]
+static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 use node_config::NodeArgs;
 
 #[derive(Debug, Parser)]
