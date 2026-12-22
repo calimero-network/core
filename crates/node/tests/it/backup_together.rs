@@ -99,3 +99,28 @@ async fn two_backups_on_one_node_at_once_both_succeed() {
         );
     }
 }
+
+/// Followers keep no snapshot file, so a backup seals one: only when the group moved.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_second_backup_of_idle_groups_seals_and_writes_nothing() {
+    let c = Cluster::start(3).await;
+    let _alice = signed_up(&c, 0, "alice").await;
+    let follows = |i: &usize| {
+        let node = &c.nodes[*i].as_ref().unwrap().node;
+        !node.system.status().is_leader
+    };
+    let i = (0..3).find(follows).unwrap();
+    let node = Arc::clone(&c.nodes[i].as_ref().unwrap().node);
+    let first = node.backup_everything().await.unwrap();
+    assert!(first.written > 0, "{first:?}");
+    let _settled = node.backup_everything().await.unwrap();
+
+    let (data, group) = (node.config.data_dir.clone(), node.system.id());
+    calimero_log::testing::hold_build(&data, group, calimero_log::testing::BuildPoint::Read);
+    let second = tokio::time::timeout(Duration::from_secs(20), node.backup_everything());
+    let second = second.await;
+    calimero_log::testing::release_build(&data, group);
+    let second = second.expect("no file is sealed").unwrap();
+    assert_eq!(second.written, 0, "{second:?}");
+    assert_eq!(second.backed_up, first.backed_up);
+}
