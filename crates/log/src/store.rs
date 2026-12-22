@@ -391,6 +391,10 @@ pub struct Db {
     pub(crate) snapshot_sealer: Sealer,
     pub(crate) hider: hmac::Key,
     pub(crate) snapshot_dir: PathBuf,
+    /// Who reads which snapshot file ([`crate::leases`]).
+    pub(crate) leases: crate::leases::Leases,
+    /// A place for each snapshot file being sealed for a follower ([`crate::leases::MAX_SEALS`]).
+    pub(crate) seals: Arc<tokio::sync::Semaphore>,
     /// Groups whose unsynced writes (the commit index, applied batches) are
     /// dropped, as a crash before they reached the disk would (feature `testing`).
     #[cfg(feature = "testing")]
@@ -538,6 +542,8 @@ impl Db {
                 &derive(key, crate::machine::HIDDEN_KEYS_LABEL),
             ),
             snapshot_dir,
+            leases: crate::leases::Leases::default(),
+            seals: Arc::new(tokio::sync::Semaphore::new(crate::leases::MAX_SEALS)),
             #[cfg(feature = "testing")]
             losing: std::sync::RwLock::default(),
             #[cfg(feature = "testing")]
@@ -1319,6 +1325,9 @@ pub struct GroupState {
     /// install or a replace switches the generation and records (or drops)
     /// it: see [`GroupState::lock_snapshot_record`].
     pub(crate) snapshot_record: Arc<Mutex<()>>,
+    /// Held while a snapshot file of the group is written, so whoever else needs one waits for
+    /// it instead of writing its own.
+    pub(crate) sealing: Arc<tokio::sync::Mutex<()>>,
     /// Set (under the snapshot-record lock and the applied-state write lock)
     /// when the engine removes the group: a snapshot build still running then
     /// writes and records nothing more for it.
@@ -1345,6 +1354,7 @@ impl GroupState {
             group,
             generation: Arc::new(AtomicU32::new(generation)),
             snapshot_record: Arc::default(),
+            sealing: Arc::default(),
             removed: Arc::default(),
             recount: Arc::default(),
             overlay: None,

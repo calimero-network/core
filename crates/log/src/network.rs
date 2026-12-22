@@ -24,7 +24,7 @@ use openraft::{AnyError, BasicNode, OptionalSend, RaftNetworkV2};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
-use crate::machine::{Snapshot, SnapshotFile};
+use crate::machine::{Pending, Snapshot, SnapshotData, SnapshotFile};
 use crate::types::{Bytes, GroupId, LogId, NodeId, SnapshotMeta, TypeConfig, Vote};
 
 /// A Raft RPC addressed to one group on one node.
@@ -434,13 +434,10 @@ impl Connection {
     async fn send_snapshot(
         &self,
         vote: Vote,
-        snapshot: Snapshot,
+        meta: SnapshotMeta,
+        SnapshotFile { id, path }: SnapshotFile,
         ttl: Duration,
     ) -> Result<SnapshotResponse<TypeConfig>, StreamingError<TypeConfig>> {
-        let Snapshot {
-            meta,
-            snapshot: SnapshotFile { id, path },
-        } = snapshot;
         let mut offset = 0_u64;
         loop {
             // A read of the disk: on the blocking pool.
@@ -473,6 +470,61 @@ impl Connection {
                 return Ok(r);
             }
             offset += piece;
+        }
+    }
+}
+
+impl Connection {
+    /// The follower needs a snapshot this node has no file of. Once the follower answers (one
+    /// that is down costs no seal), have the file sealed and answer a timeout: openraft then
+    /// reads the snapshot again at once, and gets the file.
+    async fn seal_first(
+        &self,
+        vote: Vote,
+        pending: Pending,
+        ttl: Duration,
+    ) -> Result<SnapshotResponse<TypeConfig>, StreamingError<TypeConfig>> {
+        // A heartbeat, the one question every release answers.
+        let ask = self.call(RpcRequest::Append(AppendEntriesRequest {
+            vote,
+            prev_log_id: None,
+            entries: Vec::new(),
+            leader_commit: None,
+        }));
+        let answer = self
+            .within(RPCTypes::AppendEntries, ttl, ask)
+            .await
+            .map_err(streaming)?;
+        if let RpcResponse::Append(Err(StreamAppendError::HigherVote(vote))) = answer {
+            return Ok(SnapshotResponse { vote });
+        }
+        if let Err(e) = pending.seal().await {
+            tracing::warn!(
+                group = self.group,
+                "no snapshot was sealed for a follower; tried again"
+            );
+            tracing::debug!(group = self.group, error = %e, "why no snapshot was sealed");
+            return Err(StreamingError::Unreachable(unreachable(&e)));
+        }
+        Err(StreamingError::Timeout(Timeout {
+            action: RPCTypes::InstallSnapshot,
+            id: self.node,
+            target: self.target,
+            timeout: ttl,
+        }))
+    }
+}
+
+#[cfg(all(test, feature = "testing"))]
+impl Connection {
+    /// Group 1's connection from node 1 to node 2 over `transport`.
+    pub(crate) fn to(transport: Arc<dyn Transport>) -> Self {
+        Self {
+            node: 1,
+            group: 1,
+            target: 2,
+            addr: String::new(),
+            batcher: Arc::new(Batcher::new(transport, Arc::default())),
         }
     }
 }
@@ -518,7 +570,7 @@ fn unexpected() -> RPCError<TypeConfig> {
 }
 
 impl RaftNetworkV2<TypeConfig> for Connection {
-    type SnapshotData = SnapshotFile;
+    type SnapshotData = SnapshotData;
 
     async fn append_entries(
         &mut self,
@@ -569,9 +621,18 @@ impl RaftNetworkV2<TypeConfig> for Connection {
         cancel: impl Future<Output = ReplicationClosed> + OptionalSend + 'static,
         option: RPCOption,
     ) -> Result<SnapshotResponse<TypeConfig>, StreamingError<TypeConfig>> {
+        let ttl = option.hard_ttl();
+        let send = async {
+            match snapshot.snapshot {
+                SnapshotData::File(file) => {
+                    self.send_snapshot(vote, snapshot.meta, file, ttl).await
+                }
+                SnapshotData::Pending(pending) => self.seal_first(vote, pending, ttl).await,
+            }
+        };
         tokio::select! {
             closed = cancel => Err(StreamingError::Closed(closed)),
-            sent = self.send_snapshot(vote, snapshot, option.hard_ttl()) => sent,
+            sent = send => sent,
         }
     }
 
