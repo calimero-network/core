@@ -441,3 +441,56 @@ async fn an_accounts_apps_come_back_with_its_own_key_on_a_new_cluster() {
     let key = cl.orgs().backup_key(&mine).await.map(wire).unwrap();
     assert_eq!(key["key"]["publicKey"], hex::encode(public));
 }
+
+/// A restored app is in a new group, whose log starts again: it is written to the recovery disk
+/// at once, and stays there beside the files of before at higher indexes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_restored_app_is_written_to_the_recovery_disk_beside_its_older_files() {
+    let c = Cluster::start_with(3, operator_upgrades).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let kv = deploy(&alice).await;
+    let (_secret, public) = disk::new_keypair();
+    let _set = ops(&c.urls[0])
+        .await
+        .ops()
+        .set_backup_key(&hex::encode(public), Some(&operator_sign))
+        .await
+        .unwrap();
+    let leader = c.app_leader(&kv).unwrap();
+    let node = c.nodes[leader].as_ref().unwrap().node.clone();
+    let at = disk::holder_dir(
+        &node.config.recovery_dir.clone().unwrap(),
+        &BackupHolder::Operator,
+    );
+    let prefix = format!("app-{kv}.");
+    let groups = || {
+        let files = disk::files_of(&at, &prefix).unwrap();
+        let group = |p: &PathBuf| disk::read(p).unwrap().header.group;
+        files.iter().map(group).collect::<Vec<_>>()
+    };
+    for n in 0..20 {
+        put(&alice, &kv, "n", &n.to_string()).await;
+        let _pass = node.write_recovery().await.unwrap();
+        if groups().len() == 3 && n >= 10 {
+            break;
+        }
+    }
+    let old = node.hosted(&kv).unwrap().id();
+    assert_eq!(groups(), [old; 3]);
+    // Files are kept by the second they were written in.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+
+    let _written = node.backup().await.unwrap();
+    let _out = crate::restore::restore(&c, leader, &kv, json!({}))
+        .await
+        .unwrap();
+    for _ in 0..100 {
+        let _pass = node.write_recovery().await.unwrap();
+        if groups().iter().any(|g| *g != old) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let new = node.hosted(&kv).unwrap().id();
+    assert!(new != old && groups().contains(&new), "{:?}", groups());
+}

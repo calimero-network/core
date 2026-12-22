@@ -505,18 +505,21 @@ pub fn files_of(dir: &Path, prefix: &str) -> EyreResult<Vec<PathBuf>> {
     Ok(out)
 }
 
-/// The log index of the newest recovery file of one subject (`prefix`, a [`file_name`] up to
-/// its index).
-pub fn newest_index(dir: &Path, prefix: &str) -> EyreResult<Option<u64>> {
-    let newest = files_of(dir, prefix)?.pop();
-    let name = newest.as_ref().and_then(|p| p.file_name()?.to_str());
-    let index = name.and_then(|n| n.strip_prefix(prefix)?.split('.').next());
-    Ok(index.and_then(|i| i.parse().ok()))
-}
-
-/// Keep the newest [`KEEP`] files of one subject; answers how many went.
+/// Keep the [`KEEP`] files of one subject written last; answers how many went. Not those at the
+/// highest index: a restored app's group, or a cluster founded again, starts at a low one.
 pub fn prune(dir: &Path, prefix: &str) -> EyreResult<usize> {
-    let files = files_of(dir, prefix)?;
+    let mut files = files_of(dir, prefix)?;
+    files.sort_by_key(|path| {
+        let name = path.file_name().and_then(|n| n.to_str());
+        let at = name.and_then(|n| {
+            n.strip_prefix(prefix)?
+                .split('.')
+                .nth(1)?
+                .parse::<u64>()
+                .ok()
+        });
+        at.unwrap_or_default()
+    });
     let excess = files.len().saturating_sub(KEEP);
     for old in &files[..excess] {
         std::fs::remove_file(old)?;
@@ -680,6 +683,13 @@ mod tests {
         let left = files_of(dir.path(), "app-app.").unwrap();
         assert_eq!(left.len(), KEEP);
         assert!(left[0].to_string_lossy().contains(&format!("{:020}", 3)));
+
+        // A restored app starts again at a low index: its file is the newest.
+        let mut restored = subject(Kind::App);
+        (restored.index, restored.written_at) = (1, restored.written_at + 60);
+        let path = write(dir.path(), restored, &public, &signer, |out| out(b"")).unwrap();
+        assert_eq!(prune(dir.path(), "app-app.").unwrap(), 1);
+        assert!(path.unwrap().exists());
     }
 
     #[test]
