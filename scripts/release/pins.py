@@ -26,7 +26,8 @@
     core build for at least the soak time (72 hours, 24 for a hotfix X.Y.Z with Z > 0,
     SOAK_HOURS_SEV1 with the `release:expedited-sev1` label), read from master's history;
   - no pre-release: core's tag is a clean X.Y.Z, not a pre-release, on the same commit as
-    its candidate tag; mero-tee-vN and mero-kms-vN are not pre-releases;
+    its candidate tag; mero-tee-vN and mero-kms-vN are not pre-releases (PRERELEASE_EXCEPTIONS
+    lists the one-time, dated exceptions);
   - the last drift check on master passed;
   - a flag day (compat.yaml declares a hard cutover between the two builds) needs two
     approvals from people other than the author, and a backup in the last 24 hours.
@@ -38,6 +39,7 @@ checkout. See RELEASING.md, "Pins".
 from __future__ import annotations
 
 import argparse
+import datetime
 import importlib.util
 import json
 import os
@@ -64,6 +66,19 @@ STAGING_RINGS = ("candidate", "production-line", "services")
 RING_SOURCES = ("platform", "production")
 SEV1_LABEL = "release:expedited-sev1"
 GITHUB_API = os.environ.get("GITHUB_API_URL", "https://api.github.com")
+
+# One-time exceptions to "production runs no pre-release". Each names one exact platform
+# set, why, and the last day (UTC) it applies; after that the set is refused like any other
+# pre-release. Only the pre-release refusal is waived: the tags must still exist as published
+# (non-draft) releases on their candidate's commit, and check-pr still requires that staging
+# ran the set for the soak time. Remove an entry once it has expired.
+PRERELEASE_EXCEPTIONS = (
+    {
+        "platform": {"core": "1.0.0-rc.47", "build": "rc.47", "mero_tee": "2.3.174"},
+        "reason": "one-time production RC to test apps before breaking API changes; decided 2026-12-22",
+        "expires": "2027-01-15",
+    },
+)
 
 
 class PinError(Exception):
@@ -258,13 +273,36 @@ def github(path: str):
     return body
 
 
-def release_problems(platform: dict, core_repo: str, tee_repo: str, check_core: bool = True) -> list[str]:
+def prerelease_exception(platform: dict, today: datetime.date | None = None) -> dict | None:
+    """The PRERELEASE_EXCEPTIONS entry for exactly this set, if it has not expired."""
+    today = today or datetime.datetime.now(datetime.timezone.utc).date()
+    for exc in PRERELEASE_EXCEPTIONS:
+        if exc["platform"] == {k: platform.get(k) for k in PLATFORM_KEYS} and today <= datetime.date.fromisoformat(exc["expires"]):
+            return exc
+    return None
+
+
+def release_problems(
+    platform: dict, core_repo: str, tee_repo: str, check_core: bool = True, today: datetime.date | None = None
+) -> list[str]:
     """Why production may not run this set: a pre-release, or a tag that is not the candidate's.
-    `check_core` False skips core (the grandfathered candidate tag production ran before 1.0.0)."""
+    `check_core` False skips core (the grandfathered candidate tag production ran before 1.0.0).
+    A set in PRERELEASE_EXCEPTIONS, until its expiry, may be pre-releases; everything else is checked."""
     problems = []
     core = platform["core"]
+    exc = prerelease_exception(platform, today)
+    if exc:
+        print(f"::warning::pre-release exception for {platform} until {exc['expires']}: {exc['reason']}")
     if not check_core:
         pass
+    elif exc:
+        rel = github(f"repos/{core_repo}/releases/tags/{core}")
+        if rel is None or rel.get("draft"):
+            problems.append(f"core {core} is not a published release (it is missing or a draft)")
+        tagged = github(f"repos/{core_repo}/commits/{core}")
+        cand = github(f"repos/{core_repo}/commits/{clean_of(core)}-{platform['build']}")
+        if not tagged or not cand or tagged.get("sha") != cand.get("sha"):
+            problems.append(f"core {core} is not on the commit of its candidate {clean_of(core)}-{platform['build']}")
     elif not CLEAN_RE.match(core):
         problems.append(f"core {core} is a candidate tag: production runs a promoted X.Y.Z")
     else:
@@ -277,7 +315,7 @@ def release_problems(platform: dict, core_repo: str, tee_repo: str, check_core: 
             problems.append(f"core {core} is not on the commit of its candidate {core}-{platform['build']}")
     for tag in (f"mero-tee-v{platform['mero_tee']}", f"mero-kms-v{platform['mero_tee']}"):
         rel = github(f"repos/{tee_repo}/releases/tags/{tag}")
-        if rel is None or rel.get("prerelease") or rel.get("draft"):
+        if rel is None or rel.get("draft") or (rel.get("prerelease") and not exc):
             problems.append(f"{tag} is not a published release (it is missing, a draft or a pre-release)")
     return problems
 
@@ -429,7 +467,7 @@ def apply(env: str, dry_run: bool = False) -> int:
             data["platform"],
             os.environ["GITHUB_REPOSITORY"],
             os.environ.get("TEE_REPOSITORY", "calimero-network/mero-tee"),
-            check_core=bool(CLEAN_RE.match(data["platform"]["core"])),
+            check_core=bool(CLEAN_RE.match(data["platform"]["core"])) or prerelease_exception(data["platform"]) is not None,
         )
         if problems:
             for p in problems:

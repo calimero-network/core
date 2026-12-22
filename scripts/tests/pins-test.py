@@ -4,7 +4,9 @@
     python3 scripts/tests/pins-test.py
 """
 
+import datetime
 import importlib.util
+import io
 import shutil
 import subprocess
 import sys
@@ -187,6 +189,61 @@ class Gates(unittest.TestCase):
             self.assertEqual([(r["platform"]["mero_tee"], r["start"], r["end"]) for r in runs], [("2.3.170", 1700000000, 1700004000), ("2.3.171", 1700004000, None)])
         finally:
             shutil.rmtree(repo)
+
+
+class PrereleaseException(unittest.TestCase):
+    SET = {"core": "1.0.0-rc.47", "build": "rc.47", "mero_tee": "2.3.174"}
+    BEFORE = datetime.date(2027, 1, 15)
+    AFTER = datetime.date(2027, 1, 16)
+
+    def problems(self, platform, today, releases=None, check_core=True):
+        """release_problems with GitHub answering: every release a non-draft pre-release
+        (or `releases[tag]`), every tag on commit `abc`."""
+        releases = releases or {}
+
+        def github(path):
+            if "/releases/tags/" in path:
+                tag = path.rsplit("/", 1)[1]
+                return releases.get(tag, {"prerelease": True, "draft": False})
+            return {"sha": "abc"}
+
+        with mock.patch.object(pins, "github", github), mock.patch("sys.stdout", io.StringIO()):
+            return pins.release_problems(platform, "core", "tee", check_core=check_core, today=today)
+
+    def test_admits_exactly_its_set_until_expiry(self):
+        self.assertEqual(self.problems(self.SET, self.BEFORE), [])
+        self.assertEqual(self.problems(self.SET, datetime.date(2026, 12, 22)), [])
+        self.assertIsNotNone(pins.prerelease_exception(self.SET, self.BEFORE))
+
+    def test_refuses_any_other_prerelease(self):
+        for other in (
+            dict(self.SET, mero_tee="2.3.175"),
+            dict(self.SET, mero_tee="2.3.173"),
+            {"core": "1.0.0-rc.48", "build": "rc.48", "mero_tee": "2.3.174"},
+            {"core": "1.0.0-rc.46", "build": "rc.46", "mero_tee": "2.3.173"},
+        ):
+            self.assertIsNone(pins.prerelease_exception(other, self.BEFORE), other)
+            self.assertTrue(self.problems(other, self.BEFORE), other)
+
+    def test_stops_applying_after_expiry(self):
+        self.assertIsNone(pins.prerelease_exception(self.SET, self.AFTER))
+        problems = self.problems(self.SET, self.AFTER)
+        self.assertTrue(any("candidate tag" in p for p in problems), problems)
+        self.assertTrue(any("mero-tee-v2.3.174" in p for p in problems), problems)
+        # The pin job's path (core skipped as before): the mero-tee pre-releases still refuse it.
+        self.assertEqual(len(self.problems(self.SET, self.AFTER, check_core=False)), 2)
+
+    def test_keeps_the_other_checks(self):
+        missing = self.problems(self.SET, self.BEFORE, releases={"mero-kms-v2.3.174": None})
+        self.assertTrue(any("mero-kms-v2.3.174" in p for p in missing), missing)
+        draft = self.problems(self.SET, self.BEFORE, releases={"1.0.0-rc.47": {"prerelease": True, "draft": True}})
+        self.assertTrue(any("core 1.0.0-rc.47" in p for p in draft), draft)
+
+    def test_exception_entries_are_well_formed(self):
+        for exc in pins.PRERELEASE_EXCEPTIONS:
+            pins.validate("production", {"environment": "production", "manager": "https://m", "platform": exc["platform"]})
+            self.assertTrue(exc["reason"])
+            datetime.date.fromisoformat(exc["expires"])
 
 
 if __name__ == "__main__":
