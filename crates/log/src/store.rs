@@ -54,6 +54,10 @@ use serde::Serialize;
 use crate::sizes::{row_change, LogBytesAt, StateBytesAt, Tally, LOG_BYTES_META, STATE_BYTES_META};
 use crate::types::{Entry, GroupId, LogId, StorageError, TypeConfig, Vote};
 
+/// The most log bytes a purge or a truncation reads to know the log's size after it: openraft
+/// waits for both in the group's core, where votes and heartbeats wait behind them.
+pub(crate) const CUT_READ_BYTES: u64 = 4 << 20;
+
 /// Seals and opens values with one key.
 pub struct Sealer {
     key: LessSafeKey,
@@ -974,35 +978,46 @@ impl Db {
         self.raw_get(Column::Blobs, name.as_bytes())
     }
 
-    /// The bytes of `group`'s log entries in `indexes`, as stored.
+    /// The bytes of `group`'s log entries in `indexes`, as stored; `None` once more than
+    /// [`CUT_READ_BYTES`] of them are read.
     fn log_range_bytes(
         &self,
         group: GroupId,
         indexes: std::ops::RangeInclusive<u64>,
-    ) -> eyre::Result<u64> {
+    ) -> eyre::Result<Option<u64>> {
         let (mut bytes, end) = (0, log_key(group, *indexes.end()));
         self.scan(Column::Log, &log_key(group, *indexes.start()), |k, v| {
             let within = k <= end.as_slice();
             if within {
                 bytes += v.len() as u64;
             }
-            Ok(within)
+            Ok(within && bytes <= CUT_READ_BYTES)
         })?;
-        Ok(bytes)
+        Ok((bytes <= CUT_READ_BYTES).then_some(bytes))
+    }
+
+    /// The row a size is kept in; one that does not decode counts as missing.
+    pub(crate) fn size_row<T: DeserializeOwned>(
+        &self,
+        group: GroupId,
+        name: &str,
+    ) -> eyre::Result<Option<T>> {
+        let stored = self.raw_get(Column::Meta, &meta_key(group, name))?;
+        Ok(stored.and_then(|row| calimero_cbor::from_slice(&row).ok()))
     }
 
     /// The bytes of `group`'s state rows (keys and values, as stored), without reading them;
     /// `None` while they are being counted, as after an upgrade from a release that does not.
     pub fn state_bytes(&self, group: GroupId) -> eyre::Result<Option<u64>> {
         Ok(self
-            .get_meta::<StateBytesAt>(group, STATE_BYTES_META)?
+            .size_row::<StateBytesAt>(group, STATE_BYTES_META)?
             .map(|at| at.bytes))
     }
 
     /// The bytes of `group`'s log entries as stored, as [`Db::state_bytes`] answers them.
     pub fn log_bytes(&self, group: GroupId) -> eyre::Result<Option<u64>> {
         Ok(self
-            .get_meta::<LogBytesAt>(group, LOG_BYTES_META)?
+            .size_row::<LogBytesAt>(group, LOG_BYTES_META)?
             .map(|at| at.bytes))
     }
 
@@ -1767,7 +1782,7 @@ impl LogStore {
         let (db, group) = (Arc::clone(&state.db), state.group);
         let last = db.last(group)?.map(|e| e.log_id);
         let purged = db.get_meta(group, "purged")?;
-        let row: Option<LogBytesAt> = db.get_meta(group, LOG_BYTES_META)?;
+        let row: Option<LogBytesAt> = db.size_row(group, LOG_BYTES_META)?;
         let tally = match row {
             Some(r) if r.last == last && r.purged == purged => Tally::of(r.bytes),
             _ if last.is_none() => Tally::of(0),
@@ -1789,6 +1804,11 @@ impl LogStore {
             log.write(Transaction::default(), &mut log.lock_size(), size)?;
         }
         Ok(log)
+    }
+
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) const fn state(&self) -> &GroupState {
+        &self.state
     }
 
     /// Hold off every change to the log and its size while the guard lives. A holder that
@@ -1844,7 +1864,7 @@ impl LogStore {
         self.write(tx, &mut size, after)
     }
 
-    /// Delete the entries after `last` (`None`: all). Few as a rule, so their bytes are read.
+    /// Delete the entries after `last` (`None`: all).
     fn drop_after(&self, last: Option<LogId>) -> eyre::Result<()> {
         let from = last.map_or(0, |l| l.index + 1);
         let mut size = self.lock_size();
@@ -1855,7 +1875,7 @@ impl LogStore {
             ..Transaction::default()
         };
         let after = LogSize {
-            tally: size.tally.plus(-i64::try_from(gone)?),
+            tally: size.tally.less(gone, &self.state),
             last: last.filter(|l| size.purged.is_none_or(|p| l.index > p.index)),
             ..*size
         };
@@ -1872,11 +1892,13 @@ impl LogStore {
         let stay = last.saturating_sub(through.index);
         let go = through.index.min(last).saturating_add(1);
         let tally = if stay <= go.saturating_sub(first) {
-            let left = self.db.log_range_bytes(self.group, next..=u64::MAX)?;
-            size.tally.reset(left)
+            match self.db.log_range_bytes(self.group, next..=u64::MAX)? {
+                Some(left) => size.tally.reset(left),
+                None => size.tally.lost(&self.state),
+            }
         } else {
             let gone = self.db.log_range_bytes(self.group, 0..=through.index)?;
-            size.tally.plus(-i64::try_from(gone)?)
+            size.tally.less(gone, &self.state)
         };
         let (start, end) = (log_key(self.group, 0), log_key(self.group, next));
         let tx = Transaction {

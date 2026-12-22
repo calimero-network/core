@@ -13,7 +13,7 @@ use tokio::sync::watch;
 
 use super::*;
 use crate::machine::{replace_state, replace_state_rows, PortableRow, StateMachine};
-use crate::store::{log_key, LogStore};
+use crate::store::{log_key, LogStore, CUT_READ_BYTES};
 use crate::types::{Bytes, Entry, LogId};
 use crate::{BoxFuture, Config, Engine, Machine, NodeId, Proposal, RpcRequest, RpcResponse};
 use crate::{StateTx, Transport};
@@ -345,6 +345,81 @@ async fn a_purge_reads_the_fewer_entries() {
     assert_log_counted(&db);
 }
 
+/// A cut does not read past its bound: the size is given up, a count under way with it, and a
+/// new count is asked for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cut_of_much_log_leaves_its_size_to_a_count() {
+    let entries = |from: u64, n: u64| -> Vec<Entry> {
+        let big = "x".repeat(CUT_READ_BYTES as usize / 4);
+        (from..from + n).map(|i| entry(i, &big)).collect()
+    };
+    type Cut = fn(LogStore) -> BoxFuture<()>;
+    let cuts: [(&str, Cut); 3] = [
+        ("those that go", |mut log| {
+            Box::pin(async move { log.purge(log_id(6)).await.unwrap() })
+        }),
+        ("those that stay", |mut log| {
+            Box::pin(async move { log.purge(log_id(10)).await.unwrap() })
+        }),
+        ("a truncation", |mut log| {
+            Box::pin(async move { log.truncate_after(Some(log_id(10))).await.unwrap() })
+        }),
+    ];
+    for (what, cut) in cuts {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(dir.path(), &KEY).unwrap();
+        let mut log = open_log(&db, GROUP);
+        log.append(entries(1, 18), IOFlushed::noop()).await.unwrap();
+        cut(log.clone()).await;
+        assert_eq!(db.log_bytes(GROUP).unwrap(), None, "{what}");
+        let asked = log.state().recount.notified();
+        tokio::time::timeout(Duration::from_secs(5), asked)
+            .await
+            .expect(what);
+
+        let handle = tokio::runtime::Handle::current();
+        let again = Cell::new(false);
+        log.append(entries(30, 12), IOFlushed::noop())
+            .await
+            .unwrap();
+        log.count(&|| {
+            if !again.replace(true) {
+                let mut log = log.clone();
+                tokio::task::block_in_place(|| {
+                    handle.block_on(async { log.truncate_after(Some(log_id(32))).await.unwrap() });
+                });
+            }
+            false
+        })
+        .unwrap();
+        assert_eq!(db.log_bytes(GROUP).unwrap(), None, "{what}: a void count");
+        log.count(&|| false).unwrap();
+        assert_log_counted(&db);
+    }
+}
+
+/// A size row that does not decode is a missing one: the group opens and counts again.
+#[tokio::test]
+async fn a_size_row_that_does_not_decode_is_counted_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(dir.path(), &KEY).unwrap();
+    let mut sm = open_state(&db, Rows);
+    apply(&mut sm, 1, &["a=one"]).await;
+    append(&mut open_log(&db, GROUP), 1..=3).await;
+    drop(sm);
+    for name in [STATE_BYTES_META, LOG_BYTES_META] {
+        db.put_meta(GROUP, name, &"no size").unwrap();
+    }
+    let sm = open_state(&db, Rows);
+    let log = open_log(&db, GROUP);
+    assert_eq!(db.state_bytes(GROUP).unwrap(), None);
+    assert_eq!(db.log_bytes(GROUP).unwrap(), None);
+    count_state(&sm.state(), &sm.shared(), &|| false).unwrap();
+    log.count(&|| false).unwrap();
+    assert_state_counted(&db);
+    assert_log_counted(&db);
+}
+
 /// The cadence judges by the state at the last snapshot, so growth does not put the next one
 /// off; by the state now once it shrank; and by the file where the record has no size.
 #[tokio::test]
@@ -366,6 +441,9 @@ async fn the_cadence_judges_by_the_state_at_the_last_snapshot() {
     let now = assert_state_counted(&db);
     assert!(now < then);
     assert_eq!(judged_by(), Some((2, now)));
+
+    db.put_meta(GROUP, STATE_BYTES_META, &"no size").unwrap();
+    assert_eq!(judged_by(), Some((2, then)));
 
     // The record as a release without the size reads it, and writes it.
     #[derive(Serialize, Deserialize)]
@@ -400,6 +478,46 @@ async fn a_snapshot_build_corrects_the_states_size() {
         assert_state_counted(&db);
         apply(&mut sm, index, &["b=four"]).await;
         assert_state_counted(&db);
+    }
+}
+
+/// Between a build's read of the rows and its correction of their size, an entry applies: the
+/// correction takes it in. A group removed there stays removed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_build_corrects_the_size_the_state_has_by_then() {
+    for removed in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(dir.path(), &KEY).unwrap();
+        let mut sm = open_state(&db, Rows);
+        apply(&mut sm, 1, &["a=one", "b=two"]).await;
+        let (state, shared) = (sm.state(), sm.shared());
+        {
+            let mut st = shared.write().unwrap();
+            st.size = st.size.plus(100);
+        }
+        crate::testing::hold_build(dir.path(), GROUP, crate::testing::BuildPoint::Settle);
+        let mut builder = sm.get_snapshot_builder().await;
+        let building = tokio::spawn(async move { builder.build_snapshot().await.map(drop) });
+        until("the build has read the rows", || {
+            crate::testing::build_waiting(dir.path(), GROUP)
+        })
+        .await;
+        if removed {
+            // As `RpcTarget::drop_data` does.
+            let _applied = shared.write().unwrap();
+            state.removed.store(true, Ordering::Release);
+            db.drop_group(GROUP).unwrap();
+        } else {
+            apply(&mut sm, 3, &["c=in between", "a"]).await;
+        }
+        crate::testing::release_build(dir.path(), GROUP);
+        assert_eq!(building.await.unwrap().is_err(), removed);
+        if removed {
+            assert_eq!(db.state_bytes(GROUP).unwrap(), None);
+            assert!(!db.summary().unwrap().groups.contains_key(&GROUP));
+        } else {
+            assert_state_counted(&db);
+        }
     }
 }
 
@@ -692,4 +810,25 @@ async fn a_node_stopped_during_a_count_lets_the_store_go() {
     let db = reopen(dir.path()).await;
     assert_eq!(db.state_bytes(GROUP).unwrap(), None);
     assert_eq!(db.log_bytes(GROUP).unwrap(), None);
+}
+
+/// A snapshot record that does not read says nothing about when the next one is due.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unreadable_snapshot_record_makes_no_snapshot_due() {
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, group) = engine(dir.path()).await;
+    propose(&group, "a=one").await;
+    crate::testing::hold_build(dir.path(), GROUP, crate::testing::BuildPoint::Read);
+    let building = || crate::testing::build_waiting(dir.path(), GROUP);
+    engine.db.put_meta(GROUP, "snapshot", &"none").unwrap();
+    crate::RpcTarget::snapshot_if_due(&*group, 1, 1).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let built = building();
+    engine.db.drop_meta(GROUP, "snapshot").unwrap();
+    crate::RpcTarget::snapshot_if_due(&*group, 1, 1).await;
+    until("a build starts", building).await;
+    // Let go before the assert: a held build would keep a failed test from ending.
+    crate::testing::release_build(dir.path(), GROUP);
+    engine.shutdown().await;
+    assert!(!built);
 }

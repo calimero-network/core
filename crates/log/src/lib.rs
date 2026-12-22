@@ -1985,8 +1985,10 @@ impl<M: Machine> RpcTarget for Group<M> {
         }
         // No snapshot yet: both 0, so the first build lands at the base cadence, as
         // `LogsSinceLast(every)` would.
-        let last = machine::last_snapshot(&self.reopen.db, self.id);
-        let (at, bytes) = last.ok().flatten().unwrap_or_default();
+        let Ok(last) = machine::last_snapshot(&self.reopen.db, self.id) else {
+            return Box::pin(std::future::ready(()));
+        };
+        let (at, bytes) = last.unwrap_or_default();
         if !snapshot_due(status.applied, at, bytes, every, scale) {
             return Box::pin(std::future::ready(()));
         }

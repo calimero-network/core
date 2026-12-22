@@ -255,9 +255,11 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   Each moves in the write batch of the rows it counts: an apply with the row each write
   replaces (which the digest reads anyway), an install or `replace_state*` by summing what it
   writes, an append by adding, a truncation by reading what it drops, a purge by reading
-  whichever are fewer, the entries that go or those that stay. They are this node's own: in no snapshot, digest or message.
-  A store without the rows, or whose rows do not match its applied index or its log's ends (an
-  earlier release ran on it), opens at once and answers `None` until `count_sizes` has scanned it
+  whichever are fewer, the entries that go or those that stay. openraft waits for both in the
+  group's core, so neither reads past `CUT_READ_BYTES` (4 MiB): the size is then given up and
+  counted again. They are this node's own: in no snapshot, digest or message.
+  A store without the rows, with rows that do not decode, or whose rows do not
+  match its applied index or its log's ends (an earlier release ran on it), opens at once and answers `None` until `count_sizes` has scanned it
   in the background, one group of the node at a time, over a pinned view while entries go on
   applying. A size that falls below zero is given up and counted again the same way
   (`GroupState::recount`), and each snapshot build, which reads every state row, corrects a state

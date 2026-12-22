@@ -474,7 +474,7 @@ fn load<M: Machine>(db: &Db, state: &GroupState, st: &mut Applied<M>) -> eyre::R
     st.recorded.clear();
     let (group, index) = (state.group(), st.applied_index());
     let generation = state.generation.load(Ordering::Acquire);
-    let kept = db.get_meta::<StateBytesAt>(group, STATE_BYTES_META)?;
+    let kept = db.size_row::<StateBytesAt>(group, STATE_BYTES_META)?;
     let mut bytes = kept.filter(|k| k.index == index).map(|k| k.bytes);
     if M::IN_MEMORY {
         st.digest = StateDigest::default();
@@ -1350,7 +1350,7 @@ pub(crate) fn last_snapshot(db: &Db, group: GroupId) -> eyre::Result<Option<(u64
         return Ok(None);
     };
     let then = s.bytes.unwrap_or(file.len());
-    let now = db.state_bytes(group)?.unwrap_or(then);
+    let now = db.state_bytes(group).ok().flatten().unwrap_or(then);
     Ok(Some((
         s.meta.last_log_id.map_or(0, |l| l.index),
         then.min(now),

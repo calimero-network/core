@@ -86,6 +86,17 @@ impl Tally {
         }
     }
 
+    /// Without the `gone` bytes of rows deleted, or [`Self::lost`] when nobody read them all.
+    pub(crate) fn less(self, gone: Option<u64>, state: &GroupState) -> Self {
+        gone.map_or_else(|| self.lost(state), |gone| self.plus(-signed(gone)))
+    }
+
+    /// Not known, nor followed any more: a count under way is void, and a new one is asked for.
+    pub(crate) fn lost(self, state: &GroupState) -> Self {
+        state.recount.notify_one();
+        self.reset(0).forget()
+    }
+
     /// A known size below zero is wrong: given up, with a log line and a call for a recount.
     pub(crate) fn checked(self, what: &str, state: &GroupState) -> Self {
         if !self.known || self.bytes >= 0 {
@@ -180,6 +191,10 @@ pub(crate) fn settle_state<M>(
     then: Tally,
     stop: &dyn Fn() -> bool,
 ) -> eyre::Result<()> {
+    #[cfg(feature = "testing")]
+    state
+        .db
+        .pause_build(state.group, crate::testing::BuildPoint::Settle);
     let mut st = shared.write().map_err(|e| eyre::eyre!("{e}"))?;
     if stop() || state.removed.load(Ordering::Acquire) {
         return Ok(());
