@@ -141,7 +141,9 @@ jobs:
           bash .github/inline-writes-bench/pairs.sh "$RUNNER_TEMP/bin" "$out"
 
       - name: The table
-        run: python3 .github/inline-writes-bench/compare.py machine "results/machine-${{ matrix.machine }}" | tee -a "$GITHUB_STEP_SUMMARY"
+        run: |
+          set -o pipefail
+          python3 .github/inline-writes-bench/compare.py machine "results/machine-${{ matrix.machine }}" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the reports
         if: always()

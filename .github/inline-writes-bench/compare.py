@@ -110,6 +110,11 @@ def change_of(name, row):
     return 0
 
 
+def percent(base, change):
+    """How much higher `change` is; a cost too small to show in `base` counts as any rise."""
+    return 100 * (change / base - 1) if base else 1e9 if change else 0.0
+
+
 def machine(d):
     suites = sorted({p.stem.split("-", 2)[2] for p in d.glob("base-1-*.json")})
     assert suites, f"no reports in {d}"
@@ -134,8 +139,8 @@ def machine(d):
         rows[name] = {
             "base": base,
             "pr": pr,
-            "change": 100 * (statistics.median(pr) / statistics.median(base) - 1),
-            "pairs": [100 * (p / b - 1) for b, p in zip(base, pr)],
+            "change": percent(statistics.median(base), statistics.median(pr)),
+            "pairs": [percent(b, p) for b, p in zip(base, pr)],
         }
     out = {"machine": d.name, "kept": kept, "errors": errors, "crashes": crashes, "rows": rows}
     (d / "machine.json").write_text(json.dumps(out, indent=1))
