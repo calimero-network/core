@@ -887,10 +887,10 @@ async fn an_unreadable_snapshot_record_makes_no_snapshot_due() {
     assert!(!built);
 }
 
-/// A seal for a follower moves the record and not openraft's view, which the log is cut by: the
+/// A seal for a follower moves the record and not openraft's view, which the log is cut to: the
 /// cadence counts from the older of the two.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_seal_for_a_follower_does_not_put_off_the_next_log_cut() {
+async fn a_seal_for_a_follower_does_not_put_off_the_next_snapshot() {
     let dir = tempfile::tempdir().unwrap();
     let (engine, group) = engine(dir.path()).await;
     propose(&group, "a=one").await;
@@ -919,8 +919,9 @@ async fn a_seal_for_a_follower_does_not_put_off_the_next_log_cut() {
     assert_eq!(sealed, group.applied());
 
     crate::RpcTarget::snapshot_if_due(&*group, 100, u64::MAX).await;
-    until("the log is cut", || {
-        group.raft().metrics().borrow_watched().purged.is_some()
+    until("openraft knows a snapshot as new", || {
+        let known = group.raft().metrics().borrow_watched().snapshot;
+        known.is_some_and(|l| l.index >= sealed)
     })
     .await;
     engine.shutdown().await;

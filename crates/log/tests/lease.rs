@@ -96,6 +96,7 @@ async fn cluster(lease: bool) -> Cluster {
         election_max_ms: ELECTION_MAX,
         snapshot_every: 1_000,
         snapshot_scale_bytes: None,
+        log_budget: Default::default(),
         memory: Default::default(),
     };
     let (mut dirs, mut engines, mut groups) = (Vec::new(), HashMap::new(), HashMap::new());
