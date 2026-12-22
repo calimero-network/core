@@ -1231,7 +1231,16 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
 /// system leader nothing: an API key's shape ([`api_key_shaped`]) and the
 /// keys a fresh read found missing ([`UnknownApiKeys`]), a visitor's signature,
 /// a session token's signature under its issuer's attested key and its expiry.
+///
+/// Judged under the read-index lease, and judged again on rounds of its own when it
+/// refuses ([`Node::leased`]): a key, session, passkey or origin made through another node
+/// a moment ago is never refused for the lease.
 async fn credential(node: &Node, headers: &HeaderMap) -> Result<Option<Principal>, ApiError> {
+    node.leased(|| credential_once(node, headers)).await
+}
+
+/// [`credential`], judged once on the rounds the current lease allows.
+async fn credential_once(node: &Node, headers: &HeaderMap) -> Result<Option<Principal>, ApiError> {
     let Some(token) = bearer(headers) else {
         return Ok(None);
     };
@@ -1359,7 +1368,10 @@ async fn api_key(node: &Node, token: &str) -> Result<Principal, ApiError> {
         node.sys_until(find).await
     };
     let Some(rec) = found else {
-        if caught_up {
+        // Remembered as unknown only on a round of its own: a leased index can predate a
+        // key made through another node a moment ago, and `credential` looks again
+        // (https://calimero-network.github.io/core/protocol/reads/#access-is-judged-fresh).
+        if caught_up && crate::node::access_lease().is_zero() {
             node.api_limits.unknown_api_keys().add(hash);
         }
         return Err(unknown());
@@ -2145,6 +2157,21 @@ async fn gate(
 }
 
 async fn gate_for(
+    node: &Node,
+    headers: &HeaderMap,
+    app: &crate::types::AppRecord,
+    method: &str,
+    write: bool,
+) -> Result<Principal, ApiError> {
+    // Under the read-index lease, and again on rounds of its own when it refuses
+    // ([`Node::leased`]): a grant, membership, public link or release approval committed
+    // through another node within the lease is honoured at once.
+    node.leased(|| gate_once(node, headers, app, method, write))
+        .await
+}
+
+/// [`gate_for`], judged once on the rounds the current lease allows.
+async fn gate_once(
     node: &Node,
     headers: &HeaderMap,
     app: &crate::types::AppRecord,

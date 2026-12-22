@@ -697,7 +697,10 @@ async fn start(home: Option<PathBuf>, args: NodeArgs, accept_rollback: bool) -> 
         },
         read_wait: std::time::Duration::from_secs(2),
         tenant_drop_grace: calimero_node::node::TENANT_DROP_GRACE,
-        sys_read_lease: std::time::Duration::from_millis(args.sys_read_lease_ms.unwrap_or(0)),
+        sys_read_lease: args.sys_read_lease_ms.map_or(
+            calimero_node::node::DEFAULT_SYS_READ_LEASE,
+            std::time::Duration::from_millis,
+        ),
         app_read_lease: match args.app_read_lease.as_deref() {
             Some("on") => Some(true),
             Some("off") => Some(false),
