@@ -102,6 +102,15 @@ def measured_round(c, name, figures):
     return reports
 
 
+def settle(c):
+    """Rounds until one writes nothing. Answers how many backups each wrote."""
+    written = []
+    while not written or written[-1]:
+        assert len(written) < 10, f"every round still writes: {written}"
+        written.append(sum(r["written"] for r in c.round()))
+    return written
+
+
 def write_load(c, leader, app, name, figures, beside=None):
     """16 writers on `app`; `beside` runs meanwhile. Answers the failed writes."""
     out = Path(tempfile.mkstemp(suffix=".json")[1])
@@ -173,7 +182,9 @@ def one_run(c, apps, side):
     size = sum(f.stat().st_size for i in c.ids for f in c.backups(i).rglob("*") if f.is_file())
     figures["backups: MB"] = size / 1e6
     figures["backups: MB per CPU s"] = size / 1e6 / figures["first round: CPU s"]
-    measured_round(c, "round with nothing changed", figures)
+    settling = settle(c)
+    idle = measured_round(c, "round with nothing changed", figures)
+    settling.append(sum(r["written"] for r in idle))
     errors = write_load(c, leader, apps[0], "16 writers", figures)
     rounds = []
 
@@ -192,7 +203,7 @@ def one_run(c, apps, side):
     figures["round beside writers: seconds"] = sum(rounds) / len(rounds)
     found(c, side, figures, len(apps))
     assert written >= len(apps), f"{written} backups of {len(apps)} apps"
-    return {"sysReadLeaseMs": 50, "figures": figures, "errors": errors, "written": written}
+    return {"sysReadLeaseMs": 50, "figures": figures, "errors": errors, "written": written, "settling": settling}
 
 
 def main():
