@@ -43,7 +43,8 @@ def load(name, w):
 
 
 def served(name, w):
-    return load(name, w) | {f"{name}: CPU ms per call": w["cpuMsPerCall"]}
+    cpu = {f"{name}: CPU ms per call": w["cpuMsPerCall"]} if w["cpuMsPerCall"] else {}
+    return load(name, w) | cpu
 
 
 def latency(name, r):

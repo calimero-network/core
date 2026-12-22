@@ -327,7 +327,7 @@ pub async fn trickle(
     let idle = (to.cpu_ms - from.cpu_ms) / (to.at - from.at).as_secs_f64();
     println!("idle: {idle:.1} ms CPU per second");
     let mut rows = Vec::new();
-    for ms in [5000_u64, 1000] {
+    for ms in [5000_u64, 3000, 1000] {
         let period = Duration::from_millis(ms);
         let _warm = trickled(&apps, period, period).await;
         let recording = perf.as_ref().map(|(perf, out)| {
