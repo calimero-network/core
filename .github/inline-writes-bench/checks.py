@@ -76,6 +76,13 @@ def run(command):
     return out.returncode, failed, ran, text
 
 
+def panics(text):
+    """Each panic's message: the end of a long output does not hold them all."""
+    lines = text.splitlines()
+    at = [i for i, line in enumerate(lines) if "panicked at" in line]
+    return "\n".join("\n".join(line[:600] for line in lines[i:i + 8]) for i in at[:12])
+
+
 def main():
     tests, breaks = CASES[sys.argv[1]]
     part = sys.argv[2] if len(sys.argv) > 2 else ""
@@ -91,7 +98,7 @@ def main():
         print(f"| `{command}` | {'passed' if code == 0 else 'FAILED'}, {ran} tests passed {failed or ''} |", flush=True)
         if code:
             bad = True
-            print(text[-12000:], file=sys.stderr, flush=True)
+            print(panics(text), "\n...\n", text[-12000:], file=sys.stderr, flush=True)
     for name, path, pattern, new, command in breaks:
         before = open(path).read()
         after, n = re.subn(pattern, lambda _: new, before, count=1)
