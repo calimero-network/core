@@ -1393,6 +1393,10 @@ pub(crate) struct GroupFlags {
     /// it instead of writing its own.
     pub(crate) sealing: Arc<tokio::sync::Mutex<()>>,
     pub(crate) seal_retry: crate::leases::SealRetry,
+    /// Wakes the seals that wait their turn: the group has a new file.
+    pub(crate) file_recorded: tokio::sync::Notify,
+    /// Another node leads the group: this one keeps no snapshot file at rest.
+    pub(crate) led_elsewhere: AtomicBool,
     /// Set (under the snapshot-record lock and the applied-state write lock)
     /// when the engine removes the group: a snapshot build still running then
     /// writes and records nothing more for it.

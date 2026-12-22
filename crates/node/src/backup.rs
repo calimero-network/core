@@ -86,8 +86,8 @@ pub struct BackupReport {
     /// The subjects of the groups the node stopped holding while the backup ran, so it
     /// backed up none of them.
     pub skipped: Vec<String>,
-    /// The groups whose backup is behind what the node applied: the snapshot asked for did
-    /// not come in time, so the one before it was taken (or none was there).
+    /// The groups whose backup is behind what the node applied. Always empty: a group whose
+    /// snapshot does not come is an error now, and earlier clients read the field.
     pub behind: Vec<BehindGroup>,
 }
 

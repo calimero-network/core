@@ -257,12 +257,7 @@ async fn a_lagging_system_replica_installs_a_snapshot_of_roots_rows() {
     c.start_again(lagging).await;
     let node = &c.nodes[lagging].as_ref().unwrap().node;
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
-    let installed = || {
-        node.engine
-            .snapshot_file(1)
-            .unwrap()
-            .map(|(index, _, _)| index)
-    };
+    let installed = || node.system.metrics().snapshot.map(|l| l.index);
     while node.system.applied() < target || installed().is_none() {
         assert!(
             std::time::Instant::now() < deadline,
