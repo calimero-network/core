@@ -287,6 +287,15 @@ fn state_prefix(group: GroupId, generation: u32) -> Vec<u8> {
     k
 }
 
+/// A row tag as printed: the character when it is a printable ASCII one, else its hex.
+fn tag_name(b: u8) -> String {
+    if b.is_ascii_graphic() {
+        char::from(b).to_string()
+    } else {
+        format!("{b:#04x}")
+    }
+}
+
 pub(crate) fn state_key(group: GroupId, generation: u32, key: &[u8]) -> Vec<u8> {
     let mut k = state_prefix(group, generation);
     k.extend_from_slice(key);
@@ -357,6 +366,9 @@ pub struct GroupSummary {
     pub log_bytes: u64,
     pub state_rows: u64,
     pub state_bytes: u64,
+    /// The state rows by their key's first byte (an app group's row tag: `c` its keys,
+    /// `j` and `q` idempotency, `e` events, `t` tables), as `[rows, bytes]`.
+    pub state_by_tag: std::collections::BTreeMap<String, [u64; 2]>,
     /// The metadata rows' names (vote, applied index, membership, ...).
     pub meta: Vec<String>,
 }
@@ -1019,6 +1031,11 @@ impl Db {
                 let e = out.groups.entry(g).or_default();
                 e.state_rows += 1;
                 e.state_bytes += (k.len() + v.len()) as u64;
+                // Past the group and its generation.
+                let tag = k.get(12).map_or_else(String::new, |b| tag_name(*b));
+                let t = e.state_by_tag.entry(tag).or_default();
+                t[0] += 1;
+                t[1] += (k.len() + v.len()) as u64;
             }
             Ok(true)
         })?;

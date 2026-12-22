@@ -345,6 +345,43 @@ impl AppMachine {
         out
     }
 
+    /// Where the last `count` events pushed sit in the ring, `(first, count)`, if it still holds
+    /// them all; `None` for no events.
+    pub(crate) fn ring_span(&self, count: usize) -> Option<(u64, u32)> {
+        let (first, next) = (self.state.events_first, self.state.events_next);
+        let n = u64::try_from(count)
+            .ok()
+            .filter(|n| *n > 0 && *n <= next - first)?;
+        Some((next - n, u32::try_from(n).ok()?))
+    }
+
+    /// The events at ring positions `first` to `first + count` the ring still holds, in order.
+    pub(crate) fn ring_events(&self, first: u64, count: u32) -> Vec<EventRecord> {
+        let mut out = Vec::new();
+        let Some(state) = &self.state.kv.state else {
+            return out;
+        };
+        let end = first.saturating_add(u64::from(count));
+        let res = state.scan(&rows::event(first), |k, v| {
+            let n = (k.strip_prefix(&[rows::EVENT]))
+                .and_then(|n| <[u8; 8]>::try_from(n).ok())
+                .map(u64::from_be_bytes);
+            match n {
+                Some(n) if n < end => {
+                    out.push(crate::stored::read(v)?);
+                    Ok(true)
+                }
+                _ => Ok(false),
+            }
+        });
+        if let Err(e) = res {
+            // An event row's decode error quotes the app's event.
+            let named = crate::log_safe::kind(e.as_ref());
+            tracing::error!(app = %self.app_id, error_kind = %named, "reading a replay's events failed");
+        }
+        out
+    }
+
     /// Whether `id` is a blob of this app (a sealed file included). An SDK 0.12
     /// app holds none: it runs nothing that could open one.
     #[must_use]
