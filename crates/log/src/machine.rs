@@ -71,7 +71,17 @@ impl Pending {
         let flags = Arc::clone(&self.state.flags);
         let (turn, place) = loop {
             eyre::ensure!(!self.waits_to_retry(), "the last seal failed just now");
-            let place = Arc::clone(&self.state.db.seals).acquire_owned().await?;
+            // Listened for before the look, so a file recorded in between is not missed.
+            let recorded = flags.file_recorded.notified();
+            tokio::pin!(recorded);
+            let _first = recorded.as_mut().enable();
+            if self.is_sealed()? {
+                return Ok(());
+            }
+            let place = tokio::select! {
+                place = Arc::clone(&self.state.db.seals).acquire_owned() => place?,
+                () = recorded => continue,
+            };
             if let Ok(turn) = Arc::clone(&flags.sealing).try_lock_owned() {
                 break (turn, place);
             }
@@ -79,9 +89,6 @@ impl Pending {
             // other groups the place.
             drop(place);
             drop(flags.sealing.lock().await);
-            if self.is_sealed()? {
-                return Ok(());
-            }
         };
         if self.is_sealed()? {
             return Ok(());
@@ -850,6 +857,50 @@ impl<M: Machine> StateMachine<M> {
         // the checkpoint.
         self.refuse_if_removed()?;
         let generation = self.state.generation.load(Ordering::Acquire);
+        let mut record = self.stand(&st, generation)?;
+        let file = self.db.leases.create(self.snapshot_path(&record.file));
+        let mut out = BufWriter::new(std::fs::File::create(&file)?);
+        out.write_all(&first_line())?;
+        let mut w = FrameWriter {
+            frames: &self.db.snapshot_sealer,
+            group: self.group,
+            id: record.id.clone(),
+            out,
+            buf: Vec::new(),
+            rows: 0,
+            n: 0,
+        };
+        let prefix = {
+            let mut p = self.group.to_be_bytes().to_vec();
+            p.extend_from_slice(&generation.to_be_bytes());
+            p
+        };
+        let (then, mut bytes) = (st.size, 0);
+        let mut guard = Some(st);
+        self.db.scan_pinned(Column::State, &prefix, |k, v| {
+            // The view is open: let applies continue.
+            drop(guard.take());
+            let Some(key) = k.strip_prefix(prefix.as_slice()) else {
+                return Ok(false);
+            };
+            // Stored as it is; sealed in the file, which may leave this disk.
+            let sealed = self.db.seal_state(self.group, key, v)?;
+            w.row(key, &sealed)?;
+            bytes += row_bytes(key, v);
+            Ok(true)
+        })?;
+        drop(guard);
+        w.finish()?;
+        if !M::IN_MEMORY && then.known() != Some(bytes) {
+            settle_state(&self.state, &self.shared, bytes, then, &|| false)?;
+        }
+        record.bytes = Some(bytes);
+        Ok((record, file, generation))
+    }
+
+    /// The record of a snapshot of `st`, in `generation`, its file still to be written. An
+    /// in-memory machine's state is checkpointed with it.
+    fn stand(&self, st: &Applied<M>, generation: u32) -> eyre::Result<SnapshotRecord> {
         let last = st.last_applied;
         let meta = SnapshotMeta {
             last_log_id: last,
@@ -894,53 +945,72 @@ impl<M: Machine> StateMachine<M> {
             )?;
             self.db.commit(&batch, true)?;
         }
-        let name = format!("g{}-{id}.snap", self.group);
-        let file = self.db.leases.create(self.snapshot_path(&name));
-        let mut out = BufWriter::new(std::fs::File::create(&file)?);
-        out.write_all(&first_line())?;
-        let mut w = FrameWriter {
-            frames: &self.db.snapshot_sealer,
-            group: self.group,
-            id: id.clone(),
-            out,
-            buf: Vec::new(),
-            rows: 0,
-            n: 0,
+        Ok(SnapshotRecord {
+            meta,
+            file: format!("g{}-{id}.snap", self.group),
+            id,
+            bytes: self.db.state_bytes(self.group)?,
+        })
+    }
+
+    /// Record the applied state as the group's snapshot with no file: all openraft needs to cut
+    /// the log. A file is sealed when someone needs one ([`Pending::seal`]).
+    fn record_point(&mut self) -> eyre::Result<Snapshot> {
+        self.snapshots_built += 1;
+        let state = self.state.clone();
+        let _held = state.lock_snapshot_record();
+        let record = {
+            let st = self.shared.read().map_err(|e| eyre::eyre!("{e}"))?;
+            self.refuse_if_removed()?;
+            self.stand(&st, state.generation.load(Ordering::Acquire))?
         };
-        let prefix = {
-            let mut p = self.group.to_be_bytes().to_vec();
-            p.extend_from_slice(&generation.to_be_bytes());
-            p
+        let (record, file) = self.keep_snapshot(record, None)?;
+        Ok(self.as_snapshot(record, file))
+    }
+
+    /// The snapshot `record` names, as openraft hands it around.
+    fn as_snapshot(&self, record: SnapshotRecord, file: Option<SnapshotLease>) -> Snapshot {
+        let snapshot = match file {
+            Some(path) => SnapshotData::File(SnapshotFile {
+                id: record.id,
+                path,
+            }),
+            None => {
+                let mut sm = self.clone();
+                SnapshotData::Pending(Pending {
+                    state: self.state.clone(),
+                    through: record.meta.last_log_id,
+                    build: Box::new(move || sm.build().map(drop)),
+                })
+            }
         };
-        let (then, mut bytes) = (st.size, 0);
-        let mut guard = Some(st);
-        self.db.scan_pinned(Column::State, &prefix, |k, v| {
-            // The view is open: let applies continue.
-            drop(guard.take());
-            let Some(key) = k.strip_prefix(prefix.as_slice()) else {
-                return Ok(false);
-            };
-            // Stored as it is; sealed in the file, which may leave this disk.
-            let sealed = self.db.seal_state(self.group, key, v)?;
-            w.row(key, &sealed)?;
-            bytes += row_bytes(key, v);
-            Ok(true)
-        })?;
-        drop(guard);
-        w.finish()?;
-        if !M::IN_MEMORY && then.known() != Some(bytes) {
-            settle_state(&self.state, &self.shared, bytes, then, &|| false)?;
+        Snapshot {
+            meta: record.meta,
+            snapshot,
         }
-        Ok((
-            SnapshotRecord {
-                meta,
-                id,
-                file: name,
-                bytes: Some(bytes),
-            },
-            file,
-            generation,
-        ))
+    }
+
+    /// A file of the group's state at `index` or later, sealed now unless there is one: its
+    /// index, id and lease.
+    pub(crate) async fn file_through(
+        mut self,
+        index: u64,
+    ) -> eyre::Result<(u64, String, SnapshotLease)> {
+        let turn = Arc::clone(&self.state.flags.sealing).lock_owned().await;
+        tokio::task::spawn_blocking(move || {
+            let _turn = turn;
+            let there = current_snapshot_file(&self.db, self.group)?;
+            if let Some(there) = there.filter(|(at, ..)| *at >= index) {
+                return Ok(there);
+            }
+            let built = self.build()?;
+            let SnapshotData::File(file) = built.snapshot else {
+                eyre::bail!("group {}: a sealed snapshot has no file", self.group);
+            };
+            let at = built.meta.last_log_id.map_or(0, |l| l.index);
+            Ok((at, file.id, file.path))
+        })
+        .await?
     }
 
     /// Fail the build of a group the engine removed (`Engine::remove_group`);
@@ -958,36 +1028,38 @@ impl<M: Machine> StateMachine<M> {
     fn serve_built(&self, record: SnapshotRecord, file: SnapshotLease) -> eyre::Result<Snapshot> {
         // The one the group serves after: this build's, or the newer one it already served
         // (whose file a build no newer is not kept beside).
-        let (served, path) = self.keep_snapshot(record, file)?;
-        Ok(Snapshot {
-            meta: served.meta,
-            snapshot: SnapshotData::File(SnapshotFile {
-                id: served.id,
-                path,
-            }),
-        })
+        let (served, file) = self.keep_snapshot(record, Some(file))?;
+        self.state.flags.seal_retry.note(false);
+        self.state.flags.file_recorded.notify_waiters();
+        Ok(self.as_snapshot(served, file))
     }
 
     /// Record `record` as the snapshot this group serves, and retire the one
     /// it replaces. A record no newer than the one served is not kept: the group
     /// already serves that state or a later one (an install's, for a build that
-    /// ended after it), unless its file is gone. Returns the record served after
-    /// and its file. The caller holds the snapshot-record lock.
+    /// ended after it), unless its file is gone and this one has one. Returns the record served
+    /// after and its file. A replica led by another keeps the file only while it is read. The
+    /// caller holds the snapshot-record lock.
     fn keep_snapshot(
         &self,
         record: SnapshotRecord,
-        file: SnapshotLease,
-    ) -> eyre::Result<(SnapshotRecord, SnapshotLease)> {
+        file: Option<SnapshotLease>,
+    ) -> eyre::Result<(SnapshotRecord, Option<SnapshotLease>)> {
         let previous: Option<SnapshotRecord> = self.db.get_meta(self.group, "snapshot")?;
         if let Some(p) = previous.as_ref() {
             if p.file != record.file && p.meta.last_log_id >= record.meta.last_log_id {
-                if let Some(kept) = self.db.leases.served(self.snapshot_path(&p.file)) {
+                let kept = self.db.leases.served(self.snapshot_path(&p.file));
+                if kept.is_some() || file.is_none() {
                     return Ok((p.clone(), kept));
                 }
             }
         }
         self.db.put_meta(self.group, "snapshot", &record)?;
-        file.serve();
+        if let Some(file) = &file {
+            if !self.state.flags.led_elsewhere.load(Ordering::Acquire) {
+                file.serve();
+            }
+        }
         if let Some(p) = previous {
             if p.file != record.file {
                 self.db.leases.retire(&self.snapshot_path(&p.file));
@@ -1080,7 +1152,7 @@ impl<M: Machine> StateMachine<M> {
             file: name,
             bytes: Some(bytes),
         };
-        let _served = self.keep_snapshot(record, path)?;
+        let _served = self.keep_snapshot(record, Some(path))?;
         Ok(())
     }
 }
@@ -1157,11 +1229,17 @@ impl<M: Machine> RaftSnapshotBuilder<TypeConfig> for Builder<M> {
         // The file is written on the blocking pool, not on an async worker.
         let mut inner = self.inner.clone();
         let _turn = Arc::clone(&inner.state.flags.sealing).lock_owned().await;
-        let (built, inner) = off_workers(move || Ok((inner.build().map_err(io), inner))).await?;
+        let (built, inner) = off_workers(move || {
+            // Under a leader elsewhere no one is sent this snapshot: its point is enough.
+            let built = if inner.state.flags.led_elsewhere.load(Ordering::Acquire) {
+                inner.record_point()
+            } else {
+                inner.build()
+            };
+            Ok((built.map_err(io), inner))
+        })
+        .await?;
         self.inner = inner;
-        if built.is_ok() {
-            self.inner.state.flags.seal_retry.note(false);
-        }
         built
     }
 }
@@ -1269,24 +1347,7 @@ impl<M: Machine> RaftStateMachine<TypeConfig> for StateMachine<M> {
         let Some((record, file)) = served(&self.db, self.group).map_err(io)? else {
             return Ok(None);
         };
-        let snapshot = match file {
-            Some(path) => SnapshotData::File(SnapshotFile {
-                id: record.id,
-                path,
-            }),
-            None => {
-                let mut sm = self.clone();
-                SnapshotData::Pending(Pending {
-                    state: self.state.clone(),
-                    through: record.meta.last_log_id,
-                    build: Box::new(move || sm.build().map(drop)),
-                })
-            }
-        };
-        Ok(Some(Snapshot {
-            meta: record.meta,
-            snapshot,
-        }))
+        Ok(Some(self.as_snapshot(record, file)))
     }
 }
 
@@ -1426,6 +1487,26 @@ fn served(
         }
     }
     Ok(None)
+}
+
+/// Note whether another node leads the group, for [`StateMachine::keep_snapshot`]; the file kept
+/// until then goes with its last reader, and the record stays.
+pub(crate) fn follow_leader(state: &GroupState, elsewhere: bool) -> eyre::Result<()> {
+    let _held = state.lock_snapshot_record();
+    if elsewhere {
+        if let Some(r) = state
+            .db
+            .get_meta::<SnapshotRecord>(state.group, "snapshot")?
+        {
+            state.db.leases.retire(&state.db.snapshot_dir.join(r.file));
+        }
+    }
+    // Only once done: the supervisor tries again until the flag says so.
+    state
+        .flags
+        .led_elsewhere
+        .store(elsewhere, Ordering::Release);
+    Ok(())
 }
 
 /// The file of the snapshot a group serves, and the index it is at.

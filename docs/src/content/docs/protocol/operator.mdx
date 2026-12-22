@@ -258,8 +258,8 @@ while a majority of its replicas run.
 ## Backups
 
 With `--backup-dir`, every node writes, every 60 seconds (and on
-`POST /ops/backup`), a copy of the current snapshot file of each app group it
-leads, first asking for a fresh snapshot if the last one is older than what it
+`POST /ops/backup`), a copy of a snapshot file of each app group it
+leads, sealing a new one first if the last one is older than what it
 has applied. A backup is the log's own snapshot file, sealed frame by frame
 under the cluster key K_c, stored as
 `{dir}/{app}/{index:020}.{group}.{snapshot}.snap`, with a manifest beside it
@@ -272,9 +272,8 @@ file name. Only a node holding the cluster's K_c can open either
 A backup lists the groups it takes, then backs each up in turn, and answers
 what it did with each (`backup::BackupReport`): `backedUp`, the groups whose
 backup the directory now holds; `skipped`, the groups the node stopped holding
-while the backup ran; `behind`, the groups whose fresh snapshot did not come
-within 5 seconds, backed up from the one before (`index`, or `null` when there
-was none) of what the node had applied (`applied`). A group leaves a node
+while the backup ran; `behind`, always empty, kept for clients of earlier releases: a group whose
+snapshot is not sealed within 10 minutes has failed, and is never backed up from an older one. A group leaves a node
 while a backup runs when an app is deleted or moves off it, and, on more than
 three nodes, when the node is no longer meant to hold an organization's tenant
 group and drops it: that group's snapshot fails, the group is skipped and
@@ -284,8 +283,7 @@ its next pass drops it, and a backup neither lists it nor writes its snapshot
 under the app (one the app leaves after the backup listed it is skipped). Any other group's failure fails the
 backup once the rest have been tried: one group that fails every time (a Raft
 core stopped on an entry it cannot decode) does not keep the groups after it
-from being backed up. A group named in `behind` misses what the node applied since its
-snapshot; asked again, the backup takes the fresh one once it is there. A node
+from being backed up. A node
 runs one backup at a time: one the operator asks for while the 60-second one
 runs waits for it, rather than both copying a snapshot into the same file. A
 backup that fails answers `500` naming the groups that failed and the first
