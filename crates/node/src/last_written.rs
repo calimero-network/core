@@ -13,6 +13,7 @@ use std::time::SystemTime;
 #[derive(Default)]
 pub(crate) struct LastWritten(Mutex<HashMap<PathBuf, Written>>);
 
+#[derive(Clone)]
 struct Written {
     group: u64,
     index: u64,
@@ -31,7 +32,9 @@ impl LastWritten {
     /// Whether `group` was stored under `subject` at exactly `index`, every file of it still as
     /// it was written.
     pub(crate) fn holds(&self, subject: &Path, group: u64, index: u64) -> bool {
-        self.lock().get(subject).is_some_and(|w| {
+        // Not under the lock: a disk that hangs here holds up no other group's note.
+        let last = self.lock().get(subject).cloned();
+        last.is_some_and(|w| {
             let as_written = |(path, was): &(PathBuf, Seen)| seen(path).as_ref() == Some(was);
             w.group == group && w.index == index && w.files.iter().all(as_written)
         })
@@ -49,6 +52,11 @@ impl LastWritten {
             files,
         };
         let _earlier = self.lock().insert(subject, written);
+    }
+
+    /// Its state was replaced, maybe at the same index.
+    pub(crate) fn forget(&self, subject: &Path) {
+        let _last = self.lock().remove(subject);
     }
 
     fn lock(&self) -> MutexGuard<'_, HashMap<PathBuf, Written>> {
@@ -81,7 +89,7 @@ mod tests {
         store(7, 5);
         assert!(holds(7, 5) && !holds(7, 4) && !holds(7, 6));
         // Restored into a new group, which starts again.
-        assert!(!holds(8, 1));
+        assert!(!holds(8, 1) && !holds(8, 5));
         store(8, 1);
         assert!(holds(8, 1) && !holds(7, 5));
 
@@ -93,6 +101,9 @@ mod tests {
         store(8, 1);
         std::fs::remove_file(&file).unwrap();
         assert!(!holds(8, 1), "the file is gone");
+        store(8, 1);
+        last.forget(&subject);
+        assert!(!holds(8, 1), "its state was replaced");
     }
 
     #[test]
