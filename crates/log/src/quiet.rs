@@ -33,7 +33,7 @@ use crate::{RpcTarget, MAX_HEARTBEATS_PER_BATCH};
 
 /// How many ticks a led group's log must stay the same before its leader quiets it (2 s on
 /// the default 200 ms tick): a group written to now and then keeps heartbeating between writes.
-pub const QUIET_AFTER: u32 = 10;
+pub const QUIET_AFTER: u32 = 2;
 
 /// The group id an [`AliveNotice`] travels under: it is about a node, not a group, and no group
 /// takes this id (group ids are app, system, tenant and session ids, all below it).
