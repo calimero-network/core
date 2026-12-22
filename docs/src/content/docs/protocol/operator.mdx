@@ -285,9 +285,10 @@ named, and the rest are still backed up. An app a restore or an undo moved to a
 new group is backed up from that group alone: the node holds the old group until
 its next pass drops it, and a backup neither lists it nor writes its snapshot
 under the app (one the app leaves after the backup listed it is skipped). Any other group's failure fails the
-backup once the rest have been tried: one group that fails every time (a Raft
-core stopped on an entry it cannot decode) does not keep the groups after it
-from being backed up. A node
+backup once the rest have been tried, so one that fails every time (its
+snapshot cannot be sealed) does not keep the groups after it from being backed
+up. A group whose Raft core stopped, on an entry it cannot decode for example,
+is backed up as far as it has applied. A node
 runs one backup at a time: one the operator asks for while the 60-second one
 runs waits for it, rather than both copying a snapshot into the same file. A
 backup that fails answers `500` naming the groups that failed and the first
