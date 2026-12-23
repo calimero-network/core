@@ -3903,16 +3903,17 @@ impl Node {
 
     /// The app groups hosted here that the app has left, as records read fresh say: an older one
     /// may name where the app was before it came back here, and this copy may be the only one.
-    async fn app_groups_left(&self) -> Vec<GroupId> {
+    /// Of all of them, or of `only`.
+    async fn app_groups_left(&self, only: Option<GroupId>) -> Vec<GroupId> {
         #[cfg(feature = "testing")]
         if crate::testing::app_groups_kept(&self.config.data_dir) {
             return Vec::new();
         }
-        if self.app_groups_not_here().is_empty() || !self.sys_caught_up().await {
+        if self.app_groups_not_here(only).is_empty() || !self.sys_caught_up().await {
             return Vec::new();
         }
         // Root only mirrors an app's record: its organization's own group says where it is.
-        let orgs: BTreeSet<crate::types::OrgId> = (self.app_groups_not_here().into_iter())
+        let orgs: BTreeSet<crate::types::OrgId> = (self.app_groups_not_here(only).into_iter())
             .filter_map(|(_, org)| org)
             .collect();
         let behind = futures_util::future::join_all(orgs.into_iter().map(|org| async move {
@@ -3921,7 +3922,7 @@ impl Node {
         }))
         .await;
         let behind: BTreeSet<_> = behind.into_iter().flatten().collect();
-        (self.app_groups_not_here().into_iter())
+        (self.app_groups_not_here(only).into_iter())
             .filter(|(_, org)| org.as_ref().is_none_or(|org| !behind.contains(org)))
             .map(|(group, _)| group)
             .collect()
@@ -3930,7 +3931,10 @@ impl Node {
     /// The app groups hosted here whose app's record, as applied here, names other nodes only,
     /// with its organization, or is gone. One this node must not lose is left out
     /// ([`crate::membership::may_be_the_only_copy`]), whatever the record says.
-    fn app_groups_not_here(&self) -> Vec<(GroupId, Option<crate::types::OrgId>)> {
+    fn app_groups_not_here(
+        &self,
+        only: Option<GroupId>,
+    ) -> Vec<(GroupId, Option<crate::types::OrgId>)> {
         let me = self.config.node_id;
         let hosted: Vec<Arc<Group<AppMachine>>> = self
             .apps
@@ -3938,6 +3942,7 @@ impl Node {
             .map(|a| a.values().cloned().collect())
             .unwrap_or_default();
         (hosted.into_iter())
+            .filter(|g| only.is_none_or(|id| g.id() == id))
             .filter_map(|g| {
                 // One index probe per hosted group, not a scan of every app.
                 let Some(root) = self.sys_machine(|m| m.app_of_group(g.id()).cloned()) else {
@@ -4333,7 +4338,12 @@ impl Node {
             }
         }
         // Stop groups this node no longer replicates.
-        for group in self.app_groups_left().await {
+        for group in self.app_groups_left(None).await {
+            // Asked again for each: the app may have come back while the ones before it went.
+            if self.app_groups_left(Some(group)).await.is_empty() {
+                // It came back, or the records cannot be read now: the next pass judges the rest.
+                break;
+            }
             let stopped = self.apps.write().ok().and_then(|mut a| a.remove(&group));
             // A deleted app's files go with it; an app restored into a new
             // group keeps them, as the restored state names them.
@@ -4344,6 +4354,7 @@ impl Node {
             if let Some(g) = stopped.filter(|_| deleted) {
                 self.drop_deleted_files(&g);
             }
+            let _held = self.move_step("removing").await;
             let _r = self.engine.remove_group(group).await;
             info!(group, "stopped hosting app group");
         }

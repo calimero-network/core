@@ -419,7 +419,8 @@ applies only while the record still names that move. A newer move, sent to a new
 leader, and a restore take its place; the older move then ends `400 REJECTED`
 and records nothing, or it would name nodes the app has left since, and the
 node holding the only copy would delete it.
-A node drops the group only on a record it has just read fresh, in the root group and in the organization's own: a node behind on either keeps it, since the app may be back on it, alone.
+A node drops the group only on a record it has just read fresh, once more for each group it drops: a node that is behind keeps it, since the app may be back on it, alone.
+It reads the root group, and the organization's own group too where it is meant to hold that one; a node that is not judges by root's copy of the record alone, which can be a moment older.
 It keeps the group, whatever the record says, while it leads it as a voter or is its only voter.
 An end whose first answer was lost is no refusal: the leader reads the record again, and one that names the move's target with no move under way is success.
 
