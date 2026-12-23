@@ -11,16 +11,19 @@ on:
 
 jobs:
   checks:
-    name: Checks, ${{ matrix.cases }} ${{ matrix.part }}
+    name: Checks, ${{ matrix.cases }} ${{ matrix.part }} ${{ matrix.ref }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { cases: log-cut-5, part: "tests", ref: test/bench-src-log-cut-7 }
-          - { cases: log-cut-5, part: "1/2", ref: test/bench-src-log-cut-7 }
-          - { cases: log-cut-5, part: "2/2", ref: test/bench-src-log-cut-7 }
+          - { cases: held, part: "tests", ref: test/bench-src-held-old }
+          - { cases: held, part: "tests", ref: test/bench-src-held-new }
+          - { cases: log-cut-5, part: "tests", ref: test/bench-src-log-cut-8 }
+          - { cases: log-cut-5, part: "1/2", ref: test/bench-src-log-cut-8 }
+          - { cases: log-cut-5, part: "2/2", ref: test/bench-src-log-cut-8 }
+          - { cases: ten-new, part: "tests", ref: test/bench-src-log-cut-8 }
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
