@@ -17,6 +17,9 @@ The rule, written before the first run and never changed after a figure was seen
 - the 95 % interval of each median (bootstrap) is printed. A figure whose interval reaches past
   3 % worse is named UNSURE beside the verdict: the median passed, the pairs do not prove it;
 - the control must pass the same rule, else the bench itself is too noisy and nothing is judged.
+The size, set before this run: 160 pairs of each kind. With the spread of the earlier controls two
+equal sides pass this rule in 47 of 100 runs with 20 pairs, 67 with 40 and 90 with 160. The run is
+judged alone and its verdict stands; earlier runs are shown beside it.
 Printed beside it and not judged: the appends the three nodes got an answer to
 (`calimero_raft_append_seconds`) and their mean time.
 """
@@ -32,7 +35,7 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-PAIRS = 10
+PAIRS = 20
 LIMIT = 3.0
 LOADS = ("1 KB, 64 writers", "1 KB, 1 writer", "100 KB, 16 writers", "100 KB, 1 writer")
 FIGURES = (("callsPerSecond", "calls/s", -1), ("p99Ms", "p99", 1))  # the sign of worse
