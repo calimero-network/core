@@ -1,0 +1,344 @@
+diff --git a/crates/node/src/consent_page.rs b/crates/node/src/consent_page.rs
+index 8dff15587..57f7ecdb8 100644
+--- a/crates/node/src/consent_page.rs
++++ b/crates/node/src/consent_page.rs
+@@ -4038,6 +4038,11 @@ pub(crate) fn page_principal(node: &Node, account: &str, sys_index: Option<u64>)
+     }
+ }
+ 
++/// `make`'s future on the heap: in a debug build it would first lie on the caller's own stack.
++fn boxed<F>(make: impl FnOnce() -> F) -> std::pin::Pin<Box<F>> {
++    Box::pin(make())
++}
++
+ async fn act(
+     node: &Arc<Node>,
+     req: &ConsentRequest,
+@@ -4047,22 +4052,24 @@ async fn act(
+     let p = page_principal(node, &req.account, sys_index);
+     let account_subject = format!("account:{}", req.account);
+     let Json(v) = match &req.action {
+-        Action::Org(a) => return orgs::act(node, &p, a, confirm).await,
+-        Action::PublicLink(a) => return public_links::act(node, &p, a, confirm).await,
++        Action::Org(a) => return boxed(|| orgs::act(node, &p, a, confirm)).await,
++        Action::PublicLink(a) => return boxed(|| public_links::act(node, &p, a, confirm)).await,
+         Action::BytesEgress { app, on, .. } => {
+-            return bytes_egress::act(node, &p, app, *on, confirm).await
++            return boxed(|| bytes_egress::act(node, &p, app, *on, confirm)).await
+         }
+         Action::Updates { org } => {
+             // Nothing is logged: the passkey shows the list to the person on this page,
+             // never to the app that holds its address.
+-            let _consent = consent(
+-                node,
+-                &p,
+-                &account_subject,
+-                "__view_updates",
+-                &json!({ "org": org }),
+-                confirm,
+-            )
++            let _consent = boxed(|| {
++                consent(
++                    node,
++                    &p,
++                    &account_subject,
++                    "__view_updates",
++                    &json!({ "org": org }),
++                    confirm,
++                )
++            })
+             .await?;
+             return Ok(Acted::shown(json!({ "unlocked": true })));
+         }
+@@ -4076,18 +4083,21 @@ async fn act(
+                 "deployment": install.deployment,
+                 "org": install.org,
+             });
+-            let _consent = consent(
+-                node,
+-                &p,
+-                &account_subject,
+-                "__create_instance",
+-                &args,
+-                confirm,
+-            )
++            let _consent = boxed(|| {
++                consent(
++                    node,
++                    &p,
++                    &account_subject,
++                    "__create_instance",
++                    &args,
++                    confirm,
++                )
++            })
+             .await?;
+-            let v =
++            let v = boxed(|| {
+                 crate::api::apps::create_installed(node, &p, req.account.clone(), install.clone())
+-                    .await?;
++            })
++            .await?;
+             let outcome = json!({ "appId": v["appId"], "links": v["links"] });
+             return Ok(Acted {
+                 shown: outcome.clone(),
+@@ -4097,7 +4107,10 @@ async fn act(
+         Action::UpdatePolicy {
+             org, app, policy, ..
+         } => {
+-            crate::api::set_upgrade_policy(node, &p, org, app.as_deref(), *policy, confirm).await?
++            boxed(|| {
++                crate::api::set_upgrade_policy(node, &p, org, app.as_deref(), *policy, confirm)
++            })
++            .await?
+         }
+         Action::ApproveFirst {
+             app,
+@@ -4108,8 +4121,10 @@ async fn act(
+         } => {
+             let record = node.app(app).await?;
+             let package = package.as_deref();
+-            crate::api::approve_upgrade(node, &p, &record, (package, version), *unit, confirm)
+-                .await?
++            boxed(|| {
++                crate::api::approve_upgrade(node, &p, &record, (package, version), *unit, confirm)
++            })
++            .await?
+         }
+         Action::CreateOrg {
+             name,
+@@ -4128,16 +4143,19 @@ async fn act(
+                 args["capabilities"] = json!(bits);
+             }
+             let _consent =
+-                consent(node, &p, &account_subject, "__create_org", &args, confirm).await?;
+-            let Json(v) = create_org(
+-                node,
+-                None,
+-                req.account.clone(),
+-                name.clone(),
+-                None,
+-                app_team.clone(),
+-                *capabilities,
+-            )
++                boxed(|| consent(node, &p, &account_subject, "__create_org", &args, confirm))
++                    .await?;
++            let Json(v) = boxed(|| {
++                create_org(
++                    node,
++                    None,
++                    req.account.clone(),
++                    name.clone(),
++                    None,
++                    app_team.clone(),
++                    *capabilities,
++                )
++            })
+             .await?;
+             return Ok(Acted {
+                 shown: v.clone(),
+@@ -4145,20 +4163,22 @@ async fn act(
+             });
+         }
+         Action::CreateInvite { terms } => {
+-            let Json(v) = create_invite(
+-                node,
+-                &p,
+-                terms.org.clone(),
+-                InviteBody {
+-                    role: terms.role,
+-                    teams: terms.teams.clone(),
+-                    ttl_secs: Some(terms.ttl_secs),
+-                    uses: Some(terms.uses),
+-                    all_apps: terms.all_apps,
+-                    capabilities: terms.capabilities,
+-                    confirm,
+-                },
+-            )
++            let Json(v) = boxed(|| {
++                create_invite(
++                    node,
++                    &p,
++                    terms.org.clone(),
++                    InviteBody {
++                        role: terms.role,
++                        teams: terms.teams.clone(),
++                        ttl_secs: Some(terms.ttl_secs),
++                        uses: Some(terms.uses),
++                        all_apps: terms.all_apps,
++                        capabilities: terms.capabilities,
++                        confirm,
++                    },
++                )
++            })
+             .await?;
+             // The token goes to the app that asked, over the sealed
+             // `/result`, never in the page's answer, which travels in the
+@@ -4170,16 +4190,18 @@ async fn act(
+         }
+         Action::AcceptInvite { token } => {
+             // `POST /invites/{token}/redeem` takes no passkey; the page does.
+-            let _consent = consent(
+-                node,
+-                &p,
+-                &account_subject,
+-                "__accept_invite",
+-                &json!({ "inviteKey": crate::proof::invite_key(&token.0) }),
+-                confirm,
+-            )
++            let _consent = boxed(|| {
++                consent(
++                    node,
++                    &p,
++                    &account_subject,
++                    "__accept_invite",
++                    &json!({ "inviteKey": crate::proof::invite_key(&token.0) }),
++                    confirm,
++                )
++            })
+             .await?;
+-            let Json(v) = redeem_invite(node, req.account.clone(), &token.0).await?;
++            let Json(v) = boxed(|| redeem_invite(node, req.account.clone(), &token.0)).await?;
+             return Ok(Acted {
+                 shown: v.clone(),
+                 outcome: Some(v),
+@@ -4194,17 +4216,19 @@ async fn act(
+                 ReleaseChange::Approve { policy_digest } => (true, Some(policy_digest.as_str())),
+                 ReleaseChange::Withdraw => (false, None),
+             };
+-            set_release_approval(
+-                node,
+-                &p,
+-                scope.clone(),
+-                ReleaseApprovalBody {
+-                    version: version.clone(),
+-                    approved,
+-                    confirm,
+-                },
+-                shown,
+-            )
++            boxed(|| {
++                set_release_approval(
++                    node,
++                    &p,
++                    scope.clone(),
++                    ReleaseApprovalBody {
++                        version: version.clone(),
++                        approved,
++                        confirm,
++                    },
++                    shown,
++                )
++            })
+             .await?
+         }
+         Action::UpgradeUnit {
+@@ -4216,14 +4240,14 @@ async fn act(
+         } => {
+             // What the page showed is what is approved: the same members to the same
+             // releases, and the same apps created, judged again now.
+-            let plan = crate::api::unit_plan(node, &req.account, app, version).await?;
++            let plan = boxed(|| crate::api::unit_plan(node, &req.account, app, version)).await?;
+             if &plan.targets != targets {
+                 return Err(stale("the releases the unit's apps would move to"));
+             }
+             if &plan.adds != adds {
+                 return Err(stale("the apps the upgrade would create"));
+             }
+-            Box::pin(crate::api::upgrade_unit(node, &p, app, version, confirm)).await?
++            boxed(|| crate::api::upgrade_unit(node, &p, app, version, confirm)).await?
+         }
+         Action::Delegate {
+             source,
+@@ -4233,11 +4257,12 @@ async fn act(
+         } => {
+             // What the page listed is what is granted: the same methods, judged again now.
+             let (_, _, now) =
+-                crate::api::apps::delegation_plan(node, &req.account, source, target).await?;
++                boxed(|| crate::api::apps::delegation_plan(node, &req.account, source, target))
++                    .await?;
+             if &now != methods {
+                 return Err(stale("the methods the app's release lists"));
+             }
+-            crate::api::apps::delegate(node, &p, source, target, confirm).await?
++            boxed(|| crate::api::apps::delegate(node, &p, source, target, confirm)).await?
+         }
+         Action::Upgrade {
+             app,
+@@ -4256,24 +4281,26 @@ async fn act(
+                 service: service.clone(),
+                 compute: false,
+             };
+-            if &crate::api::adds_to(node, &record, Some(&to)).await? != adds {
++            if &boxed(|| crate::api::adds_to(node, &record, Some(&to))).await? != adds {
+                 return Err(stale("the apps the upgrade would create"));
+             }
+             // Boxed: an upgrade that creates apps nests their creates too deep for a worker's stack.
+-            Box::pin(upgrade_app(
+-                node,
+-                &p,
+-                app.clone(),
+-                UpgradeBody {
+-                    package: Some(package.clone()),
+-                    version: Some(version.clone()),
+-                    service: service.clone(),
+-                    move_lineage: *move_lineage,
+-                    confirm,
+-                    ..UpgradeBody::default()
+-                },
+-                None,
+-            ))
++            boxed(|| {
++                upgrade_app(
++                    node,
++                    &p,
++                    app.clone(),
++                    UpgradeBody {
++                        package: Some(package.clone()),
++                        version: Some(version.clone()),
++                        service: service.clone(),
++                        move_lineage: *move_lineage,
++                        confirm,
++                        ..UpgradeBody::default()
++                    },
++                    None,
++                )
++            })
+             .await?
+         }
+         Action::Outbound {
+@@ -4282,19 +4309,21 @@ async fn act(
+             prefixes,
+             ..
+         } => {
+-            set_outbound_approval(
+-                node,
+-                &p,
+-                scope.clone(),
+-                OutboundApprovalBody {
+-                    package: package.clone(),
+-                    prefixes: calimero_primitives::outbound::OutboundSelection::Prefixes(
+-                        prefixes.clone(),
+-                    ),
+-                    replace: false,
+-                    confirm,
+-                },
+-            )
++            boxed(|| {
++                set_outbound_approval(
++                    node,
++                    &p,
++                    scope.clone(),
++                    OutboundApprovalBody {
++                        package: package.clone(),
++                        prefixes: calimero_primitives::outbound::OutboundSelection::Prefixes(
++                            prefixes.clone(),
++                        ),
++                        replace: false,
++                        confirm,
++                    },
++                )
++            })
+             .await?
+         }
+     };
