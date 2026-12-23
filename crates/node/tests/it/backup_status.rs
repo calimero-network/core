@@ -82,13 +82,21 @@ async fn the_status_says_whether_the_backups_and_the_key_copy_open() {
     assert_eq!(s["items"][0]["backup"]["reason"], "keyCopy", "{s}");
     assert_eq!(control_groups(&ops).await[0]["backup"]["good"], false);
 
-    // Moved away, it is written again; the app's backup then loses its manifest.
+    // Moved away, it is written again, as is the app's backup that lost its manifest.
     std::fs::remove_file(&copy).unwrap();
     for entry in std::fs::read_dir(dir.join(app)).unwrap().flatten() {
         if entry.path().extension().is_some_and(|x| x == "manifest") {
             std::fs::remove_file(entry.path()).unwrap();
         }
     }
+    let _report = node.backup_everything().await.unwrap();
+    let s = status(&ops).await;
+    assert_eq!(s["backups"]["good"], s["backups"]["groups"], "{s}");
+
+    // A file at a higher index, whose manifest is lost.
+    let group = s["items"][0]["status"]["group"].as_u64().unwrap();
+    let lost = calimero_node::backup::file_name(1_000_000, group, "1000000-lost");
+    std::fs::write(dir.join(app).join(lost), b"damaged").unwrap();
     let _report = node.backup_everything().await.unwrap();
     let s = status(&ops).await;
     let b = &s["backups"];

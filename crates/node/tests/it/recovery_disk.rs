@@ -217,7 +217,6 @@ async fn a_cluster_comes_back_from_its_recovery_disk_after_every_kms_is_gone() {
         let at = std::fs::read_dir(backups.join("system"));
         at.map(Iterator::count).unwrap_or_default()
     };
-    let _empty = founder.node.backup_everything().await.unwrap();
     let before = system_files();
     let out = op
         .ops()

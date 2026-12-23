@@ -381,6 +381,11 @@ async fn internal_raft_batch(
             &item.rpc,
             calimero_log::RpcRequest::Quiet(_) | calimero_log::RpcRequest::Wake(_)
         );
+        #[cfg(feature = "testing")]
+        if crate::testing::raft_held(&node.config.public_url, item.group) {
+            answers.push(Some(calimero_log::RpcResponse::Error("held".to_owned())));
+            continue;
+        }
         let refused = if heartbeat {
             admit_raft(&node, &caller, item.group, &item.rpc).err()
         } else {

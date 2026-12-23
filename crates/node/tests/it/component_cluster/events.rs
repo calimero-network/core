@@ -693,7 +693,7 @@ impl Told {
 
     fn hosts(&self, i: usize) -> bool {
         (self.c.nodes[i].as_ref().unwrap().node)
-            .hosted(&self.app)
+            .hosted_even_empty(&self.app)
             .is_some()
     }
 
@@ -717,7 +717,7 @@ impl Told {
 
     fn group(&self, i: usize) -> Arc<calimero_log::Group<calimero_node::app::AppMachine>> {
         let node = &self.c.nodes[i].as_ref().unwrap().node;
-        node.hosted(&self.app).unwrap()
+        node.hosted_even_empty(&self.app).unwrap()
     }
 
     /// Calls the leader with a key of the caller's own; the entry's index.
@@ -933,7 +933,7 @@ async fn a_stream_on_a_replica_without_the_app_keeps_to_its_first_entry() {
     let ops = ops.ops();
     let moved = ops.set_replicas(&app, typed(json!(to)), None, Some(&common::operator_sign));
     let streamed = async {
-        let hosted = |i: usize| c.nodes[i].as_ref().unwrap().node.hosted(&app);
+        let hosted = |i: usize| (c.nodes[i].as_ref().unwrap().node).hosted_even_empty(&app);
         crate::harness::poll::until(EVENTUALLY, "the new replica hosts the app", || {
             hosted(joins).is_some()
         })
