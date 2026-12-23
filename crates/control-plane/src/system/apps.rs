@@ -978,6 +978,17 @@ impl SystemState {
         check_new_package_installer(self, org, app)?;
         self.check_grants(&app.org, org, app.access.grants())?;
         check_team_writes(org, app)?;
+        // A new app that names one as its member would share its own guests with it, and only a
+        // joint account's members together decide who reaches theirs.
+        let mut named = app.links.values().chain(app.attached.values());
+        if named.any(|id| {
+            self.apps
+                .records
+                .get(id)
+                .is_some_and(|a| self.is_joint(&a.owner))
+        }) {
+            return Err(JOIN_OTHER_OWNER);
+        }
         if let Some(join) = join {
             check_unit_join(self, app, join)?;
         }

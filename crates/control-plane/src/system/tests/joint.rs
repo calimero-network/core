@@ -1366,6 +1366,43 @@ fn root_copy(r: &Room, record: Option<Box<crate::types::Account>>) -> SystemCmd 
 }
 
 #[test]
+fn no_new_app_takes_a_joint_accounts_app_as_its_member() {
+    let mut r = on_its_tenant();
+    let mut mine = r.m.state.apps.records["room"].clone();
+    mine.app_id = "mine".into();
+    mine.owner = "alice".into();
+    mine.group = 0;
+    let bundle = json!({ "hash": mine.bundle, "size": 1, "uploadedBy": "alice" });
+    let bundle = serde_json::from_value(bundle).unwrap();
+    let _prev =
+        r.m.state
+            .packages
+            .bundles
+            .insert(mine.bundle.clone(), bundle);
+    let _was = r.m.state.orgs.records.get_mut("org").map(|o| {
+        let _prev = o
+            .capabilities
+            .insert("alice".into(), crate::types::caps::CREATE_APP);
+    });
+    let create = |links: &[(&str, &str)]| SystemCmd::CreateApp {
+        app: Box::new(crate::types::AppRecord {
+            links: links
+                .iter()
+                .map(|(n, a)| ((*n).to_owned(), (*a).to_owned()))
+                .collect(),
+            ..mine.clone()
+        }),
+        org: None,
+        unit_offer: None,
+        join: None,
+    };
+    let refused = r.m.run(create(&[("x", "room")]));
+    assert_eq!(refused, Err(crate::system::apps::JOIN_OTHER_OWNER));
+    assert_eq!(r.m.state.unit_parent("room"), None);
+    let _ok = r.m.run(create(&[])).unwrap();
+}
+
+#[test]
 fn proposing_an_approved_action_again_takes_nothing_from_it() {
     let mut r = Room::owning();
     let id = r.id.clone();
