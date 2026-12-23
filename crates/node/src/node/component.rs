@@ -65,7 +65,7 @@ use crate::component::job_deliveries::{settle, Backoff, Settled, FILE_GONE, NO_D
 use crate::component::jobs::JobChange;
 use crate::component::xcall::{
     backoff_ms, delivery_refs, share_budget, Outgoing, XcallFrom, DELEGATION_REQUIRED,
-    DELIVER_BATCH, XCALL_WINDOW_MS,
+    DELIVER_BATCH, DELIVER_SCAN, XCALL_WINDOW_MS,
 };
 use crate::component::{
     parse_hex32, utc_day, Applied, CallBody, CallEntry, ComponentCmd, DayUsage, Egressed, FileMark,
@@ -309,6 +309,7 @@ fn abi_check(
     from_action: bool,
     public_view: bool,
     delivery: bool,
+    hub: bool,
 ) -> Result<(), ApiError> {
     if super::reserved_method(method) {
         return Err(app_refusal("UnknownMethod"));
@@ -361,8 +362,10 @@ fn abi_check(
             "a visitor through a public link calls only the app's public methods",
         )),
         Caller::System if !m.allow_system => Err(app_refusal("Forbidden")),
+        // A deployment's hub reaches only an `allowHub` method; `allowApps` never admits it.
+        Caller::App { .. } if hub && !m.allow_hub => Err(app_refusal("Forbidden")),
         // A delivered xcall reaches only a method that allows its source.
-        Caller::App { app } if !m.allows_app(app) => Err(app_refusal("Forbidden")),
+        Caller::App { app } if !hub && !m.allows_app(app) => Err(app_refusal("Forbidden")),
         _ if m.confirm && !view && !consented => Err(app_refusal("ConfirmRequired")),
         _ => Ok(()),
     }
@@ -1344,6 +1347,7 @@ impl Node {
         let forward = forwarded(&invocation.caller);
         let incoming_budget = extras.xcall_budget;
         let via = extras.via.clone();
+        let hub = extras.hub.clone();
         let max_usage = extras.max_usage;
         let xcalls = extras.key.and_then(|key| {
             let node = self.this.lock().ok()?.upgrade()?;
@@ -1384,6 +1388,7 @@ impl Node {
         let (kind, method) = (invocation.kind, invocation.method.clone());
         match HostCore::new(app_id, state, applied, invocation, directory)
             .and_then(|host| host.with_via(via))
+            .and_then(|host| host.with_hub(hub))
             .map(|host| {
                 host.with_max_usage(max_usage.map(|u| calimero_app_host::Units {
                     fuel: u.fuel,
@@ -2050,6 +2055,7 @@ impl Node {
                                 compute_component,
                                 read_only: false,
                                 via: None,
+                                hub: None,
                                 max_usage: None,
                                 secrets,
                                 egress_epoch,
@@ -2238,16 +2244,29 @@ impl Node {
             Some(app) if req.action.is_none() => self.fuel_quota_refusal(app),
             _ => None,
         };
-        // A delivered xcall only within one organization (or one owner's personal apps),
-        // judged again here on this replica's system state.
+        // A delivered xcall only within one organization, or one way from the app's
+        // deployment's hub, as itself and with no files; judged again here on this replica's
+        // system state ([`crossing`]).
         let source = req
             .xcall
             .as_ref()
             .map(|from| from.source.as_str())
             .or(req.sync_from.as_deref());
+        let mut hub = None;
         if let Some(source) = source {
-            if !self.sys(|s| same_boundary(s, source, &req.app_id)) {
-                return Err(LocalError::Refused(app_refusal("Forbidden")));
+            match self.sys(|s| crossing(s, source, &req.app_id)) {
+                Crossing::Same => {}
+                Crossing::Hub
+                    if req.xcall.is_some()
+                        && req.via.is_none()
+                        && req.refs.is_empty()
+                        && matches!(&req.caller, Caller::App { app } if app == source) =>
+                {
+                    hub = Some(source.to_owned());
+                }
+                Crossing::Hub | Crossing::Refused => {
+                    return Err(LocalError::Refused(app_refusal("Forbidden")));
+                }
             }
             if let Some(why) = self.sys(|s| egress_refusal(s, source, &req.app_id)) {
                 return Err(LocalError::Refused(ApiError::forbidden(why)));
@@ -2260,7 +2279,11 @@ impl Node {
         };
         let args = args_bytes(&req.args);
         let mut refused = None;
-        let meter = self.meter(&req.app_id, &bundle);
+        // A run a deployment's hub caused is its developer's, kept apart from the customer's.
+        let meter = match &hub {
+            Some(_) => self.meter(&req.app_id, &bundle).hub_runs(),
+            None => self.meter(&req.app_id, &bundle),
+        };
         let mut answered = false;
         let mut persisted = Stored::default();
         let mut opened = Opened::fresh();
@@ -2409,13 +2432,17 @@ impl Node {
                                 runs: Some(runs),
                                 compute_component,
                                 via: req.via.clone(),
+                                hub: hub.clone(),
                                 max_usage: req.max_usage,
                                 secrets,
                                 egress_epoch,
                                 egress_fenced,
+                                // A hub's message starts a chain of the target's own: the
+                                // budget is not carried across organizations.
                                 xcall_budget: req
                                     .xcall
                                     .as_ref()
+                                    .filter(|_| hub.is_none())
                                     .and_then(|x| x.budget)
                                     .or(req.chain_budget),
                                 read_set: false,
@@ -2611,6 +2638,7 @@ impl Node {
                 req.action.is_some(),
                 false,
                 req.delivery.is_some(),
+                hub.is_some(),
             ) {
                 refused = Some(e);
                 return Staged::Done(Proposal::Reply(Vec::new()));
@@ -2979,6 +3007,7 @@ impl Node {
             from_action,
             false,
             false,
+            false,
         )?;
         self.public_rate(&prepared, app, method, caller)
     }
@@ -3031,6 +3060,7 @@ impl Node {
             false,
             from_action,
             req.public_view,
+            false,
             false,
         )?;
         self.public_rate(&prepared, app, method, caller)
@@ -3326,6 +3356,7 @@ impl Node {
             req.action.is_some(),
             req.public_view,
             false,
+            false,
         )?;
         self.prepare_linked(&req.app_id).await;
         if record
@@ -3430,6 +3461,7 @@ impl Node {
                         compute_component: false,
                         read_only: false,
                         via,
+                        hub: None,
                         max_usage: None,
                         secrets: crate::component::InstanceSecrets::new(),
                         egress_epoch,
@@ -3844,71 +3876,112 @@ impl Node {
         }
     }
 
-    /// Deliver the head of `source`'s outbox, in order, at most [`DELIVER_BATCH`] messages
-    /// a round. A message that cannot be delivered yet waits its backoff and
-    /// blocks the ones after it; past [`XCALL_WINDOW_MS`] it is dead-lettered. See
+    /// Deliver `source`'s outbox, at most [`DELIVER_BATCH`] messages a round. Each target's
+    /// messages go in order; one that cannot be delivered yet waits its backoff and holds the
+    /// ones after it to the same target, and past [`XCALL_WINDOW_MS`] it is dead-lettered.
+    /// Until `Feature::XcallTargetQueues` is logged, the head holds every message after it,
+    /// as an older node ends only the head. See
     /// [Retries and dead letters](https://calimero-network.github.io/core/protocol/xcall/#retries-and-dead-letters).
     async fn deliver_xcalls(&self, g: &Group<AppMachine>, source: &str, prepared: &Prepared) {
-        for _ in 0..DELIVER_BATCH {
-            let Some(msg) = g.read_local(|m, _| {
+        let per_target = self.feature_logged(Feature::XcallTargetQueues);
+        let scan = if per_target { DELIVER_SCAN } else { 1 };
+        let mut held: HashSet<String> = HashSet::new();
+        let mut delivered = 0;
+        while delivered < DELIVER_BATCH {
+            let window: Vec<Outgoing> = g.read_local(|m, _| {
                 let h = &m.state.component.head.xcall;
-                (h.first < h.next).then(|| m.outgoing(h.first)).flatten()
-            }) else {
-                return;
-            };
-            // Checked after the read: a round begun before a pause delivers nothing queued after it.
-            #[cfg(feature = "testing")]
-            if crate::testing::xcalls_paused(&self.config.data_dir) {
-                return;
-            }
-            let key = (source.to_owned(), msg.seq);
-            let now = self.clock.now_ms();
-            let waiting = self
-                .xcall_retry
-                .lock()
-                .ok()
-                .and_then(|r| r.get(&key).copied());
-            if waiting.is_some_and(|(_, next_at)| now < next_at) {
-                return;
-            }
-            let dead = match self.deliver_one(g, source, &msg).await {
-                Ok(dead) => dead,
-                Err(why) if now >= msg.sent_ms.saturating_add(XCALL_WINDOW_MS) => {
-                    Some(format!("not delivered within an hour: {why}"))
-                }
-                Err(why) => {
-                    let attempts = waiting.map_or(0, |(a, _)| a) + 1;
-                    debug!(app = %source, seq = msg.seq, error = %why, "xcall retried later");
-                    if let Ok(mut r) = self.xcall_retry.lock() {
-                        let _prev = r.insert(key, (attempts, now + backoff_ms(attempts)));
-                    }
+                (h.first..h.next.min(h.first.saturating_add(scan)))
+                    .filter_map(|seq| m.outgoing(seq))
+                    .collect()
+            });
+            let mut ended = false;
+            for msg in window {
+                if delivered >= DELIVER_BATCH {
                     return;
                 }
-            };
-            let seq = msg.seq;
-            let reason = dead.clone();
-            let done = g
-                .propose_led(
-                    |m, _, _| {
-                        Proposal::Append(crate::component::encode_entry(&ComponentCmd::XcallDone {
-                            seq,
-                            dead: reason.clone(),
-                            ts_ms: self.stamp(m),
-                        }))
-                    },
-                    crate::node::app_write_deadline(),
-                )
-                .await;
-            if let Ok(mut r) = self.xcall_retry.lock() {
-                let _was = r.remove(&key);
+                if held.contains(&msg.app) {
+                    continue;
+                }
+                match self.deliver_message(g, source, prepared, &msg).await {
+                    Delivery::Ended => {
+                        delivered += 1;
+                        ended = true;
+                    }
+                    Delivery::Waits if per_target => {
+                        let _new = held.insert(msg.app);
+                    }
+                    Delivery::Waits | Delivery::Stop => return,
+                }
             }
-            if done.is_err() {
+            // Nothing ended in this window: every target in it waits.
+            if !ended {
                 return;
             }
-            if let Some(reason) = dead {
-                self.on_xcall_failed(source, prepared, &msg, &reason).await;
-            }
         }
+    }
+
+    /// One message of `source`'s outbox: delivered or dead-lettered and logged as done
+    /// ([`Delivery::Ended`]), waiting its backoff ([`Delivery::Waits`]), or the round stops.
+    async fn deliver_message(
+        &self,
+        g: &Group<AppMachine>,
+        source: &str,
+        prepared: &Prepared,
+        msg: &Outgoing,
+    ) -> Delivery {
+        // Checked after the read: a round begun before a pause delivers nothing queued after it.
+        #[cfg(feature = "testing")]
+        if crate::testing::xcalls_paused(&self.config.data_dir) {
+            return Delivery::Stop;
+        }
+        let key = (source.to_owned(), msg.seq);
+        let now = self.clock.now_ms();
+        let waiting = self
+            .xcall_retry
+            .lock()
+            .ok()
+            .and_then(|r| r.get(&key).copied());
+        if waiting.is_some_and(|(_, next_at)| now < next_at) {
+            return Delivery::Waits;
+        }
+        let dead = match self.deliver_one(g, source, msg).await {
+            Ok(dead) => dead,
+            Err(why) if now >= msg.sent_ms.saturating_add(XCALL_WINDOW_MS) => {
+                Some(format!("not delivered within an hour: {why}"))
+            }
+            Err(why) => {
+                let attempts = waiting.map_or(0, |(a, _)| a) + 1;
+                debug!(app = %source, seq = msg.seq, error = %why, "xcall retried later");
+                if let Ok(mut r) = self.xcall_retry.lock() {
+                    let _prev = r.insert(key, (attempts, now + backoff_ms(attempts)));
+                }
+                return Delivery::Waits;
+            }
+        };
+        let seq = msg.seq;
+        let reason = dead.clone();
+        let done = g
+            .propose_led(
+                |m, _, _| {
+                    Proposal::Append(crate::component::encode_entry(&ComponentCmd::XcallDone {
+                        seq,
+                        dead: reason.clone(),
+                        ts_ms: self.stamp(m),
+                    }))
+                },
+                crate::node::app_write_deadline(),
+            )
+            .await;
+        if let Ok(mut r) = self.xcall_retry.lock() {
+            let _was = r.remove(&key);
+        }
+        if done.is_err() {
+            return Delivery::Stop;
+        }
+        if let Some(reason) = dead {
+            self.on_xcall_failed(source, prepared, msg, &reason).await;
+        }
+        Delivery::Ended
     }
 
     /// Deliver the app's pending job files to its job delivery method, oldest first, at most
@@ -4022,14 +4095,21 @@ impl Node {
         let Some(target) = target else {
             return Ok(Some("the target app does not exist".into()));
         };
-        if !self.sys(|s| same_boundary(s, source, &target.app_id)) {
-            return Ok(Some("the apps are not in the same organization".into()));
-        }
+        let hub = match self.sys(|s| crossing(s, source, &target.app_id)) {
+            Crossing::Same => false,
+            Crossing::Hub => true,
+            Crossing::Refused => {
+                return Ok(Some("the apps are not in the same organization".into()));
+            }
+        };
         if let Some(why) = self.sys(|s| egress_refusal(s, source, &target.app_id)) {
             return Ok(Some(why.into()));
         }
         if target.executor != Executor::Component {
             return Ok(Some("the target app is not a component".into()));
+        }
+        if hub {
+            return self.deliver_from_hub(source, &target.app_id, msg).await;
         }
         // As the person the sending run served, where they granted the source this method
         // of the target, judged now (a grant taken back since stops it); else as the app.
@@ -4103,6 +4183,50 @@ impl Node {
             // A refusal (an unknown method, a method that does not allow the source) is
             // the target's final answer, like an app error.
             Err(_) => Ok(None),
+        }
+    }
+
+    /// One message from a deployment's hub into a customer's instance, in another
+    /// organization ([`Crossing::Hub`]): as the hub itself (never as a person its run served),
+    /// with no files, as a chain of the
+    /// target's own. What the hub's organization is told is only whether it was delivered
+    /// (`None`) or refused ([`HUB_REFUSED`]); a timeout is retried as any other.
+    ///
+    /// Spec: [Deployment hubs](https://calimero-network.github.io/core/protocol/xcall/#deployment-hubs)
+    async fn deliver_from_hub(
+        &self,
+        source: &str,
+        target: &str,
+        msg: &Outgoing,
+    ) -> Result<Option<String>, String> {
+        if !msg.refs.is_empty() {
+            return Ok(Some(HUB_REFUSED.to_owned()));
+        }
+        let req = CallRequest {
+            idempotency_key: Some(format!(
+                "{}xcall-{source}-{}",
+                crate::app::NODE_KEY_PREFIX,
+                msg.seq
+            )),
+            xcall: Some(XcallFrom {
+                source: source.to_owned(),
+                seq: msg.seq,
+                budget: None,
+            }),
+            ..CallRequest::new(
+                target.to_owned(),
+                msg.method.clone(),
+                msg.args.clone(),
+                Caller::App {
+                    app: source.to_owned(),
+                },
+            )
+        };
+        match self.call_component(&req).await {
+            Ok(a) if a.timeout => Err("the target timed out".into()),
+            Ok(_) => Ok(None),
+            Err(e) if e.status >= 500 => Err(e.message),
+            Err(_) => Ok(Some(HUB_REFUSED.to_owned())),
         }
     }
 
@@ -4762,6 +4886,9 @@ struct RunExtras {
     /// The app a person's call came through, for a call another app made as them
     /// (`CallRequest::via`): `env::via()` here.
     via: Option<String>,
+    /// The deployment hub a delivery came from, across organizations ([`Crossing::Hub`]):
+    /// `env::hub()` here.
+    hub: Option<String>,
     /// The budget the caller stated (`CallRequest::max_usage`): the most a run group the call
     /// creates may take. No xcall carries it, so no other app spends it.
     max_usage: Option<crate::component::budget::Units>,
@@ -4834,6 +4961,16 @@ impl calimero_app_host::HttpHost for TimedHttp {
     }
 }
 
+/// What one message of an outbox came to in a round of delivery ([`Node::deliver_message`]).
+enum Delivery {
+    /// Delivered or dead-lettered, and logged as done.
+    Ended,
+    /// Waiting its backoff: the messages after it to the same target wait with it.
+    Waits,
+    /// The round stops (a pause, or the done entry was not logged).
+    Stop,
+}
+
 /// How long a run waits for another app's synchronous answer. Past it the run is told the
 /// call timed out; a call may still commit in the target, and the run's retry replays it.
 pub const SYNC_XCALL_WAIT: Duration = Duration::from_secs(3);
@@ -4879,6 +5016,11 @@ fn refusal_text(e: &ApiError) -> String {
     }
     refusal.to_string()
 }
+
+/// The one reason a deployment's hub is told a message was not delivered: the target refused
+/// it (its method does not allow the hub, or the message carries files), never the target's
+/// own code.
+const HUB_REFUSED: &str = "the target refused the hub's delivery";
 
 /// Why a read-only member's run may not call another app synchronously.
 const READ_ONLY_SYNC_CALL: &str = "a read-only member's run views other apps, never calls them";
@@ -5163,12 +5305,41 @@ fn egress_refusal(
         .then_some("the sending app's egress is off and the target app may send data out")
 }
 
-/// Whether an xcall from `source` may reach `target`: both in one organization.
-fn same_boundary(s: &crate::system::SystemState, source: &str, target: &str) -> bool {
+/// How an xcall from `source` reaches `target`, judged on the system state as it stands, by
+/// the send, the delivery and the target's replica alike.
+///
+/// Spec: [Deployment hubs](https://calimero-network.github.io/core/protocol/xcall/#deployment-hubs)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Crossing {
+    /// Both in one organization: every kind of xcall.
+    Same,
+    /// `source` is the hub of the deployment `target` was created from, still held by the
+    /// deployment's owner, and `target` is in another organization: one-way sends only, to
+    /// an `allowHub` method.
+    Hub,
+    /// Neither: nothing reaches `target` from `source`.
+    Refused,
+}
+
+/// [`Crossing`] of an xcall from `source` to `target`.
+fn crossing(s: &crate::system::SystemState, source: &str, target: &str) -> Crossing {
     let (Some(a), Some(b)) = (s.apps.records.get(source), s.apps.records.get(target)) else {
-        return false;
+        return Crossing::Refused;
     };
-    a.org == b.org
+    if a.org == b.org {
+        return Crossing::Same;
+    }
+    let hub = b.deployment.as_deref().and_then(|d| s.hub_of(d));
+    if hub == Some(source) {
+        Crossing::Hub
+    } else {
+        Crossing::Refused
+    }
+}
+
+/// Whether every kind of xcall from `source` may reach `target`: both in one organization.
+fn same_boundary(s: &crate::system::SystemState, source: &str, target: &str) -> bool {
+    crossing(s, source, target) == Crossing::Same
 }
 
 /// A component's answer in the shape the node's own commands (`init`, upgrades)

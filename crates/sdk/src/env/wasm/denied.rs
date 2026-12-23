@@ -16,6 +16,10 @@ pub fn via() -> Option<String> {
     denied()
 }
 
+pub fn hub() -> Option<String> {
+    denied()
+}
+
 pub fn app_id() -> String {
     denied()
 }

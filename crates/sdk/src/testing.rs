@@ -179,6 +179,9 @@ pub struct TestApp {
     apps: BTreeMap<String, AppHandler>,
     /// Set while an action's sub-calls run: `allow(action)` methods are reachable.
     in_action: bool,
+    /// The app's deployment's hub ([`TestApp::set_hub`]): its deliveries reach only
+    /// `allow(hub)` methods, and the run reads it as `env::hub()`.
+    hub: Option<String>,
     files: MemoryFiles,
     stream: Vec<StreamPart>,
 }
@@ -468,6 +471,7 @@ impl TestApp {
             http: BTreeMap::new(),
             apps: BTreeMap::new(),
             in_action: false,
+            hub: None,
             files: bytes_closed(),
             stream: Vec::new(),
         };
@@ -678,6 +682,14 @@ impl TestApp {
         self.deliver_with(from, None, method, args)
     }
 
+    /// Names `hub` the app's deployment's hub, as its developer does (`POST
+    /// /deployments/{id}/hub`): a [`TestApp::deliver`] from it then reaches only `allow(hub)`
+    /// methods, and the run reads `env::hub()` as it ([Deployment
+    /// hubs](https://calimero-network.github.io/core/protocol/xcall/#deployment-hubs)).
+    pub fn set_hub(&mut self, hub: Option<&str>) {
+        self.hub = hub.map(str::to_owned);
+    }
+
     /// Delivers an xcall from app `from` as `account`, who granted `from` this method of the
     /// app, as a node delivers it: the caller is `Caller::Account(account)` and `env::via()`
     /// is `from`. The node's access gate for the account comes first, as for a direct call.
@@ -725,6 +737,7 @@ impl TestApp {
         args: Value,
     ) -> Result<Value, Failure> {
         let via = person.as_ref().map(|_| from.to_owned());
+        let hub = (person.is_none() && self.hub.as_deref() == Some(from)).then(|| from.to_owned());
         let caller = person.unwrap_or_else(|| HostCaller::App(from.to_owned()));
         let args = args_bytes(&args);
         if let Some(f) = self.gate(method, &caller, false, Some(&args)) {
@@ -733,7 +746,7 @@ impl TestApp {
         self.run_with(
             InvocationKind::XcallDeliver,
             caller,
-            via,
+            (via, hub),
             method,
             args,
             None,
@@ -879,6 +892,7 @@ impl TestApp {
             http: BTreeMap::new(),
             apps: BTreeMap::new(),
             in_action: false,
+            hub: None,
             files: bytes_closed(),
             stream: Vec::new(),
         }
@@ -998,14 +1012,14 @@ impl TestApp {
         args: Vec<u8>,
         timer: Option<TimerCtx>,
     ) -> Result<Value, Failure> {
-        self.run_with(kind, caller, None, method, args, timer)
+        self.run_with(kind, caller, (None, None), method, args, timer)
     }
 
     fn run_with(
         &mut self,
         kind: InvocationKind,
         caller: HostCaller,
-        via: Option<String>,
+        (via, hub): (Option<String>, Option<String>),
         method: &str,
         args: Vec<u8>,
         timer: Option<TimerCtx>,
@@ -1046,8 +1060,9 @@ impl TestApp {
             Arc::new(HarnessDir(self.org.clone())),
         )
         .and_then(|h| h.with_via(via))
-        // SAFETY: the harness builds timer slots exactly for timer invocations, and a
-        // via only for a person's delivery.
+        .and_then(|h| h.with_hub(hub))
+        // SAFETY: the harness builds timer slots exactly for timer invocations, a via only
+        // for a person's delivery, and a hub only for a delivery from it.
         .expect("harness builds valid invocations")
         .with_mac_key(MAC_KEY)
         .with_xcall_host(Arc::new(HarnessApps::new(self.apps.clone(), forward.clone())))
@@ -1247,6 +1262,10 @@ impl TestApp {
         }
         match caller {
             HostCaller::System if !m.allow_system => refuse("Forbidden"),
+            // The deployment's hub reaches only `allow(hub)`; `allow(app = ..)` never admits it.
+            HostCaller::App(app) if self.hub.as_deref() == Some(app.as_str()) => {
+                (!m.allow_hub).then(|| refuse("Forbidden")).flatten()
+            }
             HostCaller::App(app) if !m.allows_app(app) => refuse("Forbidden"),
             // A visitor through a public link reaches only `#[app::public]` methods: the
             // node answers `403` before anything runs.

@@ -35,6 +35,9 @@
 //! they add no series: a node exports at most 46 series per app it hosts (5
 //! call kinds, CPU, memory, 4 compute, outbound, state, blobs, 32 units), and an app that changes
 //! payer or developer starts over under the new values (`Usage::entry`).
+//! The runs a deployment's hub caused in a customer's instance are counted apart, under the
+//! same `app` with the developer as `org` ([`Meter::hub_runs`]): at most 7 more series (5
+//! call kinds, CPU, memory) for an app a hub reaches.
 //! An app's series go once it leaves this node (deleted, or its replica moved).
 //! Counters start at zero when the process starts.
 //!
@@ -192,6 +195,33 @@ pub struct Meter {
     pub bundle: String,
 }
 
+/// What follows an app's id in the key of the series of the runs its deployment's hub caused
+/// ([`Meter::hub_runs`]); `\0` is in no app id.
+const HUB_RUNS: &str = "\0hub";
+
+impl Meter {
+    /// This meter for a run its app's deployment's hub caused from another organization: a
+    /// series of its own, billed to the deployment's developer as payer, never to the
+    /// customer's organization
+    /// ([Deployment hubs](https://calimero-network.github.io/core/protocol/xcall/#deployment-hubs)).
+    #[must_use]
+    pub fn hub_runs(self) -> Self {
+        Self {
+            app: format!("{}{HUB_RUNS}", self.app),
+            billed: Billed {
+                payer: self.billed.developer.clone(),
+                developer: self.billed.developer,
+            },
+            bundle: self.bundle,
+        }
+    }
+}
+
+/// The app a series' key names ([`Meter::hub_runs`]).
+fn app_of(key: &str) -> &str {
+    key.strip_suffix(HUB_RUNS).unwrap_or(key)
+}
+
 /// One app's counters on this node.
 #[derive(Default)]
 struct AppUsage {
@@ -324,7 +354,7 @@ impl Usage {
 
     /// Drop the series of every app `hosted` does not name.
     pub fn retain(&self, hosted: impl Fn(&str) -> bool) {
-        lock(&self.apps).retain(|app, _| hosted(app));
+        lock(&self.apps).retain(|key, _| hosted(app_of(key)));
     }
 
     /// Append the `calimero_app_*` families. A counter's series appears once
@@ -337,7 +367,7 @@ impl Usage {
         let labels = |app: &str, u: &AppUsage| {
             format!(
                 "app=\"{}\",org=\"{}\",developer=\"{}\"",
-                escape(app),
+                escape(app_of(app)),
                 escape(&u.billed.payer),
                 escape(&u.billed.developer)
             )

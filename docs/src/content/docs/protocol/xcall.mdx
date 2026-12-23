@@ -66,9 +66,11 @@ logged then replays as it applied, so replicas keep one outbox.
 
 ## Delivery
 
-The source's leader delivers the head of its outbox one message at a time, so
-messages leave each source in order. The target runs the method as an xcall
-delivery, with `Caller::App(<source>)`.
+The source's leader delivers its outbox one message per target at a time, so
+messages reach each target in the order they were sent, and a target that waits
+holds only its own. Before the logged cluster version brings `xcallTargetQueues`
+the head of the outbox holds every message after it. The target runs the method
+as an xcall delivery, with `Caller::App(<source>)`.
 
 ## Authorization
 
@@ -78,7 +80,8 @@ The node that runs the target checks:
    `#[app::allow(app = "<source>")]` or `allow(app = "*")` (`allowApps`).
 2. **Boundary.** The two apps are in the same organization. Every app is in
    one, so an account's own apps reach each other when they share an
-   organization, and apps of two different organizations never do.
+   organization. Apps of two different organizations never do, except one way
+   from a [deployment's hub](#deployment-hubs).
 3. **Egress.** While the source's egress is off (its own switch, or its
    organization's), the target must not be able to send data out: an app whose
    egress is on and whose release declares outbound prefixes or `bytes.egress`
@@ -197,6 +200,34 @@ prepares it as it takes it: the sender's wall clock is spent on the target's run
 not on its compile. A component built
 before 0.5.4 makes its xcalls one at a time with `xcall.call` and
 `xcall.view`, which nodes keep serving.
+
+## Deployment hubs
+
+A deployment's managers may name one instance of it as its **hub**
+(`POST /deployments/{id}/hub`, with a passkey). The hub's one-way sends
+(`xcall.send`) then reach the deployment's customers' instances in other
+organizations: a publisher receives an event once, in its own organization, and
+passes it to the instance it is about.
+
+- **Who may be a hub.** An instance of the deployment that the deployment's owner
+  holds, in the owner's organization (an account's personal one). Any other is
+  refused `400 NOT_A_HUB`. The record is cleared when the instance is deleted,
+  moved or handed to someone else, or the deployment changes hands, and every
+  delivery judges it again.
+- **What it reaches.** Only methods marked `#[app::allow(hub)]` (`allowHub`);
+  `allow(app = "*")` does not admit a hub. The target reads which hub sent the
+  message with `env::hub()`.
+- **One way.** Synchronous calls and views stay within one organization, and a
+  customer's instance never reaches the hub. A message carries no files, never
+  runs as a person, and starts a chain budget of the target's own.
+- **What the hub learns.** Whether a message was delivered or refused, never the
+  target's own error.
+- **Who pays.** The run is metered to the deployment's developer, apart from the
+  customer's own runs.
+
+The hub is the named instance itself: a send from another member of its unit is
+refused as from any app of another organization. Hub and customers are on one
+cluster. Naming a hub needs the cluster version that brings `deploymentHub`.
 
 ## Deduplication
 

@@ -439,6 +439,7 @@ fn compute_and_compute_result_methods_are_refused_to_every_caller() {
                     from_action,
                     false,
                     false,
+                    false,
                 )
                 .unwrap_err();
                 assert_eq!(refused.details["code"], "WrongKind", "{method} {caller:?}");
@@ -451,6 +452,7 @@ fn compute_and_compute_result_methods_are_refused_to_every_caller() {
         &Caller::System,
         false,
         true,
+        false,
         false,
         false,
         false
@@ -475,7 +477,7 @@ fn a_job_delivery_method_is_reached_only_by_a_delivery() {
     };
     let check = |method: &str, caller: &Caller, view: bool, action: bool, delivery: bool| {
         abi_check(
-            &prepared, method, caller, view, true, action, false, delivery,
+            &prepared, method, caller, view, true, action, false, delivery, false,
         )
         .map_err(|e| e.details["code"].clone())
     };
@@ -535,7 +537,9 @@ fn the_anonymous_caller_reaches_a_public_view_only_through_the_public_route() {
         inner: std::sync::Arc::new(()),
     };
     let check = |method: &str, caller: &Caller, view: bool, route: bool| {
-        abi_check(&prepared, method, caller, view, true, false, route, false)
+        abi_check(
+            &prepared, method, caller, view, true, false, route, false, false,
+        )
     };
     let account = Caller::Account {
         account: "alice".to_owned(),
@@ -603,6 +607,7 @@ fn a_delivery_whose_method_an_upgrade_moved_is_retried_not_dead_lettered() {
         false,
         false,
         true,
+        false,
     )
     .map(|()| false);
     assert_eq!(
@@ -966,4 +971,38 @@ fn an_expired_key_reaches_nothing() {
         let _prev = s.accounts.api_keys.insert("k".into(), key(expires_at));
         assert_eq!(key_reaches(&s, &person, "dst", "send", false), reaches);
     }
+}
+
+/// A deployment's hub reaches only an `allowHub` method, and `allowApps` never admits it,
+/// not even `*`; an app of the target's own organization is never taken for the hub.
+#[test]
+fn a_hub_reaches_only_allow_hub_methods() {
+    let abi = calimero_app_host::Abi::from_json(&json!({
+        "abiVersion": 1,
+        "methods": {
+            "nudge": { "kind": "call", "allowHub": true },
+            "any": { "kind": "call", "allowApps": ["*"] },
+            "both": { "kind": "call", "allowHub": true, "allowApps": ["*"] },
+        }
+    }))
+    .unwrap();
+    let prepared = Prepared {
+        hash: String::new(),
+        abi,
+        inner: std::sync::Arc::new(()),
+    };
+    let hub = Caller::App {
+        app: "hub".to_owned(),
+    };
+    let check = |method: &str, from_hub: bool| {
+        abi_check(
+            &prepared, method, &hub, false, false, false, false, false, from_hub,
+        )
+        .map_err(|e| e.details["code"].clone())
+    };
+    assert_eq!(check("nudge", true), Ok(()));
+    assert_eq!(check("both", true), Ok(()));
+    assert_eq!(check("any", true), Err(json!("Forbidden")));
+    assert_eq!(check("nudge", false), Err(json!("Forbidden")));
+    assert_eq!(check("any", false), Ok(()));
 }

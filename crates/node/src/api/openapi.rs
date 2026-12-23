@@ -709,6 +709,12 @@ fn components() -> Vec<Component> {
         )
         .closed_body(),
         component(
+            "DeploymentHubBody",
+            "The request body of `POST /deployments/{id}/hub`: the instance to name, or `null` to clear it.",
+            "{ hub?: string | null, confirm?: #Confirm }",
+        )
+        .closed_body(),
+        component(
             "DeploymentSecretBody",
             "The request body of `PUT /deployments/{id}/secrets/{name}`.",
             "{ value: string, confirm?: #Confirm }",
@@ -1637,6 +1643,12 @@ fn components() -> Vec<Component> {
         )
         .of::<crate::system::DeploymentAccepted>(),
         component(
+            "DeploymentHubSet",
+            "`POST /deployments/{id}/hub`: the hub named, or `null` once cleared.",
+            "{ deployment: string, hub: string | null }",
+        )
+        .of::<crate::system::DeploymentHubSet>(),
+        component(
             "DeploymentTransferCancelled",
             "`DELETE /deployments/{id}/transfer`.",
             "{ deployment: string }",
@@ -2332,8 +2344,8 @@ fn components() -> Vec<Component> {
         .of::<super::orgs::TeamView>(),
         component(
             "Deployment",
-            "A deployment as its managers list it. `host` is its frontend host, `null` on a node with no apps domain; times are RFC 3339. `transfer`: the offer of it to another owner waiting for acceptance (`expiresAt`: 7 days after `offeredAt`), else `null`; `transferred`: whom it came from at its last hand-over, else `null`. `signUp`: who may sign up through it, left out until its managers set it (then under the cluster's `deployments` policy it takes no sign-ups, under any other the cluster's policy alone judges them); `signedUp` the accounts made through it so far without an invite, which its total counts. Both are left out by nodes from before sign-up through a deployment.",
-            "{ id: string, host: string | null, name: string, owner: #Deployer, apps: #DeploymentOffer[], createdBy: string, createdAt: string, transfer: { to: #Deployer, offeredBy: string, offeredAt: string, expiresAt: string } | null, transferred: { from: #Deployer, at: string } | null, signUp?: #DeploymentSignUp, signedUp?: uint }",
+            "A deployment as its managers list it. `host` is its frontend host, `null` on a node with no apps domain; times are RFC 3339. `transfer`: the offer of it to another owner waiting for acceptance (`expiresAt`: 7 days after `offeredAt`), else `null`; `transferred`: whom it came from at its last hand-over, else `null`. `signUp`: who may sign up through it, left out until its managers set it (then under the cluster's `deployments` policy it takes no sign-ups, under any other the cluster's policy alone judges them); `signedUp` the accounts made through it so far without an invite, which its total counts. `hub`: its hub (`POST /deployments/{id}/hub`), else `null`. `signUp` and `signedUp` are left out by nodes from before sign-up through a deployment.",
+            "{ id: string, host: string | null, name: string, owner: #Deployer, apps: #DeploymentOffer[], createdBy: string, createdAt: string, transfer: { to: #Deployer, offeredBy: string, offeredAt: string, expiresAt: string } | null, transferred: { from: #Deployer, at: string } | null, hub: string | null, signUp?: #DeploymentSignUp, signedUp?: uint }",
         )
         .of::<super::deployments::DeploymentView>(),
         component(
@@ -2389,7 +2401,7 @@ fn components() -> Vec<Component> {
         component(
             "DeploymentRecord",
             "A deployment as the directory records it: the release it offers by app name (`addedAt` Unix seconds), who created it and when (Unix seconds), and its sign-up setting once its managers set one (`signUp`).",
-            "{ id: string, name: string, owner: #Deployer, apps: { [string]: { package: string, version: string, addedBy: string, addedAt: uint } }, createdBy: string, createdAt: uint, transfer?: { to: #Deployer, offeredBy: string, offeredAt: uint }, transferred?: { from: #Deployer, at: uint }, signUp?: #DeploymentSignUp }",
+            "{ id: string, name: string, owner: #Deployer, apps: { [string]: { package: string, version: string, addedBy: string, addedAt: uint } }, createdBy: string, createdAt: uint, transfer?: { to: #Deployer, offeredBy: string, offeredAt: uint }, transferred?: { from: #Deployer, at: uint }, hub?: string, signUp?: #DeploymentSignUp }",
         )
         .of::<crate::system::Deployment>(),
         component(
@@ -3688,6 +3700,12 @@ fn operations() -> Vec<Op> {
             .ok("#DeploymentSignUpSet")
             .step_up()
             .errors(&[(400, "REJECTED"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE")]),
+        post("/deployments/{id}/hub", "deployment_hub", AccountHolder, "Name a deployment's hub")
+            .about("A manager names the deployment's hub, or clears it with `hub: null`, with a step-up over `deployment:{id} / __set_hub / { hub }`. The hub is an instance of the deployment its owner holds, in the owner's organization (an account's personal one): `400 NOT_A_HUB` for any other, before the step-up. From then on the hub's one-way sends (`xcall.send`) reach the `allowHub` methods of the deployment's customers' instances in other organizations; synchronous calls and views stay within one organization, and a customer's instance never reaches the hub. Every delivery judges the hub again, and the record is cleared when the instance is deleted, moved or handed to someone else, or the deployment changes hands. `409 FEATURE_NOT_ACTIVE` below the cluster version that brings hubs.")
+            .json::<super::DeploymentHubBody>("#DeploymentHubBody")
+            .ok("#DeploymentHubSet")
+            .step_up()
+            .errors(&[(400, "NOT_A_HUB"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE")]),
         get("/deployments/{id}/secrets", "deployment_secrets", SignedIn, "A deployment's secrets")
             .about("At most `MAX_APPS_PER_DEPLOYMENT` (64) apps times the secrets a release declares (`MAX_SECRETS`, 16) rows, so not paged. For its managers, on fresh state: every secret a release the deployment offers declares, or a release one of those references (`uses`, for the apps it creates), and every one it holds a value of. Each row names the deployment's apps whose release declares it or references one that does (`apps`, empty when none does any more: the value is kept, unused, until cleared), the releases that declare it (`declaredBy`) and `set`; a set one adds its `fingerprint` (the first 16 hex digits of the value's SHA-256), `setBy` (`account:<id>`) and `setAt` (Unix seconds). Never a value.")
             .ok("#DeploymentSecrets")

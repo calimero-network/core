@@ -1832,6 +1832,28 @@ impl Deployments<'_> {
         route::json(self.client.transport(), req, None, None, false).await
     }
 
+    /// Name a deployment's hub.
+    ///
+    /// `POST /deployments/{id}/hub` (`deployment_hub`). Who: an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// Step-up: answers `412 CONFIRM_REQUIRED` first; `passkey` answers it (user verification `required`), without one the refusal is returned.
+    pub async fn hub(
+        self,
+        id: &str,
+        hub: Option<&str>,
+        passkey: Option<&mut dyn Passkey>,
+    ) -> Result<DeploymentHubSet> {
+        let mut fields = Map::new();
+        route::put(&mut fields, "hub", &hub)?;
+        let body = Value::Object(fields);
+        let req = Request::new(
+            Method::POST,
+            format!("deployments/{}/hub", route::segment(id)),
+        )
+        .json(body);
+        route::json(self.client.transport(), req, passkey, None, false).await
+    }
+
     /// Deployments.
     ///
     /// `GET /deployments` (`deployment_list`). Who: signed in (a session or an API key).

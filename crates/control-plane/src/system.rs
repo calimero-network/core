@@ -58,11 +58,11 @@ pub use deployments::DeploymentTables;
 pub use deployments::{
     check_deployment_sign_up, check_operator_secret, deployment_sign_up_args,
     operator_secret_statement, AppOffered, AppWithdrawn, ClusterOwnerNamed, DeployerGranted,
-    DeployerRevoked, DeploymentAccepted, DeploymentDeleted, DeploymentGateSet, DeploymentMade,
-    DeploymentOffered, DeploymentSecretCleared, DeploymentSecretSet, DeploymentSignUpSet,
-    DeploymentTransferCancelled, GovernanceSet, OperatorSecretCleared, OperatorSecretView,
-    SecretCap, SecretLimits, SecretUse, SecretUseNote, SignUpGate, BAD_GRANTEE, MAX_GATE_URL_BYTES,
-    SECRET_TOTAL,
+    DeployerRevoked, DeploymentAccepted, DeploymentDeleted, DeploymentGateSet, DeploymentHubSet,
+    DeploymentMade, DeploymentOffered, DeploymentSecretCleared, DeploymentSecretSet,
+    DeploymentSignUpSet, DeploymentTransferCancelled, GovernanceSet, OperatorSecretCleared,
+    OperatorSecretView, SecretCap, SecretLimits, SecretUse, SecretUseNote, SignUpGate, BAD_GRANTEE,
+    HUB_NOT_HELD, MAX_GATE_URL_BYTES, SECRET_TOTAL,
 };
 pub use deployments::{
     gate_args, unit_matches, utc_month, MAX_SECRET_LIMIT_PATTERN_BYTES, MAX_SECRET_LIMIT_UNITS,
@@ -1873,6 +1873,14 @@ pub struct Deployment {
     /// cluster's policy alone judges a sign-up through it ([`SystemState::admits_through`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sign_up: Option<DeploymentSignUp>,
+    /// Its hub (`SetDeploymentHub`): an instance of it its owner holds, whose one-way
+    /// sends reach its customers' instances across organizations. Cleared when the
+    /// instance leaves its owner ([`SystemState::recheck_hub`]); every delivery judges it
+    /// again ([`SystemState::hub_of`]). Left out when unset, so a record writes as it did.
+    ///
+    /// Spec: [Deployment hubs](https://calimero-network.github.io/core/protocol/xcall/#deployment-hubs)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hub: Option<AppId>,
 }
 
 /// Who may create an account through a deployment ([`DeploymentSignUp::policy`]).
@@ -2938,7 +2946,11 @@ impl SystemState {
     /// Removes an app, the file bytes counted against its payer and the compute runs it held.
     fn remove_app(&mut self, app_id: &str) {
         self.set_app_file_bytes(app_id, 0);
-        let _gone = self.apps.records.remove(app_id);
+        let gone = self.apps.records.remove(app_id);
+        // A deployment's hub gone with it is cleared.
+        if let Some(d) = gone.and_then(|a| a.deployment) {
+            self.recheck_hub(&d);
+        }
         self.forget_app_origins(app_id);
         self.forget_operator_grants(&Grantee::App(app_id.to_owned()));
         // A grant from or to the app goes with it. The accounts and apps that name it are
@@ -6626,6 +6638,7 @@ impl SystemCmd {
             Self::SetInstanceCap { .. }
             | Self::ReserveInstance { .. }
             | Self::ReleaseInstance { .. } => Area::Deployments,
+            Self::SetDeploymentHub { .. } => Area::Deployments,
             Self::SetOperatorSecret { .. }
             | Self::ClearOperatorSecret { .. }
             | Self::GrantOperatorSecret { .. }
@@ -8439,6 +8452,24 @@ pub enum SystemCmd {
         /// The actor's standing (`Org::standing_of`) in each organization the
         /// deployment rules read, read at propose from each organization's own shard, as
         /// [`SystemCmd::SetDeploymentSecret`]'s
+        /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        standings: Vec<crate::types::Org>,
+    },
+    /// A manager names the deployment's hub, or clears it with `None`
+    /// (`deployment:{id} / __set_hub / { hub }`): an instance of the deployment its
+    /// owner holds, whose one-way sends reach the deployment's customers' instances
+    /// across organizations
+    /// ([Deployment hubs](https://calimero-network.github.io/core/protocol/xcall/#deployment-hubs)).
+    SetDeploymentHub {
+        deployment: String,
+        hub: Option<AppId>,
+        actor: AccountId,
+        #[serde(default)]
+        consent: Value,
+        /// The actor's standing (`Org::standing_of`) in each organization the
+        /// deployment rules read, read at propose from each organization's own
+        /// shard, as [`Self::ClearDeploymentSecret`]'s
         /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         standings: Vec<crate::types::Org>,

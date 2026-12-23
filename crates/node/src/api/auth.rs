@@ -2847,6 +2847,7 @@ mod tests {
             every: None,
             allow_system: false,
             allow_apps: Vec::new(),
+            allow_hub: false,
             action_only: false,
             compute_result: false,
             subscribable: false,

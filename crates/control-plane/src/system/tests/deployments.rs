@@ -2287,6 +2287,7 @@ fn an_org_deployment_serves_a_private_release_of_its_own_org_alone() {
         transfer: None,
         transferred: None,
         sign_up: None,
+        hub: None,
     };
     let release = |extra: Value| -> super::PackageVersion {
         let mut v = json!({
@@ -4119,4 +4120,190 @@ fn an_owner_does_not_mark_an_instance_out_of_its_cap() {
         .is_quota());
     let _ok = m.run_unproven(set(json!({ "title": "mine" }))).unwrap();
     assert_eq!(m.state.apps.records["i1"].metadata["title"], "mine");
+}
+
+fn set_hub(deployment: &str, hub: Option<&str>, actor: &str) -> SystemCmd {
+    SystemCmd::SetDeploymentHub {
+        deployment: deployment.into(),
+        hub: hub.map(Into::into),
+        actor: actor.into(),
+        consent: serde_json::Value::Null,
+        standings: Vec::new(),
+    }
+}
+
+/// Marks `owner`'s own organization ([`p`]) personal, as a sign-up makes it.
+fn personal(m: &mut SystemMachine, owner: &str) {
+    m.state.orgs.records.get_mut(&p(owner)).unwrap().personal = true;
+}
+
+/// A deployment's hub is an instance of it that its owner holds, in the owner's organization,
+/// named by a manager; it is cleared when the instance leaves the owner, and judged again on
+/// every read ([`SystemState::hub_of`]).
+#[test]
+fn a_deployments_hub_is_an_instance_its_owner_holds() {
+    use super::{Deployer, Deployments};
+    use crate::system::HUB_NOT_HELD;
+    let mut m = deploying(Deployments::Open);
+    let _ok = m
+        .run_unproven(set_key(Some(public(&SEED)), "alice", Value::Null))
+        .unwrap();
+    let _ok = m
+        .run_unproven(create_deployment(
+            "a",
+            Deployer::Account("alice".into()),
+            "alice",
+        ))
+        .unwrap();
+    let _ok = m
+        .run_unproven(create_deployment("o", Deployer::Org("org".into()), "carol"))
+        .unwrap();
+    let _ok = m.run_unproven(install_at("alice", "1.0.0", 5)).unwrap();
+    for d in ["a", "o"] {
+        let by = if d == "a" { "alice" } else { "carol" };
+        let _ok = m.run_unproven(offer_app(d, "notes", "1.0.0", by)).unwrap();
+    }
+    for (id, owner, d) in [
+        ("hub", "alice", Some("a")),
+        ("customer", "bob", Some("a")),
+        ("outside", "alice", None),
+        ("bobs", "bob", Some("o")),
+    ] {
+        let _ok = m.run_unproven(instance(id, owner, "b-1.0.0", d)).unwrap();
+    }
+    let mut in_org = instance("org-hub", "alice", "b-1.0.0", Some("o"));
+    if let SystemCmd::CreateApp { app, .. } = &mut in_org {
+        app.org = "org".into();
+    }
+    let _ok = m.run_unproven(in_org).unwrap();
+    let not_held = Err(HUB_NOT_HELD.into());
+
+    // Only a manager names one, and only an instance of the deployment its owner holds.
+    let e = m
+        .run_unproven(set_hub("a", Some("hub"), "bob"))
+        .unwrap_err();
+    assert!(e.message().contains("manage"), "{e}");
+    assert_eq!(
+        m.run_unproven(set_hub("a", Some("customer"), "alice")),
+        not_held
+    );
+    assert_eq!(
+        m.run_unproven(set_hub("a", Some("outside"), "alice")),
+        not_held
+    );
+    assert_eq!(
+        m.run_unproven(set_hub("a", Some("nope"), "alice")),
+        not_held
+    );
+    assert_eq!(
+        m.run_unproven(set_hub("a", Some("hub"), "alice")),
+        not_held,
+        "an account's hub is in its personal organization"
+    );
+    personal(&mut m, "alice");
+    let _ok = m.run_unproven(set_hub("a", Some("hub"), "alice")).unwrap();
+    assert_eq!(m.state.hub_of("a"), Some("hub"));
+
+    // An organization's: an instance in that organization.
+    assert_eq!(
+        m.run_unproven(set_hub("o", Some("bobs"), "carol")),
+        not_held
+    );
+    let _ok = m
+        .run_unproven(set_hub("o", Some("org-hub"), "carol"))
+        .unwrap();
+    assert_eq!(m.state.hub_of("o"), Some("org-hub"));
+
+    // Cleared by a manager, or when the instance goes.
+    let _ok = m.run_unproven(set_hub("o", None, "carol")).unwrap();
+    assert_eq!(m.state.deployments.records["o"].hub, None);
+    m.state.remove_app("hub");
+    assert_eq!(m.state.deployments.records["a"].hub, None);
+}
+
+/// A deployment handed to another owner loses its hub: the new owner does not hold it.
+#[test]
+fn a_deployment_changing_hands_loses_its_hub() {
+    use super::{Deployer, Deployments};
+    let mut m = deploying(Deployments::Open);
+    personal(&mut m, "alice");
+    let _ok = m
+        .run_unproven(create_deployment(
+            "a",
+            Deployer::Account("alice".into()),
+            "alice",
+        ))
+        .unwrap();
+    let _ok = m.run_unproven(install_at("alice", "1.0.0", 5)).unwrap();
+    let _ok = m
+        .run_unproven(offer_app("a", "notes", "1.0.0", "alice"))
+        .unwrap();
+    let _ok = m
+        .run_unproven(instance("hub", "alice", "b-1.0.0", Some("a")))
+        .unwrap();
+    let _ok = m.run_unproven(set_hub("a", Some("hub"), "alice")).unwrap();
+    let bob = || Deployer::Account("bob".into());
+    let _ok = m
+        .run_unproven(offer_deployment("a", bob(), "alice", 100))
+        .unwrap();
+    let _ok = m
+        .run_unproven(accept_deployment("a", bob(), 100, "bob", 101))
+        .unwrap();
+    assert_eq!(m.state.deployments.records["a"].hub, None);
+    assert_eq!(m.state.hub_of("a"), None);
+}
+
+/// Naming a hub carries a manager's passkey consent over exactly that hub, once: a forged
+/// entry (no consent, another's passkey, another hub) is refused at apply.
+#[test]
+fn naming_a_hub_carries_its_managers_consent() {
+    use super::Deployer;
+    let (mut m, mut alice, mut bob) = two_accounts();
+    personal(&mut m, "alice");
+    let _ok = m
+        .run_unproven(create_deployment(
+            "d",
+            Deployer::Account("alice".into()),
+            "alice",
+        ))
+        .unwrap();
+    let _ok = m.run_unproven(install_at("alice", "1.0.0", 5)).unwrap();
+    let _ok = m
+        .run_unproven(offer_app("d", "notes", "1.0.0", "alice"))
+        .unwrap();
+    for id in ["h1", "h2"] {
+        let _ok = m
+            .run_unproven(instance(id, "alice", "b-1.0.0", Some("d")))
+            .unwrap();
+    }
+    let named = |hub: &str, consent: Value| SystemCmd::SetDeploymentHub {
+        deployment: "d".into(),
+        hub: Some(hub.into()),
+        actor: "alice".into(),
+        consent,
+        standings: Vec::new(),
+    };
+    let h1 = json!({ "hub": "h1" });
+    assert!(m.run(named("h1", Value::Null)).is_err(), "no consent");
+    let by_bob = consent(&mut bob, "deployment:d", "__set_hub", &h1);
+    assert!(m.run(named("h1", by_bob)).is_err(), "bob's passkey");
+    let c = consent(&mut alice, "deployment:d", "__set_hub", &h1);
+    assert!(m.run(named("h2", c.clone())).is_err(), "another hub");
+    let other = consent(&mut alice, "deployment:x", "__set_hub", &h1);
+    assert!(m.run(named("h1", other)).is_err(), "another deployment");
+    let _ok = m.run(named("h1", c.clone())).unwrap();
+    assert!(m.run(named("h1", c)).is_err(), "used once");
+    assert_eq!(m.state.hub_of("d"), Some("h1"));
+}
+
+/// A deployment written before hubs reads with none and writes as it did.
+#[test]
+fn a_deployment_from_before_hubs_reads_with_none_and_writes_as_before() {
+    let written = json!({
+        "id": "d", "name": "d", "owner": { "account": "alice" }, "apps": {},
+        "createdBy": "alice", "createdAt": 1,
+    });
+    let d: super::Deployment = serde_json::from_value(written.clone()).unwrap();
+    assert_eq!(d.hub, None);
+    assert_eq!(serde_json::to_value(&d).unwrap(), written);
 }

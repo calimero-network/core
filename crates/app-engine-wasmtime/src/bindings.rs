@@ -262,6 +262,10 @@ impl context::Host for StoreData {
         Ok(self.host.via().map(str::to_owned))
     }
 
+    fn hub(&mut self) -> Result<Option<String>> {
+        Ok(self.host.hub().map(str::to_owned))
+    }
+
     fn app_id(&mut self) -> Result<String> {
         Ok(self.host.app_id().to_owned())
     }
@@ -717,6 +721,7 @@ pub(crate) fn charge_calls(linker: &mut Linker<StoreData>) -> Result<()> {
         charged!(i, "caller", |d| context::Host::caller(d));
         charged!(i, "visitor", |d| context::Host::visitor(d));
         charged!(i, "via", |d| context::Host::via(d));
+        charged!(i, "hub", |d| context::Host::hub(d));
         charged!(i, "grant-scope", |d| context::Host::grant_scope(d));
         charged!(i, "app-id", |d| context::Host::app_id(d));
         charged!(i, "linked", |d, name: String| context::Host::linked(

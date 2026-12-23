@@ -362,6 +362,16 @@ pub(super) struct DeploymentTransferBody {
     confirm: Option<ConfirmBody>,
 }
 
+/// `POST /deployments/{id}/hub`: the instance to name the deployment's hub, `null` to clear it.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct DeploymentHubBody {
+    hub: Option<String>,
+    /// The manager's passkey, once the node asked for it (`412`).
+    #[serde(default)]
+    confirm: Option<ConfirmBody>,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct OfferBody {
@@ -461,6 +471,7 @@ fn deployment_json(node: &Node, s: &crate::system::SystemState, d: &Deployment) 
         }),
         sign_up: d.sign_up.clone(),
         signed_up: Some(s.sign_up.deployments.get(&d.id).map_or(0, |n| n.total)),
+        hub: d.hub.clone(),
     }
 }
 
@@ -507,6 +518,8 @@ pub(super) struct DeploymentView {
     /// written; optional only for what a node from before writes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     signed_up: Option<u64>,
+    /// Its hub, the instance whose one-way sends reach its customers' instances.
+    hub: Option<String>,
 }
 
 /// The offer of a [`DeploymentView`] to another owner, waiting for acceptance.
@@ -1019,6 +1032,53 @@ async fn deployment_transfer_cancel(
     Ok(Json(
         node.sys_write(&SystemCmd::CancelDeploymentTransfer {
             deployment: id,
+            actor: account,
+            consent,
+            standings,
+        })
+        .await?,
+    ))
+}
+
+/// Name a deployment's hub, or clear it with `null`: a manager, with a passkey assertion over
+/// `deployment:{id} / __set_hub / { hub }`. The hub is an instance of the deployment its owner
+/// holds, in the owner's organization; its one-way sends then reach the deployment's
+/// customers' instances in other organizations
+/// ([Deployment hubs](https://calimero-network.github.io/core/protocol/xcall/#deployment-hubs)).
+async fn deployment_hub(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<DeploymentHubBody>,
+) -> ApiResult {
+    let p = holder(&node, &headers).await?;
+    let account = p.account()?;
+    let d = managed_deployment(&node, &p, &id).await?;
+    node.require_features(&[crate::system::cluster_version::Feature::DeploymentHub])
+        .await?;
+    // Refused before the step-up, as apply would.
+    if let Some(hub) = &body.hub {
+        if !node.sys(|s| s.holds_hub(&d, hub)) {
+            return Err(ApiError::bad_request(
+                "NOT_A_HUB",
+                crate::system::HUB_NOT_HELD,
+            ));
+        }
+    }
+    let consent = consent(
+        &node,
+        &p,
+        &format!("deployment:{id}"),
+        "__set_hub",
+        &json!({ "hub": body.hub }),
+        body.confirm,
+    )
+    .await?;
+    let standings = node.deployment_standings(&[&account], Some(&id), &[]).await;
+    Ok(Json(
+        node.sys_write(&SystemCmd::SetDeploymentHub {
+            deployment: id,
+            hub: body.hub,
             actor: account,
             consent,
             standings,
@@ -1552,6 +1612,7 @@ pub(super) fn routes() -> Router<Arc<Node>> {
             post(deployment_transfer_accept),
         )
         .route("/deployments/{id}/sign-up", put(deployment_sign_up_setting_set))
+        .route("/deployments/{id}/hub", post(deployment_hub))
         .route("/deployments/{id}/secrets", get(deployment_secrets))
         .route(
             "/deployments/{id}/secrets/{name}",
@@ -1656,6 +1717,7 @@ mod answer_tests {
                 }),
                 sign_up: None,
                 signed_up: Some(3),
+                hub: Some("h1".to_owned()),
             };
             let before = json!({
                 "id": d.id,
@@ -1684,6 +1746,7 @@ mod answer_tests {
                 // Added with sign-up through a deployment: a deployment from before has no
                 // setting, so `signUp` is left out.
                 "signedUp": 3,
+                "hub": "h1",
             });
             same(&view, &before);
             let offered = OfferedDeployment {

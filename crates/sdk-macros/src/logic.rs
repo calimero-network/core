@@ -19,9 +19,9 @@ use crate::types::{
 };
 
 /// The world the app component's ABI names.
-const WORLD: &str = "calimero:app@1.1.0";
+const WORLD: &str = "calimero:app@1.1.1";
 /// The world the compute component's ABI names.
-const COMPUTE_WORLD: &str = "calimero:app/compute@1.1.0";
+const COMPUTE_WORLD: &str = "calimero:app/compute@1.1.1";
 /// The ABI version this SDK writes; a field nodes must enforce raises it.
 const ABI_VERSION: u64 = 1;
 /// Most wall time an action may declare, as the host reads it.
@@ -64,6 +64,9 @@ struct Attrs {
     every: Option<String>,
     allow_system: bool,
     allow_apps: Vec<String>,
+    /// `allow(hub)`: accepts the one-way sends of its deployment's hub, from another
+    /// organization.
+    allow_hub: bool,
     compute: Option<ComputeAttr>,
     compute_result: bool,
     /// `job_delivery`: receives a job's delivered files; only the node's delivery runs it.
@@ -328,12 +331,15 @@ fn parse_attrs(f: &mut ImplItemFn) -> syn::Result<Attrs> {
                 } else if meta.path.is_ident("action") {
                     attrs.action_only = true;
                     Ok(())
+                } else if meta.path.is_ident("hub") {
+                    attrs.allow_hub = true;
+                    Ok(())
                 } else if meta.path.is_ident("app") {
                     let lit: LitStr = meta.value()?.parse()?;
                     attrs.allow_apps.push(lit.value());
                     Ok(())
                 } else {
-                    Err(meta.error("expected `system`, `action` or `app = \"<app id>\"`"))
+                    Err(meta.error("expected `system`, `action`, `hub` or `app = \"<app id>\"`"))
                 }
             })?,
             other => {
@@ -362,7 +368,7 @@ fn method(f: &mut ImplItemFn) -> syn::Result<Option<Method>> {
             || attrs.public_view
             || attrs.answers_stream
             || attrs.compute.is_some();
-        if any || attrs.allow_system || !attrs.allow_apps.is_empty() {
+        if any || attrs.allow_system || attrs.allow_hub || !attrs.allow_apps.is_empty() {
             return Err(syn::Error::new_spanned(
                 &f.sig.ident,
                 "an app method must be `pub`",
@@ -454,7 +460,7 @@ fn method(f: &mut ImplItemFn) -> syn::Result<Option<Method>> {
     }
     if attrs.job_delivery
         && (attrs.public || attrs.allow_system || attrs.action_only || attrs.confirm)
-        || attrs.job_delivery && !attrs.allow_apps.is_empty()
+        || attrs.job_delivery && (attrs.allow_hub || !attrs.allow_apps.is_empty())
     {
         return fail("a `job_delivery` method takes no caller attribute: only the node runs it");
     }
@@ -467,6 +473,7 @@ fn method(f: &mut ImplItemFn) -> syn::Result<Option<Method>> {
             if attrs.confirm
                 || attrs.public
                 || attrs.allow_system
+                || attrs.allow_hub
                 || !attrs.allow_apps.is_empty() =>
         {
             return fail("`init` runs once as the owner; it takes no other attribute")
@@ -592,6 +599,9 @@ fn abi_entry(m: &Method) -> Value {
     }
     if !m.attrs.allow_apps.is_empty() {
         let _ = entry.insert("allowApps".into(), m.attrs.allow_apps.clone().into());
+    }
+    if m.attrs.allow_hub {
+        let _ = entry.insert("allowHub".into(), true.into());
     }
     if m.attrs.action_only {
         let _ = entry.insert("allowAction".into(), true.into());
@@ -884,6 +894,7 @@ fn dispatch(state: &Type, methods: &[&Method]) -> TokenStream {
         let allow_system = m.attrs.allow_system;
         let job_delivery = m.attrs.job_delivery;
         let apps = &m.attrs.allow_apps;
+        let allow_hub = m.attrs.allow_hub;
         quote! {
             #sdk::__private::Method {
                 name: #name,
@@ -891,6 +902,7 @@ fn dispatch(state: &Type, methods: &[&Method]) -> TokenStream {
                 public: #public,
                 allow_system: #allow_system,
                 allow_apps: &[#(#apps),*],
+                allow_hub: #allow_hub,
                 job_delivery: #job_delivery,
             }
         }
@@ -1335,12 +1347,12 @@ mod tests {
         assert!(out.contains(&compute_methods), "{out}");
         assert!(
             out.contains(
-                r#",\"world\":\"calimero:app/compute@1.1.0\"}"#.replace(r#"\""#, "\"").as_str()
+                r#",\"world\":\"calimero:app/compute@1.1.1\"}"#.replace(r#"\""#, "\"").as_str()
             ),
             "{out}"
         );
         assert!(
-            out.contains(r#",\"world\":\"calimero:app@1.1.0\"}"#.replace(r#"\""#, "\"").as_str()),
+            out.contains(r#",\"world\":\"calimero:app@1.1.1\"}"#.replace(r#"\""#, "\"").as_str()),
             "{out}"
         );
     }

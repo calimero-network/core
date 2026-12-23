@@ -38,6 +38,10 @@ pub fn via() -> Option<String> {
     context::via()
 }
 
+pub fn hub() -> Option<String> {
+    context::hub()
+}
+
 pub fn app_id() -> String {
     context::app_id()
 }

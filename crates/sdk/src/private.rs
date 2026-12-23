@@ -46,6 +46,9 @@ pub struct Method {
     pub allow_system: bool,
     /// `#[app::allow(app = "..")]`: apps whose delivered xcalls it accepts.
     pub allow_apps: &'static [&'static str],
+    /// `#[app::allow(hub)]`: its deployment's hub's one-way sends, from another organization
+    /// (`env::hub`); `allow_apps` never admits a hub.
+    pub allow_hub: bool,
     /// `#[app::job_delivery]`: only the node's delivery of a job's file runs it.
     pub job_delivery: bool,
 }
@@ -97,8 +100,8 @@ fn bad_args(message: impl Display) -> AppError {
 /// A view may be invoked as a call; a call, timer or init method invoked as a view is
 /// `NotAView`; any other kind mismatch, and a job delivery method run as anything but the system's
 /// call, is `WrongKind`. A `System` caller needs
-/// `allow(system)`, a `Public` one `public`, an `App` one `allow(app = ..)`; `init` runs as
-/// the owner and is not checked.
+/// `allow(system)`, a `Public` one `public`, an `App` one `allow(app = ..)`, its deployment's
+/// hub `allow(hub)`; `init` runs as the owner and is not checked.
 pub fn handle<D: Dispatch>(kind: Kind, method: &str, args: &[u8]) -> Result<Vec<u8>> {
     env::set_timer(None);
     let Some(index) = D::METHODS.iter().position(|m| m.name == method) else {
@@ -137,6 +140,12 @@ pub fn handle<D: Dispatch>(kind: Kind, method: &str, args: &[u8]) -> Result<Vec<
             Caller::Account(_) | Caller::ApiKey { .. } => {}
             Caller::System if m.allow_system || m.job_delivery => {}
             Caller::Public | Caller::Visitor { .. } if m.public => {}
+            // `allow(hub)`: the deployment's hub, which the node names (`env::hub`).
+            Caller::App(app) if env::hub().is_some_and(|hub| hub == app) => {
+                if !m.allow_hub {
+                    return Err(AppError::forbidden());
+                }
+            }
             // `allow(app = "*")`: any app the platform delivers from (its own organization).
             Caller::App(app) if m.allow_apps.iter().any(|a| *a == "*" || *a == app) => {}
             Caller::Public | Caller::Visitor { .. } => return Err(AppError::login_required()),

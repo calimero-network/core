@@ -360,6 +360,9 @@ pub enum InvalidInvocation {
     /// A `via` on a run another app did not deliver, or whose caller is not a person.
     #[error("only a person's call another app delivered carries the app it came through")]
     ViaOutsideXcall,
+    /// A `hub` on a run that is not a delivery from that app.
+    #[error("only a delivery from a deployment's hub names the hub")]
+    HubOutsideDelivery,
 }
 
 #[cfg(test)]
