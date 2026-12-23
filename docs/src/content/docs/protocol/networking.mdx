@@ -77,7 +77,7 @@ binds, and only the attested process can open it.
 | Handshakes | 100 a second (burst 200) anonymous, 50 (burst 100) identified with a peer proof |
 | Renewals | half the anonymous handshake rate (50 a second, burst 100, by default), their own budget; once per session, in its last 5 minutes |
 | Replay window | 4096 request ids per session; ids below the window are refused too |
-| Largest sealed request | 64 MiB; 256 MiB of sealed bodies in flight per node |
+| Largest sealed request | 64 MiB; per node 192 MiB of sealed bodies in flight for sessions that proved a peer, and 192 MiB for all others |
 | Response frame | at most 64 KiB of data |
 
 ### The handshake and one request

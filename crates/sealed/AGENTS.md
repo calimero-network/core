@@ -78,7 +78,8 @@ The sealed transport (wire format v2) between clients and the node.
   handshakes that prove their caller a node of the cluster draw on their own
   token bucket (`IDENTIFIED_HANDSHAKES_PER_SECOND`) and their sessions on their
   own cap (`MAX_IDENTIFIED_SESSIONS`), so a flood of anonymous handshakes
-  neither starves peers' handshakes nor evicts their sessions. The proof is the
+  neither starves peers' handshakes nor evicts their sessions. The sealed bytes held
+  at once are counted by the same split, up to `MAX_SEALED_IN_FLIGHT` on each side. The proof is the
   outer header `x-calimero-peer-proof` (`identity::PEER_PROOF_HEADER`): unix
   seconds and an HMAC-SHA256 over them and the handshake body under
   `PeerProofKey`, which the node derives from K_c (`SealedOptions::peer_proof`,

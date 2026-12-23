@@ -137,6 +137,7 @@ the same way. Compute runs on job nodes have their own caps
 | A passkey ceremony's request body (`/auth/passkey/*`) | 64 KiB, `413 TOO_LARGE` | `MAX_PASSKEY_CEREMONY_BYTES` |
 | A new passkey's credential id | 1023 bytes (WebAuthn's bound), `400 BAD_REGISTRATION` | `MAX_CREDENTIAL_ID_BYTES` (`calimero-identity`) |
 | Sealed sessions per node | 16 384 anonymous, 4096 identified (peers), each evicting its own; 1 h lifetime, 10 min idle | `MAX_SESSIONS`, `MAX_IDENTIFIED_SESSIONS`, `SESSION_LIFETIME` |
+| Sealed request bytes a node holds at once | 192 MiB for sessions that proved their caller a node of the cluster, 192 MiB for all others; past it `503 busy` with `Retry-After` | `MAX_SEALED_IN_FLIGHT` |
 | Sealed handshakes per node | anonymous 100/s (burst 200); identified 50/s (burst 100), apart | `HANDSHAKES_PER_SECOND`, `IDENTIFIED_HANDSHAKES_PER_SECOND` |
 | Release frontends | 32 open, 4096 releases remembered as shipping none; 4 `.mpk` loads at once, one per release | `CACHED_FRONTENDS`, `CACHED_ABSENT_FRONTENDS`, `FRONTEND_LOADS` |
 | Forward to an app's leader | 5 s, then retry | `FORWARD_TIMEOUT` |

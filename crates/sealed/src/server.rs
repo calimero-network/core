@@ -167,8 +167,10 @@ const _: () = assert!(
 /// so a client that sends its whole body before it reads gets the answer, not a
 /// reset. Past it, or [`SEALED_READ_TIME`], the connection is closed instead.
 const MAX_DISCARDED_BYTES: usize = 16 * MAX_SEALED_BYTES;
-const MAX_SEALED_IN_FLIGHT: usize = 4 * MAX_SEALED_BYTES; // sealed bytes held at once, node-wide
-const SEALED_READ_TIME: Duration = Duration::from_secs(120); // a 64 MiB body at 4.5 Mbit/s
+/// Sealed bytes held at once for sessions that proved their caller a peer, and as many again
+/// for all others.
+const MAX_SEALED_IN_FLIGHT: usize = 3 * MAX_SEALED_BYTES;
+pub const SEALED_READ_TIME: Duration = Duration::from_secs(120); // a 64 MiB body at 4.5 Mbit/s
 const HANDSHAKE_READ_TIME: Duration = Duration::from_secs(10); // about a hundred bytes
 const MAX_GROWTH: usize = 4 * 1024 * 1024; // unused capacity a request's buffer is charged for
 /// Most data sealed into one frame, a head or a piece of body, so a client can
@@ -296,8 +298,10 @@ pub struct SealedTransport {
     seen_cookies: Mutex<HashMap<[u8; 32], u64>>,
     /// The most cookies a node admits in the span one is good for, and so most it remembers.
     seen_cookies_cap: usize,
-    /// Bytes of [`MAX_SEALED_IN_FLIGHT`] not held by a request.
-    in_flight: Arc<Semaphore>,
+    /// Bytes of [`MAX_SEALED_IN_FLIGHT`] not held by a client's request.
+    clients_in_flight: Arc<Semaphore>,
+    /// The same for the requests of proven peers.
+    peers_in_flight: Arc<Semaphore>,
     /// Where the envelope is served: the root, and the path prefix if any.
     mounts: Vec<String>,
     /// The unsealed paths still served when sealing is required; `None` when
@@ -366,7 +370,8 @@ impl SealedTransport {
             cookie_key: CookieKey::random(),
             seen_cookies: Mutex::default(),
             seen_cookies_cap: cookie_cap(options),
-            in_flight: Arc::new(Semaphore::new(MAX_SEALED_IN_FLIGHT)),
+            clients_in_flight: Arc::new(Semaphore::new(MAX_SEALED_IN_FLIGHT)),
+            peers_in_flight: Arc::new(Semaphore::new(MAX_SEALED_IN_FLIGHT)),
             mounts: vec![String::new()],
             unsealed_allowed,
             metrics,
@@ -442,9 +447,8 @@ impl SealedTransport {
     }
 
     /// Grow `sealed` to take `more` bytes, counting what it allocates into `held`,
-    /// or refuse once the node holds [`MAX_SEALED_IN_FLIGHT`] across all requests.
+    /// or refuse once the budget `held` is of has no room.
     fn reserve(
-        &self,
         held: &mut OwnedSemaphorePermit,
         sealed: &mut Vec<u8>,
         more: usize,
@@ -460,7 +464,11 @@ impl SealedTransport {
             .min(MAX_SEALED_BYTES);
         let permit = u32::try_from(capacity - sealed.capacity())
             .ok()
-            .and_then(|len| Arc::clone(&self.in_flight).try_acquire_many_owned(len).ok())
+            .and_then(|len| {
+                Arc::clone(held.semaphore())
+                    .try_acquire_many_owned(len)
+                    .ok()
+            })
             .ok_or(Refusal {
                 status: StatusCode::SERVICE_UNAVAILABLE,
                 code: "busy",
@@ -1029,7 +1037,7 @@ fn live_session(
     found
 }
 
-/// A sealed request's bytes, counted against the node-wide budget while the permit
+/// A sealed request's bytes, counted against its caller's budget while the permit
 /// lives. A header naming no open session is refused and the rest discarded.
 async fn read_envelope(
     transport: &SealedTransport,
@@ -1062,10 +1070,7 @@ async fn read_envelope(
 
     let mut sealed = Vec::new();
     let mut start = Vec::with_capacity(HEADER_LEN + TAG_LEN); // checked before anything is charged
-    let mut held = Arc::clone(&transport.in_flight)
-        .try_acquire_many_owned(0)
-        // SAFETY: the budget is never closed, and taking nothing always succeeds.
-        .expect("an empty permit");
+    let mut held = nothing_of(&transport.clients_in_flight);
     let mut seen = 0;
     loop {
         let chunk = match tokio::time::timeout_at(deadline, chunks.next()).await {
@@ -1085,7 +1090,7 @@ async fn read_envelope(
             discard(&mut chunks, seen, declared, deadline).await;
             return Err(too_large());
         }
-        let admitted = admit_start(transport, &mut start, &chunk).and_then(|taken| {
+        let admitted = admit_start(transport, &mut start, &chunk, &mut held).and_then(|taken| {
             // The first bytes join the buffer, and are charged, once their session is known.
             let first: &[u8] = if taken > 0 && start.len() == HEADER_LEN + TAG_LEN {
                 &start
@@ -1093,12 +1098,10 @@ async fn read_envelope(
                 &[]
             };
             let rest = &chunk[taken..];
-            transport
-                .reserve(&mut held, &mut sealed, first.len() + rest.len())
-                .map(|()| {
-                    sealed.extend_from_slice(first);
-                    sealed.extend_from_slice(rest);
-                })
+            SealedTransport::reserve(&mut held, &mut sealed, first.len() + rest.len()).map(|()| {
+                sealed.extend_from_slice(first);
+                sealed.extend_from_slice(rest);
+            })
         });
         if let Err(refusal) = admitted {
             drop((sealed, held, chunk));
@@ -1134,11 +1137,13 @@ async fn discard(
 }
 
 /// Take a request's first bytes and check the session they name before anything is
-/// charged, so a full budget never hides an expired session. Returns the bytes taken.
+/// charged, so a full budget never hides an expired session. Makes `held` a permit of the
+/// peers' budget if a proven peer opened that session. Returns the bytes taken.
 fn admit_start(
     transport: &SealedTransport,
     start: &mut Vec<u8>,
     chunk: &[u8],
+    held: &mut OwnedSemaphorePermit,
 ) -> Result<usize, Refusal> {
     let wanted = HEADER_LEN + TAG_LEN;
     if start.len() == wanted {
@@ -1149,8 +1154,19 @@ fn admit_start(
     if start.len() == wanted {
         let envelope = RequestEnvelope::parse(start)?;
         let _session = live_session(transport, &envelope.session_id)?;
+        if transport.sessions().is_proven(&envelope.session_id) {
+            *held = nothing_of(&transport.peers_in_flight);
+        }
     }
     Ok(take)
+}
+
+/// A permit for no bytes of `budget`, to be grown by [`SealedTransport::reserve`].
+fn nothing_of(budget: &Arc<Semaphore>) -> OwnedSemaphorePermit {
+    Arc::clone(budget)
+        .try_acquire_many_owned(0)
+        // SAFETY: the budget is never closed, and taking nothing always succeeds.
+        .expect("an empty permit")
 }
 
 fn check_version(version: u8) -> Result<(), Refusal> {
@@ -1492,15 +1508,20 @@ mod renewal_tests;
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::Ordering;
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     use axum::body::{to_bytes, Body};
     use axum::extract::Request;
-    use axum::http::StatusCode;
+    use axum::http::{HeaderMap, StatusCode};
     use axum::response::IntoResponse;
+    use futures_util::StreamExt;
+    use zeroize::Zeroizing;
 
     use super::{
-        handshake, unix_secs, Admission, PeerProofKey, Refusal, SealedOptions, SealedTransport,
+        handshake, read_envelope, unix_secs, Admission, PeerProofKey, Refusal, SealedOptions,
+        SealedTransport, SessionKeys, MAX_SEALED_BYTES, MAX_SEALED_IN_FLIGHT, SESSION_ID_LEN,
+        VERSION,
     };
 
     /// A refusal in the clear is the node's common error shape, so one decoder reads it.
@@ -1534,6 +1555,79 @@ mod tests {
         .expect("refused before the caller gives up")
         .unwrap_err();
         assert_eq!(refusal.status, StatusCode::REQUEST_TIMEOUT);
+    }
+
+    /// Reads a request of `len` bytes in session `id`, which then never ends unless `whole`.
+    async fn read(
+        transport: &SealedTransport,
+        id: u8,
+        len: usize,
+        whole: bool,
+    ) -> Result<(), &'static str> {
+        let mut bytes = vec![0; len];
+        bytes[0] = VERSION;
+        bytes[1..=SESSION_ID_LEN].fill(id);
+        let start = futures_util::stream::iter([Ok::<_, core::convert::Infallible>(bytes)]);
+        let body = if whole {
+            Body::from_stream(start)
+        } else {
+            Body::from_stream(start.chain(futures_util::stream::pending()))
+        };
+        let read = read_envelope(transport, &HeaderMap::new(), body).await;
+        read.map(|_| ()).map_err(|refusal| refusal.code)
+    }
+
+    /// Unfinished requests of one kind of caller take that kind's budget only, and give it back
+    /// when they are cancelled.
+    #[tokio::test(start_paused = true)]
+    async fn clients_and_peers_hold_sealed_bytes_apart() {
+        const STRANGER: u8 = 1;
+        const CLAIMS_TO_BE_A_PEER: u8 = 2;
+        const PEER: u8 = 3;
+        const HEARTBEAT: usize = 200;
+        const APPEND: usize = 4 << 20;
+        let transport = Arc::new(SealedTransport::generate(&SealedOptions::default()));
+        for (id, key, proven) in [
+            (STRANGER, None, false),
+            (CLAIMS_TO_BE_A_PEER, Some([9; 32]), false),
+            (PEER, Some([8; 32]), true),
+        ] {
+            let keys = SessionKeys {
+                request: Zeroizing::new([id; 32]),
+                response: Zeroizing::new([id; 32]),
+            };
+            let id = [id; SESSION_ID_LEN];
+            transport
+                .sessions()
+                .insert(id, keys, key, proven, Instant::now());
+        }
+        for (filling, refused, served) in [
+            (STRANGER, vec![STRANGER, CLAIMS_TO_BE_A_PEER], vec![PEER]),
+            (PEER, vec![PEER], vec![STRANGER, CLAIMS_TO_BE_A_PEER]),
+        ] {
+            let mut unfinished = tokio::task::JoinSet::new();
+            for _ in 0..MAX_SEALED_IN_FLIGHT / MAX_SEALED_BYTES {
+                let transport = Arc::clone(&transport);
+                let _held = unfinished
+                    .spawn(async move { read(&transport, filling, MAX_SEALED_BYTES, false).await });
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            for len in [HEARTBEAT, APPEND] {
+                for id in &refused {
+                    let got = read(&transport, *id, len, true).await;
+                    assert_eq!(got, Err("busy"), "{filling} fills, {id} asks");
+                }
+                for id in &served {
+                    let got = read(&transport, *id, len, true).await;
+                    assert_eq!(got, Ok(()), "{filling} fills, {id} asks");
+                }
+            }
+            unfinished.shutdown().await;
+            for id in &refused {
+                let got = read(&transport, *id, MAX_SEALED_BYTES, true).await;
+                assert_eq!(got, Ok(()), "room again for {id}");
+            }
+        }
     }
 
     /// A peer proof counts once, under this cluster's key, while it is fresh:
