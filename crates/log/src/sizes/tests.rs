@@ -422,6 +422,30 @@ async fn a_cut_of_much_log_leaves_its_size_to_a_count() {
     }
 }
 
+/// What a cut measured before says the size, also when openraft makes it at an earlier index
+/// first, or only at a later one.
+#[tokio::test]
+async fn a_cut_of_much_log_measured_before_keeps_its_size() {
+    let big = "x".repeat(CUT_READ_BYTES as usize / 4);
+    for cuts in [&[6, 10][..], &[10]] {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(dir.path(), &KEY).unwrap();
+        let mut log = open_log(&db, GROUP);
+        let entries: Vec<Entry> = (1..=24).map(|i| entry(i, &big)).collect();
+        log.append(entries, IOFlushed::noop()).await.unwrap();
+        for through in [6, 10] {
+            log.measure(through).unwrap();
+        }
+        for through in cuts {
+            log.purge(log_id(*through)).await.unwrap();
+            assert_log_counted(&db);
+        }
+        log.measure(17).unwrap();
+        log.purge(log_id(17)).await.unwrap();
+        assert_log_counted(&db);
+    }
+}
+
 /// A size row that does not decode is a missing one: the group opens and counts again.
 #[tokio::test]
 async fn a_size_row_that_does_not_decode_is_counted_again() {
