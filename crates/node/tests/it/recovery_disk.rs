@@ -395,6 +395,7 @@ async fn an_accounts_apps_come_back_with_its_own_key_on_a_new_cluster() {
     // its first node.
     let copy = disk_copy.path().to_owned();
     let new = Cluster::start_with(3, move |c| {
+        c.storage_key = [43; 32]; // a founder's is the cluster's key
         if c.node_id == 1 {
             c.recovery_dir = Some(copy.clone());
         }
