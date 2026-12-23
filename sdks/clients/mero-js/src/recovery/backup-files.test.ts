@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
 import type { Governance } from '../client/approvals.js';
-import { hex } from '../crypto/internal.js';
+import { concat, hex } from '../crypto/internal.js';
 import {
+  SIGNING_LABEL,
   backupPublicKey,
   holderRecoveryBody,
   newBackupKeyPair,
@@ -51,6 +52,26 @@ describe('recovery files sealed by a node', () => {
     await expect(
       holderRecoveryBody({ kind: 'org', id: 'other' }, listed, fromHexStr(fixture.secret)),
     ).rejects.toThrow(/not org:other/);
+  });
+
+  it('takes the file written last, not the one with the highest index', async () => {
+    const pair = (await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify'])) as CryptoKeyPair;
+    const signingKey = hex(new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey)));
+    const signed = async (name: string, fields: object) => {
+      const header = JSON.stringify({ ...JSON.parse(fixture.header), signingKey, ...fields });
+      const bytes = concat(SIGNING_LABEL, new TextEncoder().encode(header));
+      const signature = hex(new Uint8Array(await crypto.subtle.sign('Ed25519', pair.privateKey, bytes as BufferSource)));
+      return { name, header, signature };
+    };
+    const listed = [
+      await signed('app-app-1.9.1.rbak', { index: 9, writtenAt: 1 }),
+      await signed('app-app-1.2.5.rbak', { index: 2, writtenAt: 5 }),
+      await signed('holder.9.1.rbak', { kind: 'holder', index: 9, writtenAt: 1 }),
+      await signed('holder.2.5.rbak', { kind: 'holder', index: 2, writtenAt: 5 }),
+    ];
+    const body = await holderRecoveryBody({ kind: 'org', id: 'org-1' }, listed, fromHexStr(fixture.secret));
+    expect(body.slice.file).toBe('holder.2.5.rbak');
+    expect(body.apps.map((a) => a.file)).toEqual(['app-app-1.2.5.rbak']);
   });
 });
 

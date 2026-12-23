@@ -247,6 +247,8 @@ def holder_recovery_body(
                 f"{f['name']} is {holder_key(h['holder'])}'s, not {holder_key(holder)}'s"
             )
         checked.append((f["name"], h))
+    # A restored app's log starts again: its newest file may have a lower index in its name.
+    checked.sort(key=lambda c: c[1]["writtenAt"])
 
     def opened(name: str, h: Dict[str, Any]) -> Dict[str, str]:
         return {"file": name, "key": open_data_key(h, secret).hex()}
