@@ -18,10 +18,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { cases: stall-base, part: "1", ref: test/bench-src-stall-base }
-          - { cases: stall-base, part: "2", ref: test/bench-src-stall-base }
-          - { cases: stall-master, part: "1", ref: test/bench-src-stall-master }
-          - { cases: stall-master, part: "2", ref: test/bench-src-stall-master }
           - { cases: stall-rc47, part: "1", ref: test/bench-src-stall-rc47 }
           - { cases: stall-rc47, part: "2", ref: test/bench-src-stall-rc47 }
     steps:
