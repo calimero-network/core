@@ -838,16 +838,21 @@ async fn an_open_stream_is_told_when_the_events_it_missed_are_gone() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_stream_passed_on_is_told_when_the_events_it_missed_are_gone() {
     let mut t = Told::start(4, |_| {}).await;
-    // The first replica is the one asked, and a leader cannot fall behind: move it off while it
-    // leads.
-    let mut asked = t.replicas()[0] as usize - 1;
-    while asked == t.leader {
-        let others = (0..4).filter(|i| *i != asked).map(|i| i as u64 + 1);
-        t.move_to(&others.collect::<Vec<_>>()).await;
-        let left = || t.c.app_leader(&t.app).filter(|l| *l != asked);
-        t.leader = crate::harness::poll::found(EVENTUALLY, "another leads", left).await;
-        asked = t.replicas()[0] as usize - 1;
-    }
+    // The first replica is the one asked, and a leader cannot fall behind. So the leader leaves,
+    // and the replica first after it cannot lead: it lacks the entries of the move.
+    let (url, group) = (t.c.urls.clone(), t.group(t.leader).id());
+    let asked = t.replicas().into_iter().find(|r| *r != t.leader as u64 + 1);
+    let asked = asked.unwrap() as usize - 1;
+    let others = (0..4).filter(|i| *i != t.leader).map(|i| i as u64 + 1);
+    calimero_node::testing::hold_raft(&url[asked], group, true);
+    t.move_to(&others.collect::<Vec<_>>()).await;
+    let left = || {
+        t.c.app_leader(&t.app)
+            .filter(|l| *l != asked && t.hosts(*l))
+    };
+    t.leader = crate::harness::poll::found(EVENTUALLY, "another leads", left).await;
+    calimero_node::testing::hold_raft(&url[asked], group, false);
+    assert_eq!(t.replicas()[0], asked as u64 + 1);
     let passes_on = (0..4).find(|i| !t.hosts(*i)).unwrap();
 
     let mut open = t.open(passes_on, 0).await;
