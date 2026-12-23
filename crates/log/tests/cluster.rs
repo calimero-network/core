@@ -3058,7 +3058,8 @@ mod snapshot_leases {
         // Those tried while it was down.
         c.net.snapshots.lock().unwrap().clear();
         let _back = c.net.down.lock().unwrap().remove(&down);
-        assert_eq!(c.sent_to(down).await, 1);
+        let sent = c.sent_to(down).await;
+        assert_eq!(sent, 1, "{:?}", c.net.snapshots.lock().unwrap());
     }
 
     /// A cut of a large log reads more than it may while appends wait: the size stays known all
