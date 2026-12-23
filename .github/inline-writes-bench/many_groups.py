@@ -11,6 +11,15 @@ not write more than 3 % more to disk, use more than 3 % more CPU, or add more fi
 directory than the base. What must improve: snapshot files on the followers' disks.
 Reported, not judged: memory a node takes before the apps and after the idle time, so per idle
 app; snapshot files made (all, and the most for one group), and the latencies.
+
+From one minute before the rolling restart to one minute after the replacement, on both sides:
+- every 5 s, each node's memory by what holds it: RocksDB's block cache, memtables and table
+  readers as the node reports them, and from /proc glibc's heaps, mapped files and the rest;
+- every 2 s, which node leads each app. An app's time without a leader is the time between the
+  last answer that showed one and the next, so a gap below 3 s cannot be told from none.
+  The change makes a leader change slower if the p99 of those gaps is 1 s and 10 % longer in
+  the same direction on all three machines; else nothing is said about it;
+- every failed call: when, which app, the error, and whether that app had no leader then.
 """
 
 import collections
@@ -22,6 +31,7 @@ import sys
 import tarfile
 import threading
 import time
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -90,11 +100,115 @@ def files(path):
     return sum(1 for p in Path(path).rglob("*") if p.is_file())
 
 
+def held(smaps):
+    """What a process's resident memory is, in MB, from its mappings (Linux only)."""
+    out, kind = collections.Counter(), None
+    for ln in smaps.splitlines():
+        if m := re.match(r"([0-9a-f]+)-([0-9a-f]+) (\S+) \S+ \S+ (\d+)\s*(.*)", ln):
+            # A heap glibc makes for a thread starts at a multiple of 64 MiB and is at most that long.
+            start, size = int(m[1], 16), int(m[2], 16) - int(m[1], 16)
+            kind = ("glibc heaps" if m[5] == "[heap]" or (m[4] == "0" and start % (64 << 20) == 0 and size <= 64 << 20)
+                    else "files" if m[4] != "0" else "other mappings")
+        elif ln.startswith("Rss:"):
+            out[kind] += int(ln.split()[1]) / 1024
+    return out
+
+
+def numbers(fleet, apps):
+    """Each group's number to its app: the metrics show only numbers."""
+    out, cursor = {}, None
+    while True:
+        page = fleet.ops_status(1, timeout=30, cursor=cursor)
+        out |= {str(g["status"]["group"]): g["app"] for g in rv2.items(page, "groups") if g["app"] in apps}
+        if (cursor := page.get("next")) is None:
+            assert len(out) == len(apps), (len(out), len(apps))
+            return out
+
+
+DB = {"calimero_db_block_cache_bytes": "block cache", "calimero_db_memtable_bytes": "memtables",
+      "calimero_db_table_readers_bytes": "table readers"}
+
+
+class Look:
+    """Each node's memory every 5 s and each app's leader every 2 s, until `end`."""
+
+    def __init__(self, fleet, apps, out):
+        self.fleet, self.apps, self.out = fleet, numbers(fleet, set(apps)), out
+        self.stop, self.memory, self.seen, self.gaps, self.marks = threading.Event(), [], {}, [], {}
+        self.threads = [threading.Thread(target=self.leaders), threading.Thread(target=self.sizes)]
+        for t in self.threads:
+            t.start()
+
+    def ask(self, i):
+        req = urllib.request.Request(self.fleet.url(i) + "ops/metrics", headers={"authorization": f"Bearer {self.fleet.ops_token}"})
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                return r.read().decode()
+        except Exception:  # noqa: BLE001 -- a node that restarts
+            return ""
+
+    def leaders(self):
+        with ThreadPoolExecutor(4) as pool:
+            while not self.stop.is_set():
+                began = time.time()
+                led = {a for text in pool.map(self.ask, self.fleet.running())
+                       for g in re.findall(r'^calimero_group_leader\{group="(\d+)"\} 1$', text, re.M) if (a := self.apps.get(g))}
+                now = time.time()
+                for a in led:
+                    if a in self.seen and now - self.seen[a] > 3:
+                        self.gaps.append((a, self.seen[a], now))
+                    self.seen[a] = now
+                self.stop.wait(max(0, began + 2 - time.time()))
+
+    def sizes(self):
+        while not self.stop.is_set():
+            began = time.time()
+            for i in self.fleet.running():
+                try:
+                    row = {"node": i, "at": round(began, 1), **{k: round(v) for k, v in held(Path(f"/proc/{self.fleet.procs[i].pid}/smaps").read_text()).items()}}
+                except (OSError, AttributeError):  # it restarts
+                    continue
+                text = self.ask(i)
+                for name, label in DB.items():
+                    if m := re.search(rf"^{name} (\d+)", text, re.M):
+                        row[label] = round(int(m[1]) / 1e6)
+                row["quiet groups"] = sum(map(int, re.findall(r"^calimero_raft_quiet_groups\{.*\} (\d+)$", text, re.M)))
+                row["terms of all groups"] = sum(map(int, re.findall(r"^calimero_group_term\{.*\} (\d+)$", text, re.M)))
+                self.memory.append(row)
+            self.stop.wait(max(0, began + 5 - time.time()))
+
+    def mark(self, name):
+        self.marks[name] = time.time()
+
+    def without(self, app, at):
+        """Whether `app` had no leader at `at`."""
+        return any(a == app and f <= at <= t for a, f, t in self.gaps)
+
+    def end(self, failed):
+        self.stop.set()
+        for t in self.threads:
+            t.join()
+        never = [a for a in self.apps.values() if self.seen.get(a, 0) < time.time() - 30]
+        with open(self.out, "w") as f:
+            json.dump({"marks": self.marks, "memory": self.memory, "gaps": self.gaps, "neverAgain": never, "failed": failed}, f)
+        total = lambda r: sum(r.get(k, 0) for k in ("glibc heaps", "files", "other mappings"))  # noqa: E731
+        spans, names = {}, [*self.marks, "end"]
+        for name, until in zip(names, names[1:]):
+            lo, hi = self.marks[name], self.marks.get(until, time.time())
+            rows = [r for r in self.memory if lo <= r["at"] < hi]
+            spans[name] = {f"node {i}": max((r for r in rows if r["node"] == i), key=total)
+                           for i in sorted({r["node"] for r in rows})}
+        took = [t - f for _, f, t in self.gaps]
+        return {"mostMemoryMB": spans, "withoutALeader": {"apps": len({a for a, _, _ in self.gaps}), "gaps": len(took),
+                "p50S": round(pct(took, 0.5) / 1000, 1), "p99S": round(pct(took, 0.99) / 1000, 1), "maxS": round(max(took, default=0), 1),
+                "stillWithoutOne": len(never)} if took else {"gaps": 0, "stillWithoutOne": len(never)}}
+
+
 class Caller:
     """Writes to the apps in turn through the running nodes, back to back."""
 
     def __init__(self, fleet, owner, apps):
-        self.stop, self.took, self.errors = threading.Event(), [], 0
+        self.stop, self.took, self.errors, self.failed = threading.Event(), [], 0, []
         self.thread = threading.Thread(target=self.run, args=(fleet, owner, apps))
         self.thread.start()
 
@@ -105,8 +219,9 @@ class Caller:
             try:
                 owner.call(apps[n % len(apps)], "set", {"key": "beside", "value": str(n)}, timeout=20)
                 self.took.append(time.time() - t)
-            except Exception:  # noqa: BLE001 -- counted
+            except Exception as e:  # noqa: BLE001 -- counted
                 self.errors += 1
+                self.failed.append({"app": apps[n % len(apps)], "from": t, "to": time.time(), "error": f"{type(e).__name__}: {e}"[:400]})
 
     def end(self):
         self.stop.set()
@@ -168,9 +283,12 @@ def one(binary, meroctl, wasm, count, idle, work):
         report["idle"] = {"seconds": idle, "sealed": watch.end(), **{k: round(now[k] - was[k], 1) for k in now},
                           "backupFilesAdded": files(backups) - backed[0], "backupMBAdded": round((disk(backups) - backed[1]) / 1e6, 1)}
 
-        caller = Caller(fleet, owner, apps)
-        time.sleep(20)
+        look = Look(fleet, apps, work.parent / f"look-{work.name}.json")
+        look.mark("before")
+        first_caller = caller = Caller(fleet, owner, apps)
+        time.sleep(60)
         report["alone"] = caller.end()
+        look.mark("rolling restart")
         watch, caller = Sealed(snapshots), Caller(fleet, owner, apps)
         times = []
         for i in fleet.ids:
@@ -179,14 +297,27 @@ def one(binary, meroctl, wasm, count, idle, work):
             wait(f"node {i} serves", lambda: fleet.app_status(i, first) is not None, 600)
             times.append(round(time.time() - t, 1))
             time.sleep(15)
+        restart_caller = caller
         report["rollingRestart"] = {**caller.end(), "restartSeconds": times, "sealed": watch.end()}
+        look.mark("a minute after it")
+        time.sleep(60)
+        look.mark("replacement")
         fleet.join(4, binary, "2.3.1000")
         watch, caller = Sealed([*snapshots, fleet.dir(4) / "snapshots"]), Caller(fleet, owner, apps)
         t = time.time()
         with ThreadPoolExecutor(8) as pool:
             list(pool.map(lambda a: rollout._move(fleet, a, [2, 3, 4], print), apps[:MOVED]))
         report["replacement"] = {**caller.end(), "secondsToMove": round(time.time() - t, 1), "sealed": watch.end()}
+        look.mark("a minute after that")
+        time.sleep(60)
+        failed = [f for c in (first_caller, restart_caller, caller) for f in c.failed]
+        report["look"] = look.end(failed)
+        for f in failed:
+            print("FAILED CALL", json.dumps({**f, "noLeaderThen": look.without(f["app"], f["from"]) or look.without(f["app"], f["to"])}), flush=True)
     finally:
+        if "look" in locals():
+            look.stop.set()
+        print(work.name, json.dumps(report), flush=True)
         fleet.stop()
     return report
 

@@ -72,7 +72,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        apps: [3000]
+        apps: [2000]
         machine: [1, 2, 3]
     steps:
       - name: Checkout code
@@ -107,6 +107,7 @@ jobs:
           name: many-groups-${{ matrix.apps }}-${{ matrix.machine }}
           path: |
             many-groups/many-groups.json
+            many-groups/look-*.json
             watch/memory.log
             many-groups/*/node*.log
           if-no-files-found: ignore
