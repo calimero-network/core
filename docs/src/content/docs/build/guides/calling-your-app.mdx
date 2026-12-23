@@ -251,9 +251,10 @@ The app's own error codes and fields are in its ABI (`meroctl instance abi`).
 `GET /apps/{app}/events?from=N` is a server-sent event stream: the committed
 events from log index `N`, then live ones, each sent only to the accounts its
 audience names. Read the state with a view, then follow from the view's
-`index + 1`, so you miss nothing and see nothing twice. A first event of kind
-`events-reset`, with no id, says the node no longer has some of the events you
-asked for: read the state again.
+`index + 1`, so you miss nothing and see nothing twice. For live events only,
+pass an `N` past every entry (`Number.MAX_SAFE_INTEGER`). An event of kind
+`events-reset`, with no id, first or later, says the node no longer has some of
+the events the stream had yet to send: read the state again.
 
 <Tabs>
 <TabItem label="mero-js">

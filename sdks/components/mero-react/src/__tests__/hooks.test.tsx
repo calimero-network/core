@@ -365,6 +365,36 @@ describe('useSubscription', () => {
     }
   });
 
+  it('delivers what a restored app does next, whose entries count from low indexes again', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let round = 0;
+      const client = fakeClient({
+        events: vi.fn(async function* (_app: string, _from: number, signal: AbortSignal): AsyncGenerator<NodeEvent> {
+          round += 1;
+          if (round === 1) {
+            yield { id: '50:0', kind: 'Before', data: 1 };
+            return; // the restore closed the stream
+          }
+          yield { id: '4:0', kind: 'After', data: 2 };
+          await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve()));
+        }),
+      });
+      const kinds: string[] = [];
+      const { unmount } = renderHook(() => useSubscription('app-1', (e) => kinds.push(e.kind)), {
+        wrapper: wrapper(client),
+      });
+      await waitFor(() => expect(kinds).toEqual(['Before']));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1100);
+      });
+      await waitFor(() => expect(kinds).toEqual(['Before', 'After']));
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('stops and signs out when the session is gone', async () => {
     const client = fakeClient({
       events: vi.fn(async function* (): AsyncGenerator<NodeEvent> {
