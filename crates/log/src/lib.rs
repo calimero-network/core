@@ -54,7 +54,7 @@ pub use machine::{hidden_state_row, write_snapshot_file};
 use network::Batcher;
 pub use network::{
     BoxFuture, RpcRequest, RpcResponse, Transport, HEARTBEAT_BATCH_WINDOW, MAX_APPEND_TIME,
-    MAX_HEARTBEATS_PER_BATCH, MAX_OPEN_APPEND_BYTES,
+    MAX_HEARTBEATS_PER_BATCH, MAX_OPEN_APPEND_BYTES, MAX_OPEN_SMALL_APPEND_BYTES,
 };
 pub use openraft::async_runtime::WatchReceiver;
 use store::{Db, LogStore};

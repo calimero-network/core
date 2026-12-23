@@ -319,14 +319,18 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   append without entries changes nothing. So after each answer the leader tries one step
   longer: with a backlog on a link that needs shorter appends about every second append times
   out, and a fast link is back at full size after twelve answers at most. The slowest link that still carries a largest entry
-  has about 1.8 Mbit/s for it. A follower that returns from silence can wait 6.5 s (3.7 s
+  has about 1.8 Mbit/s for it, for one group; several groups with entries that large need
+  about 10 Mbit/s. A follower that returns from silence can wait 6.5 s (3.7 s
   when it is small) for the append left open, which also holds the store that long when its engine stops (a node waits
   `STOP_WAIT`, 10 s). A shortened append is safe because a follower names the last entry it
   was sent, never its own log's end, and openraft goes on right after that one. All groups'
   appends to one peer have `MAX_OPEN_APPEND_BYTES` (8 MiB) open at once, since a peer keeps
   every request in one budget and refuses heartbeats too once it is full; the next waits its
   turn in order (`Batcher::turn`), outside its time limit and until `Engine::shutdown` at
-  most, and one of 4 KiB or less never waits. Tests: `tests/large_appends.rs`,
+  most, and one that takes 4 KiB or less never waits. Appends of 64 KiB or less have
+  `MAX_OPEN_SMALL_APPEND_BYTES` (2 MiB) of their own, so a small write does not wait behind
+  large ones. After timeouts an append takes up to 16 times its size of that room, so that
+  fewer share a slow link. Tests: `tests/large_appends.rs`,
   `network::append_time`, `network::append_room`, `store::append_size`.
 - Heartbeats travel batched per peer, always (`network::Batcher`): openraft's own
   heartbeat timer is off in every group (`enable_heartbeat: false`), and one engine

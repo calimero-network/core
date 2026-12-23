@@ -45,6 +45,7 @@ impl Machine for Sink {
 /// An append that was taken: what it carried and the last log index the follower named.
 #[derive(Clone, Debug)]
 struct Answer {
+    group: GroupId,
     target: NodeId,
     entries: usize,
     last_sent: Option<u64>,
@@ -149,6 +150,7 @@ impl Transport for Wire {
             }
             if let RpcResponse::Append(Ok(matching)) = &answer {
                 net.answers.lock().unwrap().push(Answer {
+                    group,
                     target,
                     entries,
                     last_sent,
@@ -352,10 +354,10 @@ async fn a_follower_on_a_slow_disk_catches_up_with_small_writes() {
     assert!(appends <= 40, "{appends} appends for 160 entries");
 }
 
-/// `groups` with 60 KB each to catch up over one link of `rate` bytes a second.
-async fn catch_up_over_a_shared_link(groups: u64, rate: f64) {
+/// `groups` with `entries` of `bytes` each to catch up over one link of `rate` bytes a second.
+async fn catch_up_over_a_shared_link(groups: u64, entries: usize, bytes: usize, rate: f64) {
     let c = cluster(None).await;
-    let behind = backlogs(&c, groups, 60, 1000).await;
+    let behind = backlogs(&c, groups, entries, bytes).await;
     *c.net.shared.lock().unwrap() = Some((rate, tokio::time::Instant::now()));
     assert!(c.net.down.lock().unwrap().remove(&3));
     let from = Instant::now();
@@ -369,13 +371,54 @@ async fn catch_up_over_a_shared_link(groups: u64, rate: f64) {
 /// One append takes the link 1.7 s, over eight times a heartbeat interval.
 #[tokio::test(flavor = "multi_thread")]
 async fn small_entries_catch_up_over_a_slow_link() {
-    catch_up_over_a_shared_link(1, 5e4).await;
+    catch_up_over_a_shared_link(1, 60, 1000, 5e4).await;
 }
 
 /// All the groups' appends together take the link 2.2 s.
 #[tokio::test(flavor = "multi_thread")]
 async fn many_groups_catch_up_with_small_entries_over_one_link() {
-    catch_up_over_a_shared_link(40, 1.5e6).await;
+    catch_up_over_a_shared_link(40, 60, 1000, 1.5e6).await;
+}
+
+/// Each entry takes the 10 Mbit/s link 1.1 s alone, and past the longest append time beside seven.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_few_groups_catch_up_with_large_entries_over_one_link() {
+    catch_up_over_a_shared_link(8, 1, MAX_ENTRY_BYTES, 1.25e6).await;
+}
+
+/// Node 3 is needed for the majority, and the other groups' full appends to it wait their turn:
+/// ten writes behind them would each see most of them answered first.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_group_commits_small_writes_while_others_catch_a_needed_node_up() {
+    let c = cluster(None).await;
+    let behind = backlogs(&c, 16, 4, MAX_ENTRY_BYTES).await;
+    let lead = leader(&c.groups).await.node_id();
+    *c.net.shared.lock().unwrap() = Some((1e7, tokio::time::Instant::now()));
+    assert!(c.net.down.lock().unwrap().insert(3 - lead));
+    assert!(c.net.down.lock().unwrap().remove(&3));
+    tokio::time::sleep(Duration::from_millis(600)).await; // past openraft's wait after an error
+    let led = || {
+        let here = |(groups, _): &&(Replicas, u64)| groups[&lead].status().is_leader;
+        behind.iter().filter(here).count()
+    };
+    let from = Instant::now();
+    while led() < 12 {
+        assert!(from.elapsed() < PATIENCE, "leads {}", led());
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let of_others = || {
+        let answers = c.net.answers.lock().unwrap();
+        let theirs = |a: &&Answer| a.target == 3 && a.group != 1 && a.entries > 0;
+        answers.iter().filter(theirs).count()
+    };
+    let before = of_others();
+    for written in 0..10 {
+        let sent = c.groups[&lead].write(vec![7; 5_000], testing::soon());
+        assert!(sent.await.is_ok(), "after {written} writes");
+    }
+    let meanwhile = of_others() - before;
+    println!("{meanwhile} appends of others answered meanwhile, {before} before");
+    assert!(meanwhile <= 4, "{meanwhile}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
