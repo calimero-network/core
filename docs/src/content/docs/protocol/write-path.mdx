@@ -232,6 +232,8 @@ then retries at whoever leads now; a frozen leader would otherwise hold a write 
 timeout.
 Calls without a client key get a node key (`node:…`, kept 10 min) first, so a retry replays a call
 that did commit.
+The node's own commands (`CallRequest::host`) record no key: one that committed without its answer
+arriving is written again by the retry.
 A node without a copy of the app that can answer, because it holds none or is still getting it
 (`Node::ready_group`), sends a call or a view to the replicas one after another until one answers
 (`Node::next_replica`), for at most `APP_WRITE_TIMEOUT` (20 s): the leader first when it knows one,

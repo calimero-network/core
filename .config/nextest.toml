@@ -79,6 +79,14 @@ filter = """binary_id(calimero-node::it) & (
 slow-timeout = { period = "15s", terminate-after = 3 }
 
 [[profile.ci.overrides]]
+# slowest 30 s, as they wait out a view's 20 s deadline and its last try
+filter = """binary_id(calimero-node::it) & (
+    test(=component_cluster::joining::a_view_no_replica_answers_ends_at_the_deadline)
+    | test(=component_cluster::joining::an_app_no_replica_has_initialized_is_unavailable_within_the_deadline)
+)"""
+slow-timeout = { period = "15s", terminate-after = 3 }
+
+[[profile.ci.overrides]]
 # slowest 51 s
 filter = """binary_id(calimero-node::it) & (
     test(=component_cluster::calls::end_to_end)
