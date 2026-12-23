@@ -6196,7 +6196,7 @@ impl Node {
     /// How far `app`'s group got, as far as its replicas can say: every replica asked at
     /// once (this node's own read if it is one, else `internal/last-write`), the furthest
     /// applied index and the latest write among those that answer. `None` unless a
-    /// majority of the replicas answer ([`furthest_progress`]): any committed entry is
+    /// majority of the replicas answer (`furthest_progress`): any committed entry is
     /// on a majority, so the furthest of a majority holds it, where the first replica to
     /// answer may be behind. For an undo's lost writes (`api::undo::lost_writes`).
     pub async fn group_progress(&self, app: &AppRecord) -> Option<ReplicaProgress> {
@@ -7586,7 +7586,7 @@ pub(crate) fn furthest_progress(
     })
 }
 
-/// How far a replica of an app got ([`Node::replica_progress`]).
+/// How far a replica of an app got (`Node::replica_progress`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ReplicaProgress {
     /// The index of the app's last entry it applied (`AppState::last_index`); `None` from
