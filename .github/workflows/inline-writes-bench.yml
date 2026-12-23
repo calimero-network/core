@@ -18,10 +18,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { cases: merge-log, part: "tests", ref: test/bench-src-bytes-merge-2 }
-          - { cases: merge-node, part: "tests", ref: test/bench-src-bytes-merge-2 }
-          - { cases: merge-merod, part: "tests", ref: test/bench-src-bytes-merge-2 }
-          - { cases: merge-clippy, part: "tests", ref: test/bench-src-bytes-merge-2 }
+          - { cases: merge-log, part: "tests", ref: test/bench-src-on-need-2 }
+          - { cases: merge-node, part: "tests", ref: test/bench-src-on-need-2 }
+          - { cases: merge-merod, part: "tests", ref: test/bench-src-on-need-2 }
+          - { cases: merge-clippy, part: "tests", ref: test/bench-src-on-need-2 }
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
