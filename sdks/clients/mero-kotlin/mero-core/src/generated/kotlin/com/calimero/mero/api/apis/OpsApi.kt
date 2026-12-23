@@ -211,7 +211,7 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * POST /ops/backup
      * Snapshot the apps this node leads
-     * Into &#x60;--backup-dir&#x60;. With &#x60;all&#x3D;true&#x60;, every group this node holds, leader or not: what a node of a cluster that lost a majority still has, to found the cluster again from (&#x60;merod --bootstrap --restore-from&#x60;). &#x60;written&#x60;: how many snapshots it wrote; &#x60;backedUp&#x60;, &#x60;skipped&#x60; and &#x60;behind&#x60; name the groups it backed up, the ones the node stopped holding while it ran (skipped, not an error) and the ones backed up from a snapshot behind what the node applied. Any other group&#39;s failure fails the backup.  **Who:** the ops token.
+     * Into &#x60;--backup-dir&#x60;. With &#x60;all&#x3D;true&#x60;, every group this node holds, leader or not: what a node of a cluster that lost a majority still has, to found the cluster again from (&#x60;merod --bootstrap --restore-from&#x60;). &#x60;written&#x60;: how many snapshots it wrote; &#x60;backedUp&#x60;, &#x60;skipped&#x60; and &#x60;behind&#x60; name the groups it backed up, the ones the node stopped holding or leading while it ran (skipped, not an error) and the ones backed up from a snapshot behind what the node applied. Any other group&#39;s failure fails the backup. One asked for while an earlier one asked for still runs is refused.  **Who:** the ops token.
      * @param all  (optional)
      * @return BackupWritten
      * @throws IllegalStateException If the request is not correctly configured
@@ -243,7 +243,7 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * POST /ops/backup
      * Snapshot the apps this node leads
-     * Into &#x60;--backup-dir&#x60;. With &#x60;all&#x3D;true&#x60;, every group this node holds, leader or not: what a node of a cluster that lost a majority still has, to found the cluster again from (&#x60;merod --bootstrap --restore-from&#x60;). &#x60;written&#x60;: how many snapshots it wrote; &#x60;backedUp&#x60;, &#x60;skipped&#x60; and &#x60;behind&#x60; name the groups it backed up, the ones the node stopped holding while it ran (skipped, not an error) and the ones backed up from a snapshot behind what the node applied. Any other group&#39;s failure fails the backup.  **Who:** the ops token.
+     * Into &#x60;--backup-dir&#x60;. With &#x60;all&#x3D;true&#x60;, every group this node holds, leader or not: what a node of a cluster that lost a majority still has, to found the cluster again from (&#x60;merod --bootstrap --restore-from&#x60;). &#x60;written&#x60;: how many snapshots it wrote; &#x60;backedUp&#x60;, &#x60;skipped&#x60; and &#x60;behind&#x60; name the groups it backed up, the ones the node stopped holding or leading while it ran (skipped, not an error) and the ones backed up from a snapshot behind what the node applied. Any other group&#39;s failure fails the backup. One asked for while an earlier one asked for still runs is refused.  **Who:** the ops token.
      * @param all  (optional)
      * @return ApiResponse<BackupWritten?>
      * @throws IllegalStateException If the request is not correctly configured
@@ -878,7 +878,7 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * GET /ops/groups
      * The control-plane groups on this node
-     * Root, every tenant group (&#x60;key&#x60;: its organization) and every session group (&#x60;key&#x60;: its shard) this node hosts, by group id: this node&#39;s &#x60;role&#x60; in each (&#x60;leader&#x60;, &#x60;voter&#x60;, &#x60;learner&#x60;, &#x60;none&#x60;), the leader, members, &#x60;lastLog&#x60;, &#x60;applied&#x60;, &#x60;lag&#x60; (entries logged here and not yet applied) and &#x60;stateBytes&#x60; (what its state&#39;s rows take here). Ids and counts only, as this node sees them now. Two reads&#39; &#x60;applied&#x60; give a group&#39;s entries per second; &#x60;after&#x60; is a group id.  **Who:** the ops token.
+     * Root, every tenant group (&#x60;key&#x60;: its organization) and every session group (&#x60;key&#x60;: its shard) this node hosts, by group id: this node&#39;s &#x60;role&#x60; in each (&#x60;leader&#x60;, &#x60;voter&#x60;, &#x60;learner&#x60;, &#x60;none&#x60;), the leader, members, &#x60;lastLog&#x60;, &#x60;applied&#x60;, &#x60;lag&#x60; (entries logged here and not yet applied) and &#x60;stateBytes&#x60; (what its state&#39;s rows take here) and &#x60;backup&#x60; (its newest backup, while this node backs it up). Ids and counts only, as this node sees them now. Two reads&#39; &#x60;applied&#x60; give a group&#39;s entries per second; &#x60;after&#x60; is a group id.  **Who:** the ops token.
      * @param cursor  (optional)
      * @param limit  (optional)
      * @return OpsGroups
@@ -911,7 +911,7 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * GET /ops/groups
      * The control-plane groups on this node
-     * Root, every tenant group (&#x60;key&#x60;: its organization) and every session group (&#x60;key&#x60;: its shard) this node hosts, by group id: this node&#39;s &#x60;role&#x60; in each (&#x60;leader&#x60;, &#x60;voter&#x60;, &#x60;learner&#x60;, &#x60;none&#x60;), the leader, members, &#x60;lastLog&#x60;, &#x60;applied&#x60;, &#x60;lag&#x60; (entries logged here and not yet applied) and &#x60;stateBytes&#x60; (what its state&#39;s rows take here). Ids and counts only, as this node sees them now. Two reads&#39; &#x60;applied&#x60; give a group&#39;s entries per second; &#x60;after&#x60; is a group id.  **Who:** the ops token.
+     * Root, every tenant group (&#x60;key&#x60;: its organization) and every session group (&#x60;key&#x60;: its shard) this node hosts, by group id: this node&#39;s &#x60;role&#x60; in each (&#x60;leader&#x60;, &#x60;voter&#x60;, &#x60;learner&#x60;, &#x60;none&#x60;), the leader, members, &#x60;lastLog&#x60;, &#x60;applied&#x60;, &#x60;lag&#x60; (entries logged here and not yet applied) and &#x60;stateBytes&#x60; (what its state&#39;s rows take here) and &#x60;backup&#x60; (its newest backup, while this node backs it up). Ids and counts only, as this node sees them now. Two reads&#39; &#x60;applied&#x60; give a group&#39;s entries per second; &#x60;after&#x60; is a group id.  **Who:** the ops token.
      * @param cursor  (optional)
      * @param limit  (optional)
      * @return ApiResponse<OpsGroups?>

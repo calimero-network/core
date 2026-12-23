@@ -26,6 +26,7 @@ crates/node/src/lib.rs | "segment sweep failed" | RocksDB/io errors of the segme
 crates/node/src/lib.rs | "component cache sweep failed" | io errors under the node's compile cache
 crates/node/src/lib.rs | "restore point sweep failed" | io errors under the node's restore-point directory
 crates/node/src/lib.rs | "backup failed" | io/RocksDB errors writing the node's own backup
+crates/node/src/api/ops.rs | "a backup the operator asked for failed" | the same errors, naming the group by its id
 crates/node/src/lib.rs | "recovery disk write failed" | io errors writing the recovery disk
 crates/node/src/node/segments.rs | "the stored segments could not be listed" | io errors of the segment store
 crates/node/src/node/segments.rs | "segment not deleted" | io errors of the segment store; the segment is named by its hash

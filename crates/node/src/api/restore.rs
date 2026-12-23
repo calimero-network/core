@@ -503,7 +503,7 @@ async fn ops_restore_recovery(
 fn refused(e: &BackupError) -> ApiError {
     let status = match e {
         BackupError::NotFound(_) => 404,
-        BackupError::Bad(_) => 400,
+        BackupError::Bad(_) | BackupError::Unclear { .. } => 400,
         BackupError::UnknownFormat { .. } | BackupError::NewerRelease { .. } => 409,
     };
     ApiError::new(status, e.code(), &e.to_string())
@@ -563,9 +563,14 @@ pub(super) async fn ops_restore(
         ));
     }
     let key = *node.cluster_key();
-    let wanted = b.backup.clone();
-    let found = off_workers(|| crate::backup::find(&dir, &key, &app_id, wanted.as_deref()))
-        .map_err(|e| refused(&e))?;
+    // A backup not named is of the app's current group, while the app is in one: a restore under
+    // way, or one a founding waits for, left it none that was backed up for certain.
+    let group = app.restore.is_none().then_some(app.group);
+    let found = off_workers(|| match &b.backup {
+        Some(name) => crate::backup::find(&dir, &key, &app_id, name),
+        None => crate::backup::find_newest(&dir, &key, &app_id, group),
+    })
+    .map_err(|e| refused(&e))?;
     found
         .check_release(env!("CARGO_PKG_VERSION"))
         .map_err(|e| refused(&e))?;

@@ -103,6 +103,10 @@ pub enum Feature {
     /// `replicasPerApp` and a move's `count`. An older node would drop the count and fill the app
     /// up again.
     AppReplicaCount,
+    /// An organization's tenant group is backed up by the node that leads it; below it the system
+    /// group's leader backs up every one it holds. Nothing is refused for it: it keeps an old and
+    /// a new node from both backing a group up, or neither.
+    TenantLeaderBackups,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -130,6 +134,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::EventByteBudget,
     Feature::CallUnits,
     Feature::AppReplicaCount,
+    Feature::TenantLeaderBackups,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -163,6 +168,7 @@ impl Feature {
             Self::EventByteBudget => "eventByteBudget",
             Self::CallUnits => "callUnits",
             Self::AppReplicaCount => "appReplicaCount",
+            Self::TenantLeaderBackups => "tenantLeaderBackups",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -193,7 +199,10 @@ impl Feature {
             // Above 1.0.2, which rc.47 already advertises.
             Self::RingReplayEvents => "1.0.3",
             // Above 1.0.3, which builds with `RingReplayEvents` alone advertise.
-            Self::EventByteBudget | Self::CallUnits | Self::AppReplicaCount => "1.0.4",
+            Self::EventByteBudget
+            | Self::CallUnits
+            | Self::AppReplicaCount
+            | Self::TenantLeaderBackups => "1.0.4",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }

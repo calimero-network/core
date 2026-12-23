@@ -99,8 +99,8 @@ impl Node {
         let found = off_workers(|| {
             std::fs::create_dir_all(&dir)?;
             let _new = crate::backup::write(&dir, &key, &file, &manifest)?;
-            let found = crate::backup::find(&dir, &key, app_id, Some(&name))
-                .map_err(|e| eyre::eyre!("{e}"))?;
+            let found =
+                crate::backup::find(&dir, &key, app_id, &name).map_err(|e| eyre::eyre!("{e}"))?;
             self.keep_newest_restore_points(app_id, &name);
             Ok::<_, eyre::Report>(found)
         })
@@ -196,7 +196,7 @@ impl Node {
     ) -> Result<Value, ApiError> {
         let dir = self.restore_points_dir();
         let key = *self.cluster_key();
-        let found = crate::backup::find(&dir, &key, app_id, Some(&file.source.name))
+        let found = crate::backup::find(&dir, &key, app_id, &file.source.name)
             .map_err(|e| unavailable(&format!("the restore point is gone: {e}")))?;
         if found.sha256 != file.source.sha256 {
             return Err(unavailable(
@@ -256,7 +256,7 @@ impl Node {
             })?;
         let dir = self.restore_points_dir();
         let key = *self.cluster_key();
-        let found = crate::backup::find(&dir, &key, app_id, Some(&file.source.name))
+        let found = crate::backup::find(&dir, &key, app_id, &file.source.name)
             .map_err(|e| unavailable(&format!("the restore point is gone: {e}")))?;
         if found.sha256 != file.source.sha256 {
             return Err(unavailable(

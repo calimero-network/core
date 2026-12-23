@@ -874,6 +874,7 @@ the cluster's system log; the other nodes go on.
 | `eventByteBudget` | the leader puts the byte limit of an app's [event ring](/protocol/reads/#events) on its next call or tick entry (`eventBudget`), and each replica keeps it and trims the ring by it; below it no entry carries it and the ring is limited by count alone (nothing refused) | 1.0.4 |
 | `callUnits` | the leader puts a run's [call units](/protocol/execution/#call-units) on its entry and each replica adds them to the app's usage book; below it no entry carries them (nothing refused) | 1.0.4 |
 | `appReplicaCount` | the replica count the operator sets (`replicasPerApp` in `SetOrgQuotas`, `count` in `SetReplicas`), a replica move's id, and the count in an imported organization's app records ([How many replicas an app has](/protocol/replication/#how-many-replicas-an-app-has)); a count is refused below it, a move without one runs as before | 1.0.4 |
+| `tenantLeaderBackups` | an organization's group is backed up by the node that leads it; below it the system group's leader backs up every one it holds, as earlier releases do (no command; nothing refused) | 1.0.4 |
 
 Until every registered node runs a release that brings `callEgressRows`, calls that open a file for a
 non-member or a page session answer `409 FEATURE_NOT_ACTIVE`. The system leader raises the logged
