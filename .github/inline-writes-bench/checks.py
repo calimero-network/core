@@ -169,6 +169,7 @@ def main():
         finally:
             open(path, "w").write(before)
         noticed = bool(failed)
+        print(panics(text), file=sys.stderr, flush=True)
         print(f"| without: {name} | {'red: ' + ', '.join(failed) if noticed else 'NOT NOTICED'} |", flush=True)
         if not noticed:
             bad = True

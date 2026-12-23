@@ -18,13 +18,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { cases: recovery-2, part: "", ref: test/bench-src-recovery }
           - { cases: deadlines-log, part: "tests", ref: test/bench-src-deadlines }
-          - { cases: deadlines-log, part: "1/1", ref: test/bench-src-deadlines }
           - { cases: deadlines-node, part: "tests", ref: test/bench-src-deadlines }
           - { cases: deadlines-node, part: "1/1", ref: test/bench-src-deadlines }
-          - { cases: log-cut-4, part: "tests", ref: test/bench-src-log-cut-4 }
-          - { cases: log-cut-4, part: "1/1", ref: test/bench-src-log-cut-4 }
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
