@@ -3092,6 +3092,7 @@ impl Node {
     #[must_use]
     pub fn running_bundle(&self, app: &AppRecord) -> String {
         self.app_group(app.group)
+            .filter(|g| super::has_copy(g))
             .and_then(|g| g.read_local(|m, _| m.state.bundle.clone()))
             .unwrap_or_else(|| app.bundle.clone())
     }
