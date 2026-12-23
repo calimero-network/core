@@ -11,7 +11,25 @@ NODE = "cargo test -p calimero-node --no-fail-fast "
 N, L = "crates/node/src/", "crates/log/src/"
 ANY_FILE = """|| std::fs::read_dir(&at).into_iter().flatten().flatten().any(|e| e.file_name().to_string_lossy()
     .split('.').next().and_then(|i| i.parse::<u64>().ok()).is_some_and(|i| i >= applied))"""
+AGAIN = """if subject == "%s" { let _gone = std::fs::remove_dir_all(&at); }
+        if off_workers(|| self.backups_written.holds(&at, g.id(), applied)) {"""
 CASES = {
+    "followers-4": (
+        [NODE + "--test it -- a_second_backup_of_idle",
+         "cargo clippy -p calimero-node --all-targets --all-features -- -D warnings"],
+        [(f"{group} is really backed up again on every pass", N + "node.rs", r"if off_workers\(\|\| self\.backups_written\.holds\(&at, g\.id\(\), applied\)\) \{",
+          AGAIN % group, NODE + "--test it -- a_second_backup_of_idle") for group in ("session-3", "system")]),
+    "count-rest": (
+        [LOG + "--lib", "cargo clippy -p calimero-log --all-targets --all-features -- -D warnings"],
+        [("no rest", L + "store.rs", r"std::thread::sleep\(began\.elapsed\(\)\);", "let _none = began.elapsed();", LOG + "--lib -- a_count_rests"),
+         ("its rows are cached", L + "store.rs", r"opts\.fill_cache\(false\)", "opts.fill_cache(true)", LOG + "--lib -- a_count_rests")]),
+    "log-cut-3": (
+        [LOG.replace("--all-features", "--all-features --lib --tests"),
+         "cargo test -p merod --no-fail-fast -- snapshot_flags",
+         NODE + "--test it -- replication usage_survives component_files::a_snapshot_install",
+         "cargo clippy -p calimero-log -p calimero-node -p merod --all-targets --all-features -- -D warnings"],
+        [("a log not counted is not cut", L + "lib.rs", r"let cut = cut::decide_uncounted\(purged, applied, covered, on_disk\)\?;", "let cut = cut::decide_uncounted(purged, applied, covered, on_disk).filter(|_| false)?;",
+          LOG + "--lib -- a_group_whose_count_never_ends")]),
     "log-cut-2": (
         [LOG.replace("--all-features", "--all-features --lib --tests"),
          "cargo test -p merod --no-fail-fast -- snapshot_flags",

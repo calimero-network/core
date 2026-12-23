@@ -18,8 +18,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { cases: log-cut-2, part: tests, ref: test/bench-src-log-cut }
-          - { cases: log-cut-2, part: 1/1, ref: test/bench-src-log-cut }
+          - { cases: followers-4, part: tests, ref: test/bench-src-followers }
+          - { cases: followers-4, part: 1/1, ref: test/bench-src-followers }
+          - { cases: count-rest, part: tests, ref: test/bench-src-count-rest }
+          - { cases: count-rest, part: 1/1, ref: test/bench-src-count-rest }
+          - { cases: log-cut-3, part: tests, ref: test/bench-src-log-cut-3 }
+          - { cases: log-cut-3, part: 1/1, ref: test/bench-src-log-cut-3 }
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
