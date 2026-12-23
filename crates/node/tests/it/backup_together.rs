@@ -114,24 +114,32 @@ async fn a_second_backup_of_idle_groups_seals_and_writes_nothing() {
 async fn idle_backups(node: Arc<calimero_node::Node>) {
     let first = node.backup_everything().await.unwrap();
     assert!(first.written > 0, "{first:?}");
-    // Groups just made still elect and write their first entries.
-    let mut settling = 0;
-    while node.backup_everything().await.unwrap().written > 0 {
-        settling += 1;
-        assert!(settling < 50, "idle groups are backed up again and again");
-        tokio::time::sleep(Duration::from_millis(200)).await;
+    // A group just made still elects, and its leader's first entry moves it: idle once nothing
+    // was written for longer than an election takes.
+    let (began, mut idle) = (Instant::now(), Instant::now());
+    while idle.elapsed() < Duration::from_millis(1500) {
+        assert!(
+            began.elapsed() < Duration::from_secs(20),
+            "idle groups are backed up again and again"
+        );
+        if node.backup_everything().await.unwrap().written > 0 {
+            idle = Instant::now();
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
 
+    let dir = node.config.backup_dir.clone().unwrap();
+    let before = snapshots(&dir);
     let (data, group) = (node.config.data_dir.clone(), node.system.id());
     calimero_log::testing::hold_build(&data, group, calimero_log::testing::BuildPoint::Read);
     let second = tokio::time::timeout(Duration::from_secs(20), node.backup_everything());
     let second = second.await;
     calimero_log::testing::release_build(&data, group);
     let second = second.expect("no file is sealed").unwrap();
+    assert_eq!(snapshots(&dir), before);
     assert_eq!(second.written, 0, "{second:?}");
     assert_eq!(second.backed_up, first.backed_up);
 
-    let dir = node.config.backup_dir.clone().unwrap();
     let newest = || calimero_node::backup::find(&dir, node.cluster_key(), "system", None);
     let path = newest().unwrap().path;
     std::fs::write(format!("{}.manifest", path.display()), "torn").unwrap();
