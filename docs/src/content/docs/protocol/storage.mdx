@@ -91,8 +91,12 @@ something about the app:
 An SDK 0.12 app's rows (`k`, `i`, `r`) are kept as they were and read by no
 run: that runtime is gone.
 
-Only the `Head` is kept in memory; runs read the app's keys through the group's
-state (`KvView`), so an app's state is never loaded whole.
+Each replica also holds the app's storage (the `c` rows) whole in memory, every key and value,
+in key order: hidden rows have no order on disk, and a run reads ranges.
+It is read from the rows when the group opens and after a snapshot is installed, and each applied entry changes both.
+A run reads one fixed version of it, which entries applied meanwhile do not change.
+The `Head` and the blob records (`b`) are in memory too.
+Events and idempotency records are read from their rows.
 
 ## An app group's tables
 
@@ -315,10 +319,11 @@ unless another crate is named. The design and its reasons are above; a module's 
 
 Code: `app.rs`, `component.rs`.
 
-`AppMachine` holds no state in memory but its small `Head` (bundle, executor, the component's host
-records).
-The app's keys are hidden rows of its group (`rows::CKV`), idempotency records too (`rows::CIDEM`),
-events a ring of `EVENT_RING` and `EVENT_RING_BYTES` (`rows::EVENT`, `RingBytes`).
+`AppMachine` holds in memory its small `Head` (bundle, executor, the component's host records), the
+app's whole storage (`component::Kv`, a persistent map in key order, filled by
+`ComponentState::load`), the blob records and the tables' keys.
+On disk the app's keys are hidden rows of its group (`rows::CKV`), idempotency records too
+(`rows::CIDEM`), events a ring of `EVENT_RING` and `EVENT_RING_BYTES` (`rows::EVENT`, `RingBytes`).
 The system groups keep their state as tables too (`system/rows.rs`, [The system group's tables](#the-system-groups-tables)).
 Backups (`Node::backup`) copy the group's sealed snapshot file, with a sealed manifest beside it
 (`backup::Manifest`: app, group, index, SHA-256, `backup::FORMAT`, the `merod` and release that
