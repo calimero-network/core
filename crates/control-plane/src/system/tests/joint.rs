@@ -1407,3 +1407,13 @@ fn an_owner_hands_over_to_a_joint_account_knowing_it_is_one() {
     };
     assert!(r.m.run(hand).is_err());
 }
+
+#[test]
+fn no_two_waiting_actions_share_the_name_members_approve_by() {
+    let mut r = Room::owning();
+    let action = to_alice();
+    r.approve("bob", &action, NOW).unwrap();
+    let mut other = Statement::new("room", "__transfer", &json!({ "to": "bob" }));
+    other.nonce.clone_from(&action.nonce);
+    assert!(r.approve("alice", &other, NOW).is_err());
+}

@@ -428,6 +428,10 @@ fn approve(
         if !manages {
             return Err(NOT_ITS_APP);
         }
+        // Members name a waiting action by its nonce, so no two share one.
+        if actions.iter().any(|a| a.statement.nonce == action.nonce) {
+            return Err(BAD_ACTION);
+        }
         make_room(&rule, &mut actions, &actor)?;
         actions.push(JointAction {
             statement: action.clone(),
