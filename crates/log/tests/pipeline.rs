@@ -14,9 +14,11 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use calimero_log::{
-    BoxFuture, Config, Engine, Group, GroupId, GroupState, Machine, NodeId, Proposal, RpcRequest,
-    RpcResponse, Stage, Staged, StateTx, Transport, WriteError,
+    BoxFuture, Built, Config, Engine, Group, GroupId, GroupState, Machine, NodeId, Proposal,
+    RpcRequest, RpcResponse, Stage, Staged, StateTx, Transport, WriteError,
 };
+
+static BUILT_APPLIED: AtomicU64 = AtomicU64::new(0); // commands applied as built
 
 /// Counters on disk. `<digest>:<key>:<value>` sets `key` to `value` only on a state of that
 /// digest (hex) and answers `ok`, else changes nothing and answers `conflict`; `-:<key>:+1`
@@ -65,6 +67,21 @@ impl Machine for Counters {
             return b"conflict".to_vec();
         };
         tx.put_hidden(b'c', key.as_bytes(), value.to_string().as_bytes());
+        b"ok".to_vec()
+    }
+
+    /// Sets the key to the number handed over, whatever the command says, and counts it.
+    fn apply_built(
+        &mut self,
+        _index: u64,
+        command: &[u8],
+        built: Built,
+        tx: &mut StateTx<'_>,
+    ) -> Vec<u8> {
+        let _n = BUILT_APPLIED.fetch_add(1, Ordering::Relaxed);
+        let key = command.split(|b| *b == b':').nth(1).unwrap();
+        let value: Box<u64> = built.downcast().unwrap();
+        tx.put_hidden(b'c', key, value.to_string().as_bytes());
         b"ok".to_vec()
     }
 
@@ -333,6 +350,59 @@ async fn an_effect_outside_the_group_is_never_made_from_a_build_ahead_of_the_log
         ahead_builds.load(Ordering::Relaxed) > 0,
         "no build ran ahead of the log: the test proves nothing"
     );
+}
+
+/// A command handed over built is what the copy ahead of the log applies, and nothing else:
+/// here it says another value than the bytes, and every node's group, the leader's included,
+/// holds what the bytes say. So too when the builder first answered a reply, and for a
+/// proposal that is not pipelined, which applies nothing ahead.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn only_the_copy_ahead_applies_a_command_as_built() {
+    let c = cluster(3).await;
+    let g = leader(&c).await;
+    let wrong = |command: String| Proposal::Built(command.into_bytes(), Box::new(99_u64));
+    let replied = &AtomicU64::new(0);
+    let pipelined = |key: &'static str, reply_ahead: bool| {
+        let g = Arc::clone(&g);
+        async move {
+            g.propose_pipelined(
+                |stage: Stage<'_, Counters, ()>, basis| match stage {
+                    Stage::Read(..) if reply_ahead && basis.ahead => {
+                        let _n = replied.fetch_add(1, Ordering::Relaxed);
+                        Staged::Done(Proposal::Reply(Vec::new()))
+                    }
+                    Stage::Read(..) => {
+                        Staged::Done(wrong(format!("{}:{key}:1", hex(&basis.digest))))
+                    }
+                    Stage::Run(()) => unreachable!("built in one step"),
+                },
+                calimero_log::testing::soon(),
+            )
+            .await
+            .unwrap()
+        }
+    };
+    assert_eq!(pipelined("a", false).await.output, b"ok");
+    assert_eq!(BUILT_APPLIED.load(Ordering::Relaxed), 1);
+    // In flight together: the second to build replies when it finds the first ahead of it.
+    let mut made = 1;
+    while replied.load(Ordering::Relaxed) == 0 {
+        assert!(made < 200, "no build found another ahead of it");
+        let (_first, second) = tokio::join!(pipelined("b", false), pipelined("c", true));
+        assert_eq!(second.output, b"ok");
+        made += 2;
+        assert_eq!(BUILT_APPLIED.load(Ordering::Relaxed), made);
+    }
+    let last = g
+        .propose(|_, _| wrong("-:d:+1".into()), calimero_log::testing::soon())
+        .await
+        .unwrap();
+    assert_eq!(BUILT_APPLIED.load(Ordering::Relaxed), made);
+    for r in c.groups.values() {
+        assert!(r.wait_applied(last.index, Duration::from_secs(10)).await);
+        let held = r.read_local(|m, _| ["a", "b", "c", "d"].map(|key| m.get(key)));
+        assert_eq!(held, [1; 4]);
+    }
 }
 
 /// Pipelined proposals on a leader whose followers are cut off: the entries in flight never

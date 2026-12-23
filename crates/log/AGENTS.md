@@ -62,7 +62,10 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   the log, over the group's rows with their writes as an overlay (`GroupState::with_overlay`).
   The overlay is one persistent map (`Ahead`, an `imbl::OrdMap`): each entry built ahead adds
   its rows and each entry the group applied takes out the keys no later entry in flight wrote
-  again, so a build reads it with no copy of the rows in flight. Regressions (`lib.rs`,
+  again, so a build reads it with no copy of the rows in flight. A builder may hand over the
+  command it built beside its bytes (`Proposal::Built`): the copy applies it through
+  `Machine::apply_built`, and the log and every node's own machine get the bytes alone
+  (`only_the_copy_ahead_applies_a_command_as_built`). Regressions (`lib.rs`,
   `ahead_rows`):
   `a_key_a_later_entry_in_flight_rewrote_outlives_the_earlier_ones_apply`,
   `a_view_taken_earlier_is_unchanged_by_later_adds_and_applies`. The builder gets `Basis::digest`,

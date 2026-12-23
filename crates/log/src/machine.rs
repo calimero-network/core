@@ -130,6 +130,18 @@ pub trait Machine: Send + Sync + 'static {
     /// machine's own output.
     fn apply(&mut self, index: u64, command: &[u8], state: &mut StateTx<'_>) -> Vec<u8>;
 
+    /// [`Machine::apply`] on a copy ahead of the log ([`Machine::fork`]), never on the group's
+    /// own machine, with the command its proposer built ([`crate::Proposal::Built`]).
+    fn apply_built(
+        &mut self,
+        index: u64,
+        command: &[u8],
+        _built: crate::Built,
+        state: &mut StateTx<'_>,
+    ) -> Vec<u8> {
+        self.apply(index, command, state)
+    }
+
     /// The batch of the entries applied since the last call committed: their writes are the
     /// group's rows now, and the batch's [`StateTx`] is gone. A machine that keeps an entry's
     /// writes in memory for the later entries of its batch to read (the node's system machine)

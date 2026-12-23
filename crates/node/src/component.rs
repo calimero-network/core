@@ -45,7 +45,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Weak};
 
 use calimero_app_host as host;
-use calimero_log::{Bytes, GroupState, StateTx};
+use calimero_log::{Bytes, GroupState, Proposal, StateTx};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tracing::error;
@@ -727,6 +727,7 @@ pub struct TickEntry {
 pub const ENTRY_FORMAT: u32 = 2;
 // The marker is one byte: a CBOR unsigned integer below 24.
 const _: () = assert!(ENTRY_FORMAT < 24);
+const CHECKED_BUILT_BYTES: usize = 64 * 1024; // a debug build checks built calls up to this long
 
 /// The format of a component entry, read from its first byte without decoding the entry: an
 /// entry starts with its format, a CBOR unsigned integer below 24. `None` for anything else (a
@@ -760,6 +761,32 @@ pub fn encode_entry(cmd: &ComponentCmd) -> Vec<u8> {
 /// The command of an entry of this release's [`ENTRY_FORMAT`]; `None` for any other entry.
 fn entry_body(command: &[u8]) -> Option<&[u8]> {
     (entry_format(command) == Some(ENTRY_FORMAT)).then(|| &command[1..])
+}
+
+/// The proposal of `cmd`, just encoded to `bytes`: a call goes with its entry as the bytes
+/// decode, so without what the encoding leaves out.
+pub(crate) fn proposal_of(bytes: Vec<u8>, cmd: ComponentCmd) -> Proposal {
+    let ComponentCmd::Call(mut call) = cmd else {
+        return Proposal::Append(bytes);
+    };
+    call.outcome.stream = Vec::new();
+    call.outcome.peak_memory = None;
+    debug_assert!(
+        bytes.len() > CHECKED_BUILT_BYTES || decodes_to(&bytes, &call),
+        "a call built is not what its entry decodes to"
+    );
+    Proposal::Built(bytes, call)
+}
+
+/// Whether `bytes` decode to `call`, by their `Debug` forms (which show the fields the encoding
+/// leaves out, and map order) and by their encodings (which show what `Bytes` hold).
+fn decodes_to(bytes: &[u8], call: &CallEntry) -> bool {
+    let built = ComponentCmd::Call(Box::new(call.clone()));
+    decode_entry(bytes).is_ok_and(|decoded| {
+        format!("{decoded:?}") == format!("{built:?}")
+            && encode_entry(&decoded) == bytes
+            && encode_entry(&built) == bytes
+    })
 }
 
 /// The command a component log entry holds.
@@ -1989,6 +2016,7 @@ impl AppMachine {
         tx: &mut StateTx<'_>,
         index: u64,
         command: &[u8],
+        built: Option<Box<CallEntry>>,
     ) -> Vec<u8> {
         // An entry a later release wrote in a newer format is not applied in part: it answers
         // as a malformed one does (the same on every replica of this release), and says why.
@@ -2034,7 +2062,16 @@ impl AppMachine {
         }
         // The state this entry applies on, before it writes anything.
         let digest_before = tx.digest();
-        let cmd = decode_entry(command);
+        #[cfg(feature = "testing")]
+        if built.is_some() {
+            let _n = self
+                .built_applied
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        let cmd = built.map_or_else(
+            || decode_entry(command),
+            |call| Ok(ComponentCmd::Call(call)),
+        );
         let entry_ts_ms = match &cmd {
             Ok(ComponentCmd::Init { ts_ms, .. }) => Some(*ts_ms),
             Ok(ComponentCmd::Call(call)) => Some(call.ts_ms),
@@ -3451,6 +3488,183 @@ mod tests {
         );
         assert!(tx.failed(), "the record was dropped as expired");
         assert_eq!(rings[0].first, 0, "the ring moved past the record");
+    }
+
+    /// Values an encoding could change on the way (number kinds, a map's order, empty and null
+    /// members) and the fields a plain call leaves unset are handed over as they decode.
+    #[test]
+    fn a_call_handed_over_built_is_what_its_bytes_decode_to() {
+        let value = json!({
+            "z": 1, "a": [1.0, -0.0, 0.1, 1e300, 5e-324, 100_000.0, u64::MAX, i64::MIN, null],
+            "": {}, "m": { "y": [], "b": "\u{0}\u{e9}\u{1f600}" },
+        });
+        let mark = FileMark::fixture(3, 5);
+        let mut entry = call_entry("page:node:k", None, true);
+        entry.args = value.clone();
+        entry.caller = Caller::Visitor {
+            link: "l".into(),
+            key: "k".into(),
+        };
+        entry.consent = Some(value.clone());
+        entry.xcall = Some(XcallFrom {
+            source: "s".into(),
+            seq: u64::MAX,
+            budget: Some(0),
+        });
+        entry.body = Some(CallBody {
+            mark: mark.clone(),
+            uploader: "u".into(),
+            sources: vec!["s".into()],
+            known: true,
+        });
+        entry.opened = Some(Vec::new());
+        entry.event_budget = Some(0);
+        entry.delivery = Some(crate::component::job_deliveries::DeliveryFrom {
+            job: "j".into(),
+            index: u32::MAX,
+        });
+        entry.received = vec![CallBody {
+            mark: mark.clone(),
+            uploader: String::new(),
+            sources: Vec::new(),
+            known: false,
+        }];
+        entry.base_digest = Some("00ff".into());
+        entry.body_hash = Some(String::new());
+        entry.egressed = Some(Egressed {
+            refs: vec!["r".into()],
+            ref_count: 1,
+            bytes: u64::MAX,
+        });
+        entry.via = Some("a".into());
+        let units = budget::Units {
+            fuel: u64::MAX,
+            wall_ms: 0,
+        };
+        entry.max_usage = Some(units);
+        entry.outcome = Outcome {
+            result: value.clone(),
+            error: value.clone(),
+            diff: vec![
+                Write {
+                    key: Bytes(vec![0, 255]),
+                    value: None,
+                },
+                Write {
+                    key: Bytes(Vec::new()),
+                    value: Some(Bytes(Vec::new())),
+                },
+            ],
+            events: vec![EventOut {
+                kind: "e".into(),
+                data: value.clone(),
+                audience: Audience::Caller,
+            }],
+            xcalls: vec![XcallOut {
+                app: "t".into(),
+                method: "m".into(),
+                args: value.clone(),
+                on_behalf_of: Some(Caller::System),
+                declared: Some(false),
+                budget: Some(0),
+                refs: vec!["r".into()],
+            }],
+            actions: vec![ActionOut {
+                id: "i".into(),
+                method: "m".into(),
+                args: value,
+            }],
+            http: vec![HttpRecord {
+                status: Some(200),
+                error: Some(String::new()),
+                headers: vec![(String::new(), "v".into())],
+                ..HttpRecord::default()
+            }],
+            files: vec![mark],
+            joins: vec![JoinMark {
+                id: "i".into(),
+                parts: vec!["p".into()],
+            }],
+            usage: RunUsage {
+                fuel: u64::MAX,
+                wall_ms: 1,
+                writes: 2,
+                bytes_written: 3,
+                events: 4,
+                call_units: 5,
+            },
+            compute_starts: vec![ComputeStart {
+                run: "r".into(),
+                method: "m".into(),
+                args: Bytes(vec![0, 255]),
+                inputs: vec![crate::component::runs::RunInputRef {
+                    id: "i".into(),
+                    size: 0,
+                    sha256: "s".into(),
+                }],
+                caps: crate::component::runs::RunCaps {
+                    fuel: 1,
+                    memory_mib: 2,
+                    wall_secs: 3,
+                },
+                result_method: "m".into(),
+                owner: String::new(),
+            }],
+            compute_cancels: vec!["r".into()],
+            job_changes: vec![crate::component::jobs::JobChange::Resume {
+                job: "j".into(),
+                of: "o".into(),
+                max_usage: Some(units),
+                by_owner: true,
+                release: String::new(),
+                owner: "w".into(),
+            }],
+            keep_queue: true,
+            stream: vec![("f".into(), Some((0, 1)))],
+            peak_memory: Some(1),
+            status: Status::Ok,
+        };
+        let cmd = ComponentCmd::Call(Box::new(entry));
+        let bytes = encode_entry(&cmd);
+        let Proposal::Built(sent, built) = proposal_of(bytes.clone(), cmd) else {
+            panic!("a call goes with its entry");
+        };
+        let built = ComponentCmd::Call(built.downcast().expect("a call entry"));
+        let decoded = decode_entry(&bytes).unwrap();
+        assert_eq!(sent, bytes);
+        // `Debug` shows the fields the encoding leaves out, the encoding what `Bytes` hold.
+        assert_eq!(format!("{built:?}"), format!("{decoded:?}"));
+        assert_eq!(encode_entry(&built), bytes);
+        assert_eq!(encode_entry(&decoded), bytes);
+    }
+
+    /// A copy ahead of the log applies the call handed over with the entry, told apart here by
+    /// a base that conflicts; the same copy handed nothing applies the bytes.
+    #[test]
+    fn a_copy_ahead_of_the_log_applies_the_call_handed_over() {
+        let bytes = call(1, None, vec![]);
+        let Ok(ComponentCmd::Call(mut other)) = decode_entry(&bytes) else {
+            panic!("a call entry");
+        };
+        other.base_index = 99;
+        let mut r = Rig::new();
+        let _i = r.apply(1, &init(0));
+        let state = r.engine.group_state(5);
+        use calimero_log::Machine;
+        let conflicts = |built: Option<Box<CallEntry>>| {
+            let mut copy = r
+                .machine
+                .fork(state.clone())
+                .expect("an app's machine forks");
+            let mut tx = StateTx::new(&state);
+            let out = match built {
+                Some(built) => copy.apply_built(2, &bytes, built, &mut tx),
+                None => copy.apply(2, &bytes, &mut tx),
+            };
+            serde_json::from_slice::<Applied>(&out).unwrap().conflict
+        };
+        assert!(conflicts(Some(other)));
+        assert!(!conflicts(None));
     }
 
     /// A machine on a real, empty group state (the log's store, in a temp dir).

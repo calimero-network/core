@@ -359,6 +359,11 @@ The next call builds on a copy of the app's machine (`AppMachine::fork`: its sto
 persistent maps, so the copy shares them until written) with the calls in flight applied to it ahead of
 the log, over the group's rows (`GroupState` with an overlay of the rows those calls wrote, dropped as
 the group applies them).
+The leader applies its own call to that copy as it built it, handed over beside the entry's bytes
+(`Proposal::Built`, `Machine::apply_built`), not decoded from them again; the group's own apply, on the
+leader as on every replica, decodes the bytes the log holds.
+Two kinds of call are still decoded ahead of the log: one replaced because its entry was too large, and
+one built again after a confirmed reply.
 So a call's run overlaps the commits before it, and their entries reach the followers and the disk
 together.
 

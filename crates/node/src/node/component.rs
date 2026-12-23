@@ -1742,14 +1742,14 @@ impl Node {
         )
     }
 
-    /// The entry that logs `cmd`, once the files it marks are on a majority of the voters and
+    /// The proposal that logs `cmd`, once the files it marks are on a majority of the voters and
     /// counted against the quota, and what was stored for it. A replaced entry marks none.
     fn logged_entry(
         &self,
         app_id: &str,
         #[cfg_attr(not(feature = "testing"), allow(unused_mut))] mut cmd: ComponentCmd,
         blobs: &[Blob],
-    ) -> Result<(Vec<u8>, Stored), ApiError> {
+    ) -> Result<(Proposal, Stored), ApiError> {
         #[cfg(feature = "testing")]
         if matches!(cmd, ComponentCmd::Call(_) | ComponentCmd::ComputeFinal(_))
             && self
@@ -1784,7 +1784,7 @@ impl Node {
                 call_units,
                 ..Stored::default()
             };
-            return Ok((bytes, stored));
+            return Ok((Proposal::Append(bytes), stored));
         }
         let kept;
         let blobs = if replaced {
@@ -1823,7 +1823,7 @@ impl Node {
             _pin: Some(self.pin_segments(&[segments.clone(), body].concat())),
             ..stored_of_blobs(blobs)
         };
-        Ok((bytes, stored))
+        Ok((crate::component::proposal_of(bytes, cmd), stored))
     }
 
     /// [`Node::discard`] after a failed proposal, unless the entry may still commit
@@ -2016,9 +2016,9 @@ impl Node {
                             };
                             return Staged::Done(
                                 match self.logged_entry(&app.app_id, cmd, &ran.blobs) {
-                                    Ok((entry, stored)) => {
+                                    Ok((proposal, stored)) => {
                                         persisted = stored;
-                                        Proposal::Append(entry)
+                                        proposal
                                     }
                                     Err(e) => {
                                         not_stored = Some(e);
@@ -2353,9 +2353,9 @@ impl Node {
                             event_budget,
                         }));
                         return Staged::Done(match self.logged_entry(app_id, cmd, &ran.blobs) {
-                            Ok((entry, stored)) => {
+                            Ok((proposal, stored)) => {
                                 persisted = stored;
-                                Proposal::Append(entry)
+                                proposal
                             }
                             Err(e) => {
                                 debug!(app = %app_id, timer, slot, error = %e, "tick files not stored; proposed again");
@@ -2835,10 +2835,10 @@ impl Node {
                     // The files are on a majority of the replicas before the entry that marks
                     // them is proposed; if not, nothing is logged and the key is not spent.
                     return Staged::Done(match self.logged_entry(&req.app_id, cmd, &ran.blobs) {
-                        Ok((entry, stored)) => {
+                        Ok((proposal, stored)) => {
                             persisted = stored;
                             proposed_at = Some(Instant::now());
-                            Proposal::Append(entry)
+                            proposal
                         }
                         Err(e) => {
                             answered = false;
