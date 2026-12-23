@@ -292,7 +292,7 @@ async fn a_backup_during_a_transfer_and_the_transfer_both_end_whole() {
     let report = node.backup().await.unwrap();
     assert!(report.backed_up.contains(&app), "{report:?}");
     let dir = node.config.backup_dir.clone().unwrap();
-    let found = calimero_node::backup::find(&dir, node.cluster_key(), &app, None).unwrap();
+    let found = calimero_node::backup::find_newest(&dir, node.cluster_key(), &app, None).unwrap();
     assert!(found.index >= last, "{} is before {last}", found.index);
     assert!(build_waiting(&to, group), "the transfer still runs");
     let at_the_sender = node.engine.snapshot_file(group).unwrap().unwrap();

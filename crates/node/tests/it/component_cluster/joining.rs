@@ -107,7 +107,12 @@ impl Moving {
         let moving = tokio::spawn(async move {
             let _ended = ops
                 .ops()
-                .set_replicas(&moved, typed(json!(target)), Some(&common::operator_sign))
+                .set_replicas(
+                    &moved,
+                    typed(json!(target)),
+                    None,
+                    Some(&common::operator_sign),
+                )
                 .await;
         });
         for i in &new {
@@ -958,7 +963,7 @@ async fn a_restore_point_of_an_empty_copy_is_refused() {
     };
     let points = holder.config.data_dir.join("restore-points");
     assert!(backup::write(&points, key, &snap, &manifest).unwrap());
-    let found = backup::find(&points, key, &app, None).unwrap();
+    let found = backup::find_newest(&points, key, &app, None).unwrap();
     let source = json!({ "name": found.name, "sha256": found.sha256, "index": 0 });
     let file = json!({ "node": 2, "group": group, "source": source });
     let body = json!({ "app": app, "op": "check", "file": file });

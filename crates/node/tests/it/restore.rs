@@ -772,7 +772,7 @@ async fn a_cluster_is_founded_again_from_its_backups() {
     // The store's newest system backup is far ahead of where the new cluster's log starts.
     let key = old_key(store.path());
     let system = calimero_node::backup::SYSTEM;
-    let newest = calimero_node::backup::find(store.path(), &key, system, None).unwrap();
+    let newest = calimero_node::backup::find_newest(store.path(), &key, system, None).unwrap();
     let mut ahead = newest.manifest.clone().unwrap();
     ahead.index += 1_000_000;
     assert!(calimero_node::backup::write(store.path(), &key, &newest.path, &ahead).unwrap());

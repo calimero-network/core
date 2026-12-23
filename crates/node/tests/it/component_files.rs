@@ -1282,7 +1282,12 @@ async fn a_replica_move_outlasts_a_joining_node_that_is_busy_at_first() {
     joining.set_peer_blobs(PeerBlobs::Refuse);
     let ops = ops.ops();
     let (moved, ()) = tokio::join!(
-        ops.set_replicas(&f.app, typed(json!(target)), Some(&common::operator_sign)),
+        ops.set_replicas(
+            &f.app,
+            typed(json!(target)),
+            None,
+            Some(&common::operator_sign)
+        ),
         async {
             f.until("the joining node refuses a put", || {
                 joining.blob_puts_seen() > puts
@@ -1307,7 +1312,12 @@ async fn a_replica_move_gives_up_on_a_joining_node_that_stays_busy() {
     let puts = joining.blob_puts_seen();
     joining.set_peer_blobs(PeerBlobs::Refuse);
     let ops = ops.ops();
-    let moving = ops.set_replicas(&f.app, typed(json!(target)), Some(&common::operator_sign));
+    let moving = ops.set_replicas(
+        &f.app,
+        typed(json!(target)),
+        None,
+        Some(&common::operator_sign),
+    );
     let e = tokio::time::timeout(Duration::from_secs(25), moving)
         .await
         .expect("the move outlasted its hand-over limit")

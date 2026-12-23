@@ -711,7 +711,7 @@ impl Told {
         let ops = self.c.client(self.leader);
         ops.use_api_key("ops-secret").await;
         let to = typed(json!(to));
-        let moved = (ops.ops()).set_replicas(&self.app, to, Some(&common::operator_sign));
+        let moved = (ops.ops()).set_replicas(&self.app, to, None, Some(&common::operator_sign));
         let _moved = moved.await.unwrap();
     }
 
@@ -931,7 +931,7 @@ async fn a_stream_on_a_replica_without_the_app_keeps_to_its_first_entry() {
     let ops = c.client(leader);
     ops.use_api_key("ops-secret").await;
     let ops = ops.ops();
-    let moved = ops.set_replicas(&app, typed(json!(to)), Some(&common::operator_sign));
+    let moved = ops.set_replicas(&app, typed(json!(to)), None, Some(&common::operator_sign));
     let streamed = async {
         let hosted = |i: usize| c.nodes[i].as_ref().unwrap().node.hosted(&app);
         crate::harness::poll::until(EVENTUALLY, "the new replica hosts the app", || {

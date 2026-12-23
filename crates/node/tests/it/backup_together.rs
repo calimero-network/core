@@ -140,7 +140,7 @@ async fn idle_backups(node: Arc<calimero_node::Node>) {
     assert_eq!(second.written, 0, "{second:?}");
     assert_eq!(second.backed_up, first.backed_up);
 
-    let newest = || calimero_node::backup::find(&dir, node.cluster_key(), "system", None);
+    let newest = || calimero_node::backup::find_newest(&dir, node.cluster_key(), "system", None);
     let path = newest().unwrap().path;
     std::fs::write(format!("{}.manifest", path.display()), "torn").unwrap();
     let again = node.backup_everything().await.unwrap();
@@ -148,7 +148,7 @@ async fn idle_backups(node: Arc<calimero_node::Node>) {
     let good = std::fs::read_dir(dir.join("system")).unwrap().flatten();
     let good = good.filter_map(|e| e.file_name().into_string().ok());
     let opens = |n: &String| {
-        calimero_node::backup::find(&dir, node.cluster_key(), "system", Some(n))
+        calimero_node::backup::find(&dir, node.cluster_key(), "system", n)
             .is_ok_and(|f| f.manifest.is_some())
     };
     assert!(good.filter(|n| n.ends_with(".snap")).any(|n| opens(&n)));
