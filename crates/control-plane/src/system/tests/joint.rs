@@ -5,7 +5,7 @@ use super::*;
 use crate::proof::Statement;
 use crate::system::cluster_version::Feature;
 use crate::system::joint::{
-    accept_args, approve_args, create_args, withdraw_args, JOINT_ACTION_TTL_SECS,
+    accept_args, approve_args, create_args, role_args, withdraw_args, JOINT_ACTION_TTL_SECS,
     JOINT_NOT_ACCEPTED,
 };
 use crate::system::JOINT_ACCOUNTS_OFF;
@@ -112,7 +112,7 @@ impl Room {
     }
 
     fn set_role(&mut self, account: &str, role: OrgRole) -> Result<Value, Rejection> {
-        let args = json!({ "account": account, "role": role });
+        let args = role_args(account, role, account == self.id);
         self.m.run(SystemCmd::SetOrgRole {
             org: "org".into(),
             account: account.into(),
@@ -1256,4 +1256,62 @@ fn a_move_brings_no_joint_account_along() {
     let org = &r.m.state.orgs.records[&p("alice")];
     assert_eq!(org.role("bob"), Some(OrgRole::Member));
     assert_eq!(org.role(&id), None);
+}
+
+#[test]
+fn no_copy_from_root_changes_the_rule_of_a_joint_account() {
+    use crate::system::tenant_sync::RootRecord;
+    let mut r = on_its_tenant();
+    let id = r.id.clone();
+    let held = r.m.state.accounts.records.get(&id).unwrap();
+    let with = |change: &dyn Fn(&mut crate::types::Account)| {
+        let mut copy = held.clone();
+        change(&mut copy);
+        Some(Box::new(copy))
+    };
+    let copies = [
+        with(&|a| a.joint.as_mut().unwrap().threshold = 0),
+        with(&|a| {
+            let _gone = a.joint.as_mut().unwrap().members.remove("bob");
+        }),
+        with(&|a| a.joint = None),
+        None,
+    ];
+    for record in copies {
+        let base = *r.m.state.root_through;
+        let sync = SystemCmd::SyncTenantRoot {
+            org: "org".into(),
+            base,
+            through: base + 1,
+            records: vec![RootRecord::Account {
+                id: id.clone(),
+                record,
+            }],
+            session: None,
+        };
+        let _ok = r.m.run(sync).unwrap();
+        let kept = r.m.state.accounts.records.get(&id).unwrap();
+        assert_eq!(kept.joint, held.joint);
+    }
+}
+
+#[test]
+fn an_owner_hands_over_to_a_joint_account_knowing_it_is_one() {
+    let mut r = Room::made();
+    r.accept().unwrap();
+    let id = r.id.clone();
+    // A tenant that does not hold the account yet, told it is an ordinary one.
+    let mut disguised = r.m.state.accounts.records.get(&id).unwrap();
+    disguised.joint = None;
+    let _gone = r.m.state.accounts.records.remove(&id);
+    let args = role_args(&id, OrgRole::Owner, true);
+    let hand = SystemCmd::SetOrgRole {
+        org: "org".into(),
+        account: id,
+        role: OrgRole::Owner,
+        actor: "alice".into(),
+        consent: consent(&mut r.alice, "org:org", "__set_org_role", &args),
+        member: Some(Box::new(disguised)),
+    };
+    assert!(r.m.run(hand).is_err());
 }

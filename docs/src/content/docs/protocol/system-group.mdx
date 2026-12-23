@@ -407,7 +407,7 @@ publisher's `__upgrade_published` over every instance of its package); its per-a
 Credentials and memberships carry the person's consent too (`account:<a>`: `__add_passkey {
 credentialId, publicKey }`, signed by a passkey the account already has; `__remove_passkey {
 credentialId }`; `__create_api_key`, `system::api_key_args`, the key's hash included; `org:<org>`:
-`__set_org_role { account, role }`, `__remove_member { account }`, `__set_team_member { team,
+`__set_org_role { account, role, joint? }` (`joint: true` names a joint account), `__remove_member { account }`, `__set_team_member { team,
 account, lead, role, capabilities }`, `__remove_team_member { team, account }` (it takes the rows
 below the team too, `RemoveTeamMember { subtree }`), `__set_team_members { account, teams }` and
 `__remove_team_members { account, teams }` (one account's rows in up to `MAX_TEAM_BATCH` teams, each

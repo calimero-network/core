@@ -390,15 +390,17 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             role,
             actor,
             consent,
-            ..
-        } => org_consent(
-            proofs,
-            actor,
-            consent,
-            org,
-            "__set_org_role",
-            &json!({ "account": account, "role": role }),
-        ),
+            member,
+        } => {
+            // Its own tenant may not hold the account yet: `member` says what it is, and the
+            // consent must say the same.
+            let joint = match proofs.s.accounts.records.get(account) {
+                Some(held) => held.joint.is_some(),
+                None => member.as_ref().is_some_and(|m| m.joint.is_some()),
+            };
+            let stated = joint::role_args(account, *role, joint);
+            org_consent(proofs, actor, consent, org, "__set_org_role", &stated)
+        }
         SystemCmd::RemoveOrgMember {
             org,
             account,

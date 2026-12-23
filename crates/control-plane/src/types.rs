@@ -910,6 +910,12 @@ impl JointRule {
     pub fn accepted(&self) -> bool {
         self.members.values().all(|accepted| *accepted)
     }
+
+    /// Whether `other` has the same members and threshold, whoever accepted by now.
+    #[must_use]
+    pub fn same_as(&self, other: &Self) -> bool {
+        self.threshold == other.threshold && self.members.keys().eq(other.members.keys())
+    }
 }
 
 /// What root keeps beside a joint account.
