@@ -48,8 +48,11 @@ import com.calimero.mero.api.models.ChangeFinishRequest
 import com.calimero.mero.api.models.ChangeStarted
 import com.calimero.mero.api.models.ConfirmOnly
 import com.calimero.mero.api.models.Error
+import com.calimero.mero.api.models.JointAcceptRequest
 import com.calimero.mero.api.models.JointAccountMade
 import com.calimero.mero.api.models.JointAccounts
+import com.calimero.mero.api.models.JointApprovals
+import com.calimero.mero.api.models.JointApproveRequest
 import com.calimero.mero.api.models.JointCreateRequest
 import com.calimero.mero.api.models.LoginBeginRequest
 import com.calimero.mero.api.models.LoginFinishRequest
@@ -1324,9 +1327,9 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * POST /joint-accounts/{account}/accept
      * Accept a joint account
-     * As one of its members, with a passkey over its name, members and threshold (&#x60;412&#x60; first).  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * As one of its members, with a passkey over its name, members and threshold (&#x60;412&#x60; first), and over the signing key &#x60;key&#x60; registers, if any (as &#x60;POST /joint-accounts&#x60;).  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param account 
-     * @param confirmOnly May be absent. (optional)
+     * @param jointAcceptRequest May be absent. (optional)
      * @return kotlinx.serialization.json.JsonObject
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -1336,8 +1339,8 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun jointAccept(account: kotlin.String, confirmOnly: ConfirmOnly? = null) : kotlinx.serialization.json.JsonObject = withContext(Dispatchers.IO) {
-        val localVarResponse = jointAcceptWithHttpInfo(account = account, confirmOnly = confirmOnly)
+    suspend fun jointAccept(account: kotlin.String, jointAcceptRequest: JointAcceptRequest? = null) : kotlinx.serialization.json.JsonObject = withContext(Dispatchers.IO) {
+        val localVarResponse = jointAcceptWithHttpInfo(account = account, jointAcceptRequest = jointAcceptRequest)
 
         return@withContext when (localVarResponse.responseType) {
             ResponseType.Success -> (localVarResponse as Success<*>).data as kotlinx.serialization.json.JsonObject
@@ -1357,19 +1360,19 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * POST /joint-accounts/{account}/accept
      * Accept a joint account
-     * As one of its members, with a passkey over its name, members and threshold (&#x60;412&#x60; first).  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * As one of its members, with a passkey over its name, members and threshold (&#x60;412&#x60; first), and over the signing key &#x60;key&#x60; registers, if any (as &#x60;POST /joint-accounts&#x60;).  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param account 
-     * @param confirmOnly May be absent. (optional)
+     * @param jointAcceptRequest May be absent. (optional)
      * @return ApiResponse<kotlinx.serialization.json.JsonObject?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
      */
     @Suppress("UNCHECKED_CAST")
     @Throws(IllegalStateException::class, IOException::class)
-    suspend fun jointAcceptWithHttpInfo(account: kotlin.String, confirmOnly: ConfirmOnly?) : ApiResponse<kotlinx.serialization.json.JsonObject?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = jointAcceptRequestConfig(account = account, confirmOnly = confirmOnly)
+    suspend fun jointAcceptWithHttpInfo(account: kotlin.String, jointAcceptRequest: JointAcceptRequest?) : ApiResponse<kotlinx.serialization.json.JsonObject?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = jointAcceptRequestConfig(account = account, jointAcceptRequest = jointAcceptRequest)
 
-        return@withContext request<ConfirmOnly, kotlinx.serialization.json.JsonObject>(
+        return@withContext request<JointAcceptRequest, kotlinx.serialization.json.JsonObject>(
             localVariableConfig
         )
     }
@@ -1378,11 +1381,11 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
      * To obtain the request config of the operation jointAccept
      *
      * @param account 
-     * @param confirmOnly May be absent. (optional)
+     * @param jointAcceptRequest May be absent. (optional)
      * @return RequestConfig
      */
-    fun jointAcceptRequestConfig(account: kotlin.String, confirmOnly: ConfirmOnly?) : RequestConfig<ConfirmOnly> {
-        val localVariableBody = confirmOnly
+    fun jointAcceptRequestConfig(account: kotlin.String, jointAcceptRequest: JointAcceptRequest?) : RequestConfig<JointAcceptRequest> {
+        val localVariableBody = jointAcceptRequest
         val localVariableQuery: MultiValueMap = mutableMapOf()
         val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
         localVariableHeaders["Content-Type"] = "application/json"
@@ -1399,9 +1402,86 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     }
 
     /**
+     * POST /joint-accounts/{account}/approve
+     * Approve a waiting action
+     * As a member of the joint account, the action &#x60;GET /joint-accounts&#x60; lists with this &#x60;id&#x60;: with a passkey (&#x60;412&#x60; first), or with the member&#39;s signing key (&#x60;409 JOINT_SIGNATURE_REQUIRED&#x60; names the statement to sign; the retry carries &#x60;jointSignature&#x60;). It records the approval and carries nothing out: once &#x60;needed&#x60; is 0, the request that proposed the action goes through when a member sends it again. &#x60;404&#x60; when the action was done or expired.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param account 
+     * @param jointApproveRequest 
+     * @return JointApprovals
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun jointApprove(account: kotlin.String, jointApproveRequest: JointApproveRequest) : JointApprovals = withContext(Dispatchers.IO) {
+        val localVarResponse = jointApproveWithHttpInfo(account = account, jointApproveRequest = jointApproveRequest)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as JointApprovals
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * POST /joint-accounts/{account}/approve
+     * Approve a waiting action
+     * As a member of the joint account, the action &#x60;GET /joint-accounts&#x60; lists with this &#x60;id&#x60;: with a passkey (&#x60;412&#x60; first), or with the member&#39;s signing key (&#x60;409 JOINT_SIGNATURE_REQUIRED&#x60; names the statement to sign; the retry carries &#x60;jointSignature&#x60;). It records the approval and carries nothing out: once &#x60;needed&#x60; is 0, the request that proposed the action goes through when a member sends it again. &#x60;404&#x60; when the action was done or expired.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param account 
+     * @param jointApproveRequest 
+     * @return ApiResponse<JointApprovals?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun jointApproveWithHttpInfo(account: kotlin.String, jointApproveRequest: JointApproveRequest) : ApiResponse<JointApprovals?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = jointApproveRequestConfig(account = account, jointApproveRequest = jointApproveRequest)
+
+        return@withContext request<JointApproveRequest, JointApprovals>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation jointApprove
+     *
+     * @param account 
+     * @param jointApproveRequest 
+     * @return RequestConfig
+     */
+    fun jointApproveRequestConfig(account: kotlin.String, jointApproveRequest: JointApproveRequest) : RequestConfig<JointApproveRequest> {
+        val localVariableBody = jointApproveRequest
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.POST,
+            path = "/joint-accounts/{account}/approve".replace("{"+"account"+"}", encodeURIComponent(account.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
      * POST /joint-accounts
      * Make a joint account
-     * An account 2 to 10 accounts hold together (&#x60;members&#x60;, you among them), which acts only when &#x60;threshold&#x60; of them (all when left out, at least 2) approve the same action with their own passkeys. Nobody signs in to it, and its members and threshold never change. It holds and does nothing until every other member accepts it. &#x60;412&#x60; first. &#x60;400 REJECTED&#x60; where the operator upgrades the cluster&#39;s apps; &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.3.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * An account 2 to 10 accounts hold together (&#x60;members&#x60;, you among them), which acts only when &#x60;threshold&#x60; of them (all when left out, at least 2) approve the same action, each with their own passkey or signing key. Nobody signs in to it, and its members, their keys and its threshold never change. It holds and does nothing until every other member accepts it. &#x60;412&#x60; first. &#x60;400 REJECTED&#x60; where the operator upgrades the cluster&#39;s apps; &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.3. &#x60;key&#x60; registers a signing key you approve with in place of your passkey, &#x60;400 BAD_JOINT_KEY&#x60; unless it is P-256 or Ed25519 and &#x60;proof&#x60; is its signature.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param jointCreateRequest 
      * @return JointAccountMade
      * @throws IllegalStateException If the request is not correctly configured
@@ -1433,7 +1513,7 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * POST /joint-accounts
      * Make a joint account
-     * An account 2 to 10 accounts hold together (&#x60;members&#x60;, you among them), which acts only when &#x60;threshold&#x60; of them (all when left out, at least 2) approve the same action with their own passkeys. Nobody signs in to it, and its members and threshold never change. It holds and does nothing until every other member accepts it. &#x60;412&#x60; first. &#x60;400 REJECTED&#x60; where the operator upgrades the cluster&#39;s apps; &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.3.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * An account 2 to 10 accounts hold together (&#x60;members&#x60;, you among them), which acts only when &#x60;threshold&#x60; of them (all when left out, at least 2) approve the same action, each with their own passkey or signing key. Nobody signs in to it, and its members, their keys and its threshold never change. It holds and does nothing until every other member accepts it. &#x60;412&#x60; first. &#x60;400 REJECTED&#x60; where the operator upgrades the cluster&#39;s apps; &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.3. &#x60;key&#x60; registers a signing key you approve with in place of your passkey, &#x60;400 BAD_JOINT_KEY&#x60; unless it is P-256 or Ed25519 and &#x60;proof&#x60; is its signature.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param jointCreateRequest 
      * @return ApiResponse<JointAccountMade?>
      * @throws IllegalStateException If the request is not correctly configured

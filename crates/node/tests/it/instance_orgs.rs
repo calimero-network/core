@@ -340,7 +340,7 @@ async fn an_app_is_transferred_only_to_a_member_of_its_organization() {
     let bob_id = s(&bob.auth().me().await.map(wire).unwrap()["accountId"]);
     let e = alice
         .apps()
-        .transfer(&app, &bob_id, None, None)
+        .transfer(&app, &bob_id, None, None, None)
         .await
         .unwrap_err();
     refused(&e, "400", "not a member of the app's organization");

@@ -7,8 +7,8 @@ from ...client import AuthenticatedClient, Client
 from ...types import Response, UNSET
 from ... import errors
 
-from ...models.confirm_only import ConfirmOnly
 from ...models.error import Error
+from ...models.joint_accept_body import JointAcceptBody
 from ...models.joint_accept_response_200 import JointAcceptResponse200
 from typing import cast
 
@@ -16,7 +16,7 @@ from typing import cast
 def _get_kwargs(
     account: str,
     *,
-    body: ConfirmOnly,
+    body: JointAcceptBody,
 ) -> dict[str, Any]:
     headers: dict[str, Any] = {}
 
@@ -63,6 +63,11 @@ def _parse_response(
 
         return response_404
 
+    if response.status_code == 409:
+        response_409 = Error.from_dict(response.json())
+
+        return response_409
+
     if response.status_code == 412:
         response_412 = Error.from_dict(response.json())
 
@@ -104,11 +109,12 @@ def sync_detailed(
     account: str,
     *,
     client: AuthenticatedClient,
-    body: ConfirmOnly,
+    body: JointAcceptBody,
 ) -> Response[Union[Error, JointAcceptResponse200]]:
     """Accept a joint account
 
-     As one of its members, with a passkey over its name, members and threshold (`412` first).
+     As one of its members, with a passkey over its name, members and threshold (`412` first), and over
+    the signing key `key` registers, if any (as `POST /joint-accounts`).
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -116,8 +122,7 @@ def sync_detailed(
 
     Args:
         account (str):
-        body (ConfirmOnly): The body of a step-up that names nothing else: none (or `{}`) at
-            first, the passkey assertion after the `412`.
+        body (JointAcceptBody):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -143,11 +148,12 @@ def sync(
     account: str,
     *,
     client: AuthenticatedClient,
-    body: ConfirmOnly,
+    body: JointAcceptBody,
 ) -> Optional[Union[Error, JointAcceptResponse200]]:
     """Accept a joint account
 
-     As one of its members, with a passkey over its name, members and threshold (`412` first).
+     As one of its members, with a passkey over its name, members and threshold (`412` first), and over
+    the signing key `key` registers, if any (as `POST /joint-accounts`).
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -155,8 +161,7 @@ def sync(
 
     Args:
         account (str):
-        body (ConfirmOnly): The body of a step-up that names nothing else: none (or `{}`) at
-            first, the passkey assertion after the `412`.
+        body (JointAcceptBody):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -177,11 +182,12 @@ async def asyncio_detailed(
     account: str,
     *,
     client: AuthenticatedClient,
-    body: ConfirmOnly,
+    body: JointAcceptBody,
 ) -> Response[Union[Error, JointAcceptResponse200]]:
     """Accept a joint account
 
-     As one of its members, with a passkey over its name, members and threshold (`412` first).
+     As one of its members, with a passkey over its name, members and threshold (`412` first), and over
+    the signing key `key` registers, if any (as `POST /joint-accounts`).
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -189,8 +195,7 @@ async def asyncio_detailed(
 
     Args:
         account (str):
-        body (ConfirmOnly): The body of a step-up that names nothing else: none (or `{}`) at
-            first, the passkey assertion after the `412`.
+        body (JointAcceptBody):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -214,11 +219,12 @@ async def asyncio(
     account: str,
     *,
     client: AuthenticatedClient,
-    body: ConfirmOnly,
+    body: JointAcceptBody,
 ) -> Optional[Union[Error, JointAcceptResponse200]]:
     """Accept a joint account
 
-     As one of its members, with a passkey over its name, members and threshold (`412` first).
+     As one of its members, with a passkey over its name, members and threshold (`412` first), and over
+    the signing key `key` registers, if any (as `POST /joint-accounts`).
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -226,8 +232,7 @@ async def asyncio(
 
     Args:
         account (str):
-        body (ConfirmOnly): The body of a step-up that names nothing else: none (or `{}`) at
-            first, the passkey assertion after the `412`.
+        body (JointAcceptBody):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

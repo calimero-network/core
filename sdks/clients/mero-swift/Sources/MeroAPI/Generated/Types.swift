@@ -179,7 +179,7 @@ public protocol APIProtocol: Sendable {
     func events(_ input: Operations.Events.Input) async throws -> Operations.Events.Output
     /// Export the whole app
     ///
-    /// The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`), and at most `maxExportStreamsPerNode` exports at once on a node, 32 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). An app of more than 200,000 files, 8 GiB of state or whose state takes over ten minutes to read is `413 TOO_LARGE`. The step-up is checked last, so a refusal above (`429`, or `503` from a node that does not host the app) leaves the passkey approval unused. No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, a run's logs and the files a run holds. A node that does not host the app answers `503`; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do.
+    /// The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`), and at most `maxExportStreamsPerNode` exports at once on a node, 32 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). An app of more than 200,000 files, 8 GiB of state or whose state takes over ten minutes to read is `413 TOO_LARGE`. The step-up is checked last, so a refusal above (`429`, or `503` from a node that does not host the app) leaves the passkey approval unused. No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, a run's logs and the files a run holds. A node that does not host the app answers `503`; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do. With `jointAccount`, a member exports for that joint account: the approval states who receives it (`to`, a member; the caller when left out), each member sends the same request naming the same `to` (`409 JOINT_APPROVALS_NEEDED` until enough did, and `needed: 0` for a member it is not for), and it streams once, to `to` alone: a stream cut short needs new approvals.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -188,7 +188,7 @@ public protocol APIProtocol: Sendable {
     func exportApp(_ input: Operations.ExportApp.Input) async throws -> Operations.ExportApp.Output
     /// An app's export log
     ///
-    /// Every export made through `POST /apps/{app}/export` and `POST /apps/{app}/export/{reference}` by the app's owner or an organization member, as core logged it before any byte left (the app cannot write or drop a row), the last 1,000 (a single-file row goes before a whole-export row), with `by` as `account:<id>`, `refs` the file's id or for a whole export the state's SHA-256 followed by the first files, and `bytes`; the egress log holds none of them. The app's owner or an admin of its organization.
+    /// Every export made through `POST /apps/{app}/export` and `POST /apps/{app}/export/{reference}` by the app's owner or an organization member, as core logged it before any byte left (the app cannot write or drop a row), the last 1,000 (a single-file row goes before a whole-export row), with `by` as `account:<id>`, `refs` the file's id or for a whole export the state's SHA-256 followed by the first files, and `bytes`; the egress log holds none of them. The app's owner or an admin of its organization, and every member of a joint account that is either.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend).
     ///
@@ -197,9 +197,9 @@ public protocol APIProtocol: Sendable {
     func exportLog(_ input: Operations.ExportLog.Input) async throws -> Operations.ExportLog.Output
     /// Export one file of the app
     ///
-    /// The owner and the organization's members, 30 a minute per account (shared with the whole-app export), held to the files routes' reach rules: a key scoped to methods without `__blob` is `403`. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app and one that may not leave are `404`. The stream stops when the caller stops being a member. A node streams at most `maxRefExportStreamsPerNode` single-file exports at once, 24 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`).
+    /// The owner and the organization's members, 30 a minute per account (shared with the whole-app export), held to the files routes' reach rules: a key scoped to methods without `__blob` is `403`. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app and one that may not leave are `404`. The stream stops when the caller stops being a member. A node streams at most `maxRefExportStreamsPerNode` single-file exports at once, 24 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). Where a joint account owns the organization, a member alone is `403`: its members export the file with `jointAccount`, as the whole app (`412`, or `409 JOINT_SIGNATURE_REQUIRED` with a signing key, then `409 JOINT_APPROVALS_NEEDED` until enough approved), to `to` alone, once.
     ///
-    /// **Who:** signed in (a session or an API key).
+    /// **Who:** signed in (a session or an API key). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
     /// - Remark: HTTP `POST /apps/{app}/export/{reference}`.
     /// - Remark: Generated from `#/paths//apps/{app}/export/{reference}/post(export_ref)`.
@@ -1096,7 +1096,7 @@ public protocol APIProtocol: Sendable {
     func jointList(_ input: Operations.JointList.Input) async throws -> Operations.JointList.Output
     /// Make a joint account
     ///
-    /// An account 2 to 10 accounts hold together (`members`, you among them), which acts only when `threshold` of them (all when left out, at least 2) approve the same action with their own passkeys. Nobody signs in to it, and its members and threshold never change. It holds and does nothing until every other member accepts it. `412` first. `400 REJECTED` where the operator upgrades the cluster's apps; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.3.
+    /// An account 2 to 10 accounts hold together (`members`, you among them), which acts only when `threshold` of them (all when left out, at least 2) approve the same action, each with their own passkey or signing key. Nobody signs in to it, and its members, their keys and its threshold never change. It holds and does nothing until every other member accepts it. `412` first. `400 REJECTED` where the operator upgrades the cluster's apps; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.3. `key` registers a signing key you approve with in place of your passkey, `400 BAD_JOINT_KEY` unless it is P-256 or Ed25519 and `proof` is its signature.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -1105,13 +1105,22 @@ public protocol APIProtocol: Sendable {
     func jointCreate(_ input: Operations.JointCreate.Input) async throws -> Operations.JointCreate.Output
     /// Accept a joint account
     ///
-    /// As one of its members, with a passkey over its name, members and threshold (`412` first).
+    /// As one of its members, with a passkey over its name, members and threshold (`412` first), and over the signing key `key` registers, if any (as `POST /joint-accounts`).
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
     /// - Remark: HTTP `POST /joint-accounts/{account}/accept`.
     /// - Remark: Generated from `#/paths//joint-accounts/{account}/accept/post(joint_accept)`.
     func jointAccept(_ input: Operations.JointAccept.Input) async throws -> Operations.JointAccept.Output
+    /// Approve a waiting action
+    ///
+    /// As a member of the joint account, the action `GET /joint-accounts` lists with this `id`: with a passkey (`412` first), or with the member's signing key (`409 JOINT_SIGNATURE_REQUIRED` names the statement to sign; the retry carries `jointSignature`). It records the approval and carries nothing out: once `needed` is 0, the request that proposed the action goes through when a member sends it again. `404` when the action was done or expired.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `POST /joint-accounts/{account}/approve`.
+    /// - Remark: Generated from `#/paths//joint-accounts/{account}/approve/post(joint_approve)`.
+    func jointApprove(_ input: Operations.JointApprove.Input) async throws -> Operations.JointApprove.Output
     /// What each app runs
     ///
     /// Each app's bundle, package, publisher, who holds its upgrades and release approvals, its last upgrade, approved releases, replicas' releases and `lastWriteAt`.
@@ -2052,7 +2061,7 @@ extension APIProtocol {
     }
     /// Export the whole app
     ///
-    /// The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`), and at most `maxExportStreamsPerNode` exports at once on a node, 32 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). An app of more than 200,000 files, 8 GiB of state or whose state takes over ten minutes to read is `413 TOO_LARGE`. The step-up is checked last, so a refusal above (`429`, or `503` from a node that does not host the app) leaves the passkey approval unused. No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, a run's logs and the files a run holds. A node that does not host the app answers `503`; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do.
+    /// The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`), and at most `maxExportStreamsPerNode` exports at once on a node, 32 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). An app of more than 200,000 files, 8 GiB of state or whose state takes over ten minutes to read is `413 TOO_LARGE`. The step-up is checked last, so a refusal above (`429`, or `503` from a node that does not host the app) leaves the passkey approval unused. No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, a run's logs and the files a run holds. A node that does not host the app answers `503`; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do. With `jointAccount`, a member exports for that joint account: the approval states who receives it (`to`, a member; the caller when left out), each member sends the same request naming the same `to` (`409 JOINT_APPROVALS_NEEDED` until enough did, and `needed: 0` for a member it is not for), and it streams once, to `to` alone: a stream cut short needs new approvals.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -2071,7 +2080,7 @@ extension APIProtocol {
     }
     /// An app's export log
     ///
-    /// Every export made through `POST /apps/{app}/export` and `POST /apps/{app}/export/{reference}` by the app's owner or an organization member, as core logged it before any byte left (the app cannot write or drop a row), the last 1,000 (a single-file row goes before a whole-export row), with `by` as `account:<id>`, `refs` the file's id or for a whole export the state's SHA-256 followed by the first files, and `bytes`; the egress log holds none of them. The app's owner or an admin of its organization.
+    /// Every export made through `POST /apps/{app}/export` and `POST /apps/{app}/export/{reference}` by the app's owner or an organization member, as core logged it before any byte left (the app cannot write or drop a row), the last 1,000 (a single-file row goes before a whole-export row), with `by` as `account:<id>`, `refs` the file's id or for a whole export the state's SHA-256 followed by the first files, and `bytes`; the egress log holds none of them. The app's owner or an admin of its organization, and every member of a joint account that is either.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend).
     ///
@@ -2090,19 +2099,21 @@ extension APIProtocol {
     }
     /// Export one file of the app
     ///
-    /// The owner and the organization's members, 30 a minute per account (shared with the whole-app export), held to the files routes' reach rules: a key scoped to methods without `__blob` is `403`. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app and one that may not leave are `404`. The stream stops when the caller stops being a member. A node streams at most `maxRefExportStreamsPerNode` single-file exports at once, 24 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`).
+    /// The owner and the organization's members, 30 a minute per account (shared with the whole-app export), held to the files routes' reach rules: a key scoped to methods without `__blob` is `403`. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app and one that may not leave are `404`. The stream stops when the caller stops being a member. A node streams at most `maxRefExportStreamsPerNode` single-file exports at once, 24 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). Where a joint account owns the organization, a member alone is `403`: its members export the file with `jointAccount`, as the whole app (`412`, or `409 JOINT_SIGNATURE_REQUIRED` with a signing key, then `409 JOINT_APPROVALS_NEEDED` until enough approved), to `to` alone, once.
     ///
-    /// **Who:** signed in (a session or an API key).
+    /// **Who:** signed in (a session or an API key). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
     /// - Remark: HTTP `POST /apps/{app}/export/{reference}`.
     /// - Remark: Generated from `#/paths//apps/{app}/export/{reference}/post(export_ref)`.
     public func exportRef(
         path: Operations.ExportRef.Input.Path,
-        headers: Operations.ExportRef.Input.Headers = .init()
+        headers: Operations.ExportRef.Input.Headers = .init(),
+        body: Operations.ExportRef.Input.Body? = nil
     ) async throws -> Operations.ExportRef.Output {
         try await exportRef(Operations.ExportRef.Input(
             path: path,
-            headers: headers
+            headers: headers,
+            body: body
         ))
     }
     /// Call a method
@@ -3865,7 +3876,7 @@ extension APIProtocol {
     }
     /// Make a joint account
     ///
-    /// An account 2 to 10 accounts hold together (`members`, you among them), which acts only when `threshold` of them (all when left out, at least 2) approve the same action with their own passkeys. Nobody signs in to it, and its members and threshold never change. It holds and does nothing until every other member accepts it. `412` first. `400 REJECTED` where the operator upgrades the cluster's apps; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.3.
+    /// An account 2 to 10 accounts hold together (`members`, you among them), which acts only when `threshold` of them (all when left out, at least 2) approve the same action, each with their own passkey or signing key. Nobody signs in to it, and its members, their keys and its threshold never change. It holds and does nothing until every other member accepts it. `412` first. `400 REJECTED` where the operator upgrades the cluster's apps; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.3. `key` registers a signing key you approve with in place of your passkey, `400 BAD_JOINT_KEY` unless it is P-256 or Ed25519 and `proof` is its signature.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -3882,7 +3893,7 @@ extension APIProtocol {
     }
     /// Accept a joint account
     ///
-    /// As one of its members, with a passkey over its name, members and threshold (`412` first).
+    /// As one of its members, with a passkey over its name, members and threshold (`412` first), and over the signing key `key` registers, if any (as `POST /joint-accounts`).
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -3894,6 +3905,25 @@ extension APIProtocol {
         body: Operations.JointAccept.Input.Body? = nil
     ) async throws -> Operations.JointAccept.Output {
         try await jointAccept(Operations.JointAccept.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Approve a waiting action
+    ///
+    /// As a member of the joint account, the action `GET /joint-accounts` lists with this `id`: with a passkey (`412` first), or with the member's signing key (`409 JOINT_SIGNATURE_REQUIRED` names the statement to sign; the retry carries `jointSignature`). It records the approval and carries nothing out: once `needed` is 0, the request that proposed the action goes through when a member sends it again. `404` when the action was done or expired.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `POST /joint-accounts/{account}/approve`.
+    /// - Remark: Generated from `#/paths//joint-accounts/{account}/approve/post(joint_approve)`.
+    public func jointApprove(
+        path: Operations.JointApprove.Input.Path,
+        headers: Operations.JointApprove.Input.Headers = .init(),
+        body: Operations.JointApprove.Input.Body
+    ) async throws -> Operations.JointApprove.Output {
+        try await jointApprove(Operations.JointApprove.Input(
             path: path,
             headers: headers,
             body: body
@@ -10380,7 +10410,7 @@ public enum Components {
                 case actions
             }
         }
-        /// A member of a joint account, and whether they accepted it.
+        /// A member of a joint account, and whether they accepted it. `key`: the signing key they approve with (base64url of its DER); absent when it is a passkey.
         ///
         /// - Remark: Generated from `#/components/schemas/JointMember`.
         public struct JointMember: Codable, Hashable, Sendable {
@@ -10390,31 +10420,39 @@ public enum Components {
             public var name: Swift.String
             /// - Remark: Generated from `#/components/schemas/JointMember/accepted`.
             public var accepted: Swift.Bool
+            /// - Remark: Generated from `#/components/schemas/JointMember/key`.
+            public var key: Swift.String?
             /// Creates a new `JointMember`.
             ///
             /// - Parameters:
             ///   - accountId:
             ///   - name:
             ///   - accepted:
+            ///   - key:
             public init(
                 accountId: Swift.String,
                 name: Swift.String,
-                accepted: Swift.Bool
+                accepted: Swift.Bool,
+                key: Swift.String? = nil
             ) {
                 self.accountId = accountId
                 self.name = name
                 self.accepted = accepted
+                self.key = key
             }
             public enum CodingKeys: String, CodingKey {
                 case accountId
                 case name
                 case accepted
+                case key
             }
         }
-        /// An action of a joint account its members are approving: `method` on `subject` (an app) with `args`, until `expiresAt`, and the members who approved it.
+        /// An action of a joint account its members are approving: `method` on `subject` (an app) with `args`, until `expiresAt`, and the members who approved it. `id` names it in `POST /joint-accounts/{account}/approve`; `release` is the one an upgrade moves the app to, `null` for a raw bundle and for any other action.
         ///
         /// - Remark: Generated from `#/components/schemas/JointAction`.
         public struct JointAction: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/JointAction/id`.
+            public var id: Swift.String
             /// - Remark: Generated from `#/components/schemas/JointAction/subject`.
             public var subject: Swift.String
             /// - Remark: Generated from `#/components/schemas/JointAction/method`.
@@ -10423,6 +10461,43 @@ public enum Components {
             ///
             /// - Remark: Generated from `#/components/schemas/JointAction/args`.
             public var args: OpenAPIRuntime.OpenAPIValueContainer
+            /// - Remark: Generated from `#/components/schemas/JointAction/release`.
+            public struct ReleasePayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/JointAction/release/package`.
+                public var package: Swift.String
+                /// - Remark: Generated from `#/components/schemas/JointAction/release/version`.
+                public var version: Swift.String
+                /// - Remark: Generated from `#/components/schemas/JointAction/release/service`.
+                public var service: Swift.String?
+                /// - Remark: Generated from `#/components/schemas/JointAction/release/compute`.
+                public var compute: Swift.Bool?
+                /// Creates a new `ReleasePayload`.
+                ///
+                /// - Parameters:
+                ///   - package:
+                ///   - version:
+                ///   - service:
+                ///   - compute:
+                public init(
+                    package: Swift.String,
+                    version: Swift.String,
+                    service: Swift.String? = nil,
+                    compute: Swift.Bool? = nil
+                ) {
+                    self.package = package
+                    self.version = version
+                    self.service = service
+                    self.compute = compute
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case package
+                    case version
+                    case service
+                    case compute
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/JointAction/release`.
+            public var release: Components.Schemas.JointAction.ReleasePayload?
             /// - Remark: Generated from `#/components/schemas/JointAction/expiresAt`.
             public var expiresAt: Swift.Int64
             /// - Remark: Generated from `#/components/schemas/JointAction/approvedBy`.
@@ -10430,30 +10505,69 @@ public enum Components {
             /// Creates a new `JointAction`.
             ///
             /// - Parameters:
+            ///   - id:
             ///   - subject:
             ///   - method:
             ///   - args: Free-form JSON: its shape is not this API's (see the description around it for whose it is).
+            ///   - release:
             ///   - expiresAt:
             ///   - approvedBy:
             public init(
+                id: Swift.String,
                 subject: Swift.String,
                 method: Swift.String,
                 args: OpenAPIRuntime.OpenAPIValueContainer,
+                release: Components.Schemas.JointAction.ReleasePayload? = nil,
                 expiresAt: Swift.Int64,
                 approvedBy: [Swift.String]
             ) {
+                self.id = id
                 self.subject = subject
                 self.method = method
                 self.args = args
+                self.release = release
                 self.expiresAt = expiresAt
                 self.approvedBy = approvedBy
             }
             public enum CodingKeys: String, CodingKey {
+                case id
                 case subject
                 case method
                 case args
+                case release
                 case expiresAt
                 case approvedBy
+            }
+        }
+        /// `POST /joint-accounts/{account}/approve`: who approved the action, how many more members must, and until when (Unix seconds).
+        ///
+        /// - Remark: Generated from `#/components/schemas/JointApprovals`.
+        public struct JointApprovals: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/JointApprovals/approvedBy`.
+            public var approvedBy: [Swift.String]
+            /// - Remark: Generated from `#/components/schemas/JointApprovals/needed`.
+            public var needed: Swift.Int64
+            /// - Remark: Generated from `#/components/schemas/JointApprovals/expiresAt`.
+            public var expiresAt: Swift.Int64
+            /// Creates a new `JointApprovals`.
+            ///
+            /// - Parameters:
+            ///   - approvedBy:
+            ///   - needed:
+            ///   - expiresAt:
+            public init(
+                approvedBy: [Swift.String],
+                needed: Swift.Int64,
+                expiresAt: Swift.Int64
+            ) {
+                self.approvedBy = approvedBy
+                self.needed = needed
+                self.expiresAt = expiresAt
+            }
+            public enum CodingKeys: String, CodingKey {
+                case approvedBy
+                case needed
+                case expiresAt
             }
         }
         /// `POST /joint-accounts`: the account made.
@@ -18894,6 +19008,155 @@ public enum Components {
                 ])
             }
         }
+        /// A signing key a joint account's member approves with, in place of their passkey, fixed once registered: `publicKey` is a P-256 or Ed25519 public key (PEM, or base64 of its DER), `proof` its signature (base64) of `calimero.joint-key-proof.v1`, a zero byte and the member's account id. A P-256 signature is ASN.1 DER over SHA-256, as a KMS and openssl make it.
+        ///
+        /// - Remark: Generated from `#/components/schemas/NewJointKey`.
+        public struct NewJointKey: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/NewJointKey/publicKey`.
+            public var publicKey: Swift.String
+            /// - Remark: Generated from `#/components/schemas/NewJointKey/proof`.
+            public var proof: Swift.String
+            /// Creates a new `NewJointKey`.
+            ///
+            /// - Parameters:
+            ///   - publicKey:
+            ///   - proof:
+            public init(
+                publicKey: Swift.String,
+                proof: Swift.String
+            ) {
+                self.publicKey = publicKey
+                self.proof = proof
+            }
+            public enum CodingKeys: String, CodingKey {
+                case publicKey
+                case proof
+            }
+        }
+        /// A statement a signing key signs: the key signs `calimero.joint-key.v1`, a zero byte and the statement's 32-byte challenge, `SHA-256("calimero.confirm.v1" | subject | 0 | method | 0 | SHA-256(args) | nonce)`, `nonce` decoded from base64url. `args` is JSON text: the action and when its approvals expire.
+        ///
+        /// - Remark: Generated from `#/components/schemas/JointStatement`.
+        public struct JointStatement: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/JointStatement/subject`.
+            public var subject: Swift.String
+            /// - Remark: Generated from `#/components/schemas/JointStatement/method`.
+            public var method: Swift.String
+            /// - Remark: Generated from `#/components/schemas/JointStatement/args`.
+            public var args: Swift.String
+            /// - Remark: Generated from `#/components/schemas/JointStatement/nonce`.
+            public var nonce: Swift.String
+            /// Creates a new `JointStatement`.
+            ///
+            /// - Parameters:
+            ///   - subject:
+            ///   - method:
+            ///   - args:
+            ///   - nonce:
+            public init(
+                subject: Swift.String,
+                method: Swift.String,
+                args: Swift.String,
+                nonce: Swift.String
+            ) {
+                self.subject = subject
+                self.method = method
+                self.args = args
+                self.nonce = nonce
+            }
+            public enum CodingKeys: String, CodingKey {
+                case subject
+                case method
+                case args
+                case nonce
+            }
+        }
+        /// The answer to a `409 JOINT_SIGNATURE_REQUIRED`: the statement it named and the registered key's signature of it, base64.
+        ///
+        /// - Remark: Generated from `#/components/schemas/JointSignature`.
+        public struct JointSignature: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/JointSignature/statement`.
+            public var statement: Components.Schemas.JointStatement
+            /// - Remark: Generated from `#/components/schemas/JointSignature/signature`.
+            public var signature: Swift.String
+            /// Creates a new `JointSignature`.
+            ///
+            /// - Parameters:
+            ///   - statement:
+            ///   - signature:
+            public init(
+                statement: Components.Schemas.JointStatement,
+                signature: Swift.String
+            ) {
+                self.statement = statement
+                self.signature = signature
+            }
+            public enum CodingKeys: String, CodingKey {
+                case statement
+                case signature
+            }
+        }
+        /// What an export carries: `confirm` after a `412`; for a joint account's, `jointAccount`, the member who receives it (`to`, the caller when left out) and `jointSignature` after a `409 JOINT_SIGNATURE_REQUIRED`.
+        ///
+        /// - Remark: Generated from `#/components/schemas/AppExport`.
+        public struct AppExport: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/AppExport/jointAccount`.
+            public var jointAccount: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/AppExport/to`.
+            public var to: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/AppExport/jointSignature`.
+            public var jointSignature: Components.Schemas.JointSignature?
+            /// - Remark: Generated from `#/components/schemas/AppExport/confirm`.
+            public var confirm: Components.Schemas.Confirm?
+            /// Creates a new `AppExport`.
+            ///
+            /// - Parameters:
+            ///   - jointAccount:
+            ///   - to:
+            ///   - jointSignature:
+            ///   - confirm:
+            public init(
+                jointAccount: Swift.String? = nil,
+                to: Swift.String? = nil,
+                jointSignature: Components.Schemas.JointSignature? = nil,
+                confirm: Components.Schemas.Confirm? = nil
+            ) {
+                self.jointAccount = jointAccount
+                self.to = to
+                self.jointSignature = jointSignature
+                self.confirm = confirm
+            }
+            public enum CodingKeys: String, CodingKey {
+                case jointAccount
+                case to
+                case jointSignature
+                case confirm
+            }
+            public init(from decoder: any Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.jointAccount = try container.decodeIfPresent(
+                    Swift.String.self,
+                    forKey: .jointAccount
+                )
+                self.to = try container.decodeIfPresent(
+                    Swift.String.self,
+                    forKey: .to
+                )
+                self.jointSignature = try container.decodeIfPresent(
+                    Components.Schemas.JointSignature.self,
+                    forKey: .jointSignature
+                )
+                self.confirm = try container.decodeIfPresent(
+                    Components.Schemas.Confirm.self,
+                    forKey: .confirm
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "jointAccount",
+                    "to",
+                    "jointSignature",
+                    "confirm"
+                ])
+            }
+        }
         /// The body of a step-up that names nothing else: none (or `{}`) at first, the passkey assertion after the `412`.
         ///
         /// - Remark: Generated from `#/components/schemas/ConfirmOnly`.
@@ -24295,7 +24558,7 @@ public enum Operations {
     }
     /// Export the whole app
     ///
-    /// The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`), and at most `maxExportStreamsPerNode` exports at once on a node, 32 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). An app of more than 200,000 files, 8 GiB of state or whose state takes over ten minutes to read is `413 TOO_LARGE`. The step-up is checked last, so a refusal above (`429`, or `503` from a node that does not host the app) leaves the passkey approval unused. No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, a run's logs and the files a run holds. A node that does not host the app answers `503`; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do.
+    /// The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`), and at most `maxExportStreamsPerNode` exports at once on a node, 32 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). An app of more than 200,000 files, 8 GiB of state or whose state takes over ten minutes to read is `413 TOO_LARGE`. The step-up is checked last, so a refusal above (`429`, or `503` from a node that does not host the app) leaves the passkey approval unused. No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, a run's logs and the files a run holds. A node that does not host the app answers `503`; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do. With `jointAccount`, a member exports for that joint account: the approval states who receives it (`to`, a member; the caller when left out), each member sends the same request naming the same `to` (`409 JOINT_APPROVALS_NEEDED` until enough did, and `needed: 0` for a member it is not for), and it streams once, to `to` alone: a stream cut short needs new approvals.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -24331,33 +24594,8 @@ public enum Operations {
             public var headers: Operations.ExportApp.Input.Headers
             /// - Remark: Generated from `#/paths/apps/{app}/export/POST/requestBody`.
             @frozen public enum Body: Sendable, Hashable {
-                /// - Remark: Generated from `#/paths/apps/{app}/export/POST/requestBody/json`.
-                public struct JsonPayload: Codable, Hashable, Sendable {
-                    /// - Remark: Generated from `#/paths/apps/{app}/export/POST/requestBody/json/confirm`.
-                    public var confirm: Components.Schemas.Confirm?
-                    /// Creates a new `JsonPayload`.
-                    ///
-                    /// - Parameters:
-                    ///   - confirm:
-                    public init(confirm: Components.Schemas.Confirm? = nil) {
-                        self.confirm = confirm
-                    }
-                    public enum CodingKeys: String, CodingKey {
-                        case confirm
-                    }
-                    public init(from decoder: any Decoder) throws {
-                        let container = try decoder.container(keyedBy: CodingKeys.self)
-                        self.confirm = try container.decodeIfPresent(
-                            Components.Schemas.Confirm.self,
-                            forKey: .confirm
-                        )
-                        try decoder.ensureNoAdditionalProperties(knownKeys: [
-                            "confirm"
-                        ])
-                    }
-                }
                 /// - Remark: Generated from `#/paths/apps/{app}/export/POST/requestBody/content/application\/json`.
-                case json(Operations.ExportApp.Input.Body.JsonPayload)
+                case json(Components.Schemas.AppExport)
             }
             public var body: Operations.ExportApp.Input.Body
             /// Creates a new `Input`.
@@ -24461,7 +24699,7 @@ public enum Operations {
     }
     /// An app's export log
     ///
-    /// Every export made through `POST /apps/{app}/export` and `POST /apps/{app}/export/{reference}` by the app's owner or an organization member, as core logged it before any byte left (the app cannot write or drop a row), the last 1,000 (a single-file row goes before a whole-export row), with `by` as `account:<id>`, `refs` the file's id or for a whole export the state's SHA-256 followed by the first files, and `bytes`; the egress log holds none of them. The app's owner or an admin of its organization.
+    /// Every export made through `POST /apps/{app}/export` and `POST /apps/{app}/export/{reference}` by the app's owner or an organization member, as core logged it before any byte left (the app cannot write or drop a row), the last 1,000 (a single-file row goes before a whole-export row), with `by` as `account:<id>`, `refs` the file's id or for a whole export the state's SHA-256 followed by the first files, and `bytes`; the egress log holds none of them. The app's owner or an admin of its organization, and every member of a joint account that is either.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend).
     ///
@@ -24616,9 +24854,9 @@ public enum Operations {
     }
     /// Export one file of the app
     ///
-    /// The owner and the organization's members, 30 a minute per account (shared with the whole-app export), held to the files routes' reach rules: a key scoped to methods without `__blob` is `403`. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app and one that may not leave are `404`. The stream stops when the caller stops being a member. A node streams at most `maxRefExportStreamsPerNode` single-file exports at once, 24 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`).
+    /// The owner and the organization's members, 30 a minute per account (shared with the whole-app export), held to the files routes' reach rules: a key scoped to methods without `__blob` is `403`. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app and one that may not leave are `404`. The stream stops when the caller stops being a member. A node streams at most `maxRefExportStreamsPerNode` single-file exports at once, 24 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). Where a joint account owns the organization, a member alone is `403`: its members export the file with `jointAccount`, as the whole app (`412`, or `409 JOINT_SIGNATURE_REQUIRED` with a signing key, then `409 JOINT_APPROVALS_NEEDED` until enough approved), to `to` alone, once.
     ///
-    /// **Who:** signed in (a session or an API key).
+    /// **Who:** signed in (a session or an API key). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
     /// - Remark: HTTP `POST /apps/{app}/export/{reference}`.
     /// - Remark: Generated from `#/paths//apps/{app}/export/{reference}/post(export_ref)`.
@@ -24657,17 +24895,26 @@ public enum Operations {
                 }
             }
             public var headers: Operations.ExportRef.Input.Headers
+            /// - Remark: Generated from `#/paths/apps/{app}/export/{reference}/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/export/{reference}/POST/requestBody/content/application\/json`.
+                case json(Components.Schemas.AppExport)
+            }
+            public var body: Operations.ExportRef.Input.Body?
             /// Creates a new `Input`.
             ///
             /// - Parameters:
             ///   - path:
             ///   - headers:
+            ///   - body:
             public init(
                 path: Operations.ExportRef.Input.Path,
-                headers: Operations.ExportRef.Input.Headers = .init()
+                headers: Operations.ExportRef.Input.Headers = .init(),
+                body: Operations.ExportRef.Input.Body? = nil
             ) {
                 self.path = path
                 self.headers = headers
+                self.body = body
             }
         }
         @frozen public enum Output: Sendable, Hashable {
@@ -29735,25 +29982,31 @@ public enum Operations {
                     public var confirm: Components.Schemas.Confirm?
                     /// - Remark: Generated from `#/paths/apps/{app}/transfer/POST/requestBody/json/jointAccount`.
                     public var jointAccount: Swift.String?
+                    /// - Remark: Generated from `#/paths/apps/{app}/transfer/POST/requestBody/json/jointSignature`.
+                    public var jointSignature: Components.Schemas.JointSignature?
                     /// Creates a new `JsonPayload`.
                     ///
                     /// - Parameters:
                     ///   - to:
                     ///   - confirm:
                     ///   - jointAccount:
+                    ///   - jointSignature:
                     public init(
                         to: Swift.String,
                         confirm: Components.Schemas.Confirm? = nil,
-                        jointAccount: Swift.String? = nil
+                        jointAccount: Swift.String? = nil,
+                        jointSignature: Components.Schemas.JointSignature? = nil
                     ) {
                         self.to = to
                         self.confirm = confirm
                         self.jointAccount = jointAccount
+                        self.jointSignature = jointSignature
                     }
                     public enum CodingKeys: String, CodingKey {
                         case to
                         case confirm
                         case jointAccount
+                        case jointSignature
                     }
                 }
                 /// - Remark: Generated from `#/paths/apps/{app}/transfer/POST/requestBody/content/application\/json`.
@@ -30301,6 +30554,8 @@ public enum Operations {
                     public var moveLineage: Swift.Bool?
                     /// - Remark: Generated from `#/paths/apps/{app}/upgrade/POST/requestBody/json/jointAccount`.
                     public var jointAccount: Swift.String?
+                    /// - Remark: Generated from `#/paths/apps/{app}/upgrade/POST/requestBody/json/jointSignature`.
+                    public var jointSignature: Components.Schemas.JointSignature?
                     /// Creates a new `JsonPayload`.
                     ///
                     /// - Parameters:
@@ -30312,6 +30567,7 @@ public enum Operations {
                     ///   - migrate:
                     ///   - moveLineage:
                     ///   - jointAccount:
+                    ///   - jointSignature:
                     public init(
                         bundle: Swift.String? = nil,
                         package: Swift.String? = nil,
@@ -30320,7 +30576,8 @@ public enum Operations {
                         confirm: Components.Schemas.Confirm? = nil,
                         migrate: Swift.String? = nil,
                         moveLineage: Swift.Bool? = nil,
-                        jointAccount: Swift.String? = nil
+                        jointAccount: Swift.String? = nil,
+                        jointSignature: Components.Schemas.JointSignature? = nil
                     ) {
                         self.bundle = bundle
                         self.package = package
@@ -30330,6 +30587,7 @@ public enum Operations {
                         self.migrate = migrate
                         self.moveLineage = moveLineage
                         self.jointAccount = jointAccount
+                        self.jointSignature = jointSignature
                     }
                     public enum CodingKeys: String, CodingKey {
                         case bundle
@@ -30340,6 +30598,7 @@ public enum Operations {
                         case migrate
                         case moveLineage
                         case jointAccount
+                        case jointSignature
                     }
                 }
                 /// - Remark: Generated from `#/paths/apps/{app}/upgrade/POST/requestBody/content/application\/json`.
@@ -40505,7 +40764,7 @@ public enum Operations {
     }
     /// Make a joint account
     ///
-    /// An account 2 to 10 accounts hold together (`members`, you among them), which acts only when `threshold` of them (all when left out, at least 2) approve the same action with their own passkeys. Nobody signs in to it, and its members and threshold never change. It holds and does nothing until every other member accepts it. `412` first. `400 REJECTED` where the operator upgrades the cluster's apps; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.3.
+    /// An account 2 to 10 accounts hold together (`members`, you among them), which acts only when `threshold` of them (all when left out, at least 2) approve the same action, each with their own passkey or signing key. Nobody signs in to it, and its members, their keys and its threshold never change. It holds and does nothing until every other member accepts it. `412` first. `400 REJECTED` where the operator upgrades the cluster's apps; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.3. `key` registers a signing key you approve with in place of your passkey, `400 BAD_JOINT_KEY` unless it is P-256 or Ed25519 and `proof` is its signature.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -40536,6 +40795,8 @@ public enum Operations {
                     public var members: [Swift.String]
                     /// - Remark: Generated from `#/paths/joint-accounts/POST/requestBody/json/threshold`.
                     public var threshold: Swift.Int64?
+                    /// - Remark: Generated from `#/paths/joint-accounts/POST/requestBody/json/key`.
+                    public var key: Components.Schemas.NewJointKey?
                     /// - Remark: Generated from `#/paths/joint-accounts/POST/requestBody/json/confirm`.
                     public var confirm: Components.Schemas.Confirm?
                     /// Creates a new `JsonPayload`.
@@ -40544,22 +40805,26 @@ public enum Operations {
                     ///   - name:
                     ///   - members:
                     ///   - threshold:
+                    ///   - key:
                     ///   - confirm:
                     public init(
                         name: Swift.String,
                         members: [Swift.String],
                         threshold: Swift.Int64? = nil,
+                        key: Components.Schemas.NewJointKey? = nil,
                         confirm: Components.Schemas.Confirm? = nil
                     ) {
                         self.name = name
                         self.members = members
                         self.threshold = threshold
+                        self.key = key
                         self.confirm = confirm
                     }
                     public enum CodingKeys: String, CodingKey {
                         case name
                         case members
                         case threshold
+                        case key
                         case confirm
                     }
                     public init(from decoder: any Decoder) throws {
@@ -40576,6 +40841,10 @@ public enum Operations {
                             Swift.Int64.self,
                             forKey: .threshold
                         )
+                        self.key = try container.decodeIfPresent(
+                            Components.Schemas.NewJointKey.self,
+                            forKey: .key
+                        )
                         self.confirm = try container.decodeIfPresent(
                             Components.Schemas.Confirm.self,
                             forKey: .confirm
@@ -40584,6 +40853,7 @@ public enum Operations {
                             "name",
                             "members",
                             "threshold",
+                            "key",
                             "confirm"
                         ])
                     }
@@ -40690,7 +40960,7 @@ public enum Operations {
     }
     /// Accept a joint account
     ///
-    /// As one of its members, with a passkey over its name, members and threshold (`412` first).
+    /// As one of its members, with a passkey over its name, members and threshold (`412` first), and over the signing key `key` registers, if any (as `POST /joint-accounts`).
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -40726,8 +40996,46 @@ public enum Operations {
             public var headers: Operations.JointAccept.Input.Headers
             /// - Remark: Generated from `#/paths/joint-accounts/{account}/accept/POST/requestBody`.
             @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/joint-accounts/{account}/accept/POST/requestBody/json`.
+                public struct JsonPayload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from `#/paths/joint-accounts/{account}/accept/POST/requestBody/json/key`.
+                    public var key: Components.Schemas.NewJointKey?
+                    /// - Remark: Generated from `#/paths/joint-accounts/{account}/accept/POST/requestBody/json/confirm`.
+                    public var confirm: Components.Schemas.Confirm?
+                    /// Creates a new `JsonPayload`.
+                    ///
+                    /// - Parameters:
+                    ///   - key:
+                    ///   - confirm:
+                    public init(
+                        key: Components.Schemas.NewJointKey? = nil,
+                        confirm: Components.Schemas.Confirm? = nil
+                    ) {
+                        self.key = key
+                        self.confirm = confirm
+                    }
+                    public enum CodingKeys: String, CodingKey {
+                        case key
+                        case confirm
+                    }
+                    public init(from decoder: any Decoder) throws {
+                        let container = try decoder.container(keyedBy: CodingKeys.self)
+                        self.key = try container.decodeIfPresent(
+                            Components.Schemas.NewJointKey.self,
+                            forKey: .key
+                        )
+                        self.confirm = try container.decodeIfPresent(
+                            Components.Schemas.Confirm.self,
+                            forKey: .confirm
+                        )
+                        try decoder.ensureNoAdditionalProperties(knownKeys: [
+                            "key",
+                            "confirm"
+                        ])
+                    }
+                }
                 /// - Remark: Generated from `#/paths/joint-accounts/{account}/accept/POST/requestBody/content/application\/json`.
-                case json(Components.Schemas.ConfirmOnly)
+                case json(Operations.JointAccept.Input.Body.JsonPayload)
             }
             public var body: Operations.JointAccept.Input.Body?
             /// Creates a new `Input`.
@@ -40786,6 +41094,196 @@ public enum Operations {
             /// - Throws: An error if `self` is not `.ok`.
             /// - SeeAlso: `.ok`.
             public var ok: Operations.JointAccept.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// Approve a waiting action
+    ///
+    /// As a member of the joint account, the action `GET /joint-accounts` lists with this `id`: with a passkey (`412` first), or with the member's signing key (`409 JOINT_SIGNATURE_REQUIRED` names the statement to sign; the retry carries `jointSignature`). It records the approval and carries nothing out: once `needed` is 0, the request that proposed the action goes through when a member sends it again. `404` when the action was done or expired.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `POST /joint-accounts/{account}/approve`.
+    /// - Remark: Generated from `#/paths//joint-accounts/{account}/approve/post(joint_approve)`.
+    public enum JointApprove {
+        public static let id: Swift.String = "joint_approve"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/joint-accounts/{account}/approve/POST/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/joint-accounts/{account}/approve/POST/path/account`.
+                public var account: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - account:
+                public init(account: Swift.String) {
+                    self.account = account
+                }
+            }
+            public var path: Operations.JointApprove.Input.Path
+            /// - Remark: Generated from `#/paths/joint-accounts/{account}/approve/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.JointApprove.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.JointApprove.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.JointApprove.Input.Headers
+            /// - Remark: Generated from `#/paths/joint-accounts/{account}/approve/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/joint-accounts/{account}/approve/POST/requestBody/json`.
+                public struct JsonPayload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from `#/paths/joint-accounts/{account}/approve/POST/requestBody/json/action`.
+                    public var action: Swift.String
+                    /// - Remark: Generated from `#/paths/joint-accounts/{account}/approve/POST/requestBody/json/jointSignature`.
+                    public var jointSignature: Components.Schemas.JointSignature?
+                    /// - Remark: Generated from `#/paths/joint-accounts/{account}/approve/POST/requestBody/json/confirm`.
+                    public var confirm: Components.Schemas.Confirm?
+                    /// Creates a new `JsonPayload`.
+                    ///
+                    /// - Parameters:
+                    ///   - action:
+                    ///   - jointSignature:
+                    ///   - confirm:
+                    public init(
+                        action: Swift.String,
+                        jointSignature: Components.Schemas.JointSignature? = nil,
+                        confirm: Components.Schemas.Confirm? = nil
+                    ) {
+                        self.action = action
+                        self.jointSignature = jointSignature
+                        self.confirm = confirm
+                    }
+                    public enum CodingKeys: String, CodingKey {
+                        case action
+                        case jointSignature
+                        case confirm
+                    }
+                    public init(from decoder: any Decoder) throws {
+                        let container = try decoder.container(keyedBy: CodingKeys.self)
+                        self.action = try container.decode(
+                            Swift.String.self,
+                            forKey: .action
+                        )
+                        self.jointSignature = try container.decodeIfPresent(
+                            Components.Schemas.JointSignature.self,
+                            forKey: .jointSignature
+                        )
+                        self.confirm = try container.decodeIfPresent(
+                            Components.Schemas.Confirm.self,
+                            forKey: .confirm
+                        )
+                        try decoder.ensureNoAdditionalProperties(knownKeys: [
+                            "action",
+                            "jointSignature",
+                            "confirm"
+                        ])
+                    }
+                }
+                /// - Remark: Generated from `#/paths/joint-accounts/{account}/approve/POST/requestBody/content/application\/json`.
+                case json(Operations.JointApprove.Input.Body.JsonPayload)
+            }
+            public var body: Operations.JointApprove.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.JointApprove.Input.Path,
+                headers: Operations.JointApprove.Input.Headers = .init(),
+                body: Operations.JointApprove.Input.Body
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/joint-accounts/{account}/approve/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/joint-accounts/{account}/approve/POST/responses/200/content/application\/json`.
+                    case json(Components.Schemas.JointApprovals)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.JointApprovals {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.JointApprove.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.JointApprove.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//joint-accounts/{account}/approve/post(joint_approve)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.JointApprove.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.JointApprove.Output.Ok {
                 get throws {
                     switch self {
                     case let .ok(response):

@@ -24,6 +24,7 @@
 package com.calimero.mero.api.models
 
 import com.calimero.mero.api.models.Confirm
+import com.calimero.mero.api.models.NewJointKey
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
@@ -35,6 +36,7 @@ import kotlinx.serialization.Contextual
  * @param name 
  * @param members 
  * @param threshold 
+ * @param key 
  * @param confirm 
  */
 @Serializable
@@ -49,6 +51,9 @@ data class JointCreateRequest (
 
     @SerialName(value = "threshold")
     val threshold: kotlin.Long? = null,
+
+    @SerialName(value = "key")
+    val key: NewJointKey? = null,
 
     @SerialName(value = "confirm")
     val confirm: Confirm? = null

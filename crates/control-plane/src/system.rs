@@ -6561,7 +6561,7 @@ impl SystemCmd {
             Self::SetUpgradePolicy { .. } => Area::Updates,
             Self::ApproveUpgrade { .. } => Area::Updates,
             Self::UndoUpgrade { .. } => Area::Updates,
-            Self::TransferApp { .. } => Area::Apps,
+            Self::TransferApp { .. } | Self::SpendJointExport { .. } => Area::Apps,
             Self::MoveApp { .. } => Area::Apps,
             Self::ReleaseApp { .. } => Area::Apps,
             Self::SetDelegation { .. } => Area::Apps,
@@ -6869,6 +6869,7 @@ impl SystemCmd {
             | Self::ApproveUpgrade { app_id, .. }
             | Self::UndoUpgrade { app_id, .. }
             | Self::TransferApp { app_id, .. }
+            | Self::SpendJointExport { app_id, .. }
             | Self::MoveApp { app_id, .. }
             | Self::DeleteApp { app_id, .. }
             | Self::SetReplicas { app_id, .. }
@@ -7810,6 +7811,9 @@ pub enum SystemCmd {
         actor: AccountId,
         at: u64,
         consent: Value,
+        /// The signing key `actor` approves with from then on, in place of their passkey.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<crate::types::NewJointKey>,
     },
     /// Member `actor` accepts joint account `account` (`account:<joint> /
     /// __accept_joint_account /` [`joint::accept_args`]).
@@ -7817,6 +7821,9 @@ pub enum SystemCmd {
         account: AccountId,
         actor: AccountId,
         consent: Value,
+        /// The signing key `actor` approves with from then on, in place of their passkey.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<crate::types::NewJointKey>,
     },
     /// Member `actor` approves `action` for joint account `account` until `expires_at`, judged
     /// at `at` (`account:<joint> / __approve_joint_action /` [`joint::approve_args`]). The first
@@ -7828,6 +7835,17 @@ pub enum SystemCmd {
         expires_at: u64,
         actor: AccountId,
         at: u64,
+        consent: Value,
+    },
+    /// Joint account `actor`'s approved export of `app_id` to its member `to`: the whole app, or
+    /// file `reference` (`<app> / __export` or `__export_ref /` [`joint::export_args`]). It
+    /// changes nothing but that its approvals are used; the node streams only once it applied.
+    SpendJointExport {
+        app_id: AppId,
+        to: AccountId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reference: Option<String>,
+        actor: AccountId,
         consent: Value,
     },
     /// Finish a recovery once its delay passed, judged at `at`: add the

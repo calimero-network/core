@@ -5,9 +5,13 @@ use super::*;
 use crate::proof::Statement;
 use crate::system::cluster_version::Feature;
 use crate::system::joint::{
-    accept_args, approve_args, create_args, JOINT_ACTION_TTL_SECS, JOINT_NOT_ACCEPTED,
+    accept_args, approve_args, create_args, export_args, JOINT_ACTION_TTL_SECS, JOINT_NOT_ACCEPTED,
 };
-use crate::types::{caps, Account, AccountId, JointAction, JointConsent, JointRule, Org};
+use crate::types::{
+    caps, Account, AccountId, JointAction, JointConsent, JointRule, NewJointKey, Org,
+};
+use calimero_identity::joint_key::{approval_message, proof_message};
+use calimero_identity::testing::JointSigner;
 
 const NOW: u64 = 1_000_000;
 const EXPIRES: u64 = NOW + JOINT_ACTION_TTL_SECS;
@@ -27,7 +31,7 @@ fn args_of(names: &[&str]) -> std::collections::BTreeSet<AccountId> {
 
 fn create(pk: &mut Soft, id: &str, members: &[&str], threshold: u32) -> SystemCmd {
     let members = args_of(members);
-    let args = create_args(id, "Alice & Bob", &members, threshold);
+    let args = create_args(id, "Alice & Bob", &members, threshold, None);
     SystemCmd::CreateJointAccount {
         account: id.into(),
         name: "Alice & Bob".into(),
@@ -36,6 +40,7 @@ fn create(pk: &mut Soft, id: &str, members: &[&str], threshold: u32) -> SystemCm
         actor: "alice".into(),
         at: NOW,
         consent: consent(pk, "account:alice", "__create_joint_account", &args),
+        key: None,
     }
 }
 
@@ -74,6 +79,10 @@ impl Room {
     }
 
     fn accept(&mut self) -> Result<Value, Rejection> {
+        self.accept_with(None)
+    }
+
+    fn accept_with(&mut self, key: Option<NewJointKey>) -> Result<Value, Rejection> {
         let rule = self
             .m
             .state
@@ -85,11 +94,13 @@ impl Room {
             .clone()
             .unwrap();
         let subject = format!("account:{}", self.id);
-        let args = accept_args("Alice & Bob", &rule);
+        let public = key.as_ref().map(|k| k.public_key.as_str());
+        let args = accept_args("Alice & Bob", &rule, public);
         self.m.run(SystemCmd::AcceptJointAccount {
             account: self.id.clone(),
             actor: "bob".into(),
             consent: consent(&mut self.bob, &subject, "__accept_joint_account", &args),
+            key,
         })
     }
 
@@ -288,7 +299,7 @@ fn nobody_goes_around_a_joint_owner() {
     ] {
         assert_eq!(
             r.m.run(cmd).unwrap_err(),
-            "a joint account upgrades and transfers apps, nothing else"
+            "a joint account upgrades, transfers and exports apps, nothing else"
         );
     }
     // Its members' approvals of anything else count for nothing.
@@ -468,13 +479,14 @@ fn a_joint_account_is_two_to_ten_people_who_each_sign_for_it() {
         .joint
         .clone()
         .unwrap();
-    let args = accept_args("Alice & Bob", &rule);
+    let args = accept_args("Alice & Bob", &rule, None);
     let subject = format!("account:{id}");
     let signed_by_alice = consent(&mut alice, &subject, "__accept_joint_account", &args);
     let accept = SystemCmd::AcceptJointAccount {
         account: id,
         actor: "bob".into(),
         consent: signed_by_alice,
+        key: None,
     };
     assert!(m.run(accept).is_err());
 }
@@ -536,6 +548,7 @@ fn no_policy_or_operator_moves_an_app_of_a_joint_account() {
             let rule = JointRule {
                 members: [("eve".to_owned(), true), ("pam".to_owned(), true)].into(),
                 threshold: 2,
+                keys: Default::default(),
             };
             let record = Account::joint("both".into(), "Eve & Pam".into(), NOW, rule);
             let _prev = m.state.accounts.records.insert("both".into(), record);
@@ -554,4 +567,159 @@ fn no_policy_or_operator_moves_an_app_of_a_joint_account() {
     assert_eq!(fixture(true).run(update()), Err(AUTO_UPDATE_REFUSED));
     let e = fixture(true).run_unproven(restore());
     assert_eq!(e, Err(JOINT_NOT_RESTORED));
+}
+
+/// Bob's key approves by its signature over the approval bob is asked for.
+fn key_approval(signer: &JointSigner, id: &str, action: &Statement) -> Value {
+    let args = approve_args(action, EXPIRES);
+    let statement = Statement::new(&format!("account:{id}"), "__approve_joint_action", &args);
+    let signature = signer.sign(&approval_message(&statement.challenge().unwrap()));
+    json!({ "statement": statement, "signature": signature })
+}
+
+fn new_key(signer: &JointSigner, account: &str) -> NewJointKey {
+    NewJointKey {
+        public_key: signer.public_key(),
+        proof: signer.sign(&proof_message(account)),
+    }
+}
+
+#[test]
+fn a_members_signing_key_approves_in_place_of_their_passkey() {
+    for signer in [JointSigner::p256(), JointSigner::ed25519()] {
+        let mut r = Room::made();
+        let mut unproven = new_key(&signer, "carol");
+        assert!(r.accept_with(Some(unproven.clone())).is_err(), "no proof");
+        unproven.public_key = "MCowBQYDK2VwAyEA".into();
+        assert!(r.accept_with(Some(unproven)).is_err(), "no key");
+        r.accept_with(Some(new_key(&signer, "bob"))).unwrap();
+        let other = JointSigner::ed25519();
+        let swapped = r.accept_with(Some(new_key(&other, "bob"))).unwrap_err();
+        assert!(swapped.to_string().contains("does not change"), "{swapped}");
+
+        let mut app = r.m.state.apps.records["app"].clone();
+        (app.app_id, app.org) = ("room".into(), "org".into());
+        let _prev = r.m.state.apps.records.insert("room".into(), app);
+        r.hand_org().unwrap();
+        r.hand_room().unwrap();
+
+        let id = r.id.clone();
+        let action = to_alice();
+        let a = r.approval("alice", &action);
+        let elsewhere = key_approval(&signer, "another", &action);
+        let mut altered = key_approval(&signer, &id, &action);
+        altered["statement"]["args"] = json!("{}");
+        for (what, b) in [
+            ("bob's passkey", r.approval("bob", &action)),
+            ("another key", key_approval(&other, &id, &action)),
+            ("another joint account", elsewhere),
+            ("another statement", altered),
+            ("alice's passkey", a.clone()),
+        ] {
+            let ready = Room::joint_consent(&action, &[("alice", a.clone()), ("bob", b)], NOW);
+            assert!(r.m.run(transfer("alice", &id, ready)).is_err(), "{what}");
+        }
+        let b = key_approval(&signer, &id, &action);
+        let approve = |consent: Value| SystemCmd::ApproveJointAction {
+            account: id.clone(),
+            action: action.clone(),
+            expires_at: EXPIRES,
+            actor: "bob".into(),
+            at: NOW,
+            consent,
+        };
+        let passkey = r.approval("bob", &action);
+        assert!(r.m.run(approve(passkey)).is_err(), "the passkey instead");
+        let _ok = r.m.run(approve(b.clone())).unwrap();
+        let ready = Room::joint_consent(&action, &[("alice", a), ("bob", b)], NOW);
+        let _ok = r.m.run(transfer("alice", &id, ready)).unwrap();
+    }
+}
+
+fn export(to: &str, reference: Option<&str>, actor: &str, consent: Value) -> SystemCmd {
+    SystemCmd::SpendJointExport {
+        app_id: "room".into(),
+        to: to.into(),
+        reference: reference.map(Into::into),
+        actor: actor.into(),
+        consent,
+    }
+}
+
+#[test]
+fn an_export_goes_once_to_the_member_its_approvals_name() {
+    let mut r = Room::owning();
+    let id = r.id.clone();
+    let ready = |r: &mut Room, to: &str, file: Option<&str>, method: &str| {
+        let action = Statement::new("room", method, &export_args(to, file));
+        let both = [
+            ("alice", r.approval("alice", &action)),
+            ("bob", r.approval("bob", &action)),
+        ];
+        Room::joint_consent(&action, &both, NOW)
+    };
+    let whole = ready(&mut r, "bob", None, "__export");
+    let file = ready(&mut r, "bob", Some("f1"), "__export_ref");
+    for (what, cmd) in [
+        ("to alice", export("alice", None, &id, whole.clone())),
+        ("one file", export("bob", Some("f1"), &id, whole.clone())),
+        ("the whole app", export("bob", None, &id, file.clone())),
+        ("another file", export("bob", Some("f2"), &id, file.clone())),
+        ("as alice", export("bob", None, "alice", whole.clone())),
+    ] {
+        assert!(r.m.run(cmd).is_err(), "{what}");
+    }
+    let own = consent(
+        &mut r.alice,
+        "room",
+        "__export",
+        &export_args("alice", None),
+    );
+    assert!(r.m.run(export("alice", None, "alice", own)).is_err());
+    let out = ready(&mut r, "carol", None, "__export");
+    let refused = r.m.run(export("carol", None, &id, out)).unwrap_err();
+    assert!(refused.to_string().contains("one of its members"));
+    for cmd in [
+        export("bob", None, &id, whole),
+        export("bob", Some("f1"), &id, file),
+    ] {
+        let _ok = r.m.run(cmd.clone()).unwrap();
+        assert_eq!(r.m.run(cmd).unwrap_err(), "that consent was used already");
+    }
+    let foreign = ready(&mut r, "bob", None, "__export");
+    r.m.state.apps.records.get_mut("room").unwrap().owner = "alice".into();
+    let _prev =
+        r.m.state
+            .orgs
+            .records
+            .get_mut("org")
+            .unwrap()
+            .members
+            .remove(&id);
+    assert!(
+        r.m.run(export("bob", None, &id, foreign)).is_err(),
+        "not its app"
+    );
+}
+
+#[test]
+fn exports_and_signing_keys_wait_for_every_node_to_know_them() {
+    let mut r = Room::owning();
+    let action = Statement::new("room", "__export", &export_args("bob", None));
+    let approve = SystemCmd::ApproveJointAction {
+        account: r.id.clone(),
+        action: action.clone(),
+        expires_at: EXPIRES,
+        actor: "alice".into(),
+        at: NOW,
+        consent: r.approval("alice", &action),
+    };
+    let mut keyed = create(&mut r.alice, &new_id(), &["alice", "bob"], 2);
+    if let SystemCmd::CreateJointAccount { key, .. } = &mut keyed {
+        *key = Some(new_key(&JointSigner::ed25519(), "alice"));
+    }
+    assert!(approve.features().contains(&Feature::JointExports));
+    assert!(keyed.features().contains(&Feature::JointKeys));
+    let spend = export("bob", None, "x", Value::Null);
+    assert_eq!(spend.features(), vec![Feature::JointExports]);
 }

@@ -1,9 +1,9 @@
 //! Joint accounts: an account several accounts hold together, which acts only when enough of
-//! them signed the same action with their own passkeys.
+//! them signed the same action, each with their own passkey or the signing key they registered.
 //!
 //! Its three commands belong to the accounts area (`super::accounts` sends them here). What a
-//! joint account does is an ordinary command (`UpgradeApp`, `TransferApp`) with the joint account
-//! as its actor and, as its consent, a [`JointConsent`]: the action and every member's own
+//! joint account does is a command (`UpgradeApp`, `TransferApp`, `SpendJointExport`) with it
+//! as the actor and, as its consent, a [`JointConsent`]: the action and every member's own
 //! consent to it. `Proofs::consent_of` sends it to `verify`, which judges it from the
 //! members' accounts alone, so an organization's tenant group needs no other record.
 //!
@@ -12,10 +12,17 @@
 #[allow(clippy::wildcard_imports, reason = "judges with `system.rs`'s items")]
 use super::*;
 use crate::proof::Statement;
-use crate::types::{JointAction, JointBook, JointConsent, JointRule};
+use crate::types::{JointAction, JointBook, JointConsent, JointRule, NewJointKey};
+use calimero_identity::joint_key;
 
 /// The methods a joint account may act with; any other consent of one is refused.
-pub const JOINT_METHODS: &[&str] = &["__upgrade", "__transfer"];
+pub const JOINT_METHODS: &[&str] = &["__upgrade", "__transfer", EXPORT_APP, EXPORT_FILE];
+/// Exporting an app whole, to one member.
+pub const EXPORT_APP: &str = "__export";
+/// Exporting one file of an app, to one member.
+pub const EXPORT_FILE: &str = "__export_ref";
+/// The methods of [`JOINT_METHODS`] that need `Feature::JointExports`.
+pub(super) const JOINT_EXPORTS: &[&str] = &[EXPORT_APP, EXPORT_FILE];
 /// Fewest and most members of a joint account; the fewest is also the lowest threshold.
 const MEMBERS: std::ops::RangeInclusive<usize> = 2..=10;
 /// How long members have to approve an action, from the first approval.
@@ -55,7 +62,8 @@ const JOINT_IN_JOINT: Rejection = Rejection::new(
 );
 /// A refusal: a member has not accepted yet, so the joint account can hold or do nothing.
 pub const JOINT_NOT_ACCEPTED: &str = "every member must accept the joint account first";
-const NOT_A_JOINT_METHOD: &str = "a joint account upgrades and transfers apps, nothing else";
+const NOT_A_JOINT_METHOD: &str =
+    "a joint account upgrades, transfers and exports apps, nothing else";
 const BAD_ACTION: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "a malformed joint action, or one that expires too late",
@@ -85,17 +93,61 @@ pub(super) const JOINT_NOT_RESTORED: Rejection = Rejection::new(
     "the operator does not restore the apps of an organization a joint account owns",
 );
 
+const BAD_JOINT_KEY: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "not a P-256 or Ed25519 public key with its own signature naming this member",
+);
+const JOINT_KEY_FIXED: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "a member registers a signing key when accepting, and does not change it",
+);
+const EXPORTS_ITS_OWN: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "a joint account exports only the apps it owns or whose organization it owns",
+);
+const EXPORTS_TO_A_MEMBER: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "a joint account exports only to one of its members",
+);
+
+/// `args` naming the signing key a member registers with them, if any.
+fn with_key(mut args: Value, key: Option<&str>) -> Value {
+    if let Some(key) = key {
+        args["key"] = json!(key);
+    }
+    args
+}
+
 /// What the creator signs (`account:<creator> / __create_joint_account`).
 #[must_use]
-pub fn create_args(id: &str, name: &str, members: &BTreeSet<AccountId>, threshold: u32) -> Value {
-    json!({ "accountId": id, "name": name, "members": members, "threshold": threshold })
+pub fn create_args(
+    id: &str,
+    name: &str,
+    members: &BTreeSet<AccountId>,
+    threshold: u32,
+    key: Option<&str>,
+) -> Value {
+    let args = json!({ "accountId": id, "name": name, "members": members, "threshold": threshold });
+    with_key(args, key)
 }
 
 /// What each other member signs (`account:<joint> / __accept_joint_account`): all of it, so a
 /// member accepts these members and this threshold.
 #[must_use]
-pub fn accept_args(name: &str, rule: &JointRule) -> Value {
-    json!({ "name": name, "members": rule.members.keys().collect::<Vec<_>>(), "threshold": rule.threshold })
+pub fn accept_args(name: &str, rule: &JointRule, key: Option<&str>) -> Value {
+    let members: Vec<_> = rule.members.keys().collect();
+    let args = json!({ "name": name, "members": members, "threshold": rule.threshold });
+    with_key(args, key)
+}
+
+/// What members approve for an export (`<app> / __export` or `__export_ref`): who receives it,
+/// and the file (hex id) unless it is the whole app.
+#[must_use]
+pub fn export_args(to: &str, reference: Option<&str>) -> Value {
+    match reference {
+        Some(file) => json!({ "to": to, "ref": file }),
+        None => json!({ "to": to }),
+    }
 }
 
 /// What a member signs to approve an action (`account:<joint> / __approve_joint_action`): never
@@ -122,18 +174,20 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             threshold,
             actor,
             consent,
+            key,
             ..
         } => {
-            let stated = create_args(account, name, members, *threshold);
+            let stated = create_args(account, name, members, *threshold, public(key.as_ref()));
             signed(actor, consent, actor, "__create_joint_account", stated)
         }
         SystemCmd::AcceptJointAccount {
             account,
             actor,
             consent,
+            key,
         } => {
             let (name, rule) = joint_of(proofs.s, account)?;
-            let stated = accept_args(&name, &rule);
+            let stated = accept_args(&name, &rule, public(key.as_ref()));
             signed(actor, consent, account, "__accept_joint_account", stated)
         }
         SystemCmd::ApproveJointAction {
@@ -145,11 +199,77 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             ..
         } => {
             let stated = approve_args(action, *expires_at);
-            signed(actor, consent, account, "__approve_joint_action", stated)
+            let (_, rule) = joint_of(proofs.s, account)?;
+            let (statement, used) =
+                proofs.fresh(proofs.s.joint_approval(&rule, actor, consent)?)?;
+            let subject = format!("account:{account}");
+            proofs.states(&statement, &subject, "__approve_joint_action", &|a| {
+                *a == stated
+            })?;
+            Ok(Some(used))
         }
         // SAFETY: `accounts::authorize` sends only the three commands above.
         _ => unreachable!("not a joint account's command"),
     }
+}
+
+/// Judge an export's approvals, as `apps::authorize` does the other commands of an app.
+pub(super) fn authorize_export(
+    proofs: &Proofs<'_>,
+    cmd: &SystemCmd,
+) -> Result<Option<String>, Rejection> {
+    let SystemCmd::SpendJointExport {
+        app_id,
+        to,
+        reference,
+        actor,
+        consent,
+    } = cmd
+    else {
+        // SAFETY: `apps::authorize` sends only this command.
+        unreachable!("not an export")
+    };
+    if !proofs.s.is_joint(actor) {
+        return Err(NOT_JOINT);
+    }
+    let (statement, used) = proofs.fresh(proofs.consent_of(actor, consent)?)?;
+    let method = reference.as_ref().map_or(EXPORT_APP, |_| EXPORT_FILE);
+    let stated = export_args(to, reference.as_deref());
+    proofs.states(&statement, app_id, method, &|a| *a == stated)?;
+    Ok(Some(used))
+}
+
+/// Let `actor`, which owns `app_id`'s organization, export to its member `to`.
+pub(super) fn export(
+    state: &SystemState,
+    app_id: &str,
+    to: &str,
+    actor: &str,
+) -> Result<Value, Rejection> {
+    let (_, rule) = joint_of(state, actor)?;
+    if !rule.members.contains_key(to) {
+        return Err(EXPORTS_TO_A_MEMBER);
+    }
+    let app = state.apps.records.get(app_id).ok_or(NO_SUCH_APP)?;
+    if !state.manages_app(app, actor, state.orgs.records.get(&app.org)) {
+        return Err(EXPORTS_ITS_OWN);
+    }
+    Ok(Value::Null)
+}
+
+fn public(key: Option<&NewJointKey>) -> Option<&str> {
+    key.map(|k| k.public_key.as_str())
+}
+
+/// The public key `actor` registers, once it showed that it signs.
+fn registered(key: NewJointKey, actor: &str) -> Result<String, Rejection> {
+    let NewJointKey { public_key, proof } = key;
+    if joint_key::canonical(&public_key).as_ref() != Ok(&public_key)
+        || joint_key::verify(&public_key, &joint_key::proof_message(actor), &proof).is_err()
+    {
+        return Err(BAD_JOINT_KEY);
+    }
+    Ok(public_key)
 }
 
 /// Apply a joint account's own command, its proof already judged.
@@ -162,9 +282,27 @@ pub(super) fn apply(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Re
             threshold,
             actor,
             at,
+            key,
             ..
-        } => create(state, account, name, &members, threshold, (actor, at)),
-        SystemCmd::AcceptJointAccount { account, actor, .. } => accept(state, &account, &actor),
+        } => {
+            let key = key.map(|k| registered(k, &actor)).transpose()?;
+            create(
+                state,
+                account,
+                name,
+                (&members, threshold, key),
+                (actor, at),
+            )
+        }
+        SystemCmd::AcceptJointAccount {
+            account,
+            actor,
+            key,
+            ..
+        } => {
+            let key = key.map(|k| registered(k, &actor)).transpose()?;
+            accept(state, &account, &actor, key)
+        }
         SystemCmd::ApproveJointAction {
             account,
             action,
@@ -189,8 +327,7 @@ fn create(
     state: &mut SystemState,
     id: AccountId,
     name: String,
-    members: &BTreeSet<AccountId>,
-    threshold: u32,
+    (members, threshold, key): (&BTreeSet<AccountId>, u32, Option<String>),
     (actor, at): (AccountId, u64),
 ) -> Result<Value, Rejection> {
     if state.governance().app_upgrades == Authority::Operator {
@@ -229,6 +366,7 @@ fn create(
     let rule = JointRule {
         members: members.iter().map(|m| (m.clone(), *m == actor)).collect(),
         threshold,
+        keys: key.map(|k| (actor.clone(), k)).into_iter().collect(),
     };
     let record = Account::joint(id.clone(), name, at, rule);
     let _prev = state.accounts.records.insert(id.clone(), record);
@@ -241,11 +379,24 @@ fn create(
     Ok(json!({ "accountId": id }))
 }
 
-fn accept(state: &mut SystemState, account: &str, actor: &str) -> Result<Value, Rejection> {
+fn accept(
+    state: &mut SystemState,
+    account: &str,
+    actor: &str,
+    key: Option<String>,
+) -> Result<Value, Rejection> {
     let mut record = state.accounts.records.get_mut(account).ok_or(NOT_JOINT)?;
     let rule = record.joint.as_mut().ok_or(NOT_JOINT)?;
     // A stranger learns nothing of it.
-    *rule.members.get_mut(actor).ok_or(NOT_JOINT)? = true;
+    let accepted = rule.members.get_mut(actor).ok_or(NOT_JOINT)?;
+    // Else a passkey could replace the key that stands in its place.
+    if *accepted && key.is_some() && rule.keys.get(actor) != key.as_ref() {
+        return Err(JOINT_KEY_FIXED);
+    }
+    *accepted = true;
+    if let Some(key) = key {
+        let _prev = rule.keys.insert(actor.to_owned(), key);
+    }
     Ok(Value::Null)
 }
 
@@ -277,7 +428,7 @@ fn approve(
     {
         return Err(BAD_ACTION);
     }
-    let consent: crate::proof::Consent =
+    let consent: crate::types::JointApproval =
         serde_json::from_value(consent.clone()).map_err(|_| BAD_ACTION)?;
     let mut actions = state
         .accounts
@@ -314,7 +465,8 @@ fn approve(
 }
 
 /// Judge what a joint account `actor` carries as its consent: at least the threshold of its
-/// members approved exactly this action, each under a passkey they hold now, before it expired.
+/// members approved exactly this action, each under a passkey they hold now or their signing
+/// key, before it expired.
 /// Answers the action's statement, as `verify_consent` answers a person's.
 pub(super) fn verify(
     s: &SystemState,
@@ -444,8 +596,23 @@ impl SystemState {
             .is_some_and(|(owner, _)| self.is_joint(owner))
     }
 
+    /// Check `consent` is `member`'s own under `rule`: by the signing key they registered, else
+    /// by a passkey they hold. Answers its statement and what marks it used.
+    fn joint_approval(
+        &self,
+        rule: &JointRule,
+        member: &str,
+        consent: &Value,
+    ) -> Result<(Statement, String), &'static str> {
+        if let Some(key) = rule.keys.get(member) {
+            return crate::proof::verify_key_consent(consent, key);
+        }
+        let record = self.accounts.records.get(member).ok_or("unknown account")?;
+        crate::proof::verify_consent(consent, &record.passkeys)
+    }
+
     /// The members of joint account `account` whose approval of `action` counts now: signed by
-    /// a passkey they still hold, over exactly this action and expiry.
+    /// a passkey they still hold or their signing key, over exactly this action and expiry.
     #[must_use]
     pub fn joint_approvers(
         &self,
@@ -455,18 +622,16 @@ impl SystemState {
     ) -> BTreeSet<AccountId> {
         let subject = format!("account:{account}");
         let stated = approve_args(&action.statement, action.expires_at);
-        let approved = |member: &str, consent: &crate::proof::Consent| {
-            let (Some(record), Ok(consent)) = (
-                self.accounts.records.get(member),
-                serde_json::to_value(consent),
-            ) else {
+        let approved = |member: &str, consent: &crate::types::JointApproval| {
+            let Ok(consent) = serde_json::to_value(consent) else {
                 return false;
             };
-            crate::proof::verify_consent(&consent, &record.passkeys).is_ok_and(|(st, _)| {
-                st.subject == subject
-                    && st.method == "__approve_joint_action"
-                    && st.args() == stated
-            })
+            self.joint_approval(rule, member, &consent)
+                .is_ok_and(|(st, _)| {
+                    st.subject == subject
+                        && st.method == "__approve_joint_action"
+                        && st.args() == stated
+                })
         };
         action
             .approvals

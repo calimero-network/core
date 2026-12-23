@@ -24,6 +24,7 @@
 package com.calimero.mero.api.models
 
 import com.calimero.mero.api.models.Confirm
+import com.calimero.mero.api.models.JointSignature
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
@@ -35,6 +36,7 @@ import kotlinx.serialization.Contextual
  * @param to 
  * @param confirm 
  * @param jointAccount 
+ * @param jointSignature 
  */
 @Serializable
 
@@ -47,7 +49,10 @@ data class AppTransferRequest (
     val confirm: Confirm? = null,
 
     @SerialName(value = "jointAccount")
-    val jointAccount: kotlin.String? = null
+    val jointAccount: kotlin.String? = null,
+
+    @SerialName(value = "jointSignature")
+    val jointSignature: JointSignature? = null
 
 ) {
 

@@ -33,6 +33,7 @@ API and the SDKs (v1's names, retired, are listed under
 | `org` | organizations (v1's namespaces) |
 | `team` | an organization's teams (v1's groups) |
 | `account` | the signed-in account; each passkey is one of its devices |
+| `joint` | accounts several accounts hold together, which act when enough members approve |
 | `local` | a development cluster on this machine, and the build loop around it |
 | `cloud` | Calimero Cloud (organizations, clusters), and a cluster's compute |
 | `deployment` | a developer's deployments: the releases offered to other organizations |
@@ -403,6 +404,47 @@ The signed-in account.
 | `account api-key revoke KEY_ID [--dev-passkey FILE]` | `DELETE /auth/apikeys/{key}` | Revoke one, approved with a passkey. |
 | `account approve-release VERSION [--dev-passkey FILE]` | `POST /orgs/{org}/releases` | Approve a mero-tee release to hold the account's own instances (its only organization's). |
 | `account outbound --package P [--prefix URL]... [--replace] [--dev-passkey FILE]` | `POST /orgs/{org}/outbound` | Approve outbound prefixes for the account's own instances (its only organization's). |
+
+## joint
+
+An account that several accounts hold together and that acts only when enough of
+its members approve ([Joint accounts](/protocol/identities/#joint-accounts)).
+Every command takes the joint account's id (`joint list` shows yours).
+
+| Command | Route | Meaning |
+| --- | --- | --- |
+| `joint list` (`ls`) | `GET /joint-accounts` | Yours: members, who accepted, and the actions waiting on them, each with its `id`. |
+| `joint create NAME --member ACCOUNT... [--threshold N] [--key FILE]` | `POST /joint-accounts` | Make one with other accounts; you are a member yourself. `--threshold` defaults to all. |
+| `joint accept ACCOUNT [--key FILE]` | `POST /joint-accounts/{account}/accept` | Accept one you are a member of. |
+| `joint approve ACCOUNT [ACTION]` | `POST /joint-accounts/{account}/approve` | Approve a waiting action, the only one when `ACTION` is left out. |
+| `joint upgrade ACCOUNT INSTANCE --version V` | `POST /apps/{app}/upgrade` | Upgrade an instance it owns. |
+| `joint transfer ACCOUNT INSTANCE --to TO` | `POST /apps/{app}/transfer` | Hand an instance it owns to another account. |
+| `joint export ACCOUNT INSTANCE [--to MEMBER] [--ref ID] --out PATH [--allow-incomplete]` | `POST /apps/{app}/export`, `/export/{ref}` | Export an instance, or one file of it, to one member (`--to`, you when left out). Only that member's run writes `PATH`, once. |
+
+`upgrade`, `transfer` and `export` record your approval and print `{ "done": false,
+approvedBy, needed, expiresAt }` until enough members ran the same command or
+approved it; the run after that does it. Each command but `list` takes how you approve:
+
+- `--dev-passkey FILE`: a passkey file, on a development cluster. With a real
+  passkey, approve on the node's own page instead (`/account`).
+- `--signer COMMAND`: your [signing key](/protocol/identities/#signing-keys). The
+  shell command gets the message on stdin and prints its base64 signature;
+  `meroctl` first checks that the message is an approval for the account and
+  instance you named and prints the action on stderr. For AWS KMS (P-256):
+
+```bash
+cat > sign.sh <<'SH'
+cat > /tmp/message && aws kms sign --key-id alias/clean-room --message-type RAW \
+  --message fileb:///tmp/message --signing-algorithm ECDSA_SHA_256 \
+  --query Signature --output text
+SH
+aws kms get-public-key --key-id alias/clean-room --query PublicKey --output text > key.b64
+meroctl joint accept ACCOUNT --key key.b64 --signer 'sh sign.sh'
+```
+
+`--key FILE` registers the public key (PEM, or base64 of its DER) while making or
+accepting the account, with `--signer` showing that it signs; the step itself is
+approved with your passkey. From then on only that key approves for you.
 
 ## deployment
 

@@ -43,13 +43,18 @@ async fn a_step_up_route_is_answered_with_the_passkey_given() {
 async fn a_step_up_route_that_answers_a_stream_is_answered_with_the_passkey_given() {
     let mut w = crate::common::egress::open(false).await;
 
-    let refused = w.alice.apps().export_app(&w.app, None).await.unwrap_err();
+    let refused = w
+        .alice
+        .apps()
+        .export_app(&w.app, None, None, None, None)
+        .await
+        .unwrap_err();
     assert_eq!(refused.code(), Some("CONFIRM_REQUIRED"), "{refused:?}");
 
     let bytes = w
         .alice
         .apps()
-        .export_app(&w.app, Some(&mut w.alice_pk))
+        .export_app(&w.app, None, None, None, Some(&mut w.alice_pk))
         .await
         .unwrap();
     let (mut reader, mut plain) = (StreamReader::new(), Vec::new());

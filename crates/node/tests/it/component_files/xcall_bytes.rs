@@ -10,6 +10,8 @@ use crate::component_cluster::{mpk_bound, mpk_bound_for};
 use crate::harness::poll::{eventually, found, until, EVENTUALLY};
 use calimero_client::transport::Request;
 use calimero_client::types::TeamJoin;
+use calimero_identity::joint_key::proof_message;
+use calimero_identity::testing::JointSigner;
 use calimero_node::component::xcall::{XcallFrom, UNRESOLVED_REF};
 use calimero_node::component::CallBody;
 use reqwest::Method;
@@ -2088,4 +2090,158 @@ async fn a_room_a_joint_account_owns_is_opened_and_upgraded_by_no_company_alone(
         let back = post(&dave, &mut dave_pk, &transfer, to_joint.clone()).await;
         let _ok = back.unwrap();
     }
+}
+
+/// A member's signing key, held where a KMS would hold it, and the actions it was shown.
+struct Kms {
+    key: JointSigner,
+    shown: Vec<Value>,
+}
+
+impl calimero_client::KeySigner for Kms {
+    fn sign(&mut self, message: &[u8], action: &Value) -> eyre::Result<String> {
+        self.shown.push(action.clone());
+        Ok(self.key.sign(message))
+    }
+}
+
+fn approver(kms: &mut Kms) -> calimero_client::Approver<'_> {
+    calimero_client::Approver {
+        passkey: None,
+        signer: Some(kms),
+    }
+}
+
+/// What a clean room's joint account exports leaves only to the member every approval names, and
+/// once: the host approves with a passkey, the other company with a key it keeps in a KMS, and
+/// neither takes a file or the room out alone
+/// ([Exporting](https://calimero-network.github.io/core/protocol/identities/#joint-exports)).
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_joint_account_exports_once_to_the_member_its_members_name() {
+    let w = world(false, false).await;
+    let mut host_pk = w.alice_pk.lock().await;
+    let (dave, mut dave_pk) = signed_up(&w.c, 2, "dave").await;
+    join(&w.alice, &mut host_pk, &w.org, "member", &dave).await;
+    let _s = dave.sign_in(&mut dave_pk).await;
+    let host_id = id_of(&wire(w.alice.auth().me().await.unwrap())["accountId"]);
+    let dave_id = id_of(&wire(dave.auth().me().await.unwrap())["accountId"]);
+    let made = typed(json!({
+        "name": "room", "org": w.org, "package": THIRD_PACKAGE, "version": "0.1.0",
+    }));
+    let room = id_of(&wire(w.alice.apps().create(made).await.unwrap())["appId"]);
+    let put = dave
+        .call_with_body(&room, "putBody", &json!({}), None, stream(LEN, 31))
+        .await
+        .unwrap();
+    let file = id_of(&put.result);
+    w.until_held(&room, &file).await;
+
+    let both = json!({ "name": "A & B", "members": [host_id, dave_id] });
+    let joint = post(&w.alice, &mut host_pk, "joint-accounts", both).await;
+    let joint = id_of(&joint.unwrap()["accountId"]);
+    let mut kms = Kms {
+        key: JointSigner::p256(),
+        shown: Vec::new(),
+    };
+    let accept = format!("joint-accounts/{joint}/accept");
+    let public = kms.key.public_key();
+    let key = |proof: &str| json!({ "key": { "publicKey": public, "proof": proof } });
+    let e = post(&dave, &mut dave_pk, &accept, key("AAAA")).await;
+    assert_eq!(e.unwrap_err().code(), Some("BAD_JOINT_KEY"));
+    let proof = kms.key.sign(&proof_message(&dave_id));
+    let _ok = (post(&dave, &mut dave_pk, &accept, key(&proof)).await).unwrap();
+    let members = format!("orgs/{}/members", w.org);
+    let owns = json!({ "account": joint, "role": "owner" });
+    let _ok = (post(&w.alice, &mut host_pk, &members, owns).await).unwrap();
+    let transfer = format!("apps/{room}/transfer");
+    let to_joint = json!({ "to": joint });
+    let _ok = (post(&w.alice, &mut host_pk, &transfer, to_joint).await).unwrap();
+
+    // Alone, neither a file nor the room.
+    for who in [&w.alice, &dave] {
+        let mut out = Vec::new();
+        let e = who.export_ref(&room, &file, &mut out).await.unwrap_err();
+        assert_eq!((e.code(), out.len()), (Some("FORBIDDEN"), 0), "{e}");
+    }
+
+    let whole = format!("apps/{room}/export");
+    let to_dave = json!({ "jointAccount": joint, "to": dave_id });
+    let e = post(&w.alice, &mut host_pk, &whole, to_dave.clone()).await;
+    let e = e.unwrap_err();
+    assert_eq!(e.code(), Some("JOINT_APPROVALS_NEEDED"), "{e}");
+    // The other company's passkey is not its approval, only its key's signature is.
+    let e = post(&dave, &mut dave_pk, &whole, to_dave.clone()).await;
+    assert_eq!(e.unwrap_err().code(), Some("JOINT_SIGNATURE_REQUIRED"));
+    let listed = wire(dave.auth().joint_list().await.unwrap());
+    let action = &listed["items"][0]["actions"][0];
+    assert_eq!(action["args"], json!({ "to": dave_id }), "{listed}");
+    let id = id_of(&action["id"]);
+    let approved = dave.joint_approve(&joint, &id, approver(&mut kms)).await;
+    assert_eq!(approved.unwrap().needed, 0);
+    assert_eq!(kms.shown[0]["method"], json!("__export"));
+    // Approved, but it is dave's to receive.
+    let e = post(&w.alice, &mut host_pk, &whole, to_dave.clone()).await;
+    let e = e.unwrap_err();
+    assert_eq!(e.code(), Some("JOINT_APPROVALS_NEEDED"), "{e}");
+    assert_eq!(e.details().unwrap()["needed"], json!(0), "{e}");
+
+    let export = calimero_client::JointExport {
+        account: &joint,
+        to: None,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let done = dave.export_app_jointly(&room, dir.path(), export, approver(&mut kms));
+    let done = done.await.unwrap();
+    let calimero_client::Joint::Done(manifest) = done else {
+        panic!("still waiting: {done:?}")
+    };
+    assert!(manifest.refs.iter().any(|r| r.id == file), "{manifest:?}");
+    // Those approvals are used: the next one starts over.
+    let dir = tempfile::tempdir().unwrap();
+    let again = dave.export_app_jointly(&room, dir.path(), export, approver(&mut kms));
+    let calimero_client::Joint::Waiting(w1) = again.await.unwrap() else {
+        panic!("exported twice on one approval")
+    };
+    assert_eq!((w1.approved_by.len(), w1.needed), (1, 1));
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+
+    // One file, the same way, to the host.
+    let to_host = json!({ "jointAccount": joint, "to": host_id });
+    let one = format!("{whole}/{file}");
+    let e = post(&w.alice, &mut host_pk, &one, to_host).await;
+    assert_eq!(e.unwrap_err().code(), Some("JOINT_APPROVALS_NEEDED"));
+    let export = calimero_client::JointExport {
+        account: &joint,
+        to: Some(&host_id),
+    };
+    let mut out = Vec::new();
+    let sent = dave.export_ref_jointly(&room, &file, &mut out, export, approver(&mut kms));
+    let sent = sent.await.unwrap();
+    assert!(matches!(sent, calimero_client::Joint::Waiting(w) if w.needed == 0));
+    assert!(out.is_empty(), "it is the host's to receive");
+    let nothing = calimero_client::Approver::default();
+    let sent = w
+        .alice
+        .export_ref_jointly(&room, &file, &mut out, export, nothing);
+    assert!(matches!(
+        sent.await.unwrap(),
+        calimero_client::Joint::Done(_)
+    ));
+    assert_eq!(out.len() as u64, LEN as u64);
+
+    // Each member reads who took what.
+    for who in [&w.alice, &dave] {
+        let log = Request::new(Method::GET, format!("{whole}/log"));
+        let log = who.transport().json(log).await.unwrap();
+        let by: Vec<_> = log["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| &r["by"])
+            .collect();
+        let took = |id: &str| by.contains(&&json!(format!("account:{id}")));
+        assert!(by.len() == 2 && took(&dave_id) && took(&host_id), "{log}");
+    }
+    let log = Request::new(Method::GET, format!("{whole}/log"));
+    assert!(w.bob.transport().json(log).await.is_err(), "a stranger's");
 }

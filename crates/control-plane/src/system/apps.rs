@@ -357,6 +357,7 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             proofs.states(&statement, app_id, "__transfer", &|a| a["to"] == json!(to))?;
             Ok(Some(used))
         }
+        SystemCmd::SpendJointExport { .. } => joint::authorize_export(proofs, cmd),
         SystemCmd::MoveApp {
             app_id,
             to_org,
@@ -784,6 +785,9 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             org,
             ..
         } => transfer_app(state, app_id, to, actor, org.map(|o| *o)),
+        SystemCmd::SpendJointExport {
+            app_id, to, actor, ..
+        } => joint::export(state, &app_id, &to, &actor),
         SystemCmd::MoveApp {
             app_id,
             to_org,

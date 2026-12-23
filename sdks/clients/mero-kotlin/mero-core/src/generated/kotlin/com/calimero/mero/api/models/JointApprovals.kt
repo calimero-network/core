@@ -23,23 +23,30 @@
 
 package com.calimero.mero.api.models
 
-import com.calimero.mero.api.models.Confirm
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * 
+ * `POST /joint-accounts/{account}/approve`: who approved the action, how many more members must, and until when (Unix seconds).
  *
- * @param confirm 
+ * @param approvedBy 
+ * @param needed 
+ * @param expiresAt 
  */
 @Serializable
 
-data class ExportAppRequest (
+data class JointApprovals (
 
-    @SerialName(value = "confirm")
-    val confirm: Confirm? = null
+    @SerialName(value = "approvedBy")
+    val approvedBy: kotlin.collections.List<kotlin.String>,
+
+    @SerialName(value = "needed")
+    val needed: kotlin.Long,
+
+    @SerialName(value = "expiresAt")
+    val expiresAt: kotlin.Long
 
 ) {
 

@@ -275,8 +275,19 @@ impl Apps<'_> {
     /// `POST /apps/{app}/export` (`export_app`). Who: an account holder (a passkey session not bound to an app's frontend).
     ///
     /// Step-up: answers `412 CONFIRM_REQUIRED` first; `passkey` answers it (user verification `required`), without one the refusal is returned.
-    pub async fn export_app(self, app: &str, passkey: Option<&mut dyn Passkey>) -> Result<Vec<u8>> {
-        let body = Value::Object(Map::new());
+    pub async fn export_app(
+        self,
+        app: &str,
+        joint_account: Option<&str>,
+        to: Option<&str>,
+        joint_signature: Option<JointSignature>,
+        passkey: Option<&mut dyn Passkey>,
+    ) -> Result<Vec<u8>> {
+        let mut fields = Map::new();
+        route::put_some(&mut fields, "jointAccount", joint_account)?;
+        route::put_some(&mut fields, "to", to)?;
+        route::put_some(&mut fields, "jointSignature", joint_signature)?;
+        let body = Value::Object(fields);
         let req =
             Request::new(Method::POST, format!("apps/{}/export", route::segment(app))).json(body);
         route::bytes_confirmed(self.client.transport(), req, passkey).await
@@ -307,7 +318,22 @@ impl Apps<'_> {
     /// Export one file of the app.
     ///
     /// `POST /apps/{app}/export/{reference}` (`export_ref`). Who: signed in (a session or an API key).
-    pub async fn export_ref(self, app: &str, reference: &str) -> Result<Vec<u8>> {
+    ///
+    /// Step-up: answers `412 CONFIRM_REQUIRED` first; `passkey` answers it (user verification `required`), without one the refusal is returned.
+    pub async fn export_ref(
+        self,
+        app: &str,
+        reference: &str,
+        joint_account: Option<&str>,
+        to: Option<&str>,
+        joint_signature: Option<JointSignature>,
+        passkey: Option<&mut dyn Passkey>,
+    ) -> Result<Vec<u8>> {
+        let mut fields = Map::new();
+        route::put_some(&mut fields, "jointAccount", joint_account)?;
+        route::put_some(&mut fields, "to", to)?;
+        route::put_some(&mut fields, "jointSignature", joint_signature)?;
+        let body = Value::Object(fields);
         let req = Request::new(
             Method::POST,
             format!(
@@ -315,8 +341,9 @@ impl Apps<'_> {
                 route::segment(app),
                 route::segment(reference)
             ),
-        );
-        route::bytes(self.client.transport(), req).await
+        )
+        .json(body);
+        route::bytes_confirmed(self.client.transport(), req, passkey).await
     }
 
     /// One app.
@@ -937,11 +964,13 @@ impl Apps<'_> {
         self,
         app: &str,
         to: &str,
+        joint_signature: Option<JointSignature>,
         joint_account: Option<&str>,
         passkey: Option<&mut dyn Passkey>,
     ) -> Result<()> {
         let mut fields = Map::new();
         route::put(&mut fields, "to", &to)?;
+        route::put_some(&mut fields, "jointSignature", joint_signature)?;
         route::put_some(&mut fields, "jointAccount", joint_account)?;
         let body = Value::Object(fields);
         let req = Request::new(
@@ -1420,12 +1449,39 @@ impl Auth<'_> {
     pub async fn joint_accept(
         self,
         account: &str,
+        key: Option<NewJointKey>,
         passkey: Option<&mut dyn Passkey>,
     ) -> Result<Map<String, Value>> {
-        let body = Value::Object(Map::new());
+        let mut fields = Map::new();
+        route::put_some(&mut fields, "key", key)?;
+        let body = Value::Object(fields);
         let req = Request::new(
             Method::POST,
             format!("joint-accounts/{}/accept", route::segment(account)),
+        )
+        .json(body);
+        route::json(self.client.transport(), req, passkey, None, false).await
+    }
+
+    /// Approve a waiting action.
+    ///
+    /// `POST /joint-accounts/{account}/approve` (`joint_approve`). Who: an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// Step-up: answers `412 CONFIRM_REQUIRED` first; `passkey` answers it (user verification `required`), without one the refusal is returned.
+    pub async fn joint_approve(
+        self,
+        account: &str,
+        action: &str,
+        joint_signature: Option<JointSignature>,
+        passkey: Option<&mut dyn Passkey>,
+    ) -> Result<JointApprovals> {
+        let mut fields = Map::new();
+        route::put(&mut fields, "action", &action)?;
+        route::put_some(&mut fields, "jointSignature", joint_signature)?;
+        let body = Value::Object(fields);
+        let req = Request::new(
+            Method::POST,
+            format!("joint-accounts/{}/approve", route::segment(account)),
         )
         .json(body);
         route::json(self.client.transport(), req, passkey, None, false).await
@@ -1441,12 +1497,14 @@ impl Auth<'_> {
         name: &str,
         members: Vec<String>,
         threshold: Option<u64>,
+        key: Option<NewJointKey>,
         passkey: Option<&mut dyn Passkey>,
     ) -> Result<JointAccountMade> {
         let mut fields = Map::new();
         route::put(&mut fields, "name", &name)?;
         route::put(&mut fields, "members", &members)?;
         route::put_some(&mut fields, "threshold", threshold)?;
+        route::put_some(&mut fields, "key", key)?;
         let body = Value::Object(fields);
         let req = Request::new(Method::POST, "joint-accounts").json(body);
         route::json(self.client.transport(), req, passkey, None, false).await

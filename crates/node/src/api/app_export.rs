@@ -1,6 +1,6 @@
 //! `POST /apps/{app}/export`, `POST /apps/{app}/export/{ref}` and `GET /apps/{app}/export/log`: an app's data leaving with its organization ([Exports](https://calimero-network.github.io/core/protocol/blobs/#exports)).
 //!
-//! The whole app goes only to its owner or an admin with a passkey step-up, as one stream opened by a manifest; one file goes to any member. No app code runs, the egress switch does not apply, and every export is a row of the export log.
+//! The whole app goes only to its owner or an admin with a passkey step-up, as one stream opened by a manifest; one file goes to any member, unless a joint account owns the organization: then either goes to the member its approvals name. No app code runs, the egress switch does not apply, and every export is a row of the export log.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path as FsPath;
@@ -21,11 +21,14 @@ use futures_util::{stream, StreamExt};
 use serde::Deserialize;
 use serde_json::json;
 
-use super::bytes_egress::{manager, manager_as, BytesEgressLog};
+use super::bytes_egress::{manager_as, overseer, BytesEgressLog};
 use super::exports::{require_export_budget, spend_export};
 use super::files::sealed_file;
 use super::view_stream::{export_slot, pieces_of, serve_export};
-use super::{consent, gate, manages_app, may_handle_files, parse_blob_id, ApiResult, ConfirmBody};
+use super::{
+    consent, gate, holder, joint, manages_app, may_handle_files, parse_blob_id, ApiResult,
+    ConfirmBody,
+};
 use crate::app::{rows, AppMachine};
 use crate::component::blobs::{BlobRecord, EgressState, FileSeal};
 use crate::component::tables::{
@@ -36,11 +39,12 @@ use crate::error::ApiError;
 use crate::node::{off_workers, require_caught_up, Node, SHARED_HTTP_TIMEOUT};
 use crate::recovery_disk::write_row;
 use crate::stored;
+use crate::system::joint::{export_args, EXPORT_APP, EXPORT_FILE};
 use crate::system::rows::Collection;
+use crate::system::SystemCmd;
 use crate::types::{now_ms, AppRecord};
 
 const EXPORT_TMP_DIR: &str = "exports"; // under the data directory: the state segments of exports under way
-const EXPORT_METHOD: &str = "__export"; // the step-up's method: signed with the app, so no other approval opens an export
 const PROBE_READS: usize = 4; // files whose segments an export looks for at once
 const PROBE_DEADLINE: Duration = SHARED_HTTP_TIMEOUT; // the whole search for the files' segments takes as long as one peer request may
 const MAX_EXPORT_FILES: usize = 200_000; // twice the files an app may hold, for the hidden ones the snapshot lists too
@@ -85,13 +89,20 @@ impl Drop for Running {
     }
 }
 
-/// What `POST /apps/{app}/export` takes: the passkey's answer to its step-up.
-#[derive(Deserialize)]
-#[cfg_attr(test, derive(utoipa::ToSchema), schema(as = AppExportBody))]
-#[serde(deny_unknown_fields)]
+/// What `POST /apps/{app}/export` and `POST /apps/{app}/export/{ref}` take: the passkey's answer
+/// to the step-up, and for a joint account's export the account and who receives it.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ExportBody {
+    /// Export as this joint account, of which the caller is a member.
     #[serde(default)]
-    #[cfg_attr(test, schema(nullable = false))]
+    joint_account: Option<String>,
+    /// The member who receives a joint account's export; the caller when absent.
+    #[serde(default)]
+    to: Option<String>,
+    #[serde(default)]
+    joint_signature: Option<crate::proof::KeyConsent>,
+    #[serde(default)]
     confirm: Option<ConfirmBody>,
 }
 
@@ -257,13 +268,110 @@ async fn export_ref(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path((app_id, reference)): Path<(String, String)>,
+    body: Option<Json<ExportBody>>,
 ) -> Result<Response, ApiError> {
     let raw = parse_blob_id(&reference)?;
+    let body = body.map(|Json(b)| b).unwrap_or_default();
+    if body.joint_account.is_some() {
+        return export_ref_jointly(node, &headers, &app_id, raw, body).await;
+    }
+    if body.to.is_some() || body.joint_signature.is_some() || body.confirm.is_some() {
+        return Err(ApiError::bad_request(
+            "BAD_REQUEST",
+            "one file is exported with no approval, unless `jointAccount` exports it",
+        ));
+    }
     let (app, account) = exporter(&node, &headers, &app_id).await?;
+    // The app's code decides what a member reads of it; this route asks no code.
+    if node.sys_with_org(&app.org, |s, org| s.joint_owns(org)) {
+        return Err(ApiError::forbidden(
+            "a joint account owns this app's organization: its members export a file together \
+             (`jointAccount`)",
+        ));
+    }
     let slot = export_slot(&node, &account, &app.app_id, false)?;
     spend_export(&node, &account)?;
     let (size, seal) = sealed_file(&node, &app, &raw, exportable).await?;
-    node.log_export(&app, &account, vec![hex::encode(raw)], size, false)
+    stream_ref(
+        &node,
+        &app,
+        slot,
+        (raw, size, seal),
+        (account.clone(), account),
+    )
+    .await
+}
+
+/// One file, once enough members of `body.jointAccount` approved its export to the caller.
+async fn export_ref_jointly(
+    node: Arc<Node>,
+    headers: &HeaderMap,
+    app_id: &str,
+    raw: [u8; 32],
+    body: ExportBody,
+) -> Result<Response, ApiError> {
+    let p = holder(&node, headers).await?;
+    let p = joint::as_joint(
+        &node,
+        p,
+        body.joint_account.as_deref(),
+        body.joint_signature,
+    )?;
+    let app = manager_as(&node, &p, app_id, "exports its files").await?;
+    let account = p.account()?;
+    let to = joint::receiver(&node, &p, body.to)?.unwrap_or_else(|| account.clone());
+    let me = asking(&p)?;
+    let slot = export_slot(&node, &me, &app.app_id, false)?;
+    let file = hex::encode(raw);
+    let (size, seal) = sealed_file(&node, &app, &raw, exportable).await?;
+    require_export_budget(&node, &me)?;
+    let args = export_args(&to, Some(&file));
+    let consent = consent(&node, &p, &app.app_id, EXPORT_FILE, &args, body.confirm).await?;
+    if me != to {
+        return Err(joint::for_another(&consent));
+    }
+    spend_export(&node, &me)?;
+    spend_approvals(&node, &app, (&account, &to), Some(file), consent).await?;
+    stream_ref(&node, &app, slot, (raw, size, seal), (account, to)).await
+}
+
+/// The person asking: the member, when `p` is a joint account.
+fn asking(p: &super::Principal) -> Result<String, ApiError> {
+    p.joint_member
+        .as_ref()
+        .map_or_else(|| p.account(), |m| Ok(m.account.clone()))
+}
+
+/// Mark joint account `account`'s approvals of an export to `to` used, before any byte leaves:
+/// each replica of the organization judges them, and refuses them a second time.
+async fn spend_approvals(
+    node: &Node,
+    app: &AppRecord,
+    (account, to): (&str, &str),
+    reference: Option<String>,
+    consent: serde_json::Value,
+) -> Result<(), ApiError> {
+    let _ok = node
+        .sys_write(&SystemCmd::SpendJointExport {
+            app_id: app.app_id.clone(),
+            to: to.to_owned(),
+            reference,
+            actor: account.to_owned(),
+            consent,
+        })
+        .await?;
+    Ok(())
+}
+
+/// Log and stream file `raw`, by the right of `account`, to `receiver`.
+async fn stream_ref(
+    node: &Arc<Node>,
+    app: &AppRecord,
+    slot: crate::event_streams::StreamSlot,
+    (raw, size, seal): ([u8; 32], u64, FileSeal),
+    (account, receiver): (String, String),
+) -> Result<Response, ApiError> {
+    node.log_export(app, &receiver, vec![hex::encode(raw)], size, false)
         .await?;
     let record = StreamRecord {
         size,
@@ -272,31 +380,39 @@ async fn export_ref(
     };
     let id = hex::encode(raw);
     let holder = Holder::new(
-        &app,
+        app,
         account,
         false,
         &[],
         std::iter::once((id.as_str(), &seal.segments[..])),
     )
     .map_err(|e| ApiError::internal(&e.to_string()))?;
-    serve_export(&node, &app, slot, record, None, holder, Box::new(()))
+    serve_export(node, app, slot, record, None, holder, Box::new(()))
 }
 
 /// The app's state and files at one log index, streamed with the manifest first: for the app's
-/// owner or an admin with a passkey over this export, never for an API key.
+/// owner or an admin with a passkey over this export, or a joint account's member once enough of
+/// them approved it, never for an API key.
 async fn export_app(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path(app_id): Path<String>,
     Json(body): Json<ExportBody>,
 ) -> Result<Response, ApiError> {
-    let (p, app) = manager(&node, &headers, &app_id, "exports it whole").await?;
+    let p = holder(&node, &headers).await?;
+    let p = joint::as_joint(
+        &node,
+        p,
+        body.joint_account.as_deref(),
+        body.joint_signature,
+    )?;
+    let app = manager_as(&node, &p, &app_id, "exports it whole").await?;
     if p.api_key.is_some() {
         return Err(ApiError::forbidden(
             "an API key does not export a whole app",
         ));
     }
-    export_whole(node, p, app, body.confirm).await
+    export_whole(node, p, app, body.to, body.confirm).await
 }
 
 /// `POST /apps/{app}/export` for the consent page's principal `p` on the node's account page
@@ -308,7 +424,7 @@ pub(crate) async fn export_app_as(
     confirm: Option<ConfirmBody>,
 ) -> Result<Response, ApiError> {
     let app = manager_as(&node, &p, app_id, "exports it whole").await?;
-    export_whole(node, p, app, confirm).await
+    export_whole(node, p, app, None, confirm).await
 }
 
 /// The whole export of `app` by `p`, its manager: the step-up, then the stream.
@@ -316,25 +432,37 @@ async fn export_whole(
     node: Arc<Node>,
     p: super::Principal,
     app: AppRecord,
+    to: Option<String>,
     confirm: Option<ConfirmBody>,
 ) -> Result<Response, ApiError> {
     let account = p.account()?;
+    let to = joint::receiver(&node, &p, to)?;
+    let me = asking(&p)?;
     let running = Running::take(&node, &app.app_id)?;
-    let slot = export_slot(&node, &account, &app.app_id, true)?;
+    let slot = export_slot(&node, &me, &app.app_id, true)?;
     let group = hosted_group(&node, &app)?;
     // The request that only asks for the step-up spends nothing, and a refused approval no token.
     if confirm.is_some() {
-        require_export_budget(&node, &account)?;
+        require_export_budget(&node, &me)?;
     }
-    let _consent = consent(&node, &p, &app.app_id, EXPORT_METHOD, &json!({}), confirm).await?;
-    spend_export(&node, &account)?;
+    let args = to
+        .as_ref()
+        .map_or_else(|| json!({}), |to| export_args(to, None));
+    let consent = consent(&node, &p, &app.app_id, EXPORT_APP, &args, confirm).await?;
+    if to.as_ref().is_some_and(|to| *to != me) {
+        return Err(joint::for_another(&consent));
+    }
+    spend_export(&node, &me)?;
     let (record, dir) = build_manifest(&node, &app, &group).await?;
     let manifest = record.manifest.as_ref().expect("export_record sets it");
     let named = std::iter::once(manifest.state.sha256.clone())
         .chain(manifest.refs.iter().map(|r| r.id.clone()))
         .collect();
-    node.log_export(&app, &account, named, record.size, true)
-        .await?;
+    // Last of what may refuse, so a build that fails leaves the approvals to use again.
+    if let Some(to) = &to {
+        spend_approvals(&node, &app, (&account, to), None, consent).await?;
+    }
+    node.log_export(&app, &me, named, record.size, true).await?;
     let local = dir.path().to_path_buf();
     let files = manifest
         .refs
@@ -441,8 +569,8 @@ async fn build_manifest(
     Ok((record, dir))
 }
 
-/// The export log, for the app's owner and admins: who exported, the whole app or which files,
-/// and how many bytes.
+/// The export log, for the app's owner and admins and each member of a joint account that is one:
+/// who exported, the whole app or which files, and how many bytes.
 async fn export_log(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -450,7 +578,7 @@ async fn export_log(
     Query(q): Query<super::PageQuery>,
 ) -> ApiResult<Json<BytesEgressLog>> {
     let (limit, after) = (q.limit()?, q.after()?);
-    let (_p, app) = manager(&node, &headers, &app_id, "reads its export log").await?;
+    let (_p, app) = overseer(&node, &headers, &app_id, "reads its export log").await?;
     let EgressState {
         export_rows,
         export_totals,

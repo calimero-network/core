@@ -31,6 +31,10 @@ pub(crate) struct UpgradeBody {
     /// Upgrade as this joint account, of which the caller is a member.
     #[serde(default)]
     pub(crate) joint_account: Option<String>,
+    /// The joint account member's signature, when they approve with a signing key (`409
+    /// JOINT_SIGNATURE_REQUIRED` asks for it).
+    #[serde(default)]
+    pub(crate) joint_signature: Option<crate::proof::KeyConsent>,
 }
 
 /// The class of `app_id`'s move to `release` alone (its members staying where they are),
@@ -145,7 +149,7 @@ async fn app_upgrade(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path(app_id): Path<String>,
-    Json(body): Json<UpgradeBody>,
+    Json(mut body): Json<UpgradeBody>,
 ) -> ApiResult {
     let app_id = node.canonical_app_id(&app_id);
     // An upgrade key upgrades here and nowhere else; any other credential
@@ -158,7 +162,8 @@ async fn app_upgrade(
         return upgrade_app(&node, &p, app_id, body, Some(key)).await;
     }
     let p = holder(&node, &headers).await?;
-    let p = joint::as_joint(&node, p, body.joint_account.as_deref())?;
+    let signature = body.joint_signature.take();
+    let p = joint::as_joint(&node, p, body.joint_account.as_deref(), signature)?;
     upgrade_app(&node, &p, app_id, body, None).await
 }
 

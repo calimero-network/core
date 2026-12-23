@@ -284,6 +284,12 @@ pub(crate) const NOT_SEEN_BY_THE_LAYER: &[(&str, &str, &str, Answered)] = &[
     ),
     (
         "post",
+        "/joint-accounts/{account}/approve",
+        "{account}",
+        Answered::Here("the joint account is root's, which every node holds"),
+    ),
+    (
+        "post",
         "/recover/holder",
         "body.apps",
         Answered::Here("the operator's recovery of this node's own slice of the apps' data"),

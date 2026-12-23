@@ -6,22 +6,27 @@ from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
 
+from typing import Union
+
 T = TypeVar("T", bound="JointMember")
 
 
 @_attrs_define
 class JointMember:
-    """A member of a joint account, and whether they accepted it.
+    """A member of a joint account, and whether they accepted it. `key`: the signing key they approve with (base64url of
+    its DER); absent when it is a passkey.
 
-    Attributes:
-        account_id (str):
-        name (str):
-        accepted (bool):
+        Attributes:
+            account_id (str):
+            name (str):
+            accepted (bool):
+            key (Union[Unset, str]):
     """
 
     account_id: str
     name: str
     accepted: bool
+    key: Union[Unset, str] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -30,6 +35,8 @@ class JointMember:
         name = self.name
 
         accepted = self.accepted
+
+        key = self.key
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
@@ -40,6 +47,8 @@ class JointMember:
                 "accepted": accepted,
             }
         )
+        if key is not UNSET:
+            field_dict["key"] = key
 
         return field_dict
 
@@ -52,10 +61,13 @@ class JointMember:
 
         accepted = d.pop("accepted")
 
+        key = d.pop("key", UNSET)
+
         joint_member = cls(
             account_id=account_id,
             name=name,
             accepted=accepted,
+            key=key,
         )
 
         joint_member.additional_properties = d

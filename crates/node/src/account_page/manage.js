@@ -64,8 +64,45 @@
     fill("apps", m.apps.map(function (a) {
       return fact(a.name || a.appId, a.orgName || a.org, a.manages ? [{ label: "Export", id: "export-" + a.appId, run: function () { exportApp(a); } }] : []);
     }), "No apps");
+    renderJoint(m);
     $("signin").hidden = true;
     $("screens").hidden = false;
+  }
+  // People choose their own names, so what is approved shows the ids under them.
+  function named(name, id) { return name ? name + " (" + id + ")" : id; }
+  function actionText(a) {
+    var app = a.appName || a.subject, to = a.toName || a.args.to;
+    if (a.method === "__upgrade") return "Upgrade " + app + " to " + (a.release ? a.release.package + " " + a.release.version : "code " + a.args.bundle);
+    if (a.method === "__transfer") return "Hand " + app + " to " + to;
+    if (a.method === "__export") return "Export all of " + app + " to " + to;
+    if (a.method === "__export_ref") return "Export one file of " + app + " to " + to;
+    return a.method + " on " + app + ": " + JSON.stringify(a.args);
+  }
+  function actionIds(a) {
+    return "App " + a.subject + "." + (a.args.to ? " Receiver " + a.args.to + "." : "") + (a.args.ref ? " File " + a.args.ref + "." : "") + (a.args.bundle ? " Code " + a.args.bundle + "." : "");
+  }
+  function renderJoint(m) {
+    var items = [];
+    m.joint.forEach(function (j) {
+      var names = {}, people = {}, own = null;
+      j.members.forEach(function (p) { names[p.accountId] = named(p.name, p.accountId); people[p.accountId] = p.name || p.accountId; if (p.accountId === m.account.id) own = p; });
+      var listed = j.members.map(function (p) { return names[p.accountId] + (p.accepted ? "" : ", not accepted yet"); });
+      items.push(fact(j.name, (j.threshold === j.members.length ? "Acts when all of these approve: " : "Acts when " + j.threshold + " of these " + j.members.length + " approve: ") + listed.join("; "),
+        own.accepted ? [] : [{ label: "Accept", id: "joint-accept-" + j.accountId, run: function () { jointly("joint/accept", { account: j.accountId }); } }]));
+      j.actions.forEach(function (a) {
+        var needed = Math.max(0, j.threshold - a.approvedBy.length), mine = a.approvedBy.indexOf(m.account.id) >= 0;
+        var state = needed ? needed + " more needed by " + new Date(a.expiresAt * 1000).toLocaleString() : "Approved: whoever asked for it can now carry it out";
+        var sub = actionIds(a) + " For joint account " + named(j.name, j.accountId) + ". Approved by " + (a.approvedBy.map(function (id) { return people[id]; }).join(", ") || "nobody") + ". " + state + ".";
+        if (needed && !mine && own.key) sub += " You approve with your signing key: meroctl joint approve " + j.accountId + " " + a.id + " --signer …";
+        items.push(fact(actionText(a), sub, needed && !mine && !own.key ? [{ label: "Approve", id: "joint-approve-" + a.id, run: function () { jointly("joint/approve", { account: j.accountId, action: a.id }); } }] : []));
+      });
+    });
+    fill("joint", items, "No joint accounts");
+    $("joint-section").hidden = !items.length;
+  }
+  function jointly(path, body) {
+    busy(true, "");
+    approved(path, body).then(load).catch(failed);
   }
   function load() {
     return post("model").then(function (r) { if (r.status !== 200) throw refused(r); render(r.body); busy(false, ""); });

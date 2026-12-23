@@ -92,6 +92,7 @@ pub(crate) use auth::{
 pub use auth::{MAX_ACCOUNT_NAME_CHARS, MAX_PASSKEY_CEREMONY_BYTES};
 pub(crate) mod app_export;
 pub(crate) use app_export::{clear_leftovers, export_app_as};
+pub(crate) use joint::{accept_joint_as, approve_joint_as, joint_accounts_of};
 mod backup_keys;
 mod bytes_egress;
 mod call_body;
@@ -176,7 +177,7 @@ use {
         ClusterOwnerBody, DeployerBody, DeploymentBody, DeploymentGateBody, DeploymentSecretBody,
         DeploymentSignUpBody, DeploymentTransferBody, OfferBody,
     },
-    joint::JointAccountBody,
+    joint::{JointAcceptBody, JointAccountBody, JointApproveBody},
     ops::{
         BackupQuery, NodeBody, OperatorSecretBody, OperatorSecretChange, PoolsBody, PricesBody,
         ReplicaBody,
@@ -853,7 +854,7 @@ pub struct Principal {
     pub sys_index: Option<u64>,
     /// The member asking, when `caller` is a joint account ([`joint::as_joint`]): a consent of
     /// this principal is its members' approvals.
-    pub(crate) joint_member: Option<String>,
+    pub(crate) joint_member: Option<joint::Member>,
 }
 
 impl Principal {

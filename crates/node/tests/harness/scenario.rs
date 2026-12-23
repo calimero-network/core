@@ -2120,7 +2120,7 @@ impl<'a> Runner<'a> {
                 Ok(match kind.as_str() {
                     "transfer_app" => cl
                         .apps()
-                        .transfer(&s(step, "app"), &to, None, Some(&mut *pk))
+                        .transfer(&s(step, "app"), &to, None, None, Some(&mut *pk))
                         .await
                         .map(wire)?,
                     "approve_release" => {

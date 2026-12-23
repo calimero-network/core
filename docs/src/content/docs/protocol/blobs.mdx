@@ -262,6 +262,7 @@ The body is held like any file: for an hour, and for good only if the method sto
 The organization's data can always leave with it, whatever the app's code does.
 The app's owner and its organization's members take one file out with `POST /apps/{app}/export/{ref}`; the app's owner or an admin of its organization takes the whole app out with `POST /apps/{app}/export`.
 Neither runs app code, and neither depends on the egress declaration or the switch, because the exporter belongs to the organization.
+Where a [joint account](/protocol/identities/#joint-exports) owns the organization, neither leaves on one person's word: its members approve both, for the one member they name.
 
 - **Who.** One file: the owner and the organization's members, held to the reach rules of the files routes (`POST /apps/{app}/export/{ref}`): an API key scoped to methods without `__blob` is `403`.
   A non-member gets `404` and a caller with no account `401`.

@@ -33,6 +33,7 @@ mod endpoints;
 mod env;
 mod file;
 mod group;
+mod joint;
 mod local;
 mod make;
 mod namespace;
@@ -210,6 +211,10 @@ enum Cmd {
     /// This account: passkeys (devices), API keys, usage, approvals.
     #[command(subcommand)]
     Account(account::AccountCmd),
+    /// Joint accounts: accounts several accounts hold together, which act only when enough of
+    /// them approve, each with a passkey or a signing key.
+    #[command(subcommand)]
+    Joint(joint::JointCmd),
     /// A development cluster on this machine (`merod local` in the release's
     /// image, or from PATH with `--local`): up, down, status; and the loop
     /// around it: dev, test, compute run.
@@ -572,6 +577,7 @@ async fn main() -> eyre::Result<()> {
         Cmd::Namespace(cmd) => namespace::run(cmd, &env).await?,
         Cmd::Group(cmd) => group::run(cmd, &env).await?,
         Cmd::Account(cmd) => account::run(cmd, &env).await?,
+        Cmd::Joint(cmd) => joint::run(cmd, &env).await?,
         Cmd::Dev(cmd) => return dev::run(cmd, &env).await,
         Cmd::Network(NetworkCmd::Status) => to_json(&env.client.public().health().await?)?,
         Cmd::Raw {

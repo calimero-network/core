@@ -146,10 +146,11 @@ export function createRoutes(api: RouteClient) {
        * Export one file of the app.
        *
        * `POST /apps/{app}/export/{reference}` (`export_ref`). **Who:** signed in (a session or an API key).
+       * Answers `412 CONFIRM_REQUIRED` first: give `confirm` (here or on the client); the passkey must verify the user `required`.
        * A `421 WRONG_NODE` moves the client to the next node of the cluster.
        */
-      exportRef: (args: operations['export_ref']['parameters']['path'], options?: MethodOptions): Promise<Blob> =>
-        route(api, {"method":"POST","path":"/apps/{app}/export/{reference}","pathParams":["app","reference"],"query":[],"body":"none","optionalBody":false,"reply":"bytes"}, args as unknown as Record<string, unknown>, options) as Promise<Blob>,
+      exportRef: (args: operations['export_ref']['parameters']['path'] & Partial<NonNullable<operations['export_ref']['requestBody']>['content']['application/json']>, options?: MethodOptions): Promise<Blob> =>
+        route(api, {"method":"POST","path":"/apps/{app}/export/{reference}","pathParams":["app","reference"],"query":[],"body":"fields","optionalBody":true,"reply":"bytes","stepUp":true,"userVerification":"required"}, args as unknown as Record<string, unknown>, options) as Promise<Blob>,
       /**
        * One app.
        *
@@ -673,6 +674,15 @@ export function createRoutes(api: RouteClient) {
        */
       jointAccept: (args: operations['joint_accept']['parameters']['path'] & Partial<NonNullable<operations['joint_accept']['requestBody']>['content']['application/json']>, options?: MethodOptions): Promise<operations['joint_accept']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"POST","path":"/joint-accounts/{account}/accept","pathParams":["account"],"query":[],"body":"fields","optionalBody":true,"reply":"json","stepUp":true,"userVerification":"required"}, args as unknown as Record<string, unknown>, options) as Promise<operations['joint_accept']['responses'][200]['content']['application/json']>,
+      /**
+       * Approve a waiting action.
+       *
+       * `POST /joint-accounts/{account}/approve` (`joint_approve`). **Who:** an account holder (a passkey session not bound to an app's frontend).
+       * Answers `412 CONFIRM_REQUIRED` first: give `confirm` (here or on the client); the passkey must verify the user `required`.
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      jointApprove: (args: operations['joint_approve']['parameters']['path'] & operations['joint_approve']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['joint_approve']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"POST","path":"/joint-accounts/{account}/approve","pathParams":["account"],"query":[],"body":"fields","optionalBody":false,"reply":"json","stepUp":true,"userVerification":"required"}, args as unknown as Record<string, unknown>, options) as Promise<operations['joint_approve']['responses'][200]['content']['application/json']>,
       /**
        * Make a joint account.
        *
