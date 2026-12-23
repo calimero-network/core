@@ -46,7 +46,7 @@ use crate::system::{
     Deployments, PackageRef, RefreshGrant, SignUp, SignUpInvite, SystemCmd, SystemState, OPERATOR,
 };
 use crate::types::{
-    now_secs, Access, Account, ApiKeyRecord, AppId, Caller, Invite, NodeRole, OrgRole,
+    now_secs, Access, Account, ApiKeyRecord, AppId, Caller, EventRecord, Invite, NodeRole, OrgRole,
     RefreshRecord, TeamJoin,
 };
 
@@ -2583,7 +2583,7 @@ fn unsent_events(
     group: calimero_log::GroupId,
     from: u64,
     applied: tokio::sync::watch::Receiver<u64>,
-) -> impl Stream<Item = (bool, Vec<crate::app::EventRecord>)> {
+) -> impl Stream<Item = (bool, Vec<EventRecord>)> {
     let (node, app) = (Arc::clone(node), app_id.to_owned());
     futures_util::stream::unfold((applied, 0), move |(mut applied, mut next)| {
         let (node, app) = (Arc::clone(&node), app.clone());
