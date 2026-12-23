@@ -72,20 +72,20 @@ One append carries at most `MAX_APPEND_BYTES`, 4 MiB of the log, and always at
 least one entry; the rest follows in the next append. It has one heartbeat
 interval to be answered, plus the time its commands take at 2 MB/s (about 2.7
 MB/s on the wire), and `MAX_APPEND_TIME`, 6.5 s, at most. After a timeout the
-next append has half the entries, down to one but not below 64 KiB of small
-ones, and twice the size-based time; each answer takes one such step back. So a
+next append has half the entries and twice the time, up to 16 times; each answer
+takes one such step back. Small entries stay together, 64 KiB of them, while the
+time still grows, and are halved after that, down to one: on a slow disk one
+entry a round takes too long, and on a slow link many may never arrive together. So a
 largest entry needs a link of about 1.8 Mbit/s. On a link that needs shorter appends every failed one is wasted: by
 calculation 32 to 61 % of the link carries entries that count, and a test at 8
-Mbit/s with 400 KB entries measured 16 %. Small entries stay together because
-they time out on a slow disk, not on their size: one entry a round would not
-catch such a follower up. A follower that returns from silence can wait up to
-6.5 s for the append left open. Only the leader applies these limits, so nodes
+Mbit/s with 400 KB entries measured 16 %. A follower that returns from silence
+can wait for the append left open, 3.7 s for a small one and 6.5 s at most. Only the leader applies these limits, so nodes
 of different releases replicate together.
 
 All groups' appends to one node share `MAX_OPEN_APPEND_BYTES`, 8 MiB open at
 once, so that many groups catching one follower up leave it room for heartbeats
 and calls. A further append waits its turn, first come, first served, and its
-time starts when it is sent. One of 64 KiB or less never waits.
+time starts when it is sent. One of 4 KiB or less never waits.
 
 ## A log entry's life
 

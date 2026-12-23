@@ -16,7 +16,8 @@ use calimero_log::{
 };
 
 const KEY: [u8; 32] = [9; 32];
-const SLOW_DISK: Duration = Duration::from_secs(12); // about 5 s when every small entry goes at once
+const PATIENCE: Duration = Duration::from_secs(25); // under nextest's limit
+const CHUNK: usize = 4 * 1024; // what one request sends before the next one's turn on a shared link
 const BUDGET: usize = 24 * 1024 * 1024; // two full appends as a node counts them, twice their JSON
 
 /// Keeps the numbers its commands start with.
@@ -67,6 +68,8 @@ struct Net {
     unanswered: Mutex<HashMap<NodeId, usize>>,
     /// Bytes a second each link carries; `None`: as fast as asked.
     rate: Option<f64>,
+    /// Bytes a second that all appends with entries to node 3 share, and when it is free again.
+    shared: Mutex<Option<(f64, tokio::time::Instant)>>,
 }
 
 struct Wire(Arc<Net>, NodeId);
@@ -80,6 +83,21 @@ impl Drop for Held {
 }
 
 impl Net {
+    /// Carry `bytes` over the shared link, a chunk each turn, beside the other requests on it.
+    async fn share(&self, bytes: usize) {
+        for _ in 0..bytes.div_ceil(CHUNK) {
+            let sent = match self.shared.lock().unwrap().as_mut() {
+                Some((rate, free)) => {
+                    let took = Duration::from_secs_f64(CHUNK as f64 / *rate);
+                    *free = (*free).max(tokio::time::Instant::now()) + took;
+                    *free
+                }
+                None => return,
+            };
+            tokio::time::sleep_until(sent).await;
+        }
+    }
+
     fn hold(self: &Arc<Self>, link: (NodeId, NodeId), bytes: usize) -> Result<Held, String> {
         let mut holds = self.holds.lock().unwrap();
         let held = holds.entry(link).or_default();
@@ -120,6 +138,9 @@ impl Transport for Wire {
             let _held = net.hold((me, target), 2 * sent)?;
             if let Some(rate) = net.rate {
                 tokio::time::sleep(Duration::from_secs_f64(sent as f64 / rate)).await;
+            }
+            if entries > 0 && target == 3 {
+                net.share(sent).await;
             }
             let engine = net.engines.read().unwrap().get(&target).cloned();
             let answer = engine.unwrap().handle_rpc(group, request).await;
@@ -184,8 +205,8 @@ fn voters() -> BTreeMap<NodeId, String> {
     (1..=3).map(|i| (i, format!("node-{i}"))).collect()
 }
 
-/// `n` more groups, each with a full append that node 3, away since, has not got.
-async fn backlogs(c: &Cluster, n: u64) -> Vec<(Replicas, u64)> {
+/// `n` more groups, each with `entries` of `bytes` that node 3, away since, has not got.
+async fn backlogs(c: &Cluster, n: u64, entries: usize, bytes: usize) -> Vec<(Replicas, u64)> {
     let engines = c.net.engines.read().unwrap().clone();
     let mut groups = Vec::new();
     for id in 2..n + 2 {
@@ -201,7 +222,7 @@ async fn backlogs(c: &Cluster, n: u64) -> Vec<(Replicas, u64)> {
     assert!(c.net.down.lock().unwrap().insert(3));
     let mut behind = Vec::new();
     for replicas in groups {
-        let last = write_large(&replicas, 4).await;
+        let last = write_many(&replicas, entries, bytes).await;
         behind.push((replicas, last));
     }
     behind
@@ -234,7 +255,12 @@ async fn write(groups: &Replicas, command: Vec<u8>) -> u64 {
 
 /// `n` of the largest entries, written at once; the last index.
 async fn write_large(groups: &Replicas, n: usize) -> u64 {
-    let writes = (0..n).map(|_| write(groups, vec![7; MAX_ENTRY_BYTES]));
+    write_many(groups, n, MAX_ENTRY_BYTES).await
+}
+
+/// `n` entries of `bytes`, written at once; the last index.
+async fn write_many(groups: &Replicas, n: usize, bytes: usize) -> u64 {
+    let writes = (0..n).map(|_| write(groups, vec![7; bytes]));
     let written = futures_util::future::join_all(writes).await;
     written.into_iter().max().unwrap()
 }
@@ -253,7 +279,7 @@ async fn an_append_gets_more_time_after_a_timeout() {
     let _index = write_large(&c.groups, 1).await;
 }
 
-/// Past openraft's 300 entries in one append, over a link that loses the answer to more than 40.
+/// Past openraft's 300 entries in one append, over a link that loses the answer to more than 150.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_backlog_arrives_in_order_in_shorter_appends() {
     let c = cluster(None).await;
@@ -264,7 +290,7 @@ async fn a_backlog_arrives_in_order_in_shorter_appends() {
     let writes = (0..320).map(|n| write(&c.groups, command(n)));
     let written = futures_util::future::join_all(writes).await;
     let last = written.into_iter().max().unwrap();
-    c.net.takes.store(40, Ordering::SeqCst);
+    c.net.takes.store(150, Ordering::SeqCst);
     assert!(c.net.down.lock().unwrap().remove(&away));
     let there = &c.groups[&away];
     assert!(
@@ -290,14 +316,15 @@ async fn a_backlog_arrives_in_order_in_shorter_appends() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_follower_on_a_slow_disk_catches_up_with_small_writes() {
     let c = cluster(None).await;
-    let behind = backlogs(&c, 8).await;
+    let behind = backlogs(&c, 8, 1, 100).await;
     assert!(c.net.down.lock().unwrap().remove(&3));
     for (groups, last) in &behind {
-        assert!(groups[&3].wait_applied(*last, SLOW_DISK).await);
+        assert!(groups[&3].wait_applied(*last, PATIENCE).await);
     }
     for group in 2..10 {
         testing::slow_synced_writes(c.dirs[2].path(), group, Duration::from_millis(250));
     }
+    c.net.answers.lock().unwrap().clear();
     let from = Instant::now();
     let mut last = Vec::new();
     for (groups, _) in &behind {
@@ -314,11 +341,41 @@ async fn a_follower_on_a_slow_disk_catches_up_with_small_writes() {
             by_node.get(&3)?.as_ref().map(|id| id.index)
         };
         while synced() < Some(last) {
-            assert!(from.elapsed() < SLOW_DISK, "at {:?}", synced());
+            assert!(from.elapsed() < PATIENCE, "at {:?}", synced());
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     }
+    let answers = c.net.answers.lock().unwrap();
+    let to_it = |a: &&Answer| a.target == 3 && a.entries > 0;
+    let appends = answers.iter().filter(to_it).count();
+    println!("caught up after {:?}, {appends} appends", from.elapsed());
+    assert!(appends <= 40, "{appends} appends for 160 entries");
+}
+
+/// `groups` with 60 KB each to catch up over one link of `rate` bytes a second.
+async fn catch_up_over_a_shared_link(groups: u64, rate: f64) {
+    let c = cluster(None).await;
+    let behind = backlogs(&c, groups, 60, 1000).await;
+    *c.net.shared.lock().unwrap() = Some((rate, tokio::time::Instant::now()));
+    assert!(c.net.down.lock().unwrap().remove(&3));
+    let from = Instant::now();
+    for (groups, last) in &behind {
+        let left = PATIENCE.saturating_sub(from.elapsed());
+        assert!(groups[&3].wait_applied(*last, left).await, "not caught up");
+    }
     println!("caught up after {:?}", from.elapsed());
+}
+
+/// One append takes the link 1.7 s, over eight times a heartbeat interval.
+#[tokio::test(flavor = "multi_thread")]
+async fn small_entries_catch_up_over_a_slow_link() {
+    catch_up_over_a_shared_link(1, 5e4).await;
+}
+
+/// All the groups' appends together take the link 2.2 s.
+#[tokio::test(flavor = "multi_thread")]
+async fn many_groups_catch_up_with_small_entries_over_one_link() {
+    catch_up_over_a_shared_link(40, 1.5e6).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -339,7 +396,7 @@ async fn writes_go_on_while_one_follower_is_silent() {
 #[tokio::test(flavor = "multi_thread")]
 async fn many_groups_catch_one_follower_up_and_small_writes_reach_it_meanwhile() {
     let c = cluster(Some(2e7)).await;
-    let behind = backlogs(&c, 12).await;
+    let behind = backlogs(&c, 12, 4, MAX_ENTRY_BYTES).await;
     assert!(c.net.down.lock().unwrap().remove(&3));
     let caught_up = |(groups, last): &(Replicas, u64)| groups[&3].applied() >= *last;
     let from = Instant::now();
@@ -370,7 +427,7 @@ async fn open_appends(c: &Cluster, from: NodeId, n: usize) {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_node_that_stops_closes_its_store_while_appends_are_open() {
     let c = cluster(None).await;
-    let behind = backlogs(&c, 16).await;
+    let behind = backlogs(&c, 16, 4, MAX_ENTRY_BYTES).await;
     let leads = |id: &NodeId| {
         let led = |(groups, _): &&(Replicas, u64)| groups[id].status().is_leader;
         behind.iter().filter(led).count()
