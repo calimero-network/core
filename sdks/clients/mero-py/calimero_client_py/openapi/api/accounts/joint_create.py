@@ -110,12 +110,10 @@ def sync_detailed(
     """Make a joint account
 
      An account 2 to 10 accounts hold together (`members`, you among them), which acts only when
-    `threshold` of them (all when left out, at least 2) approve the same action, each with their own
-    passkey or signing key. Nobody signs in to it, and its members, their keys and its threshold never
-    change. It holds and does nothing until every other member accepts it. `412` first. `400 REJECTED`
-    where the operator upgrades the cluster's apps; `409 FEATURE_NOT_ACTIVE` below cluster version
-    1.0.3. `key` registers a signing key you approve with in place of your passkey, `400 BAD_JOINT_KEY`
-    unless it is P-256 or Ed25519 and `proof` is its signature.
+    `threshold` of them (all when left out, at least 2) approve the same action with their own passkeys.
+    Nobody signs in to it, and its members and threshold never change. It holds and does nothing until
+    every other member accepts it. `412` first. `400 REJECTED` where the operator upgrades the cluster's
+    apps; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.3.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -151,12 +149,10 @@ def sync(
     """Make a joint account
 
      An account 2 to 10 accounts hold together (`members`, you among them), which acts only when
-    `threshold` of them (all when left out, at least 2) approve the same action, each with their own
-    passkey or signing key. Nobody signs in to it, and its members, their keys and its threshold never
-    change. It holds and does nothing until every other member accepts it. `412` first. `400 REJECTED`
-    where the operator upgrades the cluster's apps; `409 FEATURE_NOT_ACTIVE` below cluster version
-    1.0.3. `key` registers a signing key you approve with in place of your passkey, `400 BAD_JOINT_KEY`
-    unless it is P-256 or Ed25519 and `proof` is its signature.
+    `threshold` of them (all when left out, at least 2) approve the same action with their own passkeys.
+    Nobody signs in to it, and its members and threshold never change. It holds and does nothing until
+    every other member accepts it. `412` first. `400 REJECTED` where the operator upgrades the cluster's
+    apps; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.3.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -187,12 +183,10 @@ async def asyncio_detailed(
     """Make a joint account
 
      An account 2 to 10 accounts hold together (`members`, you among them), which acts only when
-    `threshold` of them (all when left out, at least 2) approve the same action, each with their own
-    passkey or signing key. Nobody signs in to it, and its members, their keys and its threshold never
-    change. It holds and does nothing until every other member accepts it. `412` first. `400 REJECTED`
-    where the operator upgrades the cluster's apps; `409 FEATURE_NOT_ACTIVE` below cluster version
-    1.0.3. `key` registers a signing key you approve with in place of your passkey, `400 BAD_JOINT_KEY`
-    unless it is P-256 or Ed25519 and `proof` is its signature.
+    `threshold` of them (all when left out, at least 2) approve the same action with their own passkeys.
+    Nobody signs in to it, and its members and threshold never change. It holds and does nothing until
+    every other member accepts it. `412` first. `400 REJECTED` where the operator upgrades the cluster's
+    apps; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.3.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -226,12 +220,10 @@ async def asyncio(
     """Make a joint account
 
      An account 2 to 10 accounts hold together (`members`, you among them), which acts only when
-    `threshold` of them (all when left out, at least 2) approve the same action, each with their own
-    passkey or signing key. Nobody signs in to it, and its members, their keys and its threshold never
-    change. It holds and does nothing until every other member accepts it. `412` first. `400 REJECTED`
-    where the operator upgrades the cluster's apps; `409 FEATURE_NOT_ACTIVE` below cluster version
-    1.0.3. `key` registers a signing key you approve with in place of your passkey, `400 BAD_JOINT_KEY`
-    unless it is P-256 or Ed25519 and `proof` is its signature.
+    `threshold` of them (all when left out, at least 2) approve the same action with their own passkeys.
+    Nobody signs in to it, and its members and threshold never change. It holds and does nothing until
+    every other member accepts it. `412` first. `400 REJECTED` where the operator upgrades the cluster's
+    apps; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.3.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over

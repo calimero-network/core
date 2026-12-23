@@ -297,7 +297,7 @@ class AuthFacade internal constructor(
     /**
      * Accept a joint account
      *
-     * As one of its members, with a passkey over its name, members and threshold (`412` first), and over the signing key `key` registers, if any (as `POST /joint-accounts`).
+     * As one of its members, with a passkey over its name, members and threshold (`412` first).
      *
      * **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
      *
@@ -309,15 +309,14 @@ class AuthFacade internal constructor(
      */
     suspend fun jointAccept(
         account: kotlin.String,
-        key: NewJointKey? = null,
         passkey: PasskeyProvider? = null,
     ): kotlinx.serialization.json.JsonObject =
-        api(passkey, null, emptySet()).accounts.jointAccept(account = account, jointAcceptRequest = JointAcceptRequest(key = key))
+        api(passkey, null, emptySet()).accounts.jointAccept(account = account)
 
     /**
      * Approve a waiting action
      *
-     * As a member of the joint account, the action `GET /joint-accounts` lists with this `id`: with a passkey (`412` first), or with the member's signing key (`409 JOINT_SIGNATURE_REQUIRED` names the statement to sign; the retry carries `jointSignature`). It records the approval and carries nothing out: once `needed` is 0, the request that proposed the action goes through when a member sends it again. `404` when the action was done or expired.
+     * As a member of the joint account, the action `GET /joint-accounts` lists with this `id`: with your passkey (`412` first). It records the approval and carries nothing out: once `needed` is 0, the request that proposed the action goes through when a member sends it again. `404` when the action was done or expired.
      *
      * **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
      *
@@ -330,15 +329,14 @@ class AuthFacade internal constructor(
     suspend fun jointApprove(
         account: kotlin.String,
         action: kotlin.String,
-        jointSignature: JointSignature? = null,
         passkey: PasskeyProvider? = null,
     ): JointApprovals =
-        api(passkey, null, emptySet()).accounts.jointApprove(account = account, jointApproveRequest = JointApproveRequest(action = action, jointSignature = jointSignature))
+        api(passkey, null, emptySet()).accounts.jointApprove(account = account, jointApproveRequest = JointApproveRequest(action = action))
 
     /**
      * Make a joint account
      *
-     * An account 2 to 10 accounts hold together (`members`, you among them), which acts only when `threshold` of them (all when left out, at least 2) approve the same action, each with their own passkey or signing key. Nobody signs in to it, and its members, their keys and its threshold never change. It holds and does nothing until every other member accepts it. `412` first. `400 REJECTED` where the operator upgrades the cluster's apps; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.3. `key` registers a signing key you approve with in place of your passkey, `400 BAD_JOINT_KEY` unless it is P-256 or Ed25519 and `proof` is its signature.
+     * An account 2 to 10 accounts hold together (`members`, you among them), which acts only when `threshold` of them (all when left out, at least 2) approve the same action with their own passkeys. Nobody signs in to it, and its members and threshold never change. It holds and does nothing until every other member accepts it. `412` first. `400 REJECTED` where the operator upgrades the cluster's apps; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.3.
      *
      * **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
      *
@@ -352,10 +350,9 @@ class AuthFacade internal constructor(
         name: kotlin.String,
         members: kotlin.collections.List<kotlin.String>,
         threshold: kotlin.Long? = null,
-        key: NewJointKey? = null,
         passkey: PasskeyProvider? = null,
     ): JointAccountMade =
-        api(passkey, null, emptySet()).accounts.jointCreate(jointCreateRequest = JointCreateRequest(name = name, members = members, threshold = threshold, key = key))
+        api(passkey, null, emptySet()).accounts.jointCreate(jointCreateRequest = JointCreateRequest(name = name, members = members, threshold = threshold))
 
     /**
      * Your joint accounts

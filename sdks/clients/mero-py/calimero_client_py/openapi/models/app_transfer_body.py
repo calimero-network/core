@@ -10,7 +10,6 @@ from typing import cast
 from typing import Union
 
 if TYPE_CHECKING:
-    from ..models.joint_signature import JointSignature
     from ..models.confirm import Confirm
 
 
@@ -25,18 +24,14 @@ class AppTransferBody:
         confirm (Union[Unset, Confirm]): A passkey assertion over the challenge a `412 CONFIRM_REQUIRED` named: the same
             request sent again with it approves exactly that request.
         joint_account (Union[Unset, str]):
-        joint_signature (Union[Unset, JointSignature]): The answer to a `409 JOINT_SIGNATURE_REQUIRED`: the statement it
-            named and the registered key's signature of it, base64.
     """
 
     to: str
     confirm: Union[Unset, "Confirm"] = UNSET
     joint_account: Union[Unset, str] = UNSET
-    joint_signature: Union[Unset, "JointSignature"] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        from ..models.joint_signature import JointSignature
         from ..models.confirm import Confirm
 
         to = self.to
@@ -46,10 +41,6 @@ class AppTransferBody:
             confirm = self.confirm.to_dict()
 
         joint_account = self.joint_account
-
-        joint_signature: Union[Unset, dict[str, Any]] = UNSET
-        if not isinstance(self.joint_signature, Unset):
-            joint_signature = self.joint_signature.to_dict()
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
@@ -62,14 +53,11 @@ class AppTransferBody:
             field_dict["confirm"] = confirm
         if joint_account is not UNSET:
             field_dict["jointAccount"] = joint_account
-        if joint_signature is not UNSET:
-            field_dict["jointSignature"] = joint_signature
 
         return field_dict
 
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
-        from ..models.joint_signature import JointSignature
         from ..models.confirm import Confirm
 
         d = dict(src_dict)
@@ -84,18 +72,10 @@ class AppTransferBody:
 
         joint_account = d.pop("jointAccount", UNSET)
 
-        _joint_signature = d.pop("jointSignature", UNSET)
-        joint_signature: Union[Unset, JointSignature]
-        if isinstance(_joint_signature, Unset):
-            joint_signature = UNSET
-        else:
-            joint_signature = JointSignature.from_dict(_joint_signature)
-
         app_transfer_body = cls(
             to=to,
             confirm=confirm,
             joint_account=joint_account,
-            joint_signature=joint_signature,
         )
 
         app_transfer_body.additional_properties = d

@@ -134,8 +134,8 @@ def sync_detailed(
     the caller stops being a member. A node streams at most `maxRefExportStreamsPerNode` single-file
     exports at once, 24 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). Where a
     joint account owns the organization, a member alone is `403`: its members export the file with
-    `jointAccount`, as the whole app (`412`, or `409 JOINT_SIGNATURE_REQUIRED` with a signing key, then
-    `409 JOINT_APPROVALS_NEEDED` until enough approved), to `to` alone, once.
+    `jointAccount`, as the whole app (`412`, then `409 JOINT_APPROVALS_NEEDED` until enough approved),
+    to `to` alone, once.
 
     **Who:** signed in (a session or an API key). **Step-up:** answers `412 CONFIRM_REQUIRED` first;
     send the same request again with `confirm`, a passkey assertion over `details.challenge`.
@@ -144,8 +144,7 @@ def sync_detailed(
         app (str):
         reference (str):
         body (AppExport): What an export carries: `confirm` after a `412`; for a joint account's,
-            `jointAccount`, the member who receives it (`to`, the caller when left out) and
-            `jointSignature` after a `409 JOINT_SIGNATURE_REQUIRED`.
+            `jointAccount` and the member who receives it (`to`, the caller when left out).
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -184,8 +183,8 @@ def sync(
     the caller stops being a member. A node streams at most `maxRefExportStreamsPerNode` single-file
     exports at once, 24 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). Where a
     joint account owns the organization, a member alone is `403`: its members export the file with
-    `jointAccount`, as the whole app (`412`, or `409 JOINT_SIGNATURE_REQUIRED` with a signing key, then
-    `409 JOINT_APPROVALS_NEEDED` until enough approved), to `to` alone, once.
+    `jointAccount`, as the whole app (`412`, then `409 JOINT_APPROVALS_NEEDED` until enough approved),
+    to `to` alone, once.
 
     **Who:** signed in (a session or an API key). **Step-up:** answers `412 CONFIRM_REQUIRED` first;
     send the same request again with `confirm`, a passkey assertion over `details.challenge`.
@@ -194,8 +193,7 @@ def sync(
         app (str):
         reference (str):
         body (AppExport): What an export carries: `confirm` after a `412`; for a joint account's,
-            `jointAccount`, the member who receives it (`to`, the caller when left out) and
-            `jointSignature` after a `409 JOINT_SIGNATURE_REQUIRED`.
+            `jointAccount` and the member who receives it (`to`, the caller when left out).
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -229,8 +227,8 @@ async def asyncio_detailed(
     the caller stops being a member. A node streams at most `maxRefExportStreamsPerNode` single-file
     exports at once, 24 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). Where a
     joint account owns the organization, a member alone is `403`: its members export the file with
-    `jointAccount`, as the whole app (`412`, or `409 JOINT_SIGNATURE_REQUIRED` with a signing key, then
-    `409 JOINT_APPROVALS_NEEDED` until enough approved), to `to` alone, once.
+    `jointAccount`, as the whole app (`412`, then `409 JOINT_APPROVALS_NEEDED` until enough approved),
+    to `to` alone, once.
 
     **Who:** signed in (a session or an API key). **Step-up:** answers `412 CONFIRM_REQUIRED` first;
     send the same request again with `confirm`, a passkey assertion over `details.challenge`.
@@ -239,8 +237,7 @@ async def asyncio_detailed(
         app (str):
         reference (str):
         body (AppExport): What an export carries: `confirm` after a `412`; for a joint account's,
-            `jointAccount`, the member who receives it (`to`, the caller when left out) and
-            `jointSignature` after a `409 JOINT_SIGNATURE_REQUIRED`.
+            `jointAccount` and the member who receives it (`to`, the caller when left out).
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -277,8 +274,8 @@ async def asyncio(
     the caller stops being a member. A node streams at most `maxRefExportStreamsPerNode` single-file
     exports at once, 24 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). Where a
     joint account owns the organization, a member alone is `403`: its members export the file with
-    `jointAccount`, as the whole app (`412`, or `409 JOINT_SIGNATURE_REQUIRED` with a signing key, then
-    `409 JOINT_APPROVALS_NEEDED` until enough approved), to `to` alone, once.
+    `jointAccount`, as the whole app (`412`, then `409 JOINT_APPROVALS_NEEDED` until enough approved),
+    to `to` alone, once.
 
     **Who:** signed in (a session or an API key). **Step-up:** answers `412 CONFIRM_REQUIRED` first;
     send the same request again with `confirm`, a passkey assertion over `details.challenge`.
@@ -287,8 +284,7 @@ async def asyncio(
         app (str):
         reference (str):
         body (AppExport): What an export carries: `confirm` after a `412`; for a joint account's,
-            `jointAccount`, the member who receives it (`to`, the caller when left out) and
-            `jointSignature` after a `409 JOINT_SIGNATURE_REQUIRED`.
+            `jointAccount` and the member who receives it (`to`, the caller when left out).
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

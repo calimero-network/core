@@ -154,8 +154,7 @@ def sync_detailed(
     Args:
         app (str):
         body (AppExport): What an export carries: `confirm` after a `412`; for a joint account's,
-            `jointAccount`, the member who receives it (`to`, the caller when left out) and
-            `jointSignature` after a `409 JOINT_SIGNATURE_REQUIRED`.
+            `jointAccount` and the member who receives it (`to`, the caller when left out).
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -215,8 +214,7 @@ def sync(
     Args:
         app (str):
         body (AppExport): What an export carries: `confirm` after a `412`; for a joint account's,
-            `jointAccount`, the member who receives it (`to`, the caller when left out) and
-            `jointSignature` after a `409 JOINT_SIGNATURE_REQUIRED`.
+            `jointAccount` and the member who receives it (`to`, the caller when left out).
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -271,8 +269,7 @@ async def asyncio_detailed(
     Args:
         app (str):
         body (AppExport): What an export carries: `confirm` after a `412`; for a joint account's,
-            `jointAccount`, the member who receives it (`to`, the caller when left out) and
-            `jointSignature` after a `409 JOINT_SIGNATURE_REQUIRED`.
+            `jointAccount` and the member who receives it (`to`, the caller when left out).
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -330,8 +327,7 @@ async def asyncio(
     Args:
         app (str):
         body (AppExport): What an export carries: `confirm` after a `412`; for a joint account's,
-            `jointAccount`, the member who receives it (`to`, the caller when left out) and
-            `jointSignature` after a `409 JOINT_SIGNATURE_REQUIRED`.
+            `jointAccount` and the member who receives it (`to`, the caller when left out).
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

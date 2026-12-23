@@ -10,7 +10,6 @@ from typing import cast
 from typing import Union
 
 if TYPE_CHECKING:
-    from ..models.joint_signature import JointSignature
     from ..models.confirm import Confirm
 
 
@@ -19,34 +18,26 @@ T = TypeVar("T", bound="AppExport")
 
 @_attrs_define
 class AppExport:
-    """What an export carries: `confirm` after a `412`; for a joint account's, `jointAccount`, the member who receives it
-    (`to`, the caller when left out) and `jointSignature` after a `409 JOINT_SIGNATURE_REQUIRED`.
+    """What an export carries: `confirm` after a `412`; for a joint account's, `jointAccount` and the member who receives
+    it (`to`, the caller when left out).
 
         Attributes:
             joint_account (Union[Unset, str]):
             to (Union[Unset, str]):
-            joint_signature (Union[Unset, JointSignature]): The answer to a `409 JOINT_SIGNATURE_REQUIRED`: the statement it
-                named and the registered key's signature of it, base64.
             confirm (Union[Unset, Confirm]): A passkey assertion over the challenge a `412 CONFIRM_REQUIRED` named: the same
                 request sent again with it approves exactly that request.
     """
 
     joint_account: Union[Unset, str] = UNSET
     to: Union[Unset, str] = UNSET
-    joint_signature: Union[Unset, "JointSignature"] = UNSET
     confirm: Union[Unset, "Confirm"] = UNSET
 
     def to_dict(self) -> dict[str, Any]:
-        from ..models.joint_signature import JointSignature
         from ..models.confirm import Confirm
 
         joint_account = self.joint_account
 
         to = self.to
-
-        joint_signature: Union[Unset, dict[str, Any]] = UNSET
-        if not isinstance(self.joint_signature, Unset):
-            joint_signature = self.joint_signature.to_dict()
 
         confirm: Union[Unset, dict[str, Any]] = UNSET
         if not isinstance(self.confirm, Unset):
@@ -59,8 +50,6 @@ class AppExport:
             field_dict["jointAccount"] = joint_account
         if to is not UNSET:
             field_dict["to"] = to
-        if joint_signature is not UNSET:
-            field_dict["jointSignature"] = joint_signature
         if confirm is not UNSET:
             field_dict["confirm"] = confirm
 
@@ -68,20 +57,12 @@ class AppExport:
 
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
-        from ..models.joint_signature import JointSignature
         from ..models.confirm import Confirm
 
         d = dict(src_dict)
         joint_account = d.pop("jointAccount", UNSET)
 
         to = d.pop("to", UNSET)
-
-        _joint_signature = d.pop("jointSignature", UNSET)
-        joint_signature: Union[Unset, JointSignature]
-        if isinstance(_joint_signature, Unset):
-            joint_signature = UNSET
-        else:
-            joint_signature = JointSignature.from_dict(_joint_signature)
 
         _confirm = d.pop("confirm", UNSET)
         confirm: Union[Unset, Confirm]
@@ -93,7 +74,6 @@ class AppExport:
         app_export = cls(
             joint_account=joint_account,
             to=to,
-            joint_signature=joint_signature,
             confirm=confirm,
         )
 

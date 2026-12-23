@@ -375,7 +375,7 @@ export interface paths {
         put?: never;
         /**
          * Export one file of the app
-         * @description The owner and the organization's members, 30 a minute per account (shared with the whole-app export), held to the files routes' reach rules: a key scoped to methods without `__blob` is `403`. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app and one that may not leave are `404`. The stream stops when the caller stops being a member. A node streams at most `maxRefExportStreamsPerNode` single-file exports at once, 24 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). Where a joint account owns the organization, a member alone is `403`: its members export the file with `jointAccount`, as the whole app (`412`, or `409 JOINT_SIGNATURE_REQUIRED` with a signing key, then `409 JOINT_APPROVALS_NEEDED` until enough approved), to `to` alone, once.
+         * @description The owner and the organization's members, 30 a minute per account (shared with the whole-app export), held to the files routes' reach rules: a key scoped to methods without `__blob` is `403`. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app and one that may not leave are `404`. The stream stops when the caller stops being a member. A node streams at most `maxRefExportStreamsPerNode` single-file exports at once, 24 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). Where a joint account owns the organization, a member alone is `403`: its members export the file with `jointAccount`, as the whole app (`412`, then `409 JOINT_APPROVALS_NEEDED` until enough approved), to `to` alone, once.
          *
          *     **Who:** signed in (a session or an API key). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -2293,7 +2293,7 @@ export interface paths {
         put?: never;
         /**
          * Make a joint account
-         * @description An account 2 to 10 accounts hold together (`members`, you among them), which acts only when `threshold` of them (all when left out, at least 2) approve the same action, each with their own passkey or signing key. Nobody signs in to it, and its members, their keys and its threshold never change. It holds and does nothing until every other member accepts it. `412` first. `400 REJECTED` where the operator upgrades the cluster's apps; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.3. `key` registers a signing key you approve with in place of your passkey, `400 BAD_JOINT_KEY` unless it is P-256 or Ed25519 and `proof` is its signature.
+         * @description An account 2 to 10 accounts hold together (`members`, you among them), which acts only when `threshold` of them (all when left out, at least 2) approve the same action with their own passkeys. Nobody signs in to it, and its members and threshold never change. It holds and does nothing until every other member accepts it. `412` first. `400 REJECTED` where the operator upgrades the cluster's apps; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.3.
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -2315,7 +2315,7 @@ export interface paths {
         put?: never;
         /**
          * Accept a joint account
-         * @description As one of its members, with a passkey over its name, members and threshold (`412` first), and over the signing key `key` registers, if any (as `POST /joint-accounts`).
+         * @description As one of its members, with a passkey over its name, members and threshold (`412` first).
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -2337,11 +2337,33 @@ export interface paths {
         put?: never;
         /**
          * Approve a waiting action
-         * @description As a member of the joint account, the action `GET /joint-accounts` lists with this `id`: with a passkey (`412` first), or with the member's signing key (`409 JOINT_SIGNATURE_REQUIRED` names the statement to sign; the retry carries `jointSignature`). It records the approval and carries nothing out: once `needed` is 0, the request that proposed the action goes through when a member sends it again. `404` when the action was done or expired.
+         * @description As a member of the joint account, the action `GET /joint-accounts` lists with this `id`: with your passkey (`412` first). It records the approval and carries nothing out: once `needed` is 0, the request that proposed the action goes through when a member sends it again. `404` when the action was done or expired.
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
         post: operations["joint_approve"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/joint-accounts/{account}/withdraw": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Take back your approval
+         * @description Of the action `GET /joint-accounts` lists with this `id`, with your passkey (`412` first); an action nobody approves any more disappears. It may not stop one that already has enough approvals. `404` when you have no approval of it.
+         *
+         *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+         */
+        post: operations["joint_withdraw"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2704,6 +2726,34 @@ export interface paths {
         get: operations["ops_job_node_attestation"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ops/joint-accounts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Whether joint accounts are on
+         * @description `{ allowed: false }` until the operator turns them on.
+         *
+         *     **Who:** the ops token.
+         */
+        get: operations["ops_joint_accounts_get"];
+        put?: never;
+        /**
+         * Turn joint accounts on or off
+         * @description Whether new joint accounts may be made; those already made are unaffected. Signed over `cluster / __set_joint_accounts / { allowed }`; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.3.
+         *
+         *     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+         */
+        post: operations["ops_joint_accounts_set"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5244,6 +5294,10 @@ export interface components {
             }[];
             next: string | null;
         };
+        /** @description `GET /ops/joint-accounts`: whether the operator turned joint accounts on. */
+        JointSetting: {
+            allowed: boolean;
+        };
         /** @description `GET /ops/pools`: the pools, and the runs each takes at once. */
         OpsPools: {
             pools: {
@@ -5884,14 +5938,13 @@ export interface components {
             members: components["schemas"]["JointMember"][];
             actions: components["schemas"]["JointAction"][];
         };
-        /** @description A member of a joint account, and whether they accepted it. `key`: the signing key they approve with (base64url of its DER); absent when it is a passkey. */
+        /** @description A member of a joint account, and whether they accepted it. */
         JointMember: {
             accountId: string;
             name: string;
             accepted: boolean;
-            key?: string;
         };
-        /** @description An action of a joint account its members are approving: `method` on `subject` (an app) with `args`, until `expiresAt`, and the members who approved it. `id` names it in `POST /joint-accounts/{account}/approve`; `release` is the one an upgrade moves the app to, `null` for any other action, a raw bundle, a release you may not see, and a bundle several releases ship. */
+        /** @description An action of a joint account its members are approving: `method` on `subject` (an app) with `args`, until `expiresAt`, and the members who approved it. `id` names it in `POST /joint-accounts/{account}/approve` and `/withdraw`; `release` is the one an upgrade moves the app to, `null` for any other action, a raw bundle, a release you may not see, and a bundle several releases ship. */
         JointAction: {
             id: string;
             subject: string;
@@ -6564,10 +6617,6 @@ export interface components {
             needed: number;
             /** Format: int64 */
             expiresAt: number;
-        };
-        /** @description `details` of a `409 JOINT_SIGNATURE_REQUIRED`: the statement to sign. */
-        JointSignatureRequired: {
-            statement: components["schemas"]["JointStatement"];
         };
         /** @description `details` of a `409 RECOVERY_NOT_READY` or `409 CHANGE_NOT_READY`: when the recovery or the change may finish (Unix seconds). */
         RecoveryNotReady: {
@@ -7802,28 +7851,10 @@ export interface components {
             version?: number;
             operatorProof?: components["schemas"]["OperatorProof"];
         };
-        /** @description A signing key a joint account's member approves with, in place of their passkey, fixed once registered: `publicKey` is a P-256 or Ed25519 public key (PEM, or base64 of its DER), `proof` its signature (base64) of `calimero.joint-key-proof.v1`, a zero byte and the member's account id. A P-256 signature is ASN.1 DER over SHA-256, as a KMS and openssl make it. */
-        NewJointKey: {
-            publicKey: string;
-            proof: string;
-        };
-        /** @description A statement a signing key signs: the key signs `calimero.joint-key.v1`, a zero byte and the statement's 32-byte challenge, `SHA-256("calimero.confirm.v1" | subject | 0 | method | 0 | SHA-256(args) | nonce)`, `nonce` decoded from base64url. `args` is JSON text: the action and when its approvals expire. */
-        JointStatement: {
-            subject: string;
-            method: string;
-            args: string;
-            nonce: string;
-        };
-        /** @description The answer to a `409 JOINT_SIGNATURE_REQUIRED`: the statement it named and the registered key's signature of it, base64. */
-        JointSignature: {
-            statement: components["schemas"]["JointStatement"];
-            signature: string;
-        };
-        /** @description What an export carries: `confirm` after a `412`; for a joint account's, `jointAccount`, the member who receives it (`to`, the caller when left out) and `jointSignature` after a `409 JOINT_SIGNATURE_REQUIRED`. */
+        /** @description What an export carries: `confirm` after a `412`; for a joint account's, `jointAccount` and the member who receives it (`to`, the caller when left out). */
         AppExport: {
             jointAccount?: string;
             to?: string;
-            jointSignature?: components["schemas"]["JointSignature"];
             confirm?: components["schemas"]["Confirm"];
         };
         /** @description The body of a step-up that names nothing else: none (or `{}`) at first, the passkey assertion after the `412`. */
@@ -9327,7 +9358,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FEATURE_NOT_ACTIVE`; `JOINT_APPROVALS_NEEDED`; `JOINT_SIGNATURE_REQUIRED`; `NOT_SUPPORTED`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`, `JOINT_APPROVALS_NEEDED`: a `JointApprovalsNeeded`, `JOINT_SIGNATURE_REQUIRED`: a `JointSignatureRequired`. */
+            /** @description `FEATURE_NOT_ACTIVE`; `JOINT_APPROVALS_NEEDED`; `NOT_SUPPORTED`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`, `JOINT_APPROVALS_NEEDED`: a `JointApprovalsNeeded`. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -9524,7 +9555,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FEATURE_NOT_ACTIVE`; `JOINT_APPROVALS_NEEDED`; `JOINT_SIGNATURE_REQUIRED`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`, `JOINT_APPROVALS_NEEDED`: a `JointApprovalsNeeded`, `JOINT_SIGNATURE_REQUIRED`: a `JointSignatureRequired`. */
+            /** @description `FEATURE_NOT_ACTIVE`; `JOINT_APPROVALS_NEEDED`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`, `JOINT_APPROVALS_NEEDED`: a `JointApprovalsNeeded`. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -12269,7 +12300,6 @@ export interface operations {
                     to: string;
                     confirm?: components["schemas"]["Confirm"];
                     jointAccount?: string;
-                    jointSignature?: components["schemas"]["JointSignature"];
                 };
             };
         };
@@ -12319,7 +12349,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `JOINT_APPROVALS_NEEDED`; `JOINT_SIGNATURE_REQUIRED`. `details` of `JOINT_APPROVALS_NEEDED`: a `JointApprovalsNeeded`, `JOINT_SIGNATURE_REQUIRED`: a `JointSignatureRequired`. */
+            /** @description `JOINT_APPROVALS_NEEDED`. `details` of `JOINT_APPROVALS_NEEDED`: a `JointApprovalsNeeded`. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -12611,7 +12641,6 @@ export interface operations {
                     migrate?: string;
                     moveLineage?: boolean;
                     jointAccount?: string;
-                    jointSignature?: components["schemas"]["JointSignature"];
                 };
             };
         };
@@ -12661,7 +12690,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `CONFLICT`: the state does not allow it now; `FEATURE_NOT_ACTIVE`; `JOINT_APPROVALS_NEEDED`; `JOINT_SIGNATURE_REQUIRED`; `LINEAGE_OLDER_RELEASE`; `OUTSIDE_DEPLOYMENT`; `OUTSIDE_LINEAGE`; `OUTSIDE_UNIT_RANGE`; `RELEASE_DEADLINE`; `RUNTIME_TOO_OLD`; `USES_NOT_INSTALLED`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`, `JOINT_APPROVALS_NEEDED`: a `JointApprovalsNeeded`, `JOINT_SIGNATURE_REQUIRED`: a `JointSignatureRequired`, `RELEASE_DEADLINE`: a `ReleaseDeadline`, `RUNTIME_TOO_OLD`: a `RuntimeTooOld`. */
+            /** @description `CONFLICT`: the state does not allow it now; `FEATURE_NOT_ACTIVE`; `JOINT_APPROVALS_NEEDED`; `LINEAGE_OLDER_RELEASE`; `OUTSIDE_DEPLOYMENT`; `OUTSIDE_LINEAGE`; `OUTSIDE_UNIT_RANGE`; `RELEASE_DEADLINE`; `RUNTIME_TOO_OLD`; `USES_NOT_INSTALLED`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`, `JOINT_APPROVALS_NEEDED`: a `JointApprovalsNeeded`, `RELEASE_DEADLINE`: a `ReleaseDeadline`, `RUNTIME_TOO_OLD`: a `RuntimeTooOld`. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -18408,7 +18437,6 @@ export interface operations {
                     members: string[];
                     /** Format: int64 */
                     threshold?: number;
-                    key?: components["schemas"]["NewJointKey"];
                     confirm?: components["schemas"]["Confirm"];
                 };
             };
@@ -18423,7 +18451,7 @@ export interface operations {
                     "application/json": components["schemas"]["JointAccountMade"];
                 };
             };
-            /** @description `BAD_JOINT_KEY`; `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `REJECTED`: the system log refused the command when it applied; `message` says why; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `REJECTED`: the system log refused the command when it applied; `message` says why; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -18518,10 +18546,7 @@ export interface operations {
         /** @description May be absent. */
         requestBody?: {
             content: {
-                "application/json": {
-                    key?: components["schemas"]["NewJointKey"];
-                    confirm?: components["schemas"]["Confirm"];
-                };
+                "application/json": components["schemas"]["ConfirmOnly"];
             };
         };
         responses: {
@@ -18534,7 +18559,7 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
-            /** @description `BAD_JOINT_KEY`; `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -18563,15 +18588,6 @@ export interface operations {
             };
             /** @description `NOT_FOUND`: no such object, or one the caller may not see */
             404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `FEATURE_NOT_ACTIVE`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
-            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -18630,7 +18646,6 @@ export interface operations {
             content: {
                 "application/json": {
                     action: string;
-                    jointSignature?: components["schemas"]["JointSignature"];
                     confirm?: components["schemas"]["Confirm"];
                 };
             };
@@ -18645,7 +18660,7 @@ export interface operations {
                     "application/json": components["schemas"]["JointApprovals"];
                 };
             };
-            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `NO_JOINT_KEY`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -18681,8 +18696,100 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `JOINT_SIGNATURE_REQUIRED`. `details` of `JOINT_SIGNATURE_REQUIRED`: a `JointSignatureRequired`. */
-            409: {
+            /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
+            421: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    joint_withdraw: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    action: string;
+                    confirm?: components["schemas"]["Confirm"];
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -20023,6 +20130,134 @@ export interface operations {
             };
             /** @description `UNAVAILABLE`: the cluster cannot answer now */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    ops_joint_accounts_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JointSetting"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    ops_joint_accounts_set: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    allowed: boolean;
+                    operatorProof?: components["schemas"]["OperatorProof"];
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `BAD_OPERATOR_SIGNATURE`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FEATURE_NOT_ACTIVE`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `OPERATOR_SIGNATURE_REQUIRED`: the operator key must sign the decision; `details` names the statement. `details` of `OPERATOR_SIGNATURE_REQUIRED`: a `OperatorSignatureRequired`. */
+            428: {
                 headers: {
                     [name: string]: unknown;
                 };

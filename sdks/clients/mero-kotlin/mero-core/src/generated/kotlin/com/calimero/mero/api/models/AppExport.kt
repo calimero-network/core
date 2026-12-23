@@ -24,18 +24,16 @@
 package com.calimero.mero.api.models
 
 import com.calimero.mero.api.models.Confirm
-import com.calimero.mero.api.models.JointSignature
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * What an export carries: `confirm` after a `412`; for a joint account's, `jointAccount`, the member who receives it (`to`, the caller when left out) and `jointSignature` after a `409 JOINT_SIGNATURE_REQUIRED`.
+ * What an export carries: `confirm` after a `412`; for a joint account's, `jointAccount` and the member who receives it (`to`, the caller when left out).
  *
  * @param jointAccount 
  * @param to 
- * @param jointSignature 
  * @param confirm 
  */
 @Serializable
@@ -47,9 +45,6 @@ data class AppExport (
 
     @SerialName(value = "to")
     val to: kotlin.String? = null,
-
-    @SerialName(value = "jointSignature")
-    val jointSignature: JointSignature? = null,
 
     @SerialName(value = "confirm")
     val confirm: Confirm? = null

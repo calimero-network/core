@@ -24,7 +24,6 @@
 package com.calimero.mero.api.models
 
 import com.calimero.mero.api.models.Confirm
-import com.calimero.mero.api.models.JointSignature
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
@@ -34,7 +33,6 @@ import kotlinx.serialization.Contextual
  * 
  *
  * @param action 
- * @param jointSignature 
  * @param confirm 
  */
 @Serializable
@@ -43,9 +41,6 @@ data class JointApproveRequest (
 
     @SerialName(value = "action")
     val action: kotlin.String,
-
-    @SerialName(value = "jointSignature")
-    val jointSignature: JointSignature? = null,
 
     @SerialName(value = "confirm")
     val confirm: Confirm? = null

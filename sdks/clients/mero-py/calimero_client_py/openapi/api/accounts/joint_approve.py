@@ -63,11 +63,6 @@ def _parse_response(
 
         return response_404
 
-    if response.status_code == 409:
-        response_409 = Error.from_dict(response.json())
-
-        return response_409
-
     if response.status_code == 412:
         response_412 = Error.from_dict(response.json())
 
@@ -113,11 +108,10 @@ def sync_detailed(
 ) -> Response[Union[Error, JointApprovals]]:
     """Approve a waiting action
 
-     As a member of the joint account, the action `GET /joint-accounts` lists with this `id`: with a
-    passkey (`412` first), or with the member's signing key (`409 JOINT_SIGNATURE_REQUIRED` names the
-    statement to sign; the retry carries `jointSignature`). It records the approval and carries nothing
-    out: once `needed` is 0, the request that proposed the action goes through when a member sends it
-    again. `404` when the action was done or expired.
+     As a member of the joint account, the action `GET /joint-accounts` lists with this `id`: with your
+    passkey (`412` first). It records the approval and carries nothing out: once `needed` is 0, the
+    request that proposed the action goes through when a member sends it again. `404` when the action
+    was done or expired.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -155,11 +149,10 @@ def sync(
 ) -> Optional[Union[Error, JointApprovals]]:
     """Approve a waiting action
 
-     As a member of the joint account, the action `GET /joint-accounts` lists with this `id`: with a
-    passkey (`412` first), or with the member's signing key (`409 JOINT_SIGNATURE_REQUIRED` names the
-    statement to sign; the retry carries `jointSignature`). It records the approval and carries nothing
-    out: once `needed` is 0, the request that proposed the action goes through when a member sends it
-    again. `404` when the action was done or expired.
+     As a member of the joint account, the action `GET /joint-accounts` lists with this `id`: with your
+    passkey (`412` first). It records the approval and carries nothing out: once `needed` is 0, the
+    request that proposed the action goes through when a member sends it again. `404` when the action
+    was done or expired.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -192,11 +185,10 @@ async def asyncio_detailed(
 ) -> Response[Union[Error, JointApprovals]]:
     """Approve a waiting action
 
-     As a member of the joint account, the action `GET /joint-accounts` lists with this `id`: with a
-    passkey (`412` first), or with the member's signing key (`409 JOINT_SIGNATURE_REQUIRED` names the
-    statement to sign; the retry carries `jointSignature`). It records the approval and carries nothing
-    out: once `needed` is 0, the request that proposed the action goes through when a member sends it
-    again. `404` when the action was done or expired.
+     As a member of the joint account, the action `GET /joint-accounts` lists with this `id`: with your
+    passkey (`412` first). It records the approval and carries nothing out: once `needed` is 0, the
+    request that proposed the action goes through when a member sends it again. `404` when the action
+    was done or expired.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -232,11 +224,10 @@ async def asyncio(
 ) -> Optional[Union[Error, JointApprovals]]:
     """Approve a waiting action
 
-     As a member of the joint account, the action `GET /joint-accounts` lists with this `id`: with a
-    passkey (`412` first), or with the member's signing key (`409 JOINT_SIGNATURE_REQUIRED` names the
-    statement to sign; the retry carries `jointSignature`). It records the approval and carries nothing
-    out: once `needed` is 0, the request that proposed the action goes through when a member sends it
-    again. `404` when the action was done or expired.
+     As a member of the joint account, the action `GET /joint-accounts` lists with this `id`: with your
+    passkey (`412` first). It records the approval and carries nothing out: once `needed` is 0, the
+    request that proposed the action goes through when a member sends it again. `404` when the action
+    was done or expired.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over

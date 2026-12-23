@@ -10,7 +10,6 @@ from typing import cast
 from typing import Union
 
 if TYPE_CHECKING:
-    from ..models.joint_signature import JointSignature
     from ..models.confirm import Confirm
 
 
@@ -30,8 +29,6 @@ class AppUpgradeBody:
         migrate (Union[Unset, str]):
         move_lineage (Union[Unset, bool]):
         joint_account (Union[Unset, str]):
-        joint_signature (Union[Unset, JointSignature]): The answer to a `409 JOINT_SIGNATURE_REQUIRED`: the statement it
-            named and the registered key's signature of it, base64.
     """
 
     bundle: Union[Unset, str] = UNSET
@@ -42,11 +39,9 @@ class AppUpgradeBody:
     migrate: Union[Unset, str] = UNSET
     move_lineage: Union[Unset, bool] = UNSET
     joint_account: Union[Unset, str] = UNSET
-    joint_signature: Union[Unset, "JointSignature"] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        from ..models.joint_signature import JointSignature
         from ..models.confirm import Confirm
 
         bundle = self.bundle
@@ -67,10 +62,6 @@ class AppUpgradeBody:
 
         joint_account = self.joint_account
 
-        joint_signature: Union[Unset, dict[str, Any]] = UNSET
-        if not isinstance(self.joint_signature, Unset):
-            joint_signature = self.joint_signature.to_dict()
-
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update({})
@@ -90,14 +81,11 @@ class AppUpgradeBody:
             field_dict["moveLineage"] = move_lineage
         if joint_account is not UNSET:
             field_dict["jointAccount"] = joint_account
-        if joint_signature is not UNSET:
-            field_dict["jointSignature"] = joint_signature
 
         return field_dict
 
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
-        from ..models.joint_signature import JointSignature
         from ..models.confirm import Confirm
 
         d = dict(src_dict)
@@ -122,13 +110,6 @@ class AppUpgradeBody:
 
         joint_account = d.pop("jointAccount", UNSET)
 
-        _joint_signature = d.pop("jointSignature", UNSET)
-        joint_signature: Union[Unset, JointSignature]
-        if isinstance(_joint_signature, Unset):
-            joint_signature = UNSET
-        else:
-            joint_signature = JointSignature.from_dict(_joint_signature)
-
         app_upgrade_body = cls(
             bundle=bundle,
             package=package,
@@ -138,7 +119,6 @@ class AppUpgradeBody:
             migrate=migrate,
             move_lineage=move_lineage,
             joint_account=joint_account,
-            joint_signature=joint_signature,
         )
 
         app_upgrade_body.additional_properties = d

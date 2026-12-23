@@ -673,10 +673,9 @@ class AppsFacade internal constructor(
         app: kotlin.String,
         to: kotlin.String,
         jointAccount: kotlin.String? = null,
-        jointSignature: JointSignature? = null,
         passkey: PasskeyProvider? = null,
     ): Unit =
-        api(passkey, null, emptySet()).apps.appTransfer(app = app, appTransferRequest = AppTransferRequest(to = to, jointAccount = jointAccount, jointSignature = jointSignature))
+        api(passkey, null, emptySet()).apps.appTransfer(app = app, appTransferRequest = AppTransferRequest(to = to, jointAccount = jointAccount))
 
     /**
      * Take back what an app may do on another as you
@@ -788,10 +787,9 @@ class AppsFacade internal constructor(
         migrate: kotlin.String? = null,
         moveLineage: kotlin.Boolean? = null,
         jointAccount: kotlin.String? = null,
-        jointSignature: JointSignature? = null,
         passkey: PasskeyProvider? = null,
     ): UpgradeApplied =
-        api(passkey, null, emptySet()).apps.appUpgrade(app = app, appUpgradeRequest = AppUpgradeRequest(bundle = bundle, `package` = `package`, version = version, service = service, migrate = migrate, moveLineage = moveLineage, jointAccount = jointAccount, jointSignature = jointSignature))
+        api(passkey, null, emptySet()).apps.appUpgrade(app = app, appUpgradeRequest = AppUpgradeRequest(bundle = bundle, `package` = `package`, version = version, service = service, migrate = migrate, moveLineage = moveLineage, jointAccount = jointAccount))
 
     /**
      * Upgrade an app and the apps it created, in one consent
@@ -938,10 +936,9 @@ class AppsFacade internal constructor(
         app: kotlin.String,
         jointAccount: kotlin.String? = null,
         to: kotlin.String? = null,
-        jointSignature: JointSignature? = null,
         passkey: PasskeyProvider? = null,
     ): kotlin.ByteArray =
-        api(passkey, null, emptySet()).apps.exportApp(app = app, appExport = AppExport(jointAccount = jointAccount, to = to, jointSignature = jointSignature))
+        api(passkey, null, emptySet()).apps.exportApp(app = app, appExport = AppExport(jointAccount = jointAccount, to = to))
 
     /**
      * An app's export log
@@ -964,7 +961,7 @@ class AppsFacade internal constructor(
     /**
      * Export one file of the app
      *
-     * The owner and the organization's members, 30 a minute per account (shared with the whole-app export), held to the files routes' reach rules: a key scoped to methods without `__blob` is `403`. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app and one that may not leave are `404`. The stream stops when the caller stops being a member. A node streams at most `maxRefExportStreamsPerNode` single-file exports at once, 24 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). Where a joint account owns the organization, a member alone is `403`: its members export the file with `jointAccount`, as the whole app (`412`, or `409 JOINT_SIGNATURE_REQUIRED` with a signing key, then `409 JOINT_APPROVALS_NEEDED` until enough approved), to `to` alone, once.
+     * The owner and the organization's members, 30 a minute per account (shared with the whole-app export), held to the files routes' reach rules: a key scoped to methods without `__blob` is `403`. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app and one that may not leave are `404`. The stream stops when the caller stops being a member. A node streams at most `maxRefExportStreamsPerNode` single-file exports at once, 24 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). Where a joint account owns the organization, a member alone is `403`: its members export the file with `jointAccount`, as the whole app (`412`, then `409 JOINT_APPROVALS_NEEDED` until enough approved), to `to` alone, once.
      *
      * **Who:** signed in (a session or an API key). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
      *
@@ -979,10 +976,9 @@ class AppsFacade internal constructor(
         reference: kotlin.String,
         jointAccount: kotlin.String? = null,
         to: kotlin.String? = null,
-        jointSignature: JointSignature? = null,
         passkey: PasskeyProvider? = null,
     ): kotlin.ByteArray =
-        api(passkey, null, emptySet()).apps.exportRef(app = app, reference = reference, appExport = AppExport(jointAccount = jointAccount, to = to, jointSignature = jointSignature))
+        api(passkey, null, emptySet()).apps.exportRef(app = app, reference = reference, appExport = AppExport(jointAccount = jointAccount, to = to))
 
     /**
      * Call a method

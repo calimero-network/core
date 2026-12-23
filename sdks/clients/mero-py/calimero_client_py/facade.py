@@ -370,7 +370,6 @@ from .openapi.models import DeploymentTransferOfferBody
 from .openapi.models import HandoverBody
 from .openapi.models import IntentsBody
 from .openapi.models import InviteBody
-from .openapi.models import JointAcceptBody
 from .openapi.models import JointApproveBody
 from .openapi.models import JointCreateBody
 from .openapi.models import JointWithdrawBody
@@ -1072,9 +1071,7 @@ class Apps(Group):
         """
         return self._run(_APP_EGRESS, (app,), {}, None)
 
-    def export_app(
-        self, *, app, joint_account=UNSET, to=UNSET, joint_signature=UNSET, confirm=None
-    ):
+    def export_app(self, *, app, joint_account=UNSET, to=UNSET, confirm=None):
         """Export the whole app (`POST /apps/{app}/export`, `export_app`).
 
         The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`), and at most `maxExportStreamsPerNode` exports at once on a node, 32 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). An app of more than 200,000 files, 8 GiB of state or whose state takes over ten minutes to read is `413 TOO_LARGE`. The step-up is checked last, so a refusal above (`429`, or `503` from a node that does not host the app) leaves the passkey approval unused. No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, a run's logs and the files a run holds. A node that does not host the app answers `503`; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do. With `jointAccount`, a member exports for that joint account: the approval states who receives it (`to`, a member; the caller when left out), each member sends the same request naming the same `to` (`409 JOINT_APPROVALS_NEEDED` until enough did, and `needed: 0` for a member it is not for), and it streams once, to `to` alone: a stream cut short needs new approvals.
@@ -1085,7 +1082,6 @@ class Apps(Group):
             app: path
             joint_account: body `jointAccount`
             to: body `to`
-            joint_signature: body `jointSignature`
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
         Returns: File
@@ -1094,11 +1090,7 @@ class Apps(Group):
             _EXPORT_APP,
             (app,),
             {},
-            {
-                "jointAccount": joint_account,
-                "to": to,
-                "jointSignature": joint_signature,
-            },
+            {"jointAccount": joint_account, "to": to},
             confirm=confirm,
         )
 
@@ -1119,18 +1111,11 @@ class Apps(Group):
         return self._run(_EXPORT_LOG, (app,), {"cursor": cursor, "limit": limit}, None)
 
     def export_ref(
-        self,
-        *,
-        app,
-        reference,
-        joint_account=UNSET,
-        to=UNSET,
-        joint_signature=UNSET,
-        confirm=None,
+        self, *, app, reference, joint_account=UNSET, to=UNSET, confirm=None
     ):
         """Export one file of the app (`POST /apps/{app}/export/{reference}`, `export_ref`).
 
-        The owner and the organization's members, 30 a minute per account (shared with the whole-app export), held to the files routes' reach rules: a key scoped to methods without `__blob` is `403`. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app and one that may not leave are `404`. The stream stops when the caller stops being a member. A node streams at most `maxRefExportStreamsPerNode` single-file exports at once, 24 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). Where a joint account owns the organization, a member alone is `403`: its members export the file with `jointAccount`, as the whole app (`412`, or `409 JOINT_SIGNATURE_REQUIRED` with a signing key, then `409 JOINT_APPROVALS_NEEDED` until enough approved), to `to` alone, once.
+        The owner and the organization's members, 30 a minute per account (shared with the whole-app export), held to the files routes' reach rules: a key scoped to methods without `__blob` is `403`. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app and one that may not leave are `404`. The stream stops when the caller stops being a member. A node streams at most `maxRefExportStreamsPerNode` single-file exports at once, 24 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). Where a joint account owns the organization, a member alone is `403`: its members export the file with `jointAccount`, as the whole app (`412`, then `409 JOINT_APPROVALS_NEEDED` until enough approved), to `to` alone, once.
 
         **Who:** signed in (a session or an API key). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
@@ -1139,7 +1124,6 @@ class Apps(Group):
             reference: path
             joint_account: body `jointAccount`
             to: body `to`
-            joint_signature: body `jointSignature`
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
         Returns: File
@@ -1151,11 +1135,7 @@ class Apps(Group):
                 reference,
             ),
             {},
-            {
-                "jointAccount": joint_account,
-                "to": to,
-                "jointSignature": joint_signature,
-            },
+            {"jointAccount": joint_account, "to": to},
             confirm=confirm,
         )
 
@@ -1819,9 +1799,7 @@ class Apps(Group):
         """
         return self._run(_APP_STORAGE, (app,), {}, None)
 
-    def transfer(
-        self, *, app, to, joint_account=UNSET, joint_signature=UNSET, confirm=None
-    ):
+    def transfer(self, *, app, to, joint_account=UNSET, confirm=None):
         """Hand an app to another account (`POST /apps/{app}/transfer`, `app_transfer`).
 
         The owner (for an organization's app, while a member and in the app's team), or an organization admin; only to a member of the app's organization (`400 REJECTED` before the passkey is asked for). With `jointAccount`, a member acts for that joint account: the step-up is the member's approval of this exact request, and it goes through once enough members made it (`409 JOINT_APPROVALS_NEEDED` until then). A joint account takes an app only in an organization it owns. Answers `null`.
@@ -1832,7 +1810,6 @@ class Apps(Group):
             app: path
             to: body `to`
             joint_account: body `jointAccount`
-            joint_signature: body `jointSignature`
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
         Returns: None
@@ -1841,11 +1818,7 @@ class Apps(Group):
             _APP_TRANSFER,
             (app,),
             {},
-            {
-                "to": to,
-                "jointAccount": joint_account,
-                "jointSignature": joint_signature,
-            },
+            {"to": to, "jointAccount": joint_account},
             confirm=confirm,
         )
 
@@ -1951,7 +1924,6 @@ class Apps(Group):
         migrate=UNSET,
         move_lineage=UNSET,
         joint_account=UNSET,
-        joint_signature=UNSET,
         confirm=None,
     ):
         """Upgrade an app instance (`POST /apps/{app}/upgrade`, `app_upgrade`).
@@ -1969,7 +1941,6 @@ class Apps(Group):
             migrate: body `migrate`
             move_lineage: body `moveLineage`
             joint_account: body `jointAccount`
-            joint_signature: body `jointSignature`
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
         Returns: UpgradeApplied
@@ -1986,7 +1957,6 @@ class Apps(Group):
                 "migrate": migrate,
                 "moveLineage": move_lineage,
                 "jointAccount": joint_account,
-                "jointSignature": joint_signature,
             },
             confirm=confirm,
         )
@@ -2208,7 +2178,7 @@ _CHANGE_FINISH = Operation(
     answer="json",
 )
 _JOINT_ACCEPT = Operation(
-    _joint_accept, "joint_accept", body=JointAcceptBody, answer="json", confirm=True
+    _joint_accept, "joint_accept", body=ConfirmOnly, answer="json", confirm=True
 )
 _JOINT_APPROVE = Operation(
     _joint_approve, "joint_approve", body=JointApproveBody, answer="json", confirm=True
@@ -2594,49 +2564,43 @@ class Auth(Group):
         """
         return self._run(_CHANGE_FINISH, (), {}, {"change": change})
 
-    def joint_accept(self, *, account, key=UNSET, confirm=None):
+    def joint_accept(self, *, account, confirm=None):
         """Accept a joint account (`POST /joint-accounts/{account}/accept`, `joint_accept`).
 
-        As one of its members, with a passkey over its name, members and threshold (`412` first), and over the signing key `key` registers, if any (as `POST /joint-accounts`).
+        As one of its members, with a passkey over its name, members and threshold (`412` first).
 
         **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
         Args:
             account: path
-            key: body `key`
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
         Returns: JointAcceptResponse200
         """
-        return self._run(_JOINT_ACCEPT, (account,), {}, {"key": key}, confirm=confirm)
+        return self._run(_JOINT_ACCEPT, (account,), {}, {}, confirm=confirm)
 
-    def joint_approve(self, *, account, action, joint_signature=UNSET, confirm=None):
+    def joint_approve(self, *, account, action, confirm=None):
         """Approve a waiting action (`POST /joint-accounts/{account}/approve`, `joint_approve`).
 
-        As a member of the joint account, the action `GET /joint-accounts` lists with this `id`: with a passkey (`412` first), or with the member's signing key (`409 JOINT_SIGNATURE_REQUIRED` names the statement to sign; the retry carries `jointSignature`). It records the approval and carries nothing out: once `needed` is 0, the request that proposed the action goes through when a member sends it again. `404` when the action was done or expired.
+        As a member of the joint account, the action `GET /joint-accounts` lists with this `id`: with your passkey (`412` first). It records the approval and carries nothing out: once `needed` is 0, the request that proposed the action goes through when a member sends it again. `404` when the action was done or expired.
 
         **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
         Args:
             account: path
             action: body `action`
-            joint_signature: body `jointSignature`
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
         Returns: JointApprovals
         """
         return self._run(
-            _JOINT_APPROVE,
-            (account,),
-            {},
-            {"action": action, "jointSignature": joint_signature},
-            confirm=confirm,
+            _JOINT_APPROVE, (account,), {}, {"action": action}, confirm=confirm
         )
 
-    def joint_create(self, *, name, members, threshold=UNSET, key=UNSET, confirm=None):
+    def joint_create(self, *, name, members, threshold=UNSET, confirm=None):
         """Make a joint account (`POST /joint-accounts`, `joint_create`).
 
-        An account 2 to 10 accounts hold together (`members`, you among them), which acts only when `threshold` of them (all when left out, at least 2) approve the same action, each with their own passkey or signing key. Nobody signs in to it, and its members, their keys and its threshold never change. It holds and does nothing until every other member accepts it. `412` first. `400 REJECTED` where the operator upgrades the cluster's apps; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.3. `key` registers a signing key you approve with in place of your passkey, `400 BAD_JOINT_KEY` unless it is P-256 or Ed25519 and `proof` is its signature.
+        An account 2 to 10 accounts hold together (`members`, you among them), which acts only when `threshold` of them (all when left out, at least 2) approve the same action with their own passkeys. Nobody signs in to it, and its members and threshold never change. It holds and does nothing until every other member accepts it. `412` first. `400 REJECTED` where the operator upgrades the cluster's apps; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.3.
 
         **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
@@ -2644,7 +2608,6 @@ class Auth(Group):
             name: body `name`
             members: body `members`
             threshold: body `threshold`
-            key: body `key`
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
         Returns: JointAccountMade
@@ -2653,7 +2616,7 @@ class Auth(Group):
             _JOINT_CREATE,
             (),
             {},
-            {"name": name, "members": members, "threshold": threshold, "key": key},
+            {"name": name, "members": members, "threshold": threshold},
             confirm=confirm,
         )
 

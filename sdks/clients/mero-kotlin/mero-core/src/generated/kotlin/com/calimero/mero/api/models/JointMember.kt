@@ -29,12 +29,11 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * A member of a joint account, and whether they accepted it. `key`: the signing key they approve with (base64url of its DER); absent when it is a passkey.
+ * A member of a joint account, and whether they accepted it.
  *
  * @param accountId 
  * @param name 
  * @param accepted 
- * @param key 
  */
 @Serializable
 
@@ -47,10 +46,7 @@ data class JointMember (
     val name: kotlin.String,
 
     @SerialName(value = "accepted")
-    val accepted: kotlin.Boolean,
-
-    @SerialName(value = "key")
-    val key: kotlin.String? = null
+    val accepted: kotlin.Boolean
 
 ) {
 

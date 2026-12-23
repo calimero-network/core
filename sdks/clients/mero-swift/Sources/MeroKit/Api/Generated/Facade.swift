@@ -463,8 +463,8 @@ extension CalimeroClient {
         /// The owner (for an organization's app, while a member and in the app's team), or an organization admin; only to a member of the app's organization (`400 REJECTED` before the passkey is asked for). With `jointAccount`, a member acts for that joint account: the step-up is the member's approval of this exact request, and it goes through once enough members made it (`409 JOINT_APPROVALS_NEEDED` until then). A joint account takes an app only in an organization it owns. Answers `null`.
         ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
-        public func transfer(app: Swift.String, to: Swift.String, jointAccount: Swift.String? = nil, jointSignature: Components.Schemas.JointSignature? = nil, passkey: (any PasskeyProvider)? = nil) async throws {
-            let input = Operations.AppTransfer.Input(path: .init(app: app), body: .json(.init(to: to, jointAccount: jointAccount, jointSignature: jointSignature)))
+        public func transfer(app: Swift.String, to: Swift.String, jointAccount: Swift.String? = nil, passkey: (any PasskeyProvider)? = nil) async throws {
+            let input = Operations.AppTransfer.Input(path: .init(app: app), body: .json(.init(to: to, jointAccount: jointAccount)))
             return try await client.perform(passkey: passkey) { api in
                 _ = try await api.appTransfer(input).ok
             }
@@ -541,8 +541,8 @@ extension CalimeroClient {
         ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
         @discardableResult
-        public func upgrade(app: Swift.String, bundle: Swift.String? = nil, package: Swift.String? = nil, version: Swift.String? = nil, service: Swift.String? = nil, migrate: Swift.String? = nil, moveLineage: Swift.Bool? = nil, jointAccount: Swift.String? = nil, jointSignature: Components.Schemas.JointSignature? = nil, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.UpgradeApplied {
-            let input = Operations.AppUpgrade.Input(path: .init(app: app), body: .json(.init(bundle: bundle, package: package, version: version, service: service, migrate: migrate, moveLineage: moveLineage, jointAccount: jointAccount, jointSignature: jointSignature)))
+        public func upgrade(app: Swift.String, bundle: Swift.String? = nil, package: Swift.String? = nil, version: Swift.String? = nil, service: Swift.String? = nil, migrate: Swift.String? = nil, moveLineage: Swift.Bool? = nil, jointAccount: Swift.String? = nil, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.UpgradeApplied {
+            let input = Operations.AppUpgrade.Input(path: .init(app: app), body: .json(.init(bundle: bundle, package: package, version: version, service: service, migrate: migrate, moveLineage: moveLineage, jointAccount: jointAccount)))
             return try await client.perform(passkey: passkey) { api in
                 try await api.appUpgrade(input).ok.body.json
             }
@@ -645,8 +645,8 @@ extension CalimeroClient {
         ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
         @discardableResult
-        public func exportApp(app: Swift.String, jointAccount: Swift.String? = nil, to: Swift.String? = nil, jointSignature: Components.Schemas.JointSignature? = nil, passkey: (any PasskeyProvider)? = nil) async throws -> Data {
-            let input = Operations.ExportApp.Input(path: .init(app: app), body: .json(.init(jointAccount: jointAccount, to: to, jointSignature: jointSignature)))
+        public func exportApp(app: Swift.String, jointAccount: Swift.String? = nil, to: Swift.String? = nil, passkey: (any PasskeyProvider)? = nil) async throws -> Data {
+            let input = Operations.ExportApp.Input(path: .init(app: app), body: .json(.init(jointAccount: jointAccount, to: to)))
             return try await client.perform(passkey: passkey) { api in
                 try await Data(collecting: api.exportApp(input).ok.body.applicationVnd_calimero_stream, upTo: .max)
             }
@@ -667,12 +667,12 @@ extension CalimeroClient {
 
         /// Export one file of the app: `POST /apps/{app}/export/{reference}` (`export_ref`).
         ///
-        /// The owner and the organization's members, 30 a minute per account (shared with the whole-app export), held to the files routes' reach rules: a key scoped to methods without `__blob` is `403`. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app and one that may not leave are `404`. The stream stops when the caller stops being a member. A node streams at most `maxRefExportStreamsPerNode` single-file exports at once, 24 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). Where a joint account owns the organization, a member alone is `403`: its members export the file with `jointAccount`, as the whole app (`412`, or `409 JOINT_SIGNATURE_REQUIRED` with a signing key, then `409 JOINT_APPROVALS_NEEDED` until enough approved), to `to` alone, once.
+        /// The owner and the organization's members, 30 a minute per account (shared with the whole-app export), held to the files routes' reach rules: a key scoped to methods without `__blob` is `403`. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app and one that may not leave are `404`. The stream stops when the caller stops being a member. A node streams at most `maxRefExportStreamsPerNode` single-file exports at once, 24 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). Where a joint account owns the organization, a member alone is `403`: its members export the file with `jointAccount`, as the whole app (`412`, then `409 JOINT_APPROVALS_NEEDED` until enough approved), to `to` alone, once.
         ///
         /// **Who:** signed in (a session or an API key). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
         @discardableResult
-        public func exportRef(app: Swift.String, reference: Swift.String, jointAccount: Swift.String? = nil, to: Swift.String? = nil, jointSignature: Components.Schemas.JointSignature? = nil, passkey: (any PasskeyProvider)? = nil) async throws -> Data {
-            let input = Operations.ExportRef.Input(path: .init(app: app, reference: reference), body: .json(.init(jointAccount: jointAccount, to: to, jointSignature: jointSignature)))
+        public func exportRef(app: Swift.String, reference: Swift.String, jointAccount: Swift.String? = nil, to: Swift.String? = nil, passkey: (any PasskeyProvider)? = nil) async throws -> Data {
+            let input = Operations.ExportRef.Input(path: .init(app: app, reference: reference), body: .json(.init(jointAccount: jointAccount, to: to)))
             return try await client.perform(passkey: passkey) { api in
                 try await Data(collecting: api.exportRef(input).ok.body.applicationVnd_calimero_stream, upTo: .max)
             }
@@ -1055,12 +1055,12 @@ extension CalimeroClient {
 
         /// Accept a joint account: `POST /joint-accounts/{account}/accept` (`joint_accept`).
         ///
-        /// As one of its members, with a passkey over its name, members and threshold (`412` first), and over the signing key `key` registers, if any (as `POST /joint-accounts`).
+        /// As one of its members, with a passkey over its name, members and threshold (`412` first).
         ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
         @discardableResult
-        public func jointAccept(account: Swift.String, key: Components.Schemas.NewJointKey? = nil, passkey: (any PasskeyProvider)? = nil) async throws -> OpenAPIRuntime.OpenAPIObjectContainer {
-            let input = Operations.JointAccept.Input(path: .init(account: account), body: .json(.init(key: key)))
+        public func jointAccept(account: Swift.String, passkey: (any PasskeyProvider)? = nil) async throws -> OpenAPIRuntime.OpenAPIObjectContainer {
+            let input = Operations.JointAccept.Input(path: .init(account: account))
             return try await client.perform(passkey: passkey) { api in
                 try await api.jointAccept(input).ok.body.json
             }
@@ -1068,12 +1068,12 @@ extension CalimeroClient {
 
         /// Approve a waiting action: `POST /joint-accounts/{account}/approve` (`joint_approve`).
         ///
-        /// As a member of the joint account, the action `GET /joint-accounts` lists with this `id`: with a passkey (`412` first), or with the member's signing key (`409 JOINT_SIGNATURE_REQUIRED` names the statement to sign; the retry carries `jointSignature`). It records the approval and carries nothing out: once `needed` is 0, the request that proposed the action goes through when a member sends it again. `404` when the action was done or expired.
+        /// As a member of the joint account, the action `GET /joint-accounts` lists with this `id`: with your passkey (`412` first). It records the approval and carries nothing out: once `needed` is 0, the request that proposed the action goes through when a member sends it again. `404` when the action was done or expired.
         ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
         @discardableResult
-        public func jointApprove(account: Swift.String, action: Swift.String, jointSignature: Components.Schemas.JointSignature? = nil, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.JointApprovals {
-            let input = Operations.JointApprove.Input(path: .init(account: account), body: .json(.init(action: action, jointSignature: jointSignature)))
+        public func jointApprove(account: Swift.String, action: Swift.String, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.JointApprovals {
+            let input = Operations.JointApprove.Input(path: .init(account: account), body: .json(.init(action: action)))
             return try await client.perform(passkey: passkey) { api in
                 try await api.jointApprove(input).ok.body.json
             }
@@ -1081,12 +1081,12 @@ extension CalimeroClient {
 
         /// Make a joint account: `POST /joint-accounts` (`joint_create`).
         ///
-        /// An account 2 to 10 accounts hold together (`members`, you among them), which acts only when `threshold` of them (all when left out, at least 2) approve the same action, each with their own passkey or signing key. Nobody signs in to it, and its members, their keys and its threshold never change. It holds and does nothing until every other member accepts it. `412` first. `400 REJECTED` where the operator upgrades the cluster's apps; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.3. `key` registers a signing key you approve with in place of your passkey, `400 BAD_JOINT_KEY` unless it is P-256 or Ed25519 and `proof` is its signature.
+        /// An account 2 to 10 accounts hold together (`members`, you among them), which acts only when `threshold` of them (all when left out, at least 2) approve the same action with their own passkeys. Nobody signs in to it, and its members and threshold never change. It holds and does nothing until every other member accepts it. `412` first. `400 REJECTED` where the operator upgrades the cluster's apps; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.3.
         ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
         @discardableResult
-        public func jointCreate(name: Swift.String, members: [Swift.String], threshold: Swift.Int64? = nil, key: Components.Schemas.NewJointKey? = nil, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.JointAccountMade {
-            let input = Operations.JointCreate.Input(body: .json(.init(name: name, members: members, threshold: threshold, key: key)))
+        public func jointCreate(name: Swift.String, members: [Swift.String], threshold: Swift.Int64? = nil, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.JointAccountMade {
+            let input = Operations.JointCreate.Input(body: .json(.init(name: name, members: members, threshold: threshold)))
             return try await client.perform(passkey: passkey) { api in
                 try await api.jointCreate(input).ok.body.json
             }

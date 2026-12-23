@@ -24,7 +24,6 @@
 package com.calimero.mero.api.models
 
 import com.calimero.mero.api.models.Confirm
-import com.calimero.mero.api.models.JointSignature
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
@@ -41,7 +40,6 @@ import kotlinx.serialization.Contextual
  * @param migrate 
  * @param moveLineage 
  * @param jointAccount 
- * @param jointSignature 
  */
 @Serializable
 
@@ -69,10 +67,7 @@ data class AppUpgradeRequest (
     val moveLineage: kotlin.Boolean? = null,
 
     @SerialName(value = "jointAccount")
-    val jointAccount: kotlin.String? = null,
-
-    @SerialName(value = "jointSignature")
-    val jointSignature: JointSignature? = null
+    val jointAccount: kotlin.String? = null
 
 ) {
 
