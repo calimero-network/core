@@ -5258,6 +5258,74 @@ mod tests {
         assert_eq!(read(&r, &mut next), (false, vec![]));
     }
 
+    /// A stream reads at most so many stored bytes at once, and goes on where it stopped.
+    #[test]
+    fn a_stream_reads_the_event_ring_in_batches_of_bounded_bytes() {
+        let mut r = Rig::new();
+        let _i = r.apply(1, &init(0));
+        let half = crate::app::MAX_EVENTS_READ_BYTES * 2 / 5;
+        let sizes = [half, half, half, half * 3, 1];
+        let _a = r.apply(2, &emitting(1, (None, 1), &sizes, Some(u64::MAX)));
+        let (mut next, mut batches) = (0, Vec::new());
+        while next < r.machine.state.events_next {
+            let unsent = r.machine.events_since(0, next, u32::MAX);
+            assert!(!unsent.missing);
+            next = unsent.next;
+            batches.push(unsent.events.len());
+        }
+        assert_eq!(batches, [2, 1, 1, 1], "one past the limit goes alone");
+    }
+
+    /// Makes the state in `r` what a backup of it seeds a new group with.
+    fn seed_from_itself(r: &mut Rig) {
+        let state = r.engine.group_state(5);
+        let mut tx = StateTx::new(&state);
+        for (key, value) in state_rows(r) {
+            match crate::app::restored_row(&key, value).unwrap() {
+                Some(value) => tx.put(key, value),
+                None => drop(tx.take(key)),
+            }
+        }
+        tx.commit_unsynced().unwrap();
+        calimero_log::Machine::restore(&mut r.machine, &[]).unwrap();
+    }
+
+    /// A restored app starts with none of the backup's events: a stream gets only the new log's,
+    /// whatever their indexes, a receipt of before answers without its own, and the ring's
+    /// limits hold as before.
+    #[test]
+    fn a_restored_app_starts_with_an_empty_event_ring() {
+        let mut r = Rig::new();
+        let _i = r.apply(1, &init(0));
+        let _a = r.apply(2, &emitting(1, (None, 1), &[1_000], Some(3_500)));
+        for index in 3..=6 {
+            let _a = r.apply(index, &emitting(index - 1, (None, 1), &[1_000], None));
+        }
+        let _b = r.apply(7, &call_with_events(6, "node:c-old", 10, true));
+        assert_eq!(replayed_events(&r, "node:c-old"), ["Set0", "Set1"]);
+        let end = r.machine.state.events_next;
+
+        seed_from_itself(&mut r);
+        assert!(ring(&r).is_empty());
+        assert_eq!(r.machine.state.events_next, end, "places go on");
+        let told = |r: &Rig| [0, 1, 3].map(|from| r.machine.events_dropped_since(from));
+        assert_eq!(told(&r), [true, false, false], "only from before the log");
+
+        let restored = encode_entry(&ComponentCmd::Restored { from_index: 7 });
+        let _r = r.apply(2, &restored);
+        for index in 3..=5 {
+            let _a = r.apply(index, &emitting(index - 1, (None, 1), &[1_000], None));
+        }
+        assert_eq!(ring(&r), [3, 4, 5]);
+        assert!(replayed_events(&r, "node:c-old").is_empty());
+        let _a = r.apply(6, &emitting(5, (None, 1), &[1_000], None));
+        assert_eq!(ring(&r), [4, 5, 6], "the byte limit holds");
+        assert_eq!(r.machine.state.ring_bytes.unwrap().total, ring_bytes(&r));
+        let fill = vec![1; crate::app::EVENT_RING];
+        let _a = r.apply(7, &emitting(6, (None, 1), &fill, Some(u64::MAX)));
+        assert_eq!(ring(&r), vec![7; crate::app::EVENT_RING], "and the count");
+    }
+
     /// An entry's `ActionFailed` event goes ahead of its own events: a subscriber is told when
     /// only that one was dropped, or its client never learns that the action failed.
     #[test]

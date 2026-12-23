@@ -983,31 +983,50 @@ async fn a_stream_from_past_every_entry_gets_what_happens_next() {
     }
 }
 
-/// A restore starts the app's entries again from low indexes: the streams of before end, and a
-/// client that resumes after the last index it saw gets what happens next.
+/// A restore starts the app's entries again from low indexes. The streams of before end, and none
+/// after it gets an event of the backup: not one opened while its replica waits for the restored
+/// state, not one that resumes after a new event, and not one on a replica that joins later.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_stream_resumed_after_a_restore_gets_what_happens_next() {
+    let live = (1 << 53) - 1;
     let t = Told::start(4, |_| {}).await;
-    let _i = t.tell("kept").await;
+    for n in 0..20 {
+        let _i = t.tell(&format!("kept{n}")).await;
+    }
     let node = &t.c.nodes[t.leader].as_ref().unwrap().node;
     let _written = node.backup().await.unwrap();
-    let mut seen = 0;
-    for n in 0..20 {
-        seen = t.tell(&format!("lost{n}")).await;
-    }
+    let seen = t.tell("lost").await;
     let mut open = Vec::new();
     for i in 0..4 {
         open.push(t.open(i, seen + 1).await);
     }
-    let before = t.group(t.leader).id();
+    // Group ids count up, and the organization has no other app.
+    let restored = t.group(t.leader).id() + 1;
+    let waits = (0..4).find(|i| t.hosts(*i) && *i != t.leader).unwrap();
+    calimero_node::testing::hold_raft(&t.c.urls[waits], restored, true);
     let ops = t.c.client(t.leader);
     ops.use_api_key("ops-secret").await;
-    let restored = (ops.ops()).restore(&t.app, None, None, Some(&common::operator_sign));
-    let _restored = restored.await.unwrap();
+    let ops = ops.ops();
+    let restore = async {
+        let done = ops.restore(&t.app, None, None, Some(&common::operator_sign));
+        let _restored = done.await.unwrap();
+    };
+    let opened = async {
+        let new = |i: usize| t.hosts(i) && t.group(i).id() == restored;
+        crate::harness::poll::until(EVENTUALLY, "the seed holds the backup", || {
+            new(waits) && new(t.leader) && t.group(t.leader).applied() > 1
+        })
+        .await;
+        let stream = t.open(waits, live).await;
+        assert_eq!(t.group(waits).applied(), 0, "it had the state already");
+        calimero_node::testing::hold_raft(&t.c.urls[waits], restored, false);
+        stream
+    };
+    let ((), mut during) = tokio::join!(restore, opened);
     for (i, stream) in open.iter_mut().enumerate() {
         ends(&format!("the stream of node {i}"), stream).await;
     }
-    let moved_on = |i: &usize| !t.hosts(*i) || t.group(*i).id() != before;
+    let moved_on = |i: &usize| !t.hosts(*i) || t.group(*i).id() == restored;
     crate::harness::poll::until(EVENTUALLY, "the replicas hold the new group", || {
         (0..4).all(|i| moved_on(&i)) && (0..4).filter(|i| t.hosts(*i)).count() == 3
     })
@@ -1015,14 +1034,39 @@ async fn a_stream_resumed_after_a_restore_gets_what_happens_next() {
 
     let mut open = Vec::new();
     for i in 0..4 {
-        open.push(t.open(i, seen + 1).await);
+        open.push((t.open(i, seen + 1).await, t.open(i, live).await));
     }
     let next = t.tell("next").await;
     assert!(next < seen, "{next} is no lower than {seen}");
-    for (i, stream) in open.iter_mut().enumerate() {
-        let got = read_to(stream, "next").await;
-        assert_eq!(got, [(format!("{next}:0"), "Told".to_owned())], "node {i}");
+    let told = |index: u64| (format!("{index}:0"), "Told".to_owned());
+    let reset = (String::new(), "events-reset".to_owned());
+    assert_eq!(read_to(&mut during, "next").await, [told(next)]);
+    for (i, (resumed, live)) in open.iter_mut().enumerate() {
+        let got = read_to(resumed, "next").await;
+        assert_eq!(got, [reset.clone(), told(next)], "node {i}");
+        assert_eq!(read_to(live, "next").await, [told(next)], "node {i}");
     }
+    let then = t.tell("then").await;
+    for i in 0..4 {
+        let got = fresh(&t, i, next, "then").await;
+        assert_eq!(got, [told(next), told(then)], "node {i}");
+    }
+
+    let joins = (0..4).find(|i| !t.hosts(*i)).unwrap();
+    let kept = (0..4).filter(|i| *i != waits);
+    t.move_to(&kept.map(|i| i as u64 + 1).collect::<Vec<_>>())
+        .await;
+    let last = t.tell("last").await;
+    assert!(t.group(joins).wait_applied(last, EVENTUALLY).await);
+    let got = fresh(&t, joins, next, "last").await;
+    assert_eq!(got, [told(next), told(then), told(last)]);
+    crate::harness::poll::until(EVENTUALLY, "the replicas' states agree", || {
+        let digests = |i: usize| t.group(i).digests().map(|d| d.applied);
+        (0..4)
+            .filter(|i| t.hosts(*i))
+            .all(|i| digests(i) == digests(t.leader))
+    })
+    .await;
 }
 
 /// A stream ends when its app moves off the node that reads it, and when the app is deleted.

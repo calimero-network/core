@@ -53,7 +53,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use calimero_log::{Group, GroupId, NodeId, WriteError};
+use calimero_log::{Group, GroupId, NodeId, PortableRow, WriteError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tracing::{info, warn};
@@ -168,6 +168,24 @@ impl Node {
             "this app is being restored from a backup; retry once the restore answers",
         ))
     }
+}
+
+/// Writes the app of the recovery file `opened` into the new group `g`; how many rows.
+pub(crate) fn fill_from_file(
+    g: &Group<AppMachine>,
+    opened: &crate::recovery_disk::Opened,
+    key: &[u8; 32],
+) -> eyre::Result<u64> {
+    g.replace_state_rows(|stage| {
+        let _meta = opened.app(key, |row| match row {
+            PortableRow::Plain { key, value } => match crate::app::restored_row(&key, value)? {
+                Some(value) => stage(PortableRow::Plain { key, value }),
+                None => Ok(()),
+            },
+            hidden @ PortableRow::Hidden { .. } => stage(hidden),
+        })?;
+        Ok(())
+    })
 }
 
 /// The bundle and compute component the backed-up state runs, read from its
@@ -623,7 +641,12 @@ impl Node {
             release: found.manifest.as_ref().map(|m| m.release.clone()),
         };
         self.seed_with(app_id, group, found.index, backup, |g| {
-            g.replace_state(found.group, &found.snapshot_id, &found.path)
+            g.replace_state(
+                found.group,
+                &found.snapshot_id,
+                &found.path,
+                crate::app::restored_row,
+            )
         })
         .await
     }

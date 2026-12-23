@@ -34,6 +34,8 @@ pub const EVENT_RING: usize = 10_000;
 /// Bytes of events kept, as the leader stamps it into an entry; apply reads the app's own
 /// (`RingBytes::budget`), so a log replays the same whatever this is.
 pub const EVENT_RING_BYTES: u64 = 8 * 1024 * 1024;
+/// The most stored bytes of events a stream reads from the ring at once.
+pub(crate) const MAX_EVENTS_READ_BYTES: usize = 1024 * 1024;
 /// The share of the ring's byte limit one entry may count, look through or drop (64 KiB of 8 MiB).
 /// Every replica applies it, so another value needs a feature gate.
 const EVENT_TRIM_SHARE: u64 = 128;
@@ -215,6 +217,27 @@ struct Head {
 pub(crate) fn backup_code(head: &[u8]) -> eyre::Result<(Option<String>, Option<String>)> {
     let head: Head = crate::stored::read(head)?;
     Ok((head.bundle, head.component.and_then(|c| c.compute_bundle)))
+}
+
+/// The row `key` of a backup as a restored app starts with it: its events stay behind (`None`),
+/// as the new group's entries count from 1 again. The ring's places go on, so that no receipt of
+/// before points at a new event.
+pub(crate) fn restored_row(key: &[u8], value: Vec<u8>) -> eyre::Result<Option<Vec<u8>>> {
+    if key.first() == Some(&rows::EVENT) {
+        return Ok(None);
+    }
+    if key != rows::HEAD {
+        return Ok(Some(value));
+    }
+    let mut head: Head = crate::stored::read(&value)?;
+    head.events_first = head.events_next;
+    if let Some(ring) = &mut head.ring_bytes {
+        ring.total = 0;
+        ring.counted_from = head.events_next;
+        // Only a stream from before the first entry missed what stayed behind.
+        ring.last_dropped = Some(0);
+    }
+    Ok(Some(crate::stored::row(&head)?))
 }
 
 #[derive(Clone, Default)]
@@ -485,20 +508,20 @@ impl AppMachine {
             .send_if_modified(|told| std::mem::replace(told, end) != end);
     }
 
-    /// The next events, of at most `most` ring positions, of a stream that starts at entry `from`
-    /// and has passed the ring's positions before `next`.
+    /// The next events, of at most `most` ring positions and [`MAX_EVENTS_READ_BYTES`], of a stream
+    /// that starts at entry `from` and has passed the ring's positions before `next`.
     #[must_use]
     pub fn events_since(&self, from: u64, next: u64, most: u32) -> Unsent {
         let (oldest, end) = (self.state.events_first, self.state.events_next);
         let first = next.max(oldest);
-        let read = end.saturating_sub(first).min(u64::from(most));
-        let mut events = self.ring_events(first, u32::try_from(read).unwrap_or(most));
+        let end = end.min(first.saturating_add(u64::from(most))).max(first);
+        let (mut events, next_read) = self.read_ring(first, end, MAX_EVENTS_READ_BYTES);
         // An event that does not read back is missing as a dropped one is.
-        let unread = (events.len() as u64) < read;
+        let unread = (events.len() as u64) < next_read - first;
         events.retain(|e| e.index >= from);
         Unsent {
             events,
-            next: first + read,
+            next: next_read,
             missing: unread || (next < oldest && self.events_dropped_since(from)),
         }
     }
@@ -522,11 +545,17 @@ impl AppMachine {
     /// The events at ring positions `first` to `first + count` the ring still holds, in order,
     /// without any that does not read back.
     pub(crate) fn ring_events(&self, first: u64, count: u32) -> Vec<EventRecord> {
-        let mut out = Vec::new();
-        let Some(state) = &self.state.kv.state else {
-            return out;
-        };
         let end = first.saturating_add(u64::from(count));
+        self.read_ring(first, end, usize::MAX).0
+    }
+
+    /// [`Self::ring_events`] from `first` to before `end`, no more than `most_bytes` stored bytes of
+    /// them but always one, and the position it read up to.
+    fn read_ring(&self, first: u64, end: u64, most_bytes: usize) -> (Vec<EventRecord>, u64) {
+        let (mut out, mut read_to, mut bytes) = (Vec::new(), end, 0);
+        let Some(state) = &self.state.kv.state else {
+            return (out, end);
+        };
         let mut unread = None;
         let res = state.scan(&rows::event(first), |k, v| {
             let n = (k.strip_prefix(&[rows::EVENT]))
@@ -534,6 +563,11 @@ impl AppMachine {
                 .map(u64::from_be_bytes);
             match n {
                 Some(n) if n < end => {
+                    if bytes > 0 && bytes + v.len() > most_bytes {
+                        read_to = n;
+                        return Ok(false);
+                    }
+                    bytes += v.len();
                     match crate::stored::read(v) {
                         Ok(event) => out.push(event),
                         Err(e) => unread = Some(e.into()),
@@ -548,7 +582,7 @@ impl AppMachine {
             let named = crate::log_safe::kind(e.as_ref());
             tracing::error!(app = %self.app_id, error_kind = %named, "reading events failed");
         }
-        out
+        (out, read_to)
     }
 
     /// Whether `id` is a blob of this app (a sealed file included). An SDK 0.12
