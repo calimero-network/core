@@ -8,7 +8,7 @@ permissions:
 
 on:
   push:
-    branches: ["test/bench-two-entries-3"]
+    branches: ["test/bench-two-entries-4"]
 
 jobs:
   build:
@@ -75,6 +75,9 @@ jobs:
         include:
           - { machine: 1, order: after passes }
           - { machine: 2, order: passes after }
+          - { machine: 3, order: after passes }
+          - { machine: 4, order: passes after }
+          - { machine: 5, order: after after2 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -103,7 +106,9 @@ jobs:
         run: |
           set -euo pipefail
           export RV2_MEROCTL="$RUNNER_TEMP/bin/meroctl"
+          cp "$RUNNER_TEMP/bin/merod-after" "$RUNNER_TEMP/bin/merod-after2"
           chmod +x "$RUNNER_TEMP"/bin/*
+          ulimit -n 65536
           command -v gdb || (sudo apt-get update -q && sudo apt-get install -yq gdb)
           sudo sysctl -w kernel.core_pattern=/tmp/cores/core.%p kernel.core_uses_pid=0
           mkdir -p /tmp/cores
@@ -120,8 +125,8 @@ jobs:
             echo "== $side"
             python3 .github/merod-bench/watch.py "merod-$side" > >(tee "$out/watch-$side.txt") &
             watch=$!
-            run "$RUNNER_TEMP/warm-$side.json" --raise-mb 5 --swaps 2 "${log[@]}" || failed="$failed warm-$side"
-            run "$out/$side-1000.json" --raise-mb 1000 --swaps 4 "${log[@]}" || failed="$failed $side"
+            run "$RUNNER_TEMP/warm-$side.json" --raise-mb 5 --swaps 2 --rate 100 "${log[@]}" || failed="$failed warm-$side"
+            run "$out/$side-1000.json" --raise-mb 1000 --swaps 4 --rate 100 "${log[@]}" || failed="$failed $side"
             kill "$watch"
             # a run that failed leaves its nodes on the ports the next one needs
             pkill -x "merod-$side" || true

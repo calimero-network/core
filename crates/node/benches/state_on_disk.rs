@@ -220,6 +220,101 @@ async fn write_all(
     write_from(client, app, 0, keys, kind, round, (0, IN_FLIGHT)).await
 }
 
+/// Writes key `i`, up to five tries; whether it went through, and its value's bytes.
+async fn write_one(
+    client: &calimero_client::Client,
+    app: &str,
+    kind: &str,
+    round: usize,
+    i: usize,
+    entry: usize,
+    sent: Instant,
+) -> (bool, usize) {
+    // A new record of the same kind each round: the billed size stays about put.
+    let app_kind = if kind == "mixed" {
+        realistic::APPS[i % realistic::APPS.len()]
+    } else {
+        kind
+    };
+    let v =
+        realistic::Records::new(app_kind, SEED ^ ((round as u64) << 40 | i as u64)).json(i as u64);
+    let bytes = v.len();
+    let args = json!({ "key": format!("k{i:08}"), "value": v });
+    let write = async {
+        let mut ok = false;
+        for _ in 0..5 {
+            if client
+                .apps()
+                .call(app, "set", Some(args.clone()), None, None, None)
+                .await
+                .is_ok()
+            {
+                ok = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let tries = ATTEMPTS.with(|a| std::mem::take(&mut *a.lock().unwrap()));
+        (ok, tries)
+    };
+    let (ok, tries) = ATTEMPTS.scope(Default::default(), write).await;
+    let took = sent.elapsed();
+    let _n = WROTE[entry].fetch_add(1, Ordering::Relaxed);
+    if took >= SLOW_WRITE {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap();
+        println!(
+            "slow {:.1} {:.1} entry {entry} tries {}",
+            (now - took).as_secs_f64(),
+            took.as_secs_f64(),
+            tries
+                .iter()
+                .map(|(port, at, long, status)| format!(
+                    "{port}:{:.2}+{:.2}={status}",
+                    at.duration_since(sent).as_secs_f64(),
+                    long.as_secs_f64()
+                ))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+    }
+    (ok, bytes)
+}
+
+/// `rate` writes a second from now until `done`, each sent when it is due however long the ones
+/// before it take: when each was due (Unix seconds), what it took from then, and whether it failed.
+async fn paced(
+    client: Arc<calimero_client::Client>,
+    app: &str,
+    kind: Arc<str>,
+    entry: usize,
+    rate: f64,
+    done: impl Fn(Duration) -> bool,
+) -> Vec<(f64, Duration, bool)> {
+    let start = Instant::now();
+    let mut tasks = Vec::new();
+    while !done(start.elapsed()) {
+        let n = tasks.len();
+        let due = start + Duration::from_secs_f64(n as f64 / rate);
+        tokio::time::sleep_until(due.into()).await;
+        let (client, app, kind) = (Arc::clone(&client), app.to_owned(), Arc::clone(&kind));
+        tasks.push(tokio::spawn(async move {
+            let at = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap();
+            let i = entry * 2_000 + n % 2_000;
+            let (ok, _) = write_one(&client, &app, &kind, 4 + n / 2_000, i, entry, due).await;
+            (at.as_secs_f64(), due.elapsed(), !ok)
+        }));
+    }
+    let mut out = Vec::new();
+    for t in tasks {
+        out.push(t.await.unwrap());
+    }
+    out
+}
+
 /// Writes the `keys` keys from `first` on.
 async fn write_from(
     client: Arc<calimero_client::Client>,
@@ -252,56 +347,10 @@ async fn write_from(
                 if i >= first + keys {
                     break;
                 }
-                // A new record of the same kind each round: the billed size stays about put.
-                let app_kind = if &*kind == "mixed" {
-                    realistic::APPS[i % realistic::APPS.len()]
-                } else {
-                    &*kind
-                };
-                let v = realistic::Records::new(app_kind, SEED ^ ((round as u64) << 40 | i as u64))
-                    .json(i as u64);
-                let _ = value_bytes.fetch_add(v.len(), Ordering::Relaxed);
-                let args = json!({ "key": format!("k{i:08}"), "value": v });
                 let sent = Instant::now();
-                let write = async {
-                    let mut ok = false;
-                    for _ in 0..5 {
-                        if client
-                            .apps()
-                            .call(&app, "set", Some(args.clone()), None, None, None)
-                            .await
-                            .is_ok()
-                        {
-                            ok = true;
-                            break;
-                        }
-                        tokio::time::sleep(Duration::from_millis(50)).await;
-                    }
-                    let tries = ATTEMPTS.with(|a| std::mem::take(&mut *a.lock().unwrap()));
-                    (ok, tries)
-                };
-                let (ok, tries) = ATTEMPTS.scope(Default::default(), write).await;
+                let (ok, bytes) = write_one(&client, &app, &kind, round, i, entry, sent).await;
                 let took = sent.elapsed();
-                let _n = WROTE[entry].fetch_add(1, Ordering::Relaxed);
-                if took >= SLOW_WRITE {
-                    let now = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap();
-                    println!(
-                        "slow {:.1} {:.1} entry {entry} tries {}",
-                        (now - took).as_secs_f64(),
-                        took.as_secs_f64(),
-                        tries
-                            .iter()
-                            .map(|(port, at, long, status)| format!(
-                                "{port}:{:.2}+{:.2}={status}",
-                                at.duration_since(sent).as_secs_f64(),
-                                long.as_secs_f64()
-                            ))
-                            .collect::<Vec<_>>()
-                            .join(",")
-                    );
-                }
+                let _ = value_bytes.fetch_add(bytes, Ordering::Relaxed);
                 times.push(took);
                 if !ok {
                     errors.fetch_add(1, Ordering::Relaxed);
@@ -344,6 +393,7 @@ async fn against(
     rewrites: usize,
     wait: bool,
     fill_mb: usize,
+    rate: f64,
     out: &str,
 ) {
     let policy = calimero_client::Policy {
@@ -372,7 +422,7 @@ async fn against(
     println!("measuring");
     if fill_mb > 0 {
         let other = Arc::new(client.through(&urls[2]).unwrap());
-        let mut report = raised(Arc::clone(&client), other, &app, kind, fill_mb).await;
+        let mut report = raised(Arc::clone(&client), other, &app, kind, fill_mb, rate, out).await;
         report["billedBytes"] = json!(billed_now(&client, &app).await);
         std::fs::write(out, report.to_string()).unwrap();
         return;
@@ -405,6 +455,8 @@ async fn raised(
     app: &str,
     kind: Arc<str>,
     fill_mb: usize,
+    rate: f64,
+    out: &str,
 ) -> Value {
     const CHUNK: usize = 2_000;
     let write = |round| write_all(Arc::clone(&client), app, CHUNK, Arc::clone(&kind), round);
@@ -437,6 +489,9 @@ async fn raised(
         assert_eq!(w.errors, 0, "a write failed while filling");
         filled += w.value_bytes;
         first += CHUNK;
+    }
+    if rate > 0.0 {
+        return paced_phases([client, other], app, kind, rate, out, first).await;
     }
     let mut before = Vec::new();
     for round in 1..=3 {
@@ -495,6 +550,57 @@ async fn raised(
     })
 }
 
+/// Half of `rate` through each entry for a minute before, during and a minute after what is done to
+/// the app between `raising` and the next line on stdin. Every write goes to `out` + `.writes`.
+async fn paced_phases(
+    clients: [Arc<calimero_client::Client>; 2],
+    app: &str,
+    kind: Arc<str>,
+    rate: f64,
+    out: &str,
+    keys: usize,
+) -> Value {
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut report = json!({ "app": app, "keys": keys, "rate": rate });
+    let mut lines = String::new();
+    for phase in ["before", "during", "after"] {
+        if phase == "during" {
+            let told = Arc::clone(&done);
+            let _reader = std::thread::spawn(move || {
+                let _line = std::io::stdin().read_line(&mut String::new()).unwrap();
+                told.store(true, Ordering::Relaxed);
+            });
+            println!("raising");
+        }
+        let run = |entry: usize| {
+            let done = Arc::clone(&done);
+            let over = move |t: Duration| match phase {
+                "during" => done.load(Ordering::Relaxed),
+                _ => t.as_secs() >= 60,
+            };
+            let client = Arc::clone(&clients[entry]);
+            paced(client, app, Arc::clone(&kind), entry, rate / 2.0, over)
+        };
+        let (one, two) = tokio::join!(run(0), run(1));
+        let mut times = Vec::new();
+        let mut errors = 0;
+        for (entry, writes) in [one, two].iter().enumerate() {
+            for (at, took, failed) in writes {
+                let ms = took.as_secs_f64() * 1e3;
+                lines += &format!("{phase} {entry} {at:.3} {ms:.1} {failed}\n");
+                times.push(ms);
+                errors += usize::from(*failed);
+            }
+        }
+        times.sort_by(f64::total_cmp);
+        let pct = |p: f64| times[((times.len() - 1) as f64 * p).round() as usize];
+        report[phase] = json!({ "writes": times.len(), "p50Ms": pct(0.5), "p99Ms": pct(0.99),
+                                "maxMs": pct(1.0), "errors": errors });
+    }
+    std::fs::write(format!("{out}.writes"), lines).unwrap();
+    report
+}
+
 #[tokio::main(flavor = "multi_thread")]
 async fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -522,7 +628,8 @@ async fn main() {
         let wait = args.iter().any(|a| a == "--wait");
         let fill_mb = arg("--fill-mb", "0").parse().unwrap();
         let out = out.expect("--out");
-        against(&urls, keys, kind, rewrites, wait, fill_mb, &out).await;
+        let rate = arg("--rate", "0").parse().unwrap();
+        against(&urls, keys, kind, rewrites, wait, fill_mb, rate, &out).await;
         return;
     }
 

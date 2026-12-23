@@ -175,7 +175,7 @@ def swap(cl, app, turns):
         new = [(i, ms) for i in cl.ids for ms in held_by(cl, i)[before[i]:]]
         new = new or [(None, None)]  # the base logs no hold
         assert len(new) == 1 and sorted(replicas(cl, app)) == sorted(to), (new, to)
-        moves.append({"s": took, "held": new[0][1], "leader left": new[0][0] == leaves, "answers": answers})
+        moves.append({"s": took, "at": time.time() - took, "held": new[0][1], "leader left": new[0][0] == leaves, "answers": answers})
         print({**moves[-1], "answers": len(answers)}, flush=True)
     return moves
 
@@ -191,6 +191,7 @@ def main():
     a.add_argument("--count", type=int)
     a.add_argument("--raise-mb", type=int, default=0)
     a.add_argument("--swaps", type=int, default=0)
+    a.add_argument("--rate", default="0")
     a.add_argument("--lower", action="store_true")
     a.add_argument("--settle", type=float, default=15)
     a = a.parse_args()
@@ -209,7 +210,7 @@ def main():
     raw = work / "bench.json"
     bench = subprocess.Popen(
         [a.bench, "--bench", "--urls", ",".join(cl.url(i) for i in cl.ids), "--keys", a.keys,
-         "--rewrites", a.rewrites, "--wait", "--fill-mb", str(a.raise_mb), "--out", str(raw)],
+         "--rewrites", a.rewrites, "--wait", "--fill-mb", str(a.raise_mb), "--rate", a.rate, "--out", str(raw)],
         cwd=ROOT / "crates/node", stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 
     def go():
@@ -261,6 +262,8 @@ def main():
         row = next(x for x in ops(cl, "ops/placement")["apps"] if x["app"] == app)
         assert len(row["replicas"]) == (1 if a.lower else 3) and "moving" not in row, row
         r |= raised | {"writes held, ms": held(cl)[fresh:]} | {"billed MB": r["billedBytes"] / 1e6}
+        if a.rate != "0":
+            shutil.copy(f"{raw}.writes", Path(a.out).with_suffix(".writes"))
         Path(a.out).write_text(json.dumps(r, indent=1))
         print(json.dumps(r, indent=1))
         cl.stop()
