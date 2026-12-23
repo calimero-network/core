@@ -982,17 +982,6 @@ impl SystemState {
         check_new_package_installer(self, org, app)?;
         self.check_grants(&app.org, org, app.access.grants())?;
         check_team_writes(org, app)?;
-        // A new app that names one as its member would share its own guests with it, and only a
-        // joint account's members together decide who reaches theirs.
-        let mut named = app.links.values().chain(app.attached.values());
-        if named.any(|id| {
-            self.apps
-                .records
-                .get(id)
-                .is_some_and(|a| self.is_joint(&a.owner))
-        }) {
-            return Err(JOIN_OTHER_OWNER);
-        }
         if let Some(join) = join {
             check_unit_join(self, app, join)?;
         }
@@ -2284,16 +2273,17 @@ impl SystemState {
             })
     }
 
-    /// Whether `bundle` and `compute` are what release `to` itself ships for one service, a
-    /// compute component it has not left out.
+    /// Whether `bundle` and `compute` are what the service release `to` names ships, a compute
+    /// component it has not left out.
     fn is_whole_release(&self, to: &PackageRef, bundle: &str, compute: Option<&str>) -> bool {
         let package = self.packages.records.get(&to.package);
         let release = package.as_ref().and_then(|p| p.versions.get(&to.version));
-        release.is_some_and(|v| {
-            v.app_parts().iter().any(|(service, main)| {
-                main == bundle && v.compute.get(service).map(String::as_str) == compute
-            })
-        })
+        let service = to.service.as_deref().unwrap_or_default();
+        self.release_ships(to, bundle)
+            && release
+                .and_then(|v| v.compute.get(service))
+                .map(String::as_str)
+                == compute
     }
 
     /// Note an app's upgrade on the organization-wide run it belongs to.

@@ -1282,7 +1282,8 @@ fn members_approve_the_release_and_its_compute_component_not_the_bundle_alone() 
             "name": package, "owner": "carol", "signerId": format!("did:key:{package}"),
             "versions": { "1.0.0": {
                 "version": "1.0.0", "mpk": package, "mpkSize": 1, "source": "upload",
-                "services": { "": "b2" }, "compute": { "": compute }, "installedBy": "carol",
+                "services": { "": "b2", "other": "b2" },
+                "compute": { "": compute, "other": "c-other" }, "installedBy": "carol",
                 "installedAt": 0, "visibility": "public"
             } }
         });
@@ -1317,8 +1318,8 @@ fn members_approve_the_release_and_its_compute_component_not_the_bundle_alone() 
         at: NOW
     });
     assert!(r.m.run(upgrade("evil", "c-evil", joint.clone())).is_err());
-    // Nor is the other's component approved under this release's name.
-    for compute in [Some("c-evil"), None] {
+    // Nor is another package's or service's component approved under this release's name.
+    for compute in [Some("c-evil"), Some("c-other"), None] {
         let args = json!({ "bundle": "b2", "migrate": null, "release": good, "compute": compute });
         let mixed = Statement::new("room", "__upgrade", &args);
         r.approve("alice", &mixed, NOW).unwrap();
@@ -1402,14 +1403,8 @@ fn an_owner_hands_over_to_a_joint_account_knowing_it_is_one() {
     r.moved_to_its_tenant();
     // A tenant that does not hold the account yet, told it is an ordinary one or another's.
     let real = r.m.state.accounts.records.remove(&id).unwrap();
-    let copies = [
-        None,
-        Some(rule(
-            &["alice", "carol"],
-            2,
-            &real.joint.clone().unwrap().salt,
-        )),
-    ];
+    let salt = real.joint.clone().unwrap().salt;
+    let copies = [None, Some(rule(&["alice", "carol"], 2, &salt))];
     for joint in copies {
         let args = role_args(&id, OrgRole::Owner, true);
         let hand = SystemCmd::SetOrgRole {
@@ -1425,6 +1420,20 @@ fn an_owner_hands_over_to_a_joint_account_knowing_it_is_one() {
         };
         assert!(r.m.run(hand).is_err(), "{joint:?}");
     }
+    // Nor one of a rule that lets one member act, which nobody can make.
+    let mut weak = real.clone();
+    weak.joint = Some(rule(&["alice", "bob"], 1, &salt));
+    weak.account_id = weak.joint.as_ref().unwrap().id();
+    let args = role_args(&weak.account_id, OrgRole::Owner, true);
+    let hand = SystemCmd::SetOrgRole {
+        org: "org".into(),
+        account: weak.account_id.clone(),
+        role: OrgRole::Owner,
+        actor: "alice".into(),
+        consent: consent(&mut r.alice, "org:org", "__set_org_role", &args),
+        member: Some(Box::new(weak)),
+    };
+    assert!(r.m.run(hand).is_err());
     // Root's own copy still replaces what the refused ones left.
     let _ok =
         r.m.run(root_copy(&r, Some(Box::new(real.clone()))))
@@ -1449,40 +1458,69 @@ fn root_copy(r: &Room, record: Option<Box<crate::types::Account>>) -> SystemCmd 
 }
 
 #[test]
-fn no_new_app_takes_a_joint_accounts_app_as_its_member() {
+fn nobodys_app_shares_its_guests_with_a_joint_accounts_app() {
     let mut r = on_its_tenant();
-    let mut mine = r.m.state.apps.records["room"].clone();
-    mine.app_id = "mine".into();
-    mine.owner = "alice".into();
-    mine.group = 0;
-    let bundle = json!({ "hash": mine.bundle, "size": 1, "uploadedBy": "alice" });
-    let bundle = serde_json::from_value(bundle).unwrap();
-    let _prev =
-        r.m.state
-            .packages
-            .bundles
-            .insert(mine.bundle.clone(), bundle);
-    let _was = r.m.state.orgs.records.get_mut("org").map(|o| {
-        let _prev = o
-            .capabilities
-            .insert("alice".into(), crate::types::caps::CREATE_APP);
+    let id = r.id.clone();
+    let release = json!({
+        "name": "g", "owner": "alice", "signerId": "did:key:g",
+        "versions": { "1.0.0": {
+            "version": "1.0.0", "mpk": "g", "mpkSize": 1, "source": "upload",
+            "services": { "": "gb" }, "installedBy": "alice", "installedAt": 0,
+            "visibility": "public", "guests": "allowed"
+        } }
     });
-    let create = |links: &[(&str, &str)]| SystemCmd::CreateApp {
-        app: Box::new(crate::types::AppRecord {
-            links: links
-                .iter()
-                .map(|(n, a)| ((*n).to_owned(), (*a).to_owned()))
-                .collect(),
-            ..mine.clone()
+    let release = serde_json::from_value(release).unwrap();
+    let _prev = r.m.state.packages.records.insert("g".into(), release);
+    let org = r.m.state.orgs.records["org"].clone();
+    let room = r.m.state.apps.records["room"].clone();
+    let app = |name: &str, owner: &str, org: &str, member: &str| crate::types::AppRecord {
+        app_id: name.into(),
+        owner: owner.into(),
+        org: org.into(),
+        release: Some(PackageRef {
+            package: "g".into(),
+            version: "1.0.0".into(),
+            service: None,
+            compute: false,
         }),
-        org: None,
-        unit_offer: None,
-        join: None,
+        access: crate::types::Access(vec![crate::types::Grant::Account {
+            account: "carol".into(),
+            scope: None,
+        }]),
+        links: [("x".to_owned(), member.to_owned())].into(),
+        ..room.clone()
     };
-    let refused = r.m.run(create(&[("x", "room")]));
-    assert_eq!(refused, Err(crate::system::apps::JOIN_OTHER_OWNER));
-    assert_eq!(r.m.state.unit_parent("room"), None);
-    let _ok = r.m.run(create(&[])).unwrap();
+    let mut middle = app("middle", "alice", "org", "room");
+    middle.access = room.access.clone();
+    for (what, reached, apps) in [
+        ("its own unit", true, vec![app("mine", &id, "org", "room")]),
+        (
+            "a member's",
+            false,
+            vec![app("mine", "alice", "org", "room")],
+        ),
+        (
+            "another organization's",
+            false,
+            vec![app("mine", "alice", "own", "room")],
+        ),
+        (
+            "through one between",
+            false,
+            vec![app("a-mine", "alice", "org", "middle"), middle],
+        ),
+    ] {
+        let records = &mut r.m.state.apps.records;
+        let names: Vec<_> = apps.iter().map(|a| a.app_id.clone()).collect();
+        for app in apps {
+            let _prev = records.insert(app.app_id.clone(), app);
+        }
+        let reaches = r.m.state.may_reach(&room, Some("carol"), Some(&org));
+        assert_eq!(reaches, reached, "{what}");
+        for name in names {
+            let _gone = r.m.state.apps.records.remove(&name);
+        }
+    }
 }
 
 #[test]

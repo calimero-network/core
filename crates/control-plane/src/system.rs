@@ -2904,13 +2904,18 @@ impl SystemState {
         depth
     }
 
-    /// The instance whose unit `app_id` is a member of: the app whose `links` name it.
+    /// The instance whose unit `app_id` is a member of: the app whose `links` name it. For an
+    /// app a joint account owns, only one it owns too in the same organization: a unit shares
+    /// its guest list, and anyone may make an app that names another.
     #[must_use]
     pub fn unit_parent(&self, app_id: &str) -> Option<&str> {
+        let joint = (self.apps.records.get(app_id)).filter(|app| self.is_joint(&app.owner));
+        let theirs =
+            |a: &AppRecord| joint.is_none_or(|app| a.owner == app.owner && a.org == app.org);
         self.apps
             .records
             .values()
-            .find(|a| a.app_id != app_id && a.links.values().any(|l| l == app_id))
+            .find(|a| a.app_id != app_id && a.links.values().any(|l| l == app_id) && theirs(a))
             .map(|a| a.app_id.as_str())
     }
 
