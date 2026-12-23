@@ -1695,7 +1695,8 @@ mod tests {
         assert_eq!(waiting_of(dir.path(), &key, "app"), Some(waiting));
         let refused = find(dir.path(), &key, "app", &names[3]).unwrap();
         let offered = instead_of(dir.path(), &key, "app", &refused);
-        assert_eq!(offered, [&names[5], &names[1], &names[0]]);
+        let whole = [5, 1, 0].map(|n| names[n].clone());
+        assert_eq!(offered, whole);
         note_waiting(dir.path(), &key, "app", &Waiting::default()).unwrap();
         assert_eq!(all_waiting(dir.path(), &key), BTreeMap::new());
     }
