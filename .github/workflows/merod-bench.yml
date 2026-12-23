@@ -11,14 +11,62 @@ on:
     branches: ["test/bench-replica-moves"]
 
 jobs:
+  build:
+    name: Build ${{ matrix.part }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      matrix:
+        part: [bench, head]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/setup-rust-ci
+        with:
+          shared-key: bench
+          save-if: false
+          rust-cache: false
+          targets: wasm32-wasip2
+      - name: Build it
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          set -euo pipefail
+          . .github/inline-writes-bench/pair.env
+          mkdir "$RUNNER_TEMP/bin"
+          export CARGO_PROFILE_RELEASE_STRIP=none # so a crash's stack has names
+          case "$PART" in
+            bench)
+              CARGO_PROFILE_BENCH_LTO=false CARGO_PROFILE_BENCH_CODEGEN_UNITS=16 cargo bench -p calimero-node --bench state_on_disk --features testing --no-run --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.json"
+              cp "$(jq -r 'select(.executable and .target.name == "state_on_disk") | .executable' "$RUNNER_TEMP/build.json")" "$RUNNER_TEMP/bin/bench"
+              ;;
+            base | head)
+              commit=$BASE; [ "$PART" = base ] || commit=$PR
+              git worktree add --detach "$RUNNER_TEMP/src" "$commit"
+              (cd "$RUNNER_TEMP/src" && CARGO_TARGET_DIR="$RUNNER_TEMP/target" cargo build --release -p merod -p meroctl)
+              cp "$RUNNER_TEMP/target/release/merod" "$RUNNER_TEMP/bin/merod-$PART"
+              [ "$PART" = base ] || cp "$RUNNER_TEMP/target/release/meroctl" "$RUNNER_TEMP/bin/"
+              ;;
+          esac
+          sha256sum "$RUNNER_TEMP"/bin/*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: merod-bench-bin-${{ matrix.part }}
+          path: ${{ runner.temp }}/bin/
+          retention-days: 7
+
   measure:
-    name: merod, machine ${{ matrix.machine }}
+    name: merod ${{ matrix.kind }}, machine ${{ matrix.machine }}
+    needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix:
         machine: [1, 2, 3]
+        kind: [swaps, raises]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -34,8 +82,6 @@ jobs:
           pattern: merod-bench-bin-{bench,head}
           merge-multiple: true
           path: ${{ runner.temp }}/bin
-          run-id: 51228720622
-          github-token: ${{ github.token }}
       - name: Swap one of three replicas while the app is written to
         run: |
           set -euo pipefail
@@ -51,19 +97,29 @@ jobs:
           run() { # REPORT ARGS...
             python3 .github/merod-bench/drive.py --merod "$RUNNER_TEMP/bin/merod-head" --bench "$RUNNER_TEMP/bin/bench" --out "$1" "${@:2}"
           }
-          run "$RUNNER_TEMP/warm.json" --raise-mb 5 --swaps 2
-          run "$out/swap-5.json" --raise-mb 5 --swaps 20
-          run "$out/swap-1000.json" --raise-mb 1000 --swaps 8
+          # What a runner that is shut down ran out of.
+          while sleep 20; do echo "$(date +%T) $(free -m | awk '/Mem/ {print "available MB", $7}') $(df -m / | awk 'END {print "disk free MB", $4}') merod MB $(ps -C merod-head -o rss= | awk '{printf "%d ", $1/1024}')"; done &
+          trap "kill $!" EXIT
+          if [ "${{ matrix.kind }}" = swaps ]; then
+            run "$RUNNER_TEMP/warm.json" --raise-mb 5 --swaps 2
+            run "$out/swap-5.json" --raise-mb 5 --swaps 20
+            run "$out/swap-1000.json" --raise-mb 1000 --swaps 4
+            run "$out/swap-1000-again.json" --raise-mb 1000 --swaps 4
+          else
+            run "$RUNNER_TEMP/warm.json" --raise-mb 5
+            run "$out/raise-100.json" --raise-mb 100
+            run "$out/raise-1000.json" --raise-mb 1000
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: merod-machine-${{ matrix.machine }}
+          name: merod-machine-${{ matrix.kind }}-${{ matrix.machine }}
           path: results/
           retention-days: 30
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: merod-crash-machine-${{ matrix.machine }}
+          name: merod-crash-machine-${{ matrix.kind }}-${{ matrix.machine }}
           path: ${{ runner.temp }}/crashes/
           if-no-files-found: ignore
           retention-days: 30
@@ -71,6 +127,7 @@ jobs:
   verdict:
     name: merod verdict
     needs: measure
+    if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
