@@ -221,7 +221,7 @@ alike: their state is rows too ([The system group's tables](/protocol/storage/#t
 | Log kept (its budget) | a fifth of the state, from 4 to 256 MiB (`cut::STATE_PER_LOG`, `LOG_BUDGET_MIN`, `LOG_BUDGET_MAX`) |
 | Log kept for a follower that needs it | at most twice the budget, so 8 to 512 MiB (`cut::HELD_BUDGETS`) |
 | Snapshot chunk on the wire | 1 MiB (`SNAPSHOT_CHUNK_BYTES`) |
-| Snapshot install timeout | 10 s per chunk RPC |
+| Snapshot install timeout | 10 s per chunk RPC; after the last, 10 s without any answer, or 10 min (`network::INSTALL_LIMIT`) |
 
 A frozen or partitioned leader is replaced after an election timeout. A call
 forwarded to an app's leader waits at most `FORWARD_TIMEOUT` (5 s) before the
