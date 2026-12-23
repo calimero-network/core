@@ -25,9 +25,9 @@ followers the group is quiet. From then on:
 - each follower turns the group's elections off (openraft's `runtime_config().elect(false)`),
   so its election timer, which no heartbeat resets now, never fires.
 
-Any message for the group wakes it on the node that sees it: the next write's append, a
-read-index confirm, a vote, a snapshot. The follower turns elections back on, and the
-leader's tick includes the group again.
+The next write's append, a vote or a snapshot wakes the group on the node that sees it: the
+follower turns elections back on, and the leader's tick includes the group again. An empty
+append from its leader, such as a read-index confirm, does not (see "A silent leader's write").
 
 ## Safety and liveness
 
@@ -78,7 +78,8 @@ older than `election_timeout_max`. A quiet group's leader hears no acknowledgeme
 is silent, so a write (or a membership change) to a quiet group first runs one confirmation
 round (`Group::renew_quorum_if_lapsed`). A read-index confirm is an empty append from the
 leader, and it leaves a quiet follower quiet: waking it would let its election timer run
-while the leader still holds the group quiet.
+while the leader still holds the group quiet. It does not wait for the tick's heartbeat batch,
+since a quiet group has no heartbeat in it (`network::HeartbeatPacing`).
 
 ## Measured
 
