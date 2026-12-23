@@ -148,3 +148,42 @@ async fn repair_a_removed_learner() {
         "a removed learner is in the system group still: {st:?}"
     );
 }
+
+/// One founder and two nodes that joined later: both leave, the second while two voters are left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn repair_two_voters_to_one() {
+    let mut c = Cluster::start(1).await;
+    let _new = c.join_many_with(2, |_| {}).await;
+    let node = Arc::clone(&c.nodes[0].as_ref().unwrap().node);
+    harness::poll::until(harness::poll::EVENTUALLY, "3 voters", || {
+        let st = node.system.status();
+        st.is_leader && st.voters.len() == 3
+    })
+    .await;
+    eprintln!("SHRINK 3 to 2: {:?}", ask(&c, 1, 2).await);
+    view(&c, "after 3 to 2");
+    let answer = ask(&c, 1, 3).await;
+    eprintln!("SHRINK 2 to 1: {answer:?}");
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    view(&c, "20 s after 2 to 1");
+    let alone = || node.system.status().voters == [1];
+    eprintln!("SHRINK alone by itself: {}", alone());
+    if !alone() {
+        eprintln!("SHRINK asked again: {:?}", ask(&c, 1, 3).await);
+        let ops = ops_at(&c, 0).await;
+        let sign = Some(&harness::operator_sign);
+        let added = ops
+            .ops()
+            .register_node(3, &c.urls[2], None, None, None, sign);
+        let added = tokio::time::timeout(Duration::from_secs(30), added).await;
+        eprintln!(
+            "SHRINK registered again: {:?}",
+            added.map(|r| r.map(drop).map_err(|e| e.to_string()))
+        );
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        view(&c, "10 s after registering again");
+        eprintln!("SHRINK alone after registering: {}", alone());
+    }
+    answer.expect("the second node leaves");
+    assert!(alone());
+}
