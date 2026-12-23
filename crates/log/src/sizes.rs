@@ -9,6 +9,7 @@
 //! Spec: [Storage](https://calimero-network.github.io/core/protocol/storage/)
 
 use std::sync::atomic::Ordering;
+use std::time::Instant;
 
 use openraft::impls::leader_id_adv::LeaderId as CommittedLeaderId;
 use serde::{Deserialize, Serialize};
@@ -206,7 +207,9 @@ pub(crate) fn count_state<M>(
     let prefix = crate::store::state_prefix(state.group, state.generation.load(Ordering::Acquire));
     let mut guard = Some(st);
     let mut counted = 0_u64;
-    state.db.scan_resting(Column::State, &prefix, |k, v| {
+    let began = Instant::now();
+    tracing::info!(group = state.group, "counting the state's size");
+    let rested = state.db.scan_resting(Column::State, &prefix, |k, v| {
         // The view is pinned: let applies continue.
         drop(guard.take());
         #[cfg(feature = "testing")]
@@ -220,7 +223,17 @@ pub(crate) fn count_state<M>(
         Ok(true)
     })?;
     drop(guard);
-    settle_state(state, shared, counted, then, stop)
+    settle_state(state, shared, counted, then, stop)?;
+    if !stop() {
+        tracing::info!(
+            group = state.group,
+            bytes = counted,
+            seconds = began.elapsed().as_secs_f32(),
+            resting_seconds = rested.as_secs_f32(),
+            "the state's rows were counted"
+        );
+    }
+    Ok(())
 }
 
 /// Set a state's size from the `counted` bytes of a view pinned when it was `then`, unless
@@ -255,7 +268,7 @@ pub(crate) fn settle_state<M>(
             "the state's kept size was wrong: corrected"
         );
     } else {
-        tracing::info!(group, bytes, "the state's size was counted from its rows");
+        tracing::info!(group, bytes, "the state's size is known");
     }
     st.size = size;
     Ok(())

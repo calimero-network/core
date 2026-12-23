@@ -38,7 +38,7 @@ use std::ops::{Bound, RangeBounds};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use openraft::storage::{IOFlushed, RaftLogStorage};
 use openraft::{LogState, OptionalSend, RaftLogReader};
@@ -1169,25 +1169,28 @@ impl Db {
     }
 
     /// [`Self::scan_pinned`] of a whole group beside its calls: the rows push none out of the
-    /// block cache, and the scan rests as long as it read.
+    /// block cache, and the scan rests as long as it read. Answers how long it rested.
     pub(crate) fn scan_resting(
         &self,
         col: Column,
         from: &[u8],
         mut f: impl FnMut(&[u8], &[u8]) -> eyre::Result<bool>,
-    ) -> eyre::Result<()> {
+    ) -> eyre::Result<Duration> {
         let mut opts = ReadOptions::default();
         opts.fill_cache(false);
-        let (mut read, mut began) = (0, Instant::now());
+        let (mut read, mut began, mut rested) = (0, Instant::now(), Duration::ZERO);
         self.scan_pinned_opt(col, from, opts, |k, v| {
             let more = f(k, v)?;
             read += k.len() + v.len();
             if more && read >= REST_AFTER_BYTES {
-                std::thread::sleep(began.elapsed());
+                let rest = began.elapsed();
+                std::thread::sleep(rest);
+                rested += rest;
                 (read, began) = (0, Instant::now());
             }
             Ok(more)
-        })
+        })?;
+        Ok(rested)
     }
 
     fn scan_pinned_opt(
@@ -1971,7 +1974,9 @@ impl LogStore {
         let prefix = group_prefix(self.group);
         let mut guard = Some(size);
         let mut counted = 0_u64;
-        self.db.scan_resting(Column::Log, &prefix, |k, v| {
+        let began = Instant::now();
+        tracing::info!(group = self.group, "counting the log's size");
+        let rested = self.db.scan_resting(Column::Log, &prefix, |k, v| {
             // The view is pinned: let appends continue.
             drop(guard.take());
             if stop() || !k.starts_with(&prefix) {
@@ -1994,6 +1999,8 @@ impl LogStore {
         tracing::info!(
             group = self.group,
             bytes = tally.known(),
+            seconds = began.elapsed().as_secs_f32(),
+            resting_seconds = rested.as_secs_f32(),
             "the log's size was counted from its entries"
         );
         Ok(())
