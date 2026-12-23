@@ -694,14 +694,16 @@ async fn a_body_goes_past_a_replica_that_does_not_answer() {
     let mut m = Moving::start(5, one_exchanged).await;
     let record = m.node(0).sys(|s| s.apps.records[&m.app].clone());
     let account = m.clients[0].auth().me().await.unwrap().account_id;
-    let _silent = silenced(&mut m.c, record.replicas[0] as usize - 1).await;
+    let first = record.replicas[0];
+    let addr = m.node(0).sys(|s| s.fleet.nodes[&first].addr.clone());
+    let _silent = silenced(&mut m.c, first as usize - 1).await;
     poll::until(EVENTUALLY, "the replicas left have a leader", || {
         m.c.app_leader(&m.app).is_some()
     })
     .await;
     // One that never learnt the silent replica's release asks for it first.
     for node in m.c.nodes.iter().flatten() {
-        node.node.forget_peer_releases();
+        node.node.forget_peer_release(&addr);
     }
     let asked = m.node(m.new[0]);
     let sent = Instant::now();
