@@ -498,3 +498,27 @@ async fn a_late_alive_answer_wakes_no_quiet_group() {
     assert_eq!(c.heartbeats(), sent, "a quiet group sent heartbeats");
     c.shutdown().await;
 }
+
+/// A strong read on a quiet group waits for one confirmation round and not for the tick's
+/// batch. Not every read is judged: a loaded runner can hold one up for longer than the window.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_strong_read_on_a_quiet_group_does_not_wait_for_a_batch() {
+    let c = cluster().await;
+    c.until("every group goes quiet", Cluster::all_quiet).await;
+    let leaders = c.leaders(&[1, 2, 3]);
+    let mut at_once = 0;
+    for (g, (leader, _)) in &leaders {
+        let from = std::time::Instant::now();
+        c.replicas[&(*leader, *g)]
+            .read_strong(|_, applied| applied)
+            .await
+            .unwrap();
+        at_once += usize::from(from.elapsed() < calimero_log::HEARTBEAT_BATCH_WINDOW);
+        tokio::time::sleep(Duration::from_millis(HEARTBEAT_MS)).await;
+    }
+    assert!(
+        at_once >= leaders.len() / 2,
+        "{at_once} of {}",
+        leaders.len()
+    );
+}

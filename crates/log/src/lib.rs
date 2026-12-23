@@ -2824,17 +2824,20 @@ async fn heartbeat_ticker(
             .clone();
         drop(groups);
         let quieting = quiet.enabled();
-        for (id, t) in &targets {
-            // Only a leader sends heartbeats (a follower's core ignores the trigger), and a
-            // quiet group none ([`quiet`]).
-            let skip = if quieting {
-                quiet.on_tick(*id, t.as_ref(), &transport) == quiet::Decision::Skip
-            } else {
-                !t.leads()
-            };
-            if skip {
-                continue;
-            }
+        // Only a leader sends heartbeats (a follower's core ignores the trigger), and a
+        // quiet group none ([`quiet`]).
+        let ticked: HashMap<_, _> = targets
+            .iter()
+            .filter(|(id, t)| {
+                if quieting {
+                    quiet.on_tick(**id, t.as_ref(), &transport) != quiet::Decision::Skip
+                } else {
+                    t.leads()
+                }
+            })
+            .collect();
+        pacing.set_ticked(ticked.keys().map(|id| **id).collect());
+        for t in ticked.values() {
             t.tick().await;
         }
         quiet.after_tick(&transport, election_timeout, &targets);
