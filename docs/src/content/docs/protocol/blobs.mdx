@@ -157,7 +157,7 @@ Two things have to hold for a caller outside.
   It also answers `canChange`, true when the caller is the owner or an admin, which `switch` cannot say while it was never set.
   The app's own page (a session bound to the app's package) reads it for its package's instances, and gets `404` for another package's.
   `POST` refuses that session, so the page asks for the change on the [consent page](/protocol/consent-page/#moderation-and-settings) (`setBytesEgress`, `{ app, on }`), where the owner or an admin approves it with a passkey.
-  A switch ends when the app moves to another organization (`POST /apps/{app}/move`), when a release that does not declare egress takes over, and on an undo or an operator restore, which bring back state with an older switch, so each needs a fresh turn-on.
+  A switch ends when the app moves to another organization (`POST /apps/{app}/move`), when it is transferred to a [joint account](/protocol/identities/#joint-accounts) (which cannot turn it on again), when a release that does not declare egress takes over, and on an undo or an operator restore, which bring back state with an older switch, so each needs a fresh turn-on.
 
 With egress off, no file content enters app code outside compute runs.
 `bytes.open` answers the soft error `EGRESS_OFF` in a call, a view and a timer, whoever the caller is, a member or the owner included, because a call could copy what it read into state a later view returns.

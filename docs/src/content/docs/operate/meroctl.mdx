@@ -555,6 +555,8 @@ node answers `403` for the others.
 | `ops set-pools JSON` | `POST /ops/pools` | Set the pools, `{ name: { runsPerNode, maxMemoryMib } }`; a job node joins one with `add-node --pool`. |
 | `ops prices` | `GET /ops/prices` | The price table, `{}` until one is set. |
 | `ops set-prices JSON` | `POST /ops/prices` | Set it, `{ version, fuelPerVcpuSecond, vcpuSecond, gibSecond, connectorGib, storageGibMonth, egressGib }` in micro-units; the version must be the current one plus one. |
+| `ops joint-accounts` | `GET /ops/joint-accounts` | Whether accounts may make joint accounts. |
+| `ops set-joint-accounts on\|off` | `POST /ops/joint-accounts` | Turn making them on or off (off until turned on); those already made are unaffected. |
 | `ops release VERSION [--withdraw]` | `POST /ops/releases` | Approve (or withdraw) a mero-tee release for every app, where the operator holds release approvals. |
 | `ops outbound --package P [--prefix URL]... [--replace]` | `POST /ops/outbound` | Approve outbound prefixes cluster-wide, where the operator holds outbound approvals. |
 | `ops packages` | `GET /ops/packages` | The packages the operator installed (not the accounts'). |

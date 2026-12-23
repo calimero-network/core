@@ -5,8 +5,10 @@ use super::*;
 use crate::proof::Statement;
 use crate::system::cluster_version::Feature;
 use crate::system::joint::{
-    accept_args, approve_args, create_args, export_args, JOINT_ACTION_TTL_SECS, JOINT_NOT_ACCEPTED,
+    accept_args, approve_args, create_args, export_args, role_args, withdraw_args,
+    JOINT_ACTION_TTL_SECS, JOINT_NOT_ACCEPTED,
 };
+use crate::system::JOINT_ACCOUNTS_OFF;
 use crate::types::{
     caps, Account, AccountId, JointAction, JointConsent, JointRule, NewJointKey, Org,
 };
@@ -44,6 +46,22 @@ fn create(pk: &mut Soft, id: &str, members: &[&str], threshold: u32) -> SystemCm
     }
 }
 
+/// The operator's signed `SetJointAccounts`.
+fn set_allowed(allowed: bool) -> SystemCmd {
+    let args = json!({ "allowed": allowed });
+    SystemCmd::SetJointAccounts {
+        allowed,
+        proof: signed("cluster", "__set_joint_accounts", &args),
+    }
+}
+
+/// [`proven_cluster`] with joint accounts turned on.
+fn allowing_cluster() -> (SystemMachine, Soft, Soft, Soft) {
+    let (mut m, alice, bob, carol) = proven_cluster();
+    let _ok = m.run(set_allowed(true)).unwrap();
+    (m, alice, bob, carol)
+}
+
 fn new_id() -> AccountId {
     calimero_identity::b64url(&calimero_identity::random::<32>())
 }
@@ -51,7 +69,7 @@ fn new_id() -> AccountId {
 impl Room {
     /// The joint account made by alice, not yet accepted by bob.
     fn made() -> Self {
-        let (mut m, mut alice, bob, carol) = proven_cluster();
+        let (mut m, mut alice, bob, carol) = allowing_cluster();
         let id = new_id();
         let _ok = m
             .run(create(&mut alice, &id, &["alice", "bob"], 2))
@@ -105,7 +123,7 @@ impl Room {
     }
 
     fn set_role(&mut self, account: &str, role: OrgRole) -> Result<Value, Rejection> {
-        let args = json!({ "account": account, "role": role });
+        let args = role_args(account, role, account == self.id);
         self.m.run(SystemCmd::SetOrgRole {
             org: "org".into(),
             account: account.into(),
@@ -140,20 +158,38 @@ impl Room {
         })
     }
 
-    fn approval(&mut self, who: &str, action: &Statement) -> Value {
+    fn withdraw(&mut self, who: &str, action: &Statement) -> Result<Value, Rejection> {
         let subject = format!("account:{}", self.id);
-        let args = approve_args(action, EXPIRES);
-        let pk = match who {
+        let args = withdraw_args(action);
+        let method = "__withdraw_joint_approval";
+        let consent = consent(self.passkey(who), &subject, method, &args);
+        self.m.run(SystemCmd::WithdrawJointApproval {
+            account: self.id.clone(),
+            action: action.clone(),
+            actor: who.into(),
+            consent,
+        })
+    }
+
+    fn passkey(&mut self, who: &str) -> &mut Soft {
+        match who {
             "alice" => &mut self.alice,
             "bob" => &mut self.bob,
             _ => &mut self.carol,
-        };
-        consent(pk, &subject, "__approve_joint_action", &args)
+        }
+    }
+
+    fn approval(&mut self, who: &str, action: &Statement) -> Value {
+        let subject = format!("account:{}", self.id);
+        let args = approve_args(action, EXPIRES);
+        consent(self.passkey(who), &subject, "__approve_joint_action", &args)
     }
 
     /// The consent the joint account acts with, over `action` with these approvals.
     fn joint_consent(action: &Statement, approvals: &[(&str, Value)], at: u64) -> Value {
         let joint = JointAction {
+            proposed_by: approvals[0].0.to_owned(),
+            settled: false,
             statement: action.clone(),
             expires_at: EXPIRES,
             approvals: approvals
@@ -289,6 +325,13 @@ fn nobody_goes_around_a_joint_owner() {
             actor: id.clone(),
             members: Default::default(),
         },
+        SystemCmd::DeleteTeam {
+            org: "org".into(),
+            team: "t".into(),
+            actor: id.clone(),
+            consent: Value::Null,
+            keep_apps: false,
+        },
         SystemCmd::StartRecovery {
             org: "org".into(),
             account: id.clone(),
@@ -336,6 +379,10 @@ fn a_joint_account_takes_an_organization_only_when_nobody_else_holds_the_owners_
             .to_string()
             .contains("no other way in"));
     };
+    let names = |r: &mut Room, what: &str| {
+        let refused = r.hand_org().unwrap_err().to_string();
+        assert!(refused.contains(what), "{what}: {refused}");
+    };
     let mut r = Room::made();
     assert_eq!(r.hand_org().unwrap_err(), JOINT_NOT_ACCEPTED);
     r.accept().unwrap();
@@ -366,15 +413,232 @@ fn a_joint_account_takes_an_organization_only_when_nobody_else_holds_the_owners_
     });
     alone(&mut r);
     org(&mut r, &|o| o.recovery = None);
-    let invite = json!({ "org": "org", "role": "admin", "expiresAt": 9, "usesLeft": 1 });
-    let _prev =
-        r.m.state
-            .orgs
-            .invites
-            .insert("inv".into(), serde_json::from_value(invite).unwrap());
-    alone(&mut r);
-    let _gone = r.m.state.orgs.invites.remove("inv");
+    // Whoever holds an invite can still add people once its maker is a plain member.
+    for role in ["admin", "member"] {
+        let invite = json!({ "org": "org", "role": role, "expiresAt": 9, "usesLeft": 1 });
+        let invite = serde_json::from_value(invite).unwrap();
+        let _prev = r.m.state.orgs.invites.insert("inv".into(), invite);
+        names(&mut r, "its pending invites");
+        let _gone = r.m.state.orgs.invites.remove("inv");
+    }
+
+    let team = |r: &mut Room, f: &dyn Fn(&mut crate::types::Team)| {
+        let org = r.m.state.orgs.records.get_mut("org").unwrap();
+        f(org.teams.get_mut("t").unwrap());
+    };
+    for who in ["alice", "bob"] {
+        team(&mut r, &|t| {
+            let _prev = t.members.insert(who.into(), true);
+        });
+        names(&mut r, "the leads of its teams (team t)");
+        team(&mut r, &|t| t.members.clear());
+    }
+    team(&mut r, &|t| {
+        t.join = crate::types::TeamJoin::Everyone;
+        let _new = t.read_only.insert("bob".into());
+    });
+    names(&mut r, "the read-only members of its open teams");
+    team(&mut r, &|t| {
+        t.join = crate::types::TeamJoin::Invite;
+        t.read_only.clear();
+    });
+    for (bit, name) in [
+        (caps::MANAGE_PACKAGE, "MANAGE_PACKAGE"),
+        (caps::MANAGE_MEMBERS, "MANAGE_MEMBERS"),
+        (caps::INVITE_MEMBERS, "INVITE_MEMBERS"),
+        (caps::MANAGE_VISIBILITY, "MANAGE_VISIBILITY"),
+        (caps::CREATE_TEAM, "CREATE_TEAM"),
+        (caps::CREATE_CHILD_TEAM, "CREATE_CHILD_TEAM"),
+        (caps::DELETE_TEAM, "DELETE_TEAM"),
+    ] {
+        org(&mut r, &|o| {
+            let _prev = o.capabilities.insert("bob".into(), bit);
+        });
+        names(&mut r, name);
+        org(&mut r, &|o| {
+            o.capabilities.clear();
+            o.default_capabilities = caps::DEFAULT | bit;
+        });
+        names(&mut r, name);
+        org(&mut r, &|o| o.default_capabilities = caps::DEFAULT);
+        team(&mut r, &|t| {
+            let _prev = t.capabilities.insert("bob".into(), bit);
+        });
+        names(&mut r, name);
+        team(&mut r, &|t| {
+            t.capabilities.clear();
+            t.default_capabilities = Some(bit);
+        });
+        names(&mut r, name);
+        team(&mut r, &|t| t.default_capabilities = None);
+    }
     r.hand_org().unwrap();
+}
+
+#[test]
+fn nobody_alone_changes_who_reaches_an_app_after_the_handover() {
+    use crate::types::{Access, Grant, TeamJoin};
+    let mut r = Room::made();
+    r.accept().unwrap();
+    let id = r.id.clone();
+    let run = |r: &mut Room, cmd| r.m.run_unproven(cmd);
+    let row = |who: &str, account: &str, lead: bool, capabilities| SystemCmd::SetTeamMember {
+        org: "org".into(),
+        team: "b".into(),
+        account: account.into(),
+        lead,
+        role: None,
+        capabilities,
+        actor: who.into(),
+        consent: Value::Null,
+    };
+    let add_team = |who: &str, id: &str, parent: Option<&str>, join| SystemCmd::CreateTeam {
+        org: "org".into(),
+        team_id: id.into(),
+        name: id.into(),
+        parent: parent.map(Into::into),
+        join,
+        actor: who.into(),
+    };
+    let invite = |who: &str, key: &str, teams: Value| SystemCmd::CreateInvite {
+        invite_key: key.into(),
+        invite: serde_json::from_value(json!({
+            "org": "org", "role": "member", "teams": teams, "expiresAt": 9, "usesLeft": 1
+        }))
+        .unwrap(),
+        actor: who.into(),
+        consent: Value::Null,
+    };
+    account_in_org(&mut r, "carol");
+    account_in_org(&mut r, "dave");
+    let mut app = r.m.state.apps.records["app"].clone();
+    app.app_id = "room".into();
+    app.org = "org".into();
+    app.access = Access(vec![Grant::Team { team: "b".into() }]);
+    let _prev = r.m.state.apps.records.insert("room".into(), app);
+
+    // The owner sets the team up, then gives up leading it.
+    let _ok = run(&mut r, add_team("alice", "b", None, TeamJoin::Invite)).unwrap();
+    let _ok = run(&mut r, row("alice", "bob", false, Some(0))).unwrap();
+    assert!(r.hand_org().is_err(), "she leads the team");
+    let _ok = run(&mut r, row("alice", "alice", false, Some(0))).unwrap();
+    let _ok = run(&mut r, row("alice", "carol", false, Some(0))).unwrap();
+    r.hand_org().unwrap();
+    r.hand_room().unwrap();
+    assert_eq!(r.m.state.apps.records["room"].owner, id);
+
+    let grants: Access = serde_json::from_value(json!([
+        { "kind": "team", "team": "b" }, { "kind": "account", "account": "dave" }
+    ]))
+    .unwrap();
+    let reach = |r: &Room| {
+        let org = json!(r.m.state.orgs.records["org"]);
+        (org, json!(r.m.state.apps.records["room"].access))
+    };
+    let before = reach(&r);
+    // The former owner, a member of the team, one outside it.
+    for who in ["alice", "bob", "dave"] {
+        for cmd in [
+            row(who, "dave", false, None),
+            row(who, who, true, None),
+            add_team(who, "c", None, TeamJoin::Everyone),
+            add_team(who, "c", Some("b"), TeamJoin::Everyone),
+            invite(who, "i1", json!([])),
+            invite(who, "i2", json!(["b"])),
+            SystemCmd::SetAccess {
+                app_id: "room".into(),
+                access: grants.clone(),
+                actor: who.into(),
+                org: None,
+            },
+            SystemCmd::UpdateTeam {
+                org: "org".into(),
+                team: "b".into(),
+                name: None,
+                join: Some(TeamJoin::Everyone),
+                parent: None,
+                metadata: None,
+                actor: who.into(),
+            },
+            SystemCmd::DeleteTeam {
+                org: "org".into(),
+                team: "b".into(),
+                actor: who.into(),
+                consent: Value::Null,
+                keep_apps: false,
+            },
+            SystemCmd::SetCapabilities {
+                org: "org".into(),
+                team: Some("b".into()),
+                account: who.into(),
+                capabilities: caps::MANAGE_PACKAGE,
+                actor: who.into(),
+                consent: Value::Null,
+            },
+            SystemCmd::SetDefaultCapabilities {
+                org: "org".into(),
+                team: None,
+                capabilities: caps::MANAGE_MEMBERS,
+                actor: who.into(),
+                consent: Value::Null,
+            },
+            SystemCmd::SetAllApps {
+                org: "org".into(),
+                account: who.into(),
+                all_apps: true,
+                actor: who.into(),
+                consent: Value::Null,
+            },
+        ] {
+            let what = format!("{who}: {cmd:?}");
+            assert!(run(&mut r, cmd).is_err(), "{what}");
+        }
+    }
+    assert_eq!(before, reach(&r));
+}
+
+#[test]
+fn an_app_goes_to_a_joint_account_only_with_a_list_nobody_else_keeps() {
+    use crate::types::{Access, Grant, LinkGrant};
+    let mut r = Room::owning();
+    let id = r.id.clone();
+    let room = |r: &mut Room, f: &dyn Fn(&mut crate::types::AppRecord)| {
+        f(r.m.state.apps.records.get_mut("room").unwrap());
+    };
+    room(&mut r, &|a| a.owner = "alice".into());
+    let closed = r.m.state.apps.records["room"].access.clone();
+    let link = json!({ "app": "room", "ratePerMinute": 1 });
+    let link = LinkGrant::of("k", serde_json::from_value(link).unwrap());
+    for open in [closed.with_link(link), Access(vec![Grant::Anyone])] {
+        room(&mut r, &|a| a.access = open.clone());
+        let refused = r.hand_room().unwrap_err();
+        assert!(refused.to_string().contains("strangers"), "{refused}");
+    }
+    room(&mut r, &|a| a.access = closed.clone());
+
+    // Part of alice's `suite`, whose guests are its own.
+    let mut suite = r.m.state.apps.records["room"].clone();
+    suite.app_id = "suite".into();
+    let _prev = suite.links.insert("room".into(), "room".into());
+    let _prev = r.m.state.apps.records.insert("suite".into(), suite);
+    let refused = r.hand_room().unwrap_err();
+    assert!(refused.to_string().contains("part of"), "{refused}");
+    r.m.state.apps.records.get_mut("suite").unwrap().owner = id.clone();
+
+    let epoch = r.m.state.apps.records["room"].egress_epoch;
+    r.hand_room().unwrap();
+    let app = &r.m.state.apps.records["room"];
+    assert_eq!(app.owner, id);
+    assert!(app.egress_epoch > epoch, "public file links go off");
+}
+
+/// `who`, an account of the cluster, made a plain member of `org`.
+fn account_in_org(r: &mut Room, who: &str) {
+    if !r.m.state.accounts.records.contains_key(who) {
+        let _ok = r.m.run_unproven(account(who)).unwrap();
+    }
+    let org = r.m.state.orgs.records.get_mut("org").unwrap();
+    let _prev = org.members.insert(who.into(), OrgRole::Member);
 }
 
 #[test]
@@ -434,7 +698,7 @@ fn members_approve_one_action_until_it_expires() {
 
 #[test]
 fn a_joint_account_is_two_to_ten_people_who_each_sign_for_it() {
-    let (mut m, mut alice, _bob, _carol) = proven_cluster();
+    let (mut m, mut alice, _bob, _carol) = allowing_cluster();
     let id = new_id();
     for (members, threshold) in [
         (&["alice"][..], 1),
@@ -493,7 +757,7 @@ fn a_joint_account_is_two_to_ten_people_who_each_sign_for_it() {
 
 #[test]
 fn a_joint_account_is_refused_where_the_operator_upgrades_apps() {
-    let (mut m, mut alice, _bob, _carol) = proven_cluster();
+    let (mut m, mut alice, _bob, _carol) = allowing_cluster();
     *m.state.governance = Some(all(Authority::Operator));
     let refused = m
         .run(create(&mut alice, &new_id(), &["alice", "bob"], 2))
@@ -509,9 +773,11 @@ fn joint_accounts_need_their_cluster_version_and_leave_older_state_as_it_was() {
     let (m, mut alice, _bob, _carol) = proven_cluster();
     let before = serde_json::to_value(&m.state).unwrap();
     assert!(before.get("jointAccounts").is_none());
+    assert!(before.get("jointAccountsAllowed").is_none());
     assert!(before["accounts"]["alice"].get("joint").is_none());
     let cmd = create(&mut alice, &new_id(), &["alice", "bob"], 2);
     assert_eq!(cmd.features(), vec![Feature::JointAccounts]);
+    assert_eq!(set_allowed(true).features(), vec![Feature::JointAccounts]);
     assert!(crate::system::cluster_version::check(Some("1.0.2"), &cmd.features()).is_err());
 }
 
@@ -722,4 +988,508 @@ fn exports_and_signing_keys_wait_for_every_node_to_know_them() {
     assert!(keyed.features().contains(&Feature::JointKeys));
     let spend = export("bob", None, "x", Value::Null);
     assert_eq!(spend.features(), vec![Feature::JointExports]);
+}
+
+/// `room{n}` made like `room`, and the approval of its transfer to alice.
+fn another_room(r: &mut Room, n: usize) -> (String, Statement) {
+    let app_id = format!("room{n}");
+    let mut app = r.m.state.apps.records["room"].clone();
+    app.app_id.clone_from(&app_id);
+    let _prev = r.m.state.apps.records.insert(app_id.clone(), app);
+    let action = Statement::new(&app_id, "__transfer", &json!({ "to": "alice" }));
+    (app_id, action)
+}
+
+/// The action of `r` waiting or done that states `action`.
+fn listed(r: &Room, action: &Statement) -> Option<JointAction> {
+    let book = &r.m.state.accounts.joint[&r.id];
+    book.actions
+        .iter()
+        .find(|a| a.statement == *action)
+        .cloned()
+}
+
+#[test]
+fn finished_actions_leave_room_for_new_ones() {
+    let mut r = Room::owning();
+    let id = r.id.clone();
+    for n in 0..25 {
+        let (app_id, action) = another_room(&mut r, n);
+        r.approve("alice", &action, NOW).unwrap();
+        r.approve("bob", &action, NOW).unwrap();
+        let joint = listed(&r, &action).unwrap();
+        let mut cmd = transfer("alice", &id, json!(JointConsent { joint, at: NOW }));
+        if let SystemCmd::TransferApp { app_id: a, .. } = &mut cmd {
+            a.clone_from(&app_id);
+        }
+        let _ok = r.m.run(cmd).unwrap();
+        assert_eq!(r.m.state.apps.records[&app_id].owner, "alice");
+    }
+    assert!(r.m.state.accounts.joint[&id].actions.len() <= 20);
+}
+
+#[test]
+fn no_member_fills_the_list_of_a_joint_account() {
+    let mut r = Room::owning();
+    let id = r.id.clone();
+    let mut proposed = Vec::new();
+    let mut refused = None;
+    while refused.is_none() && proposed.len() <= 20 {
+        let (_, action) = another_room(&mut r, proposed.len());
+        match r.approve("alice", &action, NOW) {
+            Ok(_) => proposed.push(action),
+            Err(e) => refused = Some(e),
+        }
+    }
+    let full = refused.expect("a share of the list");
+    assert_eq!(full.kind(), crate::system::RejectionKind::QuotaExceeded);
+    assert_eq!(proposed.len(), 10, "her share of 20 between two members");
+    r.approve("bob", &to_alice(), NOW).unwrap();
+
+    // Nor by approving in full and taking it back: what she no longer asks for makes room.
+    for action in &proposed {
+        r.approve("bob", action, NOW).unwrap();
+    }
+    for n in 100..109 {
+        let (_, action) = another_room(&mut r, n);
+        r.approve("alice", &action, NOW).unwrap();
+        r.approve("bob", &action, NOW).unwrap();
+        proposed.push(action);
+    }
+    for action in &proposed {
+        r.withdraw("alice", action).unwrap();
+    }
+    for n in 200..209 {
+        for who in ["alice", "bob"] {
+            let (_, action) = another_room(&mut r, n);
+            let action = Statement::new(&action.subject, "__transfer", &json!({ "to": who }));
+            r.approve(who, &action, NOW).unwrap();
+        }
+    }
+    assert!(r.m.state.accounts.joint[&id].actions.len() <= 20);
+}
+
+#[test]
+fn a_member_takes_back_their_own_approval_only() {
+    let mut r = Room::owning();
+    let action = to_alice();
+    r.approve("alice", &action, NOW).unwrap();
+    assert!(r.withdraw("bob", &action).is_err(), "gave none");
+    assert!(r.withdraw("carol", &action).is_err(), "not a member");
+    let id = r.id.clone();
+    let args = withdraw_args(&action);
+    let subject = format!("account:{id}");
+    let hers = consent(&mut r.bob, &subject, "__withdraw_joint_approval", &args);
+    let forged = r.m.run(SystemCmd::WithdrawJointApproval {
+        account: id,
+        action: action.clone(),
+        actor: "alice".into(),
+        consent: hers,
+    });
+    assert!(forged.is_err(), "bob signs for alice");
+
+    r.approve("bob", &action, NOW).unwrap();
+    r.withdraw("alice", &action).unwrap();
+    let left = listed(&r, &action).unwrap();
+    assert_eq!(left.approvals.keys().collect::<Vec<_>>(), ["bob"]);
+    r.withdraw("bob", &action).unwrap();
+    assert!(listed(&r, &action).is_none(), "nobody asks for it");
+    r.approve("alice", &action, NOW).unwrap();
+}
+
+#[test]
+fn a_joint_account_is_asked_only_about_apps_it_manages() {
+    let mut r = Room::owning();
+    for app in ["no-such-app", "app"] {
+        let action = Statement::new(app, "__transfer", &json!({ "to": "alice" }));
+        let refused = r.approve("alice", &action, NOW).unwrap_err();
+        assert!(refused.to_string().contains("its own apps"), "{refused}");
+    }
+}
+
+#[test]
+fn an_approval_is_no_larger_than_a_passkeys() {
+    let mut r = Room::owning();
+    let action = to_alice();
+    r.alice
+        .set_frame(Some(false), Some(&"x".repeat(3 * 1024 * 1024)));
+    let refused = r.approve("alice", &action, NOW).unwrap_err();
+    assert!(refused.to_string().contains("too large"), "{refused}");
+    r.alice.set_frame(Some(false), None);
+    r.approve("alice", &action, NOW).unwrap();
+
+    // The longest action still fits, its quotes escaped once more in what each member signs.
+    let longest = json!({ "to": "\"".repeat(8 * 1024 - 10) });
+    let action = Statement::new("room", "__transfer", &longest);
+    r.approve("alice", &action, NOW).unwrap();
+}
+
+#[test]
+fn the_members_of_a_joint_account_are_each_others_second_approver() {
+    use crate::types::{AutoApply, UpgradePolicy};
+    let mut m = auto_fixture();
+    let policy = SystemCmd::SetUpgradePolicy {
+        org: "cust".into(),
+        app: None,
+        policy: Some(UpgradePolicy {
+            auto_apply: AutoApply::Never,
+            hold_hours: 24,
+            second_approver: true,
+        }),
+        actor: "eve".into(),
+        consent: Value::Null,
+        standing: None,
+    };
+    let _ok = m.run_unproven(policy).unwrap();
+    let upgrade = |actor: &str, m: &mut SystemMachine| {
+        let mut cmd = upgrade_to("inst", actor, "b2", Some(("p", "1.1.0")));
+        if let SystemCmd::UpgradeApp { at, .. } = &mut cmd {
+            *at = 1000 + 24 * 3600;
+        }
+        m.run_unproven(cmd)
+    };
+    assert_eq!(upgrade("eve", &mut m), Err(SECOND_APPROVAL_REQUIRED));
+
+    let rule = JointRule {
+        members: [("eve".to_owned(), true), ("pam".to_owned(), true)].into(),
+        threshold: 2,
+        keys: Default::default(),
+    };
+    let record = Account::joint("both".into(), "Eve & Pam".into(), NOW, rule);
+    let _prev = m.state.accounts.records.insert("both".into(), record);
+    let org = m.state.orgs.records.get_mut("cust").unwrap();
+    let _prev = org.members.insert("both".into(), OrgRole::Owner);
+    assert_eq!(
+        upgrade("eve", &mut m),
+        Err(SECOND_APPROVAL_REQUIRED),
+        "an ordinary account beside it"
+    );
+    let _ok = upgrade("both", &mut m).unwrap();
+}
+
+#[test]
+fn the_handover_forgets_the_organizations_backup_key() {
+    use crate::system::tenant_sync::{apply_mirror, TenantRecord};
+    let holder = |org: &str| BackupHolder::Org(org.into());
+    let mut r = Room::made();
+    r.accept().unwrap();
+    for org in ["org", "other"] {
+        let key = json!({ "holder": holder(org), "publicKey": "ab", "setAt": 1, "setBy": "alice" });
+        let key = serde_json::from_value(key).unwrap();
+        let _prev =
+            r.m.state
+                .recovery
+                .backup_keys
+                .insert(holder(org).key(), key);
+    }
+    let held = |s: &SystemState| s.recovery.backup_keys.keys().cloned().collect::<Vec<_>>();
+    let mut root = r.m.state.clone();
+    r.hand_org().unwrap();
+    assert_eq!(held(&r.m.state), [holder("other").key()]);
+
+    // Root, which holds the keys, learns of it from its mirror of the organization.
+    let _prev = root.tenant_groups.insert("org".into(), 7);
+    let mirror = |root: &mut SystemState, org: &Org, base| {
+        let record = TenantRecord::Org {
+            record: Some(Box::new(org.clone())),
+        };
+        apply_mirror(root, &"org".to_owned(), 7, base, base + 1, vec![record]).unwrap();
+    };
+    let before = root.orgs.records["org"].clone();
+    mirror(&mut root, &before, 0);
+    assert_eq!(held(&root).len(), 2, "an ordinary owner keeps it");
+    mirror(&mut root, &r.m.state.orgs.records["org"], 1);
+    assert_eq!(held(&root), [holder("other").key()]);
+}
+
+#[test]
+fn joint_accounts_are_off_until_the_operator_turns_them_on() {
+    let (mut m, mut alice, _bob, _carol) = proven_cluster();
+    let refused = m.run(create(&mut alice, &new_id(), &["alice", "bob"], 2));
+    assert_eq!(refused, Err(JOINT_ACCOUNTS_OFF));
+    assert!(m.state.accounts.joint.is_empty());
+
+    let _ok = m.run(set_allowed(true)).unwrap();
+    let _ok = m
+        .run(create(&mut alice, &new_id(), &["alice", "bob"], 2))
+        .unwrap();
+}
+
+#[test]
+fn turning_joint_accounts_off_leaves_those_already_made() {
+    let mut r = Room::made();
+    let _ok = r.m.run(set_allowed(false)).unwrap();
+    let refused =
+        r.m.run(create(&mut r.alice, &new_id(), &["alice", "bob"], 2));
+    assert_eq!(refused, Err(JOINT_ACCOUNTS_OFF));
+
+    r.accept().unwrap();
+    let mut app = r.m.state.apps.records["app"].clone();
+    app.app_id = "room".into();
+    app.org = "org".into();
+    let _prev = r.m.state.apps.records.insert("room".into(), app);
+    r.hand_org().unwrap();
+    r.hand_room().unwrap();
+    let action = to_alice();
+    r.approve("alice", &action, NOW).unwrap();
+    r.approve("bob", &action, NOW).unwrap();
+    let joint = listed(&r, &action).unwrap();
+    let act = transfer("alice", &r.id, json!(JointConsent { joint, at: NOW }));
+    let _ok = r.m.run(act).unwrap();
+    assert_eq!(r.m.state.apps.records["room"].owner, "alice");
+}
+
+#[test]
+fn only_the_operator_turns_joint_accounts_on() {
+    let (mut m, mut alice, _bob, _carol) = proven_cluster();
+    let args = json!({ "allowed": true });
+    let off = json!({ "allowed": false });
+    for proof in [
+        Value::Null,
+        consent(&mut alice, "cluster", "__set_joint_accounts", &args),
+        signed("cluster", "__set_joint_accounts", &off),
+        signed("cluster", "__set_pools", &args),
+    ] {
+        let cmd = SystemCmd::SetJointAccounts {
+            allowed: true,
+            proof,
+        };
+        assert!(m.run(cmd).is_err());
+    }
+    assert!(!m.state.joint_accounts_allowed());
+
+    // Each signature turns it once: replaying an old "on" does not undo a later "off".
+    let on = set_allowed(true);
+    let _ok = m.run(on.clone()).unwrap();
+    let _ok = m.run(set_allowed(false)).unwrap();
+    assert!(m.run(on).is_err());
+    assert!(!m.state.joint_accounts_allowed());
+}
+
+/// [`Room::owning`] as `org`'s own tenant group, which judges entries a node logs.
+fn on_its_tenant() -> Room {
+    let mut r = Room::owning();
+    r.m.role = crate::system::shard::ShardId::Tenant("org".into());
+    r.m.state.own_org = Some("org".into());
+    r.m.every_shard = crate::system::EveryShard(false);
+    r
+}
+
+#[test]
+fn a_copy_of_the_organization_in_an_entry_gives_nobody_a_joint_owners_powers() {
+    use crate::types::{Access, Grant};
+    let mut r = on_its_tenant();
+    let id = r.id.clone();
+    let mut hers = r.m.state.orgs.records["org"].clone();
+    let _prev = hers.members.insert("alice".into(), OrgRole::Owner);
+    let hers = Some(Box::new(hers));
+    let access = SystemCmd::SetAccess {
+        app_id: "room".into(),
+        access: Access(vec![Grant::Anyone]),
+        actor: "alice".into(),
+        org: hers.clone(),
+    };
+    assert!(r.m.run(access).is_err(), "changes who reaches it");
+    let metadata = SystemCmd::SetAppMetadata {
+        app_id: "room".into(),
+        metadata: json!({ "a": 1 }),
+        actor: "alice".into(),
+        org: hers.clone(),
+    };
+    assert!(r.m.run(metadata).is_err(), "sets its metadata");
+    let args = json!({ "to": "alice" });
+    let c = consent(&mut r.alice, "room", "__transfer", &args);
+    let mut back = transfer("alice", "alice", c);
+    if let SystemCmd::TransferApp { org, .. } = &mut back {
+        *org = hers;
+    }
+    assert!(r.m.run(back).is_err(), "takes it back");
+    assert_eq!(r.m.state.apps.records["room"].owner, id);
+}
+
+#[test]
+fn no_invite_adds_anyone_to_an_organization_a_joint_account_owns() {
+    let mut r = on_its_tenant();
+    let key = crate::proof::invite_key("tok");
+    let invite = json!({
+        "org": "org", "role": "admin", "expiresAt": 9_000_000, "usesLeft": 5, "createdBy": r.id
+    });
+    let restored = SystemCmd::RestoreTenant {
+        org: "org".into(),
+        invites: [(key.clone(), serde_json::from_value(invite).unwrap())].into(),
+        used_proofs: Default::default(),
+    };
+    let _ok = r.m.run(restored).unwrap();
+    let redeemed = r.m.run(SystemCmd::RedeemInvite {
+        invite_key: key,
+        account: "alice".into(),
+        now: NOW,
+        signature: crate::proof::sign_invite_redeem("tok", "alice", NOW),
+        org: Some("org".into()),
+        redeemer: None,
+    });
+    assert!(redeemed.is_err());
+    let role = r.m.state.orgs.records["org"].role("alice");
+    assert_eq!(role, Some(OrgRole::Member));
+}
+
+#[test]
+fn a_finished_action_is_asked_again_whatever_becomes_of_its_approvals() {
+    for replace_passkey in [false, true] {
+        let mut r = Room::owning();
+        let id = r.id.clone();
+        let action = to_alice();
+        r.approve("alice", &action, NOW).unwrap();
+        r.approve("bob", &action, NOW).unwrap();
+        let joint = listed(&r, &action).unwrap();
+        let done = transfer("alice", &id, json!(JointConsent { joint, at: NOW }));
+        let _ok = r.m.run(done).unwrap();
+        r.hand_room().unwrap();
+        if replace_passkey {
+            let mut bob = r.m.state.accounts.records.get_mut("bob").unwrap();
+            bob.passkeys.clear();
+        } else {
+            r.withdraw("bob", &action).unwrap();
+        }
+        r.approve("alice", &to_alice(), NOW + 60).unwrap();
+    }
+}
+
+#[test]
+fn members_approve_the_release_and_its_compute_component_not_the_bundle_alone() {
+    let mut r = Room::owning();
+    let id = r.id.clone();
+    for hash in ["b1", "b2"] {
+        let bundle = json!({ "hash": hash, "size": 1, "uploadedBy": "alice" });
+        let bundle = serde_json::from_value(bundle).unwrap();
+        let _prev = r.m.state.packages.bundles.insert(hash.into(), bundle);
+    }
+    for (package, compute) in [("good", "c-good"), ("evil", "c-evil")] {
+        let record = json!({
+            "name": package, "owner": "carol", "signerId": format!("did:key:{package}"),
+            "versions": { "1.0.0": {
+                "version": "1.0.0", "mpk": package, "mpkSize": 1, "source": "upload",
+                "services": { "": "b2" }, "compute": { "": compute }, "installedBy": "carol",
+                "installedAt": 0, "visibility": "public"
+            } }
+        });
+        let record = serde_json::from_value(record).unwrap();
+        let _prev = r.m.state.packages.records.insert(package.into(), record);
+    }
+    let upgrade = |package: &str, compute: &str, consent: Value| {
+        let mut cmd = upgrade_to("room", &id, "b2", Some((package, "1.0.0")));
+        if let SystemCmd::UpgradeApp {
+            compute_bundle,
+            consent: c,
+            ..
+        } = &mut cmd
+        {
+            *compute_bundle = Some(compute.into());
+            *c = consent;
+        }
+        cmd
+    };
+    let good = PackageRef {
+        package: "good".into(),
+        version: "1.0.0".into(),
+        service: None,
+        compute: false,
+    };
+    let args = json!({ "bundle": "b2", "migrate": null, "release": good, "compute": "c-good" });
+    let action = Statement::new("room", "__upgrade", &args);
+    r.approve("alice", &action, NOW).unwrap();
+    r.approve("bob", &action, NOW).unwrap();
+    let joint = json!(JointConsent {
+        joint: listed(&r, &action).unwrap(),
+        at: NOW
+    });
+    assert!(r.m.run(upgrade("evil", "c-evil", joint.clone())).is_err());
+    assert_eq!(r.m.state.apps.records["room"].compute_bundle, None);
+    let _ok = r.m.run(upgrade("good", "c-good", joint)).unwrap();
+}
+
+#[test]
+fn a_move_brings_no_joint_account_along() {
+    use crate::types::{Access, Grant};
+    let mut r = Room::owning();
+    let id = r.id.clone();
+    let mut hers = r.m.state.apps.records["room"].clone();
+    hers.app_id = "hers".into();
+    hers.owner = "alice".into();
+    hers.access = Access(vec![Grant::Org]);
+    let _prev = r.m.state.apps.records.insert("hers".into(), hers);
+    let moved = SystemCmd::MoveApp {
+        app_id: "hers".into(),
+        to_org: p("alice"),
+        actor: "alice".into(),
+        bring_members: true,
+        nonce: "n".into(),
+        consent: Value::Null,
+        app: None,
+        source: None,
+        accounts: vec![],
+        payer: None,
+    };
+    let _ok = r.m.run_unproven(moved).unwrap();
+    let org = &r.m.state.orgs.records[&p("alice")];
+    assert_eq!(org.role("bob"), Some(OrgRole::Member));
+    assert_eq!(org.role(&id), None);
+}
+
+#[test]
+fn no_copy_from_root_changes_the_rule_of_a_joint_account() {
+    use crate::system::tenant_sync::RootRecord;
+    let mut r = on_its_tenant();
+    let id = r.id.clone();
+    let held = r.m.state.accounts.records.get(&id).unwrap();
+    let with = |change: &dyn Fn(&mut crate::types::Account)| {
+        let mut copy = held.clone();
+        change(&mut copy);
+        Some(Box::new(copy))
+    };
+    let copies = [
+        with(&|a| a.joint.as_mut().unwrap().threshold = 0),
+        with(&|a| {
+            let _gone = a.joint.as_mut().unwrap().members.remove("bob");
+        }),
+        with(&|a| a.joint = None),
+        None,
+    ];
+    for record in copies {
+        let base = *r.m.state.root_through;
+        let sync = SystemCmd::SyncTenantRoot {
+            org: "org".into(),
+            base,
+            through: base + 1,
+            records: vec![RootRecord::Account {
+                id: id.clone(),
+                record,
+            }],
+            session: None,
+        };
+        let _ok = r.m.run(sync).unwrap();
+        let kept = r.m.state.accounts.records.get(&id).unwrap();
+        assert_eq!(kept.joint, held.joint);
+    }
+}
+
+#[test]
+fn an_owner_hands_over_to_a_joint_account_knowing_it_is_one() {
+    let mut r = Room::made();
+    r.accept().unwrap();
+    let id = r.id.clone();
+    // A tenant that does not hold the account yet, told it is an ordinary one.
+    let mut disguised = r.m.state.accounts.records.get(&id).unwrap();
+    disguised.joint = None;
+    let _gone = r.m.state.accounts.records.remove(&id);
+    let args = role_args(&id, OrgRole::Owner, true);
+    let hand = SystemCmd::SetOrgRole {
+        org: "org".into(),
+        account: id,
+        role: OrgRole::Owner,
+        actor: "alice".into(),
+        consent: consent(&mut r.alice, "org:org", "__set_org_role", &args),
+        member: Some(Box::new(disguised)),
+    };
+    assert!(r.m.run(hand).is_err());
 }

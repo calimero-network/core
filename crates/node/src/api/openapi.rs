@@ -1106,6 +1106,12 @@ fn components() -> Vec<Component> {
         )
         .of::<super::ops::OpsGroups>(),
         component(
+            "JointSetting",
+            "`GET /ops/joint-accounts`: whether the operator turned joint accounts on.",
+            "{ allowed: bool }",
+        )
+        .of::<super::ops::JointSetting>(),
+        component(
             "OpsPools",
             "`GET /ops/pools`: the pools, and the runs each takes at once.",
             "{ pools: { [string]: { runsPerNode: uint, maxMemoryMib: uint } }, capacity: { [string]: uint } }",
@@ -1503,7 +1509,7 @@ fn components() -> Vec<Component> {
         .of::<super::joint::JointMember>(),
         component(
             "JointAction",
-            "An action of a joint account its members are approving: `method` on `subject` (an app) with `args`, until `expiresAt`, and the members who approved it. `id` names it in `POST /joint-accounts/{account}/approve`; `release` is the one an upgrade moves the app to, `null` for any other action, a raw bundle, a release you may not see, and a bundle several releases ship.",
+            "An action of a joint account its members are approving: `method` on `subject` (an app) with `args`, until `expiresAt`, and the members who approved it. `id` names it in `POST /joint-accounts/{account}/approve` and `/withdraw`; `release` is the one an upgrade moves the app to, `null` for any other action, a raw bundle, a release you may not see, and a bundle several releases ship.",
             "{ id: string, subject: string, method: string, args: any, release: { package: string, version: string, service?: string | null, compute?: bool } | null, expiresAt: uint, approvedBy: string[] }",
         )
         .of::<super::joint::JointActionView>(),
@@ -2681,6 +2687,12 @@ fn operations() -> Vec<Op> {
             .ok("#JointApprovals")
             .step_up()
             .errors(&[(400, "NO_JOINT_KEY"), (404, "NOT_FOUND"), (409, "JOINT_SIGNATURE_REQUIRED")]),
+        post("/joint-accounts/{account}/withdraw", "joint_withdraw", AccountHolder, "Take back your approval")
+            .about("Of the action `GET /joint-accounts` lists with this `id`, with your passkey (`412` first); an action nobody approves any more disappears. It may not stop one that already has enough approvals. `404` when you have no approval of it.")
+            .json::<super::JointWithdrawBody>("{ action: string, confirm?: #Confirm }")
+            .ok("{}")
+            .step_up()
+            .errors(&[(404, "NOT_FOUND")]),
         post("/auth/recovery/begin", "account_recovery_begin", Anyone, "Start an account recovery")
             .about("Signed out, with the recovery code: creation options for the passkey that will replace the lost ones. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.")
             .json::<super::RecoveryBegin>("{ code: string }")
@@ -3648,6 +3660,15 @@ fn operations() -> Vec<Op> {
             .ok("{}")
             .operator()
             .errors(&[(400, "BAD_PRICES"), (409, "PRICE_VERSION"), (409, "UPGRADE_PENDING")]),
+        get("/ops/joint-accounts", "ops_joint_accounts_get", Ops, "Whether joint accounts are on")
+            .about("`{ allowed: false }` until the operator turns them on.")
+            .ok("#JointSetting"),
+        post("/ops/joint-accounts", "ops_joint_accounts_set", Ops, "Turn joint accounts on or off")
+            .about("Whether new joint accounts may be made; those already made are unaffected. Signed over `cluster / __set_joint_accounts / { allowed }`; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.3.")
+            .json::<super::JointSettingBody>("{ allowed: bool, operatorProof?: #OperatorProof }")
+            .ok("{}")
+            .operator()
+            .errors(&[(409, "FEATURE_NOT_ACTIVE")]),
         get("/ops/secrets", "ops_secrets", Ops, "The operator's secrets")
             .about("On fresh state: each secret's fingerprint, scope and grants; never a value.")
             .query::<super::PageQuery>(PAGE)

@@ -5,7 +5,7 @@
 
 use super::*;
 
-use crate::common::egress::{hold_mirrors, join, on_page_of, BIG_LEN, BIG_PARTS};
+use crate::common::egress::{hold_mirrors, join, on_page_of, post, BIG_LEN, BIG_PARTS};
 use crate::component_cluster::{mpk_bound, mpk_bound_for};
 use crate::harness::poll::{eventually, found, until, EVENTUALLY};
 use calimero_client::transport::Request;
@@ -1973,18 +1973,6 @@ async fn companies_export_only_what_their_own_team_reaches_and_the_host_the_whol
     assert_eq!(out.len(), LEN, "a room both reach gives B A's file");
 }
 
-/// `who`'s POST of `body` to `path`, approved with `pk` where it asks.
-#[allow(clippy::result_large_err, reason = "the client's own error type")]
-async fn post(
-    who: &Client,
-    pk: &mut SoftAuthenticator,
-    path: &str,
-    body: Value,
-) -> Result<Value, calimero_client::Error> {
-    let req = Request::new(Method::POST, path.to_owned()).json(body);
-    who.transport().approved(req, Some(pk), None).await
-}
-
 /// A clean room no company opens alone: its host makes a joint account with the other company
 /// and hands it the organization and the room. From then on neither exports the room whole, and
 /// it takes new code or leaves the joint account only once both approved it
@@ -2025,6 +2013,14 @@ async fn a_room_a_joint_account_owns_is_opened_and_upgraded_by_no_company_alone(
     ci.use_api_key(&key.await.unwrap().key).await;
 
     let both = json!({ "name": "A & B", "members": [host_id, dave_id] });
+    // Off until the operator turns them on, and refused before any passkey is asked for.
+    let early = Request::new(Method::POST, "joint-accounts".to_owned()).json(both.clone());
+    let e = w.alice.transport().json(early).await.unwrap_err();
+    assert_eq!(e.code(), Some("JOINT_ACCOUNTS_OFF"), "{e}");
+    let ops = w.c.client(0);
+    ops.use_api_key("ops-secret").await;
+    let sign = Some(&crate::common::operator_sign as &calimero_client::OperatorSigner);
+    let _ok = ops.ops().joint_accounts_set(true, sign).await.unwrap();
     let joint = post(&w.alice, &mut host_pk, "joint-accounts", both).await;
     let joint = id_of(&joint.unwrap()["accountId"]);
     let members = format!("orgs/{}/members", w.org);

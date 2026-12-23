@@ -427,6 +427,12 @@ pub const ONE_APPROVAL: Rejection = Rejection::new(
     RejectionKind::OneApproval,
     "ONE_APPROVAL: this update needs one approval: upgrade the app (POST /apps/{app}/upgrade)",
 );
+/// The apply error for a new joint account while the operator has not turned them on
+/// ([`SystemCmd::SetJointAccounts`]).
+pub const JOINT_ACCOUNTS_OFF: Rejection = Rejection::new(
+    RejectionKind::JointAccountsOff,
+    "JOINT_ACCOUNTS_OFF: joint accounts are off on this cluster: its operator turns them on (POST /ops/joint-accounts)",
+);
 /// The apply error for a first approval of an update another owner or admin approved
 /// first: that one waits for its second, which is an upgrade.
 pub const APPROVAL_PENDING: Rejection =
@@ -4472,6 +4478,10 @@ impl SystemState {
             .records
             .get(&inv.org)
             .ok_or("no such organization")?;
+        // The handover left no invite, so one here came from elsewhere, and nobody alone adds people.
+        if self.joint_owns(Some(o)) {
+            return Err(INVITE_CREATOR_LACKS);
+        }
         // A creator removed (or unknown), demoted below the invite's role, or no
         // longer seeing a team it names gives nothing, so a removed admin's
         // invite does not bring them back as one.
@@ -5553,6 +5563,18 @@ impl SystemState {
             .or_else(|| self.orgs.records.get(org))
     }
 
+    /// Organization `org` as a command that carries a copy of it (`carried`, read from its tenant
+    /// group at propose) is judged: the copy, except that where this state holds the record and a
+    /// joint account owns it, only that record says who acts there.
+    #[must_use]
+    pub fn org_carried<'a>(&'a self, org: &str, carried: Option<&'a Org>) -> Option<&'a Org> {
+        let own = self.orgs.records.get(org);
+        if self.joint_owns(own) {
+            return own;
+        }
+        carried.or(own)
+    }
+
     /// Whether `actor` manages the apps an instance with `access` is: on each team it admits
     /// (every team grant), else organization-wide
     /// ([`Self::manages_apps`]).
@@ -6592,7 +6614,8 @@ impl SystemCmd {
             Self::CancelAccountChange { .. } | Self::FinishAccountChange { .. } => Area::Accounts,
             Self::CreateJointAccount { .. }
             | Self::AcceptJointAccount { .. }
-            | Self::ApproveJointAction { .. } => Area::Accounts,
+            | Self::ApproveJointAction { .. }
+            | Self::WithdrawJointApproval { .. } => Area::Accounts,
             Self::SetBackupKey { .. } => Area::Recovery,
             Self::ImportHolder { .. } => Area::Recovery,
             Self::CreateRefresh { .. } => Area::Sessions,
@@ -6602,6 +6625,7 @@ impl SystemCmd {
             Self::SetOrgQuotas { .. } => Area::Fleet,
             Self::SetPools { .. } => Area::Fleet,
             Self::SetPriceTable { .. } => Area::Fleet,
+            Self::SetJointAccounts { .. } => Area::Fleet,
             Self::CreateOrg { .. } => Area::Orgs,
             Self::RenameOrg { .. } => Area::Orgs,
             Self::Genesis { .. } => Area::Fleet,
@@ -7837,6 +7861,15 @@ pub enum SystemCmd {
         at: u64,
         consent: Value,
     },
+    /// Member `actor` takes back their approval of `action` (`account:<joint> /
+    /// __withdraw_joint_approval /` [`joint::withdraw_args`]); without any left it is forgotten.
+    /// Approvals a node already copied into a command still count there.
+    WithdrawJointApproval {
+        account: AccountId,
+        action: crate::proof::Statement,
+        actor: AccountId,
+        consent: Value,
+    },
     /// Joint account `actor`'s approved export of `app_id` to its member `to`: the whole app, or
     /// file `reference` (`<app> / __export` or `__export_ref /` [`joint::export_args`]). It
     /// changes nothing but that its approvals are used; the node streams only once it applied.
@@ -7972,6 +8005,14 @@ pub enum SystemCmd {
     /// The operator sets the price table (`cluster / __set_price_table / { table }`).
     SetPriceTable {
         table: PriceTable,
+        /// The operator's signature over it ([`crate::proof`]).
+        #[serde(default)]
+        proof: Value,
+    },
+    /// The operator turns the making of joint accounts on or off (`cluster /
+    /// __set_joint_accounts / { allowed }`); those already made are unaffected.
+    SetJointAccounts {
+        allowed: bool,
         /// The operator's signature over it ([`crate::proof`]).
         #[serde(default)]
         proof: Value,

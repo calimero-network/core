@@ -915,6 +915,12 @@ impl JointRule {
     pub fn accepted(&self) -> bool {
         self.members.values().all(|accepted| *accepted)
     }
+
+    /// Whether `other` has the same members and threshold, whoever accepted by now.
+    #[must_use]
+    pub fn same_as(&self, other: &Self) -> bool {
+        self.threshold == other.threshold && self.members.keys().eq(other.members.keys())
+    }
 }
 
 /// What root keeps beside a joint account.
@@ -935,6 +941,11 @@ pub struct JointAction {
     pub statement: crate::proof::Statement,
     /// When the approvals stop counting (Unix seconds); every member signs it.
     pub expires_at: u64,
+    /// The member who asked first, whose share of the list it takes; read in root's list only.
+    pub proposed_by: AccountId,
+    /// Once enough members approved it: the list keeps no place for it, whatever is taken back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub settled: bool,
     pub approvals: BTreeMap<AccountId, JointApproval>,
 }
 

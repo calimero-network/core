@@ -60,6 +60,7 @@ mod instance_orgs;
 mod job_nodes;
 mod job_runs;
 mod jobs;
+mod joint_accounts;
 mod key_follow_ups;
 mod leader_hints;
 mod lineage;

@@ -177,10 +177,10 @@ use {
         ClusterOwnerBody, DeployerBody, DeploymentBody, DeploymentGateBody, DeploymentSecretBody,
         DeploymentSignUpBody, DeploymentTransferBody, OfferBody,
     },
-    joint::{JointAcceptBody, JointAccountBody, JointApproveBody},
+    joint::{JointAcceptBody, JointAccountBody, JointApproveBody, JointWithdrawBody},
     ops::{
-        BackupQuery, NodeBody, OperatorSecretBody, OperatorSecretChange, PoolsBody, PricesBody,
-        ReplicaBody,
+        BackupQuery, JointSettingBody, NodeBody, OperatorSecretBody, OperatorSecretChange,
+        PoolsBody, PricesBody, ReplicaBody,
     },
     orgs::{
         AllAppsBody, MemberBody, MembersQuery, OrgBody, OrgSettingsBody, RenameOrgBody,

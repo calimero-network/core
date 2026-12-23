@@ -1105,6 +1105,19 @@ extension CalimeroClient {
             }
         }
 
+        /// Take back your approval: `POST /joint-accounts/{account}/withdraw` (`joint_withdraw`).
+        ///
+        /// Of the action `GET /joint-accounts` lists with this `id`, with your passkey (`412` first); an action nobody approves any more disappears. It may not stop one that already has enough approvals. `404` when you have no approval of it.
+        ///
+        /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+        @discardableResult
+        public func jointWithdraw(account: Swift.String, action: Swift.String, passkey: (any PasskeyProvider)? = nil) async throws -> OpenAPIRuntime.OpenAPIObjectContainer {
+            let input = Operations.JointWithdraw.Input(path: .init(account: account), body: .json(.init(action: action)))
+            return try await client.perform(passkey: passkey) { api in
+                try await api.jointWithdraw(input).ok.body.json
+            }
+        }
+
         /// Start a sign-in: `POST /auth/passkey/login/begin` (`login_begin`).
         ///
         /// A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `then` names outbound approvals the same passkey makes with the sign-in (in `org`, or in a new organization `newOrg` the sign-in creates): the challenge states them, the ceremony asks for a verified user, and each runs once the session opens. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.

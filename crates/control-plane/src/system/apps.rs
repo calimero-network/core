@@ -317,10 +317,11 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             run: None,
             consent,
             release,
+            compute_bundle,
             ..
         } => authorize_upgrade(
             proofs,
-            (app_id, bundle, release.as_ref()),
+            (app_id, bundle, compute_bundle.as_deref(), release.as_ref()),
             *by_operator,
             actor,
             *at,
@@ -486,7 +487,7 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
 /// or the actor's consent, each over this bundle.
 fn authorize_upgrade(
     proofs: &Proofs<'_>,
-    (app_id, bundle, release): (&str, &str, Option<&PackageRef>),
+    (app_id, bundle, compute, release): (&str, &str, Option<&str>, Option<&PackageRef>),
     by_operator: bool,
     actor: &str,
     at: u64,
@@ -523,8 +524,13 @@ fn authorize_upgrade(
     } else {
         proofs.fresh(proofs.consent_of(actor, consent)?)?
     };
+    // Its members approve the release and its compute component by name: another package may ship
+    // the same bundle with other code beside it.
+    let whole = by_operator || !state.is_joint(actor);
+    let says_release =
+        |a: &Value| whole || (a["release"] == json!(release) && a["compute"] == json!(compute));
     proofs.states(&statement, app_id, "__upgrade", &|a| {
-        a["bundle"] == json!(bundle) && says_move(a)
+        a["bundle"] == json!(bundle) && says_move(a) && says_release(a)
     })?;
     Ok(Some(used))
 }
@@ -959,7 +965,7 @@ impl SystemState {
         // the entry at propose; apply cannot read another shard
         // (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
         // `None` reads the organization from this state.
-        let org = org.or_else(|| self.orgs.records.get(&app.org));
+        let org = self.org_carried(&app.org, org);
         check_bundle(
             self,
             &app.bundle,
@@ -1603,19 +1609,22 @@ fn transfer_app(
     // The app's organization comes from its own shard (its tenant group), baked
     // at propose; `apply` cannot read it from root once org membership moved off
     // root (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
-    let organization = baked.as_ref().or_else(|| state.orgs.records.get(&org));
+    let organization = state.org_carried(&org, baked.as_ref());
     // An org's app stays with a member of the org (as `CreateApp`).
     let role = organization.and_then(|o| o.role(&to));
     if !role.is_some_and(|r| r >= OrgRole::Member) {
         return Err(super::NEW_OWNER_NOT_A_MEMBER.into());
     }
-    joint::check_new_owner(state, organization, &to)?;
     let app = state.apps.records.get(&app_id).ok_or(NO_SUCH_APP)?;
+    joint::check_new_owner(state, organization, app, &to)?;
     if !state.manages_app(app, &actor, organization) {
         return Err(ONLY_MANAGERS_TRANSFER.into());
     }
+    let joint = state.is_joint(&to);
     if let Some(app) = state.apps.records.get_mut(&app_id) {
         app.owner = to;
+        // Public file links go off: a joint account has no way to switch them off later.
+        app.egress_epoch += u64::from(joint);
     }
     state.forget_app_origins(&app_id);
     state.forget_operator_grants(&Grantee::App(app_id.clone()));
@@ -1790,7 +1799,7 @@ fn check_access(
     baked: Option<&Org>,
 ) -> Result<Access, Rejection> {
     let app = state.apps.records.get(app_id).ok_or(NO_SUCH_APP)?;
-    let org = baked.or_else(|| state.orgs.records.get(&app.org));
+    let org = state.org_carried(&app.org, baked);
     if !state.owner_acts(app, actor, org) && !state.may_set_access(app, &access, actor, org) {
         return Err(ONLY_MANAGERS_SET_ACCESS);
     }
@@ -2146,7 +2155,7 @@ fn check_app_metadata(
 ) -> Result<(), Rejection> {
     metadata_fits(metadata)?;
     let app = state.apps.records.get(app_id).ok_or(NO_SUCH_APP)?;
-    let org = baked.or_else(|| state.orgs.records.get(&app.org));
+    let org = state.org_carried(&app.org, baked);
     let manages = state.manages_app(app, actor, org);
     // Someone it does not admit learns nothing of it: refused as an id nobody holds.
     if !manages && !state.may_reach(app, Some(actor), org) {
@@ -2434,6 +2443,8 @@ impl SystemState {
             Some(o) if bring_members => o
                 .members
                 .iter()
+                // A joint account joins an organization only as its owner.
+                .filter(|(m, _)| !self.is_joint(m))
                 .filter(|(m, _)| {
                     self.may_reach(app, Some(m.as_str()), self.orgs.records.get(&app.org))
                 })

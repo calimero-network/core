@@ -114,6 +114,7 @@ Generated from core's `docs/public/openapi.json`.
 | `joint_approve(account, action, joint_signature=…, confirm=None)` | `POST /joint-accounts/{account}/approve` | Approve a waiting action. **passkey**. *Refusals:* `400 NO_JOINT_KEY`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 JOINT_SIGNATURE_REQUIRED`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `joint_create(name, members, threshold=…, key=…, confirm=None)` | `POST /joint-accounts` | Make a joint account. **passkey**. *Refusals:* `400 BAD_JOINT_KEY`, `400 REJECTED`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE`, `429 QUOTA_EXCEEDED` |
 | `joint_list()` | `GET /joint-accounts` | Your joint accounts |
+| `joint_withdraw(account, action, confirm=None)` | `POST /joint-accounts/{account}/withdraw` | Take back your approval. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `login_begin(origin=…, holder_key=…, then=…)` | `POST /auth/passkey/login/begin` | Start a sign-in. *Refusals:* `400 BAD_FOLLOW_UP`, `400 BAD_HOLDER_KEY`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `login_finish(challenge_id, assertion)` | `POST /auth/passkey/login/finish` | Finish a sign-in. *Refusals:* `401 PASSKEY_UNKNOWN_HERE`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `logout()` | `POST /auth/logout` | End this session |
@@ -186,6 +187,8 @@ Generated from core's `docs/public/openapi.json`.
 | `instance_cap_get(id)` | `GET /ops/deployments/{id}/instance-cap` | A deployment's instance cap |
 | `instance_cap_set(id, total=…, per_minute=…, operator_proof=None)` | `PUT /ops/deployments/{id}/instance-cap` | Cap the instances made from a deployment. **operator**. *Refusals:* `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `job_node_attestation(id)` | `GET /ops/job-nodes/{id}/attestation` | Whether the cluster accepts a job node |
+| `joint_accounts_get()` | `GET /ops/joint-accounts` | Whether joint accounts are on |
+| `joint_accounts_set(allowed, operator_proof=None)` | `POST /ops/joint-accounts` | Turn joint accounts on or off. **operator**. *Refusals:* `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `managed_package_set(package, signer, managed=…, operator_proof=None)` | `POST /ops/managed-packages` | Manage a package. **operator**. *Refusals:* `400 REJECTED`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `managed_packages(cursor=…, limit=…)` | `GET /ops/managed-packages` | The packages the operator manages. *Refusals:* `400 BAD_CURSOR` |
 | `metrics()` | `GET /ops/metrics` | Prometheus metrics |

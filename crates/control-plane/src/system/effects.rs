@@ -163,8 +163,10 @@ pub fn effect_of(cmd: &SystemCmd) -> SysEffect {
         | C::ApproveJointAction { .. }
         // Only that an export's approvals are used.
         | C::SpendJointExport { .. }
+        | C::WithdrawJointApproval { .. }
         | C::PutSession { .. }
         | C::NoteSignIn { .. }
+        | C::SetJointAccounts { .. }
         // Routing and group topology: where records live, not what they say.
         | C::BindInvite { .. }
         | C::UnbindInvite { .. }

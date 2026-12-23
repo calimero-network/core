@@ -1352,6 +1352,15 @@ pub struct OpsGroups {
     pub extra: Map<String, Value>,
 }
 
+/// `GET /ops/joint-accounts`: whether the operator turned joint accounts on.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct JointSetting {
+    pub allowed: bool,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct OpsPoolsPoolsValue {
     #[serde(rename = "runsPerNode")]
@@ -2974,7 +2983,7 @@ pub struct JointActionRelease {
     pub extra: Map<String, Value>,
 }
 
-/// An action of a joint account its members are approving: `method` on `subject` (an app) with `args`, until `expiresAt`, and the members who approved it. `id` names it in `POST /joint-accounts/{account}/approve`; `release` is the one an upgrade moves the app to, `null` for any other action, a raw bundle, a release you may not see, and a bundle several releases ship.
+/// An action of a joint account its members are approving: `method` on `subject` (an app) with `args`, until `expiresAt`, and the members who approved it. `id` names it in `POST /joint-accounts/{account}/approve` and `/withdraw`; `release` is the one an upgrade moves the app to, `null` for any other action, a raw bundle, a release you may not see, and a bundle several releases ship.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct JointAction {
     pub id: String,

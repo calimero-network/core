@@ -15,7 +15,10 @@ use super::*;
 use crate::proof::{KeyConsent, Statement};
 use crate::report::{release_of_bundle, Reader};
 use crate::system::cluster_version::Feature;
-use crate::system::joint::{accept_args, approve_args, create_args, JOINT_ACTION_TTL_SECS};
+use crate::system::joint::{
+    accept_args, approve_args, create_args, withdraw_args, JOINT_ACTION_TTL_SECS,
+    NOTHING_TO_WITHDRAW,
+};
 use crate::types::{JointAction, JointConsent, JointRule, NewJointKey};
 
 #[derive(Deserialize)]
@@ -72,6 +75,15 @@ pub(crate) struct Member {
     signature: Option<KeyConsent>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct JointWithdrawBody {
+    /// The waiting action's `id` ([`JointActionView`]).
+    action: String,
+    #[serde(default)]
+    confirm: Option<ConfirmBody>,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct JointAccountMade {
@@ -108,7 +120,7 @@ pub(super) struct JointMember {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct JointActionView {
-    /// Names it in `POST /joint-accounts/{account}/approve`.
+    /// Names it in `POST /joint-accounts/{account}/approve` and `/withdraw`.
     id: String,
     subject: String,
     method: String,
@@ -150,6 +162,10 @@ async fn joint_create(
     node.require_features(&needs).await?;
     let key = key_of(body.key, &actor)?;
     crate::node::require_caught_up(node.sys_fresh().await)?;
+    // Before the passkey is asked for; `CreateJointAccount` is refused too.
+    if !node.sys(SystemState::joint_accounts_allowed) {
+        return Err(crate::node::rejected(crate::system::JOINT_ACCOUNTS_OFF));
+    }
     let count = u32::try_from(body.members.len()).unwrap_or(u32::MAX);
     let threshold = body.threshold.unwrap_or(count);
     let public = key.as_ref().map(|k| k.public_key.as_str());
@@ -283,6 +299,49 @@ pub(super) async fn approve_as(
         approved_by: now.approved_by,
         expires_at: now.action.expires_at,
     })
+}
+
+/// Take back the caller's own approval of an action, with their passkey (412 first).
+async fn joint_withdraw(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path(account): Path<String>,
+    Json(body): Json<JointWithdrawBody>,
+) -> ApiResult {
+    let p = holder(&node, &headers).await?;
+    let actor = p.account()?;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
+    let _rule = rule_for(&node, &account, &actor).ok_or_else(no_such_joint)?;
+    let action = node
+        .sys(|s| {
+            let book = s.accounts.joint.get(&account)?;
+            // Its proposer picks the nonce, so two may share one: only those the caller approved.
+            let mut given = book
+                .actions
+                .iter()
+                .filter(|a| a.approvals.contains_key(&actor));
+            let action = given.find(|a| a.statement.nonce == body.action)?;
+            Some(action.statement.clone())
+        })
+        .ok_or_else(|| crate::node::rejected(NOTHING_TO_WITHDRAW))?;
+    let consent = consent(
+        &node,
+        &p,
+        &format!("account:{account}"),
+        "__withdraw_joint_approval",
+        &withdraw_args(&action),
+        body.confirm,
+    )
+    .await?;
+    let _ok = node
+        .sys_write(&SystemCmd::WithdrawJointApproval {
+            account,
+            action,
+            actor,
+            consent,
+        })
+        .await?;
+    Ok(Json(json!({})))
 }
 
 /// The joint accounts the caller is a member of, with the actions waiting on their members.
@@ -696,4 +755,5 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route("/joint-accounts", get(joint_list).post(joint_create))
         .route("/joint-accounts/{account}/accept", post(joint_accept))
         .route("/joint-accounts/{account}/approve", post(joint_approve))
+        .route("/joint-accounts/{account}/withdraw", post(joint_withdraw))
 }

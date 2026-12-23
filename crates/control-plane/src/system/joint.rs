@@ -1,7 +1,7 @@
 //! Joint accounts: an account several accounts hold together, which acts only when enough of
 //! them signed the same action, each with their own passkey or the signing key they registered.
 //!
-//! Its three commands belong to the accounts area (`super::accounts` sends them here). What a
+//! Its commands belong to the accounts area (`super::accounts` sends them here). What a
 //! joint account does is a command (`UpgradeApp`, `TransferApp`, `SpendJointExport`) with it
 //! as the actor and, as its consent, a [`JointConsent`]: the action and every member's own
 //! consent to it. `Proofs::consent_of` sends it to `verify`, which judges it from the
@@ -12,7 +12,7 @@
 #[allow(clippy::wildcard_imports, reason = "judges with `system.rs`'s items")]
 use super::*;
 use crate::proof::Statement;
-use crate::types::{JointAction, JointBook, JointConsent, JointRule, NewJointKey};
+use crate::types::{caps, JointAction, JointBook, JointConsent, JointRule, NewJointKey};
 use calimero_identity::joint_key;
 
 /// The methods a joint account may act with; any other consent of one is refused.
@@ -27,12 +27,15 @@ pub(super) const JOINT_EXPORTS: &[&str] = &[EXPORT_APP, EXPORT_FILE];
 const MEMBERS: std::ops::RangeInclusive<usize> = 2..=10;
 /// How long members have to approve an action, from the first approval.
 pub const JOINT_ACTION_TTL_SECS: u64 = 7 * 24 * 3600;
-/// Most actions of one joint account waiting at once.
+/// Most actions of one joint account listed at once; its members have equal shares of them.
 const MAX_ACTIONS: usize = 20;
 /// Most joint accounts one account creates.
 const MAX_CREATED: usize = 10;
 /// Longest arguments of an action, in bytes.
 const MAX_ACTION_ARGS: usize = 16 * 1024;
+/// Longest approval of an action, in bytes: the arguments, their quotes escaped once more in
+/// the statement the member signs, and the passkey's assertion.
+const MAX_APPROVAL: usize = 5 * MAX_ACTION_ARGS;
 /// Longest nonce of an action, as base64url.
 const MAX_ACTION_NONCE: usize = 64;
 const MAX_NAME_CHARS: usize = 100;
@@ -73,16 +76,40 @@ const SAME_ACTION_PENDING: Rejection = Rejection::new(
     RejectionKind::ApprovalPending,
     "the members are approving this action already: ask again to approve it too",
 );
+const OPEN_TO_STRANGERS: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "an app a joint account owns is not open to strangers: first revoke its public links and its grant to anyone",
+);
+const IN_ANOTHERS_UNIT: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "the guests of this app are those of the app it is part of: transfer that one to the joint account first",
+);
+const APPROVAL_TOO_LARGE: Rejection =
+    Rejection::new(RejectionKind::Rejected, "the approval is too large");
+const NOT_ITS_APP: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "a joint account acts only on its own apps and those of an organization it owns",
+);
+/// A refusal: the member asks to take back an approval they did not give, or that is gone.
+pub const NOTHING_TO_WITHDRAW: Rejection = Rejection::new(
+    RejectionKind::NotFound,
+    "you have no approval of that action to withdraw",
+);
 const OWNS_ORG_ONLY: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "a joint account joins an organization only as its owner",
 );
-const OWNS_ALONE: Rejection = Rejection::new(
-    RejectionKind::Rejected,
-    "an organization a joint account owns has no other way in: first remove its other admins, \
-     its recovery key, its invites for admins, and every MANAGE_PACKAGE its members, teams or \
-     invites hold for the organization",
-);
+/// The capabilities ([`crate::types::caps`]) with which one member changes who reaches an
+/// organization's apps, or comes to lead a team and changes it then.
+const REACH_CAPS: &[(u32, &str)] = &[
+    (caps::MANAGE_PACKAGE, "MANAGE_PACKAGE"),
+    (caps::MANAGE_MEMBERS, "MANAGE_MEMBERS"),
+    (caps::INVITE_MEMBERS, "INVITE_MEMBERS"),
+    (caps::MANAGE_VISIBILITY, "MANAGE_VISIBILITY"),
+    (caps::CREATE_TEAM, "CREATE_TEAM"),
+    (caps::CREATE_CHILD_TEAM, "CREATE_CHILD_TEAM"),
+    (caps::DELETE_TEAM, "DELETE_TEAM"),
+];
 const TRANSFER_NEEDS_OWN_ORG: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "a joint account owns apps only in an organization it owns",
@@ -157,6 +184,13 @@ pub fn approve_args(action: &Statement, expires_at: u64) -> Value {
     json!({ "action": action, "expiresAt": expires_at })
 }
 
+/// What a member signs to take back their approval of `action` (`account:<joint> /
+/// __withdraw_joint_approval`).
+#[must_use]
+pub fn withdraw_args(action: &Statement) -> Value {
+    json!({ "action": action })
+}
+
 /// Judge the proof of a joint account's own commands.
 pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<String>, Rejection> {
     let signed = |actor: &str, consent: &Value, subject: &str, method: &str, stated: Value| {
@@ -208,7 +242,16 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             })?;
             Ok(Some(used))
         }
-        // SAFETY: `accounts::authorize` sends only the three commands above.
+        SystemCmd::WithdrawJointApproval {
+            account,
+            action,
+            actor,
+            consent,
+        } => {
+            let stated = withdraw_args(action);
+            signed(actor, consent, account, "__withdraw_joint_approval", stated)
+        }
+        // SAFETY: `accounts::authorize` sends only the commands above.
         _ => unreachable!("not a joint account's command"),
     }
 }
@@ -311,7 +354,13 @@ pub(super) fn apply(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Re
             at,
             consent,
         } => approve(state, &account, (action, expires_at), (actor, at), &consent),
-        // SAFETY: `accounts::apply` sends only the three commands above.
+        SystemCmd::WithdrawJointApproval {
+            account,
+            action,
+            actor,
+            ..
+        } => withdraw(state, &account, &action, &actor),
+        // SAFETY: `accounts::apply` sends only the commands above.
         _ => unreachable!("not a joint account's command"),
     }
 }
@@ -332,6 +381,10 @@ fn create(
 ) -> Result<Value, Rejection> {
     if state.governance().app_upgrades == Authority::Operator {
         return Err(OPERATOR_UPGRADES);
+    }
+    // Making one only: those already made are accepted and act whatever the operator says now.
+    if !state.joint_accounts_allowed() {
+        return Err(super::JOINT_ACCOUNTS_OFF);
     }
     if calimero_identity::from_b64url(&id).map_or(true, |raw| raw.len() != 32) {
         return Err(BAD_JOINT_ID);
@@ -428,6 +481,10 @@ fn approve(
     {
         return Err(BAD_ACTION);
     }
+    // `Value`'s `Display` is its compact JSON, as it is stored.
+    if consent.to_string().len() > MAX_APPROVAL {
+        return Err(APPROVAL_TOO_LARGE);
+    }
     let consent: crate::types::JointApproval =
         serde_json::from_value(consent.clone()).map_err(|_| BAD_ACTION)?;
     let mut actions = state
@@ -437,31 +494,106 @@ fn approve(
         .map(|b| b.actions.clone())
         .unwrap_or_default();
     actions.retain(|a| a.expires_at > at);
-    // One whose members all signed is done or about to be: the same action may be asked again.
-    actions.retain(|a| {
-        a.statement == action
-            || !a.is_for(&action)
-            || state.joint_approvers(account, &rule, a).len() < rule.threshold as usize
-    });
+    // One enough members signed is done or about to be: the same action may be asked again.
+    actions.retain(|a| a.statement == action || !a.is_for(&action) || !a.settled);
     if let Some(waiting) = actions.iter_mut().find(|a| a.is_for(&action)) {
         if waiting.statement != action || waiting.expires_at != expires_at {
             return Err(SAME_ACTION_PENDING);
         }
         let _prev = waiting.approvals.insert(actor, consent);
     } else {
-        if actions.len() >= MAX_ACTIONS {
-            return Err(Rejection::quota("actions waiting on a joint account"));
+        let manages =
+            state.apps.records.get(&action.subject).is_some_and(|app| {
+                state.manages_app(app, account, state.orgs.records.get(&app.org))
+            });
+        if !manages {
+            return Err(NOT_ITS_APP);
         }
+        make_room(&rule, &mut actions, &actor)?;
         actions.push(JointAction {
-            statement: action,
+            statement: action.clone(),
             expires_at,
+            proposed_by: actor.clone(),
+            settled: false,
             approvals: BTreeMap::from([(actor, consent)]),
         });
+    }
+    if let Some(a) = actions.iter_mut().find(|a| a.statement == action) {
+        a.settled |= state.joint_approvers(account, &rule, a).len() >= rule.threshold as usize;
     }
     if let Some(book) = state.accounts.joint.get_mut(account) {
         book.actions = actions;
     }
     Ok(Value::Null)
+}
+
+/// Room in `actions` for one more that `actor` proposes, within their share. A full list drops
+/// the oldest action enough members approved, which at worst asks them again; else one its own
+/// proposer took back, or one of a member past their share.
+fn make_room(
+    rule: &JointRule,
+    actions: &mut Vec<JointAction>,
+    actor: &str,
+) -> Result<(), Rejection> {
+    let asks = |a: &JointAction| a.approvals.contains_key(&a.proposed_by);
+    let share = MAX_ACTIONS / rule.members.len().max(1);
+    let waiting_of = |who: &str| {
+        let waiting = actions.iter().filter(|a| !a.settled && asks(a));
+        waiting.filter(|a| a.proposed_by == who).count()
+    };
+    if waiting_of(actor) >= share {
+        return Err(Rejection::quota(
+            "waiting actions you proposed for this joint account",
+        ));
+    }
+    if actions.len() < MAX_ACTIONS {
+        return Ok(());
+    }
+    // The members' shares together are no more than the list, so there is always one to drop.
+    let drop = actions
+        .iter()
+        .position(|a| a.settled)
+        .or_else(|| actions.iter().position(|a| !asks(a)))
+        .or_else(|| {
+            actions
+                .iter()
+                .position(|a| waiting_of(&a.proposed_by) > share)
+        });
+    if let Some(i) = drop {
+        let _dropped = actions.remove(i);
+    }
+    Ok(())
+}
+
+/// A member takes back their own approval of `action`, which goes with its last one.
+fn withdraw(
+    state: &mut SystemState,
+    account: &str,
+    action: &Statement,
+    actor: &str,
+) -> Result<Value, Rejection> {
+    let (_, rule) = joint_of(state, account)?;
+    if !rule.members.contains_key(actor) {
+        return Err(NOT_JOINT);
+    }
+    let book = state.accounts.joint.get_mut(account).ok_or(NOT_JOINT)?;
+    let listed = book.actions.iter_mut().find(|a| a.statement == *action);
+    let _taken = listed
+        .and_then(|a| a.approvals.remove(actor))
+        .ok_or(NOTHING_TO_WITHDRAW)?;
+    book.actions.retain(|a| !a.approvals.is_empty());
+    Ok(Value::Null)
+}
+
+/// The arguments of an owner's or admin's `__set_org_role`. One that names a joint account says
+/// so, so no entry can pass it off as an ordinary account and skip [`check_org_role`].
+#[must_use]
+pub fn role_args(account: &str, role: OrgRole, joint: bool) -> Value {
+    let mut args = json!({ "account": account, "role": role });
+    if joint {
+        args["joint"] = json!(true);
+    }
+    args
 }
 
 /// Judge what a joint account `actor` carries as its consent: at least the threshold of its
@@ -507,6 +639,8 @@ fn unsigned_actor(cmd: &SystemCmd) -> Option<&str> {
         | SystemCmd::DeleteApp { actor, .. }
         | SystemCmd::SetAccess { actor, .. }
         | SystemCmd::SetAppMetadata { actor, .. }
+        // Its consent is asked for only where the team holds apps.
+        | SystemCmd::DeleteTeam { actor, .. }
         | SystemCmd::HandOverPackage { actor, .. }
         | SystemCmd::CreateOrg { actor, .. }
         | SystemCmd::SetOrgMetadata { actor, .. }
@@ -519,7 +653,132 @@ fn unsigned_actor(cmd: &SystemCmd) -> Option<&str> {
         | SystemCmd::RedeemAppInvite { account, .. }
         | SystemCmd::SetAlias { account, .. }
         | SystemCmd::SetPasskeyLabel { account, .. } => Some(account),
-        _ => None,
+        // Listed, not `_`: the compiler asks of each new command whether a joint account could
+        // be named in it with no consent.
+        SystemCmd::RegisterNode { .. }
+        | SystemCmd::RemoveNode { .. }
+        | SystemCmd::DrainNode { .. }
+        | SystemCmd::SetJobNodeSlots { .. }
+        | SystemCmd::UpgradeApp { .. }
+        | SystemCmd::SetUpgradePolicy { .. }
+        | SystemCmd::ApproveUpgrade { .. }
+        | SystemCmd::UndoUpgrade { .. }
+        | SystemCmd::TransferApp { .. }
+        | SystemCmd::MoveApp { .. }
+        | SystemCmd::ReleaseApp { .. }
+        | SystemCmd::ChargeFileBytes { .. }
+        | SystemCmd::AcquireRun { .. }
+        | SystemCmd::ReleaseRun { .. }
+        | SystemCmd::SetReplicas { .. }
+        | SystemCmd::RestoreApp { .. }
+        | SystemCmd::FinishRestore { .. }
+        | SystemCmd::CreateAccount { .. }
+        | SystemCmd::AddPasskey { .. }
+        | SystemCmd::RemovePasskey { .. }
+        | SystemCmd::RevokeAllSessions { .. }
+        | SystemCmd::RefreshReused { .. }
+        | SystemCmd::RevokeShardSessions { .. }
+        | SystemCmd::SetSignCount { .. }
+        | SystemCmd::CreateApiKey { .. }
+        | SystemCmd::RevokeApiKey { .. }
+        | SystemCmd::SetAccountRecoveryKey { .. }
+        | SystemCmd::RemoveAccountRecoveryKey { .. }
+        | SystemCmd::CancelAccountRecovery { .. }
+        | SystemCmd::CancelAccountChange { .. }
+        | SystemCmd::FinishAccountChange { .. }
+        | SystemCmd::CreateJointAccount { .. }
+        | SystemCmd::AcceptJointAccount { .. }
+        | SystemCmd::ApproveJointAction { .. }
+        | SystemCmd::SpendJointExport { .. }
+        | SystemCmd::WithdrawJointApproval { .. }
+        | SystemCmd::FinishAccountRecovery { .. }
+        | SystemCmd::ImportHolder { .. }
+        | SystemCmd::SetBackupKey { .. }
+        | SystemCmd::CreateRefresh { .. }
+        | SystemCmd::UseRefresh { .. }
+        | SystemCmd::RevokeSession { .. }
+        | SystemCmd::SetQuotas { .. }
+        | SystemCmd::SetOrgQuotas { .. }
+        | SystemCmd::SetInstanceCap { .. }
+        | SystemCmd::ReserveInstance { .. }
+        | SystemCmd::ReleaseInstance { .. }
+        | SystemCmd::SetPools { .. }
+        | SystemCmd::SetPriceTable { .. }
+        | SystemCmd::SetJointAccounts { .. }
+        | SystemCmd::RenameOrg { .. }
+        | SystemCmd::Genesis { .. }
+        | SystemCmd::SetClusterVersion { .. }
+        | SystemCmd::SetOperatorRelease { .. }
+        | SystemCmd::SetReleaseApproval { .. }
+        | SystemCmd::BindPublisher { .. }
+        | SystemCmd::SetReleaseDeadline { .. }
+        | SystemCmd::GrantDeployer { .. }
+        | SystemCmd::RevokeDeployer { .. }
+        | SystemCmd::SetDeploymentsGranted { .. }
+        | SystemCmd::SetSignUp { .. }
+        | SystemCmd::CreateSignUpInvite { .. }
+        | SystemCmd::RevokeSignUpInvite { .. }
+        | SystemCmd::SetClusterOwner { .. }
+        | SystemCmd::CreateDeployment { .. }
+        | SystemCmd::OfferApp { .. }
+        | SystemCmd::WithdrawApp { .. }
+        | SystemCmd::AddPackageOrigin { .. }
+        | SystemCmd::RemovePackageOrigin { .. }
+        | SystemCmd::AddAppOrigin { .. }
+        | SystemCmd::RemoveAppOrigin { .. }
+        | SystemCmd::OfferDeployment { .. }
+        | SystemCmd::AcceptDeployment { .. }
+        | SystemCmd::CancelDeploymentTransfer { .. }
+        | SystemCmd::DeleteDeployment { .. }
+        | SystemCmd::SetDeploymentSecret { .. }
+        | SystemCmd::ClearDeploymentSecret { .. }
+        | SystemCmd::SetDeploymentGate { .. }
+        | SystemCmd::SetDeploymentSignUp { .. }
+        | SystemCmd::SetOperatorSecret { .. }
+        | SystemCmd::NoteOperatorSecretUse { .. }
+        | SystemCmd::ClearOperatorSecret { .. }
+        | SystemCmd::GrantOperatorSecret { .. }
+        | SystemCmd::RevokeOperatorSecret { .. }
+        | SystemCmd::SetOutboundApproval { .. }
+        | SystemCmd::SetManagedPackage { .. }
+        | SystemCmd::SetEgress { .. }
+        | SystemCmd::DeleteOrg { .. }
+        | SystemCmd::SeedTenant { .. }
+        | SystemCmd::RestoreTenant { .. }
+        | SystemCmd::SyncTenantMarks { .. }
+        | SystemCmd::SyncTenantRoot { .. }
+        | SystemCmd::MirrorTenant { .. }
+        | SystemCmd::MarkGroupsFormed { .. }
+        | SystemCmd::FoundGroup { .. }
+        | SystemCmd::NoteGroupVoters { .. }
+        | SystemCmd::BindInvite { .. }
+        | SystemCmd::UnbindInvite { .. }
+        | SystemCmd::SetDelegation { .. }
+        | SystemCmd::LinkApp { .. }
+        | SystemCmd::UpgradeFailed { .. }
+        | SystemCmd::StartUpgradeRun { .. }
+        | SystemCmd::FinishUpgradeRun { .. }
+        | SystemCmd::NoteRunOutcome { .. }
+        | SystemCmd::SetOrgRole { .. }
+        | SystemCmd::RemoveOrgMember { .. }
+        | SystemCmd::SetTeamMember { .. }
+        | SystemCmd::SetTeamMembers { .. }
+        | SystemCmd::SetCapabilities { .. }
+        | SystemCmd::SetAllApps { .. }
+        | SystemCmd::SetDefaultCapabilities { .. }
+        | SystemCmd::RemoveTeamMember { .. }
+        | SystemCmd::RemoveTeamMembers { .. }
+        | SystemCmd::CreateInvite { .. }
+        | SystemCmd::RevokeInvite { .. }
+        | SystemCmd::SetOrgSettings { .. }
+        | SystemCmd::CreateAppInvite { .. }
+        | SystemCmd::RevokeAppInvite { .. }
+        | SystemCmd::CreatePublicLink { .. }
+        | SystemCmd::RevokePublicLink { .. }
+        | SystemCmd::ScopeApps { .. }
+        | SystemCmd::SetRecoveryKey { .. }
+        | SystemCmd::CancelRecovery { .. }
+        | SystemCmd::FinishRecovery { .. } => None,
     }
 }
 
@@ -532,8 +791,8 @@ pub(super) fn refuse_unsigned(s: &SystemState, cmd: &SystemCmd) -> Result<(), Re
 }
 
 /// Whether a joint account may take `role` in `org`: only its ownership, once every member
-/// accepted, and only when nobody else can then act as the owner would. `actor`, the owner
-/// handing it over, becomes a plain member.
+/// accepted, and only when nobody else can then act as the owner would or change who reaches its
+/// apps. `actor`, the owner handing it over, becomes a plain member.
 pub(super) fn check_org_role(
     state: &SystemState,
     org: &Org,
@@ -549,37 +808,103 @@ pub(super) fn check_org_role(
     if !rule.accepted() {
         return Err(JOINT_NOT_ACCEPTED.into());
     }
-    let manages = |bits: u32| bits & crate::types::caps::MANAGE_PACKAGE != 0;
+    let others = ways_in(state, org, account, actor);
+    if others.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "an organization a joint account owns has no other way in: first remove {}",
+        others.join(", ")
+    )
+    .into())
+}
+
+/// Every way one person could still act as `org`'s owner, or change who reaches its apps, once
+/// `account` owns it and `actor` is a plain member: what the owner removes first.
+fn ways_in(state: &SystemState, org: &Org, account: &str, actor: &str) -> Vec<String> {
+    let mut found = Vec::new();
     let admins = org
         .members
         .iter()
         .any(|(who, r)| *r >= OrgRole::Admin && who != actor && who != account);
-    // A plain member acts org-wide by these bits alone; a team's reach only its own apps' access.
-    let managers =
-        manages(org.default_capabilities) || org.capabilities.values().any(|bits| manages(*bits));
-    let invites = state.orgs.invites.values().any(|i| {
-        i.org == org.org_id && (i.role >= OrgRole::Admin || i.capabilities.is_some_and(manages))
-    });
-    if admins || managers || invites || org.recovery.is_some() {
-        return Err(OWNS_ALONE);
+    if admins {
+        found.push("its other admins".to_owned());
     }
-    Ok(())
+    if org.recovery.is_some() {
+        found.push("its recovery key".to_owned());
+    }
+    // An invite made by an admin adds people whoever its creator is by then.
+    if state.orgs.invites.values().any(|i| i.org == org.org_id) {
+        found.push("its pending invites".to_owned());
+    }
+    let led = |t: &&crate::types::Team| t.members.values().any(|lead| *lead);
+    if let Some(t) = org.teams.values().find(led) {
+        found.push(format!("the leads of its teams (team {})", t.team_id));
+    }
+    // Joining an open team writes one's own row, which would end its read-only role.
+    let open = |t: &&crate::types::Team| t.join == TeamJoin::Everyone && !t.read_only.is_empty();
+    if let Some(t) = org.teams.values().find(open) {
+        found.push(format!(
+            "the read-only members of its open teams, or close those (team {})",
+            t.team_id
+        ));
+    }
+    let members = org.capabilities.values().copied();
+    let teams = org.teams.values().flat_map(|t| {
+        let rows = t.capabilities.values().copied();
+        rows.chain(t.default_capabilities)
+    });
+    let held = members
+        .chain([org.default_capabilities])
+        .chain(teams)
+        .fold(0, |all, bits| all | bits);
+    let held: Vec<&str> = REACH_CAPS
+        .iter()
+        .filter(|(bit, _)| held & bit != 0)
+        .map(|(_, name)| *name)
+        .collect();
+    if !held.is_empty() {
+        found.push(format!(
+            "{} from its members, its teams and the defaults of both",
+            held.join(", ")
+        ));
+    }
+    found
 }
 
-/// Whether an app of `org` may go to `to`: a joint account takes one only in an organization it
-/// owns, where no admin could upgrade it alone.
+/// Whether `app` of `org` may go to `to`: a joint account takes one only in an organization it
+/// owns, where no admin could upgrade it alone, and only with a list of who reaches it that
+/// nobody else keeps: no public link its holder passes on, nor every account that signs up, nor
+/// the guests of a unit someone else owns.
 pub(super) fn check_new_owner(
     s: &SystemState,
     org: Option<&Org>,
+    app: &crate::types::AppRecord,
     to: &str,
 ) -> Result<(), Rejection> {
-    if s.is_joint(to) && org.and_then(|o| o.role(to)) != Some(OrgRole::Owner) {
+    if !s.is_joint(to) {
+        return Ok(());
+    }
+    if org.and_then(|o| o.role(to)) != Some(OrgRole::Owner) {
         return Err(TRANSFER_NEEDS_OWN_ORG);
+    }
+    if app.access.anyone() || !app.access.links().is_empty() {
+        return Err(OPEN_TO_STRANGERS);
+    }
+    let holder = s.guest_holder(app);
+    if holder.app_id != app.app_id && holder.owner != to {
+        return Err(IN_ANOTHERS_UNIT);
     }
     Ok(())
 }
 
 impl SystemState {
+    /// Whether the operator turned the making of joint accounts on.
+    #[must_use]
+    pub fn joint_accounts_allowed(&self) -> bool {
+        *self.fleet.joint_accounts_allowed == Some(true)
+    }
+
     /// Whether `account` is a joint account.
     #[must_use]
     pub fn is_joint(&self, account: &str) -> bool {

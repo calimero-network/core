@@ -34,6 +34,7 @@ from .openapi.api.accounts import joint_accept as _joint_accept
 from .openapi.api.accounts import joint_approve as _joint_approve
 from .openapi.api.accounts import joint_create as _joint_create
 from .openapi.api.accounts import joint_list as _joint_list
+from .openapi.api.accounts import joint_withdraw as _joint_withdraw
 from .openapi.api.accounts import login_begin as _login_begin
 from .openapi.api.accounts import login_finish as _login_finish
 from .openapi.api.accounts import logout as _logout
@@ -128,6 +129,8 @@ from .openapi.api.ops import ops_groups as _ops_groups
 from .openapi.api.ops import ops_instance_cap_get as _ops_instance_cap_get
 from .openapi.api.ops import ops_instance_cap_set as _ops_instance_cap_set
 from .openapi.api.ops import ops_job_node_attestation as _ops_job_node_attestation
+from .openapi.api.ops import ops_joint_accounts_get as _ops_joint_accounts_get
+from .openapi.api.ops import ops_joint_accounts_set as _ops_joint_accounts_set
 from .openapi.api.ops import ops_managed_package_set as _ops_managed_package_set
 from .openapi.api.ops import ops_managed_packages as _ops_managed_packages
 from .openapi.api.ops import ops_metrics as _ops_metrics
@@ -370,6 +373,7 @@ from .openapi.models import InviteBody
 from .openapi.models import JointAcceptBody
 from .openapi.models import JointApproveBody
 from .openapi.models import JointCreateBody
+from .openapi.models import JointWithdrawBody
 from .openapi.models import LoginBeginBody
 from .openapi.models import LoginFinishBody
 from .openapi.models import MemberBody
@@ -378,6 +382,7 @@ from .openapi.models import OfferBody
 from .openapi.models import OperatorSecretChange
 from .openapi.models import OpsClusterOwnerBody
 from .openapi.models import OpsInstanceCapSetBody
+from .openapi.models import OpsJointAccountsSetBody
 from .openapi.models import OpsManagedPackageSetBody
 from .openapi.models import OpsOutboundBody
 from .openapi.models import OpsPackageInstallBody
@@ -2217,6 +2222,13 @@ _JOINT_LIST = Operation(
     body="none",
     answer="json",
 )
+_JOINT_WITHDRAW = Operation(
+    _joint_withdraw,
+    "joint_withdraw",
+    body=JointWithdrawBody,
+    answer="json",
+    confirm=True,
+)
 _LOGIN_BEGIN = Operation(
     _login_begin, "login_begin", body=LoginBeginBody, answer="json", once=True
 )
@@ -2655,6 +2667,24 @@ class Auth(Group):
         Returns: JointAccounts
         """
         return self._run(_JOINT_LIST, (), {}, None)
+
+    def joint_withdraw(self, *, account, action, confirm=None):
+        """Take back your approval (`POST /joint-accounts/{account}/withdraw`, `joint_withdraw`).
+
+        Of the action `GET /joint-accounts` lists with this `id`, with your passkey (`412` first); an action nobody approves any more disappears. It may not stop one that already has enough approvals. `404` when you have no approval of it.
+
+        **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+
+        Args:
+            account: path
+            action: body `action`
+            confirm: a passkey for the step-up, a ready `confirm`, or False
+
+        Returns: JointWithdrawResponse200
+        """
+        return self._run(
+            _JOINT_WITHDRAW, (account,), {}, {"action": action}, confirm=confirm
+        )
 
     def login_begin(self, *, origin=UNSET, holder_key=UNSET, then=UNSET):
         """Start a sign-in (`POST /auth/passkey/login/begin`, `login_begin`).
@@ -3707,6 +3737,19 @@ _OPS_JOB_NODE_ATTESTATION = Operation(
     body="none",
     answer="json",
 )
+_OPS_JOINT_ACCOUNTS_GET = Operation(
+    _ops_joint_accounts_get,
+    "ops_joint_accounts_get",
+    body="none",
+    answer="json",
+)
+_OPS_JOINT_ACCOUNTS_SET = Operation(
+    _ops_joint_accounts_set,
+    "ops_joint_accounts_set",
+    body=OpsJointAccountsSetBody,
+    answer="json",
+    operator=True,
+)
 _OPS_MANAGED_PACKAGE_SET = Operation(
     _ops_managed_package_set,
     "ops_managed_package_set",
@@ -4214,6 +4257,38 @@ class Ops(Group):
         Returns: ForwardRef('JobNodeVerdictType0') | ForwardRef('JobNodeVerdictType1')
         """
         return self._run(_OPS_JOB_NODE_ATTESTATION, (id,), {}, None)
+
+    def joint_accounts_get(self):
+        """Whether joint accounts are on (`GET /ops/joint-accounts`, `ops_joint_accounts_get`).
+
+        `{ allowed: false }` until the operator turns them on.
+
+        **Who:** the ops token.
+
+        Returns: JointSetting
+        """
+        return self._run(_OPS_JOINT_ACCOUNTS_GET, (), {}, None)
+
+    def joint_accounts_set(self, *, allowed, operator_proof=None):
+        """Turn joint accounts on or off (`POST /ops/joint-accounts`, `ops_joint_accounts_set`).
+
+        Whether new joint accounts may be made; those already made are unaffected. Signed over `cluster / __set_joint_accounts / { allowed }`; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.3.
+
+        **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+
+        Args:
+            allowed: body `allowed`
+            operator_proof: an operator seed (hex), a signer, a ready `operatorProof`, or False
+
+        Returns: OpsJointAccountsSetResponse200
+        """
+        return self._run(
+            _OPS_JOINT_ACCOUNTS_SET,
+            (),
+            {},
+            {"allowed": allowed},
+            operator_proof=operator_proof,
+        )
 
     def managed_package_set(
         self, *, package, signer, managed=UNSET, operator_proof=None
