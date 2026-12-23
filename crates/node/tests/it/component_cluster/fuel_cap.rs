@@ -328,7 +328,7 @@ async fn the_fuel_cap_counts_an_app_whose_copy_here_is_still_empty() {
     ops.use_api_key("ops-secret").await;
     set_fuel_limit(&ops, b_fuel).await;
     fuel_limit_everywhere(&c, b_fuel).await;
-    let onto = |old: &[u64], _| [old, &[ia as u64 + 1]].concat();
+    let onto = |_: &[u64], _| vec![ia as u64 + 1];
     let m = Moving::of(c, vec![], b, Held::Messages, onto).await;
     let asked = &m.c.nodes[ia].as_ref().unwrap().node;
     asked.refresh_usage().await;
