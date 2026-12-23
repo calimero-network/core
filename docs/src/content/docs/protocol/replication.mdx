@@ -87,6 +87,12 @@ once, so that many groups catching one follower up leave it room for heartbeats
 and calls. A further append waits its turn, first come, first served, and its
 time starts when it is sent. One of 4 KiB or less never waits.
 
+So a group that needs the returning node for its majority commits a larger
+write only after the appends ahead of it, up to 4 MiB for each group. With 100
+such groups on a 1 Gbit/s link that is about 4.5 s, and the leaders hold the
+waiting appends in memory, about 400 MiB. An append whose leader has stepped
+down keeps its place until its turn, and the follower then refuses it.
+
 ## A log entry's life
 
 <ProtoEntryLife />
