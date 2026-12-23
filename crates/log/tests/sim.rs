@@ -10,7 +10,9 @@
 //! - **strong reads see acknowledged writes**: right after a write is
 //!   acknowledged, a strong read on its leader sees it;
 //! - **replicas agree**: once every replica has applied the same index, their
-//!   state digests (`calimero_log::digest`) are equal.
+//!   state digests (`calimero_log::digest`) are equal;
+//! - **sizes are kept**: each time a node stops, the state and log sizes it kept
+//!   are what a scan of its rows finds.
 //!
 //! `cargo test -p calimero-log --test sim` runs the seeds in `ci_seeds!`, one test each.
 //! `SIM_SEED=<n>` runs that seed alone (what a failure prints) in
@@ -264,14 +266,36 @@ impl Sim {
         let dir = self.dirs.remove(&id).unwrap();
         // Its store is free once RocksDB lets go of the lock.
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while Db::open(dir.path(), &KEY).is_err() {
+        let db = loop {
+            if let Ok(db) = Db::open(dir.path(), &KEY) {
+                break db;
+            }
             assert!(
                 std::time::Instant::now() < deadline,
                 "node {id}'s store stays held"
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        };
+        self.check_sizes(id, &db);
+        drop(db);
         let _prev = self.stopped.insert(id, dir);
+    }
+
+    /// The sizes node `id` kept are what a scan of its rows finds.
+    fn check_sizes(&self, id: NodeId, db: &Db) {
+        let scanned = db.summary().unwrap().groups.remove(&GROUP).unwrap();
+        for (what, kept, scanned) in [
+            ("state", db.state_bytes(GROUP), scanned.state_bytes),
+            ("log", db.log_bytes(GROUP), scanned.log_bytes),
+        ] {
+            assert_eq!(
+                kept.unwrap(),
+                Some(scanned),
+                "seed {}: node {id}'s {what} size is not its rows'\n{}",
+                self.seed,
+                self.trace
+            );
+        }
     }
 
     async fn restart(&mut self, id: NodeId) {

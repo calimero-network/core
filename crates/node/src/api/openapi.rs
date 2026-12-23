@@ -3332,7 +3332,7 @@ fn operations() -> Vec<Op> {
             .query::<super::PageQuery>(PAGE)
             .ok("#OpsOrgs"),
         get("/ops/groups", "ops_groups", Ops, "The control-plane groups on this node")
-            .about("Root, every tenant group (`key`: its organization) and every session group (`key`: its shard) this node hosts, by group id: this node's `role` in each (`leader`, `voter`, `learner`, `none`), the leader, members, `lastLog`, `applied`, `lag` (entries logged here and not yet applied) and `stateBytes` (as last checkpointed here). Ids and counts only, as this node sees them now. Two reads' `applied` give a group's entries per second; `after` is a group id.")
+            .about("Root, every tenant group (`key`: its organization) and every session group (`key`: its shard) this node hosts, by group id: this node's `role` in each (`leader`, `voter`, `learner`, `none`), the leader, members, `lastLog`, `applied`, `lag` (entries logged here and not yet applied) and `stateBytes` (what its state's rows take here). Ids and counts only, as this node sees them now. Two reads' `applied` give a group's entries per second; `after` is a group id.")
             .query::<super::PageQuery>(PAGE)
             .ok("#OpsGroups")
             .errors(&[(400, "BAD_CURSOR")]),
