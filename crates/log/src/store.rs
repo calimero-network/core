@@ -26,7 +26,7 @@
 //!
 //! RocksDB takes concurrent writers (one write batch per apply, per group), so
 //! groups never queue behind one another; synced writes share one WAL sync, and so do the
-//! appends that wait for one ([`crate::flush`]).
+//! appends that wait for one (`flush`).
 
 #![allow(
     clippy::result_large_err,
