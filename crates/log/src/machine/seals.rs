@@ -335,13 +335,14 @@ fn a_check_does_not_wait_for_a_snapshot_being_recorded() {
     let held = sm.state.lock_snapshot_record();
     let (done, checked) = std::sync::mpsc::channel();
     let state = sm.state.clone();
-    let _check = std::thread::spawn(move || {
+    let check = std::thread::spawn(move || {
         follow_leader(&state, true).unwrap();
         done.send(()).unwrap();
     });
     let waited = checked.recv_timeout(Duration::from_secs(5));
     waited.expect("the check waits for the record");
     assert!(!sm.state.flags.led_elsewhere.load(Ordering::Acquire));
+    check.join().unwrap();
     drop(held);
     follow_leader(&sm.state, true).unwrap();
     assert!(sm.state.flags.led_elsewhere.load(Ordering::Acquire));
