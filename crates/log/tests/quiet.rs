@@ -48,6 +48,19 @@ struct Net {
     heartbeats: AtomicU64,
     /// Alive notices delivered.
     alive: AtomicU64,
+    /// How many alive notices from now on lose their answer.
+    lose_alive: AtomicU64,
+    /// How long an alive notice's answer takes.
+    late_alive_ms: AtomicU64,
+}
+
+impl Net {
+    fn loses_alive(&self) -> bool {
+        let one_less = |n: u64| n.checked_sub(1);
+        self.lose_alive
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, one_less)
+            .is_ok()
+    }
 }
 
 /// One node's end of the in-memory network.
@@ -97,7 +110,19 @@ impl Transport for Wire {
         if engine.is_ok() {
             self.count(&request);
         }
-        Box::pin(async move { Ok(engine?.handle_rpc(group, request).await) })
+        let alive = matches!(request, RpcRequest::Alive(_));
+        let lost = alive && self.net.loses_alive();
+        let late = self.net.late_alive_ms.load(Ordering::Relaxed);
+        Box::pin(async move {
+            let answer = engine?.handle_rpc(group, request).await;
+            if alive {
+                tokio::time::sleep(Duration::from_millis(late)).await;
+            }
+            if lost {
+                return Err("the answer is lost".to_owned());
+            }
+            Ok(answer)
+        })
     }
 
     fn send_batch(
@@ -204,6 +229,22 @@ impl Cluster {
     /// Whether every group is quiet on every node.
     fn all_quiet(&self) -> bool {
         (1..=GROUPS).all(|g| self.engines.values().all(|e| e.is_quiet(g)))
+    }
+
+    /// Every group goes quiet, and within a few ticks none heartbeats any more.
+    async fn stays_quiet(&self, nodes: &[NodeId]) {
+        let mut last = u64::MAX;
+        for _ in 0..20 {
+            self.until("every group goes quiet", Self::all_quiet).await;
+            let (sent, leaders) = (self.heartbeats(), self.leaders(nodes));
+            if sent == last {
+                return;
+            }
+            last = sent;
+            tokio::time::sleep(Duration::from_millis(ELECTION_MAX_MS)).await;
+            assert_eq!(self.leaders(nodes), leaders, "a leader or term changed");
+        }
+        panic!("the groups never stay quiet");
     }
 
     async fn until(&self, what: &str, f: impl Fn(&Self) -> bool) {
@@ -416,5 +457,44 @@ async fn a_shut_down_leaders_quiet_groups_elect_new_leaders() {
         },
     )
     .await;
+    c.shutdown().await;
+}
+
+/// The first alive answers are lost, then a leader's node goes silent and new leaders take its
+/// groups: each time the groups go quiet, and stay quiet once every pair of nodes has met.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn groups_stay_quiet_after_lost_alive_answers_and_after_a_leader_change() {
+    let mut c = cluster().await;
+    c.net.lose_alive.store(12, Ordering::Relaxed);
+    c.stays_quiet(&[1, 2, 3]).await;
+    assert_eq!(c.net.lose_alive.load(Ordering::Relaxed), 0);
+
+    let before = c.leaders(&[1, 2, 3]);
+    let _cut = c.net.down.lock().unwrap().insert(1);
+    c.until("nodes 2 and 3 lead every group", |c| {
+        let now = c.leaders(&[2, 3]);
+        now.len() == GROUPS as usize && now.values().all(|(l, _)| *l != 1)
+    })
+    .await;
+    assert!(before.values().any(|(l, _)| *l == 1));
+    let _back = c.net.down.lock().unwrap().remove(&1);
+    c.restart(1).await;
+    c.stays_quiet(&[1, 2, 3]).await;
+    c.shutdown().await;
+}
+
+/// Alive answers take several ticks: a peer's start is known before the groups go quiet, so the
+/// first answer wakes none of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_late_alive_answer_wakes_no_quiet_group() {
+    let c = cluster().await;
+    c.net
+        .late_alive_ms
+        .store(6 * HEARTBEAT_MS, Ordering::Relaxed);
+    c.until("every group goes quiet", Cluster::all_quiet).await;
+    tokio::time::sleep(Duration::from_millis(2 * HEARTBEAT_MS)).await;
+    let sent = c.heartbeats();
+    tokio::time::sleep(Duration::from_millis(ELECTION_MAX_MS)).await;
+    assert_eq!(c.heartbeats(), sent, "a quiet group sent heartbeats");
     c.shutdown().await;
 }
