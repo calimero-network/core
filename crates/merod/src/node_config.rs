@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 
 use calimero_node::system::{Authority, Deployers, Deployments, SignUp};
 use clap::Args;
-use serde::{Deserialize, Serialize};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// SHA-256 of the empty string.
 const EMPTY_SHA256: [u8; 32] = [
@@ -66,6 +67,14 @@ fn sign_up(s: &str) -> Result<SignUp, String> {
         "invite" => Ok(SignUp::Invite),
         "closed" => Ok(SignUp::Closed),
         other => Err(format!("{other:?}: expected open, invite or closed")),
+    }
+}
+
+/// The file's half of a flag's `range(1..)`, which clap checks on flags and variables alone.
+fn at_least_one<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    match Option::<u64>::deserialize(d)? {
+        Some(0) => Err(D::Error::custom("must be at least 1")),
+        n => Ok(n),
     }
 }
 
@@ -141,7 +150,10 @@ pub struct NodeArgs {
     /// [default: 1000]: the fixed cadence, or with a size-aware one
     /// (`--snapshot-scale-bytes`) the cadence of a state within one scale unit.
     #[arg(long, env = "MEROD_SNAPSHOT_EVERY", value_parser = clap::value_parser!(u64).range(1..))]
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        deserialize_with = "at_least_one",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub snapshot_every: Option<u64>,
     /// Make each group's snapshot cadence size-aware: the state size in bytes
     /// one snapshot interval covers [default: 16777216, 16 MiB]. A group
@@ -157,17 +169,26 @@ pub struct NodeArgs {
     /// node holds reads through (they share one database). `calimero_db_block_cache_bytes`
     /// shows its use.
     #[arg(long, env = "MEROD_BLOCK_CACHE_MIB", value_parser = clap::value_parser!(u64).range(1..))]
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        deserialize_with = "at_least_one",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub block_cache_mib: Option<u64>,
     /// The most the node database's memtables hold, every group's together, before they
     /// flush, in MiB [default: 256]. `calimero_db_memtable_bytes` shows their use.
     #[arg(long, env = "MEROD_WRITE_BUFFER_MIB", value_parser = clap::value_parser!(u64).range(1..))]
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        deserialize_with = "at_least_one",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub write_buffer_mib: Option<u64>,
     /// The most the node database's write-ahead log takes on disk before the memtables it
     /// covers flush, in MiB [default: 256]. `calimero_db_wal_bytes` shows its use.
     #[arg(long, env = "MEROD_MAX_WAL_MIB", value_parser = clap::value_parser!(u64).range(1..))]
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        deserialize_with = "at_least_one",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub max_wal_mib: Option<u64>,
     /// Accounts this node creates per minute [default: 30], a minute's worth at once; past
     /// it a sign-up is refused `429 RATE_LIMITED` with `Retry-After`. Account creation is a
@@ -633,6 +654,8 @@ fn is_ip(host: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use clap::Parser;
+
     use super::*;
 
     /// Left out, the snapshot schedule is the log's default (size-aware); a
@@ -666,6 +689,59 @@ mod tests {
         assert_eq!(set.block_cache_bytes, 64 * 1024 * 1024);
         assert_eq!(set.write_buffer_bytes, 32 * 1024 * 1024);
         assert_eq!(set.max_wal_bytes, 16 * 1024 * 1024);
+    }
+
+    #[derive(clap::Parser)]
+    struct Flags {
+        #[command(flatten)]
+        node: NodeArgs,
+    }
+
+    const AT_LEAST_ONE: [&str; 4] = [
+        "snapshot-every",
+        "block-cache-mib",
+        "write-buffer-mib",
+        "max-wal-mib",
+    ];
+
+    /// RocksDB and Raft read a 0 as something else than "none": the log's cap as "choose one".
+    #[test]
+    fn a_zero_is_refused_from_the_flag_and_from_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = path(dir.path());
+        for name in AT_LEAST_ONE {
+            let given = |n: u32| Flags::try_parse_from(["merod", &format!("--{name}={n}")]);
+            assert!(given(1).is_ok(), "{name}");
+            assert!(given(0).is_err(), "--{name}=0 is refused");
+
+            let stored = |n: u32| {
+                std::fs::write(&file, format!("{name} = {n}\n")).unwrap();
+                read(&file)
+            };
+            assert!(stored(1).is_ok(), "{name}");
+            let e = stored(0).expect_err(name).to_string();
+            assert!(e.contains(name) && e.contains("at least 1"), "{e}");
+        }
+    }
+
+    #[test]
+    fn the_files_sizes_survive_the_merge_with_the_flags() {
+        let text: String = AT_LEAST_ONE.map(|name| format!("{name} = 7\n")).concat();
+        let file: NodeArgs = toml::from_str(&text).unwrap();
+        let of = |a: &NodeArgs| {
+            [
+                a.snapshot_every,
+                a.block_cache_mib,
+                a.write_buffer_mib,
+                a.max_wal_mib,
+            ]
+        };
+        assert_eq!(of(&NodeArgs::default().over(file.clone())), [Some(7); 4]);
+        let given = Flags::try_parse_from(["merod", "--max-wal-mib=9"]).unwrap();
+        assert_eq!(
+            of(&given.node.over(file)),
+            [Some(7), Some(7), Some(7), Some(9)]
+        );
     }
 
     #[test]
