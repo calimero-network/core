@@ -325,13 +325,27 @@ take a group no node reports as not backed up.
 
 **The bytes of an app's files** are kept beside its backups, one file per segment:
 `{dir}/{app}/segments/{name}` (`backup::keep_segment`). The state names a file's
-segments; the pass, once every group is backed up, copies the ones the newest backup
-lists and the directory lacks, sealed under a key derived from the app's file key and
+segments; the pass, once every group is backed up, copies the ones the directory lacks,
+sealed under a key derived from the app's file key and
 the segment's hash, for at most `SEGMENT_COPY_PER_PASS` (20 seconds), each app in turn.
 The name is a MAC of the segment's hash under the app's file key, so it does not tell
 that an app holds a known file; the sizes and how many there are show. A segment the
 newest backup no longer lists stays until every backup written before that one is gone
 from the directory (`.unlisted` notes since when).
+
+A segment waits from the first backup that lists it until it is copied, over restarts too
+(`.waiting`, sealed), also once the app deleted the file or another node backs the app up.
+One the node lacks is asked of the app's other replicas in the same pass, which serve it
+while the app lists it. Meanwhile the node's own clean-up leaves it
+(`Node::held_for_backups`), for at most 7 days after that backup (`BACKUP_HOLD_SECS`) and
+only while at least 15 % of the data disk is free (`LOW_DISK_PERCENT`), so a backup
+directory that takes no more files does not fill the disk. Watch
+`calimero_backup_segments_waiting`, which falls to 0 once everything is copied,
+`calimero_backup_segments_held` (kept for a backup alone, at the last sweep) and
+`calimero_backup_segments_lost_total`: gone before they were copied. The backups that list
+such a segment are then marked as not complete (in `.waiting`). A restore of one is refused
+before anything changes (`409 RECOVERY_SEGMENTS_MISSING`), and the answer names the next
+complete backup, else the last one before it (`completeBackup`).
 
 **What copies the directory elsewhere** may rely on this, without reading a file:
 

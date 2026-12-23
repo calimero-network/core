@@ -454,7 +454,7 @@ Code: `node/component/files.rs`.
 
 No blob path (`collect_blob`, the blob routes) deletes a `seg.` row, and there is no peer delete.
 Collecting a file's id releases its quota only.
-`Node::sweep_segments` (`node/segments.rs`, every `SWEEP_EVERY`, 10 min) deletes a segment no hosted app lists (`BlobTable::holds_segment`) and nothing pins (`Node::pin_segments`), when:
+`Node::sweep_segments` (`node/segments.rs`, every `SWEEP_EVERY`, 10 min) deletes a segment no hosted app lists (`BlobTable::holds_segment`), nothing pins (`Node::pin_segments`) and no backup waits to copy (`Node::held_for_backups`, [Backups](/protocol/operator/#backups)), when:
 
 - this node saw it listed at an earlier sweep, so its file was forgotten; or
 - it has been unlisted for `SEGMENT_GRACE` (24 h) since first seen.

@@ -2918,6 +2918,17 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
         "File segments the apps hosted here list that this node did not hold at its last completed repair pass (not updated when a pass ends early).",
         node.segments_missing.load(Ordering::Relaxed),
     );
+    let [waiting, held, lost] = node.backup_files.counts();
+    gauge(
+        "calimero_backup_segments_waiting",
+        "File segments backups in the backup directory list that are not copied there yet.",
+        waiting,
+    );
+    gauge(
+        "calimero_backup_segments_held",
+        "File segments no app lists any more that this node keeps only until a backup copied them, at its last sweep.",
+        held,
+    );
     gauge(
         "calimero_event_streams",
         "Event and presence streams open on this node.",
@@ -2964,6 +2975,10 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
             "calimero_read_lease_blocked{{peer=\"{peer}\",reason=\"{reason}\"}} 1"
         );
     }
+    let _r = writeln!(
+        out,
+        "# HELP calimero_backup_segments_lost_total File segments of deleted files that were gone before a backup listing them had them: that backup does not restore whole.\n# TYPE calimero_backup_segments_lost_total counter\ncalimero_backup_segments_lost_total {lost}"
+    );
     let _r = writeln!(
         out,
         "# HELP calimero_build_conflicts_total Entries this node appended that applied as conflicts and ran again.\n# TYPE calimero_build_conflicts_total counter\ncalimero_build_conflicts_total {}",

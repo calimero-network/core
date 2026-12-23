@@ -179,14 +179,24 @@ struct Opened {
 }
 
 impl CheckedGroup {
-    /// The newest backup's segments, once it opened.
-    pub(crate) fn segments(&self) -> Option<&[String]> {
-        self.opened.as_ref().map(|o| o.segments.as_slice())
+    /// The newest backup's segments and when it was written, once it opened.
+    pub(crate) fn segments(&self) -> Option<(&[String], u64)> {
+        let opened = self.opened.as_ref()?;
+        Some((&opened.segments, self.found.written_at?))
     }
 
-    /// Not good after all: some of the newest backup's segments are not in the directory.
-    pub(crate) fn lacks_files(&mut self) {
-        if self.found.good {
+    /// When the oldest backup of the subject was written, if every one says.
+    pub(crate) fn oldest(&self) -> Option<u64> {
+        self.oldest
+    }
+
+    /// Not good after all if some of the newest backup's segments are among those `waiting` to be
+    /// copied.
+    pub(crate) fn lacks_files(&mut self, waiting: &Waiting) {
+        let lacks = |(segments, _): (&[String], u64)| {
+            segments.iter().any(|h| waiting.segments.contains_key(h))
+        };
+        if self.found.good && self.segments().is_some_and(lacks) {
             self.found.good = false;
             self.found.reason = Some(reason::FILES.to_owned());
         }
@@ -199,7 +209,7 @@ impl CheckedGroup {
         subject: &str,
         file_key: &[u8; 32],
     ) -> eyre::Result<()> {
-        let (Some(segments), Some(newest)) = (self.segments(), self.found.written_at) else {
+        let Some((segments, newest)) = self.segments() else {
             return Ok(());
         };
         let listed = segments.iter().map(|h| segment_name(file_key, h)).collect();
@@ -316,8 +326,35 @@ pub const SEGMENTS: &str = "segments";
 /// The segments no longer in the newest backup, each with when that backup was written.
 const UNLISTED: &str = ".unlisted";
 
-/// A kept list of [`UNLISTED`] segments is never larger.
-const MAX_UNLISTED_BYTES: u64 = 64 * 1024 * 1024;
+/// The segments a backup lists and [`SEGMENTS`] lacks ([`Waiting`]), sealed: it names their hashes.
+const WAITING: &str = ".waiting";
+
+/// When the first and the last backup that list a segment were written.
+pub(crate) type Span = (u64, u64);
+
+/// The backups of an app that are not complete: a segment they list is not copied.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Waiting {
+    /// The segments not copied yet, by hash.
+    pub(crate) segments: BTreeMap<String, Span>,
+    /// For segments that were gone before they were copied.
+    pub(crate) lost: BTreeSet<Span>,
+}
+
+impl Waiting {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.segments.is_empty() && self.lost.is_empty()
+    }
+
+    /// Whether the backup written at `written_at` is not complete.
+    fn marks(&self, written_at: u64) -> bool {
+        (self.segments.values().chain(&self.lost))
+            .any(|(first, last)| (*first..=*last).contains(&written_at))
+    }
+}
+
+/// A kept list of [`UNLISTED`] or [`WAITING`] segments is never larger.
+const MAX_NOTE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// A kept segment file is never larger: a segment, sealed.
 const MAX_SEGMENT_FILE_BYTES: u64 = crate::files::SEGMENT_BYTES as u64
@@ -522,7 +559,7 @@ fn prune_segments(
     oldest: Option<u64>,
 ) -> eyre::Result<()> {
     let noted = at.join(UNLISTED);
-    let before: BTreeMap<String, u64> = read_at_most(&noted, MAX_UNLISTED_BYTES)
+    let before: BTreeMap<String, u64> = read_at_most(&noted, MAX_NOTE_BYTES)
         .ok()
         .flatten()
         .and_then(|b| serde_json::from_slice(&b).ok())
@@ -543,6 +580,83 @@ fn prune_segments(
         put_file(at, UNLISTED, &serde_json::to_vec(&now)?)?;
     }
     Ok(())
+}
+
+fn waiting_sealer(cluster_key: &[u8; 32]) -> Sealer {
+    Sealer::new(&tag(cluster_key, "calimero.backup.waiting.v1"))
+}
+
+/// Keep the segments that wait to be copied for `app_id` in `dir`, over a restart of the node.
+pub(crate) fn note_waiting(
+    dir: &Path,
+    cluster_key: &[u8; 32],
+    app_id: &str,
+    waiting: &Waiting,
+) -> eyre::Result<()> {
+    let at = dir.join(app_id).join(SEGMENTS);
+    if waiting.is_empty() {
+        return match std::fs::remove_file(at.join(WAITING)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        };
+    }
+    std::fs::create_dir_all(&at)?;
+    let sealed =
+        waiting_sealer(cluster_key).seal(app_id.as_bytes(), &serde_json::to_vec(waiting)?)?;
+    put_file(&at, WAITING, &sealed)
+}
+
+/// What [`note_waiting`] kept for `app_id` in `dir`.
+pub(crate) fn waiting_of(dir: &Path, cluster_key: &[u8; 32], app_id: &str) -> Option<Waiting> {
+    let path = dir.join(app_id).join(SEGMENTS).join(WAITING);
+    let kept = read_at_most(&path, MAX_NOTE_BYTES).ok()?;
+    let opened = kept
+        .and_then(|sealed| {
+            let sealer = waiting_sealer(cluster_key);
+            sealer.open(app_id.as_bytes(), &sealed).ok()
+        })
+        .and_then(|plain| serde_json::from_slice(&plain).ok());
+    if opened.is_none() {
+        warn!(app = %app_id, "the list of file bytes that wait for a backup does not open; those only an older backup lists may be missing from it");
+    }
+    opened
+}
+
+/// [`waiting_of`] every app with one in `dir`.
+pub(crate) fn all_waiting(dir: &Path, cluster_key: &[u8; 32]) -> BTreeMap<String, Waiting> {
+    names(dir)
+        .filter_map(|app| waiting_of(dir, cluster_key, &app).map(|w| (app, w)))
+        .collect()
+}
+
+/// The backups of `app_id` in `dir` a restore refused for `refused` may take instead, the best
+/// first: the next ones written after it, then the ones before it. Those [`Waiting`] marks as not
+/// complete are left out; the caller still checks the one it names.
+pub(crate) fn instead_of(
+    dir: &Path,
+    cluster_key: &[u8; 32],
+    app_id: &str,
+    refused: &Found,
+) -> Vec<String> {
+    let at = dir.join(app_id);
+    let marked = waiting_of(dir, cluster_key, app_id).unwrap_or_default();
+    let mut good: Vec<(u64, u64, String)> = (backup_names(&at).unwrap_or_default().into_iter())
+        .filter(|name| parse_name(name).is_some_and(|(_, group, _)| group == refused.group))
+        .filter_map(|name| {
+            let m = read_manifest(&at, cluster_key, app_id, &name).ok()??;
+            Some((m.written_at, m.index, name))
+        })
+        .collect();
+    good.sort();
+    let Some(here) = good.iter().position(|(.., name)| *name == refused.name) else {
+        return Vec::new();
+    };
+    let newer = good.iter().skip(here + 1);
+    newer
+        .chain(good.iter().take(here).rev())
+        .filter(|(written_at, ..)| !marked.marks(*written_at))
+        .map(|(.., name)| name.clone())
+        .collect()
 }
 
 /// The names in `dir`, none when it is not there.
@@ -1567,6 +1681,26 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_restore_is_offered_the_next_backup_not_marked_then_the_last_before_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = [7; 32];
+        let add = |at: u64, group| add_backup(dir.path(), "app", at, group, at * 10);
+        let names: Vec<String> = (1..=6).map(|at| add(at, 3)).collect();
+        let _other_group = add(7, 4);
+        let waiting = Waiting {
+            segments: [("late".to_owned(), (30, 30))].into(),
+            lost: [(40, 50)].into(),
+        };
+        note_waiting(dir.path(), &key, "app", &waiting).unwrap();
+        assert_eq!(waiting_of(dir.path(), &key, "app"), Some(waiting));
+        let refused = find(dir.path(), &key, "app", &names[3]).unwrap();
+        let offered = instead_of(dir.path(), &key, "app", &refused);
+        assert_eq!(offered, [&names[5], &names[1], &names[0]]);
+        note_waiting(dir.path(), &key, "app", &Waiting::default()).unwrap();
+        assert_eq!(all_waiting(dir.path(), &key), BTreeMap::new());
+    }
+
+    #[test]
     fn the_newest_backup_is_taken_only_where_index_and_time_agree() {
         let dir = tempfile::tempdir().unwrap();
         let at = dir.path().join("app");
@@ -1711,6 +1845,7 @@ mod tests {
         std::thread::sleep(SETTLED + Duration::from_millis(1100));
         let check = |s: &&str| {
             let covered = Covered {
+                app: true,
                 subject: (*s).to_owned(),
                 group: 3,
                 index: Some(9),

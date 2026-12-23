@@ -209,7 +209,13 @@ backup --all` backs up every group the node holds, leader or not.
   as on the survivors of a lost majority), `unreadable` for moving the damaged file away, and
   `unclear` for moving older backups away. `files` means some bytes of the app's
   files are not in the directory yet: a pass copies them for 20 seconds at most, so
-  an app with many takes several passes. It reads the node's own directory, not
+  an app with many takes several passes. The metric
+  `calimero_backup_segments_waiting` counts what is still to be copied, for older
+  backups too: one that does not fall means the directory takes no files. The node keeps
+  the bytes of a deleted file for a backup that waits for them, for 7 days at most and
+  only while 15 % of its data disk is free; after that
+  `calimero_backup_segments_lost_total` rises, and a restore of a backup that lists them is refused and names the nearest
+  complete one. It reads the node's own directory, not
   where you copied it, and does not read again the file contents in `segments/` or
   the code in `code/` it wrote before. It tells of the last pass only: after `ops backup
   --all` on a survivor, read that command's answer, or the status within a minute, before the
@@ -289,7 +295,8 @@ If a move of the app is unfinished (`moving` in `meroctl ops placement`), [end i
 4. The node puts every segment the backup's files list in its own store, from
    `segments/` beside the backup, else from the nodes hosting the app now, so any node that holds the backup can
    take the restore, a replica of the app or not (`409
-   RECOVERY_SEGMENTS_MISSING`, before anything changes, while one is in neither).
+   RECOVERY_SEGMENTS_MISSING`, before anything changes, while one is in neither: the
+   answer names the nearest complete backup, if there is one).
 
 5. The app moves to a new group: the node seeds it from the backup alone,
    then adds the app's other replicas, which copy the restored state, and
@@ -350,7 +357,8 @@ cluster (the cluster identity and every app's keys derive from K_c).
    per app. Where nodes were lost, add what `ops backup --all` writes on the survivors.
    Then copy what you want to found from into a fresh directory, `/backups` below: all of
    `cluster-key/` and `code/`, and for each group one `.snap` file, the newest you want,
-   with its `.snap.manifest`. One file per group leaves no doubt about which is taken, and
+   with its `.snap.manifest`, and for each app its whole `segments/` (the nodes' files of one
+   name are the same). One file per group leaves no doubt about which is taken, and
    leaves out backups from before the cluster was last founded again. Do not found from one
    node's directory: it holds only the groups that node backed up, and an organization's file
    there may be old or missing, which nothing refuses. That organization's pending invites and

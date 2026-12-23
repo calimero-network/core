@@ -367,11 +367,13 @@ async fn the_files_of_an_app_come_back_with_no_node_of_the_old_cluster() {
         .collect();
     assert_eq!(kept.len(), 1, "{kept:?}");
 
-    // Neither in the directory nor on the node: the backup is not good until the bytes are back.
+    // Neither in the directory nor on any node: the backup is not good until the bytes are back.
     std::fs::remove_file(&kept[0]).unwrap();
     let hash = sha256_hex(&file_bytes());
     let bytes = leader.engine.get_segment(&hash).unwrap().unwrap();
-    leader.engine.delete_segment(&hash).unwrap();
+    for n in w.c.nodes.iter().flatten() {
+        n.node.engine.delete_segment(&hash).unwrap();
+    }
     let backup = backup_of_app().await;
     assert_eq!(
         (&backup["good"], &backup["reason"]),

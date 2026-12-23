@@ -1,0 +1,355 @@
+//! The bytes of apps' files in the backup directory
+//! ([operator](https://github.com/calimero-network/core/blob/master/docs/src/content/docs/protocol/operator.mdx#backups)).
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use tracing::warn;
+
+use super::segments::{to_fetch, want, REPAIR_PER_PASS};
+use super::{off_workers, Node};
+use crate::backup::{self, Checked, Found, Span, Waiting};
+use crate::types::now_secs;
+
+/// How long one backup pass copies the bytes of apps' files into `--backup-dir`.
+pub const SEGMENT_COPY_PER_PASS: Duration = Duration::from_secs(20);
+/// How long after a backup its files' bytes are held for it in the node's store.
+pub(crate) const BACKUP_HOLD_SECS: u64 = 7 * 86_400;
+/// How many backups a refused restore reads to name one that is complete.
+const MAX_OFFERS: usize = 3;
+/// With less than this share of the disk free, nothing is held for a backup.
+const LOW_DISK_PERCENT: u64 = 15;
+
+/// What backups list and the directory lacks, and what became of it.
+#[derive(Default)]
+pub(crate) struct BackupFiles {
+    /// By app; `None` until the first pass read what the last run of this node left.
+    waiting: Mutex<Option<BTreeMap<String, Waiting>>>,
+    /// The segments the last sweep left only for a backup.
+    pub(super) held: AtomicU64,
+    lost: AtomicU64,
+}
+
+impl BackupFiles {
+    fn waiting(&self) -> MutexGuard<'_, Option<BTreeMap<String, Waiting>>> {
+        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The segments that wait to be copied, those held for it, and those given up since the start.
+    pub(crate) fn counts(&self) -> [u64; 3] {
+        let waiting = self.waiting();
+        let waits = waiting
+            .iter()
+            .flatten()
+            .map(|(_, w)| w.segments.len())
+            .sum::<usize>();
+        [
+            waits as u64,
+            self.held.load(Ordering::Relaxed),
+            self.lost.load(Ordering::Relaxed),
+        ]
+    }
+
+    /// Whether a backup waits to copy `hash`, for less than [`BACKUP_HOLD_SECS`].
+    pub(super) fn waits_for(&self, hash: &str) -> bool {
+        let now = now_secs();
+        (self.waiting().iter().flatten())
+            .any(|(_, w)| w.segments.get(hash).is_some_and(|s| is_held(*s, now)))
+    }
+
+    /// Every segment [`Self::waits_for`] answers for.
+    fn all_held(&self) -> HashSet<String> {
+        let now = now_secs();
+        (self.waiting().iter().flatten())
+            .flat_map(|(_, w)| w.segments.iter())
+            .filter(|(_, span)| is_held(**span, now))
+            .map(|(hash, _)| hash.clone())
+            .collect()
+    }
+}
+
+fn is_held((first, _): Span, now: u64) -> bool {
+    now.saturating_sub(first) < BACKUP_HOLD_SECS
+}
+
+/// Marks the backups as not complete that list a segment that is not in the `newest` one and that
+/// `may_come` says no pass can copy any more. Answers how many segments those are.
+fn mark_lost(
+    waits: &mut Waiting,
+    newest: &HashSet<&String>,
+    may_come: impl Fn(&str, Span) -> bool,
+) -> usize {
+    let all = waits.segments.len();
+    waits.segments.retain(|hash, span| {
+        let kept = newest.contains(hash) || may_come(hash, *span);
+        if !kept {
+            let _new = waits.lost.insert(*span);
+        }
+        kept
+    });
+    all - waits.segments.len()
+}
+
+/// Whether the disk `at` is on has less than [`LOW_DISK_PERCENT`] free; `false` when it does not say.
+fn disk_is_low(at: &Path) -> bool {
+    #[cfg(feature = "testing")]
+    if let Some(low) = crate::testing::disk_low(at) {
+        return low;
+    }
+    free_percent(at).is_some_and(|free| free < LOW_DISK_PERCENT)
+}
+
+fn free_percent(at: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let path = std::ffi::CString::new(at.as_os_str().as_bytes()).ok()?;
+    // SAFETY: `statvfs` is plain numbers, for which all zeroes is a value.
+    let mut found: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `path` ends in NUL and `found` is a valid place for the answer, both for the call.
+    if unsafe { libc::statvfs(path.as_ptr(), &raw mut found) } != 0 {
+        return None;
+    }
+    (u64::from(found.f_bavail) * 100).checked_div(u64::from(found.f_blocks))
+}
+
+impl Node {
+    /// What the sweep must leave for a backup now: nothing while the disk is low, so a backup
+    /// directory that takes no more files does not fill it.
+    pub(super) fn held_for_backups(&self) -> HashSet<String> {
+        let held = self.backup_files.all_held();
+        if !held.is_empty() && disk_is_low(&self.config.data_dir) {
+            warn!(
+                segments = held.len(),
+                "the disk is low: file bytes that wait for a backup are not held back from deletion"
+            );
+            return HashSet::new();
+        }
+        held
+    }
+
+    /// Keep in `dir` the bytes of the files each app's backups list, for at most
+    /// [`SEGMENT_COPY_PER_PASS`]: an app with many waits over several passes, and each app in
+    /// turn gets one segment. One this node lacks is asked of the app's other replicas. A segment
+    /// waits until it is copied, also once the app deleted its file or this node no longer backs
+    /// the app up. Then drop what no backup lists. Answers the apps it failed for.
+    pub(super) async fn keep_backup_segments(
+        &self,
+        dir: &Path,
+        checked: &mut Checked,
+    ) -> Vec<(String, eyre::Report)> {
+        let until = tokio::time::Instant::now() + SEGMENT_COPY_PER_PASS;
+        let known = self.backup_files.waiting().clone();
+        let before =
+            known.unwrap_or_else(|| off_workers(|| backup::all_waiting(dir, &self.cluster_key)));
+        let mut waiting = before.clone();
+        for (app, group) in &checked.groups {
+            if let Some((segments, written_at)) = group.segments() {
+                let waits = waiting.entry(app.clone()).or_default();
+                for hash in segments {
+                    let span = waits.segments.entry(hash.clone());
+                    span.or_insert((written_at, written_at)).1 = written_at;
+                }
+            }
+        }
+        for (app, waits) in &mut waiting {
+            let key = backup::file_key(&self.cluster_key, app);
+            let kept = off_workers(|| backup::kept_segments(dir, app));
+            let is_kept = |hash: &str| kept.contains(&backup::segment_name(&key, hash));
+            waits.segments.retain(|hash, _| !is_kept(hash));
+            if let Some(oldest) = checked.groups.get(app).and_then(|g| g.oldest()) {
+                waits.lost.retain(|(_, last)| *last >= oldest);
+            }
+        }
+        waiting.retain(|_, waits| !waits.is_empty());
+        // Before the copying, which takes a while: a sweep meanwhile must leave them.
+        *self.backup_files.waiting() = Some(waiting.clone());
+
+        self.fetch_waiting(&waiting, until).await;
+        let mut failed = self.copy_waiting(dir, &mut waiting, until);
+        self.mark_lost(checked, &mut waiting);
+        for (app, group) in &mut checked.groups {
+            if let Some(waits) = waiting.get(app) {
+                group.lacks_files(waits);
+            }
+            let key = backup::file_key(&self.cluster_key, app);
+            if let Err(e) = off_workers(|| group.prune_segments(dir, app, &key)) {
+                failed.push((app.clone(), e));
+            }
+        }
+        let none = Waiting::default();
+        for app in before.keys().chain(waiting.keys()).collect::<HashSet<_>>() {
+            let now = waiting.get(app).unwrap_or(&none);
+            if before.get(app).unwrap_or(&none) == now {
+                continue;
+            }
+            if let Err(e) = off_workers(|| backup::note_waiting(dir, &self.cluster_key, app, now)) {
+                failed.push((app.clone(), e));
+            }
+        }
+        *self.backup_files.waiting() = Some(waiting);
+        failed
+    }
+
+    /// The backup of `app_id` to restore instead of `refused`, whose file bytes are not all to be
+    /// had: the next complete one after it, else the last before it. `None`: none of the
+    /// [`MAX_OFFERS`] tried is complete.
+    pub(super) fn complete_instead(&self, app_id: &str, refused: &Found) -> Option<String> {
+        let app_dir = refused.path.parent()?;
+        let dir = app_dir.parent()?;
+        let key = backup::file_key(&self.cluster_key, app_id);
+        off_workers(|| {
+            let kept = backup::kept_segments(dir, app_id);
+            let here = |hash: &String| {
+                kept.contains(&backup::segment_name(&key, hash))
+                    || self.engine.has_segment(hash).unwrap_or(false)
+            };
+            let complete = |name: &String| {
+                backup::find(dir, &self.cluster_key, app_id, name)
+                    .map_err(eyre::Report::msg)
+                    .and_then(|f| {
+                        let (group, id) = (f.group, &f.snapshot_id);
+                        backup::listed_segments(&self.cluster_key, group, id, &f.path, true)
+                    })
+                    .is_ok_and(|(segments, _)| segments.iter().all(here))
+            };
+            backup::instead_of(dir, &self.cluster_key, app_id, refused)
+                .into_iter()
+                .take(MAX_OFFERS)
+                .find(complete)
+        })
+    }
+
+    /// Fetch some of the `waiting` segments this node lacks from the other replicas of their app.
+    async fn fetch_waiting(
+        &self,
+        waiting: &BTreeMap<String, Waiting>,
+        until: tokio::time::Instant,
+    ) {
+        let mut wanted = HashMap::new();
+        for (app, waits) in waiting {
+            let lacks = |h: &&String| off_workers(|| !self.engine.has_segment(h).unwrap_or(false));
+            let absent: HashSet<String> = waits.segments.keys().filter(lacks).cloned().collect();
+            if absent.is_empty() {
+                continue;
+            }
+            let record = self.sys(|s| s.apps.records.get(app).cloned());
+            let peers = record.map_or_else(Vec::new, |r| self.other_replicas(&r));
+            want(&mut wanted, absent, &peers);
+        }
+        for (hash, peers) in to_fetch(wanted, REPAIR_PER_PASS) {
+            let fetched = tokio::time::timeout_at(until, self.segment_from(&hash, &peers)).await;
+            if fetched.is_err() {
+                return;
+            }
+        }
+    }
+
+    /// Copy `waiting` segments this node holds into `dir`, taking each that is there off the list.
+    fn copy_waiting(
+        &self,
+        dir: &Path,
+        waiting: &mut BTreeMap<String, Waiting>,
+        until: tokio::time::Instant,
+    ) -> Vec<(String, eyre::Report)> {
+        let mut failed = Vec::new();
+        let mut queues: Vec<(String, [u8; 32], Vec<String>)> = (waiting.iter())
+            .map(|(app, waits)| {
+                let key = backup::file_key(&self.cluster_key, app);
+                (app.clone(), key, waits.segments.keys().cloned().collect())
+            })
+            .collect();
+        while !queues.is_empty() {
+            queues.retain_mut(|(app, key, hashes)| {
+                let Some(hash) = hashes.pop() else {
+                    return false;
+                };
+                if tokio::time::Instant::now() >= until {
+                    return false;
+                }
+                let Some(bytes) = self.local_segment(&hash) else {
+                    return true;
+                };
+                match off_workers(|| backup::keep_segment(dir, app, key, &hash, &bytes)) {
+                    Ok(()) => {
+                        let _since = waiting.get_mut(app).and_then(|w| w.segments.remove(&hash));
+                    }
+                    Err(e) => {
+                        warn!(app = %app, "the bytes of an app's files were not backed up; the backup goes on");
+                        failed.push((app.clone(), e));
+                        return false;
+                    }
+                }
+                true
+            });
+        }
+        waiting.retain(|_, waits| !waits.is_empty());
+        failed
+    }
+
+    /// [`mark_lost`] in every app, counted and logged. A segment not here is lost once the app no
+    /// longer lists it, as no replica then serves it, or once it is past the time to hold.
+    fn mark_lost(&self, checked: &Checked, waiting: &mut BTreeMap<String, Waiting>) {
+        let now = now_secs();
+        for (app, waits) in waiting.iter_mut() {
+            let newest: HashSet<&String> = (checked.groups.get(app))
+                .and_then(|g| g.segments())
+                .map_or_else(HashSet::new, |(segments, _)| segments.iter().collect());
+            let hosted = self.hosted(app).is_some();
+            let lost = mark_lost(waits, &newest, |hash, span| {
+                off_workers(|| self.engine.has_segment(hash).unwrap_or(true))
+                    || if hosted {
+                        self.holds_segment(hash)
+                    } else {
+                        is_held(span, now)
+                    }
+            });
+            if lost > 0 {
+                warn!(app = %app, segments = lost, "bytes of deleted files are gone before the backups that list them had them: those are marked as not complete");
+                let _before = self
+                    .backup_files
+                    .lost
+                    .fetch_add(lost as u64, Ordering::Relaxed);
+            }
+        }
+        waiting.retain(|_, waits| !waits.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_segment_is_held_for_seven_days_after_its_backup() {
+        assert!(is_held((1_000, 2_000), 1_000));
+        assert!(is_held((1_000, 2_000), 1_000 + BACKUP_HOLD_SECS - 1));
+        assert!(!is_held((1_000, 2_000), 1_000 + BACKUP_HOLD_SECS));
+    }
+
+    #[test]
+    fn a_lost_segment_marks_the_backups_that_list_it() {
+        let segments = ["listed", "coming", "gone"].map(|h| (h.to_owned(), (10, 20)));
+        let mut waits = Waiting {
+            segments: segments.into(),
+            ..Waiting::default()
+        };
+        let listed = "listed".to_owned();
+        let lost = mark_lost(&mut waits, &[&listed].into(), |h, _| h == "coming");
+        assert_eq!(lost, 1);
+        assert_eq!(waits.lost, [(10, 20)].into());
+        assert_eq!(
+            waits.segments.into_keys().collect::<Vec<_>>(),
+            ["coming", "listed"]
+        );
+    }
+
+    #[test]
+    fn a_disk_says_how_much_of_it_is_free() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(free_percent(dir.path()).is_some_and(|p| p <= 100));
+        assert_eq!(free_percent(&dir.path().join("none")), None);
+    }
+}

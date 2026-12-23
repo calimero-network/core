@@ -19,7 +19,7 @@ pub const SEGMENT_GRACE: Duration = Duration::from_secs(24 * 60 * 60);
 pub const SWEEP_EVERY: Duration = Duration::from_secs(10 * 60);
 
 /// Segments fetched at most per repair pass, one at a time: a pass moves at most 256 MiB.
-const REPAIR_PER_PASS: usize = 16;
+pub(super) const REPAIR_PER_PASS: usize = 16;
 
 /// How long a peer has to give a segment an entry just listed.
 const LISTED_WAIT: Duration = Duration::from_secs(5);
@@ -63,7 +63,11 @@ fn missing(listed: Vec<String>, stored: &HashSet<String>) -> HashSet<String> {
 }
 
 /// Adds `hashes` to `wanted`, with each of `peers` not yet there to ask for them.
-fn want(wanted: &mut HashMap<String, Vec<String>>, hashes: HashSet<String>, peers: &[String]) {
+pub(super) fn want(
+    wanted: &mut HashMap<String, Vec<String>>,
+    hashes: HashSet<String>,
+    peers: &[String],
+) {
     for hash in hashes {
         let asked = wanted.entry(hash).or_default();
         for peer in peers {
@@ -75,7 +79,10 @@ fn want(wanted: &mut HashMap<String, Vec<String>>, hashes: HashSet<String>, peer
 }
 
 /// Up to `max` of `wanted` that have a peer to ask: one with none cannot be fetched.
-fn to_fetch(wanted: HashMap<String, Vec<String>>, max: usize) -> Vec<(String, Vec<String>)> {
+pub(super) fn to_fetch(
+    wanted: HashMap<String, Vec<String>>,
+    max: usize,
+) -> Vec<(String, Vec<String>)> {
     (wanted.into_iter())
         .filter(|(_, peers)| !peers.is_empty())
         .take(max)
@@ -270,7 +277,7 @@ impl Node {
 
     /// Deletes the stored segments no app hosted here lists and nothing pins, once unlisted for
     /// [`SEGMENT_GRACE`] since first seen so (the earliest `now` a sweep saw it unlisted at); a pin
-    /// restarts that time.
+    /// restarts that time, as a backup that waits to copy the segment does.
     pub fn sweep_segments_at(&self, now: Instant) {
         let stored = match self.engine.list_segments() {
             Ok(stored) => stored,
@@ -287,6 +294,8 @@ impl Node {
             .segment_sweep
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let backups = self.held_for_backups();
+        let mut held = 0_u64;
         let present: HashSet<&String> = stored.iter().collect();
         seen.unreferenced.retain(|h, _| present.contains(h));
         for hash in &stored {
@@ -294,6 +303,11 @@ impl Node {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .contains_key(hash);
             if pinned || self.holds_segment(hash) {
+                let _gone = seen.unreferenced.remove(hash);
+                continue;
+            }
+            if backups.contains(hash) {
+                held += 1;
                 let _gone = seen.unreferenced.remove(hash);
                 continue;
             }
@@ -315,6 +329,7 @@ impl Node {
                 Err(e) => warn!(segment = %hash, error = %e, "segment not deleted"),
             }
         }
+        self.backup_files.held.store(held, Ordering::Relaxed);
     }
 }
 

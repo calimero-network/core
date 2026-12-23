@@ -559,6 +559,27 @@ pub fn slow_backup_files(dir: &std::path::Path, delay: Duration) {
     }
 }
 
+/// Data directories a test says are on a disk that is low, or is not.
+static LOW_DISKS: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
+
+/// Has the node of `data_dir` find its disk low, or not; not, unless a test said so.
+pub fn low_disk(data_dir: &std::path::Path, low: bool) {
+    if let Ok(mut s) = LOW_DISKS.lock() {
+        s.retain(|d| d != data_dir);
+        if low {
+            s.push(data_dir.to_owned());
+        }
+    }
+}
+
+/// What [`low_disk`] said of `data_dir`, never how full the machine that runs the tests is.
+pub(crate) fn disk_low(data_dir: &std::path::Path) -> Option<bool> {
+    LOW_DISKS
+        .lock()
+        .ok()
+        .map(|s| s.iter().any(|d| d == data_dir))
+}
+
 /// Let backup files into `dir` be written at the disk's speed again, a write
 /// held now included.
 pub fn heal_backup_files(dir: &std::path::Path) {

@@ -1109,12 +1109,13 @@ impl Node {
     }
 
     /// Deletes this node's copy of each of `hashes` that no file of an app hosted here lists,
-    /// nothing pins and only one write stored. A file is named by its content, so another
+    /// nothing pins, no backup waits to copy and only one write stored. A file is named by its content, so another
     /// writer's segment may not be listed yet: that one is left to the sweep.
     pub(crate) fn delete_unheld_segments<'h>(&self, hashes: impl IntoIterator<Item = &'h str>) {
         let unheld: Vec<&str> = hashes
             .into_iter()
             .filter(|hash| !self.segment_pinned(hash) && !self.holds_segment(hash))
+            .filter(|hash| !self.backup_files.waits_for(hash))
             .collect();
         // Every run ends here, most with no file: nothing to leave the async worker for.
         if unheld.is_empty() {

@@ -904,15 +904,21 @@ impl Node {
             }
         }
         if missing > 0 {
+            let instead = self.complete_instead(app_id, found);
+            let offer = instead.as_ref().map_or_else(
+                || "no complete backup was found near it in this directory".to_owned(),
+                |name| format!("the nearest complete backup is {name}"),
+            );
             return Err(ApiError::new(
                 409,
                 "RECOVERY_SEGMENTS_MISSING",
                 &format!(
                     "{missing} of the {} segment(s) of the backup's files are neither beside the \
-                     backup nor on a node that serves them: the restore could not hand them to the app's replicas",
+                     backup nor on a node that serves them, so nothing was changed; {offer}",
                     segments.len()
                 ),
-            ));
+            )
+            .with_details(serde_json::json!({ "completeBackup": instead })));
         }
         Ok(())
     }

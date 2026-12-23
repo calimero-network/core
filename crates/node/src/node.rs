@@ -27,6 +27,7 @@ use crate::types::{AppRecord, Caller, Executor as Kind, NodeRecord, NodeRole};
 use crate::usage::{Meter, Usage};
 
 mod auto_updates;
+mod backup_files;
 pub(crate) mod blob_guards;
 mod cluster_version;
 mod component;
@@ -41,6 +42,7 @@ pub(crate) mod recovery_disk;
 pub(crate) mod restore;
 mod restore_points;
 pub use auto_updates::{AUTO_UPDATE_EVERY, AUTO_UPDATE_RETRY_MAX_SECS, MAX_AUTO_UPDATES_PER_PASS};
+pub use backup_files::SEGMENT_COPY_PER_PASS;
 pub use restore_points::{
     MAX_RESTORE_POINTS_PER_APP, RESTORE_POINTS_DIR, RESTORE_POINT_SWEEP_EVERY,
 };
@@ -755,6 +757,7 @@ pub struct Node {
     pub(crate) backup_asked: tokio::sync::Mutex<()>,
     /// What this node's last backup pass found in `--backup-dir` (`GET /ops/status`).
     backups_checked: Mutex<Option<Arc<crate::backup::Checked>>>,
+    pub(crate) backup_files: backup_files::BackupFiles,
     /// Held while this node places a new tenant or session group and records it
     /// (`FoundGroup`), so the groups it founds in one reconcile each count the ones before
     /// in their load rather than all picking the same voters.
@@ -1194,8 +1197,6 @@ fn forwarded_view_error(e: eyre::Report) -> ApiError {
 
 /// How long a forwarded call or read waits for the leader before retrying.
 pub const FORWARD_TIMEOUT: Duration = Duration::from_secs(5);
-/// How long one backup pass copies the bytes of apps' files into `--backup-dir`.
-pub const SEGMENT_COPY_PER_PASS: Duration = Duration::from_secs(20);
 
 /// How long a node keeps a tenant group it is no longer meant to hold (`Node::meant_to_hold`)
 /// before it drops its copy: long enough that a move of the group's voters, or of an app's
@@ -1577,6 +1578,7 @@ impl Node {
             backing_up: tokio::sync::Mutex::new(()),
             backup_asked: tokio::sync::Mutex::new(()),
             backups_checked: Mutex::new(None),
+            backup_files: backup_files::BackupFiles::default(),
             placing: tokio::sync::Mutex::new(()),
             inflight,
             apps: RwLock::new(HashMap::new()),
@@ -7997,7 +7999,7 @@ impl Node {
             });
             let _none = checked.groups.insert(c.subject, newest);
         }
-        failed.extend(self.keep_backup_segments(&dir, &mut checked));
+        failed.extend(self.keep_backup_segments(&dir, &mut checked).await);
         checked.at = crate::types::now_secs();
         let (groups, good) = checked.counts();
         if good < groups {
@@ -8021,74 +8023,6 @@ impl Node {
             "backing up {first}{also}; {} other groups were backed up",
             report.backed_up.len()
         )))
-    }
-
-    /// Keep in `dir` the bytes of the files each app's newest backup lists, for at most
-    /// [`SEGMENT_COPY_PER_PASS`]: an app with many waits over several passes, and each app in
-    /// turn gets one segment. One this node does not hold yet comes with its next repair. Then
-    /// drop what no backup lists. Answers the apps it failed for.
-    fn keep_backup_segments(
-        &self,
-        dir: &std::path::Path,
-        checked: &mut crate::backup::Checked,
-    ) -> Vec<(String, eyre::Report)> {
-        let until = std::time::Instant::now() + SEGMENT_COPY_PER_PASS;
-        let mut failed = Vec::new();
-        let mut waiting = Vec::new();
-        for (app, group) in &checked.groups {
-            let Some(segments) = group.segments().filter(|s| !s.is_empty()) else {
-                continue;
-            };
-            let key = crate::backup::file_key(&self.cluster_key, app);
-            let kept = off_workers(|| crate::backup::kept_segments(dir, app));
-            let missing: Vec<String> = segments
-                .iter()
-                .filter(|h| !kept.contains(&crate::backup::segment_name(&key, h)))
-                .cloned()
-                .collect();
-            if !missing.is_empty() {
-                waiting.push((app.clone(), key, missing));
-            }
-        }
-        let mut lacking: BTreeSet<String> = BTreeSet::new();
-        while !waiting.is_empty() {
-            waiting.retain_mut(|(app, key, missing)| {
-                let Some(hash) = missing.pop() else {
-                    return false;
-                };
-                if std::time::Instant::now() >= until {
-                    let _new = lacking.insert(app.clone());
-                    return false;
-                }
-                let kept = off_workers(|| match self.engine.get_segment(&hash)? {
-                    Some(bytes) => {
-                        crate::backup::keep_segment(dir, app, key, &hash, &bytes).map(|()| true)
-                    }
-                    None => Ok(false),
-                });
-                match kept {
-                    Ok(true) => return true,
-                    Ok(false) => {}
-                    Err(e) => {
-                        warn!(app = %app, "the bytes of an app's files were not backed up; the backup goes on");
-                        failed.push((app.clone(), e));
-                        missing.clear();
-                    }
-                }
-                let _new = lacking.insert(app.clone());
-                true
-            });
-        }
-        for (app, group) in &mut checked.groups {
-            if lacking.contains(app) {
-                group.lacks_files();
-            }
-            let key = crate::backup::file_key(&self.cluster_key, app);
-            if let Err(e) = off_workers(|| group.prune_segments(dir, app, &key)) {
-                failed.push((app.clone(), e));
-            }
-        }
-        failed
     }
 
     /// Whether the Raft core of a group a backup listed is stopped here, so its snapshot stays
