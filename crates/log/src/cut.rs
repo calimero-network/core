@@ -20,6 +20,9 @@ const CUTS_PER_BUDGET: u64 = 8;
 /// A follower that answered within this many election timeouts holds the log; one that is down
 /// does not.
 const REACHABLE_ELECTIONS: u32 = 4;
+/// The entries kept behind the last snapshot while a size is being counted, as every release
+/// before the budget did.
+const UNCOUNTED_KEPT: u64 = 100;
 
 pub(crate) fn reachable_within(config: &openraft::Config) -> Duration {
     Duration::from_millis(config.election_timeout_max) * REACHABLE_ELECTIONS
@@ -125,6 +128,16 @@ pub(crate) fn decide(
         through: cut,
         snapshot: through > covered && log.after(covered) > budget,
         broken: hold.filter(|h| h.after < cut),
+    })
+}
+
+/// [`decide`] while a size is not known.
+pub(crate) fn decide_uncounted(purged: u64, covered: u64) -> Option<Cut> {
+    let through = covered.saturating_sub(UNCOUNTED_KEPT);
+    (through > purged).then_some(Cut {
+        through,
+        snapshot: false,
+        broken: None,
     })
 }
 
