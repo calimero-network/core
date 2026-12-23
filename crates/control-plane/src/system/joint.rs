@@ -435,7 +435,7 @@ fn withdraw(
 }
 
 /// The arguments of an owner's or admin's `__set_org_role`. One that names a joint account says
-/// so, so no entry can pass it off as an ordinary account and skip [`check_org_role`].
+/// so, so no entry can pass it off as an ordinary account and skip `check_org_role`.
 #[must_use]
 pub fn role_args(account: &str, role: OrgRole, joint: bool) -> Value {
     let mut args = json!({ "account": account, "role": role });
