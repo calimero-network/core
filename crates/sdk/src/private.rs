@@ -15,6 +15,8 @@ pub use serde_json;
 
 #[cfg(target_arch = "wasm32")]
 pub use crate::bindings;
+#[cfg(target_arch = "wasm32")]
+pub use wit_bindgen::rt::run_ctors_once;
 
 /// What a method is, as `#[app::logic]` declared it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

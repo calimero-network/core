@@ -52,6 +52,7 @@ harness = false
 testing = []
 
 [dev-dependencies]
+calimero-app-build = { workspace = true, features = ["at-build"] }
 calimero-app-host = { workspace = true, features = ["testing"] }
 calimero-app-engine-wasmtime = { path = ".", features = ["testing"] }
 criterion.workspace = true

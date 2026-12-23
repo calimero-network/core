@@ -2370,10 +2370,10 @@ impl Node {
 
     /// Record each system-family group's state size for `/metrics`
     /// (`calimero_system_state_bytes`, `calimero_system_family_state_bytes`): the bytes of
-    /// its latest snapshot here, which carries every row of its state
+    /// its rows here, as the log keeps them counted
     /// ([storage](https://calimero-network.github.io/core/protocol/storage/#the-system-groups-tables)).
-    /// A group with no snapshot yet is left as it was. Reads one record and one file's
-    /// metadata per group, off the async workers.
+    /// A group not counted yet is left as it was. Reads one record per group, off the
+    /// async workers.
     pub(crate) async fn note_system_state_sizes(&self) {
         let mut groups: Vec<(&'static str, String, calimero_log::GroupId)> =
             vec![("root", String::new(), self.system.id())];
@@ -2394,13 +2394,7 @@ impl Node {
         let engine = Arc::clone(&self.engine);
         let _noted = tokio::task::spawn_blocking(move || {
             for (family, group, id) in groups {
-                let size = engine
-                    .snapshot_file(id)
-                    .ok()
-                    .flatten()
-                    .and_then(|(_, _, path)| std::fs::metadata(path).ok())
-                    .map(|m| m.len());
-                if let Some(bytes) = size {
+                if let Ok(Some(bytes)) = engine.state_bytes(id) {
                     crate::metrics::system_state_bytes(
                         family,
                         group,

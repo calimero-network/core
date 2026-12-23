@@ -14,11 +14,14 @@
 //! Crate guide: [`crates/app-build/AGENTS.md`](https://github.com/calimero-network/core/blob/master/crates/app-build/AGENTS.md).
 
 pub mod abi_tools;
+mod at_build;
 mod cache;
 mod cargo;
 pub mod codegen;
 mod commons;
 mod component;
+#[cfg(feature = "at-build")]
+mod snapshot;
 pub mod uses;
 mod wasm;
 

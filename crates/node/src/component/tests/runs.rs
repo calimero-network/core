@@ -1169,6 +1169,7 @@ fn an_output_the_app_holds_is_that_file_and_one_listed_twice_is_refused() {
         opened: None,
         page_key: false,
         ring_events: false,
+        event_budget: None,
         via: None,
         outcome: Outcome {
             files: vec![out(1)],
@@ -1555,24 +1556,10 @@ fn a_result_method_starts_a_new_run_of_the_job_that_just_ended_in_a_full_app() {
     assert_eq!(w.state("r00"), RunState::Done);
 }
 
-/// Copies every row of `from`'s group state into a fresh one, as a snapshot install does.
+/// A fresh machine with every row of `from`'s.
 fn install_rows(from: &Rig) -> Rig {
     let mut to = Rig::new();
-    let mut rows = Vec::new();
-    from.engine
-        .group_state(5)
-        .scan(&[], |k, v| {
-            rows.push((k.to_vec(), v.to_vec()));
-            Ok(true)
-        })
-        .unwrap();
-    let state = to.engine.group_state(5);
-    let mut tx = StateTx::new(&state);
-    for (k, v) in rows {
-        tx.put(k, v);
-    }
-    tx.commit().unwrap();
-    calimero_log::Machine::restore(&mut to.machine, &[]).unwrap();
+    install_into(from, &mut to);
     to
 }
 

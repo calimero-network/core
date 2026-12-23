@@ -216,14 +216,16 @@ tests/engine/main.rs        the `engine` test binary, one module per area:
   fixture.rs                Fixture (replica engine + cache dir, prepare/call/view),
                             budgets, the compute engine and its host cores
   limits.rs  isolation.rs  prepare.rs  files.rs  wasi.rs  http.rs
-  cache.rs   compute.rs    host_fuel.rs
+  cache.rs   compute.rs    host_fuel.rs  at_build.rs
 tests/address_space.rs      its own binary: sets RLIMIT_AS for the whole process
 tests/compute_fixture.rs    the cluster tests' compute fixture's result method
 tests/guests/*              the guest crates (each its own [workspace])
+tests/sqlite_guest          SQLite opened by `#[app::at_build]`; its sqlite.rs is the recipe apps copy
 ```
 
 - Run one area: `cargo test -p calimero-app-engine-wasmtime --test engine cache::`.
 - Guests are built with `calimero_app_build::build_in_repo_cache`, so each compiles once and every test process reads the repository's component cache.
+- `tests/sqlite_guest` compiles C, so its test is ignored by default and it is not under `tests/guests`: `scripts/test-sqlite-guest.sh` fetches the wasi-sdk and runs it, as CI does.
 - The `testing` feature exposes `WasmtimeEngine::with_pool_size` (so a test can exhaust the pool) and `instantiate_only` (instantiating alone: its time and the fuel the component's start code spends), which `benches/run_phases.rs` uses to split the `instantiate` phase.
 - Guests worth knowing: `waits` (one WASI call that waits on the runtime per method), `earlier_minor` (built on its own copy of the 1.0.8 `storage`, so it must still install and run) and `earlier_rebuild` (imports 1.0 `rebuild`, which must be refused), `host_work` (host-fuel tests), `crunch` (sort, sieve, matrix multiply: the memory-bound guest of `benches/guest_memory.rs`), `legacy_050` (built against its own copy of the 0.5.0 `types` and `storage` interfaces in `wit/`, so it imports what an app of the earlier minor imports and must be refused), `files` (writes, reads back and hashes a file; `publish` is a call and `peek` a view), `removed_publish` (an app importing the removed `runs.publish`, which must be refused at prepare), `compute_probe` / `probe` (the same probes in each world), `sockets` (a TCP listener and stream, a UDP socket and a name lookup through std, each refused), `insecure_random` (imports `wasi:random/insecure`, which must be refused at prepare).
 - Every hand-written ABI includes `"abiVersion": 1`.

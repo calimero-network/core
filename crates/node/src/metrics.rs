@@ -213,9 +213,9 @@ struct Registry {
     raft_misaddressed: BTreeMap<&'static str, u64>,
     /// Log entries this node could not decode (its group stopped on each), by [`LogKind`].
     undecodable: [u64; LogKind::ALL.len()],
-    /// The root system group's latest snapshot size here.
+    /// The root system group's state size here.
     system_state_bytes: u64,
-    /// Each tenant and session group's latest snapshot size here, by family (`tenant`, `session`) and group: rendered summed per family.
+    /// Each tenant and session group's state size here, by family (`tenant`, `session`) and group: rendered summed per family.
     family_state_bytes: BTreeMap<(&'static str, String), u64>,
     /// Client requests answered `503` at once because the node served as many
     /// as it takes (`api::admit`).
@@ -395,8 +395,7 @@ pub fn live_view(what: LiveView) {
     registry().live_views[what as usize] += 1;
 }
 
-/// Note a system-family group's state size: the bytes of its latest snapshot here, which
-/// carries every row of its state (`Node::note_system_state_sizes`, as `/metrics` is read). `family` is `root`, `tenant` or
+/// Note a system-family group's state size: the bytes of its rows here (`Node::note_system_state_sizes`, as `/metrics` is read). `family` is `root`, `tenant` or
 /// `session`, and `group` names the tenant's organization or the session shard (empty for
 /// root). Root's goes to `calimero_system_state_bytes`, as before the control plane was
 /// sharded; every family's to `calimero_system_family_state_bytes`, summed per family, so
@@ -781,7 +780,7 @@ pub fn render(out: &mut String) {
     }
     let _w = writeln!(
         out,
-        "# HELP calimero_system_state_bytes The root system group's state size: the bytes of its latest snapshot here, which carries every row of its state; 0 before its first.\n# TYPE calimero_system_state_bytes gauge\ncalimero_system_state_bytes {}",
+        "# HELP calimero_system_state_bytes The root system group's state size: the bytes of its rows here, keys and values as stored.\n# TYPE calimero_system_state_bytes gauge\ncalimero_system_state_bytes {}",
         r.system_state_bytes
     );
     let mut by_family: BTreeMap<&'static str, (u64, u64)> = BTreeMap::new();
@@ -792,7 +791,7 @@ pub fn render(out: &mut String) {
     }
     let _w = writeln!(
         out,
-        "# HELP calimero_system_family_state_bytes The state this node holds of each system-family group (root, every tenant group, every session group), as the bytes of each one's latest snapshot here, summed by family: how the control plane's size here grows with organizations and sessions.\n# TYPE calimero_system_family_state_bytes gauge"
+        "# HELP calimero_system_family_state_bytes The state this node holds of each system-family group (root, every tenant group, every session group), as the bytes of each one's rows here, summed by family: how the control plane's size here grows with organizations and sessions.\n# TYPE calimero_system_family_state_bytes gauge"
     );
     for (family, (bytes, _)) in &by_family {
         let _w = writeln!(

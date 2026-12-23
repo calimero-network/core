@@ -518,6 +518,23 @@ fn scenario(root: &Path, url: &str) {
         .output()
         .unwrap();
     assert!(String::from_utf8_lossy(&events.stdout).contains("\"kind\""));
+    // Past the 10,000 events a node keeps, the reset is printed and takes no place of the limit.
+    for _ in 0..10 {
+        let args = r#"{"n":1000,"size":1}"#;
+        let _ = alice.run(&["call", "--instance", "notes", "fill", "--args", args]);
+    }
+    let events = alice
+        .cmd()
+        .args(["instance", "watch", "notes", "--limit", "1"])
+        .output()
+        .unwrap();
+    let lines: Vec<Value> = String::from_utf8_lossy(&events.stdout)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(lines[0]["kind"], "events-reset");
+    assert_ne!(lines[1]["id"], "");
 
     // Presence: ephemeral, per device.
     let _ = alice.run(&[

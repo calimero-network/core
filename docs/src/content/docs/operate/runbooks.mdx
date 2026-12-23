@@ -421,7 +421,10 @@ are kept.
 
 Where owners upgrade apps, an organization's apps come back on a cluster
 that does not hold them, from the files under `org-<id>/`. Attach the disk to
-a replica node of that cluster as its `--recovery-dir`; the organization's
+a replica node of that cluster as its `--recovery-dir`. Every registered node
+must be up and run this node's release or a newer one, or be
+[removed](#remove-a-node) first: until then the import answers
+[`409 UPGRADE_PENDING`](#409-upgrade_pending). The organization's
 own device (holding its backup key) lists the headers with
 `GET /ops/recovery-files?holder=org:<id>` through the operator (they hold no
 secret), checks them, opens each file's data key, and sends them in
@@ -509,12 +512,20 @@ the cap, and every node then applies 0, no limit (#4809).
 
 **What refuses with it:** a write that only the receiving node's release, or a newer
 one, understands, while a registered node runs an older release or could not be
-attested. Today that is `set-quotas` with a non-zero `maxFuelPerDeveloperPerDay`; a
-quota change that leaves the cap at `"0"` is written as before. The gate comes
-before the operator is asked to sign.
+attested. These are:
+
+- `ops set-quotas` with a non-zero `maxFuelPerDeveloperPerDay`, or a byte or stream cap
+  that is not its default (other quota changes are written as before), and one
+  organization's or account's own quotas;
+- `ops set-pools` and `ops set-prices`;
+- `ops restore`, and `POST /recover/holder`
+  ([An organization brings its apps back](#an-organization-brings-its-apps-back));
+- undoing an app's upgrade (`POST /apps/{app}/undo`).
+
+The gate comes before a signature is asked for.
 
 **Why:** a node on an older release would drop what it does not understand from the
-system state it applies, and its snapshots would carry that loss to the other nodes.
+state it applies, and its snapshots would carry that loss to the other nodes.
 
 **What to do:** read `details.release` (the receiving node's release) and
 `details.nodes` (each node behind it, with the release its attestation named, or

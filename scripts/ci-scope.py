@@ -102,6 +102,7 @@ WORKFLOWS = {
             "scripts/tests/ci-scope-test.py",
             "scripts/tests/ci-paths-test.py",
             "scripts/tests/path-dep-closure-test.py",
+            "scripts/test-sqlite-guest.sh",
             "scripts/install.sh",
             "scripts/tests/install-test.sh",
             "scripts/wit-cutover.py",
