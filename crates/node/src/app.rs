@@ -328,6 +328,9 @@ pub struct AppMachine {
     pub ticks: crate::component::Ticks,
     /// Idempotency floors and cap (tests scale them down).
     pub(crate) idem_limits: crate::idempotency::Limits,
+    /// A copy that applies entries ahead of the log ([`Machine::fork`]), never the group's
+    /// own machine.
+    pub(crate) ahead: bool,
 }
 
 impl AppMachine {
@@ -344,6 +347,7 @@ impl AppMachine {
             #[cfg(feature = "testing")]
             ticks: crate::component::Ticks::new(),
             idem_limits: crate::idempotency::Limits::default(),
+            ahead: false,
         }
     }
 
@@ -790,6 +794,7 @@ impl Machine for AppMachine {
             #[cfg(feature = "testing")]
             ticks: crate::component::Ticks::new(),
             idem_limits: self.idem_limits,
+            ahead: true,
         };
         copy.state.component.tables = self.state.component.tables.fork(state.clone());
         copy.state.kv.state = Some(state);
