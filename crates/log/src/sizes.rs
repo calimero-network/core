@@ -206,7 +206,7 @@ pub(crate) fn count_state<M>(
     let prefix = crate::store::state_prefix(state.group, state.generation.load(Ordering::Acquire));
     let mut guard = Some(st);
     let mut counted = 0_u64;
-    state.db.scan_pinned(Column::State, &prefix, |k, v| {
+    state.db.scan_resting(Column::State, &prefix, |k, v| {
         // The view is pinned: let applies continue.
         drop(guard.take());
         #[cfg(feature = "testing")]

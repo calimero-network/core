@@ -38,6 +38,7 @@ use std::ops::{Bound, RangeBounds};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
 
 use openraft::storage::{IOFlushed, RaftLogStorage};
 use openraft::{LogState, OptionalSend, RaftLogReader};
@@ -57,6 +58,8 @@ use crate::types::{Entry, GroupId, LogId, StorageError, TypeConfig, Vote};
 /// The most log bytes a purge or a truncation reads to know the log's size after it: openraft
 /// waits for both in the group's core, where votes and heartbeats wait behind them.
 pub(crate) const CUT_READ_BYTES: u64 = 4 << 20;
+/// What [`Db::scan_resting`] reads between two rests.
+pub(crate) const REST_AFTER_BYTES: usize = 4 << 20;
 
 /// Seals and opens values with one key.
 pub struct Sealer {
@@ -1129,6 +1132,14 @@ impl Db {
         Ok(out)
     }
 
+    /// Move every column's rows from memory to table files.
+    #[cfg(test)]
+    pub(crate) fn flush(&self) {
+        for col in Column::ALL {
+            self.db.flush_cf(&self.cf(col).unwrap()).unwrap();
+        }
+    }
+
     /// Whether the store holds no row in any column (new, or created and never written).
     pub(crate) fn is_empty(&self) -> eyre::Result<bool> {
         for col in Column::ALL {
@@ -1147,10 +1158,41 @@ impl Db {
         &self,
         col: Column,
         from: &[u8],
+        f: impl FnMut(&[u8], &[u8]) -> eyre::Result<bool>,
+    ) -> eyre::Result<()> {
+        self.scan_pinned_opt(col, from, ReadOptions::default(), f)
+    }
+
+    /// [`Self::scan_pinned`] of a whole group beside its calls: the rows push none out of the
+    /// block cache, and the scan rests as long as it read.
+    pub(crate) fn scan_resting(
+        &self,
+        col: Column,
+        from: &[u8],
+        mut f: impl FnMut(&[u8], &[u8]) -> eyre::Result<bool>,
+    ) -> eyre::Result<()> {
+        let mut opts = ReadOptions::default();
+        opts.fill_cache(false);
+        let (mut read, mut began) = (0, Instant::now());
+        self.scan_pinned_opt(col, from, opts, |k, v| {
+            let more = f(k, v)?;
+            read += k.len() + v.len();
+            if more && read >= REST_AFTER_BYTES {
+                std::thread::sleep(began.elapsed());
+                (read, began) = (0, Instant::now());
+            }
+            Ok(more)
+        })
+    }
+
+    fn scan_pinned_opt(
+        &self,
+        col: Column,
+        from: &[u8],
+        mut opts: ReadOptions,
         mut f: impl FnMut(&[u8], &[u8]) -> eyre::Result<bool>,
     ) -> eyre::Result<()> {
         let snapshot = self.db.snapshot();
-        let mut opts = ReadOptions::default();
         opts.set_snapshot(&snapshot);
         let mut it = self.db.raw_iterator_cf_opt(&self.cf(col)?, opts);
         it.seek(from);
@@ -1924,7 +1966,7 @@ impl LogStore {
         let prefix = group_prefix(self.group);
         let mut guard = Some(size);
         let mut counted = 0_u64;
-        self.db.scan_pinned(Column::Log, &prefix, |k, v| {
+        self.db.scan_resting(Column::Log, &prefix, |k, v| {
             // The view is pinned: let appends continue.
             drop(guard.take());
             if stop() || !k.starts_with(&prefix) {
@@ -2328,19 +2370,13 @@ mod disk_gauges {
         tx.commit().unwrap();
     }
 
-    fn flush(db: &Db) {
-        for col in Column::ALL {
-            db.db.flush_cf(&db.cf(col).unwrap()).unwrap();
-        }
-    }
-
     #[test]
     fn a_groups_disk_bytes_are_its_own_and_follow_what_it_wrote() {
         let dir = tempfile::tempdir().unwrap();
         let db = Db::open(dir.path(), &[1; 32]).unwrap();
         write(&db, 5, 4000);
         write(&db, 7, 1000);
-        flush(&db);
+        db.flush();
         let (big, small) = (db.group_disk_bytes(5), db.group_disk_bytes(7));
         assert!(small > 0, "{small}");
         assert!((3 * small..=5 * small).contains(&big), "{big} vs {small}");
@@ -2354,10 +2390,10 @@ mod disk_gauges {
         let db = Db::open(dir.path(), &[1; 32]).unwrap();
         write(&db, 5, 1000);
         write(&db, 6, 1000);
-        flush(&db);
+        db.flush();
         let (kept, dropped) = (db.group_disk_bytes(6), db.group_disk_bytes(5));
         db.drop_group(5).unwrap();
-        flush(&db);
+        db.flush();
         let cf = db.cf(Column::State).unwrap();
         db.db.compact_range_cf(&cf, None::<&[u8]>, None::<&[u8]>);
         let left = db.group_disk_bytes(5);
