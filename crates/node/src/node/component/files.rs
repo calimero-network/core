@@ -1012,6 +1012,36 @@ impl Node {
         }
     }
 
+    /// Whether this node holds every segment of the files `refs` a delivery to `app` carries, those
+    /// it lacked fetched once from the app's other replicas or a source's: their sender put them on
+    /// the nodes its record named, which the app may have left since.
+    pub(super) async fn hold_refs(&self, app: &crate::types::AppRecord, refs: &[CallBody]) -> bool {
+        let lacks = |h: &&String| !self.engine.has_segment(h).unwrap_or(false);
+        let missing: Vec<(&CallBody, &String)> = (refs.iter())
+            .flat_map(|r| r.mark.segments.iter().map(move |h| (r, h)))
+            .filter(|(_, h)| lacks(h))
+            .collect();
+        let fetch = async {
+            for (r, hash) in missing {
+                let sources = self.sys(|s| {
+                    (r.sources.iter())
+                        .filter_map(|id| s.apps.records.get(id).cloned())
+                        .collect::<Vec<_>>()
+                });
+                let peers: Vec<String> = (std::iter::once(app).chain(&sources))
+                    .flat_map(|a| self.other_replicas(a))
+                    .collect();
+                if self.segment_from(hash, &peers).await.is_err() {
+                    return false;
+                }
+            }
+            true
+        };
+        tokio::time::timeout(PUSH_WAIT, fetch)
+            .await
+            .unwrap_or(false)
+    }
+
     /// Puts the segments of `marks`, files of `source`, on a majority of `target`'s replicas, from
     /// this node's store or `source`'s replicas: `503` within [`PUSH_WAIT`], else the sweep
     /// takes them.

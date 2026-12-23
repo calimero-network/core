@@ -2248,6 +2248,10 @@ impl Node {
                 .await
                 .map_err(LocalError::Refused)?;
         }
+        let refs_held = match &app {
+            Some(app) => self.hold_refs(app, &req.refs).await,
+            None => true,
+        };
         // A visitor's link is judged again here, on the state the round covers: revoked,
         // expired or turned off since the gate, it admits nobody.
         let visitor_out = match &req.caller {
@@ -2371,6 +2375,11 @@ impl Node {
                         })
                         .collect();
                     let new = received.iter().filter(|b| !b.known).count();
+                    // Judged past the replay: one of a call that committed needs no bytes.
+                    if new > 0 && !refs_held {
+                        refused = Some(files::files_unavailable());
+                        return Staged::Done(Proposal::Reply(Vec::new()));
+                    }
                     let records = Arc::clone(&state.1);
                     let (max_blobs, backlog) = self.received_limits();
                     if new > 0 && over_blob_limit(max_blobs, state.1.len(), new) {

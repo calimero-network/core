@@ -246,6 +246,15 @@ impl World {
 
     /// Delivers `id` to the peer as the sender's, naming `sources`, as message `seq` of the sender.
     async fn deliver_naming(&self, id: &str, sources: Vec<String>, seq: u64) {
+        let _ok = self.try_deliver(id, sources, seq).await.unwrap();
+    }
+
+    async fn try_deliver(
+        &self,
+        id: &str,
+        sources: Vec<String>,
+        seq: u64,
+    ) -> Result<calimero_node::component::Applied, calimero_node::error::ApiError> {
         let raw = <[u8; 32]>::try_from(hex::decode(id).unwrap()).unwrap();
         let mark = self
             .record(0, &self.sender, id)
@@ -273,7 +282,7 @@ impl World {
                 },
             )
         };
-        let _ok = self.node(0).call_component(&req).await.unwrap();
+        self.node(0).call_component(&req).await
     }
 
     /// Waits until every node holds `id` as `app`'s.
@@ -714,6 +723,42 @@ async fn a_delivery_whose_ref_names_another_uploader_or_comes_from_no_source_is_
         assert_eq!(e.code, "BAD_BODY", "{e}");
     }
     assert!(!w.holds(0, &w.peer, &w.id));
+}
+
+/// A delivery whose bytes no replica holds, as one that reached the app after it moved from the
+/// nodes the sender put them on, is `503` for the sender to put them again, not a file nobody has;
+/// one another replica holds is fetched from it. Sent again once the app has the file, it needs no bytes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_delivery_commits_only_where_its_bytes_are() {
+    let w = world(false, false).await;
+    let leader = w.c.app_leader(&w.peer).unwrap();
+    let raw = <[u8; 32]>::try_from(hex::decode(&w.id).unwrap()).unwrap();
+    let mark = w.record(0, &w.sender, &w.id).unwrap().mark(&raw).unwrap();
+    let hash = &mark.segments[0];
+    let bytes = w.node(0).engine.get_segment(hash).unwrap().unwrap();
+    let drop_everywhere = || {
+        for i in 0..3 {
+            w.node(i).engine.delete_segment(hash).unwrap();
+        }
+    };
+    let deliver = || w.try_deliver(&w.id, vec![w.sender.clone()], 1);
+    drop_everywhere();
+    let e = deliver().await.unwrap_err();
+    assert_eq!(
+        (e.status, e.code.as_str()),
+        (503, "FILES_UNAVAILABLE"),
+        "{e}"
+    );
+    assert!((0..3).all(|i| !w.holds(i, &w.peer, &w.id)));
+
+    let other = w.node((leader + 1) % 3);
+    other.engine.put_segment(hash, &bytes).unwrap();
+    let _ok = deliver().await.unwrap();
+    assert!(w.holds(leader, &w.peer, &w.id));
+    assert!(w.node(leader).engine.has_segment(hash).unwrap());
+
+    drop_everywhere();
+    let _again = deliver().await.unwrap();
 }
 
 /// A non-member streams a received ref only while egress is open for the app that sent it as

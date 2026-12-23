@@ -268,6 +268,7 @@ A message that would name a file with more than 64 origins (`MAX_REF_SOURCES`), 
 Sending bytes with an xcall hands them over: what the receiving app's code copies while it was allowed to read is that app's own.
 The rules above are judged again at each delivery attempt and on the target's leader, as the system stands then: a release or link changed since the send stops the message, which goes to the dead letters.
 The sender's leader then puts the segments on a majority of the target's replicas and asks the target to run the method.
+The target's leader records no ref whose bytes it lacks, as after a move that ended between the two: it fetches them once from the app's other replicas and the source's, and otherwise answers `503 FILES_UNAVAILABLE`, so the sender puts them there again.
 Within the hour a delivery that cannot reach the target is retried; after it the message is dead-lettered with the last reason, and the target holds nothing.
 The target's entry records each ref it did not hold yet, naming the sending app as its uploader (`app:<app id>`), and the organization is charged for it as for an upload: a file held by two apps counts twice.
 A ref the target holds already is delivered and costs nothing, and a redelivered message answers what was recorded.
