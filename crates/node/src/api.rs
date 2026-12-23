@@ -2269,7 +2269,15 @@ pub(crate) async fn consent(
     confirm: Option<ConfirmBody>,
 ) -> Result<Value, ApiError> {
     if let Some(member) = &p.joint_member {
-        return joint::approvals(node, p, member, (app_id, method, args), confirm).await;
+        // Boxed: an upgrade awaits this deep in its own future, which every caller's stack holds.
+        return Box::pin(joint::approvals(
+            node,
+            p,
+            member,
+            (app_id, method, args),
+            confirm,
+        ))
+        .await;
     }
     Ok(step_up(node, p, app_id, method, args, None, confirm, true)
         .await?
