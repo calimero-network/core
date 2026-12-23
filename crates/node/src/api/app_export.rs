@@ -39,6 +39,7 @@ use crate::error::ApiError;
 use crate::node::{off_workers, require_caught_up, Node, SHARED_HTTP_TIMEOUT};
 use crate::recovery_disk::write_row;
 use crate::stored;
+use crate::system::cluster_version::Feature;
 use crate::system::joint::{export_args, EXPORT_APP, EXPORT_FILE};
 use crate::system::rows::Collection;
 use crate::system::SystemCmd;
@@ -309,7 +310,7 @@ async fn export_ref_jointly(
     body: ExportBody,
 ) -> Result<Response, ApiError> {
     let p = holder(&node, headers).await?;
-    let p = joint::as_joint(&node, p, body.joint_account.as_deref())?;
+    let p = joint_exporter(&node, p, body.joint_account.as_deref()).await?;
     let app = manager_as(&node, &p, app_id, "exports its files").await?;
     let account = p.account()?;
     let to = joint::receiver(&node, &p, body.to)?.unwrap_or_else(|| account.clone());
@@ -326,6 +327,19 @@ async fn export_ref_jointly(
     spend_export(&node, &me)?;
     spend_approvals(&node, &app, (&account, &to), Some(file), consent).await?;
     stream_ref(&node, &app, slot, (raw, size, seal), (account, to)).await
+}
+
+/// `p` as the joint account it names, if any: refused before a passkey is asked for while a node
+/// of the cluster could not log the export.
+async fn joint_exporter(
+    node: &Node,
+    p: super::Principal,
+    account: Option<&str>,
+) -> Result<super::Principal, ApiError> {
+    if account.is_some() {
+        node.require_features(&[Feature::JointExports]).await?;
+    }
+    joint::as_joint(node, p, account)
 }
 
 /// The person asking: the member, when `p` is a joint account.
@@ -391,7 +405,7 @@ async fn export_app(
     Json(body): Json<ExportBody>,
 ) -> Result<Response, ApiError> {
     let p = holder(&node, &headers).await?;
-    let p = joint::as_joint(&node, p, body.joint_account.as_deref())?;
+    let p = joint_exporter(&node, p, body.joint_account.as_deref()).await?;
     let app = manager_as(&node, &p, &app_id, "exports it whole").await?;
     if p.api_key.is_some() {
         return Err(ApiError::forbidden(
