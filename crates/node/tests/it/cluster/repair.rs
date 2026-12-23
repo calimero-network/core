@@ -171,10 +171,14 @@ async fn repair_two_voters_to_one() {
     if !alone() {
         eprintln!("SHRINK asked again: {:?}", ask(&c, 1, 3).await);
         let ops = ops_at(&c, 0).await;
-        let sign = Some(&harness::operator_sign);
-        let added = ops
-            .ops()
-            .register_node(3, &c.urls[2], None, None, None, sign);
+        let added = ops.ops().register_node(
+            3,
+            &c.urls[2],
+            None,
+            None,
+            None,
+            Some(&harness::operator_sign),
+        );
         let added = tokio::time::timeout(Duration::from_secs(30), added).await;
         eprintln!(
             "SHRINK registered again: {:?}",
