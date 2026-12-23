@@ -39,8 +39,9 @@ With `minIndex` (the `index` a call answered), a stale view waits up to 2
 seconds for the replica to apply that entry and answers `503 NOT_CAUGHT_UP`
 otherwise: read-your-writes without going through the leader.
 
-A node that holds no replica of the app forwards a view to one that does, with
-the same 5-second bound as calls.
+A node that holds no replica of the app, or whose replica is still getting its
+copy, forwards a view to one that has it, with the same bounds as calls
+([Forwards are bounded](/protocol/write-path/#forwards-are-bounded)).
 
 Who may run a view is judged on fresh system state: the node that takes the
 request makes one read-index round on the system group, so a revocation

@@ -388,9 +388,10 @@ async fn build_manifest(
     group: &Group<AppMachine>,
 ) -> Result<(StreamRecord, tempfile::TempDir), ApiError> {
     let (index, snapshot_id, file) = node
-        .fresh_snapshot(group)
+        .app_snapshot(group)
         .await
-        .map_err(|e| ApiError::internal(&format!("the app's state was not read: {e}")))?;
+        .map_err(|e| ApiError::internal(&format!("the app's state was not read: {e}")))?
+        .ok_or_else(|| ApiError::unavailable("the app's group has no snapshot yet"))?;
     let parent = node.config.data_dir.join(EXPORT_TMP_DIR);
     let (key, group_id) = (*node.cluster_key(), group.id());
     let limits = tuned!(

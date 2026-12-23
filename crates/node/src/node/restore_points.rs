@@ -72,7 +72,21 @@ impl Node {
         let internal = |e: &dyn std::fmt::Display| {
             ApiError::internal(&format!("the restore point was not taken: {e}"))
         };
-        let (index, snapshot_id, file) = self.fresh_snapshot(&g).await.map_err(|e| internal(&e))?;
+        let (mut index, snapshot_id, file) =
+            self.fresh_snapshot(&g).await.map_err(|e| internal(&e))?;
+        let holds = off_workers(|| {
+            super::restore::holds_app(self.cluster_key(), g.id(), &snapshot_id, &file)
+        })
+        .map_err(|e| internal(&e))?;
+        if !holds {
+            // Only the group's confirmed leader can tell an app that never started from one whose
+            // state is elsewhere. Index 0 marks its point, which no undo goes back to.
+            let never_started = g.read_strong(|m, _| m.state.bundle.is_none()).await;
+            if !matches!(never_started, Ok(true)) {
+                return Err(ApiError::unavailable("the app's group has no snapshot yet"));
+            }
+            index = 0;
+        }
         let manifest = crate::backup::Manifest {
             format: crate::backup::FORMAT,
             merod: env!("CARGO_PKG_VERSION").to_owned(),
@@ -198,6 +212,10 @@ impl Node {
             return Err(unavailable(
                 "the restore point on its node is not the one logged",
             ));
+        }
+        // The group's seed reads the rows (`seed_restore`): too slow for the time a check has.
+        if found.index == 0 {
+            return Err(unavailable("the restore point holds no app state"));
         }
         let (applied, last_write) = self.hosted(app_id).map_or((None, None), |g| {
             (

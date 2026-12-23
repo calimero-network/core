@@ -20,6 +20,7 @@ mod attempts;
 mod calls;
 mod events;
 mod fuel_cap;
+mod joining;
 mod limits;
 mod orgs;
 mod outbound;
@@ -231,7 +232,7 @@ async fn hosted_on(
     crate::harness::poll::found(
         crate::harness::poll::EVENTUALLY,
         &format!("node {i} hosts {app}"),
-        || c.nodes[i].as_ref().unwrap().node.hosted(app),
+        || c.nodes[i].as_ref().unwrap().node.hosted_even_empty(app),
     )
     .await
 }

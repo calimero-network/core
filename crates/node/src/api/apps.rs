@@ -1322,11 +1322,7 @@ pub async fn app_ready(node: &Node, app_id: &str) -> Option<Result<(), Value>> {
         return g.read_local(|m, _| init_state(&m.state));
     }
     let app = node.app(app_id).await.ok()?;
-    let addr = node.sys(|s| {
-        app.replicas
-            .iter()
-            .find_map(|r| s.fleet.nodes.get(r).map(|n| n.addr.clone()))
-    })?;
+    let addr = node.other_replica(&app)?;
     let v = node
         .peer_forward(&addr, "internal/app-ready", &json!({ "appId": app_id }))
         .await

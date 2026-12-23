@@ -651,6 +651,55 @@ async fn a_passing_failure_before_an_automatic_update_is_retried_not_held_agains
     assert_eq!(moved["lastUpgrade"]["ok"], true, "{moved}");
 }
 
+/// An app whose `init` never applied, on each release it is given, is updated on its own as any
+/// other. It had no state to go back to, so its restore point offers no undo.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_that_never_started_is_updated_on_its_own() {
+    calimero_node::testing::fail_restore_points(false);
+    // Unlimited fuel: the spinning init ends at its wall clock, which is not logged as a failure.
+    let c = Cluster::start_with(3, |cfg| {
+        cfg.budget = Some(calimero_app_host::Budget {
+            fuel: u64::MAX,
+            ..calimero_app_host::Budget::call()
+        });
+    })
+    .await;
+    for r in c.nodes.iter().flatten() {
+        r.node.set_app_start_wait(Duration::from_millis(500));
+    }
+    let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[53; 32]);
+    let spin = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../app-engine-wasmtime/tests/guests/spin");
+    let spin = calimero_app_build::build_in_repo_cache(&spin).unwrap();
+    let spin = spin.app.component;
+    let org = home_org(&alice).await;
+    let first = release("1.0.0", &spin, &publisher);
+    let _ = (alice.packages().upload(first, Some(&org)).await).unwrap();
+    let body = json!({ "name": "stuck", "package": PACKAGE, "version": "1.0.0", "org": org });
+    let _not_started = alice.apps().create(typed(body)).await;
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let app = node.sys(|s| s.apps.records.keys().next().cloned()).unwrap();
+    let policy = json!({ "policy": { "autoApply": "noDestinations", "holdHours": 24 } });
+    let route = format!("orgs/{org}/upgrade-policy");
+    let policy = Request::new(Method::POST, route.as_str()).json(policy);
+    let _set = (alice.transport().confirmed(policy, &mut alice_pk).await).unwrap();
+    let next = release("1.1.0", &variant(&spin, "v11"), &publisher);
+    let _ = alice.packages().upload(next, None).await.unwrap();
+
+    shift_clock(&c, DAY + 600);
+    passes_until(
+        &c,
+        || async { running(&alice, &app).await == "1.1.0" },
+        "the app that never started was not updated",
+    )
+    .await;
+    let undo = get(&alice, &format!("apps/{app}/undo")).await.unwrap();
+    assert_eq!(undo["available"], false, "{undo}");
+    let why = &undo["reason"]["code"];
+    assert_eq!(why, "RESTORE_POINT_UNAVAILABLE", "{undo}");
+}
+
 /// The newest release may be red for its code alone (its state version changed) while
 /// sending no data out: the leader's classification finds it red, and the app moves on
 /// its own to the newest release below it that is green, never left where it is.

@@ -53,7 +53,7 @@ use serde_json::{json, Value};
 use tracing::debug;
 
 use self::files::{blobs_of, stored_of_blobs, Blob, NodeFiles, PendingBytes, Stored};
-use super::{status_of, CallRequest, Node, ViewAnswer, ViewRequest, APP_WRITE_TIMEOUT};
+use super::{has_copy, status_of, CallRequest, Node, ViewAnswer, ViewRequest};
 use crate::api::{Reach, FEATURE_NOT_ACTIVE};
 use crate::app::{AppMachine, Status};
 use crate::component::action::Admit;
@@ -893,6 +893,32 @@ impl Node {
             wait;
     }
 
+    /// Makes a call or a view here try replicas for `wait` instead of `APP_WRITE_TIMEOUT`. Tests
+    /// only.
+    #[cfg(feature = "testing")]
+    pub fn set_request_wait(&self, wait: Duration) {
+        *(self.probes.request_wait.lock()).unwrap_or_else(std::sync::PoisonError::into_inner) =
+            wait;
+    }
+
+    /// Makes this node forget the release of the peer at `addr`, as if it never reached it. Tests
+    /// only.
+    #[cfg(feature = "testing")]
+    pub fn forget_peer_release(&self, addr: &str) {
+        self.peers.forget_release(addr);
+    }
+
+    #[cfg(feature = "testing")]
+    pub(super) fn request_wait(&self) -> Duration {
+        *(self.probes.request_wait.lock()).unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    #[cfg(not(feature = "testing"))]
+    #[allow(clippy::unused_self)]
+    pub(super) fn request_wait(&self) -> Duration {
+        crate::node::APP_WRITE_TIMEOUT
+    }
+
     /// How long creating an app here waits for its `init` to commit.
     /// Make a replica move wait `wait` for its voter change to commit, instead of all that is
     /// left of the time it may hold writes. Tests only.
@@ -1484,6 +1510,7 @@ impl Node {
         live.extend(
             groups
                 .iter()
+                .filter(|g| has_copy(g))
                 .filter_map(|g| g.read_local(|m, _| m.state.bundle.clone())),
         );
         live
@@ -3357,6 +3384,7 @@ impl Node {
     #[must_use]
     pub fn running_bundle(&self, app: &AppRecord) -> String {
         self.app_group(app.group)
+            .filter(|g| has_copy(g))
             .and_then(|g| g.read_local(|m, _| m.state.bundle.clone()))
             .unwrap_or_else(|| app.bundle.clone())
     }
@@ -3413,7 +3441,8 @@ impl Node {
         // Every try is bounded, but 30 of them that each wait on a peer that does not answer
         // (a forward's `FORWARD_TIMEOUT`) held the request for minutes: the tries stop at
         // `APP_WRITE_TIMEOUT`.
-        let until = tokio::time::Instant::now() + APP_WRITE_TIMEOUT;
+        let until = tokio::time::Instant::now() + self.request_wait();
+        let mut tried = Vec::new();
         for _attempt in 0..30 {
             if tokio::time::Instant::now() >= until {
                 break;
@@ -3445,7 +3474,7 @@ impl Node {
                     }
                 }
             } else {
-                self.other_replica(&app)
+                self.next_replica(&app, &mut tried)
             };
             if let Some(addr) = target {
                 match self.peer_forward(&addr, "internal/call", &body).await {
@@ -3554,6 +3583,7 @@ impl Node {
         // The ABI is checked by `call_local_component`, after the replay.
         let g = self
             .app_group(app.group)
+            .filter(|g| has_copy(g))
             .ok_or_else(|| ApiError::unavailable("app not hosted here"))?;
         match self
             .call_local_component(&g, req, &AtomicBool::new(false))

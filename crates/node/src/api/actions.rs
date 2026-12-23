@@ -12,6 +12,7 @@ use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
+use calimero_log::Group;
 use futures_util::{Stream, StreamExt};
 use serde::Deserialize;
 use serde_json::json;
@@ -19,8 +20,9 @@ use serde_json::json;
 use super::calls::stream_slot;
 use super::{gate, still_admitted, Principal};
 use crate::action_streams::{Frame, Refused, Subscription};
+use crate::app::AppMachine;
 use crate::error::ApiError;
-use crate::node::Node;
+use crate::node::{Node, FORWARD_TIMEOUT};
 use crate::types::AppRecord;
 
 const REJUDGE_EVERY: Duration = Duration::from_secs(1); // how late a revoked credential's stream ends
@@ -47,8 +49,7 @@ pub(super) async fn stream(
                 .into_response())
         }
         Err(Refused::Absent) => {
-            let addr = action_node(&node, &app)?;
-            let relayed = relay(&node, &addr, &app_id, &id, &account, false).await?;
+            let relayed = relay_any(&node, &app, &id, &account).await?;
             let body =
                 axum::body::Body::from_stream(judged(node, p, app_id, relayed).map(move |b| {
                     let _held = &slot;
@@ -77,9 +78,16 @@ pub(super) async fn internal(node: &Arc<Node>, q: InternalStream) -> Result<Resp
         Ok(sub) => Ok(Sse::new(events(sub).map(Ok::<_, Infallible>))
             .keep_alive(KeepAlive::default())
             .into_response()),
-        Err(Refused::Absent) if !q.last => {
+        Err(Refused::Absent) => {
             let app = node.app(&q.app).await?;
-            let addr = action_node(node, &app)?;
+            // Without a copy this node cannot say: the one asking goes on to another replica.
+            let g = node
+                .replica_group(&app)
+                .ok_or_else(|| ApiError::unavailable("app not hosted here"))?;
+            if q.last {
+                return Err(refusal(&Refused::Absent));
+            }
+            let addr = leader_of(node, &g)?;
             let relayed = relay(node, &addr, &q.app, &q.id, &q.account, true).await?;
             Ok(sse_response(axum::body::Body::from_stream(relayed)))
         }
@@ -111,14 +119,8 @@ fn refusal(refused: &Refused) -> ApiError {
     }
 }
 
-/// The node to ask: the app's leader as this node's replica knows it, or with no replica
-/// here, another replica, which asks its leader. This node leading: no such action.
-fn action_node(node: &Node, app: &AppRecord) -> Result<String, ApiError> {
-    let Some(g) = node.replica_group(app) else {
-        return node
-            .other_replica(app)
-            .ok_or_else(|| ApiError::unavailable("no replica known"));
-    };
+/// The app's leader as this node's replica `g` knows it. This node leading: no such action.
+fn leader_of(node: &Node, g: &Group<AppMachine>) -> Result<String, ApiError> {
     match g.status().leader {
         Some(l) if l == node.config.node_id => Err(ApiError::not_found(NO_SUCH_ACTION)),
         Some(l) => node
@@ -126,6 +128,30 @@ fn action_node(node: &Node, app: &AppRecord) -> Result<String, ApiError> {
             .ok_or_else(|| ApiError::unavailable("the app's leader is not known yet; retry")),
         None => Err(ApiError::unavailable("the app has no leader yet; retry")),
     }
+}
+
+/// The subscription's stream from the app's leader or, with no copy here, from the first other
+/// replica that answers, which asks its leader.
+async fn relay_any(
+    node: &Node,
+    app: &AppRecord,
+    id: &str,
+    account: &str,
+) -> Result<impl Stream<Item = reqwest::Result<axum::body::Bytes>>, ApiError> {
+    if let Some(g) = node.replica_group(app) {
+        return relay(node, &leader_of(node, &g)?, &app.app_id, id, account, false).await;
+    }
+    let (mut tried, mut last) = (Vec::new(), ApiError::unavailable("no replica known"));
+    for _replica in &app.replicas {
+        let Some(addr) = node.next_replica(app, &mut tried) else {
+            break;
+        };
+        match relay(node, &addr, &app.app_id, id, account, false).await {
+            Err(e) if e.status == 503 => last = e,
+            answer => return answer,
+        }
+    }
+    Err(last)
 }
 
 /// The stream `addr` serves for the subscription, as bytes; its refusal as this node's.
@@ -143,9 +169,10 @@ async fn relay(
         .append_pair("account", account)
         .append_pair("last", if last { "true" } else { "false" })
         .finish();
-    let resp = node
-        .peer_stream(addr, &format!("internal/action-stream?{query}"))
+    let path = format!("internal/action-stream?{query}");
+    let resp = tokio::time::timeout(FORWARD_TIMEOUT, node.peer_stream(addr, &path))
         .await
+        .map_err(|_| ApiError::unavailable("the action's node did not answer in time"))?
         .map_err(|e| ApiError::unavailable(&e.to_string()))?;
     match resp.status().as_u16() {
         200 => Ok(resp.bytes_stream()),

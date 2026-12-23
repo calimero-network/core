@@ -337,7 +337,8 @@ impl Opened {
         Ok(out)
     }
 
-    /// An `app` file: its [`AppMeta`], then each row to `f`.
+    /// An `app` file: its [`AppMeta`], then each row to `f`. Refused when the rows hold no app's
+    /// state: they must never replace an app's.
     pub fn app(
         &self,
         data_key: &[u8; 32],
@@ -346,9 +347,16 @@ impl Opened {
         if self.header.kind != Kind::App {
             eyre::bail!("not an app's recovery file");
         }
-        let mut parser = BodyParser::default();
-        self.plaintext(data_key, |p| parser.push(p, &mut f))?;
-        parser.finish()
+        let (mut parser, mut holds_app) = (BodyParser::default(), false);
+        let mut row = |r: PortableRow| {
+            holds_app |=
+                matches!(&r, PortableRow::Plain { key, .. } if key == crate::app::rows::HEAD);
+            f(r)
+        };
+        self.plaintext(data_key, |p| parser.push(p, &mut row))?;
+        let meta = parser.finish()?;
+        eyre::ensure!(holds_app, "the file holds no app state");
+        Ok(meta)
     }
 }
 
@@ -575,7 +583,7 @@ mod tests {
             })
             .collect();
         rows.push(PortableRow::Plain {
-            key: b"\0head".to_vec(),
+            key: crate::app::rows::HEAD.to_vec(),
             value: b"{}".to_vec(),
         });
         rows
@@ -622,6 +630,18 @@ mod tests {
             .unwrap();
         assert_eq!(got, meta);
         assert_eq!(back, rows());
+        // Without its head the rows are no app's state.
+        let headless = Subject {
+            index: subject(Kind::App).index + 1,
+            ..subject(Kind::App)
+        };
+        let path = write(dir.path(), headless, &public, &signer, |out| {
+            write_app_meta(out, &meta)
+        });
+        let empty = read(&path.unwrap().unwrap()).unwrap();
+        let empty_key = open_key(&empty.header, &secret).unwrap();
+        let e = empty.app(&empty_key, |_| Ok(())).unwrap_err();
+        assert_eq!(e.to_string(), "the file holds no app state");
         // Another holder's key opens nothing.
         let (other, _) = new_keypair();
         assert!(open_key(&opened.header, &other).is_err());

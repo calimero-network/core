@@ -598,12 +598,15 @@ async fn a_replica_move_onto_lower_id_nodes_never_forms_a_second_group() {
     let one = c.nodes[0].as_ref().unwrap().node.clone();
     let two = c.nodes[1].as_ref().unwrap().node.clone();
     for _ in 0..500 {
-        if one.hosted(&app).is_some() && two.hosted(&app).is_some() {
+        if one.hosted_even_empty(&app).is_some() && two.hosted_even_empty(&app).is_some() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    assert!(one.hosted(&app).is_some(), "node 1 never started the group");
+    assert!(
+        one.hosted_even_empty(&app).is_some(),
+        "node 1 never started the group"
+    );
     // Its groups stop at once, as in a crash (a graceful stop would let the
     // move finish first).
     c.nodes[2].as_ref().unwrap().node.engine.shutdown().await;
@@ -614,7 +617,7 @@ async fn a_replica_move_onto_lower_id_nodes_never_forms_a_second_group() {
     tokio::time::sleep(Duration::from_secs(3)).await;
     let formed: Vec<(u64, u64, Option<u64>)> = [(1, &one), (2, &two)]
         .iter()
-        .filter_map(|(id, n)| n.hosted(&app).map(|g| (*id, g.status())))
+        .filter_map(|(id, n)| n.hosted_even_empty(&app).map(|g| (*id, g.status())))
         .map(|(id, st)| (id, st.term, st.leader))
         .collect();
     assert!(

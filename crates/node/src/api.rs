@@ -2508,7 +2508,7 @@ async fn local_events(
     principal: Option<Principal>,
     peer_judged: bool,
 ) -> Result<Option<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
-    let Some(g) = node.hosted(app_id) else {
+    let Some(g) = node.hosted_even_empty(app_id) else {
         return Ok(None);
     };
     let place = node.event_place(&g, app_id, from).await?;
@@ -2608,7 +2608,7 @@ fn unsent_events(
                         continue;
                     }
                     let unsent = {
-                        let g = node.hosted(&app).filter(|g| g.id() == group)?;
+                        let g = node.hosted_even_empty(&app).filter(|g| g.id() == group)?;
                         g.read_local(|m, _| m.events_since(from, next, MAX_EVENT_BATCH))
                     };
                     next = unsent.next;
@@ -2867,7 +2867,7 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
     let hosted: Vec<(String, calimero_log::Status)> = node
         .sys(|s| s.apps.records.keys().cloned().collect::<Vec<_>>())
         .into_iter()
-        .filter_map(|a| node.hosted(&a).map(|g| (a, g.status())))
+        .filter_map(|a| node.hosted_even_empty(&a).map(|g| (a, g.status())))
         .collect();
     let mut out = String::new();
     let mut gauge = |name: &str, help: &str, value: u64| {
@@ -3029,7 +3029,7 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
         &node.system,
     )];
     for app in node.sys(|s| s.apps.records.keys().cloned().collect::<Vec<_>>()) {
-        if let Some(g) = node.hosted(&app) {
+        if let Some(g) = node.hosted_even_empty(&app) {
             samples.push(crate::metrics::raft_sample(
                 g.status().group.to_string(),
                 &g,

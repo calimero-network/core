@@ -1505,6 +1505,9 @@ async fn a_backup_seeds_another_group_that_replicas_then_join() {
         .await
         .unwrap();
     wait_for("the seed to lead", || seed.status().is_leader).await;
+    // A backup of no rows would only empty the group.
+    let none = seed.replace_state_rows(|_stage| Ok(())).unwrap_err();
+    assert_eq!(none.to_string(), "the backup holds no state");
     let whole = |_key: &[u8], value| Ok(Some(value));
     let rows = (seed.replace_state(1, &snapshot_id, &backup, whole)).unwrap();
     assert!(rows >= 30, "{rows} rows");
