@@ -28,6 +28,7 @@ use openraft::error::{ClientWriteError, InitializeError, LinearizableReadError, 
 use openraft::{BasicNode, ReadPolicy, ServerState};
 use tokio::sync::{watch, Mutex};
 
+pub mod batch;
 pub mod digest;
 pub mod format;
 pub mod machine;
@@ -408,6 +409,49 @@ impl Pipeline {
     }
 }
 
+/// Whether pipelined proposals that queue behind each other join one entry
+/// ([`batch`]): `CALIMERO_GROUP_COMMIT=1`. An experiment, off by default.
+fn combining() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("CALIMERO_GROUP_COMMIT").is_ok_and(|v| v == "1"))
+}
+
+/// How long a call that left its command in a batch waits for a later call to send it,
+/// before it takes the proposal lock and sends the batch itself.
+const COMBINE_FALLBACK: Duration = Duration::from_millis(5);
+
+/// What became of one command of a batch.
+enum Settled {
+    Done { index: u64, output: Vec<u8> },
+    Forward(Option<NodeId>, Option<BasicNode>),
+    Unavailable(String),
+}
+
+/// The commands built ahead of the log and not yet handed to Raft: they take one entry.
+struct Pending {
+    predicted: u64,
+    cmds: Vec<Vec<u8>>,
+    ahead: Vec<Option<Vec<u8>>>,
+    answer: Vec<tokio::sync::oneshot::Sender<Settled>>,
+    bytes: usize,
+}
+
+/// Counts a proposal waiting for the proposal lock, until it has it or gives up.
+struct Waiting<'a>(&'a std::sync::atomic::AtomicUsize);
+
+impl<'a> Waiting<'a> {
+    fn new(n: &'a std::sync::atomic::AtomicUsize) -> Self {
+        let _was = n.fetch_add(1, Ordering::AcqRel);
+        Self(n)
+    }
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        let _was = self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// The most entries [`Group::propose_pipelined`] keeps in flight on one group: the next
 /// proposal waits for one of them to answer. Each in flight keeps its writes in the overlay
 /// the next build reads through, so the depth bounds that memory and the work a broken chain
@@ -562,6 +606,12 @@ pub struct Group<M: Machine> {
     /// leave it, while any is in flight.
     spec: std::sync::Mutex<Option<Spec<M>>>,
     pipeline: Arc<Pipeline>,
+    /// Commands waiting to be handed to Raft as one entry (`CALIMERO_GROUP_COMMIT`).
+    pending: std::sync::Mutex<Option<Pending>>,
+    /// Pipelined proposals waiting for the proposal lock.
+    waiting: std::sync::atomic::AtomicUsize,
+    /// This group, for a task that must outlive the proposal that starts it.
+    me: Weak<Group<M>>,
     /// This leader's read lease, while it has one ([`Lease`]).
     lease: std::sync::Mutex<Option<Lease>>,
     /// The term this node last caught up in ([`Group::propose_led`]): it applied
@@ -1047,6 +1097,7 @@ impl<M: Machine> Group<M> {
         F: FnMut(&M, u64) -> Proposal,
     {
         let _guard = by(deadline, LOCK, self.propose_lock.lock()).await?;
+        self.flush_pending().await;
         by(deadline, DRAIN, self.pipeline.drained()).await?;
         by(deadline, LEAD, self.leads_here()).await??;
         self.propose_held(|stage| at_once(stage, &mut build), deadline)
@@ -1102,6 +1153,7 @@ impl<M: Machine> Group<M> {
         F: FnMut(Stage<'_, M, P>, Leadership) -> Staged<P>,
     {
         let _guard = by(deadline, LOCK, self.propose_lock.lock()).await?;
+        self.flush_pending().await;
         by(deadline, DRAIN, self.pipeline.drained()).await?;
         let leadership = by(deadline, LEAD, self.led_term()).await??;
         by(deadline, CATCHING_UP, self.catch_up(leadership)).await??;
@@ -1141,7 +1193,9 @@ impl<M: Machine> Group<M> {
     where
         F: FnMut(Stage<'_, M, P>, Basis) -> Staged<P>,
     {
+        let waiting = Waiting::new(&self.waiting);
         let guard = by(deadline, LOCK, self.propose_lock.lock()).await?;
+        drop(waiting);
         by(deadline, ROOM, self.pipeline.room()).await?;
         let leadership = by(deadline, LEAD, self.led_term()).await??;
         by(deadline, CATCHING_UP, self.catch_up(leadership)).await??;
@@ -1160,6 +1214,7 @@ impl<M: Machine> Group<M> {
         if stale || spec.is_none() {
             // Build on the applied state, which must then hold every entry proposed.
             spec = None;
+            self.flush_pending().await;
             by(deadline, DRAIN, self.pipeline.drained()).await?;
             self.pipeline.broken.store(false, Ordering::Release);
         }
@@ -1188,6 +1243,7 @@ impl<M: Machine> Group<M> {
             // A reply may rest on entries in flight: once they commit, build again on the
             // applied state.
             spec = None;
+            self.flush_pending().await;
             by(deadline, DRAIN, self.pipeline.drained()).await?;
             self.pipeline.broken.store(false, Ordering::Release);
             (proposal, built_at) = self.build_with_digest(&mut |stage, digest| {
@@ -1244,8 +1300,32 @@ impl<M: Machine> Group<M> {
                 max: MAX_ENTRY_BYTES,
             });
         }
+        if combining() {
+            let overflow = self
+                .pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
+                .is_some_and(|p| {
+                    p.cmds.len() >= batch::MAX_COMMANDS
+                        || p.bytes + cmd.len() + 4 + batch::MAGIC.len() > MAX_ENTRY_BYTES
+                });
+            if overflow {
+                self.flush_pending().await;
+            }
+        }
+        let open = combining()
+            .then(|| {
+                self.pending
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .as_ref()
+                    .map(|p| p.predicted)
+            })
+            .flatten();
         // The index Raft gives it: after the last entry in flight, or after the log.
         let predicted = match &spec {
+            _ if open.is_some() => open.unwrap_or_default(),
             Some(s) => s.last + 1,
             None => {
                 self.raft()
@@ -1267,6 +1347,11 @@ impl<M: Machine> Group<M> {
             ),
             None => (None, None),
         };
+        if combining() {
+            return self
+                .combine(cmd, predicted, (next, ahead_out), guard, deadline)
+                .await;
+        }
         by(deadline, LEAD, self.renew_quorum_if_lapsed()).await??;
         let (responder, rx) = openraft::impls::ProgressResponder::complete_only();
         // Handed to Raft or not, should the deadline pass: either way nothing is in flight to
@@ -1344,6 +1429,188 @@ impl<M: Machine> Group<M> {
                 "the group's Raft core stopped before the entry committed".into(),
             )),
         }
+    }
+
+    /// Leave `cmd` in the open batch (a new one if none is open), and hand the batch to
+    /// Raft unless another pipelined proposal waits for the lock to join it; then wait for
+    /// this command's answer.
+    async fn combine(
+        &self,
+        cmd: Vec<u8>,
+        predicted: u64,
+        (next, ahead_out): (Option<Spec<M>>, Option<Vec<u8>>),
+        guard: tokio::sync::MutexGuard<'_, ()>,
+        deadline: Deadline,
+    ) -> Result<Proposed, WriteError> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let defer = {
+            let mut pending = self
+                .pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let p = pending.get_or_insert_with(|| {
+                self.pipeline.inflight.send_modify(|n| *n += 1);
+                Pending {
+                    predicted,
+                    cmds: Vec::new(),
+                    ahead: Vec::new(),
+                    answer: Vec::new(),
+                    bytes: 0,
+                }
+            });
+            p.bytes += cmd.len() + 4;
+            p.cmds.push(cmd);
+            p.ahead.push(ahead_out);
+            p.answer.push(tx);
+            self.waiting.load(Ordering::Acquire) > 0 && p.cmds.len() < batch::MAX_COMMANDS
+        };
+        if next.is_none() {
+            self.pipeline.broken.store(true, Ordering::Release);
+        }
+        *self
+            .spec
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = next;
+        if !defer {
+            self.flush_pending().await;
+        }
+        drop(guard);
+        if defer {
+            // Should no later proposal send the batch (it gave up, built a reply, or every
+            // caller went away), send it from here; a task of its own, so it outlives this
+            // caller.
+            let me = self.me.clone();
+            drop(tokio::spawn(async move {
+                tokio::time::sleep(COMBINE_FALLBACK).await;
+                if let Some(group) = me.upgrade() {
+                    let _guard = group.propose_lock.lock().await;
+                    group.flush_pending().await;
+                }
+            }));
+        }
+        let settled = match tokio::time::timeout_at(deadline, rx).await {
+            Ok(settled) => settled,
+            Err(_elapsed) => {
+                return Err(WriteError::TimedOut {
+                    waiting: COMMIT,
+                    late: Late::unknown(),
+                })
+            }
+        };
+        match settled {
+            Ok(Settled::Done { index, output }) => Ok(Proposed {
+                index,
+                output,
+                appended: true,
+            }),
+            Ok(Settled::Forward(id, node)) => forward(id, node),
+            Ok(Settled::Unavailable(why)) => Err(WriteError::Unavailable(why)),
+            Err(_gone) => Err(WriteError::Unavailable(
+                "the group's Raft core stopped before the entry committed".into(),
+            )),
+        }
+    }
+
+    /// Hand the open batch to Raft, if one is open: one command as it is, several framed as
+    /// one entry ([`batch`]). The caller holds the proposal lock.
+    async fn flush_pending(&self) {
+        let Some(p) = self
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        else {
+            return;
+        };
+        let several = p.cmds.len() > 1;
+        batch::count(p.cmds.len());
+        let (cmd, expected) = if several {
+            let expected = p
+                .ahead
+                .iter()
+                .map(|o| o.as_deref())
+                .collect::<Option<Vec<_>>>()
+                .map(|outs| batch::encode(&outs));
+            (batch::encode(&p.cmds), expected)
+        } else {
+            let mut cmds = p.cmds;
+            let mut ahead = p.ahead;
+            (cmds.pop().unwrap_or_default(), ahead.pop().flatten())
+        };
+        let answer = p.answer;
+        let pipeline = Arc::clone(&self.pipeline);
+        let fail = |answer: Vec<tokio::sync::oneshot::Sender<Settled>>, why: String| {
+            pipeline.broken.store(true, Ordering::Release);
+            pipeline.inflight.send_modify(|n| *n = n.saturating_sub(1));
+            for a in answer {
+                let _gone = a.send(Settled::Unavailable(why.clone()));
+            }
+        };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        match by(deadline, LEAD, self.renew_quorum_if_lapsed()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => return fail(answer, e.to_string()),
+            Err(e) => return fail(answer, e.to_string()),
+        }
+        let (responder, rx) = openraft::impls::ProgressResponder::complete_only();
+        match tokio::time::timeout_at(
+            deadline,
+            self.raft().client_write_ff(Bytes(cmd), Some(responder)),
+        )
+        .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => return fail(answer, e.to_string()),
+            Err(_elapsed) => return fail(answer, "handing the entry to Raft timed out".into()),
+        }
+        let predicted = p.predicted;
+        drop(tokio::spawn(async move {
+            let result = rx.await;
+            let settled = matches!(&result, Ok(Ok(r))
+                if r.log_id.index == predicted && expected.as_deref() == Some(&r.data.0[..]));
+            if !settled {
+                pipeline.broken.store(true, Ordering::Release);
+            }
+            pipeline.inflight.send_modify(|n| *n = n.saturating_sub(1));
+            match result {
+                Ok(Ok(r)) => {
+                    let index = r.log_id.index;
+                    if several {
+                        let parts = batch::decode(&r.data.0);
+                        for (i, a) in answer.into_iter().enumerate() {
+                            let one = match parts.as_ref().and_then(|p| p.get(i)) {
+                                Some(output) => Settled::Done {
+                                    index,
+                                    output: output.to_vec(),
+                                },
+                                None => Settled::Unavailable(
+                                    "the batch's output does not frame its commands".into(),
+                                ),
+                            };
+                            let _gone = a.send(one);
+                        }
+                    } else {
+                        for a in answer {
+                            let _gone = a.send(Settled::Done {
+                                index,
+                                output: r.data.0.clone(),
+                            });
+                        }
+                    }
+                }
+                Ok(Err(ClientWriteError::ForwardToLeader(f))) => {
+                    for a in answer {
+                        let _gone = a.send(Settled::Forward(f.leader_id, f.leader_node.clone()));
+                    }
+                }
+                Ok(Err(e)) => {
+                    for a in answer {
+                        let _gone = a.send(Settled::Unavailable(e.to_string()));
+                    }
+                }
+                Err(_) => {}
+            }
+        }));
     }
 
     /// Apply `cmd` at `index` to a copy of the machine as `on` leaves it (the applied state
@@ -2458,7 +2725,8 @@ impl Engine {
                 )));
             }
         }
-        let group = Arc::new(Group {
+        let group = Arc::new_cyclic(|me| Group {
+            me: me.clone(),
             id,
             node: self.node,
             raft: RwLock::new(raft),
@@ -2476,6 +2744,8 @@ impl Engine {
             applied_rx,
             propose_lock: Mutex::new(()),
             spec: std::sync::Mutex::new(None),
+            pending: std::sync::Mutex::new(None),
+            waiting: std::sync::atomic::AtomicUsize::new(0),
             pipeline: Arc::new(Pipeline {
                 inflight: watch::channel(0).0,
                 broken: AtomicBool::new(false),

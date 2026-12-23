@@ -612,7 +612,21 @@ impl<M: Machine> StateMachine<M> {
                 EntryPayload::Normal(cmd) => {
                     let machine = &mut st.machine;
                     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        machine.apply(entry.log_id.index, &cmd.0, &mut tx)
+                        // Several commands in one entry ([`crate::batch`]): each in order,
+                        // at the entry's index, until one fails.
+                        match crate::batch::decode(&cmd.0) {
+                            Some(parts) => {
+                                let mut outs = Vec::with_capacity(parts.len());
+                                for part in parts {
+                                    outs.push(machine.apply(entry.log_id.index, part, &mut tx));
+                                    if tx.failed() {
+                                        break;
+                                    }
+                                }
+                                crate::batch::encode(&outs)
+                            }
+                            None => machine.apply(entry.log_id.index, &cmd.0, &mut tx),
+                        }
                     }))
                     .map_err(|p| {
                         io(format!(
