@@ -1,18 +1,21 @@
-"""How long a large store takes to count itself at its first start on the change, and whether
-calls are served meanwhile: first_count.py BASE_MEROD PR_MEROD MEROCTL KV_MPK GB OUT.json
+"""What the calls beside a large store's first count feel, with and without rests in the count:
+first_count.py BASE_MEROD PLAIN_MEROD REST_MEROD MEROCTL KV_MPK GB FIRST(plain|rest) OUT.json
 
 Three merod processes on BASE take GB of realistic text for one app over HTTP and stop. They start
-again, each on its own data: first on BASE (what a restart costs without counting), then on the
-change. After each start one caller writes and one reads, back to back, for a minute at least and
-until every node has logged that it counted the app's state (a purge meanwhile sets the log's size without a line).
+again on that data, each time after a start on BASE, whose writes make the next one count anew:
+FIRST, the other, the other, FIRST. After each start one caller writes and one reads, back to back,
+for a minute at least and until every node has logged that it counted the app's state.
 
-Written before the first run: calls must be served while it counts, with no more errors than on
-BASE. Its time and the latency beside it are reported, not judged.
+The rule, written before the first run. What a count adds to a figure is its value while counting
+less BASE's, as medians of the starts of one machine. The rests clearly help if they take at least
+a third off what is added to the write p50, and to the write p99, each on two of three machines.
+More errors than on BASE are a fault. How long a count takes is reported, not judged.
 """
 
 import json
 import os
 import random
+import statistics
 import sys
 import tarfile
 import threading
@@ -47,14 +50,14 @@ def pct(times, p):
 
 
 def main():
-    base, pr, meroctl, mpk, gb, out = sys.argv[1:]
+    base, plain, rest, meroctl, mpk, gb, first, out = sys.argv[1:]
     wd = Path("first-count").resolve()
     wd.mkdir()
     with tarfile.open(mpk) as tar:
         name = next(n for n in tar.getnames() if n.endswith(".wasm"))
         (wd / "kv.wasm").write_bytes(tar.extractfile(name).read())
     fleet = Fleet(wd, base_port=7870, cluster="first-count", binary=base, meroctl=meroctl, release="2.3.1000")
-    report = {"gb": float(gb), "starts": {}}
+    report = {"gb": float(gb), "starts": []}
     try:
         fleet.start()
         owner = suite.Account(fleet, "olga", 0).sign_up()
@@ -79,7 +82,10 @@ def main():
         wait("every replica has it", lambda: all(
             (fleet.app_status(i, app) or {"applied": 0})["applied"] >= last for i in fleet.ids), 300)
 
-        for side, binary in (("base", base), ("pr", pr)):
+        binaries = {"base": base, "plain": plain, "rest": rest}
+        other = "rest" if first == "plain" else "plain"
+        for side in ("base", first, "base", other, "base", other, "base", first):
+            binary = binaries[side]
             for i in fleet.ids:
                 fleet.kill(i)
             sizes = {i: (wd / f"node{i}.log").stat().st_size for i in fleet.ids}
@@ -116,7 +122,7 @@ def main():
                     return [ln for ln in f if COUNTED in ln and str(group) in ln]
 
             done, counting = {}, None
-            while time.time() - started < (GIVE_UP_S if side == "pr" and len(done) < 3 else LEAST_S):
+            while time.time() - started < (GIVE_UP_S if side != "base" and len(done) < 3 else LEAST_S):
                 for i in fleet.ids:
                     if i not in done and counted(i):
                         done[i] = round(time.time() - started, 1)
@@ -126,18 +132,33 @@ def main():
             stop.set()
             for t in threads:
                 t.join()
-            report["starts"][side] = {
+            report["starts"].append({"side": side,
                 "secondsToALeader": round(serving, 1),
                 "secondsUntilCounted": done,
                 "calls": {k: {"n": len(v), "p50Ms": pct(v, 0.5), "p99Ms": pct(v, 0.99),
                               "maxMs": pct(v, 1), "errors": errors[k]} for k, v in took.items()},
                 "whileCounting": counting and {k: {"n": len(v), "p50Ms": pct(v, 0.5), "p99Ms": pct(v, 0.99)} for k, v in counting.items()},
                 "log": [ln.strip()[:300] for ln in counted(leader)],
-            }
+            })
     finally:
         fleet.stop()
     Path(out).write_text(json.dumps(report, indent=1))
-    print("```json\n" + json.dumps(report, indent=1) + "\n```")
+    print(f"{first} first\n\n| start on | counted after s | write p50, p99 ms | read p50, p99 ms | errors |\n|---|---|---|---|---|")
+    seen = {}
+    for s in report["starts"]:
+        c = s["whileCounting"] or s["calls"]
+        for kind in c:
+            for p in ("p50Ms", "p99Ms"):
+                if c[kind][p] is not None:  # it had counted before the first call
+                    seen.setdefault((s["side"], kind, p), []).append(c[kind][p])
+        cells = [f"{c[k]['p50Ms']}, {c[k]['p99Ms']}" for k in ("write", "read")]
+        print(f"| {s['side']} | {list(s['secondsUntilCounted'].values())} | {' | '.join(cells)} | {sum(v['errors'] for v in s['calls'].values())} |")
+    print("\n| figure | base | added, plain | added, with rests | taken off |\n|---|---|---|---|---|")
+    for kind in ("write", "read"):
+        for p in ("p50Ms", "p99Ms"):
+            b, x, y = (statistics.median(seen.get((side, kind, p), [float("nan")])) for side in ("base", "plain", "rest"))
+            off = f"{100 * (1 - (y - b) / (x - b)):.0f} %" if x > b else "nothing added"
+            print(f"| {kind} {p[:3]} ms | {b:.2f} | {x - b:+.2f} | {y - b:+.2f} | {off} |")
 
 
 main()
