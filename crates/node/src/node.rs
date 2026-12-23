@@ -3584,6 +3584,21 @@ impl Node {
             .unwrap_or(true)
     }
 
+    /// Whether a node attested on `release` may be given K_c. K_c opens every
+    /// app's data at rest, so every app's approver must have approved it
+    /// ([`SystemState::release_may_hold_every_app`]), judged on fresh state.
+    /// Two exceptions give nothing away: this node's own release, an image that
+    /// holds K_c already (so a withdrawn release's lost node can be replaced),
+    /// and a cluster still being founded, which has no app.
+    ///
+    /// Spec: [The cluster key](https://calimero-network.github.io/core/protocol/encryption/#the-cluster-key-k_c)
+    pub async fn may_give_cluster_key(&self, release: &str) -> bool {
+        if release == self.own_release() || self.sys(crate::cluster_key::is_being_founded) {
+            return true;
+        }
+        self.sys_fresh().await && self.sys(|s| s.release_may_hold_every_app(release))
+    }
+
     /// A session token for `claims`, signed with this node's receipt key
     /// (attested with `purpose=receipts`), naming this node as its issuer.
     #[must_use]

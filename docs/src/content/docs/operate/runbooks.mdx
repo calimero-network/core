@@ -597,8 +597,9 @@ app's data moves only to nodes on a release approved for it.
    with a passkey (`POST /orgs/{org}/releases`; `meroctl org
    approve-release` on development clusters). A person's own apps are in an
    organization of their own, which they approve for (`meroctl account
-   approve-release` when it is their only one). Until then, nodes on the new release get none of that
-   owner's data.
+   approve-release` when it is their only one). Until every app's
+   approver has, a node on the new release is not given the cluster key and
+   cannot join.
 
 2. **Raise the peers' floor** only after every node runs the new release:
    `--peer-min-release` on nodes, `--min-release` on clients.
@@ -606,7 +607,7 @@ app's data moves only to nodes on a release approved for it.
 3. **Start nodes on the new image** and [add them](#add-a-node). Their K_r
    comes from the new release's mero-kms and differs from the old nodes';
    each new node waits, answering `/health` with a `waiting` field, until it
-   is registered (`/ops/nodes`) and a peer delivers the cluster key K_c to
+   is registered (`/ops/nodes`), its release is approved and a peer delivers the cluster key K_c to
    its address, by attestation (up to 10 minutes; then it exits and is
    restarted)
    ([The cluster key](/protocol/encryption/#the-cluster-key-k_c)).

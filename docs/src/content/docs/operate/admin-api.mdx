@@ -464,7 +464,8 @@ a new node, often of the next mero-tee release, asks it for the cluster key
 K_c (`{ cluster, node, token }`). It is never answered with the key: the peer
 delivers K_c (`POST /internal/cluster-key/deliver` on the waiting node) to the address the cluster has for that node id, inside a sealed
 channel to the key the TD there attests (`403` for another cluster, an
-unknown or removed node, or a delivery that fails; `429 BUSY` past four at
+unknown or removed node, or a delivery that fails; `403 RELEASE_NOT_APPROVED`
+until every app's approver approved the release it attests; `429 BUSY` past four at
 once). See [The cluster key](/protocol/encryption/#the-cluster-key-k_c).
 
 A job node (`merod run --job-node`) serves only `/health`,

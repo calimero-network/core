@@ -39,6 +39,14 @@ mod upgrades;
 
 const EVENTUALLY_DEADLINE: Duration = Duration::from_secs(60); // sized for a loaded CI runner
 
+/// A node started and registered that may still wait for the cluster key.
+struct Starting {
+    id: u64,
+    url: String,
+    dir: tempfile::TempDir,
+    running: tokio::task::JoinHandle<eyre::Result<calimero_node::Running>>,
+}
+
 impl Cluster {
     /// Start one more node, not a founder: it knows the cluster's addresses
     /// but joins only once the operator registers it (`/ops/nodes`).
@@ -62,6 +70,17 @@ impl Cluster {
         n: usize,
         configure: impl Fn(&mut calimero_node::Config),
     ) -> Vec<usize> {
+        let starting = self.start_registered(n, configure).await;
+        self.joined(starting).await
+    }
+
+    /// The first half of a join: `n` nodes started and registered, each still asking for the
+    /// cluster key. [`Self::joined`] waits for them.
+    async fn start_registered(
+        &mut self,
+        n: usize,
+        configure: impl Fn(&mut calimero_node::Config),
+    ) -> Vec<Starting> {
         let first = self.urls.len();
         for _ in 0..n {
             self.urls.push(format!("http://127.0.0.1:{}/", free_port()));
@@ -81,10 +100,15 @@ impl Cluster {
             config.cluster.clone_from(&self.name);
             config.bootstrap = false;
             configure(&mut config);
-            starting.push((id, url, dir, tokio::spawn(run(config))));
+            starting.push(Starting {
+                id,
+                url,
+                dir,
+                running: tokio::spawn(run(config)),
+            });
         }
         let at = self.nodes.iter().position(Option::is_some).unwrap();
-        for (id, url, _, _) in &starting {
+        for Starting { id, url, .. } in &starting {
             let mut waiting = Value::Null;
             for _ in 0..100 {
                 if let Ok(r) = reqwest::get(format!("{url}health")).await {
@@ -109,8 +133,14 @@ impl Cluster {
                 .map(wire)
                 .unwrap();
         }
+        starting
+    }
+
+    /// Wait for the nodes of [`Self::start_registered`] to take the key and run; answers their
+    /// indexes.
+    async fn joined(&mut self, starting: Vec<Starting>) -> Vec<usize> {
         let mut joined = Vec::new();
-        for (_, _, dir, running) in starting {
+        for Starting { dir, running, .. } in starting {
             self.nodes.push(Some(running.await.unwrap().unwrap()));
             self._dirs.push(dir);
             joined.push(self.nodes.len() - 1);

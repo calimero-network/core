@@ -28,7 +28,8 @@
 //!   inside a sealed channel to the key the TD there
 //!   attests under the peer policy. So the key reaches only a genuine TD at an
 //!   address the operator chose, which is the bar mero-kms's shared disk
-//!   identity sets for K_r. The delivery carries the request's random token,
+//!   identity sets for K_r, and only if the release it attests may hold every
+//!   app's data (`Node::may_give_cluster_key`), since K_c opens all of it. The delivery carries the request's random token,
 //!   which travelled only inside the sealed channel to an attested peer, so
 //!   the waiting node takes K_c from that peer alone.
 
@@ -278,7 +279,7 @@ async fn waiting_health(State(w): State<Arc<Waiting>>) -> Json<serde_json::Value
         "node": w.node,
         "systemLeader": null,
         "release": w.release.version,
-        "waiting": "the cluster key: register this node (/ops/nodes)",
+        "waiting": "the cluster key: register this node (/ops/nodes) and have its release approved",
     }))
 }
 
@@ -422,7 +423,7 @@ async fn receive(config: &Config, listener: TcpListener) -> eyre::Result<([u8; 3
         if tokio::time::Instant::now() >= deadline {
             break Err(eyre::eyre!(
                 "no peer delivered the cluster key within {WAIT:?}; is this node registered \
-                 (/ops/nodes) under its --public-url?"
+                 (/ops/nodes) under its --public-url, and its release approved?"
             ));
         }
         tokio::time::sleep(RETRY).await;
@@ -473,6 +474,12 @@ async fn ask(
     Ok(())
 }
 
+/// Whether the cluster is still being founded: no genesis and no account yet.
+#[must_use]
+pub fn is_being_founded(state: &SystemState) -> bool {
+    state.governance.is_none() && state.accounts.records.is_empty()
+}
+
 /// Where K_c may go for node `id`: the address the directory registers for
 /// that replica node, else the one the system group's membership holds
 /// (`member`, decided by the log). A node's own `--peers` (`peers`) name a
@@ -492,32 +499,62 @@ pub fn recipient_addr(
     match state.fleet.nodes.get(&id) {
         Some(n) if n.role == NodeRole::Job => None,
         Some(n) => Some(n.addr.clone()),
-        None if state.governance.is_none() && state.accounts.records.is_empty() => {
-            member.or_else(|| peers.get(&id).cloned())
-        }
+        None if is_being_founded(state) => member.or_else(|| peers.get(&id).cloned()),
         None => member,
     }
 }
 
-/// On a peer: deliver K_c to `addr`, over a sealed channel to the key the TD
-/// there attests under this node's peer policy. Only that TD can read it.
-pub async fn deliver(
+/// The TD at an address K_c may go to, attested ([`attest_recipient`]).
+#[derive(Debug)]
+pub struct Recipient {
+    base: url::Url,
+    transport_key: [u8; 32],
+    /// The mero-tee release its verified attestation names.
+    pub release: String,
+}
+
+/// On a peer: attest the TD at `addr` under this node's peer policy, before
+/// anything is sent to it.
+pub async fn attest_recipient(
     config: &Config,
     http: &reqwest::Client,
     addr: &str,
+) -> eyre::Result<Recipient> {
+    let base: url::Url = addr.parse()?;
+    let attestor = HttpAttestor {
+        policy: config.peer_policy(),
+        seen_release: Arc::default(),
+    };
+    let transport_key =
+        calimero_sealed::client::Attest::attest_transport_key(&attestor, http, &base).await?;
+    let release = attestor
+        .seen_release
+        .lock()
+        .ok()
+        .and_then(|seen| seen.clone())
+        .ok_or_else(|| eyre::eyre!("the attestation of {addr} names no release"))?;
+    Ok(Recipient {
+        base,
+        transport_key,
+        release,
+    })
+}
+
+/// On a peer: deliver K_c to `to`, sealed to the key it attested. Only that TD
+/// can read it.
+pub async fn deliver(
+    http: &reqwest::Client,
+    to: &Recipient,
     token: &str,
     cluster_key: &[u8; 32],
 ) -> eyre::Result<()> {
-    let base: url::Url = addr.parse()?;
-    // A channel of its own: the TD at `addr` serves its waiting key now and
-    // another one once it runs, so this one is not kept.
-    let peer = calimero_sealed::client::SealedTransport::attested(
-        base.clone(),
+    // A channel of its own: the TD serves its waiting key now and another one
+    // once it runs, so this one is not kept. Sealed to the attested key alone,
+    // so a TD that takes the address meanwhile cannot read what is sent.
+    let peer = calimero_sealed::client::SealedTransport::with_key(
+        to.base.clone(),
         http.clone(),
-        Arc::new(HttpAttestor {
-            policy: config.peer_policy(),
-            seen_release: Arc::default(),
-        }),
+        to.transport_key,
     );
     let body = Delivery {
         token: token.to_owned(),
@@ -525,7 +562,7 @@ pub async fn deliver(
     };
     let req = http
         .post(calimero_sealed::client::resolve_path(
-            &base,
+            &to.base,
             "internal/cluster-key/deliver",
         )?)
         .json(&body)
@@ -533,7 +570,7 @@ pub async fn deliver(
     let resp = peer.execute(req).await?;
     let status = resp.status();
     if !status.is_success() {
-        bail!("{addr} did not take the cluster key: {status}");
+        bail!("{} did not take the cluster key: {status}", to.base);
     }
     Ok(())
 }
