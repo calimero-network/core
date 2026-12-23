@@ -1,0 +1,59 @@
+# The least worker stack the consent page's upgrade tests pass with, on two commits. Never merged.
+name: upgrade stack
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches: ["test/bench-upgrade-stack"]
+
+jobs:
+  measure:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: before, commit: 6a62187a8b }
+          - { name: after, commit: e95f14ae41 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Take the commit
+        run: |
+          cp -R .github/upgrade-stack "$RUNNER_TEMP/tools"
+          git checkout -q ${{ matrix.commit }}
+          cp -R "$RUNNER_TEMP/tools" .github/upgrade-stack
+      - uses: ./.github/actions/setup-rust-ci
+        with:
+          shared-key: ci-checks
+          save-if: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            target/tmp
+            target/app-components
+            target/tests/trybuild
+          key: test-apps-v4-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'crates/sdk/**', 'crates/sdk-macros/**', 'crates/app-wit/**', 'crates/app-build/**', 'crates/*/tests/guests/**', 'sdks/plugins/**', 'apps/**') }}
+          restore-keys: test-apps-v4-
+      - name: Build the tests
+        run: |
+          set -euo pipefail
+          sudo apt-get -qq install -y gdb > /dev/null
+          cargo test --workspace --no-run --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.json"
+          jq -r 'select(.executable and .target.name == "it" and (.package_id | contains("crates/node#"))) | .executable' "$RUNNER_TEMP/build.json" | tee "$RUNNER_TEMP/bin"
+      - name: Measure
+        run: |
+          set -uo pipefail
+          root=$PWD; bin=$(grep calimero "$RUNNER_TEMP/bin" || head -1 "$RUNNER_TEMP/bin")
+          export CARGO_MANIFEST_DIR=$root/crates/node LD_LIBRARY_PATH=$(rustc --print sysroot)/lib
+          for t in an_upgrades_page_names_the_apps_it_creates a_units_page_names_the_apps_its_upgrade_creates; do
+            name=$("$bin" --list 2>/dev/null | grep -oE "[a-z_:]*::$t" | head -1)
+            [ -n "$name" ] || { echo "no test $t"; continue; }
+            bash .github/upgrade-stack/least.sh "$bin" "$name"
+          done
