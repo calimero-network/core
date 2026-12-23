@@ -20,12 +20,12 @@ use openraft::raft::{
     AppendEntriesRequest, AppendResult, SnapshotResponse, StreamAppendError, TransferLeaderRequest,
     TransferLeaderResponse, VoteRequest, VoteResponse,
 };
-use openraft::{AnyError, BasicNode, OptionalSend, RaftNetworkV2};
+use openraft::{AnyError, BasicNode, EntryPayload, OptionalSend, RaftNetworkV2};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
 use crate::machine::{Pending, Snapshot, SnapshotData, SnapshotFile};
-use crate::types::{Bytes, GroupId, LogId, NodeId, SnapshotMeta, TypeConfig, Vote};
+use crate::types::{Bytes, Entry, GroupId, LogId, NodeId, SnapshotMeta, TypeConfig, Vote};
 
 /// A Raft RPC addressed to one group on one node.
 #[derive(Debug, Serialize, Deserialize)]
@@ -168,6 +168,12 @@ pub const MAX_HEARTBEATS_PER_BATCH: usize = 1024;
 /// a heartbeat one `heartbeat_ms` (200 ms by default) to be answered, so this
 /// stays a small part of it.
 pub const HEARTBEAT_BATCH_WINDOW: Duration = Duration::from_millis(5);
+
+/// The longest an append waits to be answered, and so the longest it holds a stopped group's store.
+pub const MAX_APPEND_TIME: Duration = Duration::from_millis(6500);
+const APPEND_BYTES_PER_MICRO: u64 = 2; // 2 MB/s of commands, about 2.7 MB/s on the wire as base64
+const MAX_APPEND_DOUBLINGS: u32 = 4; // a small append to a silent peer stays near one heartbeat
+const MAX_APPEND_HALVINGS: u32 = 8; // one entry is left of openraft's 300
 
 type Waiter = oneshot::Sender<Result<RpcResponse, String>>;
 type Queued = (GroupId, AppendEntriesRequest<TypeConfig>, Waiter);
@@ -378,14 +384,17 @@ pub struct Network {
 
 /// One group's RPCs to one peer. Each RPC is given the time openraft names for it
 /// (`RPCOption::hard_ttl`: one heartbeat interval for an append, `install_snapshot_timeout`
-/// for each piece of a snapshot), as openraft 0.9 gave them itself; a vote is timed by
-/// openraft's core.
+/// for each piece of a snapshot), as openraft 0.9 gave them itself, and an append with
+/// entries more by their size. After a timeout an append has half the entries and twice that
+/// time, and an answer takes one such step back; a vote is timed by openraft's core.
 pub struct Connection {
     node: NodeId,
     group: GroupId,
     target: NodeId,
     addr: String,
     batcher: Arc<Batcher>,
+    /// Steps down to a shorter append with more time; openraft keeps the connection over retries.
+    steps: u32,
 }
 
 impl RaftNetworkFactory<TypeConfig> for Network {
@@ -398,6 +407,7 @@ impl RaftNetworkFactory<TypeConfig> for Network {
             target,
             addr: node.addr.clone(),
             batcher: Arc::clone(&self.batcher),
+            steps: 0,
         }
     }
 }
@@ -529,6 +539,7 @@ impl Connection {
             target: 2,
             addr: String::new(),
             batcher: Arc::new(Batcher::new(transport, Arc::default())),
+            steps: 0,
         }
     }
 }
@@ -544,6 +555,16 @@ fn read_piece(path: &std::path::Path, offset: u64) -> std::io::Result<(Vec<u8>, 
         .take(crate::SNAPSHOT_CHUNK_BYTES)
         .read_to_end(&mut data)?;
     Ok((data, len))
+}
+
+/// The time an append of `entries` has: a heartbeat interval, and more by their commands' size.
+fn time_for(heartbeat: Duration, entries: &[Entry], steps: u32) -> Duration {
+    let bytes = entries.iter().map(|e| match &e.payload {
+        EntryPayload::Normal(command) => command.0.len(),
+        EntryPayload::Blank | EntryPayload::Membership(_) => 0,
+    });
+    let sized = Duration::from_micros(bytes.sum::<usize>() as u64 / APPEND_BYTES_PER_MICRO);
+    (heartbeat + sized * (1 << steps.min(MAX_APPEND_DOUBLINGS))).min(MAX_APPEND_TIME)
 }
 
 fn unreachable(e: &impl std::fmt::Display) -> Unreachable<TypeConfig> {
@@ -578,12 +599,16 @@ impl RaftNetworkV2<TypeConfig> for Connection {
 
     async fn append_entries(
         &mut self,
-        rpc: AppendEntriesRequest<TypeConfig>,
+        mut rpc: AppendEntriesRequest<TypeConfig>,
         option: RPCOption,
     ) -> Result<AppendResult<TypeConfig>, RPCError<TypeConfig>> {
+        // The follower names the last entry it got, and openraft goes on right after that one.
+        let keep = (rpc.entries.len() >> self.steps).max(1);
+        rpc.entries.truncate(keep);
         // A heartbeat (nothing to append) joins the peer's batch; entries
         // always go on their own, and their round is timed (`timings::APPEND`).
         let started = (!rpc.entries.is_empty()).then(std::time::Instant::now);
+        let ttl = time_for(option.hard_ttl(), &rpc.entries, self.steps);
         let send = async {
             if rpc.entries.is_empty() {
                 answered(
@@ -595,13 +620,20 @@ impl RaftNetworkV2<TypeConfig> for Connection {
                 self.call(RpcRequest::Append(rpc)).await
             }
         };
-        let answer = self
-            .within(RPCTypes::AppendEntries, option.hard_ttl(), send)
-            .await?;
+        let answer = self.within(RPCTypes::AppendEntries, ttl, send).await;
         if let Some(started) = started {
-            crate::timings::APPEND.observe(started.elapsed());
+            match &answer {
+                Ok(_) => {
+                    self.steps = self.steps.saturating_sub(1);
+                    crate::timings::APPEND.observe(started.elapsed());
+                }
+                Err(RPCError::Timeout(_)) => {
+                    self.steps = (self.steps + 1).min(MAX_APPEND_HALVINGS);
+                }
+                Err(_) => {}
+            }
         }
-        match answer {
+        match answer? {
             RpcResponse::Append(r) => Ok(r.map_err(Into::into)),
             _ => Err(unexpected()),
         }
@@ -703,6 +735,145 @@ mod tests {
         assert!(
             q.holds(pacing.burst_at(1_200), 2, 7),
             "the next tick's heartbeat"
+        );
+    }
+}
+
+#[cfg(test)]
+mod append_time {
+    use std::collections::VecDeque;
+
+    use openraft::alias::EntryPayloadOf;
+    use openraft::impls::leader_id_adv::LeaderId;
+    use openraft::Membership;
+
+    use super::*;
+
+    fn entry(payload: EntryPayloadOf<TypeConfig>) -> Entry {
+        let leader = LeaderId {
+            term: 1,
+            node_id: 1,
+        };
+        Entry {
+            log_id: LogId::new(leader, 1),
+            payload,
+        }
+    }
+
+    fn command(bytes: usize) -> Entry {
+        entry(EntryPayload::Normal(Bytes(vec![7; bytes])))
+    }
+
+    #[test]
+    fn commands_alone_add_time_and_it_doubles_up_to_the_longest() {
+        let voters = Membership::new_with_defaults(vec![[1].into()], []);
+        let none = [
+            entry(EntryPayload::Blank),
+            entry(EntryPayload::Membership(voters)),
+        ];
+        let ms = |entries: &[Entry], steps| {
+            time_for(Duration::from_millis(200), entries, steps).as_millis()
+        };
+        assert_eq!((ms(&[], 8), ms(&none, 8)), (200, 200));
+        let largest = [command(crate::MAX_ENTRY_BYTES)];
+        let times = [0, 1, 2, 3, 4].map(|n| ms(&largest, n));
+        assert_eq!(times, [724, 1248, 2297, 4394, 6500]);
+        assert_eq!([4, 5, 8].map(|n| ms(&[command(2_000)], n)), [216; 3]);
+    }
+
+    type Scripting = Option<Result<RpcResponse, String>>;
+
+    /// Answers each request with the next of its answers (`None`: never) and keeps what came.
+    struct Scripted {
+        answers: Mutex<VecDeque<Scripting>>,
+        entries: Mutex<Vec<usize>>,
+    }
+
+    impl Transport for Scripted {
+        fn send(
+            &self,
+            _target: NodeId,
+            _addr: String,
+            _group: GroupId,
+            request: RpcRequest,
+        ) -> BoxFuture<Result<RpcResponse, String>> {
+            if let RpcRequest::Append(rpc) = request {
+                self.entries.lock().unwrap().push(rpc.entries.len());
+            }
+            let next = self.answers.lock().unwrap().pop_front().unwrap();
+            Box::pin(async move {
+                match next {
+                    Some(answer) => answer,
+                    None => std::future::pending().await,
+                }
+            })
+        }
+    }
+
+    fn taken() -> Scripting {
+        Some(Ok(RpcResponse::Append(Ok(Some(command(0).log_id)))))
+    }
+
+    /// How many entries each append sent, for what it carried and how it was answered.
+    async fn sent(script: impl IntoIterator<Item = (usize, Scripting)>) -> Vec<usize> {
+        let (carried, answers): (Vec<_>, VecDeque<_>) = script.into_iter().unzip();
+        let transport = Arc::new(Scripted {
+            answers: Mutex::new(answers),
+            entries: Mutex::default(),
+        });
+        let mut peer = Connection {
+            node: 1,
+            group: 1,
+            target: 2,
+            addr: String::new(),
+            batcher: Arc::new(Batcher::new(
+                Arc::clone(&transport) as Arc<dyn Transport>,
+                Arc::new(HeartbeatPacing::new()),
+            )),
+            steps: 0,
+        };
+        for n in carried {
+            let rpc = AppendEntriesRequest {
+                vote: Vote::new(1, 1),
+                prev_log_id: None,
+                entries: (0..n).map(|_| command(10)).collect(),
+                leader_commit: None,
+            };
+            let option = RPCOption::new(Duration::from_millis(20));
+            let _answer = peer.append_entries(rpc, option).await;
+        }
+        let entries = transport.entries.lock().unwrap().clone();
+        entries
+    }
+
+    #[tokio::test]
+    async fn a_timeout_halves_the_next_append_and_an_answer_takes_one_step_back() {
+        let conflict = Some(Ok(RpcResponse::Append(Err(StreamAppendError::Conflict(
+            command(0).log_id,
+        )))));
+        let refused = Some(Err("down".to_owned()));
+        let script = [
+            (8, None),
+            (8, None),
+            (0, None), // no entries: counts for nothing, answered or not
+            (8, refused),
+            (0, taken()),
+            (8, taken()),
+            (8, conflict),
+            (8, taken()),
+        ];
+        assert_eq!(sent(script).await, [8, 4, 0, 2, 0, 2, 4, 8]);
+    }
+
+    #[tokio::test]
+    async fn after_many_timeouts_eight_answers_bring_the_full_append_back() {
+        let timeouts = (0..10).map(|_| (256, None));
+        let answers = (0..9).map(|_| (256, taken()));
+        let down = [256, 128, 64, 32, 16, 8, 4, 2, 1, 1];
+        let up = [1, 2, 4, 8, 16, 32, 64, 128, 256];
+        assert_eq!(
+            sent(timeouts.chain(answers)).await,
+            [&down[..], &up].concat()
         );
     }
 }

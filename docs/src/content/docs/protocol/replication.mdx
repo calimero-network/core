@@ -63,11 +63,20 @@ group there, so it never applies part of one
 ([Format versions](/protocol/storage/#format-versions)). An SDK 0.12 app's
 entries (`AppCmd`, wasmer) apply as no-ops: that runtime is gone.
 
-Entries are capped at `MAX_ENTRY_BYTES`, 1 MiB. openraft gives each append RPC
-one heartbeat interval, so a much larger entry would never reach a follower and
-would stall everything behind it. Large content goes to the
+Entries are capped at `MAX_ENTRY_BYTES`, 1 MiB: every replica stores and applies
+each one whole. Large content goes to the
 [blob store](/protocol/blobs/) and the entry carries its hash. `Group::write`
 refuses a larger command (`WriteError::TooLarge`) before anything is appended.
+
+One append carries at most `MAX_APPEND_BYTES`, 4 MiB of the log, and always at
+least one entry; the rest follows in the next append. It has one heartbeat
+interval to be answered, plus the time its commands take at 2 MB/s (about
+2.7 MB/s on the wire), and `MAX_APPEND_TIME`, 6.5 s, at most. After a timeout
+the next append has half the entries, down to one, and twice the size-based
+time; each answer takes one such step back. So a largest entry needs a link of
+about 1.8 Mbit/s. A follower that returns from silence can wait up to 6.5 s for
+the append left open. Only the leader applies these limits, so nodes of
+different releases replicate together.
 
 ## A log entry's life
 
