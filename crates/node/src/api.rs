@@ -3631,6 +3631,16 @@ async fn admit(
         || path.starts_with("/ops")
         || path == "/health"
         || path == "/attestation";
+    if let Some(reserved) = req.extensions().get::<crate::connections::Reserved>() {
+        if !exempt {
+            return crate::connections::turned_away();
+        }
+        if internal::peer_only(&node, req.headers()).is_ok()
+            || operator(&node, req.headers()).is_ok()
+        {
+            reserved.proven();
+        }
+    }
     let Some(limit) = node.inflight.as_ref().filter(|_| !exempt) else {
         return next.run(req).await;
     };

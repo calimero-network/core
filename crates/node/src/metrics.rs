@@ -735,6 +735,15 @@ pub fn render(out: &mut String) {
         "# HELP calimero_http_requests_shed_total Client requests answered 503 at once because the node already served as many as --max-inflight-requests allows; clients retry them. Steady growth means the node is past what it can serve.\n# TYPE calimero_http_requests_shed_total counter\ncalimero_http_requests_shed_total {}",
         r.requests_shed
     );
+    let (open, refused) = crate::connections::counts();
+    let _w = writeln!(
+        out,
+        "# HELP calimero_connections_open Connections clients and peers hold open to this node.\n# TYPE calimero_connections_open gauge\ncalimero_connections_open {open}"
+    );
+    let _w = writeln!(
+        out,
+        "# HELP calimero_connections_refused_total Connections and requests refused at once because clients hold as many connections as this node takes. Steady growth means more clients than the node can hold, or callers that keep connections open.\n# TYPE calimero_connections_refused_total counter\ncalimero_connections_refused_total {refused}"
+    );
     let _w = writeln!(
         out,
         "# HELP calimero_relayed_requests_total Requests this node relayed whole to a node holding the organization they name, because it holds no copy, by route template. A client follows the holder it is named after the first, so each organization or app costs about one; steady growth on one route is a client that does not follow holders.\n# TYPE calimero_relayed_requests_total counter"
@@ -1275,6 +1284,12 @@ pub fn render_process(out: &mut String) {
             .ok()
             .map(|d| (d.flatten().count() as u64).saturating_sub(1));
         gauge(out, "process_open_fds", "Open file descriptors.", fds);
+        gauge(
+            out,
+            "process_max_fds",
+            "File descriptors this process may open.",
+            Some(crate::connections::open_files()),
+        );
         if let Some(cpu) = std::fs::read_to_string("/proc/self/stat")
             .ok()
             .as_deref()

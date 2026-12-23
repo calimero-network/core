@@ -96,6 +96,8 @@ html5ever = "0.40"
 http = "1"
 hickory-resolver = "0.26.4"
 http-body = "1.0.1"
+hyper = "1.13.0"
+hyper-util = "0.1.21"
 # A persistent ordered map: a component's state, shared by structure with the runs reading it.
 imbl = "7.0.2"
 indexmap = "2.6.0"
@@ -110,6 +112,7 @@ rand = "0.10"
 rand_chacha = "0.10.0"
 rcgen = "0.14.11"
 reqwest = { version = "0.12.2", default-features = false, features = ["rustls-tls"] }
+rustix = { version = "1.1.4", features = ["process"] }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 ring = "0.17.8"
 rocksdb = { version = "0.25.0", default-features = false, features = ["bindgen-runtime", "lz4", "zstd"] }

@@ -169,6 +169,7 @@ const _: () = assert!(
 const MAX_DISCARDED_BYTES: usize = 16 * MAX_SEALED_BYTES;
 const MAX_SEALED_IN_FLIGHT: usize = 4 * MAX_SEALED_BYTES; // sealed bytes held at once, node-wide
 const SEALED_READ_TIME: Duration = Duration::from_secs(120); // a 64 MiB body at 4.5 Mbit/s
+const HANDSHAKE_READ_TIME: Duration = Duration::from_secs(10); // about a hundred bytes
 const MAX_GROWTH: usize = 4 * 1024 * 1024; // unused capacity a request's buffer is charged for
 /// Most data sealed into one frame, a head or a piece of body, so a client can
 /// refuse a larger frame before holding any of it.
@@ -716,8 +717,14 @@ async fn handshake(transport: &SealedTransport, request: Request) -> Result<Resp
     // behind a cookie while the node is under load.
     let proof = text_header(request.headers(), PEER_PROOF_HEADER);
     let cookie = text_header(request.headers(), HANDSHAKE_COOKIE_HEADER);
-    let body = to_bytes(request.into_body(), IDENTIFIED_HANDSHAKE_LEN)
+    let read = to_bytes(request.into_body(), IDENTIFIED_HANDSHAKE_LEN);
+    let body = tokio::time::timeout(HANDSHAKE_READ_TIME, read)
         .await
+        .map_err(|_| Refusal {
+            status: StatusCode::REQUEST_TIMEOUT,
+            code: "timeout",
+            message: "the handshake did not arrive in time",
+        })?
         .map_err(|_| malformed())?;
     let (&[version], _) = body.split_first_chunk::<1>().ok_or_else(malformed)?;
     let identified = version == IDENTIFIED_VERSION;
@@ -1512,6 +1519,21 @@ mod tests {
             body,
             serde_json::json!({ "status": 503, "error": "busy", "message": "retry shortly" })
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_handshake_that_stops_arriving_is_refused() {
+        let transport = SealedTransport::generate(&SealedOptions::default());
+        let start = futures_util::stream::iter([Ok::<_, core::convert::Infallible>("x")]);
+        let body = futures_util::StreamExt::chain(start, futures_util::stream::pending());
+        let refusal = tokio::time::timeout(
+            Duration::from_secs(60),
+            handshake(&transport, Request::new(Body::from_stream(body))),
+        )
+        .await
+        .expect("refused before the caller gives up")
+        .unwrap_err();
+        assert_eq!(refusal.status, StatusCode::REQUEST_TIMEOUT);
     }
 
     /// A peer proof counts once, under this cluster's key, while it is fresh:
