@@ -956,7 +956,8 @@ public actor CalimeroClient {
                 do {
                     var skipping = true
                     for try await event in replay {
-                        if skipping, let at = CloudEvent.position(event.id), at.index == last.index, at.seq <= last.seq {
+                        if skipping, let at = CloudEvent.position(event.id), at.index == last.index, at.seq <= last.seq
+                        {
                             continue
                         }
                         skipping = false
