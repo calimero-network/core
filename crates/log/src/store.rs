@@ -742,7 +742,12 @@ impl Db {
     /// readers, from RocksDB's properties (0 for one it does not answer).
     #[must_use]
     pub fn memory(&self) -> DbMemory {
-        let db = |p: &str| self.db.property_int_value(p).ok().flatten().unwrap_or(0);
+        // Of any column of ours, which share one cache: the database's default column has another.
+        let cache = |p: &str| -> u64 {
+            let state = self.cf(Column::State).ok();
+            let value = state.and_then(|cf| self.db.property_int_value_cf(&cf, p).ok().flatten());
+            value.unwrap_or(0)
+        };
         let per_column = |p: &str| -> u64 {
             Column::ALL
                 .iter()
@@ -751,8 +756,8 @@ impl Db {
                 .sum()
         };
         DbMemory {
-            block_cache_bytes: db("rocksdb.block-cache-usage"),
-            block_cache_pinned_bytes: db("rocksdb.block-cache-pinned-usage"),
+            block_cache_bytes: cache("rocksdb.block-cache-usage"),
+            block_cache_pinned_bytes: cache("rocksdb.block-cache-pinned-usage"),
             memtable_bytes: per_column("rocksdb.cur-size-all-mem-tables"),
             table_readers_bytes: per_column("rocksdb.estimate-table-readers-mem"),
             wal_bytes: self.wal_bytes(),
