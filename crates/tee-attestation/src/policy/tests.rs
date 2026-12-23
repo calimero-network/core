@@ -417,3 +417,57 @@ fn rejection_displays_actionable_message() {
     let err: &dyn std::error::Error = &rejection;
     assert!(!err.to_string().is_empty());
 }
+
+fn pair(mrtd: &str, rtmr0: &str) -> (String, String) {
+    (mrtd.to_owned(), rtmr0.to_owned())
+}
+
+#[test]
+fn two_firmware_pairs_admit_either_and_refuse_a_mixed_pair() {
+    let mut policy = policy();
+    policy.allowed_mrtd.clear();
+    policy.allowed_firmware = vec![pair(MRTD_OTHER, "x0"), pair(MRTD_OK, "r0")];
+    assert_eq!(result_with("UpToDate").policy_valid(&policy), Ok(()));
+
+    // The quote has MRTD_OK and r0; neither is in a pair with the other here.
+    policy.allowed_firmware = vec![pair(MRTD_OTHER, "r0"), pair(MRTD_OK, "x0")];
+    assert_eq!(
+        result_with("UpToDate").policy_valid(&policy),
+        Err(PolicyRejection::MeasurementMismatch {
+            register: MeasurementRegister::Rtmr0
+        })
+    );
+    policy.allowed_firmware = vec![pair(MRTD_OTHER, "r0")];
+    assert_eq!(
+        result_with("UpToDate").policy_valid(&policy),
+        Err(PolicyRejection::MeasurementMismatch {
+            register: MeasurementRegister::Mrtd
+        })
+    );
+}
+
+#[test]
+fn firmware_pairs_compare_case_insensitively() {
+    let mut policy = policy();
+    let upper = MRTD_OK.to_uppercase();
+    assert_ne!(upper, MRTD_OK);
+    policy.allowed_firmware = vec![pair(&upper, "R0")];
+    assert_eq!(result_with("UpToDate").policy_valid(&policy), Ok(()));
+
+    // A listed MRTD in another case still reports RTMR0 as the mismatch.
+    policy.allowed_firmware = vec![pair(&upper, "x0")];
+    assert_eq!(
+        result_with("UpToDate").policy_valid(&policy),
+        Err(PolicyRejection::MeasurementMismatch {
+            register: MeasurementRegister::Rtmr0
+        })
+    );
+}
+
+#[test]
+fn legacy_lists_are_ignored_when_firmware_pairs_are_present() {
+    let mut policy = policy();
+    policy.allowed_rtmr0 = vec!["r0".to_owned()];
+    policy.allowed_firmware = vec![pair(MRTD_OTHER, "x0")];
+    assert!(result_with("UpToDate").policy_valid(&policy).is_err());
+}
