@@ -11,12 +11,15 @@ restart, from its start to its first answer on `/health`.
 `--count 1` has the operator put the app on one replica before the first write. `--raise-mb N`
 instead fills it with N MB of values on one replica, raises it to three while it is written to
 (the same move sent again on a refusal, as mdma does) and reports the writes before, during and
-after, with how long the raise took.
+after, with how long the raise took. `--lower` does it from three to one. Both report how long the
+leader held the writes back around the voter change (`held_ms` in its log), and every answer of the
+move, so a move sent twice shows apart from one refused while the first still ran.
 """
 
 import argparse
 import json
 import os
+import re
 import shutil
 import statistics as st
 import subprocess
@@ -122,20 +125,29 @@ def replicas(cl, app):
 
 
 def move(cl, app, nodes, count):
-    """Send the move until it is done, up to an hour; how many times it was sent."""
-    deadline, sent = time.time() + 3600, 0
+    """Send the move until it is done, up to an hour; every answer it got."""
+    deadline, answers = time.time() + 3600, []
     while True:
-        sent += 1
         out = subprocess.run(
             [rv2.CLI, "--home", str(cl.workdir / "cfg"), "--api", cl.url(nodes[0]), "--allow-mock",
              "--ops-token", cl.ops_token, "--operator-key-file", str(cl.workdir / "operator.key"),
              "ops", "move", app, "--replicas", ",".join(map(str, nodes)), "--count", str(count)],
             capture_output=True, text=True)
         if out.returncode == 0:
-            return sent
-        print(f"move refused: {out.stderr.strip()[:300]}", flush=True)
+            return answers + ["unchanged" if re.search(r'"unchanged":\s*true', out.stdout) else "moved"]
+        answers.append(out.stderr.strip()[:300])
+        print(f"move refused: {answers[-1]}", flush=True)
         assert time.time() < deadline, "the move never ended"
         time.sleep(1)
+
+
+def held(cl):
+    """How long each move of the app held its writes back, in ms, from the nodes' logs."""
+    found = []
+    for log in cl.workdir.glob("*.log"):
+        text = re.sub(r"\x1b\[[0-9;]*m", "", log.read_text(errors="replace"))
+        found += [int(ms) for ms in re.findall(r"replica move changed the voters.*?held_ms\D+(\d+)", text)]
+    return found
 
 
 def main():
@@ -148,6 +160,7 @@ def main():
     a.add_argument("--rewrites", default="2")
     a.add_argument("--count", type=int)
     a.add_argument("--raise-mb", type=int, default=0)
+    a.add_argument("--lower", action="store_true")
     a.add_argument("--settle", type=float, default=15)
     a = a.parse_args()
     work = Path(tempfile.mkdtemp(prefix="merod-bench-"))
@@ -178,7 +191,8 @@ def main():
         one = replicas(cl, app)
         started = time.monotonic()
         try:
-            raised["moves sent"] = move(cl, app, one + [i for i in cl.ids if i not in one], 3)
+            to = one[:1] if a.lower else one + [i for i in cl.ids if i not in one]
+            raised["answers"] = move(cl, app, to, len(to))
             raised["raise, s"] = time.monotonic() - started
         finally:
             go()  # else the bench waits for a raise that failed
@@ -187,11 +201,12 @@ def main():
         print(line, end="", flush=True)
         if line.startswith("app "):
             app = line.split()[1]
-            count = 1 if a.raise_mb else a.count
+            count = (3 if a.lower else 1) if a.raise_mb else a.count
             if count:
                 on = replicas(cl, app)
                 move(cl, app, on[:count], count)
                 assert len(replicas(cl, app)) == count
+            fresh = len(held(cl))
             empty = [files(cl.dir(i))[0] for i in cl.ids]
             go()
         if line == "raising\n":
@@ -209,8 +224,10 @@ def main():
     sampler.join()
     r = json.loads(raw.read_text())
     if a.raise_mb:
-        assert len(replicas(cl, app)) == 3
-        r |= raised | {"billed MB": r["billedBytes"] / 1e6}
+        row = next(x for x in ops(cl, "ops/placement")["apps"] if x["app"] == app)
+        assert len(row["replicas"]) == (1 if a.lower else 3) and "moving" not in row, row
+        assert len(held(cl)) > fresh, "no move logged how long it held the writes"
+        r |= raised | {"writes held, ms": held(cl)[fresh:]} | {"billed MB": r["billedBytes"] / 1e6}
         Path(a.out).write_text(json.dumps(r, indent=1))
         print(json.dumps(r, indent=1))
         cl.stop()

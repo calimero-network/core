@@ -86,13 +86,16 @@ def main(root, heads):
     print()
     for a in heads:
         print(f"{a}: {'WORSE' if bad[a] else 'not worse'}")
-    raises = [json.loads(p.read_text()) for p in sorted(root.glob("*/raise-*.json"))]
-    print("\n| one replica to three while written to | billed MB | raise, s | moves sent | "
-          + " | ".join(f"{w}: writes/s, p99, slowest ms, failed" for w in ("before", "during", "after")) + " |\n|" + "---|" * 7)
-    for p, r in zip(sorted(root.glob("*/raise-*.json")), raises):
-        print(f"| {p.parent.name}, {p.stem} | {r['billed MB']:.0f} | {r['raise, s']:.1f} | {r['moves sent']} | " + " | ".join(
-            f"{r[w]['writesPerSecond']:.0f}, {r[w]['p99Ms']:.0f}, {r[w]['maxMs']:.0f}, {r[w]['errors']}"
-            for w in ("before", "during", "after")) + " |")
+    whens = ("before", "during", "after")
+    print("\n| moved while written to | billed MB | took, s | writes held, ms | answers | "
+          + " | ".join(f"{w}: writes/s, p99, slowest ms, failed" for w in whens) + " |\n|" + "---|" * 8)
+    for p in sorted([*root.glob("*/raise-*.json"), *root.glob("*/lower-*.json")]):
+        r = json.loads(p.read_text())
+        answers = [f"{r['answers'].count(a)} x {a}" for a in dict.fromkeys(r["answers"])]
+        print(f"| {p.parent.name}, {p.stem} | {r['billed MB']:.0f} | {r['raise, s']:.1f} | {r['writes held, ms']} | "
+              + "; ".join(answers).replace("\n", " ").replace("|", "/") + " | " + " | ".join(
+                  f"{r[w]['writesPerSecond']:.0f}, {r[w]['p99Ms']:.0f}, {r[w]['maxMs']:.0f}, {r[w]['errors']}"
+                  for w in whens) + " |")
 
 
 main(Path(sys.argv[1]), sys.argv[2].split(","))
