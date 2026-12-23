@@ -405,6 +405,19 @@ impl Kv {
         }
     }
 
+    /// Sets `key` after `rounds` rounds of guest work, with a look at the state every `every`
+    /// of them (0: none).
+    pub fn work(&mut self, key: String, rounds: u32, every: u32) -> app::Result<()> {
+        let mut n = 0_u64;
+        for i in 0..rounds {
+            n = std::hint::black_box(n.wrapping_mul(31) ^ u64::from(i));
+            if every != 0 && i % every == 0 {
+                let _found = self.entries.contains(&key)?;
+            }
+        }
+        self.set(key, "v".to_owned())
+    }
+
     /// Grows memory by nothing `times` over, which takes long for the fuel it costs.
     pub fn linger(&mut self, times: u32) -> app::Result<u32> {
         #[cfg(target_arch = "wasm32")]

@@ -1,0 +1,207 @@
+# Compares two commits on GitHub runners: set them in .github/inline-writes-bench/pair.env, push.
+# Never merged; benchmark branches are made from this one.
+name: Inline writes bench
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches: ["test/inline-writes-bench", "test/bench-*"]
+
+jobs:
+  build:
+    name: Build ${{ matrix.side }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      matrix:
+        side: [base, pr]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Setup Rust CI
+        uses: ./.github/actions/setup-rust-ci
+        with:
+          shared-key: bench
+          save-if: false
+          rust-cache: false
+          targets: wasm32-wasip2
+
+      # Both sides get this branch's bench and kv app, so only the node differs.
+      - name: Build the bench
+        run: |
+          set -euo pipefail
+          set -a; . .github/inline-writes-bench/pair.env; set +a
+          git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
+          git worktree add --detach "$RUNNER_TEMP/pr" "$PR"
+          for side in base pr; do
+            cp crates/node/benches/request_latency.rs "$RUNNER_TEMP/$side/crates/node/benches/"
+            cp apps/fixture-kv/src/lib.rs "$RUNNER_TEMP/$side/apps/fixture-kv/src/"
+          done
+          cd "$RUNNER_TEMP/${{ matrix.side }}"
+          export CARGO_PROFILE_RELEASE_STRIP=none # so a crash's stack has names
+          cargo bench -p calimero-node --bench request_latency --no-run --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.json"
+          mkdir "$RUNNER_TEMP/bin"
+          cp "$(jq -r 'select(.executable and .target.name == "request_latency") | .executable' "$RUNNER_TEMP/build.json")" "$RUNNER_TEMP/bin/bench-${{ matrix.side }}"
+
+      - name: Upload the bench
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-${{ matrix.side }}
+          path: ${{ runner.temp }}/bin/
+          retention-days: 3
+
+  # A debug build of the bench, run briefly: a broken bench shows before the release builds end.
+  smoke:
+    name: Smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust CI
+        uses: ./.github/actions/setup-rust-ci
+        with:
+          shared-key: ci-checks
+          save-if: false
+          targets: wasm32-wasip2
+
+      - name: Run each part of the bench briefly
+        run: |
+          set -euo pipefail
+          run() { cargo bench --profile dev -p calimero-node --bench request_latency -- --sys-read-lease-ms 50 "$@"; }
+          . .github/inline-writes-bench/pair.env
+          for suite in $SUITES; do
+            case $suite in
+              writes) run --n 5 --clients 1,16 --secs 1 ;;
+              followers) run --follower-load --n 5 --beside 5 --secs 1 ;;
+              reads) run --read-load --secs 1 ;;
+              metrics1) run --metrics-load --apps 1 --n 5 --secs 2 ;;
+              heavy) run --heavy-load --secs 1 --attempt-fuel 1000000 ;;
+              metrics1000) run --metrics-load --apps 120 --n 5 --secs 2 ;;
+              *) echo "no such suite: $suite"; exit 1 ;;
+            esac
+          done
+
+  measure:
+    name: Machine ${{ matrix.machine }}${{ matrix.args && ' (cap of 1M fuel)' }}
+    needs: [build, smoke]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2, 3, 4, 5, 6] # some are not steady, and a figure needs three that are
+        args: [""]
+        include: # the change with a lower cap: information, not part of the verdict
+          - { machine: cap-1, args: "--attempt-fuel 1000000" }
+          - { machine: cap-2, args: "--attempt-fuel 1000000" }
+          - { machine: cap-3, args: "--attempt-fuel 1000000" }
+          - { machine: cap-4, args: "--attempt-fuel 1000000" }
+    steps:
+      - name: The machine
+        run: |
+          { echo "nproc $(nproc)"; lscpu | grep -E 'Model name|Thread|MHz|L3'; free -h; df -h /; } | tee "$RUNNER_TEMP/machine.txt"
+
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Setup Rust CI
+        uses: ./.github/actions/setup-rust-ci
+        with:
+          shared-key: bench
+          save-if: false
+          rust-cache: false
+          targets: wasm32-wasip2
+
+      - name: Download both benches
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: bench-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/bin
+
+      - name: Warm up, then five alternating pairs
+        env:
+          PR_ARGS: ${{ matrix.args }}
+        run: |
+          set -euo pipefail
+          set -a; . .github/inline-writes-bench/pair.env; set +a
+          git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
+          git worktree add --detach "$RUNNER_TEMP/pr" "$PR"
+          for side in base pr; do
+            cp crates/node/benches/request_latency.rs "$RUNNER_TEMP/$side/crates/node/benches/"
+            cp apps/fixture-kv/src/lib.rs "$RUNNER_TEMP/$side/apps/fixture-kv/src/"
+          done
+          chmod +x "$RUNNER_TEMP"/bin/*
+          sha256sum "$RUNNER_TEMP"/bin/*
+          out="$GITHUB_WORKSPACE/results/machine-${{ matrix.machine }}"
+          mkdir -p "$out"
+          cp "$RUNNER_TEMP/machine.txt" "$out/"
+          command -v gdb || (sudo apt-get update -q && sudo apt-get install -yq gdb)
+          sudo sysctl -w kernel.core_pattern=/tmp/cores/core.%p kernel.core_uses_pid=0
+          bash .github/inline-writes-bench/pairs.sh "$RUNNER_TEMP/bin" "$out"
+
+      - name: The table
+        run: |
+          set -o pipefail
+          python3 .github/inline-writes-bench/compare.py machine "results/machine-${{ matrix.machine }}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: inline-writes-machine-${{ matrix.machine }}
+          path: results/
+          retention-days: 30
+
+      - name: Upload what a crash left
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crash-machine-${{ matrix.machine }}
+          path: ${{ runner.temp }}/crashes/
+          if-no-files-found: ignore
+          retention-days: 30
+
+  verdict:
+    name: Verdict
+    needs: measure
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the reports
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: inline-writes-machine-*
+          merge-multiple: true
+          path: results
+
+      - name: Judge them
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          judge() { python3 .github/inline-writes-bench/compare.py verdict "${@%/machine.json}" | tee -a "$GITHUB_STEP_SUMMARY"; }
+          judge results/machine-[0-9]*/machine.json
+          cap=(results/machine-cap-*/machine.json)
+          if [ "${#cap[@]}" -gt 0 ]; then
+            printf '\n### With a cap of 1M fuel: information, not the verdict\n\n' | tee -a "$GITHUB_STEP_SUMMARY"
+            judge "${cap[@]}"
+          fi
