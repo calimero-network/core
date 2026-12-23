@@ -8,36 +8,37 @@ permissions:
 
 on:
   push:
-    branches: ["test/bench-install-wait"]
+    branches: ["test/bench-write-pauses"]
 
 jobs:
-  receivers:
-    name: slow and killed receivers, rc.47 and this branch
+  build:
+    name: Build the load tool
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: ./.github/actions/setup-rust-ci
         with:
-          name: merod-bench-bin-head
-          path: ${{ runner.temp }}/bin
-          run-id: 51288584908
-          github-token: ${{ github.token }}
-      - run: |
+          shared-key: bench
+          save-if: false
+          rust-cache: false
+          targets: wasm32-wasip2
+      - name: Build it
+        run: |
           set -euo pipefail
-          chmod +x "$RUNNER_TEMP"/bin/*
-          scripts/fetch-release.sh 1.0.0-rc.47 "$RUNNER_TEMP/upgrade-from"
-          python3 .github/merod-bench/slow_receivers.py --from-dir "$RUNNER_TEMP/upgrade-from" --to-merod "$RUNNER_TEMP/bin/merod-head"
+          mkdir "$RUNNER_TEMP/bin"
+          CARGO_PROFILE_BENCH_LTO=false CARGO_PROFILE_BENCH_CODEGEN_UNITS=16 cargo bench -p calimero-node --bench state_on_disk --features testing --no-run --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.json"
+          cp "$(jq -r 'select(.executable and .target.name == "state_on_disk") | .executable' "$RUNNER_TEMP/build.json")" "$RUNNER_TEMP/bin/bench"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
         with:
-          name: slow-receivers
-          path: target/slow-receivers/*.log
-          retention-days: 30
+          name: merod-bench-bin-bench
+          path: ${{ runner.temp }}/bin/
+          retention-days: 7
 
   measure:
+    needs: build
     name: merod ${{ matrix.kind }}, machine ${{ matrix.machine }}
     runs-on: ubuntu-24.04
     timeout-minutes: 240
@@ -45,8 +46,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { machine: 3, kind: base }
+          - { machine: 1, kind: head }
           - { machine: 2, kind: head }
+          - { machine: 1, kind: base }
+          - { machine: 2, kind: base }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -62,8 +65,6 @@ jobs:
           pattern: merod-bench-bin-bench
           merge-multiple: true
           path: ${{ runner.temp }}/bin
-          run-id: 51252762936
-          github-token: ${{ github.token }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: merod-bench-bin-head
@@ -97,10 +98,9 @@ jobs:
           esac
           python3 .github/merod-bench/watch.py "merod-$side" | tee "$out/watch.txt" &
           trap 'sudo pkill -P $$ || true' EXIT
-          log=(--env "RUST_LOG=info,openraft=warn,openraft::replication::snapshot_transmitter=info")
+          log=(--env "RUST_LOG=info,openraft=warn,openraft::replication::snapshot_transmitter=info,openraft::engine::engine_impl=info,openraft::engine::handler::vote_handler=info")
           run "$RUNNER_TEMP/warm.json" --raise-mb 5 --swaps 2 "${log[@]}"
           run "$out/swap-1000.json" --raise-mb 1000 --swaps 4 "${log[@]}"
-          run "$out/swap-1000-again.json" --raise-mb 1000 --swaps 4 "${log[@]}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

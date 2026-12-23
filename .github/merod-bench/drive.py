@@ -264,6 +264,8 @@ def main():
         Path(a.out).write_text(json.dumps(r, indent=1))
         print(json.dumps(r, indent=1))
         cl.stop()
+        for i in cl.ids:
+            shutil.copy(cl.workdir / f"node{i}.log", Path(a.out).with_suffix(f".node{i}.log"))
         return shutil.rmtree(work)
     rounds = r["rounds"]
     writes = sum(x["writes"] for x in rounds)
