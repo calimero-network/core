@@ -84,7 +84,7 @@ def main():
                 per_key = size / written if written else a.value_bytes + 60
                 calls = max(1, min(200, int((mb * 1_000_000 - size) / per_key / batch)))
                 starts = range(written, written + calls * batch, batch)
-                list(pool.map(lambda at: alice.call(app, "fillAt", {"from": at, "n": batch, "size": a.value_bytes},
+                list(pool.map(lambda at: alice.call(app, "fillAt", {"from": str(at), "n": batch, "size": a.value_bytes},
                                                     timeout=120), starts))
                 written += calls * batch
         print(f"filled to {mb} MB in {time.monotonic() - since:.0f} s, {batch} keys a call", flush=True)
