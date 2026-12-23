@@ -313,6 +313,13 @@ fn nobody_goes_around_a_joint_owner() {
             actor: id.clone(),
             members: Default::default(),
         },
+        SystemCmd::DeleteTeam {
+            org: "org".into(),
+            team: "t".into(),
+            actor: id.clone(),
+            consent: Value::Null,
+            keep_apps: false,
+        },
         SystemCmd::StartRecovery {
             org: "org".into(),
             account: id.clone(),
