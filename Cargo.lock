@@ -808,6 +808,7 @@ dependencies = [
  "futures-util",
  "hex",
  "hpke",
+ "proptest",
  "reqwest 0.12.28",
  "ring",
  "serde",
