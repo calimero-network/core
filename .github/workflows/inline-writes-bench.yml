@@ -1,5 +1,4 @@
-# Compares two commits on GitHub runners: set them in .github/inline-writes-bench/pair.env, push.
-# Never merged; benchmark branches are made from this one.
+# Which memory allocator merod should use: .github/inline-writes-bench/allocators.py. Never merged.
 name: Inline writes bench
 
 permissions:
@@ -14,6 +13,8 @@ jobs:
     name: Build
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    outputs:
+      run: ${{ steps.plan.outputs.run }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -29,36 +30,48 @@ jobs:
           rust-cache: false
           targets: wasm32-wasip2
 
-      - name: Build merod with its symbols, and the profiler
-        env:
-          CARGO_PROFILE_RELEASE_STRIP: none
-          CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+      - name: Read the plan
+        id: plan
+        run: |
+          . .github/inline-writes-bench/alloc.env
+          echo "run=$RUN" >> "$GITHUB_OUTPUT"
+
+      - name: Build both merods, jemalloc and the load client
         run: |
           set -euo pipefail
-          . .github/inline-writes-bench/pair.env
-          here=$PWD; bin="$RUNNER_TEMP/bin"; mkdir -p "$bin"
+          . .github/inline-writes-bench/alloc.env
+          bin="$RUNNER_TEMP/bin"; mkdir -p "$bin"
           (
             cd "$RUNNER_TEMP"
             curl -sSfLO https://github.com/jemalloc/jemalloc/releases/download/5.3.0/jemalloc-5.3.0.tar.bz2
             echo "2db82d1e7119df3e71b7640219b6dfe84789bc0537983c3b7ac4f7189aecfeaa  jemalloc-5.3.0.tar.bz2" | sha256sum -c
             tar xf jemalloc-5.3.0.tar.bz2; cd jemalloc-5.3.0
-            ./configure --enable-prof --disable-cxx > /dev/null; make -j4 build_lib_shared > /dev/null
+            ./configure --disable-cxx > /dev/null; make -j4 build_lib_shared > /dev/null
             cp lib/libjemalloc.so.2 "$bin/"
-            gcc -O2 -Wall -Werror -shared -fPIC -o "$bin/heap_dump.so" "$here/.github/inline-writes-bench/heap_dump.c" -L"$bin" -l:libjemalloc.so.2 -lpthread
-            HEAP_ASK=$PWD/ask MALLOC_CONF=prof:true,lg_prof_sample:12 LD_PRELOAD="$bin/libjemalloc.so.2:$bin/heap_dump.so" python3 -c "
-          import os, time
-          held = [bytearray(9000) for _ in range(1000)]
-          open('ask.tmp', 'w').write(os.getcwd() + '/try'); os.rename('ask.tmp', 'ask'); time.sleep(2)"
-            cat try.totals; head -3 try.heap; grep -q '"dumped":true' try.totals; grep -q '^MAPPED_LIBRARIES' try.heap
           )
-          git worktree add --detach "$RUNNER_TEMP/tree" "$BASE"
-          cd "$RUNNER_TEMP/tree"
-          cargo build --release -p merod -p meroctl --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.json"
-          for exe in $(jq -r 'select(.executable and (.target.kind | index("bin"))) | .executable' "$RUNNER_TEMP/build.json"); do
-            cp "$exe" "$bin/"
+          gcc -O2 -Wall -Werror -shared -fPIC -o "$bin/alloc_ask.so" .github/inline-writes-bench/alloc_ask.c -lpthread -ldl
+          # Both allocators must report about the 9 MB this program holds.
+          for lib in "" "$bin/libjemalloc.so.2:"; do
+            (cd "$RUNNER_TEMP"; rm -f try; HEAP_ASK=$PWD/ask LD_PRELOAD="$lib$bin/alloc_ask.so" python3 -c "
+          import json, os, time
+          held = [bytearray(9000) for _ in range(1000)]
+          open('ask.tmp', 'w').write(os.getcwd() + '/try'); os.rename('ask.tmp', 'ask'); time.sleep(2)
+          got = json.load(open('try')); print(got); assert 9e6 < got['live'] < 40e6")
           done
+          git fetch -q origin test/bench-src-jemalloc
+          git worktree add --detach "$RUNNER_TEMP/tree" "$BASE"
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/target"
+          cp "$(cargo bench --no-run -p calimero-node --bench one_app --message-format=json-render-diagnostics | jq -r 'select(.executable and .target.name == "one_app") | .executable')" "$bin/one-app"
+          cd "$RUNNER_TEMP/tree"
+          cargo build --release -p merod -p meroctl
+          cp "$CARGO_TARGET_DIR"/release/{merod,meroctl} "$bin/"
           "$bin/meroctl" app build apps/fixture-kv --out "$RUNNER_TEMP/kv.wasm"
           "$bin/meroctl" app pack --wasm "$RUNNER_TEMP/kv.wasm" --package com.calimero.kv-store --app-version 1.0.0 --out "$bin/kv.mpk"
+          git checkout -q --detach "$RUST"
+          cargo build --release -p merod
+          cp "$CARGO_TARGET_DIR/release/merod" "$bin/merod-jemalloc"
+          grep -q '<jemalloc>' "$bin/merod-jemalloc"
+          if grep -q '<jemalloc>' "$bin/merod"; then echo "the base has jemalloc"; exit 1; fi
           ls -la "$bin"
 
       - name: Upload them
@@ -66,18 +79,18 @@ jobs:
         with:
           name: bin
           path: ${{ runner.temp }}/bin/
-          retention-days: 3
+          retention-days: 7
 
-  heap:
-    name: ${{ matrix.apps }} apps, ${{ matrix.mode }}
+  measure:
+    name: ${{ matrix.what }} ${{ matrix.machine }}
     needs: merod
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 340
     strategy:
       fail-fast: false
       matrix:
-        apps: [1000]
-        mode: [glibc, jemalloc, profiled]
+        what: [memory, speed]
+        machine: ${{ fromJSON(needs.merod.outputs.run == 'full' && '[0, 1, 2, 3, 4]' || '[0]') }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -90,31 +103,44 @@ jobs:
           name: bin
           path: ${{ runner.temp }}/bin
 
-      - name: Restart two nodes, and look at the third
+      - name: Measure
         run: |
           set -euo pipefail
-          bin="$RUNNER_TEMP/bin"; chmod +x "$bin"/mero*
+          . .github/inline-writes-bench/alloc.env
+          if [ "$RUN" = smoke ]; then export BENCH_APPS=40 BENCH_CALLS=600 BENCH_REST=20 BENCH_ROUNDS=1; fi
+          bin="$RUNNER_TEMP/bin"; chmod +x "$bin"/mero* "$bin/one-app"
           ulimit -n "$(ulimit -Hn)"
-          command -v llvm-symbolizer > /dev/null || sudo ln -s "$(ls /usr/bin/llvm-symbolizer-* | sort -V | tail -1)" /usr/local/bin/llvm-symbolizer
-          python3 .github/inline-writes-bench/heap_profile.py "$bin/merod" "$bin/meroctl" "$bin/kv.mpk" \
-            ${{ matrix.apps }} ${{ matrix.mode }} "$bin" "$RUNNER_TEMP/out" 2> "$RUNNER_TEMP/errors.txt"
-          if [ ${{ matrix.mode }} = profiled ]; then
-            python3 .github/inline-writes-bench/heap_sites.py "$RUNNER_TEMP/out" "$bin/merod" 2>> "$RUNNER_TEMP/errors.txt"
-          fi
+          python3 .github/inline-writes-bench/allocators.py ${{ matrix.what }} "$bin" ${{ matrix.machine }} "$RUNNER_TEMP/out"
 
-      # Only the holder of the private key reads the results.
-      - name: Encrypt the results
-        if: always()
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/out"; cp "$RUNNER_TEMP/errors.txt" "$RUNNER_TEMP/out/"
-          tar czf "$RUNNER_TEMP/out.tgz" -C "$RUNNER_TEMP/out" .
-          openssl cms -encrypt -binary -aes-256-cbc -outform DER -in "$RUNNER_TEMP/out.tgz" -out "$RUNNER_TEMP/results.cms" .github/inline-writes-bench/results.pem
-
-      - name: Upload them
+      # Figures only: no node log, socket or limit leaves the machine.
+      - name: Upload the figures
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: heap-${{ matrix.apps }}-${{ matrix.mode }}
-          path: ${{ runner.temp }}/results.cms
-          retention-days: 14
+          name: ${{ matrix.what }}-${{ matrix.machine }}
+          path: ${{ runner.temp }}/out/*.json
+          retention-days: 30
+
+  judge:
+    name: Judge
+    needs: measure
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the figures
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: "*-[0-9]"
+          path: results
+
+      - name: Apply the rule
+        run: |
+          set -euo pipefail
+          . .github/inline-writes-bench/alloc.env
+          if [ "$RUN" = smoke ]; then export BENCH_ROUNDS=1; fi
+          python3 .github/inline-writes-bench/allocators.py judge results | tee -a "$GITHUB_STEP_SUMMARY"
