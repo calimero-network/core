@@ -31,6 +31,7 @@ use tokio::sync::{watch, Mutex};
 pub mod batch;
 pub mod digest;
 pub mod format;
+pub mod lockprof;
 pub mod machine;
 pub mod network;
 pub mod quiet;
@@ -1194,11 +1195,18 @@ impl<M: Machine> Group<M> {
         F: FnMut(Stage<'_, M, P>, Basis) -> Staged<P>,
     {
         let waiting = Waiting::new(&self.waiting);
+        let mut t = std::time::Instant::now();
         let guard = by(deadline, LOCK, self.propose_lock.lock()).await?;
         drop(waiting);
+        lockprof::add(0, t);
+        t = std::time::Instant::now();
         by(deadline, ROOM, self.pipeline.room()).await?;
+        lockprof::add(1, t);
+        t = std::time::Instant::now();
         let leadership = by(deadline, LEAD, self.led_term()).await??;
         by(deadline, CATCHING_UP, self.catch_up(leadership)).await??;
+        lockprof::add(2, t);
+        t = std::time::Instant::now();
         let mut spec = self
             .spec
             .lock()
@@ -1218,6 +1226,8 @@ impl<M: Machine> Group<M> {
             by(deadline, DRAIN, self.pipeline.drained()).await?;
             self.pipeline.broken.store(false, Ordering::Release);
         }
+        lockprof::add(3, t);
+        t = std::time::Instant::now();
         let (mut proposal, mut built_at) = match &spec {
             Some(s) => {
                 let basis = Basis {
@@ -1300,6 +1310,8 @@ impl<M: Machine> Group<M> {
                 max: MAX_ENTRY_BYTES,
             });
         }
+        lockprof::add(4, t);
+        t = std::time::Instant::now();
         if combining() {
             let overflow = self
                 .pending
@@ -1336,6 +1348,8 @@ impl<M: Machine> Group<M> {
                     + 1
             }
         };
+        lockprof::add(5, t);
+        t = std::time::Instant::now();
         // Apply it ahead of the log, to a copy of the machine.
         let (next, ahead_out) = match self.apply_ahead(spec, predicted, &cmd) {
             Some((next, out)) => (
@@ -1347,11 +1361,13 @@ impl<M: Machine> Group<M> {
             ),
             None => (None, None),
         };
+        lockprof::add(6, t);
         if combining() {
             return self
                 .combine(cmd, predicted, (next, ahead_out), guard, deadline)
                 .await;
         }
+        let t = std::time::Instant::now();
         by(deadline, LEAD, self.renew_quorum_if_lapsed()).await??;
         let (responder, rx) = openraft::impls::ProgressResponder::complete_only();
         // Handed to Raft or not, should the deadline pass: either way nothing is in flight to
@@ -1371,6 +1387,8 @@ impl<M: Machine> Group<M> {
             Ok(Err(e)) => return Err(WriteError::Unavailable(e.to_string())),
             Ok(Ok(())) => {}
         }
+        lockprof::add(7, t);
+        lockprof::done();
         let pipeline = Arc::clone(&self.pipeline);
         pipeline.inflight.send_modify(|n| *n += 1);
         if next.is_none() {
@@ -1442,6 +1460,7 @@ impl<M: Machine> Group<M> {
         guard: tokio::sync::MutexGuard<'_, ()>,
         deadline: Deadline,
     ) -> Result<Proposed, WriteError> {
+        let t = std::time::Instant::now();
         let (tx, rx) = tokio::sync::oneshot::channel();
         let defer = {
             let mut pending = self
@@ -1471,10 +1490,14 @@ impl<M: Machine> Group<M> {
             .spec
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = next;
+        lockprof::add(7, t);
+        let t = std::time::Instant::now();
         if !defer {
             self.flush_pending().await;
         }
+        lockprof::add(8, t);
         drop(guard);
+        lockprof::done();
         if defer {
             // Should no later proposal send the batch (it gave up, built a reply, or every
             // caller went away), send it from here; a task of its own, so it outlives this
