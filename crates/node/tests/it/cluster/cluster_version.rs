@@ -324,7 +324,7 @@ async fn a_leader_is_removed_with_answers_lost(without_sender: bool, then: &str)
     );
     match then {
         "stop" => c.stop(gone as usize - 1).await,
-        "restart" => c.restart(gone as usize - 1, |_| {}).await,
+        "restart" => c.restart(gone as usize - 1).await,
         _ => {}
     }
     tokio::time::sleep(Duration::from_secs(5)).await;
