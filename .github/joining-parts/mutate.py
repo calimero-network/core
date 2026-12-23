@@ -1,0 +1,29 @@
+"""Take named parts of the change out again, so a test that covers each is seen failing."""
+import sys
+
+SRC = "crates/node/src/"
+NODE = SRC + "node.rs"
+UPLOADS = SRC + "node/component/uploads.rs"
+POINTS = SRC + "node/restore_points.rs"
+EXPORT = SRC + "api/app_export.rs"
+INTERNAL = SRC + "api/internal.rs"
+LOG = "crates/log/src/machine.rs"
+PARTS = {
+    "export": [(EXPORT, "node.hosted(&app.app_id)", "node.hosted_even_empty(&app.app_id)"), (EXPORT, ".app_snapshot(group)", ".fresh_snapshot(group)")],
+    "restore-point": [(POINTS, "        let g = self\n            .hosted(app_id)", "        let g = self\n            .hosted_even_empty(app_id)"), (POINTS, "if self.hosted(&app.app_id)", "if self.hosted_even_empty(&app.app_id)"), (POINTS, "self.app_snapshot(&g)", "self.fresh_snapshot(&g)")],
+    "backups": [(NODE, "if !has_copy(g) => continue,", "if !has_copy(g) && g.id() == 0 => continue,"), (SRC + "node/recovery_disk.rs", "self.app_snapshot(&g)", "self.fresh_snapshot(&g)")],
+    "fuel": [(SRC + "node/component.rs", ".map(|app| match self.replica_group(app) {", ".map(|app| match self.replica_group_even_empty(app) {")],
+    "action-walk": [(SRC + "api/actions.rs", "node.next_replica(app, &mut tried)", "{ tried = Vec::<u64>::new(); let _ = &tried; node.other_replica(app) }")],
+    "begin-wait": [(UPLOADS, "Self::BeginBody { .. } => FORWARD_TIMEOUT,", "Self::BeginBody { .. } => { let _ = FORWARD_TIMEOUT; PART_FORWARD_TIMEOUT }")],
+    "undo-check": [(POINTS, "        self.require_app_state(&found)?;\n", "")],
+    "peer-reads": [(INTERNAL, "        .hosted(app)\n", "        .hosted_even_empty(app)\n"), (INTERNAL, "        .hosted(&body.app)\n", "        .hosted_even_empty(&body.app)\n")],
+    "stats-wait": [(NODE, "Duration::from_secs(2 * FORWARD_TIMEOUT.as_secs())", "Duration::from_secs(200 * FORWARD_TIMEOUT.as_secs())")],
+    "session-at": [(UPLOADS, "let mut leader = at.clone();", "let mut leader: Option<String> = None;")],
+    "no-rows": [(LOG, "eyre::ensure!(rows > 0,", "eyre::ensure!(rows < u64::MAX,")],
+    "recovery-file": [(SRC + "recovery_disk.rs", "eyre::ensure!(holds_app,", "eyre::ensure!(holds_app || !holds_app,")],
+}
+for name in sys.argv[1:]:
+    for path, there, instead in PARTS[name]:
+        text = open(path).read()
+        assert there in text, (name, there)
+        open(path, "w").write(text.replace(there, instead))
