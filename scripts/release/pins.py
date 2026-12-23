@@ -26,7 +26,8 @@
     core build for at least the soak time (72 hours, 24 for a hotfix X.Y.Z with Z > 0,
     SOAK_HOURS_SEV1 with the `release:expedited-sev1` label), read from master's history;
   - no pre-release: core's tag is a clean X.Y.Z, not a pre-release, on the same commit as
-    its candidate tag; mero-tee-vN and mero-kms-vN are not pre-releases;
+    its candidate tag; mero-tee-vN and mero-kms-vN are not pre-releases (PRERELEASE_EXCEPTIONS
+    lists the one-time, dated exceptions, which may also waive the soak and the backup);
   - the last drift check on master passed;
   - a flag day (compat.yaml declares a hard cutover between the two builds) needs two
     approvals from people other than the author, and a backup in the last 24 hours.
@@ -38,6 +39,7 @@ checkout. See RELEASING.md, "Pins".
 from __future__ import annotations
 
 import argparse
+import datetime
 import importlib.util
 import json
 import os
@@ -49,6 +51,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+from typing import Callable
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 STAGING = ROOT / "releases" / "staging.yaml"
@@ -64,6 +67,28 @@ STAGING_RINGS = ("candidate", "production-line", "services")
 RING_SOURCES = ("platform", "production")
 SEV1_LABEL = "release:expedited-sev1"
 GITHUB_API = os.environ.get("GITHUB_API_URL", "https://api.github.com")
+
+# One-time exceptions to "production runs no pre-release". Each names one exact platform
+# set, why, and the last day (UTC) it applies; after that the set gets every check again.
+# The pre-release refusal is waived; `waives` may also name "soak" (staging ran it, read from
+# master's history) and "backup" (a flag day's fresh backup), each with its own reason.
+# Everything else still applies: the tags exist as published (non-draft) releases on their
+# candidate's commit, the last drift check passed, and a flag day has two approvers other
+# than the author. Remove an entry once it has expired.
+PRERELEASE_EXCEPTIONS = (
+    {
+        "platform": {"core": "1.0.0-rc.47", "build": "rc.47", "mero_tee": "2.3.174"},
+        "reason": "one-time production RC to test apps before breaking API changes; decided 2026-12-22",
+        "expires": "2027-01-15",
+        "waives": {
+            "soak": "staging has run this exact set live since 2026-12-21T09:51Z (hand-pinned in the staging "
+            "manager, pins_from_git=false), so git history does not show it; #6161 records it in git",
+            "backup": "existing production clusters stay on rc.44; the set goes onto a new rc.47 cluster, "
+            "so no production data is migrated",
+        },
+    },
+)
+WAIVABLE = ("soak", "backup")
 
 
 class PinError(Exception):
@@ -258,13 +283,36 @@ def github(path: str):
     return body
 
 
-def release_problems(platform: dict, core_repo: str, tee_repo: str, check_core: bool = True) -> list[str]:
+def prerelease_exception(platform: dict, today: datetime.date | None = None) -> dict | None:
+    """The PRERELEASE_EXCEPTIONS entry for exactly this set, if it has not expired."""
+    today = today or datetime.datetime.now(datetime.timezone.utc).date()
+    for exc in PRERELEASE_EXCEPTIONS:
+        if exc["platform"] == {k: platform.get(k) for k in PLATFORM_KEYS} and today <= datetime.date.fromisoformat(exc["expires"]):
+            return exc
+    return None
+
+
+def release_problems(
+    platform: dict, core_repo: str, tee_repo: str, check_core: bool = True, today: datetime.date | None = None
+) -> list[str]:
     """Why production may not run this set: a pre-release, or a tag that is not the candidate's.
-    `check_core` False skips core (the grandfathered candidate tag production ran before 1.0.0)."""
+    `check_core` False skips core (the grandfathered candidate tag production ran before 1.0.0).
+    A set in PRERELEASE_EXCEPTIONS, until its expiry, may be pre-releases; everything else is checked."""
     problems = []
     core = platform["core"]
+    exc = prerelease_exception(platform, today)
+    if exc:
+        print(f"::warning::pre-release exception for {platform} until {exc['expires']}: {exc['reason']}")
     if not check_core:
         pass
+    elif exc:
+        rel = github(f"repos/{core_repo}/releases/tags/{core}")
+        if rel is None or rel.get("draft"):
+            problems.append(f"core {core} is not a published release (it is missing or a draft)")
+        tagged = github(f"repos/{core_repo}/commits/{core}")
+        cand = github(f"repos/{core_repo}/commits/{clean_of(core)}-{platform['build']}")
+        if not tagged or not cand or tagged.get("sha") != cand.get("sha"):
+            problems.append(f"core {core} is not on the commit of its candidate {clean_of(core)}-{platform['build']}")
     elif not CLEAN_RE.match(core):
         problems.append(f"core {core} is a candidate tag: production runs a promoted X.Y.Z")
     else:
@@ -277,7 +325,7 @@ def release_problems(platform: dict, core_repo: str, tee_repo: str, check_core: 
             problems.append(f"core {core} is not on the commit of its candidate {core}-{platform['build']}")
     for tag in (f"mero-tee-v{platform['mero_tee']}", f"mero-kms-v{platform['mero_tee']}"):
         rel = github(f"repos/{tee_repo}/releases/tags/{tag}")
-        if rel is None or rel.get("prerelease") or rel.get("draft"):
+        if rel is None or rel.get("draft") or (rel.get("prerelease") and not exc):
             problems.append(f"{tag} is not a published release (it is missing, a draft or a pre-release)")
     return problems
 
@@ -344,6 +392,57 @@ def _compat():
     return mod
 
 
+def promotion_problems(
+    new: dict,
+    *,
+    soak: Callable[[], str | None],
+    releases: list[str],
+    drift_ok: bool,
+    cut: list,
+    approved: Callable[[], set[str]],
+    backup: Callable[[], str | None],
+    today: datetime.date | None = None,
+) -> list[str]:
+    """Why a PR may not move production to `new`. The callables are only called for the
+    checks that apply, so a waived check reads nothing."""
+    exc = prerelease_exception(new, today)
+    waives = (exc or {}).get("waives") or {}
+    problems: list[str] = []
+    if "soak" in waives:
+        print(f"::warning::soak waived for {new} until {exc['expires']}: {waives['soak']}")
+    else:
+        try:
+            p = soak()
+        except PinError as e:
+            p = str(e)
+        if p:
+            problems.append(p)
+    problems += releases
+    if not drift_ok:
+        problems.append("the last drift check on master did not pass (release-drift.yml): resolve the drift first")
+    if cut:
+        ok = approved()
+        if len(ok) < 2:
+            problems.append(f"a flag day needs two approvers other than the author; approved by {sorted(ok) or 'nobody'}")
+        if "backup" in waives:
+            print(f"::warning::flag-day backup waived for {new} until {exc['expires']}: {waives['backup']}")
+        else:
+            p = backup()
+            if p:
+                problems.append(p)
+    return problems
+
+
+def backup_problem() -> str | None:
+    if not os.environ.get("BACKUP_STATUS_URL"):
+        return "a flag day needs a backup in the last 24 hours, and no backup status source is configured (BACKUP_STATUS_URL)"
+    status, body = http_json(os.environ["BACKUP_STATUS_URL"])
+    at = (body or {}).get("last_success_epoch") if isinstance(body, dict) else None
+    if status != 200 or not isinstance(at, (int, float)) or time.time() - at > 24 * 3600:
+        return "no production backup succeeded in the last 24 hours"
+    return None
+
+
 def check_pr(base: str) -> int:
     load("staging")
     head = load("production")
@@ -357,35 +456,24 @@ def check_pr(base: str) -> int:
         print("production's platform set is unchanged")
         return 0
     repo = os.environ["GITHUB_REPOSITORY"]
-    problems: list[str] = []
     labels = json.loads(os.environ.get("PR_LABELS") or "[]")
-    try:
-        problems_soak = soak_problem(new, staged_runs(base), soak_hours(new, labels), time.time())
-    except PinError as e:
-        problems_soak = str(e)
-    if problems_soak:
-        problems.append(problems_soak)
-    problems += release_problems(new, repo, os.environ.get("TEE_REPOSITORY", "calimero-network/mero-tee"))
     runs = github(f"repos/{repo}/actions/workflows/release-drift.yml/runs?branch=master&status=completed&per_page=1")
     last = (runs or {}).get("workflow_runs") or []
-    if not last or last[0].get("conclusion") != "success":
-        problems.append("the last drift check on master did not pass (release-drift.yml): resolve the drift first")
     compat = _compat()
     cut = compat.crossed(compat.load(), build_of(old), build_of(new))
     if cut:
         print("Flag day: " + "; ".join(f"{b['since']} {b['ref']}" for b in cut))
-        pr = os.environ["PR_NUMBER"]
-        reviews = github(f"repos/{repo}/pulls/{pr}/reviews?per_page=100") or []
-        ok = approvers(reviews, os.environ.get("PR_AUTHOR", ""))
-        if len(ok) < 2:
-            problems.append(f"a flag day needs two approvers other than the author; approved by {sorted(ok) or 'nobody'}")
-        if not os.environ.get("BACKUP_STATUS_URL"):
-            problems.append("a flag day needs a backup in the last 24 hours, and no backup status source is configured (BACKUP_STATUS_URL)")
-        else:
-            status, body = http_json(os.environ["BACKUP_STATUS_URL"])
-            at = (body or {}).get("last_success_epoch") if isinstance(body, dict) else None
-            if status != 200 or not isinstance(at, (int, float)) or time.time() - at > 24 * 3600:
-                problems.append("no production backup succeeded in the last 24 hours")
+    problems = promotion_problems(
+        new,
+        soak=lambda: soak_problem(new, staged_runs(base), soak_hours(new, labels), time.time()),
+        releases=release_problems(new, repo, os.environ.get("TEE_REPOSITORY", "calimero-network/mero-tee")),
+        drift_ok=bool(last) and last[0].get("conclusion") == "success",
+        cut=cut,
+        approved=lambda: approvers(
+            github(f"repos/{repo}/pulls/{os.environ['PR_NUMBER']}/reviews?per_page=100") or [], os.environ.get("PR_AUTHOR", "")
+        ),
+        backup=backup_problem,
+    )
     print(f"Breaks between {build_of(old)} and {build_of(new)}:")
     compat.main(["notes", build_of(old), build_of(new)])
     for p in problems:
@@ -429,7 +517,7 @@ def apply(env: str, dry_run: bool = False) -> int:
             data["platform"],
             os.environ["GITHUB_REPOSITORY"],
             os.environ.get("TEE_REPOSITORY", "calimero-network/mero-tee"),
-            check_core=bool(CLEAN_RE.match(data["platform"]["core"])),
+            check_core=bool(CLEAN_RE.match(data["platform"]["core"])) or prerelease_exception(data["platform"]) is not None,
         )
         if problems:
             for p in problems:

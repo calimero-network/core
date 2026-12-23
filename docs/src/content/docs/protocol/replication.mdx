@@ -233,9 +233,9 @@ test.
 ## State, restarts and snapshots
 
 An app group's state lives on disk, in its group's rows of the `state` column
-([Storage schema](/protocol/storage/)); the machine keeps only a small `Head`
-in memory (bundle, executor, the component's host records: timers, ring
-bounds, active runs, the last write's time). Each applied
+([Storage schema](/protocol/storage/)); the machine also keeps the app's whole
+storage in memory, beside a small `Head` (bundle, executor, the component's host
+records: timers, ring bounds, active runs, the last write's time). Each applied
 batch commits its writes and the applied index together, so a restarted node
 resumes from where it stopped instead of replaying the log.
 

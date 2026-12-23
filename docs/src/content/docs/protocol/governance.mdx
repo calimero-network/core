@@ -256,10 +256,15 @@ where it applies on every node, and usable once
 ([system group](/protocol/system-group/#decisions-carry-their-proof)). A node
 cannot log an approval of its own release.
 
-So a node on an unapproved image can join the cluster and replicate the system
-group, but receives no app's data until that app's approver approves its
-release. It still holds the system state (accounts, memberships, approvals) in
-full ([what the system group holds](/protocol/system-group/)).
+A node on a new image joins the cluster only with the cluster key, which opens
+every app's data at rest, so it gets that key once every app's approver
+approved its release ([The cluster key](/protocol/encryption/#the-cluster-key-k_c)):
+approve first, then add nodes. One approver who has not approved keeps the new
+image out of the whole cluster. A node that joined and whose release an
+approver has not approved since (a withdrawal, or an app made later) receives
+none of that app's data. It still holds the system state (accounts,
+memberships, approvals) in full
+([what the system group holds](/protocol/system-group/)).
 
 ## Release deadlines
 

@@ -2370,10 +2370,10 @@ impl Node {
 
     /// Record each system-family group's state size for `/metrics`
     /// (`calimero_system_state_bytes`, `calimero_system_family_state_bytes`): the bytes of
-    /// its latest snapshot here, which carries every row of its state
+    /// its rows here, as the log keeps them counted
     /// ([storage](https://calimero-network.github.io/core/protocol/storage/#the-system-groups-tables)).
-    /// A group with no snapshot yet is left as it was. Reads one record and one file's
-    /// metadata per group, off the async workers.
+    /// A group not counted yet is left as it was. Reads one record per group, off the
+    /// async workers.
     pub(crate) async fn note_system_state_sizes(&self) {
         let mut groups: Vec<(&'static str, String, calimero_log::GroupId)> =
             vec![("root", String::new(), self.system.id())];
@@ -2394,13 +2394,7 @@ impl Node {
         let engine = Arc::clone(&self.engine);
         let _noted = tokio::task::spawn_blocking(move || {
             for (family, group, id) in groups {
-                let size = engine
-                    .snapshot_file(id)
-                    .ok()
-                    .flatten()
-                    .and_then(|(_, _, path)| std::fs::metadata(path).ok())
-                    .map(|m| m.len());
-                if let Some(bytes) = size {
+                if let Ok(Some(bytes)) = engine.state_bytes(id) {
                     crate::metrics::system_state_bytes(
                         family,
                         group,
@@ -3588,6 +3582,21 @@ impl Node {
         // An app deleted meanwhile has no data left to send.
         self.sys_machine(|m| m.group_may_hold(group, release.as_deref()))
             .unwrap_or(true)
+    }
+
+    /// Whether a node attested on `release` may be given K_c. K_c opens every
+    /// app's data at rest, so every app's approver must have approved it
+    /// ([`SystemState::release_may_hold_every_app`]), judged on fresh state.
+    /// Two exceptions give nothing away: this node's own release, an image that
+    /// holds K_c already (so a withdrawn release's lost node can be replaced),
+    /// and a cluster still being founded, which has no app.
+    ///
+    /// Spec: [The cluster key](https://calimero-network.github.io/core/protocol/encryption/#the-cluster-key-k_c)
+    pub async fn may_give_cluster_key(&self, release: &str) -> bool {
+        if release == self.own_release() || self.sys(crate::cluster_key::is_being_founded) {
+            return true;
+        }
+        self.sys_fresh().await && self.sys(|s| s.release_may_hold_every_app(release))
     }
 
     /// A session token for `claims`, signed with this node's receipt key

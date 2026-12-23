@@ -79,6 +79,10 @@ pub enum BuildPoint {
     /// After its file is written, before it records the file as the snapshot
     /// the group serves.
     Record,
+    /// Not a build: a background count of the state's rows, after its first row.
+    Count,
+    /// After a count or a build read the state's rows, before it sets their size.
+    Settle,
 }
 
 /// A build held by [`hold_build`].

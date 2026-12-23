@@ -405,6 +405,27 @@ class BusyRetry(unittest.TestCase):
             self.run_with([self.busy()] * upgrade_deep.BUSY_TRIES)
 
 
+class IntoNewOrg(unittest.TestCase):
+    def run_with(self, outcomes, clock=None):
+        calls = mock.Mock(side_effect=[rv2.CliError(["raw"], f"Error: {o}") if o != "moved" else o for o in outcomes])
+        with mock.patch.object(upgrade_deep, "time") as time:
+            time.time.side_effect = clock or (lambda: 0)
+            return upgrade_deep.into_new_org(calls)
+
+    def test_both_answers_of_an_organization_not_ready_are_retried(self):
+        self.assertEqual(self.run_with([*upgrade_deep.NEW_ORG_NOT_READY, "moved"]), "moved")
+
+    def test_any_other_refusal_is_not_retried(self):
+        for other in ("403 FORBIDDEN: only its manager may move an app", "503 UNAVAILABLE: x"):
+            with self.assertRaises(rv2.CliError):
+                self.run_with([other, "moved"])
+
+    def test_gives_up_after_its_time(self):
+        late = upgrade_deep.NEW_ORG_WAIT_S + 1
+        with self.assertRaises(rv2.CliError):
+            self.run_with([upgrade_deep.NEW_ORG_NOT_READY[0], "moved"], clock=[0, late])
+
+
 class CallRetry(unittest.TestCase):
     """A call's `503 TIMEOUT` is sent again, under the same idempotency key, only to a node of the release
     rolled from: on this tree's nodes it fails the case, so a regression there is not hidden."""

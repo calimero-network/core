@@ -7,9 +7,10 @@
 //! Crate guide: [`crates/sdk-macros/AGENTS.md`](https://github.com/calimero-network/core/blob/master/crates/sdk-macros/AGENTS.md).
 
 use proc_macro::TokenStream;
-use syn::{parse_macro_input, DeriveInput, Item, ItemImpl, ItemStruct};
+use syn::{parse_macro_input, DeriveInput, Item, ItemFn, ItemImpl, ItemStruct};
 
 mod abi_type;
+mod at_build;
 mod logic;
 mod payload;
 mod record;
@@ -57,6 +58,14 @@ pub fn error(_args: TokenStream, input: TokenStream) -> TokenStream {
 pub fn event(_args: TokenStream, input: TokenStream) -> TokenStream {
     let item = parse_macro_input!(input as Item);
     emit(payload::expand_item(payload::Payload::Event, &item))
+}
+
+/// A function `meroctl app build` runs once and keeps the memory of, so that no call pays for
+/// it: `#[app::at_build] fn warm() { .. }`.
+#[proc_macro_attribute]
+pub fn at_build(args: TokenStream, input: TokenStream) -> TokenStream {
+    let item = parse_macro_input!(input as ItemFn);
+    emit(at_build::expand(&args.into(), &item))
 }
 
 /// A table record: `#[derive(Record)] #[table(key = "id", unique(..), index(..), count(..))]`.

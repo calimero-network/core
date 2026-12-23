@@ -37,7 +37,7 @@ url.workspace = true
 zeroize.workspace = true
 
 calimero-app-abi.workspace = true
-calimero-app-build.workspace = true
+calimero-app-build = { workspace = true, features = ["at-build"] }
 calimero-bundle = { workspace = true, features = ["html"] }
 calimero-client = { workspace = true, features = ["testing"] }
 calimero-identity = { workspace = true, features = ["testing"] }

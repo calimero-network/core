@@ -342,15 +342,9 @@ async fn a_job_node_attests_only_its_job_key_so_no_cluster_channel_opens_to_it()
     assert_eq!(jobs.status(), 200);
 
     let http = reqwest::Client::new();
-    let e = calimero_node::cluster_key::deliver(
-        &c.configs[0],
-        &http,
-        &job.url,
-        &hex::encode([1_u8; 32]),
-        node.cluster_key(),
-    )
-    .await
-    .unwrap_err();
+    let e = calimero_node::cluster_key::attest_recipient(&c.configs[0], &http, &job.url)
+        .await
+        .unwrap_err();
     assert!(format!("{e:#}").contains("404"), "{e:#}");
     // `/ops/placement` asks every node for its release: no secret goes to this one.
     let e = node
