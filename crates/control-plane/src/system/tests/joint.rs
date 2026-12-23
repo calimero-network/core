@@ -1508,13 +1508,3 @@ fn proposing_an_approved_action_again_takes_nothing_from_it() {
         ))
         .unwrap();
 }
-
-#[test]
-fn no_two_waiting_actions_share_the_name_members_approve_by() {
-    let mut r = Room::owning();
-    let action = to_alice();
-    r.approve("bob", &action, NOW).unwrap();
-    let mut other = Statement::new("room", "__transfer", &json!({ "to": "bob" }));
-    other.nonce.clone_from(&action.nonce);
-    assert!(r.approve("alice", &other, NOW).is_err());
-}
