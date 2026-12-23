@@ -11,6 +11,10 @@ const LAST_HAND_OVER_WITHIN: Duration = Duration::from_secs(5);
 
 const LAST_HAND_OVER_PAUSE: Duration = Duration::from_millis(500);
 
+/// The longest a replica move holds the app's writes at a time: about three times the longest
+/// measured, and half of what a call waits for its own write.
+pub(crate) const HOLD_WRITES_WITHIN: Duration = Duration::from_secs(10);
+
 /// Prometheus metrics, behind the operator token: counts,
 /// this node's groups and its streams. Never names, state or credentials.
 async fn ops_metrics(
@@ -749,6 +753,19 @@ async fn all_follow(
     Ok(())
 }
 
+/// `step` of a move while it holds the app's writes, ended `503` at `until`.
+async fn while_held<T>(
+    until: tokio::time::Instant,
+    step: impl std::future::Future<Output = Result<T, ApiError>>,
+) -> Result<T, ApiError> {
+    let ended = tokio::time::timeout_at(until, step).await;
+    ended.unwrap_or_else(|_| {
+        Err(ApiError::unavailable(
+            "the move held the app's writes as long as it may; its voters are unchanged: send it again",
+        ))
+    })
+}
+
 /// The body of [`ops_set_replicas`], on the app group's leader, under `_moving`.
 async fn move_replicas(
     node: Arc<Node>,
@@ -845,40 +862,55 @@ async fn move_replicas(
     let held = crate::node::retry_within(LAST_HAND_OVER_WITHIN, LAST_HAND_OVER_PAUSE, || async {
         node.move_step("handing over").await?;
         let most = node.hand_over_bytes(&app, &g, &joining, &handed).await?;
-        let held = (g.hold_proposals(crate::node::app_write_deadline()).await)
-            .map_err(|e| membership_err(&e))?;
         let since = tokio::time::Instant::now();
-        let _all = node.hand_over_bytes(&app, &g, &joining, &most).await?;
-        Ok::<_, ApiError>((held, since))
+        let until = since + node.move_hold_limit();
+        let held = (g.hold_proposals(until).await).map_err(|e| membership_err(&e))?;
+        let rest = async {
+            node.move_step("holding").await?;
+            node.hand_over_bytes(&app, &g, &joining, &most).await
+        };
+        let _all = while_held(until, rest).await?;
+        Ok::<_, ApiError>((held, since, until))
     });
-    let (held, since) = held.await?;
+    let (held, since, until) = held.await?;
     node.move_step("voting").await?;
-    if steps && node.app_caught_up(&app_id).await?.moving.as_deref() != began["move"].as_str() {
+    let now = while_held(until, node.app_caught_up(&app_id)).await?;
+    if steps && now.moving.as_deref() != began["move"].as_str() {
         return Err(crate::node::rejected(crate::system::MOVE_REPLACED));
     }
-    g.change_voters(
-        target.clone(),
-        tokio::time::Instant::now() + node.move_voters_wait(),
-    )
-    .await
-    .map_err(|e| membership_err(&e))?;
+    let change_by = until.min(tokio::time::Instant::now() + node.move_voters_wait());
+    (g.change_voters(target.clone(), change_by).await).map_err(|e| membership_err(&e))?;
     if !target.contains(&node.config.node_id) {
-        (g.wait_stepped_down(crate::node::app_write_deadline()).await)
-            .map_err(|e| membership_err(&e))?;
+        (g.wait_stepped_down(until).await).map_err(|e| membership_err(&e))?;
     }
     drop(held);
     info!(app = %app_id, held_ms = since.elapsed().as_millis() as u64, "replica move changed the voters");
     node.move_step("voted").await?;
     if steps || !grows {
-        let _ok = node
+        let ended = node
             .sys_write(&SystemCmd::SetReplicas {
-                app_id,
+                app_id: app_id.clone(),
                 replicas: kept(&target),
                 count,
                 step: steps.then_some(crate::system::MoveStep::Finish),
                 proof,
             })
-            .await?;
+            .await;
+        if let Err(e) = ended {
+            // Refused the second time where the first one's answer was lost: the record tells.
+            let done = node.app_caught_up(&app_id).await.is_ok_and(|a| {
+                a.moving.is_none()
+                    && a.replicas
+                        .iter()
+                        .copied()
+                        .collect::<std::collections::BTreeSet<_>>()
+                        == target
+                    && (count.is_none() || a.replica_count == count)
+            });
+            if !done {
+                return Err(e);
+            }
+        }
     }
     Ok(Json(json!(ReplicasSet {
         status: g.status(),

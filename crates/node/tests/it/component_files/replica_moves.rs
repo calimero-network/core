@@ -9,8 +9,12 @@
 use std::collections::BTreeSet;
 use std::future::Future;
 
+use calimero_client::Request;
 use calimero_node::proof::{OperatorProof, Statement};
+use calimero_node::system::cluster_version::Feature;
 use calimero_node::system::{MoveStep, SystemCmd};
+
+use reqwest::Method;
 
 use super::*;
 
@@ -38,6 +42,41 @@ fn moved<'a>(
             .await
             .map(wire)
     }
+}
+
+/// The operator's signature over the app's move onto `target`, one per move.
+fn move_proof(f: &Fixture, target: &[usize], count: Option<u32>) -> OperatorProof {
+    let mut body = json!({ "replicas": ids(target) });
+    if let Some(n) = count {
+        body["count"] = json!(n);
+    }
+    let statement = Statement::new(&f.app, "__set_replicas", &body);
+    let cluster = (f.node(0)).sys(|s| s.fleet.operator_key.as_ref().unwrap().cluster.clone());
+    let signature = hex::encode(common::operator_sign(&statement.operator_message(&cluster)));
+    OperatorProof {
+        statement,
+        signature,
+    }
+}
+
+/// Writes `step` of the move `proof` signs straight to the log through node `on`, naming
+/// `replicas`, as the node that runs the move does.
+async fn write_step(
+    f: &Fixture,
+    on: usize,
+    replicas: &[usize],
+    count: Option<u32>,
+    step: MoveStep,
+    proof: &OperatorProof,
+) {
+    let cmd = SystemCmd::SetReplicas {
+        app_id: f.app.clone(),
+        replicas: ids(replicas).into_iter().collect(),
+        count,
+        step: Some(step),
+        proof: json!(proof),
+    };
+    let _written = f.node(on).sys_write(&cmd).await.unwrap();
 }
 
 async fn until_held(f: &Fixture, on: usize, step: &str) {
@@ -348,31 +387,11 @@ async fn a_node_keeps_the_group_it_leads_whatever_the_record_says() {
     let f = start_with(Cluster::start_with(3, more_fuel).await).await;
     let (first, others) = on_one(&f).await;
     let (id, ..) = f.put(150_000, 50).await;
-    let node = f.node(first);
-    let elsewhere = others[0] as u64 + 1;
-    let statement = Statement::new(
-        &f.app,
-        "__set_replicas",
-        &json!({ "replicas": [elsewhere] }),
-    );
-    let cluster = node.sys(|s| s.fleet.operator_key.as_ref().unwrap().cluster.clone());
-    let signature = hex::encode(common::operator_sign(&statement.operator_message(&cluster)));
-    let write = |replicas: Vec<u64>, step: MoveStep| {
-        let proof = json!(OperatorProof {
-            statement: statement.clone(),
-            signature: signature.clone(),
-        });
-        let cmd = SystemCmd::SetReplicas {
-            app_id: f.app.clone(),
-            replicas,
-            count: None,
-            step: Some(step),
-            proof,
-        };
-        async move { node.sys_write(&cmd).await.unwrap() }
-    };
-    let _began = write(vec![first as u64 + 1, elsewhere], MoveStep::Begin).await;
-    let _ended = write(vec![elsewhere], MoveStep::Finish).await;
+    let target = &others[..1];
+    let proof = move_proof(&f, target, None);
+    let union = [first, others[0]];
+    write_step(&f, first, &union, None, MoveStep::Begin, &proof).await;
+    write_step(&f, first, target, None, MoveStep::Finish, &proof).await;
     assert_eq!(placed(&f, first).0, ids(&others[..1]));
     for _ in 0..30 {
         assert!(f.mark(first, &id).is_some(), "the only copy is gone");
@@ -433,4 +452,143 @@ async fn a_node_drops_an_app_only_once_its_record_is_read_fresh() {
         node.hosted(&f.app).is_none()
     })
     .await;
+}
+
+/// A move another one took the place of before its voter change leaves the voters as they are, and
+/// the app writes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_move_overtaken_before_its_voter_change_changes_no_voter() {
+    let f = start_with(Cluster::start_with(4, more_fuel).await).await;
+    let (on, off) = nodes_of(&f);
+    let leader = on[0];
+    f.node(leader).stop_move_at(Some("voting"), false);
+    let other = async {
+        until_held(&f, leader, "voting").await;
+        let all: Vec<usize> = on.iter().chain(&off).copied().collect();
+        let proof = move_proof(&f, &off, Some(1));
+        write_step(&f, on[1], &all, Some(1), MoveStep::Begin, &proof).await;
+        f.node(leader).stop_move_at(None, false);
+    };
+    let (moved, ()) = tokio::join!(moved(&f, leader, &on[1..2], Some(1)), other);
+    let e = moved.unwrap_err();
+    assert_eq!(e.code(), Some("REJECTED"), "{e}");
+    assert_eq!(voters(&f, leader), ids(&on));
+    let (id, ..) = f.put(150_000, 51).await;
+    assert!(holds_all(&f, leader, &id));
+}
+
+/// A move that fails while it holds the app's writes lets them go on, those that waited too, with
+/// the voters as they were.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn writes_go_on_after_a_move_that_failed_while_it_held_them() {
+    let f = start_with(Cluster::start_with(3, more_fuel).await).await;
+    let (on, _) = nodes_of(&f);
+    let leader = on[0];
+    f.node(leader).stop_move_at(Some("voting"), false);
+    let waited = async {
+        until_held(&f, leader, "voting").await;
+        let put = f.put(150_000, 52);
+        let fails = async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            f.node(leader).stop_move_at(Some("voting"), true);
+        };
+        tokio::join!(put, fails).0
+    };
+    let (moved, (waited, ..)) = tokio::join!(moved(&f, leader, &on[1..2], Some(1)), waited);
+    assert_eq!(moved.unwrap_err().code(), Some("UNAVAILABLE"));
+    assert_eq!(voters(&f, leader), ids(&on));
+    let (later, ..) = f.put(150_000, 53).await;
+    for id in [waited, later] {
+        assert!(holds_all(&f, leader, &id));
+    }
+}
+
+/// A move holds the app's writes for so long and no longer: it ends with the voters as they were,
+/// and a write made meanwhile succeeds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_move_holds_writes_no_longer_than_its_limit() {
+    let f = start_with(Cluster::start_with(3, more_fuel).await).await;
+    let (on, _) = nodes_of(&f);
+    let leader = on[0];
+    let limit = Duration::from_secs(6);
+    f.node(leader).set_move_hold_limit(limit);
+    f.node(leader).stop_move_at(Some("holding"), false);
+    let waited = async {
+        until_held(&f, leader, "holding").await;
+        let from = tokio::time::Instant::now();
+        let (id, ..) = f.put(150_000, 54).await;
+        (id, from.elapsed())
+    };
+    let both = async { tokio::join!(moved(&f, leader, &on[1..2], Some(1)), waited) };
+    let (moved, (id, took)) = tokio::time::timeout(Duration::from_secs(15), both)
+        .await
+        .expect("the move holds the app's writes for good");
+    assert_eq!(moved.unwrap_err().code(), Some("UNAVAILABLE"));
+    assert!(took >= limit / 2, "the write was not held: {took:?}");
+    assert_eq!(voters(&f, leader), ids(&on));
+    assert!(holds_all(&f, leader, &id));
+}
+
+/// A move whose last write was applied but not answered is done, not refused as replaced.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_move_whose_end_was_logged_already_is_done() {
+    let f = start_with(Cluster::start_with(3, more_fuel).await).await;
+    let (on, _) = nodes_of(&f);
+    let (leader, target) = (on[0], &on[1..2]);
+    f.node(leader).stop_move_at(Some("voted"), false);
+    let proof = move_proof(&f, target, Some(1));
+    let req = Request::new(Method::POST, format!("ops/apps/{}/replicas", f.app)).json(json!({
+        "replicas": ids(target),
+        "count": 1,
+        "operatorProof": { "nonce": proof.statement.nonce, "signature": proof.signature },
+    }));
+    let ops = f.c.client(leader);
+    ops.use_api_key("ops-secret").await;
+    let first = async {
+        until_held(&f, leader, "voted").await;
+        write_step(&f, leader, target, Some(1), MoveStep::Finish, &proof).await;
+        f.node(leader).stop_move_at(None, false);
+    };
+    let (moved, ()) = tokio::join!(ops.transport().json(req), first);
+    let _done = moved.unwrap();
+    assert_eq!(placed(&f, target[0]), (ids(target), Some(1)));
+}
+
+/// A move that began below the cluster version that names moves, which was logged before it ended,
+/// is refused at its end, keeps every node, and ends when it is sent again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_move_the_cluster_version_rose_during_ends_when_sent_again() {
+    let f = start_with(
+        Cluster::start_with(4, |cfg| {
+            more_fuel(cfg);
+            calimero_node::testing::advertise_cluster_version(&cfg.public_url, Some("1.0.0"));
+        })
+        .await,
+    )
+    .await;
+    let (on, off) = nodes_of(&f);
+    let target = [on[0], on[1], off[0]];
+    let (id, ..) = f.put(150_000, 55).await;
+    f.node(on[0]).stop_move_at(Some("voted"), false);
+    let raise = async {
+        until_held(&f, on[0], "voted").await;
+        for url in &f.c.urls {
+            calimero_node::testing::advertise_cluster_version(url, None);
+        }
+        f.until("the cluster version names moves", || {
+            f.node(on[0])
+                .sys(|s| s.cluster_brings(Feature::AppReplicaCount))
+        })
+        .await;
+        f.node(on[0]).stop_move_at(None, false);
+    };
+    let (cut, ()) = tokio::join!(moved(&f, on[0], &target, None), raise);
+    let e = cut.unwrap_err();
+    assert_eq!(e.code(), Some("REJECTED"), "{e}");
+    let every: Vec<usize> = on.iter().chain(&off).copied().collect();
+    assert_eq!(placed(&f, on[0]).0, ids(&every));
+    let _moved = moved_in_the_end(&f, &target, None).await;
+    assert_eq!(placed(&f, on[0]).0, ids(&target));
+    assert_eq!(voters(&f, on[0]), ids(&target));
+    assert!(target.iter().all(|i| holds_all(&f, *i, &id)));
 }

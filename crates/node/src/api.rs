@@ -111,7 +111,7 @@ mod jobs;
 mod limits;
 #[cfg(test)]
 mod openapi;
-mod ops;
+pub(crate) mod ops;
 mod orgs;
 mod origins;
 mod packages;

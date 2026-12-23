@@ -870,12 +870,31 @@ impl Node {
     }
 
     /// How long creating an app here waits for its `init` to commit.
-    /// Make a replica move wait `wait` for its voter change to commit instead of
-    /// `APP_WRITE_TIMEOUT`. Tests only.
+    /// Make a replica move wait `wait` for its voter change to commit, instead of all that is
+    /// left of the time it may hold writes. Tests only.
     #[cfg(feature = "testing")]
     pub fn set_move_voters_wait(&self, wait: Duration) {
         *(self.probes.move_voters_wait.lock()).unwrap_or_else(std::sync::PoisonError::into_inner) =
             wait;
+    }
+
+    /// Make a replica move hold the app's writes for `limit` at most, instead of
+    /// `HOLD_WRITES_WITHIN`. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn set_move_hold_limit(&self, limit: Duration) {
+        *(self.probes.move_hold_limit.lock()).unwrap_or_else(std::sync::PoisonError::into_inner) =
+            limit;
+    }
+
+    #[cfg(feature = "testing")]
+    pub(crate) fn move_hold_limit(&self) -> Duration {
+        *(self.probes.move_hold_limit.lock()).unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    #[cfg(not(feature = "testing"))]
+    #[allow(clippy::unused_self)]
+    pub(crate) fn move_hold_limit(&self) -> Duration {
+        crate::api::ops::HOLD_WRITES_WITHIN
     }
 
     /// Make a replica move give up on a node that got no further for `stall`, instead of

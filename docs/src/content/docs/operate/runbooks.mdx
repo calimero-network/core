@@ -131,6 +131,11 @@ and grow:
    While it shows `moving: true`, send the same move again: `409
    MOVE_IN_PROGRESS` means it still runs; otherwise it was cut short, and this
    finishes it. An unfinished move does not go on by itself.
+   A `503` means the same: send it again.
+
+5. If it runs for hours, a new node takes entries more slowly than the app writes
+   them. Stop `merod` on that node: the move ends `503` after 120 s, with the
+   voters unchanged. Then send a move onto other nodes.
 
 </Steps>
 

@@ -360,7 +360,7 @@ An app on one replica is unavailable while its node is down, a restart or an upg
 If that node's disk is lost, everything the app wrote since its last backup is lost with it, its files included.
 Three replicas lose neither to one failed node.
 
-**Raising one to three** (`{ replicas: [a, b, c], count: 3 }`, `a` being the node it is on) does not stop the app, apart from the short hold on writes every move ends with.
+**Raising one to three** (`{ replicas: [a, b, c], count: 3 }`, `a` being the node it is on) does not stop the app, apart from the hold on writes every move ends with ([step 5](#replica-moves)).
 The two new nodes get its bundle and files, join as learners and catch up together while the first still answers alone; they vote only once both have caught up, and the first node is never dropped.
 **Lowering three to one** waits until the node that stays has every entry, and hands it every file it lacks before the others stop voting, since a file is only ever promised to a majority.
 
@@ -397,7 +397,13 @@ before writing anything. The leader:
    the voter set to the new replicas (joint consensus). A leader that leaves
    steps down before the hold ends, so no file is committed through it that the
    new voters lack. A hand-over that fails is tried again for 5 s, then ends the
-   move `503` with the voters unchanged;
+   move `503` with the voters unchanged.
+   Writes are held for at most 10 s at a time (`HOLD_WRITES_WITHIN`), from before
+   the hold is taken until the old leader stepped down: a call made meanwhile waits and
+   then commits, within the 20 s it waits for its own write.
+   Past the 10 s before the voter change the writes go on, the voters are as they were and the
+   move answers `503`: send it again.
+   Past them during the change it answers `503` too, and the change may still commit;
 6. records the new replica list (the replicas that stay first, in their
    order), after which reconcile stops the group on nodes that left.
 
@@ -413,12 +419,23 @@ applies only while the record still names that move. A newer move, sent to a new
 leader, and a restore take its place; the older move then ends `400 REJECTED`
 and records nothing, or it would name nodes the app has left since, and the
 node holding the only copy would delete it.
-A node keeps the group, whatever the record says, while it leads it as a voter.
+A node drops the group only on a record it has just read fresh, in the root group and in the organization's own: a node behind on either keeps it, since the app may be back on it, alone.
+It keeps the group, whatever the record says, while it leads it as a voter or is its only voter.
+An end whose first answer was lost is no refusal: the leader reads the record again, and one that names the move's target with no move under way is success.
 
 The id is written from cluster version 1.0.4 on. Below it a move records both
 sets without one: two moves of one app sent to two leaders at about the same
 time can still end on the older one's nodes, so send the next move once the one
 before has answered.
+A move under way as the cluster version rises to 1.0.4 is refused `400 REJECTED` at its end, since it began without an id, and keeps every old node: send it again.
+
+**Files after a move.**
+A move hands the new voters what they lack of the app's files as it runs.
+A file received while the voters change can sit on fewer nodes than a majority until each node's repair pass fetches what it lacks, every 10 minutes and at most 16 segments a pass.
+
+**A move that never ends.**
+A new node that gets further, but more slowly than the app writes, keeps the move waiting, and every other move of the app `409 MOVE_IN_PROGRESS`.
+[Move an app's replicas](/operate/runbooks/#move-an-apps-replicas) says how to end it.
 
 ## Joining nodes
 
@@ -574,7 +591,9 @@ marks (`Node::hand_over_bytes`, over `internal/blob`): a bundle or blob stored w
 one node is held by that node alone ("a majority" of one).
 It hands over again under `Group::hold_proposals`, just before the voter change, and logs how long
 writes were held (`replica move changed the voters`, `held_ms`).
-A call whose write waits past its own deadline meanwhile answers `503`, as it would behind a slow write.
+The hold has one deadline over all it covers (`HOLD_WRITES_WITHIN`, 10 s): the writes in flight, the last hand-over, the check that the move is still the app's, the voter change and the old leader stepping down.
+A call waits meanwhile, inside its own deadline.
+Dropping an app group is `Node::app_groups_left`.
 Every replica set a move records keeps the current replicas first, in their order, then the new ones
 (`move_replicas`): `replicas[0]` is the node that initializes the group (`Node::ensure_app_group`),
 and a sorted union made a newcomer with a lower id form an empty group of its own, which a majority
