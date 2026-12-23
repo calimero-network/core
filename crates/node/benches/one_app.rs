@@ -49,25 +49,28 @@ async fn load(clients: &[Arc<Client>], app: &str, op: Op, pids: &[String]) -> Va
                 while Instant::now() < until {
                     i += 1;
                     let at = Instant::now();
-                    let ok = match op {
+                    let answer = match op {
                         Op::Get => {
                             let args = json!({ "key": format!("w{w}-0") });
                             let sent = c.apps().view(&app, "get", Some(args), None, None);
-                            sent.await.is_ok()
+                            sent.await.map(drop)
                         }
                         Op::Set => {
                             let key = format!("w{w}-{}", i % 64);
                             let args = json!({ "key": key, "value": "v".repeat(1024) });
                             let sent = c.apps().call(&app, "set", Some(args), None, None, None);
-                            sent.await.is_ok()
+                            sent.await.map(drop)
                         }
                         Op::SetMany => {
                             let args = Some(json!({ "n": 32, "size": 1024 }));
-                            let sent = c.apps().call(&app, "fill_quiet", args, None, None, None);
-                            sent.await.is_ok()
+                            let sent = c.apps().call(&app, "fillQuiet", args, None, None, None);
+                            sent.await.map(drop)
                         }
                     };
-                    if !ok {
+                    if let Err(e) = answer {
+                        if errors == 0 {
+                            eprintln!("client {w}: {e}");
+                        }
                         errors += 1;
                     } else if at >= from {
                         times.push(at.elapsed().as_secs_f64() * 1e3);

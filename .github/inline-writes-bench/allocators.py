@@ -194,7 +194,7 @@ class Apps:
         return app
 
     def calls(self, pool, count, seed):
-        """`count` calls over every app, 4 reads to 1 write, through all nodes; how many failed."""
+        """`count` calls over every app, 4 reads to 1 write, through all nodes: what became of them."""
         dice = random.Random(seed)
         plan = [(dice.choice(self.all), dice.randrange(5), dice.randrange(50), dice.randrange(3) + 1) for _ in range(count)]
 
@@ -202,14 +202,15 @@ class Apps:
             app, kind, key, node = p
             try:
                 if kind:
-                    self.owner.view(app, "get", {"key": f"k{key}"}, node=node, timeout=20)
+                    got = self.owner.view(app, "get", {"key": f"k{key}"}, node=node, timeout=20)
+                    return "read" if got["result"] else "read, no such key"
                 else:
                     self.owner.call(app, "set", {"key": f"k{key}", "value": "v" * dice.randrange(20, 1000)}, node=node, timeout=20)
-                return 0
+                return "written"
             except Exception:  # noqa: BLE001 -- counted
-                return 1
+                return "failed"
 
-        return sum(pool.map(one, plan))
+        return collections.Counter(pool.map(one, plan))
 
 
 def memory(libs, machine, out):
@@ -237,17 +238,17 @@ def memory(libs, machine, out):
                             wait(f"node {i} serves", lambda i=i: fleet.app_status(i, apps.all[0]) is not None, 600)
                             time.sleep(10)
                         began = time.time()
-                        failed = apps.calls(pool, CALLS, machine)
-                        took = round(time.time() - began)
-                        run["restarted"] = {"callsFailed": failed, "secondsOfCalls": took, **rest(fleet, where, samples, REST)}
+                        calls = apps.calls(pool, CALLS, machine)
+                        took = round(time.time() - began, 1)
+                        run["restarted"] = {"calls": calls, "secondsOfCalls": took, **rest(fleet, where, samples, REST)}
                     else:
-                        failed = 0
+                        calls = collections.Counter()
                         for first in range(1, APPS, 3):
                             apps.all += pool.map(apps.make, range(first, min(first + 3, APPS)))
-                            failed += apps.calls(pool, 30, first)
+                            calls += apps.calls(pool, 30, first)
                             time.sleep(0.5)
                         made = round(time.time() - began)
-                        run[state] = {"secondsToMake": made, "callsFailed": failed, **rest(fleet, where, samples, REST)}
+                        run[state] = {"secondsToMake": made, "calls": calls, **rest(fleet, where, samples, REST)}
             finally:
                 samples.end()
                 fleet.stop()
@@ -332,6 +333,7 @@ def judge(results):
                     enough[s] &= all(r[s] <= SAVES for r in ratio[state].values())
     print("\n### Speed, one app\n\nThe median change of the steady machines, then how many are steady, and the worse ones.\n")
     print("| figure | glibc | arenas2 | jemalloc | rust |\n|---|---|---|---|---|")
+    unknown = collections.Counter()
     fails, faster = {s: "passes" for s in SIDES[1:]}, {s: [] for s in SIDES[1:]}
     fast = [m for m in fast if len(m["rounds"]) == ROUNDS and m["stealPercent"] <= 2]
     for load in LOADS:
@@ -352,6 +354,8 @@ def judge(results):
                         worse.append(m["machine"])
                 if len(changes) < 3:
                     cells.append(f"no verdict ({len(changes)} steady)")
+                    if higher is not None:
+                        unknown[s] += 1
                     continue
                 gain = {"callsPerSecond": 1, "cpuUsPerCall": -1}.get(figure, 0)
                 better = sum(gain * c >= GAIN for c in changes)
@@ -363,6 +367,9 @@ def judge(results):
                 elif worse and fails[s] == "passes":
                     fails[s] = "open"
             print(f"| {load}: {figure} | {f'{statistics.median(bases):.4g}' if bases else ''} | {' | '.join(cells)} |")
+    for s in fails:
+        if unknown[s]:
+            fails[s] += f" on what was steady ({unknown[s]} of {3 * len(LOADS)} figures have no verdict)"
     errors = {s: sum(r[s][k]["errors"] for m in fast for r in m["rounds"] for k in LOADS) for s in SIDES}
     print(f"\nFailed calls: {errors}. Machines kept: {len(mem)} for memory, {len(fast)} for speed.\n\n### Verdict\n\nQuestion 1, memory:\n")
     for s in SIDES[1:]:
@@ -375,7 +382,7 @@ def judge(results):
     for s in ("jemalloc", "rust"):
         known = [list(ratio.get(st, {}).values()) for st in STATES[1:]]
         grows = "unknown" if min(map(len, known)) < 3 else "no" if all(r[s] <= GROWS for k in known for r in k) else "yes"
-        passes = faster[s] and fails[s] != "fails" and grows == "no"
+        passes = faster[s] and not fails[s].startswith("fails") and grows == "no"
         print(f"- {s}: {'worth it' if passes else 'not shown'}; at least 10 % better: {', '.join(faster[s]) or 'nothing'}; "
               f"over 10 % more memory: {grows}; worse elsewhere: {fails[s]}.")
 
