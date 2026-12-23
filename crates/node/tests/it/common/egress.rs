@@ -5,9 +5,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use calimero_client::types::ViewsRequestConsistency;
-use calimero_client::Client;
+use calimero_client::{Client, Request};
 use calimero_identity::testing::SoftAuthenticator;
 use calimero_node::system::cluster_version::{check, Feature};
+use reqwest::Method;
 use serde_json::{json, Value};
 
 use super::{self as common, code, sha256_hex, signed_up, typed, wire, Cluster};
@@ -67,6 +68,18 @@ pub async fn join(alice: &Client, pk: &mut SoftAuthenticator, org: &str, role: &
         .unwrap()
         .to_owned();
     let _ok = who.orgs().invite_redeem(&token).await.unwrap();
+}
+
+/// `who`'s POST of `body` to `path`, approved with `pk` where it asks.
+#[allow(clippy::result_large_err, reason = "the client's own error type")]
+pub async fn post(
+    who: &Client,
+    pk: &mut SoftAuthenticator,
+    path: &str,
+    body: Value,
+) -> Result<Value, calimero_client::Error> {
+    let req = Request::new(Method::POST, path.to_owned()).json(body);
+    who.transport().approved(req, Some(pk), None).await
 }
 
 /// Whether the cluster version node `i` logged brings the features of this release.

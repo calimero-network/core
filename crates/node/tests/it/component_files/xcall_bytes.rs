@@ -5,7 +5,7 @@
 
 use super::*;
 
-use crate::common::egress::{hold_mirrors, join, on_page_of, BIG_LEN, BIG_PARTS};
+use crate::common::egress::{hold_mirrors, join, on_page_of, post, BIG_LEN, BIG_PARTS};
 use crate::component_cluster::{mpk_bound, mpk_bound_for};
 use crate::harness::poll::{eventually, found, until, EVENTUALLY};
 use calimero_client::transport::Request;
@@ -1969,18 +1969,6 @@ async fn companies_export_only_what_their_own_team_reaches_and_the_host_the_whol
     let mut out = Vec::new();
     w.bob.export_ref(&room, a_file, &mut out).await.unwrap();
     assert_eq!(out.len(), LEN, "a room both reach gives B A's file");
-}
-
-/// `who`'s POST of `body` to `path`, approved with `pk` where it asks.
-#[allow(clippy::result_large_err, reason = "the client's own error type")]
-async fn post(
-    who: &Client,
-    pk: &mut SoftAuthenticator,
-    path: &str,
-    body: Value,
-) -> Result<Value, calimero_client::Error> {
-    let req = Request::new(Method::POST, path.to_owned()).json(body);
-    who.transport().approved(req, Some(pk), None).await
 }
 
 /// A clean room no company opens alone: its host makes a joint account with the other company
