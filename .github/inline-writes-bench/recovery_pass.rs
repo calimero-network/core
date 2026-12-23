@@ -13,12 +13,24 @@ async fn bench_recovery_pass() {
     })
     .await;
     let mut f = start_with(c).await;
+    let ops = f.c.client(0);
+    ops.use_api_key("ops-secret").await;
+    let quotas = json!({ "maxAppsPerAccount": count + 10 });
+    let _set = ops.ops().quotas_set(typed(quotas), Some(&common::operator_sign)).await.unwrap();
     let bundle = f.node(0).sys(|s| s.apps.records[&f.app].bundle.clone());
     let one = |n: usize| {
         let (cl, bundle) = (&f.clients[0], &bundle);
         async move {
             let new = json!({ "name": format!("a{n}"), "bundle": bundle });
-            let app = cl.apps().create(typed(new)).await.unwrap().app_id;
+            let mut tries = 0;
+            let app = loop {
+                match cl.apps().create(typed(new.clone())).await {
+                    Ok(made) => break made.app_id,
+                    Err(e) => assert!(tries < 20, "{e}"),
+                }
+                tries += 1;
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            };
             let args = json!({ "len": "200000", "seed": n.to_string() });
             for tries in 0.. {
                 match cl.apps().call(&app, "putFile", Some(args.clone()), None, None, None).await {
@@ -32,8 +44,6 @@ async fn bench_recovery_pass() {
     };
     let apps: Vec<(String, u64)> = futures_util::stream::iter(1..=count).map(one).buffer_unordered(8).collect().await;
     println!("apps made: {}", apps.len());
-    let ops = f.c.client(0);
-    ops.use_api_key("ops-secret").await;
     let (_secret, public) = recovery_disk::new_keypair();
     let _set = ops.ops().set_backup_key(&hex::encode(public), Some(&common::operator_sign)).await.unwrap();
     tokio::time::sleep(Duration::from_secs(20)).await;

@@ -50,5 +50,5 @@ jobs:
             echo "== $side" | tee -a "$GITHUB_STEP_SUMMARY"
             (cd "$RUNNER_TEMP/$side" && APPS=1000 cargo test --release -p calimero-node --test it -- bench_recovery_pass --nocapture 2>&1) \
               | tee "$RUNNER_TEMP/$side.log" | grep -E 'PASS|apps made|panicked|test result' | tee -a "$GITHUB_STEP_SUMMARY" \
-              || tail -50 "$RUNNER_TEMP/$side.log"
+              || { tail -50 "$RUNNER_TEMP/$side.log"; exit 1; }
           done
