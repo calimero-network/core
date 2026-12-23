@@ -2116,6 +2116,24 @@ impl<M: Machine> RpcTarget for Group<M> {
 
     fn cut_log(&self, budget: LogBudget) -> BoxFuture<()> {
         let raft = self.raft();
+        {
+            let m = raft.metrics().borrow_watched().clone();
+            if m.current_leader == Some(self.node) {
+                let at = |l: Option<types::LogId>| l.map_or(0, |l| l.index);
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+                eprintln!(
+                    "CUT {:.2} last {:?} applied {} snapshot {} purged {} log {:?} state {:?} next {:?}",
+                    now.map_or(0.0, |d| d.as_secs_f64()) % 1000.0,
+                    m.last_log_index,
+                    self.applied(),
+                    at(m.snapshot),
+                    at(m.purged),
+                    self.reopen.db.log_bytes(self.id),
+                    self.reopen.db.state_bytes(self.id),
+                    self.next_cut(&raft, budget),
+                );
+            }
+        }
         let Some((purged, cut)) = self.next_cut(&raft, budget) else {
             return Box::pin(std::future::ready(()));
         };
