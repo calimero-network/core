@@ -5426,6 +5426,135 @@ mod tests {
         }
     }
 
+    /// An open stream reads each event once and in order, and is told only of dropped events it
+    /// had yet to send.
+    #[test]
+    fn a_stream_reads_on_from_its_place_in_the_event_ring() {
+        let mut r = Rig::new();
+        let read = |r: &Rig, next: &mut u64| {
+            let unsent = r.machine.events_since(3, *next, u32::MAX);
+            *next = unsent.next;
+            let entries: Vec<u64> = unsent.events.iter().map(|e| e.index).collect();
+            (unsent.missing, entries)
+        };
+        let mut next = 0;
+        assert_eq!(read(&r, &mut next), (false, vec![]), "nothing applied");
+        let _i = r.apply(1, &init(0));
+        let _a = r.apply(2, &emitting(1, (None, 1), &[1_000], Some(2_500)));
+        assert_eq!(
+            read(&r, &mut next),
+            (false, vec![]),
+            "before its first entry"
+        );
+        let _b = r.apply(3, &emitting(2, (None, 1), &[1_000; 2], None));
+        assert_eq!(read(&r, &mut next), (false, vec![3, 3]));
+        assert_eq!(read(&r, &mut next), (false, vec![]), "sent once");
+        let _c = r.apply(4, &emitting(3, (None, 1), &[1_000], None));
+        assert!(r.machine.events_dropped_since(3), "a sent one is gone");
+        assert_eq!(read(&r, &mut next), (false, vec![4]));
+        let _d = r.apply(5, &emitting(4, (None, 1), &[1_000], None));
+        let _e = r.apply(6, &emitting(5, (None, 1), &[1_000], None));
+        let _f = r.apply(7, &emitting(6, (None, 1), &[1_000], None));
+        assert_eq!(read(&r, &mut next), (true, vec![6, 7]), "without entry 5's");
+        assert_eq!(read(&r, &mut next), (false, vec![]), "told once");
+
+        let _g = r.apply(8, &emitting(7, (None, 1), &[10; 3], None));
+        let state = r.engine.group_state(5);
+        let mut tx = StateTx::new(&state);
+        let middle = r.machine.state.events_next - 2;
+        tx.put(rows::event(middle), b"not an event".to_vec());
+        tx.commit_unsynced().unwrap();
+        assert_eq!(
+            read(&r, &mut next),
+            (true, vec![8, 8]),
+            "one does not read back"
+        );
+        assert_eq!(read(&r, &mut next), (false, vec![]));
+    }
+
+    /// A stream reads at most so many stored bytes at once, and goes on where it stopped.
+    #[test]
+    fn a_stream_reads_the_event_ring_in_batches_of_bounded_bytes() {
+        let mut r = Rig::new();
+        let _i = r.apply(1, &init(0));
+        let half = crate::app::MAX_EVENTS_READ_BYTES * 2 / 5;
+        let sizes = [half, half, half, half * 3, 1];
+        let _a = r.apply(2, &emitting(1, (None, 1), &sizes, Some(u64::MAX)));
+        let (mut next, mut batches) = (0, Vec::new());
+        while next < r.machine.state.events_next {
+            let unsent = r.machine.events_since(0, next, u32::MAX);
+            assert!(!unsent.missing);
+            next = unsent.next;
+            batches.push(unsent.events.len());
+        }
+        assert_eq!(batches, [2, 1, 1, 1], "one past the limit goes alone");
+    }
+
+    /// Makes the state in `r` what a backup of it seeds a new group with.
+    fn seed_from_itself(r: &mut Rig) {
+        let state = r.engine.group_state(5);
+        let mut tx = StateTx::new(&state);
+        for (key, value) in state_rows(r) {
+            match crate::app::restored_row(&key, value, Some(crate::app::EVENT_RING_BYTES)).unwrap()
+            {
+                Some(value) => tx.put(key, value),
+                None => drop(tx.take(key)),
+            }
+        }
+        tx.commit_unsynced().unwrap();
+        calimero_log::Machine::restore(&mut r.machine, &[]).unwrap();
+    }
+
+    /// A restored app starts with none of the backup's events: a stream gets only the new log's,
+    /// whatever their indexes, a receipt of before answers without its own, and the ring's
+    /// limits hold as before.
+    #[test]
+    fn a_restored_app_starts_with_an_empty_event_ring() {
+        let mut r = Rig::new();
+        let _i = r.apply(1, &init(0));
+        let _a = r.apply(2, &emitting(1, (None, 1), &[1_000], Some(3_500)));
+        for index in 3..=6 {
+            let _a = r.apply(index, &emitting(index - 1, (None, 1), &[1_000], None));
+        }
+        let _b = r.apply(7, &call_with_events(6, "node:c-old", 10, true));
+        assert_eq!(replayed_events(&r, "node:c-old"), ["Set0", "Set1"]);
+        let end = r.machine.state.events_next;
+
+        seed_from_itself(&mut r);
+        assert!(ring(&r).is_empty());
+        assert_eq!(r.machine.state.events_next, end, "places go on");
+        let told = |r: &Rig| [0, 1, 3].map(|from| r.machine.events_dropped_since(from));
+        assert_eq!(told(&r), [true, false, false], "only from before the log");
+
+        let restored = encode_entry(&ComponentCmd::Restored { from_index: 7 });
+        let _r = r.apply(2, &restored);
+        for index in 3..=5 {
+            let _a = r.apply(index, &emitting(index - 1, (None, 1), &[1_000], None));
+        }
+        assert_eq!(ring(&r), [3, 4, 5]);
+        assert!(replayed_events(&r, "node:c-old").is_empty());
+        let _a = r.apply(6, &emitting(5, (None, 1), &[1_000], None));
+        assert_eq!(ring(&r), [4, 5, 6], "the byte limit holds");
+        assert_eq!(r.machine.state.ring_bytes.unwrap().total, ring_bytes(&r));
+        let fill = vec![1; crate::app::EVENT_RING];
+        let _a = r.apply(7, &emitting(6, (None, 1), &fill, Some(u64::MAX)));
+        assert_eq!(ring(&r), vec![7; crate::app::EVENT_RING], "and the count");
+    }
+
+    /// A backup from before the byte limit: the restored app has it from the start, so a stream
+    /// from its first entry is not told of events it never missed.
+    #[test]
+    fn an_app_restored_from_before_the_byte_limit_missed_nothing() {
+        let mut r = Rig::new();
+        let _i = r.apply(1, &init(0));
+        let _a = r.apply(2, &emitting(1, (None, 1), &[1_000], None));
+        assert!(r.machine.state.ring_bytes.is_none());
+        seed_from_itself(&mut r);
+        let told = [0, 1, 3].map(|from| r.machine.events_dropped_since(from));
+        assert_eq!(told, [true, false, false]);
+        assert_eq!(r.machine.event_budget_to_stamp(), None);
+    }
+
     /// An entry's `ActionFailed` event goes ahead of its own events: a subscriber is told when
     /// only that one was dropped, or its client never learns that the action failed.
     #[test]

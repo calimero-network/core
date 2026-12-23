@@ -472,7 +472,9 @@ async fn events(
         subscriber.clone(),
         Some(p.clone()),
         false,
-    ) {
+    )
+    .await?
+    {
         let stream = stream.map(move |e| {
             let _held = &slot;
             e
@@ -605,7 +607,7 @@ async fn presence_stream(
     });
     let live = tokio_stream::wrappers::BroadcastStream::new(rx)
         .filter_map(|r| async move { r.ok() })
-        .ready_chunks(MAX_EVENT_BATCH)
+        .ready_chunks(MAX_EVENT_BATCH as usize)
         .then(move |batch| {
             let (node, p, app_id) = (Arc::clone(&node), p.clone(), app_id.clone());
             async move { still_admitted(&node, &p, &app_id).await.then_some(batch) }

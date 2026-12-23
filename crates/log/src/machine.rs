@@ -1315,7 +1315,8 @@ pub(crate) fn receiving_file(db: &Db, group: GroupId) -> SnapshotLease {
 /// key is hidden again under it, so a backup of one group seeds another. The
 /// rows go to the next generation, which the group switches to in one batch,
 /// as a snapshot install does; the snapshot the group served is dropped, as it
-/// holds the state before. Answers how many rows it wrote.
+/// holds the state before. `keep` answers what to write of each row, given its
+/// key and value: `None` leaves it out. Answers how many rows it wrote.
 ///
 /// Only the group's sole voter may do this: every other replica would keep
 /// the state before (`calimero_log::Group::replace_state`).
@@ -1325,6 +1326,7 @@ pub(crate) fn replace_state<M: Machine>(
     from: GroupId,
     snapshot_id: &str,
     path: &std::path::Path,
+    mut keep: impl FnMut(&[u8], Vec<u8>) -> eyre::Result<Option<Vec<u8>>>,
 ) -> eyre::Result<u64> {
     if M::IN_MEMORY {
         eyre::bail!("an in-memory machine's state changes only through its log");
@@ -1344,7 +1346,9 @@ pub(crate) fn replace_state<M: Machine>(
         snapshot_id,
         std::fs::File::open(path)?,
         |key, sealed| {
-            let plain = db.open_state(from, key, sealed)?;
+            let Some(plain) = keep(key, db.open_state(from, key, sealed)?)? else {
+                return Ok(());
+            };
             let key = rehide(db, from, group, key, &plain);
             digest = digest.plus(StateDigest::of_row(&key, &plain));
             bytes += row_bytes(&key, &plain);
