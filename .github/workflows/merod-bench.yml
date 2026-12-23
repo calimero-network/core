@@ -8,7 +8,7 @@ permissions:
 
 on:
   push:
-    branches: ["test/bench-two-entries-6"]
+    branches: ["test/bench-install-hold"]
 
 jobs:
   build:
@@ -45,7 +45,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: 15a4fe90de0893e8b68bb627b03b4cbba64d8d16
+          ref: a84d0d01e22363a1ab9c35ac8a43e546eb4fca23
       - uses: ./.github/actions/setup-rust-ci
         with:
           shared-key: bench
@@ -73,13 +73,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { machine: 1, order: after passes }
-          - { machine: 2, order: passes after }
-          - { machine: 3, order: after passes }
-          - { machine: 4, order: passes after }
-          - { machine: 5, order: after after2 }
-          - { machine: 6, order: after passes }
-          - { machine: 7, order: passes after }
+          - { machine: 1, order: passes }
+          - { machine: 2, order: passes }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -136,6 +131,7 @@ jobs:
             sleep 5
             rm -rf /tmp/merod-bench-*
           done
+          grep -h "install timed" "$out"/*.log | sed "s/^/INSTALL /" || true
           [ -z "$failed" ] || { echo "not finished:$failed"; exit 1; }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
