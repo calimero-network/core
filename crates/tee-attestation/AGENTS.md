@@ -137,11 +137,11 @@ flowchart TD
     E -->|no| R5[TcbNotAllowed]
     E -->|yes| F{baseline ≥ floor?<br/>unknown = no}
     F -->|no| R6[TcbEvaluationDataTooOld]
-    F -->|yes| G{allowed_mrtd empty?}
+    F -->|yes| G{allowed_mrtd empty<br/>and no allowed_firmware?}
     G -->|yes| R7[EmptyMrtdAllowlist]
     G --> H{RTMR1-3 allowlists empty?}
     H -->|yes| R8[EmptyImageAllowlist]
-    H --> I{every register in its allowlist?<br/>RTMR0 only when pinned}
+    H --> I{every register in its allowlist?<br/>RTMR0 only when pinned;<br/>with allowed_firmware: MRTD and RTMR0 are one pair}
     I -->|no| R9[MeasurementMismatch]
     I -->|yes| OK[Ok]
 ```
@@ -151,7 +151,8 @@ flowchart TD
 | Field | Empty / default means |
 | --- | --- |
 | `allowed_tcb_statuses` | only `UpToDate` (`DEFAULT_ALLOWED_TCB_STATUS`), never "skip" |
-| `allowed_mrtd` | reject: MRTD measures the firmware, which every image on a cloud shares |
+| `allowed_mrtd` | reject (unless `allowed_firmware` is set): MRTD measures the firmware, which every image on a cloud shares |
+| `allowed_firmware` | empty: the two lists above and below apply. Non-empty: replaces `allowed_mrtd` and `allowed_rtmr0`, and the quote's MRTD and RTMR0 must be one listed `(mrtd, rtmr0)` pair, so two firmware rollouts are never mixed |
 | `allowed_rtmr1`, `allowed_rtmr2`, `allowed_rtmr3` | reject: these name the image (kernel, command line with the rootfs hash, runtime role) |
 | `allowed_rtmr0` | not compared: it measures the virtual hardware, not the image |
 | `accept_mock` | `false` |
