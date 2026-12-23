@@ -726,6 +726,28 @@ pub(crate) fn misled_read_round(public_url: &str) -> Option<(String, Duration)> 
         .map(|(_, l, d)| (l.clone(), *d))
 }
 
+/// Nodes whose next answer to an append with a membership is lost, by public URL, and whether
+/// it is the one that leaves the sender out.
+static LOST_ANSWERS: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
+
+/// Lose one answer of the node at `public_url`: the append is handled, and its sender gets `503`.
+pub fn lose_membership_answer(public_url: &str, without_sender: bool) {
+    if let Ok(mut l) = LOST_ANSWERS.lock() {
+        l.push((public_url.to_owned(), without_sender));
+    }
+}
+
+pub(crate) fn answer_lost(public_url: &str, rpc: &calimero_log::RpcRequest) -> bool {
+    let Some(without) = rpc.membership_without_sender() else {
+        return false;
+    };
+    let Ok(mut l) = LOST_ANSWERS.lock() else {
+        return false;
+    };
+    let at = l.iter().position(|(u, w)| u == public_url && *w == without);
+    at.map(|i| l.remove(i)).is_some()
+}
+
 /// Raft groups a node refuses every Raft message for, by its public URL.
 static HELD_RAFT: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::new());
 

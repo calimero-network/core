@@ -242,7 +242,18 @@ async fn internal_raft(
     } else {
         admit_raft(&node, &caller, body.group, &body.rpc)?;
     }
+    #[cfg(feature = "testing")]
+    let lost = body.group == crate::node::SYSTEM_GROUP
+        && crate::testing::answer_lost(&node.config.public_url, &body.rpc);
     let r = node.engine.handle_rpc(body.group, body.rpc).await;
+    #[cfg(feature = "testing")]
+    if lost {
+        eprintln!(
+            "LOST node {} handled a membership and its answer is lost: {r:?}",
+            node.config.node_id
+        );
+        return Err(ApiError::unavailable("a test lost this answer"));
+    }
     Ok(Json(serde_json::to_value(r).unwrap_or_default()))
 }
 

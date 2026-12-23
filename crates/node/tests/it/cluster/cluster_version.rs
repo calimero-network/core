@@ -239,3 +239,110 @@ async fn nodes_on_the_next_release_keep_the_data_of_the_ones_before() {
         .unwrap();
     assert!(!rows.is_empty());
 }
+
+/// The system leader is removed, and each follower's answer to one entry of the voter change is
+/// lost: the entry that leaves the leader out (`without_sender`) or the joint one before it.
+async fn a_leader_is_removed_with_answers_lost(without_sender: bool, then: &str) {
+    let began = std::time::Instant::now();
+    let mut c = Cluster::start(3).await;
+    let new = c.join().await;
+    let leads = |c: &Cluster| -> Vec<u64> {
+        let on = c
+            .nodes
+            .iter()
+            .flatten()
+            .filter(|r| r.node.system.status().is_leader);
+        on.map(|r| r.node.config.node_id).collect()
+    };
+    let view = |c: &Cluster, when: &str| {
+        for r in c.nodes.iter().flatten() {
+            let st = r.node.system.status();
+            eprintln!(
+                "[{:>5.1}s] {when}: node {} leads {} | leader {:?} term {} | last log {:?} applied {} | voters {:?} learners {:?}",
+                began.elapsed().as_secs_f32(), r.node.config.node_id, st.is_leader, st.leader, st.term,
+                st.last_log, st.applied, st.voters, st.learners,
+            );
+        }
+    };
+    harness::poll::until(
+        harness::poll::EVENTUALLY,
+        "the new node is a system member",
+        || {
+            let on = c.nodes[new].as_ref().unwrap().node.system.status();
+            on.voters.len() == 3 && on.learners.len() == 1 && leads(&c).len() == 1
+        },
+    )
+    .await;
+    let gone = leads(&c)[0];
+    let ops = ops_at(&c, gone as usize - 1).await;
+    let ask = || async {
+        let done = ops
+            .ops()
+            .remove_node(&gone.to_string(), Some(&harness::operator_sign))
+            .await;
+        done.map(drop).map_err(|e| e.to_string())
+    };
+    // Drain it first, so only the last ask changes the voters.
+    harness::poll::until(harness::poll::EVENTUALLY, "no group votes on it", || {
+        c.nodes[gone as usize - 1]
+            .as_ref()
+            .unwrap()
+            .node
+            .sys(|s| s.fleet.nodes.len() == 4)
+    })
+    .await;
+    for (i, url) in c.urls.iter().enumerate() {
+        if i as u64 + 1 != gone {
+            calimero_node::testing::lose_membership_answer(url, without_sender);
+        }
+    }
+    let mut answer = ask().await;
+    while answer.as_ref().is_err_and(|e| e.contains("draining")) {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        answer = ask().await;
+    }
+    eprintln!("ANSWER {answer:?}");
+    view(&c, "after the removal");
+    let first = answer.clone();
+    for _ in 0..2 {
+        eprintln!("RETRY at the removed node: {:?}", ask().await);
+    }
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    view(&c, "10 s later");
+    let other = leads(&c).into_iter().find(|id| *id != gone);
+    eprintln!("ANOTHER LEADER {other:?}");
+    let still = c
+        .nodes
+        .iter()
+        .flatten()
+        .find(|r| r.node.config.node_id != gone)
+        .unwrap();
+    let wrote = still.node.raise_cluster_version_once().await;
+    eprintln!(
+        "a system write from node {}: {wrote:?}",
+        still.node.config.node_id
+    );
+    match then {
+        "stop" => c.stop(gone as usize - 1).await,
+        "restart" => c.restart(gone as usize - 1, |_| {}).await,
+        _ => {}
+    }
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    view(&c, &format!("5 s after: {then}"));
+    first.expect("the leader is removed though answers were lost");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn lost_answers_to_its_removal_then_stop() {
+    a_leader_is_removed_with_answers_lost(true, "stop").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn lost_answers_to_its_removal_then_restart() {
+    a_leader_is_removed_with_answers_lost(true, "restart").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn lost_answers_to_the_joint_step() {
+    a_leader_is_removed_with_answers_lost(false, "nothing").await;
+}
