@@ -6,7 +6,7 @@ permissions:
 
 on:
   push:
-    branches: ["test/bench-event-streams-9"]
+    branches: ["test/bench-event-streams-10"]
 
 env:
   CARGO_TERM_COLOR: always
@@ -22,10 +22,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: whole, sed: "" }
-          - { name: clippy, sed: "" }
-          - { name: without the limit, sed: "s/budget.map(|b| RingBytes::empty(b, head.events_next))/budget.and(None)/", file: crates/node/src/app.rs }
-          - { name: without the empty ring, sed: "s/crate::app::restored_row(&key, value, budget)?/budget.map_or(Some(value.clone()), |_| Some(value))/", file: crates/node/src/node/restore.rs }
+          - { name: opened on an empty copy, sed: "" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -53,12 +50,4 @@ jobs:
           FILE: ${{ matrix.file }}
           PART: ${{ matrix.name }}
         run: |
-          filter='test(/component_cluster::events::|component::tests::.*(event|stream|subscriber)|openapi::|restore|recovery|replace|index_of|strong_reads|read_indexes|undo/) + package(calimero-log)'
-          scope=--workspace
-          if [ -n "$SED" ]; then sed -i "$SED" "$FILE"; git diff --exit-code && exit 1; scope="-p calimero-node"; filter='test(/an_app_restored_from_before|an_accounts_apps_come_back|a_restored_app_starts/)'; fi
-          cargo nextest run $scope --profile ci --no-fail-fast -E "$filter"
-          [ "$PART" != whole ] || for n in 1 2 3; do cargo nextest run --workspace --profile ci -E "test(a_stream_resumed_after_a_restore)"; done
-      - name: Clippy
-        if: matrix.name == 'clippy'
-        run: cargo clippy --workspace --all-targets -- -D warnings
-
+          cargo nextest run --workspace --profile ci --stress-count 12 -E 'test(a_stream_on_a_replica_without_the_app)'
