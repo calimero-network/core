@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
 use crate::machine::{Pending, Snapshot, SnapshotData, SnapshotFile};
+use crate::quiet::{AliveNotice, ALIVE_GROUP};
 use crate::types::{Bytes, GroupId, LogId, NodeId, SnapshotMeta, TypeConfig, Vote};
 
 /// A Raft RPC addressed to one group on one node.
@@ -169,6 +170,12 @@ pub const MAX_HEARTBEATS_PER_BATCH: usize = 1024;
 /// stays a small part of it.
 pub const HEARTBEAT_BATCH_WINDOW: Duration = Duration::from_millis(5);
 
+/// How long a leader waits for a follower that answers to install a snapshot it has whole.
+const INSTALL_LIMIT: Duration = Duration::from_secs(600);
+
+/// How often it asks that follower meanwhile.
+const INSTALL_ASK_EVERY: Duration = Duration::from_secs(1);
+
 type Waiter = oneshot::Sender<Result<RpcResponse, String>>;
 type Queued = (GroupId, AppendEntriesRequest<TypeConfig>, Waiter);
 
@@ -266,6 +273,8 @@ impl Queues {
 /// [`Transport::send_batch`]. Everything else goes on its own.
 pub struct Batcher {
     pub(crate) transport: Arc<dyn Transport>,
+    /// What this node asks a peer it is sending a snapshot to ([`Connection::gone`]).
+    alive: AliveNotice,
     pacing: Arc<HeartbeatPacing>,
     queues: Mutex<Queues>,
     /// Whether a leader leaving a group sends [`RpcRequest::TransferLeader`]: only once every
@@ -307,9 +316,14 @@ impl Drop for Sending<'_> {
 }
 
 impl Batcher {
-    pub(crate) fn new(transport: Arc<dyn Transport>, pacing: Arc<HeartbeatPacing>) -> Self {
+    pub(crate) fn new(
+        transport: Arc<dyn Transport>,
+        pacing: Arc<HeartbeatPacing>,
+        alive: AliveNotice,
+    ) -> Self {
         Self {
             transport,
+            alive,
             pacing,
             queues: Mutex::new(Queues::default()),
             transfer: AtomicBool::new(false),
@@ -497,7 +511,8 @@ impl Connection {
     }
 
     /// Send the snapshot file in [`crate::SNAPSHOT_CHUNK_BYTES`] pieces, each answered before
-    /// the next goes; the follower installs it on the last.
+    /// the next goes; the follower installs it on the last, which is waited for as
+    /// [`Self::installed`] says.
     async fn send_snapshot(
         &self,
         vote: Vote,
@@ -524,6 +539,13 @@ impl Connection {
                 data: Bytes(data),
                 done,
             }));
+            if done {
+                let covered = meta.last_log_id;
+                return tokio::select! {
+                    installed = self.installed(vote, covered, piece_rpc) => installed,
+                    gone = self.gone(ttl) => Err(streaming(gone)),
+                };
+            }
             let answer = self
                 .within(RPCTypes::InstallSnapshot, ttl, piece_rpc)
                 .await
@@ -535,10 +557,90 @@ impl Connection {
                 )));
             };
             // A follower with a greater vote refuses the rest: openraft learns of it.
-            if done || r.vote != vote {
+            if r.vote != vote {
                 return Ok(r);
             }
             offset += piece;
+        }
+    }
+
+    /// The answer to a snapshot's last piece. An install may outlast the request: one that ends
+    /// without an answer is asked about instead, by an append after the snapshot's last entry.
+    async fn installed(
+        &self,
+        vote: Vote,
+        covered: Option<LogId>,
+        last_piece: impl Future<Output = Result<RpcResponse, RPCError<TypeConfig>>>,
+    ) -> Result<SnapshotResponse<TypeConfig>, StreamingError<TypeConfig>> {
+        let lost = match last_piece.await {
+            Ok(RpcResponse::Snapshot(r)) => return Ok(r),
+            Ok(_) => return Err(streaming(unexpected())),
+            Err(RPCError::Unreachable(e)) => e,
+            Err(e) => return Err(streaming(e)),
+        };
+        loop {
+            // openraft answers no append during an install; then this one says how it ended.
+            match self.ask(vote, covered).await {
+                Ok(Ok(_)) => return Ok(SnapshotResponse { vote }),
+                Ok(Err(StreamAppendError::HigherVote(vote))) => {
+                    return Ok(SnapshotResponse { vote })
+                }
+                Ok(Err(StreamAppendError::Conflict(_))) => {
+                    return Err(StreamingError::Unreachable(lost))
+                }
+                Err(RPCError::Unreachable(_)) => tokio::time::sleep(INSTALL_ASK_EVERY).await,
+                Err(e) => return Err(streaming(e)),
+            }
+        }
+    }
+
+    /// Ends once the follower's node answered nothing for `ttl`, or [`INSTALL_LIMIT`] has passed.
+    /// The node answers this itself: an install holds back what the group's Raft core answers.
+    async fn gone(&self, ttl: Duration) -> RPCError<TypeConfig> {
+        let answers = async {
+            loop {
+                let heard = async {
+                    while !self.answers().await {
+                        tokio::time::sleep(INSTALL_ASK_EVERY).await;
+                    }
+                    Ok(())
+                };
+                self.within(RPCTypes::InstallSnapshot, ttl, heard).await?;
+                tokio::time::sleep(INSTALL_ASK_EVERY).await;
+            }
+        };
+        let ended: Result<std::convert::Infallible, _> = self
+            .within(RPCTypes::InstallSnapshot, INSTALL_LIMIT, answers)
+            .await;
+        match ended {
+            Err(e) => e,
+            Ok(never) => match never {},
+        }
+    }
+
+    async fn answers(&self) -> bool {
+        let notice = RpcRequest::Alive(self.batcher.alive);
+        let transport = &self.batcher.transport;
+        let answer = transport.send(self.target, self.addr.clone(), ALIVE_GROUP, notice);
+        matches!(answer.await, Ok(RpcResponse::Alive { .. }))
+    }
+
+    /// A heartbeat, the one question every release answers: whether the follower holds the log
+    /// up to `prev` on its disk, or with none whether it follows this leader.
+    async fn ask(
+        &self,
+        vote: Vote,
+        prev: Option<LogId>,
+    ) -> Result<Result<Option<LogId>, StreamAppendError<TypeConfig>>, RPCError<TypeConfig>> {
+        let ask = AppendEntriesRequest {
+            vote,
+            prev_log_id: prev,
+            entries: Vec::new(),
+            leader_commit: None,
+        };
+        match self.call(RpcRequest::Append(ask)).await? {
+            RpcResponse::Append(answer) => Ok(answer),
+            _ => Err(unexpected()),
         }
     }
 }
@@ -557,18 +659,11 @@ impl Connection {
             let why = "the last seal failed just now";
             return Err(StreamingError::Unreachable(unreachable(&why)));
         }
-        // A heartbeat, the one question every release answers.
-        let ask = self.call(RpcRequest::Append(AppendEntriesRequest {
-            vote,
-            prev_log_id: None,
-            entries: Vec::new(),
-            leader_commit: None,
-        }));
         let answer = self
-            .within(RPCTypes::AppendEntries, ttl, ask)
+            .within(RPCTypes::AppendEntries, ttl, self.ask(vote, None))
             .await
             .map_err(streaming)?;
-        if let RpcResponse::Append(Err(StreamAppendError::HigherVote(vote))) = answer {
+        if let Err(StreamAppendError::HigherVote(vote)) = answer {
             return Ok(SnapshotResponse { vote });
         }
         if let Err(e) = pending.seal().await {
@@ -597,7 +692,11 @@ impl Connection {
             group: 1,
             target: 2,
             addr: String::new(),
-            batcher: Arc::new(Batcher::new(transport, Arc::default())),
+            batcher: Arc::new(Batcher::new(
+                transport,
+                Arc::default(),
+                AliveNotice::default(),
+            )),
         }
     }
 }
@@ -743,6 +842,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::{Batcher, BoxFuture, HeartbeatPacing, Queues, RpcRequest, RpcResponse, Transport};
+    use crate::quiet::AliveNotice;
     use crate::types::{GroupId, NodeId};
 
     struct Nowhere;
@@ -761,7 +861,7 @@ mod tests {
 
     #[test]
     fn a_transfer_counts_while_its_target_answers_and_ends_alone() {
-        let batcher = Batcher::new(Arc::new(Nowhere), Arc::default());
+        let batcher = Batcher::new(Arc::new(Nowhere), Arc::default(), AliveNotice::default());
         let within = Duration::from_secs(60);
         let oldest = |answers: bool| batcher.oldest_sent(1, within, |id| answers && id == 2);
         let late = batcher.sending(1, 2, 50);
