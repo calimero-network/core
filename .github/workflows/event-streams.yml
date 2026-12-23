@@ -25,8 +25,8 @@ jobs:
           - { name: whole, sed: "" }
           - { name: before, sed: "" }
           - { name: clippy, sed: "" }
-          - { name: without A, sed: "s/missing: unread || (next < oldest \&\& self.events_dropped_since(from)),/missing: unread,/" }
-          - { name: without B, sed: "s/events.retain(|e| e.index >= from);//; s/missing: unread || /missing: /" }
+          - { name: without A, sed: 's/missing: unread || (next < oldest \&\& self.events_dropped_since(from)),/missing: unread,/' }
+          - { name: without B, sed: 's/events.retain(|e| e.index >= from);//; s/missing: unread || /missing: /' }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
