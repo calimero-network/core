@@ -114,7 +114,7 @@ jobs:
           run() { # REPORT ARGS...
             python3 .github/merod-bench/drive.py --merod "$RUNNER_TEMP/bin/merod-$side" --bench "$RUNNER_TEMP/bin/bench" --out "$1" "${@:2}"
           }
-          log=(--env "RUST_LOG=info,openraft=warn,openraft::replication::snapshot_transmitter=info,openraft::engine::engine_impl=info,openraft::engine::handler::vote_handler=info")
+          log=(--env "RUST_LOG=info,openraft=warn,openraft::replication::snapshot_transmitter=info,openraft::core::step_down_watcher=info,openraft::engine::engine_impl=info,openraft::engine::handler::vote_handler=info")
           failed=
           for side in ${{ matrix.order }}; do
             echo "== $side"
