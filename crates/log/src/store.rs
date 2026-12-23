@@ -1622,9 +1622,15 @@ impl<'a> StateTx<'a> {
     }
 
     pub fn delete(&mut self, key: Vec<u8>) {
+        let _old = self.take(key);
+    }
+
+    /// Delete a row and answer what it held, which a delete reads anyway for the digest.
+    pub fn take(&mut self, key: Vec<u8>) -> Option<Vec<u8>> {
         let old = self.replaced(&key);
         self.delta = self.delta.replace(&key, old.as_deref(), None);
         let _prev = self.staged.insert(key, None);
+        old
     }
 
     fn hidden(&self, tag: u8, key: &[u8]) -> Vec<u8> {

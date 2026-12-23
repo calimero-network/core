@@ -1791,6 +1791,7 @@ impl Node {
                         secrets: m.instance_secrets(),
                         egress_epoch: m.state.component.blobs.egress_epoch(),
                         unreferenced: 0,
+                        event_budget: None,
                     })
                 },
                 crate::node::system_write_deadline(),
@@ -2032,6 +2033,7 @@ impl Node {
                             compute_component,
                             secrets,
                             egress_epoch,
+                            event_budget,
                             ..
                         } = run;
                         let ran = self.run_logged(
@@ -2091,6 +2093,7 @@ impl Node {
                             id_term,
                             id_seq,
                             outcome,
+                            event_budget,
                         }));
                         return Staged::Done(match self.logged_entry(app_id, cmd, &ran.blobs) {
                             Ok((entry, stored)) => {
@@ -2127,6 +2130,7 @@ impl Node {
                     secrets: m.instance_secrets(),
                     egress_epoch: m.state.component.blobs.egress_epoch(),
                     unreferenced: 0,
+                    event_budget: self.event_budget(m),
                 }, previous_ms))
             }, crate::node::app_write_deadline())
             .await;
@@ -2167,6 +2171,13 @@ impl Node {
             page_key,
             ring_events: self.feature_logged(Feature::RingReplayEvents),
         }
+    }
+
+    /// The event byte limit the next entry of `m`'s app stamps: once the logged cluster version
+    /// brings it, and until the app's state holds it.
+    fn event_budget(&self, m: &AppMachine) -> Option<u64> {
+        m.event_budget_to_stamp()
+            .filter(|_| self.feature_logged(Feature::EventByteBudget))
     }
 
     /// Run a component's call on this node, which must be the app group's leader; with the files
@@ -2313,6 +2324,7 @@ impl Node {
                         secrets,
                         egress_epoch,
                         unreferenced,
+                        event_budget,
                     } = run;
                     let starts_action = prepared
                         .abi
@@ -2546,6 +2558,7 @@ impl Node {
                         page_key: gates.page_key,
                         judged: gates.rows_on,
                         ring_events: gates.ring_events,
+                        event_budget,
                         via: req.via.clone(),
                         max_usage: req.max_usage,
                     }));
@@ -2690,6 +2703,7 @@ impl Node {
                     });
                     sender.map_or(0, |s| m.state.component.blobs.unreferenced_from(&s))
                 },
+                event_budget: self.event_budget(m),
             })
         };
         // Built before the calls ahead of it commit; every replica refuses such a call on a
@@ -4790,6 +4804,8 @@ struct LoggedRun {
     egress_epoch: Option<u64>,
     /// The refs the sender of the delivery being run left unreferenced in the app.
     unreferenced: usize,
+    /// The event byte limit the entry stamps ([`Node::event_budget`]).
+    event_budget: Option<u64>,
 }
 
 /// What a component run reaches besides its own state, by the kind of run.

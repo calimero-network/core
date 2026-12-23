@@ -91,6 +91,10 @@ pub enum Feature {
     /// events sit in the app's event ring instead of a copy of them, and a replay reads them
     /// back from the ring. An older node would keep the copy, so the replicas' rows differ.
     RingReplayEvents,
+    /// A call or tick entry with `event_budget`: the app keeps the number in its state and its
+    /// event ring drops the oldest events past that many bytes. An older node would keep them.
+    /// ([Events](https://calimero-network.github.io/core/protocol/reads/#events))
+    EventByteBudget,
     /// The call units a leader puts on a run's usage (`RunUsage::call_units`), which apply adds
     /// to the app's usage book: an older node would keep a book without them
     /// ([The usage book](https://calimero-network.github.io/core/protocol/execution/#the-usage-book)).
@@ -119,6 +123,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::DeploymentSignUp,
     Feature::UnitJoin,
     Feature::RingReplayEvents,
+    Feature::EventByteBudget,
     Feature::CallUnits,
 ];
 
@@ -150,6 +155,7 @@ impl Feature {
             Self::DeploymentSignUp => "deploymentSignUp",
             Self::UnitJoin => "unitJoin",
             Self::RingReplayEvents => "ringReplayEvents",
+            Self::EventByteBudget => "eventByteBudget",
             Self::CallUnits => "callUnits",
             #[cfg(test)]
             Self::Later => "later",
@@ -181,7 +187,7 @@ impl Feature {
             // Above 1.0.2, which rc.47 already advertises.
             Self::RingReplayEvents => "1.0.3",
             // Above 1.0.3, which builds with `RingReplayEvents` alone advertise.
-            Self::CallUnits => "1.0.4",
+            Self::EventByteBudget | Self::CallUnits => "1.0.4",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }

@@ -373,7 +373,7 @@ deployers are who may install where `--deployments granted`.
 
 | Route | Who | What | meroctl |
 | --- | --- | --- | --- |
-| `POST /recover/holder` | the holder's own device, admitted by the operator | `{ holder, slice, apps, code, operatorProof? }`: bring an organization's apps back from its files on this node's recovery disk (`--recovery-dir`, or `--recover-from`), each with the data key the holder opened with its backup key (hex). `428 OPERATOR_SIGNATURE_REQUIRED` first, over `cluster / __recover_holder / { holder, slice, apps }`; refused where the cluster holds the organization, a person, an app or a passkey already. `409 RECOVERY_SEGMENTS_MISSING`, `400 UNATTESTED_RECOVERY_FILE`, `400 NOT_A_REPLICA_NODE` ([Recover after every key service is gone](/operate/runbooks/#recover-after-every-key-service-is-gone)) | |
+| `POST /recover/holder` | the holder's own device, admitted by the operator | `{ holder, slice, apps, code, operatorProof? }`: bring an organization's apps back from its files on this node's recovery disk (`--recovery-dir`, or `--recover-from`), each with the data key the holder opened with its backup key (hex). `428 OPERATOR_SIGNATURE_REQUIRED` first, over `cluster / __recover_holder / { holder, slice, apps }`; refused where the cluster holds the organization, a person, an app or a passkey already. `409 UPGRADE_PENDING` while a node runs an older release, `409 RECOVERY_SEGMENTS_MISSING`, `400 UNATTESTED_RECOVERY_FILE`, `400 NOT_A_REPLICA_NODE` ([Recover after every key service is gone](/operate/runbooks/#recover-after-every-key-service-is-gone)) | |
 
 ## Ops
 
