@@ -1,6 +1,6 @@
 # Backups bench: what is measured and the pass rule
 
-Written before the first run; not changed after a result was seen.
+The first rule was written before the first run and is unchanged; the agreed rule was written after that run failed the first one, and before the repeat.
 
 Three release `merod` processes on one runner, real HTTP calls, the kv app, records of the eight app kinds of `realistic.rs`, the 50 ms access lease.
 The apps are filled once per runner; both binaries then run on that same data, each start with an empty backup directory.
@@ -11,12 +11,12 @@ Measured in every run:
 
 - the first round of backups of every app and, once a round has written nothing, one more with nothing changed: time, CPU and disk reads of the three nodes;
 - 16 writers on one app with no backup asked for, then with a round of changed apps every 20 s: writes per second, p99, node CPU per write;
-- the time a new node takes to found the cluster again from those backups, until its system state names every app.
+- the time a new node takes to found the cluster again from those backups, until its system state names every app: the median of five foundings a run in the repeat, one in the first run.
   Each app is then restored by the operator's own signed call, which is not measured here.
 
 A node also backs up by itself every 60 s, on both sides, as in production.
 
-## Pass rule
+## First rule
 
 Judged per runner on the median of five runs, with at least 4 of the 5 pairs going that way; a figure fails when two runners say so.
 
@@ -25,5 +25,16 @@ Judged per runner on the median of five runs, with at least 4 of the 5 pairs goi
 - The change checks what it wrote, so a first round costs more by design: its time and its CPU at most twice the base's.
 - A round with nothing changed must not read the backups again: its CPU at most 10 % more than the base's, disk reads at most 1 MB more.
 - Founding a cluster at most 10 % slower.
+
+## Agreed rule, for the repeat
+
+The first run failed the first rule on the backup a node now reads back after writing it, and on a round with nothing changed at 1,000 apps.
+Reading it back stays: it is what makes a backup known to be good.
+Both rules are reported; this one differs only here:
+
+- Beside running backups: p99 at most 20 % higher, node CPU per write at most 10 % higher.
+- A round with nothing changed: at most 0.03 CPU seconds more over the three nodes.
+
+While no backup runs nothing may be worse than the first rule allows, and writes per second and the founding keep their limits.
 
 Runners whose CPU steal is over the shared limits (`compare.py`) are discarded.

@@ -10,6 +10,7 @@ import argparse
 import json
 import os
 import shutil
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -35,6 +36,7 @@ SHAPES = {"apps-100": (100, 64 << 10), "apps-1000": (1000, 64 << 10), "gb-1": (1
 WRITERS = 16
 ROUND_EVERY = 20  # seconds between rounds while writers run
 APPS_PER_OWNER = 90
+FOUNDINGS = 5
 TICK = os.sysconf("SC_CLK_TCK")
 ROUND_LIMIT = 900  # seconds one round of backups may take
 
@@ -140,10 +142,17 @@ def founded_apps(c):
 
 
 def found(c, side, figures, apps):
-    """Founds the cluster again, on new disks, from every node's backups."""
+    """The median of `FOUNDINGS` foundings: a single one takes too short a time to judge."""
+    c.stop()  # first: a running node's temporary files come and go
+    each = [found_once(c, side, apps) for _ in range(FOUNDINGS)]
+    for name, values in zip(("seconds", "CPU s"), zip(*each)):
+        figures[f"found the cluster: {name}"] = statistics.median(values)
+
+
+def found_once(c, side, apps):
+    """Founds the cluster again, on new disks, from every node's backups: its time and CPU."""
     work = Path(tempfile.mkdtemp(prefix="founded-", dir=c.workdir))
     store = work / "store"
-    c.stop()  # first: a running node's temporary files come and go
     for i in c.ids:
         shutil.copytree(c.backups(i), store, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".*"))
     new = Cluster(work, base_port=7640, cluster=c.cluster, binary=str(A.bin / f"merod-{side}"))
@@ -155,10 +164,10 @@ def found(c, side, figures, apps):
         if new.procs[1].poll() is not None or time.monotonic() - t > 300:
             raise SystemExit("the cluster was not founded: " + (work / "node1.log").read_text()[-3000:])
         time.sleep(0.01)
-    figures["found the cluster: seconds"] = time.monotonic() - t
-    figures["found the cluster: CPU s"] = new.used()[0]
+    took = time.monotonic() - t, new.used()[0]
     new.stop()
     shutil.rmtree(work)
+    return took
 
 
 def one_run(c, apps, side):

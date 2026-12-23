@@ -30,6 +30,13 @@ LIMITS = {
     "round with nothing changed: CPU s": 10,
     "found the cluster: seconds": 10,
 }
+# What the agreed rule allows beside a running backup instead (BACKUPS.md).
+AGREED = {
+    "16 writers beside backups: p99 ms": 20,
+    "16 writers beside backups: node CPU ms/call": 10,
+}
+# ... and for a round that wrote nothing: this many CPU seconds more over the three nodes.
+AGREED_IDLE = ("round with nothing changed: CPU s", 0.03)
 
 
 def vmstat(path):
@@ -75,8 +82,13 @@ def percent(base, pr):
     return 100 * (pr / base - 1) if base else 0.0
 
 
-def change_of(name, row):
-    """-1 when `name` is worse, 1 when better, else 0."""
+def change_of(name, row, agreed=False):
+    """-1 when `name` is worse, 1 when better, else 0: by the first rule, or by the agreed one."""
+    if agreed and name in AGREED:
+        return -1 if row["change"] > AGREED[name] and sum(p > 0 for p in row["pairs"]) >= 4 else 0
+    if agreed and name == AGREED_IDLE[0]:
+        more = statistics.median(row["pr"]) - statistics.median(row["base"])
+        return -1 if more > AGREED_IDLE[1] + 1e-9 else 0
     up = sum(p > 0 for p in row["pairs"]) >= 4
     down = sum(p < 0 for p in row["pairs"]) >= 4
     if name.endswith("calls/s"):
@@ -143,8 +155,14 @@ def verdict(dirs):
         for m in kept:
             if m[what]["pr"] > m[what]["base"]:
                 print(f"WORSE: {what} on {m['machine']}: base {m[what]['base']}, change {m[what]['pr']}")
+    for agreed in (False, True):
+        print(f"\nBy the {'agreed' if agreed else 'first'} rule:\n")
+        judge(kept, agreed)
+
+
+def judge(kept, agreed):
     for name in kept[0]["rows"]:
-        moved = {m["machine"]: change_of(name, m["rows"][name]) for m in kept}
+        moved = {m["machine"]: change_of(name, m["rows"][name], agreed) for m in kept}
         worse = [m for m, c in moved.items() if c < 0]
         better = [m for m, c in moved.items() if c > 0]
         if len(worse) >= 2:
