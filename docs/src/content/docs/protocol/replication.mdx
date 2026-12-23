@@ -450,7 +450,8 @@ before writing anything. The leader:
 3. hands each new node the app's bundle and every blob the app's state
    marks, its compute bundle too (bytes that live outside the log, and that a
    cluster grown from one node holds only on that node), so the new replica can
-   run and serve the app without the old ones;
+   run and serve the app without the old ones; a node that is busy or does not
+   answer is asked again for 10 s, then the move answers `503`;
 4. adds all new nodes as learners at once and waits until every node of the new
    set, one that already votes too, has caught up: a voter change onto a node
    that lags would stop the app's writes. The wait has no total limit; it ends

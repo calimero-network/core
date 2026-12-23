@@ -5,6 +5,7 @@
     reason = "the handlers moved here from `api.rs` read its items"
 )]
 use super::*;
+use crate::node::HAND_OVER_AGAIN_WITHIN;
 
 /// How long a replica move retries its last hand-over of files, and how long it pauses.
 const LAST_HAND_OVER_WITHIN: Duration = Duration::from_secs(5);
@@ -867,7 +868,13 @@ async fn move_replicas(
         .cloned()
         .collect();
     let handed = node
-        .hand_over_bytes(&app, &g, &joining, &std::collections::HashSet::new())
+        .hand_over_bytes(
+            &app,
+            &g,
+            &joining,
+            &std::collections::HashSet::new(),
+            HAND_OVER_AGAIN_WITHIN,
+        )
         .await?;
     node.move_step("joining").await?;
     all_follow(&node, &g, &addrs).await?;
@@ -875,13 +882,16 @@ async fn move_replicas(
     // leader commits nothing, so the nodes that vote after it hold every file there is.
     let held = crate::node::retry_within(LAST_HAND_OVER_WITHIN, LAST_HAND_OVER_PAUSE, || async {
         node.move_step("handing over").await?;
-        let most = node.hand_over_bytes(&app, &g, &joining, &handed).await?;
+        let most = node
+            .hand_over_bytes(&app, &g, &joining, &handed, Duration::ZERO)
+            .await?;
         let since = tokio::time::Instant::now();
         let until = since + node.move_hold_limit();
         let held = (g.hold_proposals(until).await).map_err(|e| membership_err(&e))?;
         let rest = async {
             node.move_step("holding").await?;
-            node.hand_over_bytes(&app, &g, &joining, &most).await
+            node.hand_over_bytes(&app, &g, &joining, &most, Duration::ZERO)
+                .await
         };
         let _all = while_held(until, rest).await?;
         Ok::<_, ApiError>((held, since, until))

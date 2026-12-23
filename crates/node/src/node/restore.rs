@@ -965,7 +965,13 @@ impl Node {
         });
         if !others.is_empty() {
             let _held = self
-                .hand_over_bytes(app, g, &others, &std::collections::HashSet::new())
+                .hand_over_bytes(
+                    app,
+                    g,
+                    &others,
+                    &std::collections::HashSet::new(),
+                    Duration::ZERO,
+                )
                 .await?;
         }
         for (id, addr) in others {
