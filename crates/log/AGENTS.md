@@ -291,11 +291,11 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   heartbeat on its own task, so with thousands of groups they arrive tens of ms after the
   tick (a 10 ms grace sent 3,577 messages a tick to one peer at 5,000 idle groups; now 15).
   So idle heartbeats still batch (about one message per peer per tick up to some thousand groups) but a
-  write no longer pays the batching delay once per read-index round. A batch not answered
-  as a whole (unreachable,
-  refused, the wrong number of answers) is sent again item by item, so each group gets
-  its own answer (a peer on a release before it, which has no batch route, keeps its
-  leaders this way through a rollout). `Engine::handle_rpc_batch` takes one. Cadence:
+  write no longer pays the batching delay once per read-index round. A batch is sent
+  again item by item only to a peer that has no such route (a release before it, which
+  keeps its leaders this way through a rollout) or answers another number of items; one
+  the peer refuses, or that does not reach it, fails for each item, and the next tick
+  sends the next. `Engine::handle_rpc_batch` takes one. Cadence:
   openraft's timer fires every 300 ms (it checks `heartbeat_ms` only on its tick,
   1.5 × `heartbeat_ms`); the ticker every 200 ms, against `election_min_ms` 1200: more
   often, never less. Regression (`tests/heartbeats.rs`):

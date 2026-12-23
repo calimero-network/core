@@ -443,7 +443,7 @@ pub(super) fn stream_slot(
                     "this node serves as many event streams as it can; try another node or later"
                 }
             };
-            ApiError::new(429, "RATE_LIMITED", why)
+            ApiError::at_cap("RATE_LIMITED", why)
         })
 }
 
@@ -529,19 +529,17 @@ pub(super) async fn relayed_events(
     addr: &str,
     path: &str,
 ) -> Result<reqwest::Response, ApiError> {
-    let resp =
-        (node.peer_stream(addr, path).await).map_err(|e| ApiError::unavailable(&e.to_string()))?;
+    let resp = (node.peer_stream(addr, path).await)
+        .map_err(|e| ApiError::unavailable_now(&e.to_string()))?;
     match resp.status().as_u16() {
         200 => Ok(resp),
-        429 => Err(ApiError::new(
-            429,
+        429 => Err(ApiError::at_cap(
             "RATE_LIMITED",
             "the app's node holds as many streams for this caller, or in all, as it can",
         )),
-        status => Err(ApiError::unavailable(&format!(
+        status => Err(ApiError::unavailable_now(&format!(
             "the app's node answered {status}; retry shortly"
-        ))
-        .with_retry_after(1)),
+        ))),
     }
 }
 

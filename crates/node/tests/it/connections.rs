@@ -4,8 +4,10 @@
 use std::time::Duration;
 
 use crate::common;
+use calimero_client::Request;
 use calimero_node::connections::Shares;
 use common::{signed_up, typed, Cluster};
+use reqwest::Method;
 use serde_json::json;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
@@ -44,6 +46,23 @@ async fn clients(at: &str, n: usize) -> Vec<TcpStream> {
     held
 }
 
+/// Whether a newcomer is soon served, or refused, as `wanted` says.
+async fn healthy(at: &str, wanted: bool) -> bool {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while std::time::Instant::now() < deadline {
+        let answer = answered(&mut sent(at, HEALTH).await).await;
+        if answer.starts_with(if wanted {
+            "HTTP/1.1 200"
+        } else {
+            "HTTP/1.1 503"
+        }) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    false
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn only_a_peer_or_the_operator_keeps_a_reserved_connection() {
     let c = Cluster::start_with(1, |cfg| {
@@ -79,13 +98,10 @@ async fn only_a_peer_or_the_operator_keeps_a_reserved_connection() {
             ),
         )
         .await;
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        let newcomer = answered(&mut sent(&at, HEALTH).await).await;
-        let refused = newcomer.starts_with("HTTP/1.1 503");
-        assert_eq!(refused, kept, "{header}: {newcomer}");
+        assert!(healthy(&at, !kept).await, "{header}: a newcomer's place");
         drop(held.shutdown().await);
         drop(held);
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(healthy(&at, true).await, "{header}: its place again");
     }
 }
 
@@ -152,6 +168,11 @@ async fn a_relayed_stream_a_full_replica_refuses_is_refused_to_the_client() {
             }
         };
         assert_eq!(refused.code(), Some("UNAVAILABLE"), "{watched}: {refused}");
+        let path = format!("apps/{app}/events");
+        let again = Request::new(Method::GET, path).query("watch", watched.to_string());
+        let refused = alice.transport().send(again).await.unwrap();
+        assert_eq!(refused.status().as_u16(), 503);
+        assert_eq!(refused.headers()["retry-after"], "1");
     }
     drop((held, streams, watches));
     tokio::time::sleep(Duration::from_millis(500)).await;

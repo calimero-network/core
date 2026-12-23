@@ -53,7 +53,7 @@ pub const MAX_RESERVED_CONNECTIONS: usize = 8_192;
 const WANTED_FILES: u64 = 131_072;
 
 /// The longest request head sure to be served, ours being a public view's with a query of up to
-/// 16 KiB. hyper checks it between reads of as much again, so none past twice this is.
+/// 16 KiB. hyper checks it only between reads, so a somewhat longer one may pass.
 const MAX_BUFFERED_BYTES: usize = 32 * 1024;
 
 /// The usual hard limit of a process that names none; macOS refuses to raise to "unlimited".
@@ -190,8 +190,7 @@ pub(crate) fn turned_away(req: &Request) -> Option<Response> {
     }
     refused();
     Some(
-        ApiError::unavailable("this node has as many connections as it takes; retry shortly")
-            .with_retry_after(1)
+        ApiError::unavailable_now("this node has as many connections as it takes; retry shortly")
             .into_response(),
     )
 }
@@ -874,10 +873,16 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_peer_has_time_to_send_the_largest_sealed_request() {
+        let longest = calimero_sealed::server::SEALED_READ_TIME;
+        assert!(Waits::default().unproven >= longest);
+    }
+
     #[tokio::test]
-    async fn a_request_head_of_32_kib_is_served_and_none_past_64_is() {
+    async fn a_request_head_of_32_kib_is_served_and_a_far_longer_one_refused() {
         let (at, _stop) = start(ROOM, PATIENT).await;
-        for (bytes, status) in [(32 * 1024 - 99, "200"), (64 * 1024, "431")] {
+        for (bytes, status) in [(32 * 1024 - 99, "200"), (256 * 1024, "431")] {
             let mut io = TcpStream::connect(at).await.unwrap();
             let head = format!(
                 "GET /client HTTP/1.1\r\nhost: n\r\nconnection: close\r\nx-long: {}\r\n\r\n",

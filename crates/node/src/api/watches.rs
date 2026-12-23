@@ -130,7 +130,7 @@ pub(super) fn local_stream(
                         ),
                         _ => "this node holds as many watch streams as it can".to_owned(),
                     };
-                    ApiError::new(429, "RATE_LIMITED", &what)
+                    ApiError::at_cap("RATE_LIMITED", &what)
                 })?;
             let changes = g.read_local(|m, _| m.changes_tx.subscribe());
             let system = node.system.read_local(|m, _| m.effects.subscribe());

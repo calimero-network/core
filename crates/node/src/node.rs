@@ -1095,7 +1095,7 @@ impl Transport for PeerTransport {
 
 /// What a peer's `reply` to a batch says to each of its items, those this node refused itself
 /// (`answers`) aside. An error only when the items are worth sending one by one: the peer does
-/// not know batches, or answered this one wrongly. A peer too busy for one request, or gone, is
+/// not know batches, or answered another number of them. A peer too busy for one request, or gone, is
 /// not sent hundreds.
 fn batch_answers(
     reply: eyre::Result<(reqwest::StatusCode, Value)>,
@@ -1106,17 +1106,20 @@ fn batch_answers(
             return Err("the peer knows no heartbeat batches".to_owned())
         }
         Ok((status, body)) if status.is_success() => {
-            let replies: Vec<RpcResponse> =
-                serde_json::from_value(body).map_err(|e| e.to_string())?;
-            let sent = answers.iter().filter(|a| a.is_none()).count();
-            if replies.len() != sent {
-                return Err(format!("{} answers to {sent} heartbeats", replies.len()));
+            match serde_json::from_value::<Vec<RpcResponse>>(body) {
+                Ok(replies) => {
+                    let sent = answers.iter().filter(|a| a.is_none()).count();
+                    if replies.len() != sent {
+                        return Err(format!("{} answers to {sent} heartbeats", replies.len()));
+                    }
+                    let mut replies = replies.into_iter();
+                    return Ok(answers
+                        .into_iter()
+                        .map(|a| a.unwrap_or_else(|| replies.next().ok_or_else(String::new)))
+                        .collect());
+                }
+                Err(e) => format!("the peer's answer to the batch: {e}"),
             }
-            let mut replies = replies.into_iter();
-            return Ok(answers
-                .into_iter()
-                .map(|a| a.unwrap_or_else(|| replies.next().ok_or_else(String::new)))
-                .collect());
         }
         Ok((status, body)) => format!("the peer refused the batch: {status} {}", body["code"]),
         Err(e) => e.to_string(),
@@ -7925,6 +7928,7 @@ mod batch_answer_tests {
             )),
             Ok((StatusCode::SERVICE_UNAVAILABLE, json!(null))),
             Ok((StatusCode::PAYLOAD_TOO_LARGE, json!(null))),
+            Ok((StatusCode::OK, json!(null))),
             Err(eyre::eyre!("connection refused")),
         ] {
             let each = batch_answers(reply, refused_here()).expect("nothing is sent again");

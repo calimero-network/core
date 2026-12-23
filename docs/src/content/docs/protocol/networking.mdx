@@ -303,8 +303,8 @@ release) decision cache, derived, dropped on every system apply and restore; `No
 never a scan of `apps`; `reconcile` uses `apps_on` and `app_of_group` too.
 Heartbeats always travel batched per peer (`internal/raft-batch`, `PeerTransport::send_batch`, B6);
 every item passes `admit_raft` as a message alone does, only empty appends, at most
-`MAX_HEARTBEATS_PER_BATCH`; only a peer without the route is sent each item on its own
-(`node::batch_answers`).
+`MAX_HEARTBEATS_PER_BATCH`. A batch is sent again item by item only to a peer that has no such
+route or answers another number of items (`node::batch_answers`).
 
 ### Raft addressee
 
