@@ -51,6 +51,7 @@ use serde_json::{json, Value};
 )]
 mod harness;
 
+use calimero_client::transport::ATTEMPTS;
 use harness::{kv_wasm, signed_up, typed, Cluster};
 
 #[allow(
@@ -62,6 +63,8 @@ mod realistic;
 const IN_FLIGHT: usize = 64;
 /// A write that takes this long is printed with when it was sent (s since the epoch).
 const SLOW_WRITE: Duration = Duration::from_secs(1);
+/// Writes ended through each entry node since the last count.
+static WROTE: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
 const SEED: u64 = 7; // fixed: the same records every run
 
 fn du(path: &Path) -> u64 {
@@ -214,7 +217,7 @@ async fn write_all(
     kind: Arc<str>,
     round: usize,
 ) -> Written {
-    write_from(client, app, 0, keys, kind, round).await
+    write_from(client, app, 0, keys, kind, round, (0, IN_FLIGHT)).await
 }
 
 /// Writes the `keys` keys from `first` on.
@@ -225,6 +228,7 @@ async fn write_from(
     keys: usize,
     kind: Arc<str>,
     round: usize,
+    (entry, in_flight): (usize, usize),
 ) -> Written {
     let next = Arc::new(AtomicUsize::new(first));
     let value_bytes = Arc::new(AtomicUsize::new(0));
@@ -232,7 +236,7 @@ async fn write_from(
     let start = Instant::now();
     let cpu0 = cpu_secs();
     let mut tasks = Vec::new();
-    for _ in 0..IN_FLIGHT {
+    for _ in 0..in_flight {
         let (client, next, errors, kind, app, value_bytes) = (
             Arc::clone(&client),
             Arc::clone(&next),
@@ -258,29 +262,44 @@ async fn write_from(
                     .json(i as u64);
                 let _ = value_bytes.fetch_add(v.len(), Ordering::Relaxed);
                 let args = json!({ "key": format!("k{i:08}"), "value": v });
-                let mut ok = false;
                 let sent = Instant::now();
-                for _ in 0..5 {
-                    if client
-                        .apps()
-                        .call(&app, "set", Some(args.clone()), None, None, None)
-                        .await
-                        .is_ok()
-                    {
-                        ok = true;
-                        break;
+                let write = async {
+                    let mut ok = false;
+                    for _ in 0..5 {
+                        if client
+                            .apps()
+                            .call(&app, "set", Some(args.clone()), None, None, None)
+                            .await
+                            .is_ok()
+                        {
+                            ok = true;
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(50)).await;
                     }
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                }
+                    let tries = ATTEMPTS.with(|a| std::mem::take(&mut *a.lock().unwrap()));
+                    (ok, tries)
+                };
+                let (ok, tries) = ATTEMPTS.scope(Default::default(), write).await;
                 let took = sent.elapsed();
+                let _n = WROTE[entry].fetch_add(1, Ordering::Relaxed);
                 if took >= SLOW_WRITE {
                     let now = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .unwrap();
                     println!(
-                        "slow {:.1} {:.1}",
+                        "slow {:.1} {:.1} entry {entry} tries {}",
                         (now - took).as_secs_f64(),
-                        took.as_secs_f64()
+                        took.as_secs_f64(),
+                        tries
+                            .iter()
+                            .map(|(port, at, long, status)| format!(
+                                "{port}:{:.2}+{:.2}={status}",
+                                at.duration_since(sent).as_secs_f64(),
+                                long.as_secs_f64()
+                            ))
+                            .collect::<Vec<_>>()
+                            .join(",")
                     );
                 }
                 times.push(took);
@@ -332,7 +351,8 @@ async fn against(
         ..calimero_client::Policy::default()
     };
     let client = calimero_client::Client::connect(&urls[0], policy).unwrap();
-    client.follow_leaders(true);
+    // Off, so that each write stays with its entry node: with it on, most go to the leader.
+    client.follow_leaders(false);
     let mut pk = calimero_identity::testing::SoftAuthenticator::new("localhost", harness::ORIGIN);
     let _session = client.sign_up(&mut pk, "bench").await.unwrap();
     let bundle = client.packages().bundle_put(kv_wasm()).await.unwrap().hash;
@@ -351,7 +371,8 @@ async fn against(
     let _ = write_all(Arc::clone(&client), &app, 500, Arc::clone(&kind), 9).await;
     println!("measuring");
     if fill_mb > 0 {
-        let mut report = raised(Arc::clone(&client), &app, kind, fill_mb).await;
+        let other = Arc::new(client.through(&urls[2]).unwrap());
+        let mut report = raised(Arc::clone(&client), other, &app, kind, fill_mb).await;
         report["billedBytes"] = json!(billed_now(&client, &app).await);
         std::fs::write(out, report.to_string()).unwrap();
         return;
@@ -380,6 +401,7 @@ async fn billed_now(client: &calimero_client::Client, app: &str) -> u64 {
 /// done to it between `raising` and the next line on stdin.
 async fn raised(
     client: Arc<calimero_client::Client>,
+    other: Arc<calimero_client::Client>,
     app: &str,
     kind: Arc<str>,
     fill_mb: usize,
@@ -401,7 +423,17 @@ async fn raised(
     let mut filled = 0;
     let mut first = 0;
     while filled < fill_mb * 1_000_000 {
-        let w = write_from(Arc::clone(&client), app, first, CHUNK, Arc::clone(&kind), 0).await;
+        let whole = (0, IN_FLIGHT);
+        let w = write_from(
+            Arc::clone(&client),
+            app,
+            first,
+            CHUNK,
+            Arc::clone(&kind),
+            0,
+            whole,
+        )
+        .await;
         assert_eq!(w.errors, 0, "a write failed while filling");
         filled += w.value_bytes;
         first += CHUNK;
@@ -417,10 +449,41 @@ async fn raised(
         told.store(true, Ordering::Relaxed);
     });
     println!("raising");
-    let mut during = Vec::new();
-    while during.is_empty() || !done.load(Ordering::Relaxed) {
-        during.push(write(4 + during.len()).await);
-    }
+    let _counts = tokio::spawn(async {
+        loop {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap();
+            let [a, b] = [0, 1].map(|i| WROTE[i].swap(0, Ordering::Relaxed));
+            println!("wrote {:.1} {a} {b}", now.as_secs_f64());
+        }
+    });
+    // Each entry writes on its own: one that waits holds up no write of the other.
+    let series = |client: &Arc<calimero_client::Client>, entry: usize| {
+        let (client, kind, done) = (Arc::clone(client), Arc::clone(&kind), Arc::clone(&done));
+        async move {
+            let mut out = Vec::new();
+            while out.is_empty() || !done.load(Ordering::Relaxed) {
+                let half = (entry, IN_FLIGHT / 2);
+                let (first, round) = (entry * CHUNK, 4 + out.len());
+                let w = write_from(
+                    Arc::clone(&client),
+                    app,
+                    first,
+                    CHUNK,
+                    Arc::clone(&kind),
+                    round,
+                    half,
+                );
+                out.push(w.await);
+            }
+            out
+        }
+    };
+    let (one, two) = tokio::join!(series(&client, 0), series(&other, 1));
+    let entries = [figures(&one), figures(&two)];
+    let during: Vec<Written> = one.into_iter().chain(two).collect();
     let mut after = Vec::new();
     for round in 1..=3 {
         after.push(write(1_000 + round).await);
@@ -428,6 +491,7 @@ async fn raised(
     json!({
         "app": app, "filledBytes": filled, "keys": first,
         "before": figures(&before), "during": figures(&during), "after": figures(&after),
+        "throughNode1": entries[0], "throughNode3": entries[1],
     })
 }
 

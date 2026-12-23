@@ -259,6 +259,16 @@ impl Client {
         })
     }
 
+    /// This client through the node at `base`, with the same credential.
+    pub fn through(&self, base: &str) -> eyre::Result<Self> {
+        Ok(Self {
+            transport: self
+                .transport
+                .through(format!("{}/", base.trim_end_matches('/')).parse()?),
+            policy: self.policy.clone(),
+        })
+    }
+
     /// The runtime every route of this client is sent through: the generated
     /// route layer and a raw [`Request`] (`client.transport().json(..)`) share
     /// this client's credential.

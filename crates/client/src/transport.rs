@@ -293,6 +293,14 @@ pub const MAX_FOLLOWED_METHODS: usize = 64;
 /// measurements stay current as the network changes.
 pub const PROBE_EVERY: u64 = 16;
 
+/// One request as sent: the node's port, when, how long, its status (0: no answer).
+pub type Attempt = (u16, std::time::Instant, std::time::Duration, u16);
+
+tokio::task_local! {
+    /// Every request the task sends, for a bench.
+    pub static ATTEMPTS: std::sync::Mutex<Vec<Attempt>>;
+}
+
 /// The weight of a call's latency in its way's moving average.
 const LATENCY_WEIGHT: f64 = 0.2;
 
@@ -911,6 +919,34 @@ impl Transport {
     }
 
     async fn send_once(&self, req: &Request, token: Option<&str>) -> Result<reqwest::Response> {
+        let began = std::time::Instant::now();
+        let out = self.send_unlogged(req, token).await;
+        let status = out.as_ref().map_or(0, |r| r.status().as_u16());
+        let _outside = ATTEMPTS.try_with(|a| {
+            if let Ok(mut a) = a.lock() {
+                a.push((
+                    self.base.port().unwrap_or(0),
+                    began,
+                    began.elapsed(),
+                    status,
+                ));
+            }
+        });
+        out
+    }
+
+    /// This client through another node, with the same credential.
+    #[must_use]
+    pub fn through(&self, base: Url) -> Self {
+        Self::attested(
+            base,
+            self.policy.clone(),
+            self.http.clone(),
+            Arc::clone(&self.held),
+        )
+    }
+
+    async fn send_unlogged(&self, req: &Request, token: Option<&str>) -> Result<reqwest::Response> {
         let mut url = self
             .base
             .join(req.relative_path())

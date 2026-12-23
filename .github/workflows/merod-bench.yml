@@ -8,23 +8,17 @@ permissions:
 
 on:
   push:
-    branches: ["test/bench-write-p99"]
+    branches: ["test/bench-two-entries"]
 
 jobs:
   build:
-    name: Build ${{ matrix.side }}
+    name: Build the load tool
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
-    strategy:
-      matrix:
-        include:
-          - { side: before, commit: 1a092fa353479f425963bba6ca1b42a6e73cc4a4 }
-          - { side: after, commit: 45e56c905e817c582949fef0d1c6120aee6054bf }
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ matrix.commit }}
       - uses: ./.github/actions/setup-rust-ci
         with:
           shared-key: bench
@@ -35,13 +29,11 @@ jobs:
         run: |
           set -euo pipefail
           mkdir "$RUNNER_TEMP/bin"
-          CARGO_PROFILE_RELEASE_STRIP=none cargo build --release -p merod -p meroctl
-          cp target/release/merod "$RUNNER_TEMP/bin/merod-${{ matrix.side }}"
-          if [ "${{ matrix.side }}" = after ]; then cp target/release/meroctl "$RUNNER_TEMP/bin/"; fi
-          sha256sum "$RUNNER_TEMP"/bin/*
+          CARGO_PROFILE_BENCH_LTO=false CARGO_PROFILE_BENCH_CODEGEN_UNITS=16 cargo bench -p calimero-node --bench state_on_disk --features testing --no-run --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.json"
+          cp "$(jq -r 'select(.executable and .target.name == "state_on_disk") | .executable' "$RUNNER_TEMP/build.json")" "$RUNNER_TEMP/bin/bench"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: merod-p99-bin-${{ matrix.side }}
+          name: merod-two-entries-bin-bench
           path: ${{ runner.temp }}/bin/
           retention-days: 7
 
@@ -54,9 +46,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { machine: 1, order: before after }
-          - { machine: 2, order: after before }
-          - { machine: 3, order: before after }
+          - { machine: 1, order: after }
+          - { machine: 2, order: after }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -69,15 +60,14 @@ jobs:
           targets: wasm32-wasip2
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: merod-bench-bin-bench
+          name: merod-two-entries-bin-bench
           path: ${{ runner.temp }}/bin
-          run-id: 51309018776
-          github-token: ${{ github.token }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: merod-p99-bin-*
-          merge-multiple: true
+          name: merod-p99-bin-after
           path: ${{ runner.temp }}/bin
+          run-id: 51320650136
+          github-token: ${{ github.token }}
       - name: Swap one of three replicas while the app is written to
         run: |
           set -euo pipefail

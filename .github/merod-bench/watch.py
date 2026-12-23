@@ -23,6 +23,15 @@ def broken(i):
     return sum(map(int, counts)) if counts else "-"
 
 
+def leads(i):
+    """Whether node `i` leads the bench's app."""
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{7690 + i}/metrics", timeout=2) as r:
+            return 'calimero_group_leader{group="1099511627777"} 1' in r.read().decode()
+    except OSError:
+        return False
+
+
 while True:
     now = time.strftime("%T")
     for f in Path("/tmp").glob("merod-bench-*/node*/snapshots/g1099511627777-*.snap"):
@@ -54,4 +63,5 @@ while True:
     print(now, "waiting % cpu io memory", *busy, flush=True)
     print(now, "available MB", int(free) // 1024, "merod MB", *(int(r) // 1024 for r in rss),
           "holds broken", *(broken(i) for i in range(1, 5)), flush=True)
+    print("leader", f"{time.time():.1f}", *[i for i in range(1, 5) if leads(i)], flush=True)
     time.sleep(1)
