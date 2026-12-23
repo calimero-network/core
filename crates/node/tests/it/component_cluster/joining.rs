@@ -620,36 +620,37 @@ async fn an_app_no_replica_has_initialized_is_unavailable_within_the_deadline() 
     let args = json!({ "key": "k", "value": "v" });
     let call = CallRequest::new(app.clone(), "set".into(), args, caller.clone());
     let view = ViewRequest::new(app.clone(), "get".into(), json!({ "key": "k" }), caller);
-    for i in 0..3 {
-        let sent = Instant::now();
-        let e = node(&c, i).call_component(&call).await.unwrap_err();
-        assert_eq!(
-            (e.status, e.code.as_str()),
-            (503, "UNAVAILABLE"),
-            "node {i}"
-        );
-        assert!(sent.elapsed() < BOUNDED, "node {i}: {:?}", sent.elapsed());
-        let e = node(&c, i).call(&command(&app)).await.unwrap_err();
-        assert_eq!(
-            (e.status, e.code.as_str()),
-            (503, "UNAVAILABLE"),
-            "node {i}"
-        );
-        for strong in [true, false] {
-            let sent = Instant::now();
-            let view = ViewRequest {
-                strong,
-                ..view.clone()
-            };
-            let e = node(&c, i).view(&view).await.unwrap_err();
-            assert_eq!(
-                (e.status, e.code.as_str()),
-                (503, "UNAVAILABLE"),
-                "node {i}, strong {strong}"
-            );
-            assert!(sent.elapsed() < BOUNDED, "node {i}: {:?}", sent.elapsed());
-        }
-    }
+    let (strong, any) = (
+        ViewRequest {
+            strong: true,
+            ..view.clone()
+        },
+        ViewRequest {
+            strong: false,
+            ..view
+        },
+    );
+    let command = command(&app);
+    // All at once: one after another they outlast the test's time limit.
+    let sent = Instant::now();
+    let refused = |i: usize, what: &str, e: ApiError| {
+        let answer = (e.status, e.code.as_str());
+        assert_eq!(answer, (503, "UNAVAILABLE"), "node {i}, {what}");
+        let took = sent.elapsed();
+        assert!(took < BOUNDED, "node {i}, {what}: {took:?}");
+    };
+    let refused = &refused;
+    let (cluster, call, command, strong, any) = (&c, &call, &command, &strong, &any);
+    futures_util::future::join_all((0..3).map(|i| async move {
+        let n = node(cluster, i);
+        tokio::join!(
+            async { refused(i, "call", n.call_component(call).await.unwrap_err()) },
+            async { refused(i, "command", n.call(command).await.unwrap_err()) },
+            async { refused(i, "strong view", n.view(strong).await.unwrap_err()) },
+            async { refused(i, "view", n.view(any).await.unwrap_err()) },
+        )
+    }))
+    .await;
     for url in &c.urls {
         calimero_node::testing::hold_raft(url, group, false);
     }
