@@ -13,7 +13,9 @@ instead fills it with N MB of values on one replica, raises it to three while it
 (the same move sent again on a refusal, as mdma does) and reports the writes before, during and
 after, with how long the raise took. `--lower` does it from three to one. Both report how long the
 leader held the writes back around the voter change (`held_ms` in its log), and every answer of the
-move, so a move sent twice shows apart from one refused while the first still ran.
+move, so a move sent twice shows apart from one refused while the first still ran. `--swaps N`
+instead leaves the app on the cluster's three copies on four nodes and swaps one node of them for
+the free one N times, each node in its turn, so the leader's turn comes too.
 """
 
 import argparse
@@ -131,7 +133,7 @@ def move(cl, app, nodes, count):
         out = subprocess.run(
             [rv2.CLI, "--home", str(cl.workdir / "cfg"), "--api", cl.url(nodes[0]), "--allow-mock",
              "--ops-token", cl.ops_token, "--operator-key-file", str(cl.workdir / "operator.key"),
-             "ops", "move", app, "--replicas", ",".join(map(str, nodes)), "--count", str(count)],
+             "ops", "move", app, "--replicas", ",".join(map(str, nodes)), *(["--count", str(count)] if count else [])],
             capture_output=True, text=True)
         if out.returncode == 0:
             return answers + ["unchanged" if re.search(r'"unchanged":\s*true', out.stdout) else "moved"]
@@ -141,13 +143,32 @@ def move(cl, app, nodes, count):
         time.sleep(1)
 
 
+def held_by(cl, i):
+    """How long each move node `i` led held the app's writes back, in ms, from its log."""
+    text = re.sub(r"\x1b\[[0-9;]*m", "", (cl.workdir / f"node{i}.log").read_text(errors="replace"))
+    return [int(ms) for ms in re.findall(r"replica move changed the voters.*?held_ms\D+(\d+)", text)]
+
+
 def held(cl):
-    """How long each move of the app held its writes back, in ms, from the nodes' logs."""
-    found = []
-    for log in cl.workdir.glob("*.log"):
-        text = re.sub(r"\x1b\[[0-9;]*m", "", log.read_text(errors="replace"))
-        found += [int(ms) for ms in re.findall(r"replica move changed the voters.*?held_ms\D+(\d+)", text)]
-    return found
+    return [ms for i in cl.ids for ms in held_by(cl, i)]
+
+
+def swap(cl, app, turns):
+    """`turns` moves of an app on three nodes to the free one: how long each took and held writes."""
+    moves = []
+    for turn in range(turns):
+        on = replicas(cl, app)
+        leaves = next(i for i in [(turn + k) % 4 + 1 for k in range(4)] if i in on)
+        to = [i for i in on if i != leaves] + [i for i in cl.ids if i not in on]
+        before = {i: len(held_by(cl, i)) for i in cl.ids}
+        started = time.monotonic()
+        answers = move(cl, app, to, None)
+        took = time.monotonic() - started
+        new = [(i, ms) for i in cl.ids for ms in held_by(cl, i)[before[i]:]]
+        assert len(new) == 1 and sorted(replicas(cl, app)) == sorted(to), (new, to)
+        moves.append({"s": took, "held": new[0][1], "leader left": new[0][0] == leaves, "answers": answers})
+        print(moves[-1], flush=True)
+    return moves
 
 
 def main():
@@ -160,11 +181,12 @@ def main():
     a.add_argument("--rewrites", default="2")
     a.add_argument("--count", type=int)
     a.add_argument("--raise-mb", type=int, default=0)
+    a.add_argument("--swaps", type=int, default=0)
     a.add_argument("--lower", action="store_true")
     a.add_argument("--settle", type=float, default=15)
     a = a.parse_args()
     work = Path(tempfile.mkdtemp(prefix="merod-bench-"))
-    cl = rv2.Cluster(work, binary=a.merod)
+    cl = rv2.Cluster(work, binary=a.merod, n=4 if a.swaps else 3)
     for i in cl.ids:
         cl.node_env[i] = {"MEROD_OPERATOR_KEY": OPERATOR_PUBLIC, **dict(e.split("=", 1) for e in a.env)}
     (work / "operator.key").write_text(OPERATOR_SEED)
@@ -191,6 +213,9 @@ def main():
         one = replicas(cl, app)
         started = time.monotonic()
         try:
+            if a.swaps:
+                raised["swaps"] = swap(cl, app, a.swaps)
+                return
             to = one[:1] if a.lower else one + [i for i in cl.ids if i not in one]
             raised["answers"] = move(cl, app, to, len(to))
             raised["raise, s"] = time.monotonic() - started
@@ -201,7 +226,7 @@ def main():
         print(line, end="", flush=True)
         if line.startswith("app "):
             app = line.split()[1]
-            count = (3 if a.lower else 1) if a.raise_mb else a.count
+            count = (3 if a.lower else 1) if a.raise_mb and not a.swaps else a.count
             if count:
                 on = replicas(cl, app)
                 move(cl, app, on[:count], count)

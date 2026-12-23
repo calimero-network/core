@@ -8,58 +8,11 @@ permissions:
 
 on:
   push:
-    branches: ["test/bench-app-replicas"]
+    branches: ["test/bench-replica-moves"]
 
 jobs:
-  build:
-    name: Build ${{ matrix.part }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 150
-    strategy:
-      matrix:
-        part: [bench, head] # base: run 51189747833 built it, from the commit in pair.env
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - uses: ./.github/actions/setup-rust-ci
-        with:
-          shared-key: bench
-          save-if: false
-          rust-cache: false
-          targets: wasm32-wasip2
-      - name: Build it
-        env:
-          PART: ${{ matrix.part }}
-        run: |
-          set -euo pipefail
-          . .github/inline-writes-bench/pair.env
-          mkdir "$RUNNER_TEMP/bin"
-          export CARGO_PROFILE_RELEASE_STRIP=none # so a crash's stack has names
-          case "$PART" in
-            bench)
-              CARGO_PROFILE_BENCH_LTO=false CARGO_PROFILE_BENCH_CODEGEN_UNITS=16 cargo bench -p calimero-node --bench state_on_disk --features testing --no-run --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.json"
-              cp "$(jq -r 'select(.executable and .target.name == "state_on_disk") | .executable' "$RUNNER_TEMP/build.json")" "$RUNNER_TEMP/bin/bench"
-              ;;
-            base | head)
-              commit=$BASE; [ "$PART" = base ] || commit=$PR
-              git worktree add --detach "$RUNNER_TEMP/src" "$commit"
-              (cd "$RUNNER_TEMP/src" && CARGO_TARGET_DIR="$RUNNER_TEMP/target" cargo build --release -p merod -p meroctl)
-              cp "$RUNNER_TEMP/target/release/merod" "$RUNNER_TEMP/bin/merod-$PART"
-              [ "$PART" = base ] || cp "$RUNNER_TEMP/target/release/meroctl" "$RUNNER_TEMP/bin/"
-              ;;
-          esac
-          sha256sum "$RUNNER_TEMP"/bin/*
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: merod-bench-bin-${{ matrix.part }}
-          path: ${{ runner.temp }}/bin/
-          retention-days: 7
-
   measure:
     name: merod, machine ${{ matrix.machine }}
-    needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     strategy:
@@ -81,14 +34,9 @@ jobs:
           pattern: merod-bench-bin-{bench,head}
           merge-multiple: true
           path: ${{ runner.temp }}/bin
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: merod-bench-bin-base
-          merge-multiple: true
-          path: ${{ runner.temp }}/bin
-          run-id: 51189747833
+          run-id: 51228720622
           github-token: ${{ github.token }}
-      - name: A warm-up, then five repetitions of every arm, the order turned each time
+      - name: Swap one of three replicas while the app is written to
         run: |
           set -euo pipefail
           export RV2_MEROCTL="$RUNNER_TEMP/bin/meroctl"
@@ -100,29 +48,12 @@ jobs:
           out="$GITHUB_WORKSPACE/results/machine-${{ matrix.machine }}"
           mkdir -p "$out"
           { echo "nproc $(nproc)"; lscpu | grep -E 'Model name|L3'; free -h; df -h /; } | tee "$out/../machine-${{ matrix.machine }}.txt"
-          run() { # ARM REPORT ARGS...
-            local arm=$1 report=$2 side=head count=()
-            shift 2
-            if [ "$arm" = base ]; then side=base; else count=(--count "${arm#head-}"); fi
-            python3 .github/merod-bench/drive.py --merod "$RUNNER_TEMP/bin/merod-$side" --bench "$RUNNER_TEMP/bin/bench" --out "$report" "${count[@]}" "$@"
+          run() { # REPORT ARGS...
+            python3 .github/merod-bench/drive.py --merod "$RUNNER_TEMP/bin/merod-head" --bench "$RUNNER_TEMP/bin/bench" --out "$1" "${@:2}"
           }
-          for arm in base head-3 head-1; do run "$arm" "$RUNNER_TEMP/warm.json" --keys 2000 --rewrites 0 --settle 1; done
-          run head-1 "$RUNNER_TEMP/warm.json" --raise-mb 5
-          run head-1 "$RUNNER_TEMP/warm.json" --raise-mb 5 --lower
-          arms=(base head-3 head-1)
-          for rep in 1 2 3 4 5; do
-            for i in 0 1 2; do
-              arm=${arms[$(((i + rep + ${{ matrix.machine }}) % 3))]}
-              echo "== repetition $rep, $arm"
-              vmstat -n 1 > "$out/$arm-$rep.vmstat" & watch=$!
-              run "$arm" "$out/$arm-$rep.json"
-              kill "$watch"
-            done
-          done
-          for mb in 100 1000; do
-            run head-1 "$out/raise-$mb.json" --raise-mb "$mb"
-            run head-1 "$out/lower-$mb.json" --raise-mb "$mb" --lower
-          done
+          run "$RUNNER_TEMP/warm.json" --raise-mb 5 --swaps 2
+          run "$out/swap-5.json" --raise-mb 5 --swaps 20
+          run "$out/swap-1000.json" --raise-mb 1000 --swaps 8
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -151,4 +82,4 @@ jobs:
           pattern: merod-machine-*
           path: results
           merge-multiple: true
-      - run: python3 .github/merod-bench/compare.py results head-3,head-1 | tee "$GITHUB_STEP_SUMMARY"
+      - run: python3 .github/merod-bench/swaps.py results | tee "$GITHUB_STEP_SUMMARY"
