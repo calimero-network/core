@@ -27,6 +27,7 @@ names, `[lib] name` or `module-name`: every user's `import` would break.
 src/                         # the Rust extension (PyO3): calimero_client_py._native (client/view_stream.rs: open_stream, VerifiedStream over core's StreamReader; receipt.rs: verify_job_receipt over core's receipt checks)
 calimero_client_py/          # the Python package
   client.py, sealed.py, _facade.py, recovery.py   # hand-written
+  app.py                     # hand-written: client.app(id), an app's methods built from its ABI at run time; same names and arguments as crates/app-abi/src/codegen/python.rs writes (tests/test_app.py holds the two together)
   byte_calls.py, stream.py   # hand-written: call_with_body and view_stream (StreamError); the stream is verified by the native VerifiedStream
   products/calimero.py       # hand-written: Calimero.from_env() and its kv()
   openapi/                   # GENERATED: openapi-python-client's client of the node API

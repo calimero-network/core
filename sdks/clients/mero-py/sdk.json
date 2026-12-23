@@ -24,6 +24,7 @@
     ".github/actions/rust-toolchain",
     "crates/app-abi/tests/py",
     "crates/app-abi/tests/golden/*.py",
+    "crates/app-abi/tests/fixtures",
     "sdks/abi/kv.abi.json",
     "scripts/app-codegen.sh",
     "crates/app-abi/src",

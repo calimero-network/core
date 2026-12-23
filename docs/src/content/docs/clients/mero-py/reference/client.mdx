@@ -204,6 +204,35 @@ client.json.ops.status()["groups"]
 `client.api()` returns the generated `calimero_client_py.openapi` client on the
 same sealed transport, for the generated modules called directly.
 
+## An app's own methods: `client.app`
+
+`client.app(app)` reads the app's [ABI](/build/app-abi/) from the node and answers an object with a Python method for each method the app lets clients call:
+
+```python
+db = client.app(app_id)
+db                                    # in a notebook: every method, its arguments and what it does
+db.query("SELECT region FROM sales", limit=10)
+db.set_policy("sales", "key:k1", policy, passkey=passkey)   # a `confirm` method
+help(db.query)                        # the publisher's description and the argument types
+```
+
+- **Names** are in snake_case (`roomCount` is `room_count`), arguments too. `db["roomCount"]` takes the app's own name.
+- **Arguments** go by position or name. An optional one left out is not sent, and a wrong or missing one raises `TypeError` before anything is sent.
+- **Options** are keywords: `consistency=` and `min_index=` on a view, `idempotency_key=` on a call, `passkey=` on a `confirm` method (else the one set with `use_passkey`).
+- **Values** are as on the wire: `u64` and `i64` are decimal strings, `bytes` base64url.
+- **`db.events(start=0, limit=100, timeout=5.0)`** reads the app's events; it is `app_events` when the app has a method named `events`.
+
+An API key scoped to `methods` may not read the ABI (`403 FORBIDDEN`).
+Scope the key to the app instead (`apps`, with `read_only` where it only reads), or save the ABI once with a session that may read it and pass it:
+
+```python
+abi = json.load(open("sales.abi.json"))   # client.json.apps.abi(app=app_id)["abi"]
+db = client.app(app_id, abi=abi)
+```
+
+The methods are those of the release the app ran when `client.app` was called: call it again after an upgrade.
+For code that a type checker should read, [generate a client](/build/guides/typed-clients/) instead: its methods have the same names and arguments.
+
 ## Streams
 
 The event streams are long requests, so they are not generated:

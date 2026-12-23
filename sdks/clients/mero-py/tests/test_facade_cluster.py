@@ -28,6 +28,9 @@ def test_typed_calls_with_the_clients_passkey(cluster, wasm):  # noqa: F811
     assert alice.apps.get(app=app).app_id == app
     v = alice.apps.view(app=app, method="get", args={"key": "k"})
     assert v.to_dict()["result"] == "v"
+    kv = alice.app(app)  # its methods, from the ABI the node serves
+    kv.set("k2", "v2")
+    assert kv.get("k2") == "v2"
     with pytest.raises(CloudError) as e:
         alice.orgs.get(org="no-such-org")
     assert e.value.args[1] in (403, 404)
