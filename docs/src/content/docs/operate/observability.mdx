@@ -83,6 +83,7 @@ A few series keep conventional names (`http_requests_total`,
 | `merod_build_info` | `version`, `peer_id` | Always `1`; `version` is the build's release, `peer_id` this node's numeric id. |
 | `storage_disk_usage_bytes` | `store` | Disk a store takes, in allocated blocks, sampled at most every 30 s: `datastore` (the sealed store: log, state and blobs) and `snapshots`. |
 | `calimero_db_block_cache_bytes`, `calimero_db_block_cache_pinned_bytes` | | The node database's one block cache, shared by every group: the bytes in use (at most `--block-cache-mib`) and, of them, those pinned (index and filter blocks, blocks open iterators hold). |
+| `calimero_db_wal_bytes` | | The node database's write-ahead log files on disk, every group's together. Flushing the memtables lets RocksDB retire old files. |
 | `calimero_db_memtable_bytes`, `calimero_db_table_readers_bytes` | | The node database's memtables, every group's together (flushed past `--write-buffer-mib`), and its table readers' memory outside the block cache. With the block cache, most of what the store adds to `process_resident_memory_bytes`. |
 | `process_start_time_seconds` | | When this node's process started, in Unix seconds (from `/proc` on Linux; elsewhere when it started serving). |
 | `process_resident_memory_bytes`, `process_virtual_memory_bytes` | | Memory, from `/proc/self/status` (Linux). |
@@ -180,6 +181,7 @@ group's read index, so a read made right after a call counts it on any node
 | `calimero_app_outbound_bytes_total` | counter | `app`, `org`, `developer`, `direction` | Body bytes of the app's outbound HTTPS requests on this node: `sent` (as handed to the network, credentials attached) and `received` (before redaction). Headers are not counted. |
 | `calimero_app_units_total` | counter | `app`, `org`, `developer`, `unit` | What the app's actions on this node reported they used, by the unit the app named ([Usage an app reports](#usage-an-app-reports)). |
 | `calimero_app_state_bytes` | gauge | `app`, `org`, `developer` | Key and value bytes of the app's state on this replica (blob marks excluded), sampled every 5 minutes. Logical bytes: the store's sealing and indexes are not counted. |
+| `calimero_app_disk_bytes` | gauge | `app`, `org`, `developer` | Approximate disk the app's log, state and metadata rows take on this replica, from the database's table files: compressed, with indexes, and including data a delete or an upgrade has not yet compacted away. Rows still in a memtable show once flushed. Divide by `calimero_app_state_bytes` for the overhead; it excludes blobs. Sampled with the state. |
 | `calimero_app_blob_bytes` | gauge | `app`, `org`, `developer` | Bytes of the files the app holds, on this replica, sampled with the state. |
 
 **Labels.** `app` is the app's id (as `/apps` lists it). `org` is the app's
@@ -222,10 +224,10 @@ not sum them).
 
 **Series per app.** A counter's series appears once it counts something, and
 `calimero_app_blob_bytes` once the app holds a blob, so an app that takes
-mutations and views costs 5 series on each node that runs or hosts it
-(`mutation`, `view`, CPU, memory, state bytes), and one more
+mutations and views costs 6 series on each node that runs or hosts it
+(`mutation`, `view`, CPU, memory, state bytes, disk bytes), and one more
 (`calimero_app_egress_bytes_total{via="api",status="2xx"}`) on each node its
-clients call; up to 14 of the first kind with blobs, follow-ups, actions,
+clients call; up to 15 of the first kind with blobs, follow-ups, actions,
 outbound requests and compute runs, 32 more for the units its actions report,
 and up to 22 egress series. An app's run and
 stored-bytes series leave the node's output once it is deleted or its replica

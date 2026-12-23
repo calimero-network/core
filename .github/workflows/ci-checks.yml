@@ -183,7 +183,7 @@ jobs:
   rust:
     name: Rust
     if: ${{ !cancelled() }}
-    needs: [scope, rust-quick, rust-lint, rust-doc, rust-test, rust-apps, rust-compute-tools, rust-features, rust-supply-chain, compat, app-lockfiles, upgrade-path]
+    needs: [scope, rust-quick, rust-lint, rust-doc, rust-test, rust-apps, rust-compute-tools, rust-features, storage-cost, rust-supply-chain, compat, app-lockfiles, upgrade-path]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -192,7 +192,7 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}
           # job -> the `scope` output that decides whether it runs
-          GATES: '{"rust-quick":"rust","rust-lint":"rust","rust-doc":"rust","rust-test":"rust","rust-apps":"standalone_apps","rust-compute-tools":"rust","rust-features":"rust","rust-supply-chain":"rust","compat":"rust","app-lockfiles":"rust","upgrade-path":"upgrade_path"}'
+          GATES: '{"rust-quick":"rust","rust-lint":"rust","rust-doc":"rust","rust-test":"rust","rust-apps":"standalone_apps","rust-compute-tools":"rust","rust-features":"rust","storage-cost":"rust","rust-supply-chain":"rust","compat":"rust","app-lockfiles":"rust","upgrade-path":"upgrade_path"}'
         run: |
           # A push to master runs the tests the queue left out and the jobs that save
           # caches (the queue ran the other jobs on this tree), so there a gated job may
@@ -829,6 +829,30 @@ jobs:
       - name: Cargo test (mock-attestation)
         if: ${{ !cancelled() }}
         run: cargo test -p calimero-tee-attestation -p calimero-kms-client --features calimero-tee-attestation/mock-attestation,calimero-kms-client/mock-attestation -- --nocapture
+
+  # Disk per billed byte of app state, against crates/node/benches/storage-cost-baseline.json
+  # (docs/benchmarking.md, "Storage cost gate").
+  storage-cost:
+    name: Storage cost
+    needs: [scope, rust-quick]
+    if: needs.scope.outputs.rust != 'false' && github.event_name != 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Setup Rust CI
+        uses: ./.github/actions/setup-rust-ci
+        with:
+          shared-key: ci-checks
+          save-if: false
+
+      - name: Check disk per billed byte
+        run: scripts/check-storage-cost.py
 
   # What earlier releases' clients, peers and apps rely on (docs: operate/compatibility): no
   # route or JSON field of the API removed without a deprecation or a declared cutover, and

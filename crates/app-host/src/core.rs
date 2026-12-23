@@ -96,7 +96,7 @@ pub struct HostCore {
     runs: Arc<dyn Runs>,
     progress: Option<Progress>,
     /// The running bundle's ABI: which methods `runs.start` may start.
-    abi: Abi,
+    abi: Arc<Abi>,
     /// Whether the app's running release ships a compute component; `runs.start` needs one.
     compute_component: bool,
     /// The app's running release, `<package>@<version>`; a resume needs its job's.
@@ -201,7 +201,7 @@ impl HostCore {
             provider: Arc::new(NoFiles),
             runs: Arc::new(NoRuns),
             progress: None,
-            abi: Abi::default(),
+            abi: Arc::default(),
             compute_component: true,
             release: String::new(),
             keep_logs: false,
@@ -287,7 +287,7 @@ impl HostCore {
     /// Lets the run start and cancel compute runs: `abi` is the running bundle's, `runs` the
     /// app's records; the default has no compute method and no active run.
     #[must_use]
-    pub fn with_compute(mut self, abi: Abi, runs: Arc<dyn Runs>) -> Self {
+    pub fn with_compute(mut self, abi: Arc<Abi>, runs: Arc<dyn Runs>) -> Self {
         self.abi = abi;
         self.runs = runs;
         self

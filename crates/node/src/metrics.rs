@@ -1223,6 +1223,11 @@ pub fn render_db_memory(out: &mut String, m: &calimero_log::store::DbMemory) {
             "The node database's table readers' memory outside the block cache.",
             m.table_readers_bytes,
         ),
+        (
+            "calimero_db_wal_bytes",
+            "The node database's write-ahead log files on disk, every group's together.",
+            m.wal_bytes,
+        ),
     ] {
         let _w = writeln!(
             out,
@@ -1307,6 +1312,22 @@ mod tests {
             .flat_map(|r| r.split(".route(").skip(1))
             .filter_map(|r| r.trim_start().strip_prefix('"')?.split('"').next())
             .collect()
+    }
+
+    #[test]
+    fn the_wal_gauge_renders_beside_the_memtables() {
+        let mut out = String::new();
+        let m = calimero_log::store::DbMemory {
+            memtable_bytes: 3,
+            wal_bytes: 4096,
+            ..Default::default()
+        };
+        render_db_memory(&mut out, &m);
+        assert!(
+            out.contains("# TYPE calimero_db_wal_bytes gauge\ncalimero_db_wal_bytes 4096\n"),
+            "{out}"
+        );
+        assert!(out.contains("calimero_db_memtable_bytes 3\n"), "{out}");
     }
 
     #[test]

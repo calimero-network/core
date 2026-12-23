@@ -1520,7 +1520,7 @@ fn host_on(w: &World, ending: Option<&str>) -> host::HostCore {
     };
     host::HostCore::new("app", w.r.machine.view(), w.last, inv, Arc::new(NoDir))
         .unwrap()
-        .with_compute(abi, w.r.machine.runs_provider(ending))
+        .with_compute(Arc::new(abi), w.r.machine.runs_provider(ending))
 }
 
 #[test]
