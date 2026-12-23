@@ -114,6 +114,7 @@ WORKFLOWS = {
             "scripts/tests/check-api-compat-test.py",
             "scripts/check-compat-door.py",
             "scripts/check-trust-boundary.py",
+            "scripts/check-storage-cost.py",
             "scripts/tests/check-compat-door-test.py",
             "scripts/check-app-lockfiles.py",
             "scripts/tests/check-app-lockfiles-test.py",
