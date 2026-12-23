@@ -1135,3 +1135,41 @@ async fn a_confirm_method_a_stale_front_missed_still_asks_for_a_passkey() {
         "no challenge: {e}"
     );
 }
+
+/// The cluster key is fixed while a node runs, so no view derives the cluster's identity from it
+/// again. On a current-thread runtime, so the node's derivations are counted on this thread.
+#[tokio::test]
+async fn a_view_does_not_derive_the_cluster_identity_again() {
+    let c = Cluster::start(1).await;
+    let (alice, _) = signed_up(&c, 0, "alice").await;
+    let bundle = alice.packages().bundle_put(kv_wasm()).await.unwrap().hash;
+    let app = alice
+        .apps()
+        .create(typed(json!({ "name": "kv", "bundle": bundle })))
+        .await
+        .unwrap()
+        .app_id;
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let derived = calimero_node::testing::identity_keys_derived();
+    assert!(derived > 0, "the counter sees this node");
+    for _ in 0..3 {
+        let _answer = alice
+            .apps()
+            .view(
+                &app,
+                "get",
+                Some(json!({ "key": "a" })),
+                Some(ViewsRequestConsistency::Stale),
+                None,
+            )
+            .await
+            .unwrap();
+    }
+    assert_eq!(calimero_node::testing::identity_keys_derived(), derived);
+    assert_eq!(
+        node.cluster_identity(),
+        calimero_node::backup::cluster_identity_key(node.cluster_key())
+            .verifying_key()
+            .to_bytes()
+    );
+}

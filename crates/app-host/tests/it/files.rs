@@ -1158,13 +1158,14 @@ fn the_ref_a_job_delivered_is_known_to_the_call_of_the_job_delivery_method_only(
             "plain": { "kind": "call" },
         }
     }))
+    .map(Arc::new)
     .unwrap();
     let call_of = |method: &str| {
         let inv = Invocation {
             method: method.into(),
             ..inv(InvocationKind::Call)
         };
-        host(inv, Arc::new(files.clone())).with_compute(abi.clone(), Arc::new(NoRuns))
+        host(inv, Arc::new(files.clone())).with_compute(Arc::clone(&abi), Arc::new(NoRuns))
     };
     assert_eq!(call_of("onDelivered").bytes_received(), vec![id]);
     assert!(call_of("plain").bytes_received().is_empty());

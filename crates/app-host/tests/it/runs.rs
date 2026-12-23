@@ -52,7 +52,7 @@ fn host_of(kind: InvocationKind, files: &MemoryFiles, active: Vec<ActiveRun>) ->
     };
     empty_host(&inv)
         .with_files(Arc::new(files.clone()))
-        .with_compute(compute_abi(), Arc::new(Active(active)))
+        .with_compute(Arc::new(compute_abi()), Arc::new(Active(active)))
 }
 
 fn call(files: &MemoryFiles, active: Vec<ActiveRun>) -> HostCore {
@@ -239,7 +239,7 @@ fn the_declared_input_bytes_are_capped() {
     let huge = Arc::new(HugeFiles);
     let mut h = empty_host(&inv(InvocationKind::Call))
         .with_files(huge)
-        .with_compute(compute_abi(), Arc::new(Active(Vec::new())));
+        .with_compute(Arc::new(compute_abi()), Arc::new(Active(Vec::new())));
     // Two files of 1 GiB + 1 are over 2 GiB together; one alone is not.
     h.compute_start("digest", b"", &owned(&["big"]))
         .unwrap()
@@ -448,7 +448,7 @@ fn unreadable_run_records_deny_the_calls_that_need_them() {
     let make = || {
         empty_host(&inv(InvocationKind::Call))
             .with_files(Arc::new(files.clone()))
-            .with_compute(compute_abi(), Arc::new(Unreadable))
+            .with_compute(Arc::new(compute_abi()), Arc::new(Unreadable))
     };
     let denied = calimero_app_host::RUN_RECORDS_UNREADABLE;
     assert!(make()
@@ -457,4 +457,13 @@ fn unreadable_run_records_deny_the_calls_that_need_them() {
         .0
         .contains(denied));
     assert!(make().compute_cancel("r").unwrap_err().0.contains(denied));
+}
+
+#[test]
+fn a_run_shares_the_bundles_abi() {
+    let abi = Arc::new(compute_abi());
+    let host = empty_host(&inv(InvocationKind::Call))
+        .with_compute(Arc::clone(&abi), Arc::new(Active(Vec::new())));
+    assert_eq!(Arc::strong_count(&abi), 2, "the run holds a copy");
+    drop(host);
 }

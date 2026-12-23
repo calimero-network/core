@@ -832,6 +832,8 @@ pub struct Node {
     cluster_secret: String,
     /// K_c (`cluster_key`): what the cluster's data is sealed under.
     cluster_key: [u8; 32],
+    /// The public half of the cluster's identity key, which K_c fixes ([`Self::cluster_identity`]).
+    cluster_identity: [u8; 32],
     /// Bounds the cluster-key releases this node answers at once.
     pub(crate) key_releases: tokio::sync::Semaphore,
     pub challenges: Mutex<crate::api::Ceremonies>,
@@ -1450,6 +1452,9 @@ impl Node {
         )));
         let node = Arc::new(Self {
             cluster_secret: cluster_secret(&cluster_key, &config.cluster),
+            cluster_identity: crate::backup::cluster_identity_key(&cluster_key)
+                .verifying_key()
+                .to_bytes(),
             cluster_key,
             key_releases: tokio::sync::Semaphore::new(crate::api::MAX_CONCURRENT_KEY_RELEASES),
             config,
@@ -6407,6 +6412,11 @@ impl Node {
             let stats = g.read_local(|m, _| m.storage_stats());
             self.usage
                 .stored(&app, &billed, stats.bytes, stats.blob_bytes);
+            self.usage.on_disk(
+                &app,
+                &billed,
+                self.engine.group_disk_bytes(g.status().group),
+            );
         }
     }
 

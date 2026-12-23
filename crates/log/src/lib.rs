@@ -2279,6 +2279,12 @@ impl Engine {
         self.db.memory()
     }
 
+    /// The disk `group` takes on this node ([`store::Db::group_disk_bytes`]).
+    #[must_use]
+    pub fn group_disk_bytes(&self, group: GroupId) -> u64 {
+        self.db.group_disk_bytes(group)
+    }
+
     /// The durable state of `group` on this node, whether or not it runs here.
     #[must_use]
     pub fn group_state(&self, group: GroupId) -> GroupState {

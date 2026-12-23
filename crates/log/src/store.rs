@@ -46,7 +46,7 @@ use ring::hmac;
 use ring::rand::{SecureRandom, SystemRandom};
 use rocksdb::{
     BoundColumnFamily, Cache, ColumnFamilyDescriptor, DBCompressionType, DBWithThreadMode,
-    MultiThreaded, ReadOptions, WriteBatch, WriteOptions,
+    MultiThreaded, Range, ReadOptions, WriteBatch, WriteOptions,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -200,7 +200,7 @@ impl Default for MemoryBudget {
 }
 
 /// What the database holds in memory now ([`Db::memory`]), from RocksDB's own
-/// properties.
+/// properties, and its write-ahead log on disk.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DbMemory {
     /// The block cache's use (`rocksdb.block-cache-usage`), at most its capacity.
@@ -213,6 +213,8 @@ pub struct DbMemory {
     /// The table readers' memory outside the block cache
     /// (`rocksdb.estimate-table-readers-mem`).
     pub table_readers_bytes: u64,
+    /// The write-ahead log files' size, the part of the disk the memtables are replayed from.
+    pub wal_bytes: u64,
 }
 
 /// Values of the `blobs` column from this size up go to blob files, out of the LSM tree.
@@ -743,7 +745,35 @@ impl Db {
             block_cache_pinned_bytes: db("rocksdb.block-cache-pinned-usage"),
             memtable_bytes: per_column("rocksdb.cur-size-all-mem-tables"),
             table_readers_bytes: per_column("rocksdb.estimate-table-readers-mem"),
+            wal_bytes: self.wal_bytes(),
         }
+    }
+
+    /// RocksDB has no property for the WAL's size, so sum its `.log` files.
+    fn wal_bytes(&self) -> u64 {
+        std::fs::read_dir(self.db.path())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "log"))
+            .filter_map(|e| e.metadata().ok())
+            .map(|m| m.len())
+            .sum()
+    }
+
+    /// The disk `group`'s rows take in the log, meta and state columns, from the
+    /// table files alone: rows still in a memtable count once flushed.
+    #[must_use]
+    pub fn group_disk_bytes(&self, group: GroupId) -> u64 {
+        let (lo, hi) = (group_prefix(group), group_end(group));
+        [Column::Log, Column::Meta, Column::State]
+            .into_iter()
+            .filter_map(|c| self.cf(c).ok())
+            .flat_map(|cf| {
+                self.db
+                    .get_approximate_sizes_cf(&cf, &[Range::new(&lo, &hi)])
+            })
+            .sum()
     }
 
     fn cf(&self, col: Column) -> eyre::Result<Arc<BoundColumnFamily<'_>>> {
@@ -1241,6 +1271,47 @@ impl Db {
             }
         }
         Ok(())
+    }
+}
+
+/// What the storage benches read off a store they write to directly.
+#[cfg(feature = "testing")]
+impl Db {
+    /// `group`'s state at generation 0, for a store no engine runs on.
+    #[must_use]
+    pub fn bench_state(self: &Arc<Self>, group: GroupId) -> GroupState {
+        GroupState::new(Arc::clone(self), group, 0)
+    }
+
+    /// Flush the memtables and wait for the background compactions the flush set off.
+    pub fn bench_settle(&self) -> eyre::Result<()> {
+        let mut wait = rocksdb::WaitForCompactOptions::default();
+        wait.set_flush(true);
+        Ok(self.db.wait_for_compact(&wait)?)
+    }
+
+    /// Rewrite every level of the `state` column into the bottommost one.
+    pub fn bench_compact_state(&self) -> eyre::Result<()> {
+        let mut opts = rocksdb::CompactOptions::default();
+        opts.set_bottommost_level_compaction(rocksdb::BottommostLevelCompaction::Force);
+        self.db.compact_range_cf_opt(
+            &self.cf(Column::State)?,
+            None::<&[u8]>,
+            None::<&[u8]>,
+            &opts,
+        );
+        Ok(())
+    }
+
+    /// The `state` column's SST bytes by LSM level.
+    pub fn bench_state_levels(&self) -> eyre::Result<BTreeMap<i32, u64>> {
+        let mut levels = BTreeMap::new();
+        for f in self.db.live_files()? {
+            if f.column_family_name == Column::State.name() {
+                *levels.entry(f.level).or_default() += f.size as u64;
+            }
+        }
+        Ok(levels)
     }
 }
 
@@ -2054,5 +2125,72 @@ mod apply_reads {
         let tx = StateTx::new(&state);
         assert_eq!(tx.get_hidden(7, b"other"), None);
         assert!(!tx.failed());
+    }
+}
+
+#[cfg(test)]
+mod disk_gauges {
+    use super::*;
+
+    /// `rows` rows of 256 bytes that do not compress away.
+    fn write(db: &Arc<Db>, group: GroupId, rows: u32) {
+        let state = GroupState::new(Arc::clone(db), group, 0);
+        let mut tx = StateTx::new(&state);
+        for i in 0..rows {
+            let value = ring::digest::digest(&ring::digest::SHA256, &i.to_be_bytes());
+            tx.put(i.to_be_bytes().to_vec(), value.as_ref().repeat(8));
+        }
+        tx.commit().unwrap();
+    }
+
+    fn flush(db: &Db) {
+        for col in Column::ALL {
+            db.db.flush_cf(&db.cf(col).unwrap()).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_groups_disk_bytes_are_its_own_and_follow_what_it_wrote() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(dir.path(), &[1; 32]).unwrap();
+        write(&db, 5, 4000);
+        write(&db, 7, 1000);
+        flush(&db);
+        let (big, small) = (db.group_disk_bytes(5), db.group_disk_bytes(7));
+        assert!(small > 0, "{small}");
+        assert!((3 * small..=5 * small).contains(&big), "{big} vs {small}");
+        assert_eq!(db.group_disk_bytes(6), 0, "between the two, no rows");
+        assert_eq!(db.group_disk_bytes(8), 0, "past both, no rows");
+    }
+
+    #[test]
+    fn a_dropped_group_frees_its_bytes_once_compacted_and_not_its_neighbours() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(dir.path(), &[1; 32]).unwrap();
+        write(&db, 5, 1000);
+        write(&db, 6, 1000);
+        flush(&db);
+        let (kept, dropped) = (db.group_disk_bytes(6), db.group_disk_bytes(5));
+        db.drop_group(5).unwrap();
+        flush(&db);
+        let cf = db.cf(Column::State).unwrap();
+        db.db.compact_range_cf(&cf, None::<&[u8]>, None::<&[u8]>);
+        let left = db.group_disk_bytes(5);
+        assert!(
+            left < dropped / 10,
+            "{left} of {dropped} left once compacted"
+        );
+        let after = db.group_disk_bytes(6);
+        assert!((kept / 2..=kept * 2).contains(&after), "{kept} -> {after}");
+    }
+
+    #[test]
+    fn the_wal_grows_with_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(dir.path(), &[1; 32]).unwrap();
+        let before = db.memory().wal_bytes;
+        write(&db, 5, 1000);
+        let after = db.memory().wal_bytes;
+        assert!(after >= before + 256 * 1000, "{before} -> {after}");
     }
 }
