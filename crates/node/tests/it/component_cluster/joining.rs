@@ -720,7 +720,7 @@ async fn a_request_does_not_wait_for_an_install_to_end() {
     let _installing = g.hold_state();
     let written = set(&m.clients[m.new[0]], &m.app, "v");
     let written = tokio::time::timeout(FORWARD_TIMEOUT, written).await;
-    let _index = written.expect("waited for the install").unwrap();
+    written.expect("waited for the install").unwrap();
 }
 
 /// A whole export is taken only from a replica that has its copy.
