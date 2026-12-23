@@ -115,6 +115,8 @@ async fn backed_up_while_blocked(w: &World, at: usize, node: &Node) -> PathBuf {
 async fn backed_up_without_its_file(w: &World, at: usize, node: &Node) -> String {
     let blocked = backed_up_while_blocked(w, at, node).await;
     let name = backups(w, at).pop().expect("a backup of the app");
+    // Backups are told apart by the second they were written in.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
     delete_file(w).await;
     let _failed = node.backup_everything().await.unwrap_err();
     assert_eq!(backups(w, at).len(), 2, "one more, without the file");
