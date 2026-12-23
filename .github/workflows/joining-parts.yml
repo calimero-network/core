@@ -8,6 +8,11 @@ on:
   push:
     branches: ["test/bench-joining-parts-2"]
 
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_TARGET_DIR: ${{ github.workspace }}/target
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
 jobs:
   run:
     name: ${{ matrix.name }}
@@ -18,6 +23,11 @@ jobs:
       matrix:
         include:
           - { name: whole, out: "" }
+          - { name: clippy, out: "" }
+          - { name: without A, out: "public-view body stats earlier-view command-not-started node-key" }
+          - { name: without B, out: "body-rotation last-write earlier-command view-not-started" }
+          - { name: without C, out: "action-stream" }
+          - { name: without D, out: "empty-copy" }
           - { name: without E, out: "xcalls" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -39,6 +49,7 @@ jobs:
           key: test-apps-v4-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'crates/sdk/**', 'crates/sdk-macros/**', 'crates/app-wit/**', 'crates/app-build/**', 'crates/*/tests/guests/**', 'sdks/plugins/**', 'apps/**') }}
           restore-keys: test-apps-v4-
       - name: Run the tests
+        if: matrix.name != 'clippy'
         env:
           OUT: ${{ matrix.out }}
         run: |
@@ -47,5 +58,5 @@ jobs:
           [ -n "$OUT" ] || filter="$filter + test(/action_streams|strong_reads|read_indexes|leader_hints|component_files::an_upload|public_views/)"
           cargo nextest run --workspace --profile ci --no-fail-fast -E "$filter"
       - name: Clippy
-        if: matrix.name == 'whole'
+        if: matrix.name == 'clippy'
         run: cargo clippy --workspace --all-targets -- -D warnings
