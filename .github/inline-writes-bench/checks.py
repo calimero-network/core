@@ -18,6 +18,9 @@ LEASES = "--test cluster -- --test-threads 1 "
 TEN = "f=0; for i in 1 2 3 4 5 6 7 8 9 10; do %s || f=1; done; exit $f"
 BOTH = "a_follower_that_is_down_does_not_hold_the_log a_node_joins_though_writes"
 CASES = {
+    "merge-log": ([LOG.replace("--all-features", "--all-features --lib --tests")], []),
+    "merge-merod": (["cargo test -p merod --no-fail-fast"], []),
+    "merge-clippy": (["cargo clippy -p calimero-log -p calimero-node -p calimero-client -p merod --all-targets --all-features -- -D warnings"], []),
     "installs": (["cargo test -p calimero-log --all-features --test cluster --no-run; f=0; for i in 1 2; do timeout 120 cargo test -q -p calimero-log --all-features "
                   "--test cluster -- --nocapture a_node_that_installs || f=1; done; exit $f"],
         [("a heartbeat's answer does not count", L + "network.rs", r"\(answers\(t\.target\) \|\| heard\(\)\)", "(heard() || (false && answers(t.target)))", LOG + "--test cluster -- a_node_that_installs")]),
