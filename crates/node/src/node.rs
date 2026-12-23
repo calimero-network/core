@@ -1111,6 +1111,9 @@ impl Transport for PeerTransport {
 pub const COMPONENT_REFUSES: &str =
     "this app is a component: its calls are not the node's own commands";
 
+/// What a replica whose app has not started yet answers a view or a command.
+pub const NOT_STARTED: &str = "the app has not started yet";
+
 /// The error of a call a read-only member made that would have written.
 pub const READ_ONLY: &str = "read-only in this team: the call would write";
 
@@ -1135,13 +1138,21 @@ pub enum PeerBlobs {
 /// (a 4xx: the caller may not read the app, the app is gone) is final and passes through, as
 /// [`Node::call`] passes a peer's refusal through, so `Node::view` does not retry it until its
 /// attempts run out. Anything else (no answer, a 5xx, a peer that does not lead now, `421`, or
-/// is busy, `429`) is `UNAVAILABLE`, which `Node::view` retries to ride out an election.
+/// is busy, `429`) is `UNAVAILABLE`, which `Node::view` retries to ride out an election. So is
+/// `UNSUPPORTED_ENGINE`: only components' views are passed on, so the peer's copy is empty.
 fn forwarded_view_error(e: eyre::Report) -> ApiError {
     match e.downcast::<ApiError>() {
+        Ok(api) if api.code == "UNSUPPORTED_ENGINE" => ApiError::unavailable(&api.message),
         Ok(api) if (400..500).contains(&api.status) && !matches!(api.status, 421 | 429) => api,
         Ok(api) => ApiError::unavailable(&api.message),
         Err(e) => ApiError::unavailable(&e.to_string()),
     }
+}
+
+/// Whether `a` is what a peer on an earlier release answers a component's command from an empty
+/// copy, as an app of the removed engine.
+fn from_empty_copy(a: &Applied) -> bool {
+    matches!(a.status, Status::AppError) && a.error.as_str() == Some(crate::app::WASMER_GONE)
 }
 
 /// Whether `g`'s copy can answer: it holds the app's state, or it is the leader's.
@@ -6111,7 +6122,7 @@ impl Node {
         app: &AppRecord,
         strong: bool,
     ) -> Result<crate::app::StorageStats, ApiError> {
-        if let Some(g) = self.hosted(&app.app_id) {
+        if let Some(g) = self.ready_group(app) {
             if !strong {
                 return Ok(g.read_local(|m, _| m.storage_stats()));
             }
@@ -6144,7 +6155,7 @@ impl Node {
     /// How far a replica of `app` got: this node's own if it hosts the app, else the
     /// first replica that answers `internal/last-write`. `None` when no replica answered.
     pub(crate) async fn replica_progress(&self, app: &AppRecord) -> Option<ReplicaProgress> {
-        if let Some(g) = self.hosted(&app.app_id) {
+        if let Some(g) = self.ready_group(app) {
             return Some(g.read_local(|m, _| ReplicaProgress {
                 applied: Some(m.state.last_index),
                 last_write_ms: m.last_write_ms(),
@@ -6205,7 +6216,7 @@ impl Node {
     /// replica's if it hosts the app, else the first replica that answers
     /// `internal/xcalls`, as [`Self::storage_stats`].
     pub async fn app_xcalls(&self, app: &AppRecord) -> Result<Value, ApiError> {
-        if let Some(g) = self.hosted(&app.app_id) {
+        if let Some(g) = self.ready_group(app) {
             return Ok(g.read_local(|m, _| m.xcalls_report()));
         }
         let body = json!({ "app": app.app_id });
@@ -6536,7 +6547,8 @@ impl Node {
         }
         let why = match executor {
             Some(Kind::Component) => COMPONENT_REFUSES,
-            _ => crate::app::WASMER_GONE,
+            Some(Kind::Wasmer) => crate::app::WASMER_GONE,
+            None => return Err(WriteError::Unavailable(NOT_STARTED.into())),
         };
         Ok(Applied {
             index: g.applied(),
@@ -6701,7 +6713,7 @@ impl Node {
                     Ok(v) => {
                         let a: Applied = serde_json::from_value(v)
                             .map_err(|e| ApiError::internal(&e.to_string()))?;
-                        if !a.conflict {
+                        if !a.conflict && !from_empty_copy(&a) {
                             return Ok(a);
                         }
                     }
@@ -6739,6 +6751,19 @@ impl Node {
     /// Answer an internal call (from a peer): run it here, without forwarding further.
     pub async fn call_here(&self, req: &CallRequest) -> Result<Applied, ApiError> {
         let app = self.app(&req.app_id).await?;
+        #[cfg(feature = "testing")]
+        if crate::testing::empty_copies_answer_as_earlier(&self.config.data_dir)
+            && self.ready_group(&app).is_none()
+        {
+            return Ok(Applied {
+                index: 0,
+                status: Status::AppError,
+                result: Value::Null,
+                error: Value::String(crate::app::WASMER_GONE.into()),
+                events: Vec::new(),
+                conflict: false,
+            });
+        }
         let g = self
             .app_group(app.group)
             .filter(|g| has_copy(g))
@@ -6874,10 +6899,11 @@ impl Node {
         g: &Group<AppMachine>,
         req: &ViewRequest,
     ) -> Result<ViewAnswer, ApiError> {
-        if g.read_local(|m, _| m.state.executor()) == Some(Kind::Component) {
-            return self.view_local_component(g, req).await;
+        match g.read_local(|m, _| m.state.executor()) {
+            Some(Kind::Component) => self.view_local_component(g, req).await,
+            Some(Kind::Wasmer) => Err(ApiError::unsupported_engine()),
+            None => Err(ApiError::unavailable(NOT_STARTED)),
         }
-        Err(ApiError::unsupported_engine())
     }
 
     /// Run a read-only method. Its writes, if any, are discarded. A view that answers a stream
@@ -6934,6 +6960,10 @@ impl Node {
                 break;
             }
             if passed_on && self.ready_group(&app).is_none() {
+                #[cfg(feature = "testing")]
+                if crate::testing::empty_copies_answer_as_earlier(&self.config.data_dir) {
+                    return Err(ApiError::unsupported_engine());
+                }
                 return Err(ApiError::unavailable("app not hosted here"));
             }
             match self.view_once(req, &mut tried).await {

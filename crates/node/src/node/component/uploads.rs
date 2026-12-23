@@ -319,11 +319,12 @@ impl Node {
         let deadline = Instant::now() + self.upload_op_wait();
         let mut last = ApiError::unavailable("no replica of the app answered");
         let mut leader: Option<String> = None;
+        let mut tried = Vec::new();
         while Instant::now() < deadline {
             let done = if let Some(addr) = leader.take() {
                 self.forward_upload_op(&addr, &app.app_id, account, &op)
                     .await
-            } else if let Some(g) = self.replica_group(app) {
+            } else if let Some(g) = self.ready_group(app) {
                 match self.upload_op_local(&g, app, account, &op).await {
                     Err(Upload::Elsewhere(Some(addr))) => {
                         leader = Some(addr);
@@ -335,7 +336,7 @@ impl Node {
                     Ok(v) => return Ok(v),
                     Err(Upload::Refused(e)) => return Err(e),
                 }
-            } else if let Some(addr) = self.other_replica(app) {
+            } else if let Some(addr) = self.next_replica(app, &mut tried) {
                 self.forward_upload_op(&addr, &app.app_id, account, &op)
                     .await
             } else {

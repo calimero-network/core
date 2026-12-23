@@ -111,10 +111,10 @@ fn refusal(refused: &Refused) -> ApiError {
     }
 }
 
-/// The node to ask: the app's leader as this node's replica knows it, or with no replica
+/// The node to ask: the app's leader as this node's replica knows it, or with no copy
 /// here, another replica, which asks its leader. This node leading: no such action.
 fn action_node(node: &Node, app: &AppRecord) -> Result<String, ApiError> {
-    let Some(g) = node.replica_group(app) else {
+    let Some(g) = node.ready_group(app) else {
         return node
             .other_replica(app)
             .ok_or_else(|| ApiError::unavailable("no replica known"));
