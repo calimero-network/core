@@ -139,6 +139,8 @@ pub(super) struct Stored {
     pub segments: Vec<String>,
     /// Plaintext bytes charged for them.
     pub charged: u64,
+    /// The call units the entry adds to the app's usage book.
+    pub call_units: u64,
     /// The segments are a compute run's outputs, which another leader may have registered: deleted
     /// only once the blob records are known ([`Node::delete_unmarked_outputs`]).
     pub outputs: bool,

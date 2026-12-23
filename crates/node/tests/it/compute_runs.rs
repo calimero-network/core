@@ -422,8 +422,10 @@ async fn a_run_ends_with_its_output_usage_and_one_result() {
         });
     }
     let cut = || nodes().map(|n| n.attempts()[1]).sum::<u64>();
+    common::egress::activate(&rig.c).await;
     let plain = input();
     let file = rig.upload(&plain).await;
+    let (units, _) = common::call_units(&rig.c, &rig.alice, &rig.app).await;
     let before = cut();
     let run = rig.begin("startDigest", json!({ "inputs": [file] })).await;
 
@@ -431,6 +433,15 @@ async fn a_run_ends_with_its_output_usage_and_one_result() {
     assert_eq!(outcome["status"], "done", "{outcome}");
     assert_eq!(outcome["attempt"], 1);
     assert_eq!(cut() - before, 2, "the call that starts it and its result");
+    // A unit each for the same two: the attempts cut count for none.
+    crate::harness::poll::eventually(WAIT, "the result method's call units", || async {
+        let (book, kinds) = common::call_units(&rig.c, &rig.alice, &rig.app).await;
+        let counted = kinds.get("followup") == Some(&1);
+        (book == units + 2 && counted)
+            .then_some(())
+            .ok_or((units, book, kinds))
+    })
+    .await;
     let seed = *noise_seed(&rig.leader().app_file_key(&rig.app), &run);
     let expected = sha256_hex(&expected_output(&plain, seed));
     assert_eq!(outcome["sha256"], json!(expected));

@@ -917,14 +917,19 @@ impl AppMachine {
         }
         self.write_step_proof(&record, entry);
         self.end_job_run(tx, &record, entry);
-        self.apply_component_outcome(
+        let applied = self.apply_component_outcome(
             tx,
             index,
             entry.base_index,
             entry.ts_ms,
             &entry.result,
             (super::jobs::Acting::RESULT_METHOD, None, &[], taint),
-        )
+        );
+        if !applied.conflict {
+            let book = &mut self.state.component.head.usage;
+            book.note_units(entry.ts_ms, entry.result.usage.call_units);
+        }
+        applied
     }
 
     /// What a run's result method sees of the app's blobs: the current records plus the sealed

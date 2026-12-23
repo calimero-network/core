@@ -677,6 +677,69 @@ class Usage(DeepCase):
         subset(una.result(s["app"], "len"), 10, "the metered app")
 
 
+CALL_UNITS = "1.0.4"  # the cluster version that brings `Feature::CallUnits`
+
+
+@case
+class CallUnits(DeepCase):
+    name = "call-units"
+    since = "1.0.0-rc.42"
+    area = "Metering"
+    seeds = "an app with writes, whose usage book a release without call units keeps"
+    verifies = ("the book holds no `callUnits` while a node of a release without them is in the cluster; once the "
+                "cluster version brings `callUnits`, a small write adds one and a 20 KB write several, the same "
+                "through every node, and the runs counted before stay")
+
+    def populate(self, w):
+        umi = person(w, "umi")
+        s = {"app": umi.deploy(kv_wasm(w), "call-units")}
+        for i in range(3):
+            umi.call(s["app"], "set", {"key": f"k{i}", "value": "v"})
+        s["runs"], s["units"] = self.total(umi, s, w.members()[0])
+        return s
+
+    def total(self, umi, s, node):
+        book = umi.http("GET", f"apps/{s['app']}/usage", node=node)
+        days = [*book["days"], book["today"]]
+        return tuple(sum(int(d.get(f, "0")) for d in days) for f in ("runs", "callUnits"))
+
+    def on_every_node(self, w, s):
+        totals = {n: self.total(person(w, "umi"), s, n) for n in w.members()}
+        check(len(set(totals.values())) == 1, f"every node answers the same runs and call units: {totals}")
+        return next(iter(totals.values()))
+
+    def counted(self, w):
+        version = ops(w, "GET", "ops/placement")["clusterVersion"] or "0.0.0"
+        return release_key(version) >= release_key(CALL_UNITS)
+
+    def check(self, w, s):
+        runs, units = self.on_every_node(w, s)
+        check(runs >= s["runs"], f"runs shrank: {runs} < {s['runs']}")
+        check(units >= s["units"], f"call units shrank: {units} < {s['units']}")
+
+    def during_mix(self, w, s):
+        person(w, "umi").call(s["app"], "set", {"key": "mixed", "value": "v"})
+        runs, units = self.on_every_node(w, s)
+        check(runs > s["runs"], f"the write is a run: {runs} after {s['runs']}")
+        if not self.counted(w):
+            eq(units, 0, "call units while an old node is in the cluster")
+        s["runs"], s["units"] = runs, units
+
+    def exercise(self, w, s):
+        until("the cluster version brings callUnits", lambda: check(self.counted(w), "not yet"), timeout=120)
+        umi = person(w, "umi")
+        self.check(w, s)
+        before = self.on_every_node(w, s)
+        umi.call(s["app"], "set", {"key": "small", "value": "v"})
+        small = self.on_every_node(w, s)
+        eq(small, (before[0] + 1, before[1] + 1), "runs and call units after a small write")
+        umi.call(s["app"], "put", {"key": "large", "value": "v" * 20_000})
+        runs, units = self.on_every_node(w, s)
+        eq(runs, small[0] + 1, "runs after a large write")
+        check(units >= small[1] + 5, f"a 20 KB write is at least 5 units: {units - small[1]}")
+        s["runs"], s["units"] = runs, units
+
+
 # What no case in this file seeds yet, and why (the matrix lists it as not covered).
 
 @case

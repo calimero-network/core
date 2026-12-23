@@ -1960,6 +1960,46 @@ fn a_result_method_that_stores_an_output_keeps_it_past_the_idle_time() {
 }
 
 #[test]
+fn a_result_methods_call_units_are_in_the_book_and_nothing_else_of_it_is() {
+    let mut w = World::new();
+    let book = |w: &World| w.r.machine.state.component.head.usage.on(0);
+    let ends = |w: &mut World, run: &str, units: u64| {
+        w.start(run);
+        let _a = w.assign(run, &job_key(1));
+        let mut entry = w.done(run, &job_key(1));
+        entry.result.usage.fuel = 9;
+        entry.result.usage.call_units = units;
+        entry
+    };
+    let entry = ends(&mut w, "r1", 0);
+    let before = book(&w);
+    assert!(!w.finish(entry).conflict);
+    assert_eq!(book(&w), before, "an entry that carries none adds nothing");
+
+    let mut stale = ends(&mut w, "r2", 3);
+    let before = book(&w);
+    let entry = stale.clone();
+    stale.base_index -= 1;
+    assert!(w.finish(stale).conflict);
+    assert_eq!(book(&w), before, "a conflict adds nothing");
+    let mut entry = entry;
+    entry.base_index = w.r.machine.state.last_index;
+    assert!(!w.finish(entry).conflict);
+    let mut expected = before;
+    expected.call_units += 3;
+    assert_eq!(book(&w), expected);
+
+    let mut refused = ends(&mut w, "r3", 3);
+    let before = book(&w);
+    refused.result.joins = vec![JoinMark {
+        id: fid(9),
+        parts: vec![fid(8)],
+    }];
+    assert!(w.finish(refused).conflict, "a join without its file");
+    assert_eq!(book(&w), before, "nor does a result thrown away");
+}
+
+#[test]
 fn an_output_the_result_method_does_not_store_is_forgotten_and_its_quota_released() {
     let mut w = World::new();
     w.start("r1");

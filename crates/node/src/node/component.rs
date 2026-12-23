@@ -1700,9 +1700,14 @@ impl Node {
         }
         let charged = new_file_bytes(&cmd)
             .ok_or_else(|| ApiError::internal("the sizes of the new files overflow"))?;
+        let call_units = stored_outcome(&cmd).map_or(0, |o| o.usage.call_units);
         if replaced && charged == 0 {
             self.forget_local(blobs);
-            return Ok((bytes, Stored::default()));
+            let stored = Stored {
+                call_units,
+                ..Stored::default()
+            };
+            return Ok((bytes, stored));
         }
         let kept;
         let blobs = if replaced {
@@ -1737,6 +1742,7 @@ impl Node {
             .collect();
         let stored = Stored {
             charged,
+            call_units,
             _pin: Some(self.pin_segments(&[segments.clone(), body].concat())),
             ..stored_of_blobs(blobs)
         };
@@ -1907,13 +1913,17 @@ impl Node {
                                     from: Vec::new(),
                                 },
                             };
-                            let outcome = ran.outcome;
+                            let mut outcome = ran.outcome;
                             if outcome.is_retryable() {
                                 // A retryable run is not logged: reconcile runs init again.
                                 timed_out = true;
                                 return Staged::Done(Proposal::Reply(Vec::new()));
                             }
                             timed_out = false;
+                            // A component the engine refused never ran.
+                            if prepared.is_ok() {
+                                self.price(&mut outcome.usage);
+                            }
                             let cmd = ComponentCmd::Init {
                                 bundle: bundle.clone(),
                                 compute_bundle: compute_bundle.clone(),
@@ -1980,6 +1990,7 @@ impl Node {
         }
         let a: Applied =
             serde_json::from_slice(&p.output).map_err(|e| ApiError::internal(&e.to_string()))?;
+        let call_units = persisted.call_units;
         if recorded_nothing(&a) {
             self.discard(&app.app_id, persisted);
         }
@@ -1987,6 +1998,8 @@ impl Node {
         self.count_conflict(&a);
         if prepared.is_ok() && !a.conflict {
             self.usage.called(&meter, RunKind::Mutation);
+            self.usage
+                .add_call_units(&meter, RunKind::Mutation, call_units);
         }
         Ok(a)
     }
@@ -2240,7 +2253,7 @@ impl Node {
                                 attempt: false,
                             },
                         );
-                        let outcome = ran.outcome;
+                        let mut outcome = ran.outcome;
                         if outcome.is_retryable() {
                             debug!(app = %app_id, timer, slot, "tick hit its wall clock or the node was unavailable; proposed again");
                             if outcome.timed_out() {
@@ -2248,6 +2261,7 @@ impl Node {
                             }
                             return Staged::Done(Proposal::Reply(Vec::new()));
                         }
+                        self.price(&mut outcome.usage);
                         let cmd = ComponentCmd::Tick(Box::new(TickEntry {
                             timer: timer.to_owned(),
                             scheduled_ms: slot,
@@ -2300,7 +2314,8 @@ impl Node {
         // again; what each run that timed out used is logged on its own, whatever the proposal
         // came to.
         for usage in timed_out {
-            self.log_unlogged_run(g, app_id, usage).await;
+            self.log_unlogged_run(g, &meter, RunKind::FollowUp, usage)
+                .await;
         }
         let p = proposed
             .inspect_err(|e| self.discard_failed(app_id, std::mem::take(&mut persisted), e))?;
@@ -2308,6 +2323,10 @@ impl Node {
             self.usage.called(&meter, RunKind::FollowUp);
             let applied: Applied = serde_json::from_slice(&p.output)
                 .map_err(|e| WriteError::Unavailable(e.to_string()))?;
+            if !applied.conflict {
+                self.usage
+                    .add_call_units(&meter, RunKind::FollowUp, persisted.call_units);
+            }
             if recorded_nothing(&applied) {
                 self.discard(app_id, persisted);
             }
@@ -2674,6 +2693,7 @@ impl Node {
                             &read_only_refusal(applied),
                         )));
                     }
+                    self.price(&mut outcome.usage);
                     let body = (req.body.clone())
                         .filter(|_| outcome.status == Status::Ok && !starts_action)
                         .map(|b| CallBody {
@@ -2859,7 +2879,8 @@ impl Node {
             .propose_pipelined(&mut build, crate::node::app_write_deadline())
             .await;
         for usage in timed_out {
-            self.log_unlogged_run(g, &req.app_id, usage).await;
+            self.log_unlogged_run(g, &meter, RunKind::Mutation, usage)
+                .await;
         }
         let p = proposed
             .inspect_err(|e| self.discard_failed(&req.app_id, std::mem::take(&mut persisted), e))?;
@@ -2883,6 +2904,10 @@ impl Node {
             let _prev = self
                 .conflicts
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        if p.appended && !a.conflict {
+            self.usage
+                .add_call_units(&meter, RunKind::Mutation, persisted.call_units);
         }
         if p.appended && recorded_nothing(&a) {
             self.discard(&req.app_id, persisted);
@@ -3630,6 +3655,8 @@ impl Node {
         crate::metrics::wasm_run(InvocationKind::View, run.wall);
         if !out.is_retryable() {
             self.usage.called(&meter, RunKind::View);
+            let units = crate::usage::read_units(out.usage.fuel);
+            self.usage.add_call_units(&meter, RunKind::View, units);
         }
         Ok(ViewRun {
             answer: ViewAnswer {
@@ -3805,7 +3832,10 @@ impl Node {
                     .await;
                 // An attempt the node could not serve (`Unavailable`) is the node's shortfall: it
                 // is retried like a timeout, but neither charged nor counted.
-                let used = (!out.is_retryable() || out.timed_out()).then_some(out.usage);
+                let mut used = (!out.is_retryable() || out.timed_out()).then_some(out.usage);
+                if let Some(used) = &mut used {
+                    self.price(used);
+                }
                 let (failed, retry) = attempt_end(&out, record.attempts, wall_secs);
                 (failed, retry, used)
             }
@@ -3839,9 +3869,11 @@ impl Node {
                 && serde_json::from_slice::<Applied>(&p.output)
                     .is_ok_and(|a| a.status == Status::Ok)
         });
-        if stood && used.is_some() {
+        if let (true, Some(used)) = (stood, used) {
+            let meter = self.meter(&app_id, &prepared.hash);
+            self.usage.called(&meter, RunKind::Action);
             self.usage
-                .called(&self.meter(&app_id, &prepared.hash), RunKind::Action);
+                .add_call_units(&meter, RunKind::Action, used.call_units);
         }
         if stood && retry {
             self.action_streams.pause(&app_id, &id);
@@ -4660,10 +4692,17 @@ impl Node {
     /// this node ran it, so only this node logs it, once; nothing is logged for a run that
     /// used nothing, or when this node is no longer the leader
     /// (the run's CPU and memory are in this node's counters either way).
-    async fn log_unlogged_run(&self, g: &Group<AppMachine>, app_id: &str, usage: RunUsage) {
+    async fn log_unlogged_run(
+        &self,
+        g: &Group<AppMachine>,
+        meter: &Meter,
+        kind: RunKind,
+        mut usage: RunUsage,
+    ) {
         if usage == RunUsage::default() {
             return;
         }
+        self.price(&mut usage);
         let logged = g
             .propose_led(
                 |m, _, _| {
@@ -4675,8 +4714,18 @@ impl Node {
                 crate::node::app_write_deadline(),
             )
             .await;
-        if let Err(e) = logged {
-            debug!(app = %app_id, error = %e, "a timed-out run's usage was not logged");
+        match logged {
+            Ok(_) => self.usage.add_call_units(meter, kind, usage.call_units),
+            Err(e) => {
+                debug!(app = %meter.app, error = %e, "a timed-out run's usage was not logged");
+            }
+        }
+    }
+
+    /// Puts a run's call units on what its entry carries, once every replica counts them.
+    fn price(&self, usage: &mut RunUsage) {
+        if self.feature_logged(Feature::CallUnits) {
+            usage.call_units = crate::usage::write_units(usage.fuel, usage.bytes_written);
         }
     }
 
