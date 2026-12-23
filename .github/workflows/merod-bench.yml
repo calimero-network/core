@@ -8,7 +8,7 @@ permissions:
 
 on:
   push:
-    branches: ["test/bench-two-entries"]
+    branches: ["test/bench-two-entries-fix"]
 
 jobs:
   build:
@@ -37,8 +37,35 @@ jobs:
           path: ${{ runner.temp }}/bin/
           retention-days: 7
 
+  merod:
+    name: Build merod with the change
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: b42297a1afe5a031be2d9ebe36cfd393e6d848f8
+      - uses: ./.github/actions/setup-rust-ci
+        with:
+          shared-key: bench
+          save-if: false
+          rust-cache: false
+          targets: wasm32-wasip2
+      - name: Build it
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/bin"
+          CARGO_PROFILE_RELEASE_STRIP=none cargo build --release -p merod
+          cp target/release/merod "$RUNNER_TEMP/bin/merod-passes"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: merod-two-entries-bin-passes
+          path: ${{ runner.temp }}/bin/
+          retention-days: 7
+
   measure:
-    needs: build
+    needs: [build, merod]
     name: merod machine ${{ matrix.machine }}, ${{ matrix.order }}
     runs-on: ubuntu-24.04
     timeout-minutes: 300
@@ -46,8 +73,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { machine: 1, order: after }
-          - { machine: 2, order: after }
+          - { machine: 1, order: after passes }
+          - { machine: 2, order: passes after }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -61,6 +88,10 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: merod-two-entries-bin-bench
+          path: ${{ runner.temp }}/bin
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: merod-two-entries-bin-passes
           path: ${{ runner.temp }}/bin
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
