@@ -18,8 +18,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { cases: stall-rc47, part: "1", ref: test/bench-src-stall-rc47 }
-          - { cases: stall-rc47, part: "2", ref: test/bench-src-stall-rc47 }
+          - { cases: removed-leader, part: "1", ref: test/bench-src-removed-leader }
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -40,8 +39,8 @@ jobs:
           set -euo pipefail
           git worktree add --detach "$RUNNER_TEMP/tree" "origin/${{ matrix.ref }}"
           cd "$RUNNER_TEMP/tree"
-          command -v gdb || { sudo apt-get update -q; sudo apt-get install -yq gdb; }
-          python3 "$GITHUB_WORKSPACE/.github/inline-writes-bench/stall.py" 80 4 | tee -a "$GITHUB_STEP_SUMMARY"
+          cargo test -p calimero-node --test it --no-run
+          for i in 1 2 3; do cargo test -q -p calimero-node --test it -- --nocapture --test-threads 1 lost_answers_to || true; done | tee -a "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
