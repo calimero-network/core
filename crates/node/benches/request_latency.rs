@@ -250,6 +250,17 @@ async fn main() {
         leader + 1,
         follower + 1
     );
+    if args.iter().any(|a| a == "--me-only") {
+        let me = |_: usize| async { on_leader.auth().me().await.is_ok() };
+        // The case of the full bench, then ten times the calls: a p99 of 300 is its 3 slowest.
+        let first = timed("me (leader)", n, me).await;
+        let more = timed("me (leader), 10 times the calls", n * 10, me).await;
+        let report = json!({ "sysReadLeaseMs": lease.as_millis() as u64, "rows": [first, more] });
+        if let Some(out) = arg("--out") {
+            std::fs::write(&out, serde_json::to_vec_pretty(&report).unwrap()).unwrap();
+        }
+        std::process::exit(0);
+    }
     if args.iter().any(|a| a == "--follower-load") {
         let secs = Duration::from_secs(arg("--secs").map_or(15, |s| s.parse().unwrap()));
         let beside: usize = arg("--beside").map_or(1500, |s| s.parse().unwrap());

@@ -7,12 +7,12 @@ The rules, the same for every comparison and never changed after a result was se
 
 - A machine is discarded when CPU steal averages over 2 % across its measured runs, or over 5 %
   in two or more of them. Fewer than two machines left: inconclusive.
-- Judged: every calls/s and every p99. A figure is worse on a machine when its median over the 5
+- Judged: every calls/s and every p99. A figure is worse on a machine when its median over its
   runs is more than 3 % lower (calls/s) or at least 10 % higher (p99), and better when it is at
-  least 5 % higher or 10 % lower, each with at least 4 of the 5 pairs that way.
+  least 5 % higher or 10 % lower, each with at least 4 in 5 pairs that way.
 - WORSE: worse on at least two machines, or more request errors or crashes on the change than on
   the base on any kept machine. Find the cause before a merge.
-- OPEN: worse on one machine only. Report it with its five pairs.
+- OPEN: worse on one machine only. Report it with its pairs.
 - GAIN: better on at least two machines. No line at all: no clear change.
 """
 
@@ -21,7 +21,8 @@ import statistics
 import sys
 from pathlib import Path
 
-PAIRS = range(1, 6)
+PAIRS = range(1, 26)  # 25 for this comparison: one short, noisy case
+MOST = 0.8 * len(PAIRS)
 SIDES = ("base", "pr")
 
 
@@ -63,8 +64,8 @@ def measures(report):
 
 def change_of(name, row):
     """-1 when `name` is worse, 1 when better, else 0."""
-    up = sum(p > 0 for p in row["pairs"]) >= 4
-    down = sum(p < 0 for p in row["pairs"]) >= 4
+    up = sum(p > 0 for p in row["pairs"]) >= MOST
+    down = sum(p < 0 for p in row["pairs"]) >= MOST
     if name.endswith("calls/s"):
         return -1 if row["change"] < -3 and down else 1 if row["change"] >= 5 and up else 0
     if name.endswith("p99 ms"):
@@ -106,7 +107,7 @@ def machine(d):
           f"Idle {statistics.mean(c[1] for c in cpu):.1f} % in the busiest 25 s of a run. "
           f"Errors: base {errors['base']}, change {errors['pr']}. "
           f"Crashes: base {crashes['base']}, change {crashes['pr']}.\n")
-    print("| figure | base (median) | change (median) | difference | the 5 pairs, base to change | |")
+    print("| figure | base (median) | change (median) | difference | the pairs, base to change | |")
     print("|---|---|---|---|---|---|")
     for name, r in rows.items():
         pairs = ", ".join(f"{b:.2f} to {p:.2f}" for b, p in zip(r["base"], r["pr"]))
