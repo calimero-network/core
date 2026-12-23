@@ -12,22 +12,22 @@ use std::time::{Duration, Instant};
 
 use calimero_log::{
     testing, BoxFuture, Config, Engine, Group, GroupId, Machine, NodeId, RpcRequest, RpcResponse,
-    StateTx, Transport, MAX_ENTRY_BYTES,
+    StateTx, Transport, MAX_APPEND_TIME, MAX_ENTRY_BYTES,
 };
 
 const KEY: [u8; 32] = [9; 32];
+const SLOW_DISK: Duration = Duration::from_secs(12); // about 5 s when every small entry goes at once
 const BUDGET: usize = 24 * 1024 * 1024; // two full appends as a node counts them, twice their JSON
-const STOP_WAIT: Duration = Duration::from_secs(10); // a node's own, for its store to close
 
-/// Keeps the numbers of the small commands it applied.
+/// Keeps the numbers its commands start with.
 struct Sink(Arc<Mutex<Vec<u16>>>);
 
 impl Machine for Sink {
     const IN_MEMORY: bool = true;
 
     fn apply(&mut self, _index: u64, command: &[u8], _state: &mut StateTx<'_>) -> Vec<u8> {
-        if let Ok(number) = command.try_into() {
-            self.0.lock().unwrap().push(u16::from_be_bytes(number));
+        if let Some(number) = command.first_chunk() {
+            self.0.lock().unwrap().push(u16::from_be_bytes(*number));
         }
         Vec::new()
     }
@@ -60,18 +60,18 @@ struct Net {
     /// The most entries an append may carry for its answer to come back; 0: any number.
     takes: AtomicUsize,
     answers: Mutex<Vec<Answer>>,
-    /// Bytes of requests each node holds; past [`BUDGET`] it refuses and counts it.
-    holds: Mutex<HashMap<NodeId, usize>>,
+    /// Bytes of requests a node (second) holds of another; past [`BUDGET`] it refuses.
+    holds: Mutex<HashMap<(NodeId, NodeId), usize>>,
     refused: AtomicUsize,
-    /// Appends a silent node holds open.
-    unanswered: AtomicUsize,
+    /// How many appends of each node a silent node has taken.
+    unanswered: Mutex<HashMap<NodeId, usize>>,
     /// Bytes a second each link carries; `None`: as fast as asked.
     rate: Option<f64>,
 }
 
 struct Wire(Arc<Net>, NodeId);
 
-struct Held(Arc<Net>, NodeId, usize);
+struct Held(Arc<Net>, (NodeId, NodeId), usize);
 
 impl Drop for Held {
     fn drop(&mut self) {
@@ -80,15 +80,15 @@ impl Drop for Held {
 }
 
 impl Net {
-    fn hold(self: &Arc<Self>, target: NodeId, bytes: usize) -> Result<Held, String> {
+    fn hold(self: &Arc<Self>, link: (NodeId, NodeId), bytes: usize) -> Result<Held, String> {
         let mut holds = self.holds.lock().unwrap();
-        let held = holds.entry(target).or_default();
+        let held = holds.entry(link).or_default();
         if *held + bytes > BUDGET {
             let _count = self.refused.fetch_add(1, Ordering::SeqCst);
             return Err("busy".into());
         }
         *held += bytes;
-        Ok(Held(Arc::clone(self), target, bytes))
+        Ok(Held(Arc::clone(self), link, bytes))
     }
 }
 
@@ -113,11 +113,11 @@ impl Transport for Wire {
             let takes = net.takes.load(Ordering::SeqCst);
             let silent = net.silent.lock().unwrap().contains(&target);
             if entries > 0 && silent {
-                let _open = net.unanswered.fetch_add(1, Ordering::SeqCst);
+                *net.unanswered.lock().unwrap().entry(me).or_default() += 1;
                 std::future::pending::<()>().await;
             }
             let sent = serde_json::to_vec(&request).unwrap().len();
-            let _held = net.hold(target, 2 * sent)?;
+            let _held = net.hold((me, target), 2 * sent)?;
             if let Some(rate) = net.rate {
                 tokio::time::sleep(Duration::from_secs_f64(sent as f64 / rate)).await;
             }
@@ -146,7 +146,7 @@ struct Cluster {
     net: Arc<Net>,
     groups: Replicas,
     applied: HashMap<NodeId, Arc<Mutex<Vec<u16>>>>,
-    _dirs: Vec<tempfile::TempDir>,
+    dirs: Vec<tempfile::TempDir>,
 }
 
 /// Three nodes with a node's own timings, and no snapshot to catch a follower up instead.
@@ -176,7 +176,7 @@ async fn cluster(rate: Option<f64>) -> Cluster {
         net,
         groups,
         applied,
-        _dirs: dirs,
+        dirs,
     }
 }
 
@@ -260,7 +260,8 @@ async fn a_backlog_arrives_in_order_in_shorter_appends() {
     let lead = leader(&c.groups).await.node_id();
     let away = (1..=3).find(|id| *id != lead).unwrap();
     assert!(c.net.down.lock().unwrap().insert(away));
-    let writes = (0_u16..320).map(|n| write(&c.groups, n.to_be_bytes().to_vec()));
+    let command = |n: u16| [&n.to_be_bytes()[..], &[7; 8192]].concat();
+    let writes = (0..320).map(|n| write(&c.groups, command(n)));
     let written = futures_util::future::join_all(writes).await;
     let last = written.into_iter().max().unwrap();
     c.net.takes.store(40, Ordering::SeqCst);
@@ -283,6 +284,41 @@ async fn a_backlog_arrives_in_order_in_shorter_appends() {
         to_away.iter().all(|a| a.matching == a.last_sent),
         "{to_away:?}"
     );
+}
+
+/// Its syncs take longer than a small append's time, in eight groups one after the other.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_follower_on_a_slow_disk_catches_up_with_small_writes() {
+    let c = cluster(None).await;
+    let behind = backlogs(&c, 8).await;
+    assert!(c.net.down.lock().unwrap().remove(&3));
+    for (groups, last) in &behind {
+        assert!(groups[&3].wait_applied(*last, SLOW_DISK).await);
+    }
+    for group in 2..10 {
+        testing::slow_synced_writes(c.dirs[2].path(), group, Duration::from_millis(250));
+    }
+    let from = Instant::now();
+    let mut last = Vec::new();
+    for (groups, _) in &behind {
+        let mut index = 0;
+        for _ in 0..20 {
+            index = write(groups, vec![7; 100]).await;
+        }
+        last.push(index);
+    }
+    for ((groups, _), last) in behind.iter().zip(last) {
+        let lead = leader(groups).await;
+        let synced = || {
+            let by_node = lead.metrics().replication?;
+            by_node.get(&3)?.as_ref().map(|id| id.index)
+        };
+        while synced() < Some(last) {
+            assert!(from.elapsed() < SLOW_DISK, "at {:?}", synced());
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+    println!("caught up after {:?}", from.elapsed());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -319,32 +355,41 @@ async fn many_groups_catch_one_follower_up_and_small_writes_reach_it_meanwhile()
     assert_eq!(c.net.refused.load(Ordering::SeqCst), 0);
 }
 
-/// Until `n` appends wait at a silent node.
-async fn open_appends(c: &Cluster, n: usize) {
+/// Until a silent node has taken `n` appends of `from`.
+async fn open_appends(c: &Cluster, from: NodeId, n: usize) {
     let deadline = Instant::now() + Duration::from_secs(10);
-    while c.net.unanswered.load(Ordering::SeqCst) < n {
+    let open = || c.net.unanswered.lock().unwrap().get(&from).copied();
+    while open().unwrap_or(0) < n {
         assert!(Instant::now() < deadline, "no open append");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
 
-/// More appends than may be open at once: one waiting for its turn must not outlast the stop.
+/// Eight groups or more wait at one node, where two appends may be open: the store closes with
+/// those two, not after four turns.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_node_that_stops_closes_its_store_while_appends_are_open() {
     let c = cluster(None).await;
-    let behind = backlogs(&c, 12).await;
+    let behind = backlogs(&c, 16).await;
+    let leads = |id: &NodeId| {
+        let led = |(groups, _): &&(Replicas, u64)| groups[id].status().is_leader;
+        behind.iter().filter(led).count()
+    };
+    let busiest = (1..=2).max_by_key(leads).unwrap();
     assert!(c.net.silent.lock().unwrap().insert(3));
     assert!(c.net.down.lock().unwrap().remove(&3));
-    open_appends(&c, 2).await;
-    let engine = c.net.engines.write().unwrap().remove(&1).unwrap();
+    open_appends(&c, busiest, 2).await;
+    tokio::time::sleep(Duration::from_millis(600)).await; // past openraft's wait after an error
+    let engine = c.net.engines.write().unwrap().remove(&busiest).unwrap();
     let store = engine.store_watch();
+    let from = Instant::now();
     engine.shutdown().await;
     drop((engine, behind, c));
-    let from = Instant::now();
     while store.is_open() {
-        assert!(from.elapsed() < STOP_WAIT, "the store is still open");
+        assert!(from.elapsed() < MAX_APPEND_TIME, "the store is still open");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+    println!("closed after {:?}", from.elapsed());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -354,7 +399,7 @@ async fn the_log_is_cut_while_an_append_is_open_and_the_follower_catches_up() {
     let silent = (1..=3).find(|id| *id != lead.node_id()).unwrap();
     assert!(c.net.silent.lock().unwrap().insert(silent));
     let last = write_large(&c.groups, 4).await;
-    open_appends(&c, 1).await;
+    open_appends(&c, lead.node_id(), 1).await;
     let wait = Duration::from_secs(15);
     lead.snapshot_through(last, wait).await.unwrap();
     lead.purge_log_through(last, wait).await.unwrap();

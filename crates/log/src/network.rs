@@ -177,7 +177,7 @@ const MAX_APPEND_HALVINGS: u32 = 8; // one entry is left of openraft's 300
 /// The most command bytes all groups' appends to one peer hold open. A peer keeps every node's
 /// requests in one budget, and refuses heartbeats too once it is full.
 pub const MAX_OPEN_APPEND_BYTES: usize = 8 * 1024 * 1024;
-const SMALL_APPEND_BYTES: usize = 64 * 1024; // an append up to this waits for no other group's
+const SMALL_APPEND_BYTES: usize = 64 * 1024; // up to this, not shortened and never waiting for room
 
 type Waiter = oneshot::Sender<Result<RpcResponse, String>>;
 type Queued = (GroupId, AppendEntriesRequest<TypeConfig>, Waiter);
@@ -420,8 +420,9 @@ pub struct Network {
 /// One group's RPCs to one peer. Each RPC is given the time openraft names for it
 /// (`RPCOption::hard_ttl`: one heartbeat interval for an append, `install_snapshot_timeout`
 /// for each piece of a snapshot), as openraft 0.9 gave them itself, and an append with
-/// entries more by their size. After a timeout an append has half the entries and twice that
-/// time, and an answer takes one such step back; a vote is timed by openraft's core.
+/// entries more by their size. After a timeout an append has half the entries ([`shortened`])
+/// and twice that time, and an answer takes one such step back; a vote is timed by openraft's
+/// core.
 pub struct Connection {
     node: NodeId,
     group: GroupId,
@@ -600,6 +601,17 @@ fn command_bytes(entries: &[Entry]) -> usize {
     bytes.sum()
 }
 
+/// How many of `entries` go after `steps` timeouts in a row. Small entries stay together: they
+/// time out on a slow disk, not on their size, and one a round would never catch it up.
+fn shortened(entries: &[Entry], steps: u32) -> usize {
+    let mut bytes = 0;
+    let small = entries.iter().take_while(|e| {
+        bytes += command_bytes(std::slice::from_ref(e));
+        bytes <= SMALL_APPEND_BYTES
+    });
+    (entries.len() >> steps).max(small.count()).max(1)
+}
+
 /// The time an append of `bytes` of commands has: a heartbeat interval, and more by their size.
 fn time_for(heartbeat: Duration, bytes: usize, steps: u32) -> Duration {
     let sized = Duration::from_micros(bytes as u64 / APPEND_BYTES_PER_MICRO);
@@ -642,7 +654,7 @@ impl RaftNetworkV2<TypeConfig> for Connection {
         option: RPCOption,
     ) -> Result<AppendResult<TypeConfig>, RPCError<TypeConfig>> {
         // The follower names the last entry it got, and openraft goes on right after that one.
-        let keep = (rpc.entries.len() >> self.steps).max(1);
+        let keep = shortened(&rpc.entries, self.steps);
         rpc.entries.truncate(keep);
         let bytes = command_bytes(&rpc.entries);
         let _room = self.batcher.turn(self.target, bytes).await?;
@@ -877,7 +889,7 @@ mod append_time {
             let rpc = AppendEntriesRequest {
                 vote: Vote::new(1, 1),
                 prev_log_id: None,
-                entries: (0..n).map(|_| command(10)).collect(),
+                entries: vec![command(SMALL_APPEND_BYTES); n],
                 leader_commit: None,
             };
             let option = RPCOption::new(Duration::from_millis(20));
@@ -887,7 +899,7 @@ mod append_time {
         entries
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_timeout_halves_the_next_append_and_an_answer_takes_one_step_back() {
         let conflict = Some(Ok(RpcResponse::Append(Err(StreamAppendError::Conflict(
             command(0).log_id,
@@ -906,7 +918,15 @@ mod append_time {
         assert_eq!(sent(script).await, [8, 4, 0, 2, 0, 2, 4, 8]);
     }
 
-    #[tokio::test]
+    #[test]
+    fn small_entries_are_not_shortened() {
+        let kept = |bytes: usize, n: usize| shortened(&vec![command(bytes); n], 8);
+        assert_eq!(kept(100, 300), 300);
+        assert_eq!(kept(1024, 300), 64);
+        assert_eq!(kept(SMALL_APPEND_BYTES + 1, 300), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn after_many_timeouts_eight_answers_bring_the_full_append_back() {
         let timeouts = (0..10).map(|_| (256, None));
         let answers = (0..9).map(|_| (256, taken()));

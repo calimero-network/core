@@ -311,8 +311,9 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
 - One append carries at most `MAX_APPEND_BYTES` (4 MiB) of the log, and at least one entry
   (`limited_get_log_entries`), and has one heartbeat interval plus its commands' bytes at
   2 MB/s (about 2.7 MB/s on the wire) to be answered (`network::time_for`), `MAX_APPEND_TIME`
-  (6.5 s) at most. After a timeout the next append has half the entries, down to one, and
-  twice the size-based time, up to 16 times; an answer, a conflict or higher vote included,
+  (6.5 s) at most. After a timeout the next append has half the entries, down to one but not
+  below 64 KiB of small ones (`network::shortened`: those time out on a slow disk, not on
+  their size, and one a round would not catch it up), and twice the size-based time, up to 16 times; an answer, a conflict or higher vote included,
   takes one such step back, and a refusal or an append without entries changes nothing. So
   after each answer the leader tries one step longer: with a backlog on a link that needs
   shorter appends about every second append times out, and a fast link is back at full size
