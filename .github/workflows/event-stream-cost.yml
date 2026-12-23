@@ -6,7 +6,7 @@ permissions:
 
 on:
   push:
-    branches: ["test/bench-event-stream-cost"]
+    branches: ["test/bench-event-stream-cost-2"]
 
 jobs:
   measure:
