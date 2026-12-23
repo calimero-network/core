@@ -514,6 +514,9 @@ async fn an_empty_replica_refuses_what_a_peer_passed_on() {
     };
     let (from, to) = (m.node(m.new[0]), &m.c.urls[m.new[1]]);
     let of_app = json!({ "app": m.app });
+    // Not even while it installs its copy, which holds the app's state.
+    let g = m.node(m.new[1]).hosted_even_empty(&m.app).unwrap();
+    let _installing = g.hold_state();
     let args = json!({ "key": "k", "value": "v" });
     let call = CallRequest::new(m.app.clone(), "set".into(), args, caller.clone());
     for (path, body) in [
@@ -860,25 +863,61 @@ async fn no_pass_over_a_nodes_apps_waits_for_an_install_to_end() {
 
 /// An app moving to a node that gets no copy, on a cluster whose operator holds the recovery key.
 async fn moving_with_recovery_key() -> Moving {
-    let operator = |cfg: &mut calimero_node::Config| {
-        cfg.governance.app_upgrades = Authority::Operator;
-    };
-    let c = Cluster::start_with(4, operator).await;
+    let c = Cluster::start_with(4, operator_upgrades).await;
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
     let app = create(&alice, json!({})).await;
+    set_recovery_key(&c).await;
+    Moving::of(c, vec![alice], app, Held::Messages, one_exchanged).await
+}
+
+fn operator_upgrades(cfg: &mut calimero_node::Config) {
+    cfg.governance.app_upgrades = Authority::Operator;
+}
+
+/// The operator's recovery key, known to every node of a cluster with one app.
+async fn set_recovery_key(c: &Cluster) {
     let ops = c.client(0);
     ops.use_api_key("ops-secret").await;
     let (_secret, public) = recovery_disk::new_keypair();
     let key = hex::encode(public);
     let set = (ops.ops()).set_backup_key(&key, Some(&common::operator_sign));
     assert_eq!(wire(set.await.unwrap())["apps"], 1);
-    let m = Moving::of(c, vec![alice], app, Held::Messages, one_exchanged).await;
     poll::until(EVENTUALLY, "every node knows the key", || {
-        let known = |i: &usize| m.node(*i).sys(|s| !s.recovery.backup_keys.is_empty());
-        (0..4).all(|i| known(&i))
+        let known = |i: usize| node(c, i).sys(|s| !s.recovery.backup_keys.is_empty());
+        (0..c.nodes.len()).all(known)
     })
     .await;
-    m
+}
+
+/// Whether a recovery pass on `node` leaves a file of `app` for the operator.
+async fn recovers(node: &Node, app: &str) -> bool {
+    let _pass = node.write_recovery().await.unwrap();
+    let recovery = node.config.recovery_dir.clone().unwrap();
+    let at = recovery_disk::holder_dir(&recovery, &BackupHolder::Operator);
+    let files = recovery_disk::files_of(&at, &format!("app-{app}.")).unwrap_or_default();
+    !files.is_empty()
+}
+
+/// The leader of an app whose `init` never applied writes no recovery file of it: one without an
+/// app's state does not open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_that_never_started_gets_no_recovery_file() {
+    let c = Cluster::start_with(3, operator_upgrades).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let bundle = alice.packages().bundle_put(kv_wasm()).await.unwrap().hash;
+    for (i, url) in c.urls.iter().enumerate() {
+        calimero_node::testing::slow_prepares(url, Duration::from_secs(60));
+        node(&c, i).set_app_start_wait(Duration::from_millis(500));
+    }
+    let body = json!({ "name": "kv", "bundle": bundle });
+    let _not_started = alice.apps().create(typed(body)).await;
+    let app = node(&c, 0).sys(|s| s.apps.records.keys().next().cloned());
+    let app = app.unwrap();
+    set_recovery_key(&c).await;
+    let leader = poll::found(EVENTUALLY, "the app's leader", || c.app_leader(&app)).await;
+    let g = node(&c, leader).hosted(&app).unwrap();
+    assert!(g.read_local(|m, _| m.state.bundle.is_none()), "it started");
+    assert!(!recovers(node(&c, leader), &app).await);
 }
 
 /// A replica with an empty copy writes no backup and no recovery file of the app.
@@ -888,11 +927,7 @@ async fn an_empty_replica_backs_up_nothing_of_the_app() {
     let full = m.node(0).sys(|s| s.apps.records[&m.app].replicas[0]) as usize - 1;
     for (i, holds) in [(full, true), (m.new[0], false)] {
         let node = m.node(i);
-        let _pass = node.write_recovery().await.unwrap();
-        let recovery = node.config.recovery_dir.clone().unwrap();
-        let at = recovery_disk::holder_dir(&recovery, &BackupHolder::Operator);
-        let files = recovery_disk::files_of(&at, &format!("app-{}.", m.app)).unwrap_or_default();
-        assert_eq!(!files.is_empty(), holds, "node {i}: {files:?}");
+        assert_eq!(recovers(node, &m.app).await, holds, "node {i}");
         let report = node.backup_everything().await.unwrap();
         assert_eq!(report.backed_up.contains(&m.app), holds, "node {i}");
     }

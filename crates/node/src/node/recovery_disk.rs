@@ -230,6 +230,10 @@ impl Node {
                 if app.restore.is_some() || app.group != g.id() {
                     return Ok(());
                 }
+                // The leader of an app that never started holds nothing to recover.
+                if g.read_local(|m, _| m.state.bundle.is_none()) {
+                    return Ok(());
+                }
                 let Some(to) = recipient(&holder) else {
                     pass.without_key += 1;
                     return Ok(());
@@ -241,12 +245,6 @@ impl Node {
                 };
                 let prefix = format!("app-{app_id}.");
                 if !disk::files_of(&at, &format!("{prefix}{index:020}."))?.is_empty() {
-                    return Ok(());
-                }
-                // Reads most of the snapshot, so only once it is known to be a new one.
-                if !super::off_workers(|| {
-                    super::restore::holds_app(&self.cluster_key, g.id(), &snapshot_id, &file)
-                })? {
                     return Ok(());
                 }
                 let mut subject = self.recovery_subject(Kind::App, &holder);
