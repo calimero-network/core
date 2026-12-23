@@ -731,22 +731,24 @@ impl<M: Machine> Group<M> {
             // Being counted, which takes hours for a large state and starts over with the node.
             return Some((purged, cut::decide_uncounted(purged, covered)?));
         };
+        let applied = self.applied();
         let log = cut::Extent {
             purged,
-            applied: self.applied(),
+            applied,
+            last: m.last_log_index.unwrap_or(0).max(applied),
             bytes,
         };
-        let sent = self.reopen.batcher.oldest_sent(self.id);
+        let within = cut::reachable_within(&self.reopen.config);
+        let answers = |id: NodeId| answers_heartbeats(&m, id, within);
+        let sent = self.reopen.batcher.oldest_sent(self.id, within, answers);
         let sent = sent.map(|after| cut::Hold {
             after,
             why: "it is being sent a snapshot",
         });
         // Every reason to keep the log longer is one more of these.
-        let holds = sent.into_iter().chain(entries_needed(
-            &m,
-            self.node,
-            cut::reachable_within(&self.reopen.config),
-        ));
+        let holds = sent
+            .into_iter()
+            .chain(entries_needed(&m, self.node, within));
         let cut = cut::decide(log, state_bytes, covered, budget, holds)?;
         Some((purged, cut))
     }
@@ -2538,11 +2540,17 @@ impl<M: Machine> RpcTarget for Group<M> {
                 );
             }
         }
+        let (group, log) = (self.id, self.reopen.log.clone());
         Box::pin(async move {
             if cut.snapshot {
                 let _ = raft.trigger().snapshot().await;
             }
             if cut.through > purged {
+                let measured =
+                    store::off_workers(move || log.measure(cut.through).map_err(store::io));
+                if let Err(e) = measured.await {
+                    tracing::warn!(group, error = %e, "the entries to cut could not be measured");
+                }
                 let _ = raft.trigger().purge_log(cut.through).await;
             }
         })
@@ -3426,19 +3434,21 @@ async fn heartbeat_ticker(
     }
 }
 
+/// On the leader: whether `follower` answered a heartbeat `within` this time.
+fn answers_heartbeats(m: &types::Metrics, follower: NodeId, within: Duration) -> bool {
+    let last = || m.heartbeat.as_ref()?.get(&follower)?.as_ref();
+    last().is_some_and(|last| last.elapsed() < within)
+}
+
 /// On the leader, `node`: how far each follower that still answers has the log.
 fn entries_needed(
     m: &types::Metrics,
     node: NodeId,
     within: Duration,
 ) -> impl Iterator<Item = cut::Hold> + '_ {
-    let answers = move |id: &NodeId| {
-        let last = m.heartbeat.as_ref()?.get(id)?.as_ref()?;
-        Some(last.elapsed() < within)
-    };
     let followers = m.replication.iter().flatten();
     followers
-        .filter(move |(id, _)| **id != node && answers(id) == Some(true))
+        .filter(move |(id, _)| **id != node && answers_heartbeats(m, **id, within))
         .filter_map(|(_, matched)| {
             Some(cut::Hold {
                 after: matched.as_ref()?.index,
