@@ -2164,8 +2164,8 @@ fn components() -> Vec<Component> {
         .of::<crate::node::OutboundLog>(),
         component(
             "UsageDay",
-            "What an app's runs used on one UTC day (`date`, `YYYY-MM-DD`), each figure a decimal string; `wallMs` is information only.",
-            "{ date: string, runs: u64, fuel: u64, wallMs: u64, writes: u64, bytesWritten: u64, events: u64 }",
+            "What an app's runs used on one UTC day (`date`, `YYYY-MM-DD`), each figure a decimal string; `wallMs` is information only, and `callUnits` weighs the logged runs (one each, more for a heavy one; views are not in it; left out while there are none, as an older node leaves it).",
+            "{ date: string, runs: u64, fuel: u64, wallMs: u64, writes: u64, bytesWritten: u64, events: u64, callUnits?: u64 }",
         )
         .of::<super::apps::UsageDay>(),
         component(

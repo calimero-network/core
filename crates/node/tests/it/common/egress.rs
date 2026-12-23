@@ -82,6 +82,7 @@ pub fn logged_on(c: &Cluster, i: usize) -> bool {
             Feature::CallEgressRows,
             Feature::PageKeyRetention,
             Feature::DeclaredXcalls,
+            Feature::CallUnits,
         ],
     )
     .is_ok()

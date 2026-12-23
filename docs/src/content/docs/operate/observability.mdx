@@ -83,7 +83,7 @@ A few series keep conventional names (`http_requests_total`,
 | `merod_build_info` | `version`, `peer_id` | Always `1`; `version` is the build's release, `peer_id` this node's numeric id. |
 | `storage_disk_usage_bytes` | `store` | Disk a store takes, in allocated blocks, sampled at most every 30 s: `datastore` (the sealed store: log, state and blobs) and `snapshots`. |
 | `calimero_db_block_cache_bytes`, `calimero_db_block_cache_pinned_bytes` | | The node database's one block cache, shared by every group: the bytes in use (at most `--block-cache-mib`) and, of them, those pinned (index and filter blocks, blocks open iterators hold). |
-| `calimero_db_wal_bytes` | | The node database's write-ahead log files on disk, every group's together. Flushing the memtables lets RocksDB retire old files. |
+| `calimero_db_wal_bytes` | | The node database's write-ahead log files on disk, every group's together. Past `--max-wal-mib`, RocksDB flushes the memtables its oldest file covers and deletes that file. |
 | `calimero_db_memtable_bytes`, `calimero_db_table_readers_bytes` | | The node database's memtables, every group's together (flushed past `--write-buffer-mib`), and its table readers' memory outside the block cache. With the block cache, most of what the store adds to `process_resident_memory_bytes`. |
 | `process_start_time_seconds` | | When this node's process started, in Unix seconds (from `/proc` on Linux; elsewhere when it started serving). |
 | `process_resident_memory_bytes`, `process_virtual_memory_bytes` | | Memory, from `/proc/self/status` (Linux). |
@@ -169,7 +169,8 @@ group's read index, so a read made right after a call counts it on any node
 
 | Metric | Type | Labels | Meaning |
 | --- | --- | --- | --- |
-| `calimero_app_calls_total` | counter | `app`, `org`, `developer`, `kind` | WASM calls this node ran for the app whose answer stood. `kind` is `mutation` (a call through `/intents`, the app's `init`, an upgrade's migration), `view` (a view, strong or stale, and a declared `#[app::view]` called through `/intents`), `followup` (an event handler, a timer, an xcall, counted on the app it called), `compute` (a compute run whose last attempt left a job node's signed report that held up, however the run ended) or `action` (one attempt at an `#[app::action]`, on the leader that ran it, once its end entry applied as that attempt's: a timed-out attempt that is retried counts, and so does the attempt that ends it). A call or tick that timed out counts in no kind; its CPU and memory are in the two counters below, and its fuel in the app's usage book. |
+| `calimero_app_calls_total` | counter | `app`, `org`, `developer`, `kind` | WASM calls this node ran for the app whose answer stood. `kind` is `mutation` (a call through `/intents`, the app's `init`, an upgrade's migration, and an xcall another app sent, counted on the app it called), `view` (a view, strong or stale, and a declared `#[app::view]` called through `/intents`), `followup` (a timer), `compute` (a compute run whose last attempt left a job node's signed report that held up, however the run ended) or `action` (one attempt at an `#[app::action]`, on the leader that ran it, once its end entry applied as that attempt's: a timed-out attempt that is retried counts, and so does the attempt that ends it). A call or tick that timed out counts in no kind; its CPU and memory are in the two counters below, and its fuel in the app's usage book. |
+| `calimero_app_call_units_total` | counter | `app`, `org`, `developer`, `kind` | Call units of the app's runs this node made ([Call units](/protocol/execution/#call-units)). `mutation`, `followup` and `action` are the logged runs, the timed-out ones too, with the units their entries put in the app's usage book, and count nothing until the cluster version brings `callUnits`; `view` is each view whose answer stood, and in no book. The kinds are those of `calimero_app_calls_total`, and `followup` also has a compute run's result method, which `calimero_app_calls_total` does not count. The compute itself has none: the `calimero_app_compute_*` counters meter it. A run refused after it ran has none ([a known gap](/protocol/execution/#call-units)). |
 | `calimero_app_wasm_cpu_seconds_total` | counter | `app`, `org`, `developer` | CPU seconds the app's WASM runs took on this node: the run's **thread CPU time** (`CLOCK_THREAD_CPUTIME_ID` around the run, which runs on one thread) on Linux and other Unix systems; wall time elsewhere (the metric's `# HELP` says which). Includes the host functions the run called (state reads, sealing), not the time an outbound request waits (that runs on a thread of its own). |
 | `calimero_app_wasm_memory_byte_seconds_total` | counter | `app`, `org`, `developer` | Peak linear memory bytes × wall seconds of the app's runs on this node, as compute runs are billed. The peak is the most linear memory the runtime granted the run (its initial memory and every growth after it). Peak × wall is an upper bound of the byte-seconds the run held: a run near its peak only briefly is overcharged. A run the runtime never started is billed the linear memory its module declares. |
 | `calimero_app_compute_cpu_seconds_total` | counter | `app`, `org`, `developer` | CPU seconds compute attempts of the app took on job nodes, as each job node's signed report states: every attempt that left a signed report that held up, however the run ended (done, failed, timed out, cancelled, over the file quota). A report that did not hold up (it names a log, cancels unasked, passes the run's caps, or its outputs do not match or fit) is the job node's failure and is not charged: its attempt counts as unaccounted. Timed out covers both the leader's deadline and an attempt that ran until its wall cap: that attempt's job node signs what it used (its whole fuel budget: the engine cannot know less of a run its wall clock stopped), so the run is charged it and counts one compute call (an attempt that hits its wall cap ends the run, never retried), and its final states that same usage. Counted once, by the node that built the entry that left the attempt behind (the next attempt, or the run's final), when that entry applies there, so an entry whose answer was lost to a retry or a leader change still counts, on that node. A run whose last attempt left a report that held up also counts in `calimero_app_calls_total{kind="compute"}`. |
@@ -197,10 +198,10 @@ short fixed list, and `unit`, at most 32 names per app, no other label exists (a
 under a deployment or a package: [Egress](#egress)).
 
 **Cardinality.** `org` and `developer` each have one value per app at a time,
-so they add no series: a node exports at most 68 `calimero_app_*` series per
-app it runs or hosts (below), whatever the number of developers: 46 for its runs
-and stored bytes (5 call kinds with `action`, CPU, memory, 4 compute (CPU,
-GiB-seconds, fuel, unaccounted attempts), outbound requests, state, blobs, and
+so they add no series: a node exports at most 73 `calimero_app_*` series per
+app it runs or hosts (below), whatever the number of developers: 51 for its runs
+and stored bytes (5 call kinds with `action`, 4 of call units, CPU, memory, 4 compute (CPU,
+GiB-seconds, fuel, unaccounted attempts), outbound requests, state, disk, blobs, and
 32 units its actions reported) and
 22 for its egress (20 `calimero_app_egress_bytes_total`, 2
 `calimero_app_outbound_bytes_total`); a node that only answers the app's
@@ -298,6 +299,10 @@ sum by (developer, app) (increase(calimero_app_calls_total{kind="mutation"}[1h])
 sum by (developer, app) (increase(calimero_app_calls_total{kind="view"}[1h]))
 sum by (developer, app) (increase(calimero_app_calls_total{kind="followup"}[1h]))
 sum by (developer, app) (increase(calimero_app_calls_total{kind="action"}[1h]))
+
+# Call units of writes, and of reads
+sum by (developer, app) (increase(calimero_app_call_units_total{kind=~"mutation|followup|action"}[1h]))
+sum by (developer, app) (increase(calimero_app_call_units_total{kind="view"}[1h]))
 
 # vCPU-seconds while the app's WASM ran
 sum by (developer, app) (increase(calimero_app_wasm_cpu_seconds_total[1h]))
