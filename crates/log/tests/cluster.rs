@@ -2864,8 +2864,9 @@ mod snapshot_leases {
             scale.is_some() || served.len() > 3,
             "replaced several times"
         );
-        // The log is checked once a second.
-        tokio::time::sleep(Duration::from_millis(2500)).await;
+        // The log is checked once a second. A hold is broken by the third check at the latest: the
+        // first two bring openraft the snapshots that a cut needs.
+        tokio::time::sleep(Duration::from_millis(4500)).await;
         let before = broken();
         let _go = c.net.paused.lock().unwrap().remove(&4);
         caught_up(adding).await;
