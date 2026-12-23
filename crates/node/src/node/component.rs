@@ -53,7 +53,7 @@ use serde_json::{json, Value};
 use tracing::debug;
 
 use self::files::{blobs_of, stored_of_blobs, Blob, NodeFiles, PendingBytes, Stored};
-use super::{status_of, CallRequest, Node, ViewAnswer, ViewRequest};
+use super::{has_copy, status_of, CallRequest, Node, ViewAnswer, ViewRequest};
 use crate::api::{Reach, FEATURE_NOT_ACTIVE};
 use crate::app::{AppMachine, Status};
 use crate::component::action::Admit;
@@ -877,10 +877,11 @@ impl Node {
             wait;
     }
 
-    /// Makes this node forget its peers' releases, as one that started a moment ago. Tests only.
+    /// Makes this node forget the release of the peer at `addr`, as if it never reached it. Tests
+    /// only.
     #[cfg(feature = "testing")]
-    pub fn forget_peer_releases(&self) {
-        self.peers.forget_releases();
+    pub fn forget_peer_release(&self, addr: &str) {
+        self.peers.forget_release(addr);
     }
 
     #[cfg(feature = "testing")]
@@ -1298,6 +1299,7 @@ impl Node {
         live.extend(
             groups
                 .iter()
+                .filter(|g| has_copy(g))
                 .filter_map(|g| g.read_local(|m, _| m.state.bundle.clone())),
         );
         live
@@ -3067,7 +3069,7 @@ impl Node {
     #[must_use]
     pub fn running_bundle(&self, app: &AppRecord) -> String {
         self.app_group(app.group)
-            .filter(|g| super::has_copy(g))
+            .filter(|g| has_copy(g))
             .and_then(|g| g.read_local(|m, _| m.state.bundle.clone()))
             .unwrap_or_else(|| app.bundle.clone())
     }

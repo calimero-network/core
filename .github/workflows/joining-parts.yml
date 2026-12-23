@@ -6,7 +6,7 @@ permissions:
 
 on:
   push:
-    branches: ["test/bench-joining-parts-9"]
+    branches: ["test/bench-joining-parts-10"]
 
 env:
   CARGO_TERM_COLOR: always
@@ -27,6 +27,7 @@ jobs:
           - { name: clippy, out: "" }
           - { name: without bundle, out: "bundle" }
           - { name: without install, out: "install" }
+          - { name: without prepare, out: "prepare" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
