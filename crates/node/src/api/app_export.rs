@@ -390,7 +390,8 @@ async fn build_manifest(
     let (index, snapshot_id, file) = node
         .app_snapshot(group)
         .await
-        .map_err(|e| ApiError::internal(&format!("the app's state was not read: {e}")))?;
+        .map_err(|e| ApiError::internal(&format!("the app's state was not read: {e}")))?
+        .ok_or_else(|| ApiError::unavailable("the app's state is not here yet"))?;
     let parent = node.config.data_dir.join(EXPORT_TMP_DIR);
     let (key, group_id) = (*node.cluster_key(), group.id());
     let limits = tuned!(
