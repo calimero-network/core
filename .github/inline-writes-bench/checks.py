@@ -13,7 +13,27 @@ ANY_FILE = """|| std::fs::read_dir(&at).into_iter().flatten().flatten().any(|e| 
     .split('.').next().and_then(|i| i.parse::<u64>().ok()).is_some_and(|i| i >= applied))"""
 AGAIN = """if subject == "%s" { let _gone = std::fs::remove_dir_all(&at); }
         if off_workers(|| self.backups_written.holds(&at, g.id(), applied)) {"""
+RECOVERY = NODE + "--lib --test it -- recovery_disk an_idle_apps_old_segments"
 CASES = {
+    "recovery-1": (
+        [RECOVERY, "cargo test -p meroctl --no-fail-fast -- a_restored_apps_file",
+         "cargo clippy -p calimero-node -p meroctl --all-targets --all-features -- -D warnings"],
+        [
+            ("a segment that comes late is left out", N + "node/recovery_disk.rs", r"(?s)pass\.written \+= usize::from\(\s*self\.write_recovery_app\(.*?\.await\?,\s*\);",
+             "if !self.write_recovery_app(&g, &app, &holder, &at, &to, &signer).await? { return Ok(()); }",
+             NODE + "--test it -- an_idle_apps_old_segments"),
+            ("an app not open is not counted", N + "node/recovery_disk.rs", r"&& !open\.contains\(&a\.group\)", "&& !open.contains(&a.group) && a.replicas.is_empty()",
+             NODE + "--test it -- an_idle_apps_old_segments"),
+            ("a segment's age is from its writing", N + "node/recovery_disk.rs", r"if age > SEGMENT_SEEN \{", "if age > SEGMENT_SEEN * 10_000 {",
+             NODE + "--lib -- a_segment_goes_a_week"),
+            ("an old cluster's segment stands", N + "node/recovery_disk.rs", r"\|\| super::off_workers\(\|\| segment_opens\(&path, file_key, hash\)\)", "|| segment_opens(&path, file_key, hash) || path.exists()",
+             NODE + "--test it -- an_accounts_apps_come_back"),
+            ("code sealed to an old key stands", N + "node/recovery_disk.rs", r"opened\.header\.recipient == hex::encode\(to\)\);", "!opened.header.recipient.is_empty());",
+             NODE + "--test it -- only_this_nodes_own"),
+            ("an old cluster's app file stands", N + "node/recovery_disk.rs", r"&& h\.signing_key == hex::encode\(self\.receipt_public\(\)\)", "", NODE + "--test it -- only_this_nodes_own"),
+            ("meroctl takes the highest index", "crates/meroctl/src/ops.rs", r"\(a\.1\.written_at, &a\.0\)\.cmp\(&\(b\.1\.written_at, &b\.0\)\)", "a.0.cmp(&b.0)",
+             "cargo test -p meroctl --no-fail-fast -- a_restored_apps_file"),
+        ]),
     "followers-4": (
         [NODE + "--test it -- a_second_backup_of_idle",
          "cargo clippy -p calimero-node --all-targets --all-features -- -D warnings"],
