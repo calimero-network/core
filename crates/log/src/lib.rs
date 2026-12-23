@@ -30,6 +30,7 @@ use tokio::sync::{watch, Mutex};
 
 pub mod digest;
 pub mod format;
+pub mod lockprof;
 pub mod machine;
 pub mod network;
 pub mod quiet;
@@ -1141,10 +1142,17 @@ impl<M: Machine> Group<M> {
     where
         F: FnMut(Stage<'_, M, P>, Basis) -> Staged<P>,
     {
+        let mut t = std::time::Instant::now();
         let guard = by(deadline, LOCK, self.propose_lock.lock()).await?;
+        lockprof::add(0, t);
+        t = std::time::Instant::now();
         by(deadline, ROOM, self.pipeline.room()).await?;
+        lockprof::add(1, t);
+        t = std::time::Instant::now();
         let leadership = by(deadline, LEAD, self.led_term()).await??;
         by(deadline, CATCHING_UP, self.catch_up(leadership)).await??;
+        lockprof::add(2, t);
+        t = std::time::Instant::now();
         let mut spec = self
             .spec
             .lock()
@@ -1163,6 +1171,8 @@ impl<M: Machine> Group<M> {
             by(deadline, DRAIN, self.pipeline.drained()).await?;
             self.pipeline.broken.store(false, Ordering::Release);
         }
+        lockprof::add(3, t);
+        t = std::time::Instant::now();
         let (mut proposal, mut built_at) = match &spec {
             Some(s) => {
                 let basis = Basis {
@@ -1234,6 +1244,8 @@ impl<M: Machine> Group<M> {
                 }
             }
         };
+        lockprof::add(4, t);
+        t = std::time::Instant::now();
         if cmd.len() > MAX_ENTRY_BYTES {
             *self
                 .spec
@@ -1256,6 +1268,8 @@ impl<M: Machine> Group<M> {
                     + 1
             }
         };
+        lockprof::add(5, t);
+        t = std::time::Instant::now();
         // Apply it ahead of the log, to a copy of the machine.
         let (next, ahead_out) = match self.apply_ahead(spec, predicted, &cmd) {
             Some((next, out)) => (
@@ -1267,6 +1281,8 @@ impl<M: Machine> Group<M> {
             ),
             None => (None, None),
         };
+        lockprof::add(6, t);
+        let t = std::time::Instant::now();
         by(deadline, LEAD, self.renew_quorum_if_lapsed()).await??;
         let (responder, rx) = openraft::impls::ProgressResponder::complete_only();
         // Handed to Raft or not, should the deadline pass: either way nothing is in flight to
@@ -1286,6 +1302,8 @@ impl<M: Machine> Group<M> {
             Ok(Err(e)) => return Err(WriteError::Unavailable(e.to_string())),
             Ok(Ok(())) => {}
         }
+        lockprof::add(7, t);
+        lockprof::done();
         let pipeline = Arc::clone(&self.pipeline);
         pipeline.inflight.send_modify(|n| *n += 1);
         if next.is_none() {
