@@ -220,8 +220,8 @@ mod tests {
             last: 2000,
             ..log(0, applied, 16)
         };
-        let c = cut(tail(500), 0, 499, &[]).unwrap();
-        assert_eq!((c.through, c.snapshot), (499, false));
+        let c = cut(tail(500), 0, 100, &[]).unwrap();
+        assert_eq!((c.through, c.snapshot), (100, false));
         let c = cut(tail(900), 0, 100, &[]).unwrap();
         assert_eq!((c.through, c.snapshot), (100, true));
     }

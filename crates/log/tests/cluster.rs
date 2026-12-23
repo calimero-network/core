@@ -3062,6 +3062,22 @@ mod snapshot_leases {
         assert_eq!(sent, 1, "{:?}", c.net.snapshots.lock().unwrap());
     }
 
+    /// Holds each count of a size on one node, until dropped: a test that fails would wait for it.
+    struct HeldCount(PathBuf);
+
+    impl HeldCount {
+        fn at(dir: PathBuf) -> Self {
+            hold_build(&dir, 1, BuildPoint::Count);
+            Self(dir)
+        }
+    }
+
+    impl Drop for HeldCount {
+        fn drop(&mut self) {
+            release_build(&self.0, 1);
+        }
+    }
+
     /// A cut of a large log reads more than it may while appends wait: the size stays known all
     /// the same, or the next cut goes by the snapshot alone, past what a follower needs.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -3084,6 +3100,7 @@ mod snapshot_leases {
                 .wait_applied(last, Duration::from_secs(10))
                 .await
         );
+        let _count = HeldCount::at(c.dir(leader));
         let _held = c.net.behind.lock().unwrap().insert(slow);
         while purged() == 0 {
             let _index = c.put("n", &value).await;

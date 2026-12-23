@@ -2062,6 +2062,9 @@ impl LogStore {
         self.db.scan_uncached(Column::Log, &prefix, |k, v| {
             // The view is pinned: let appends continue.
             drop(guard.take());
+            #[cfg(feature = "testing")]
+            self.db
+                .pause_build(self.group, crate::testing::BuildPoint::Count);
             if stop() || !k.starts_with(&prefix) {
                 return Ok(false);
             }
