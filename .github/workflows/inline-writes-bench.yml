@@ -69,7 +69,7 @@ jobs:
       fail-fast: false
       matrix:
         machine: [1, 2, 3, 4, 5, 6]
-        suite: [many]
+        suite: [quiet, many]
     steps:
       - name: The machine
         run: |
@@ -157,7 +157,7 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
-          for suite in many; do
+          for suite in quiet many; do
             done=(results/machine-*-$suite/machine.json)
             { echo "### $suite"; python3 .github/inline-writes-bench/compare.py verdict "${done[@]%/machine.json}"; } | tee -a "$GITHUB_STEP_SUMMARY"
           done
