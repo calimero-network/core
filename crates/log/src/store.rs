@@ -60,6 +60,7 @@ use crate::types::{Entry, GroupId, LogId, StorageError, TypeConfig, Vote};
 pub(crate) const CUT_READ_BYTES: u64 = 4 << 20;
 /// What [`Db::scan_resting`] reads between two rests.
 pub(crate) const REST_AFTER_BYTES: usize = 4 << 20;
+pub(crate) static RESTED_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Seals and opens values with one key.
 pub struct Sealer {
@@ -1183,7 +1184,13 @@ impl Db {
             let more = f(k, v)?;
             read += k.len() + v.len();
             if more && read >= REST_AFTER_BYTES {
-                std::thread::sleep(began.elapsed());
+                let rest = began.elapsed();
+                let at = Instant::now();
+                std::thread::sleep(rest);
+                let _before = RESTED_US.fetch_add(
+                    u64::try_from(at.elapsed().as_micros()).unwrap_or(0),
+                    std::sync::atomic::Ordering::Relaxed,
+                );
                 (read, began) = (0, Instant::now());
             }
             Ok(more)

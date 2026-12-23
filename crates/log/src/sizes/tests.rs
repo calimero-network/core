@@ -899,3 +899,91 @@ async fn an_unreadable_snapshot_record_makes_no_snapshot_due() {
     engine.shutdown().await;
     assert!(!built);
 }
+
+/// How long the real scan of a store takes with and without its rests, read from the disk: by one
+/// node alone on it, and by three at once. Each case runs twice, in the order A B B A.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "a measurement"]
+async fn how_long_a_resting_scan_takes() {
+    const ROWS: u64 = 128 * 1024;
+    let root = tempfile::tempdir_in(std::env::var("REST_DIR").unwrap()).unwrap();
+    let first = root.path().join("0");
+    std::fs::create_dir(&first).unwrap();
+    {
+        let db = Db::open(&first, &KEY).unwrap();
+        let mut sm = open_state(&db, Rows);
+        let mut x = 1_u64;
+        for at in (0..ROWS).step_by(128) {
+            let rows: Vec<String> = (at..at + 128)
+                .map(|n| {
+                    let mut row = format!("k{n:08}=");
+                    while row.len() < 12 * 1024 {
+                        x ^= x << 13;
+                        x ^= x >> 7;
+                        x ^= x << 17;
+                        row.push_str(&format!("{x:016x}"));
+                    }
+                    row
+                })
+                .collect();
+            let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+            apply(&mut sm, at + 1, &rows).await;
+        }
+        db.flush();
+    }
+    for n in 1..3 {
+        let done = std::process::Command::new("cp")
+            .arg("-r")
+            .arg(&first)
+            .arg(root.path().join(n.to_string()))
+            .status()
+            .unwrap();
+        assert!(done.success());
+    }
+    println!("| nodes at once | scan | each took, s | rested, share of that | MB/s per node |");
+    println!("| --- | --- | --- | --- | --- |");
+    for nodes in [1_u32, 3] {
+        for rests in [false, true, true, false] {
+            let dbs: Vec<_> = (0..nodes)
+                .map(|n| Db::open(&root.path().join(n.to_string()), &KEY).unwrap())
+                .collect();
+            let dropped = std::process::Command::new("sudo")
+                .args(["sh", "-c", "sync; echo 3 > /proc/sys/vm/drop_caches"])
+                .status()
+                .unwrap();
+            assert!(dropped.success());
+            crate::store::RESTED_US.store(0, std::sync::atomic::Ordering::Relaxed);
+            let scans: Vec<_> = dbs
+                .into_iter()
+                .map(|db| {
+                    std::thread::spawn(move || {
+                        let (began, mut bytes) = (Instant::now(), 0);
+                        let count = |k: &[u8], v: &[u8]| {
+                            bytes += k.len() + v.len();
+                            Ok(true)
+                        };
+                        if rests {
+                            db.scan_resting(Column::State, &[], count).unwrap();
+                        } else {
+                            db.scan_pinned(Column::State, &[], count).unwrap();
+                        }
+                        (began.elapsed().as_secs_f64(), bytes as f64 / 1e6)
+                    })
+                })
+                .collect();
+            let ends: Vec<_> = scans.into_iter().map(|s| s.join().unwrap()).collect();
+            let took: f64 = ends.iter().map(|e| e.0).sum::<f64>() / ends.len() as f64;
+            let rested = crate::store::RESTED_US.load(std::sync::atomic::Ordering::Relaxed) as f64
+                / 1e6
+                / f64::from(nodes);
+            let all: Vec<String> = ends.iter().map(|e| format!("{:.1}", e.0)).collect();
+            let name = if rests { "with rests" } else { "without" };
+            println!(
+                "| {nodes} | {name} | {} | {:.0} % | {:.0} |",
+                all.join(", "),
+                100.0 * rested / took,
+                ends[0].1 / took
+            );
+        }
+    }
+}

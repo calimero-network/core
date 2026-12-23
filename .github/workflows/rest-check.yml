@@ -1,0 +1,25 @@
+# How long a resting scan takes, alone and three at once. Never merged.
+name: Rest check
+permissions:
+  contents: read
+on:
+  push:
+    branches: ["test/bench-rest-check"]
+jobs:
+  rest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust-ci
+        with:
+          shared-key: bench
+          save-if: false
+          rust-cache: false
+      - run: |
+          set -euo pipefail
+          df -h . ; free -m; lsblk
+          mkdir -p "$PWD/target/rest"; export REST_DIR="$PWD/target/rest"
+          cargo test --release -p calimero-log --all-features --lib -- --ignored --nocapture how_long_a_resting_scan | tee -a "$GITHUB_STEP_SUMMARY"
