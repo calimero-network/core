@@ -1235,6 +1235,26 @@ fn members_approve_the_release_and_its_compute_component_not_the_bundle_alone() 
         at: NOW
     });
     assert!(r.m.run(upgrade("evil", "c-evil", joint.clone())).is_err());
+    // Nor is the other's component approved under this release's name.
+    for compute in [Some("c-evil"), None] {
+        let args = json!({ "bundle": "b2", "migrate": null, "release": good, "compute": compute });
+        let mixed = Statement::new("room", "__upgrade", &args);
+        r.approve("alice", &mixed, NOW).unwrap();
+        r.approve("bob", &mixed, NOW).unwrap();
+        let mixed = listed(&r, &mixed).unwrap();
+        let mut cmd = upgrade(
+            "good",
+            "",
+            json!(JointConsent {
+                joint: mixed,
+                at: NOW
+            }),
+        );
+        if let SystemCmd::UpgradeApp { compute_bundle, .. } = &mut cmd {
+            *compute_bundle = compute.map(Into::into);
+        }
+        assert!(r.m.run(cmd).is_err(), "{compute:?}");
+    }
     assert_eq!(r.m.state.apps.records["room"].compute_bundle, None);
     let _ok = r.m.run(upgrade("good", "c-good", joint)).unwrap();
 }

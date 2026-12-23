@@ -722,7 +722,8 @@ __approve_joint_action / { action, expiresAt }`), so it is never a consent to
 act for themselves. The command carries every approval, and each replica checks
 them where it applies against the passkeys the members' account records hold:
 approvals for one app, release or receiver do not fit another. An upgrade's
-approvals name the release and its compute component, not only the bundle. Two
+approvals name the release and its compute component, not only the bundle, and
+the component is that release's own. Two
 things rest on the attested nodes: the time an action is judged to expire at is
 the clock of the node that logs it, and an organization's group takes the
 members' account records from the nodes that copy them there

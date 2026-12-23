@@ -526,6 +526,9 @@ fn authorize_upgrade(
     // Its members approve the release and its compute component by name: another package may ship
     // the same bundle with other code beside it.
     let whole = by_operator || !state.is_joint(actor);
+    if !whole && release.is_some_and(|r| !state.is_whole_release(r, bundle, compute)) {
+        return Err(COMPUTE_NOT_SHIPPED.into());
+    }
     let says_release =
         |a: &Value| whole || (a["release"] == json!(release) && a["compute"] == json!(compute));
     proofs.states(&statement, app_id, "__upgrade", &|a| {
@@ -2268,6 +2271,18 @@ impl SystemState {
                     main == bundle && v.compute.get(service).is_some_and(|c| c == compute)
                 })
             })
+    }
+
+    /// Whether `bundle` and `compute` are what release `to` itself ships for one service, a
+    /// compute component it has not left out.
+    fn is_whole_release(&self, to: &PackageRef, bundle: &str, compute: Option<&str>) -> bool {
+        let package = self.packages.records.get(&to.package);
+        let release = package.as_ref().and_then(|p| p.versions.get(&to.version));
+        release.is_some_and(|v| {
+            v.app_parts().iter().any(|(service, main)| {
+                main == bundle && v.compute.get(service).map(String::as_str) == compute
+            })
+        })
     }
 
     /// Note an app's upgrade on the organization-wide run it belongs to.
