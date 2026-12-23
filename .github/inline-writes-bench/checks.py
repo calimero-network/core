@@ -32,7 +32,7 @@ CASES = {
          ("what was measured is not used", L + "store.rs", r"Some\(bytes\) => Some\(bytes\),", "Some(_) => None,", LOG + "--lib -- a_cut_of_much_log"),
          ("a transfer to a node that hangs holds", L + "network.rs", r"\(answers\(t\.target\) \|\| heard\(\)\)", "(answers(t.target) || heard() || true)", LOG + LEASES + "a_follower_that_hangs"),
          ("an answered piece does not count", L + "network.rs", r"sending\.heard\(\);", "", LOG + LEASES + "a_slow_transfer_holds"),
-         ("a transfer ends another", L + "network.rs", r"fetch_add\(1", "fetch_add(0", LOG + "--lib -- a_transfer_counts"),
+         ("a transfer ends another", L + "network.rs", r"transfers\.fetch_add\(1", "transfers.fetch_add(0", LOG + "--lib -- a_transfer_counts"),
          ("entries not applied are left out", L + "cut.rs", r"self\.last\.saturating_sub\(self\.purged\)", "self.applied.saturating_sub(self.purged)", LOG + "--lib -- cut::")]),
     "recovery-2": (
         [NODE + "--test it -- an_accounts_apps_come_back"],
