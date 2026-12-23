@@ -91,6 +91,10 @@ pub enum Feature {
     /// events sit in the app's event ring instead of a copy of them, and a replay reads them
     /// back from the ring. An older node would keep the copy, so the replicas' rows differ.
     RingReplayEvents,
+    /// Joint accounts (`CreateJointAccount`, `AcceptJointAccount`, `ApproveJointAction`): an
+    /// older node knows neither the commands nor the consent such an account acts with
+    /// ([Joint accounts](https://calimero-network.github.io/core/protocol/identities/#joint-accounts)).
+    JointAccounts,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -115,6 +119,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::DeploymentSignUp,
     Feature::UnitJoin,
     Feature::RingReplayEvents,
+    Feature::JointAccounts,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -145,6 +150,7 @@ impl Feature {
             Self::DeploymentSignUp => "deploymentSignUp",
             Self::UnitJoin => "unitJoin",
             Self::RingReplayEvents => "ringReplayEvents",
+            Self::JointAccounts => "jointAccounts",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -173,7 +179,7 @@ impl Feature {
             Self::DeploymentSignUp => "1.0.2",
             Self::UnitJoin => "1.0.2",
             // Above 1.0.2, which rc.47 already advertises.
-            Self::RingReplayEvents => "1.0.3",
+            Self::RingReplayEvents | Self::JointAccounts => "1.0.3",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
@@ -450,6 +456,9 @@ impl SystemCmd {
                 vec![Feature::DeploymentSignUp]
             }
             Self::CreateApp { join: Some(_), .. } => vec![Feature::UnitJoin],
+            Self::CreateJointAccount { .. }
+            | Self::AcceptJointAccount { .. }
+            | Self::ApproveJointAction { .. } => vec![Feature::JointAccounts],
             _ => Vec::new(),
         }
     }

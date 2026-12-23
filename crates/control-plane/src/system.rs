@@ -30,6 +30,7 @@ mod compute;
 mod deployments;
 pub mod effects;
 mod fleet;
+pub mod joint;
 mod orgs;
 mod packages;
 mod prejudge;
@@ -6393,6 +6394,7 @@ fn scope_subject(scope: &ReleaseScope, _actor: &str) -> String {
 /// another change.
 pub fn authorize(s: &SystemState, cmd: &SystemCmd) -> Result<Option<String>, Rejection> {
     let proofs = Proofs { s };
+    joint::refuse_unsigned(s, cmd)?;
     match cmd.area() {
         Area::Fleet => fleet::authorize(&proofs, cmd),
         Area::Packages => packages::authorize(&proofs, cmd),
@@ -6416,20 +6418,23 @@ struct Proofs<'a> {
 }
 
 impl Proofs<'_> {
-    /// `actor`'s passkey consent, verified under a passkey the account has.
+    /// `actor`'s passkey consent, verified under a passkey the account has; a joint account's
+    /// is its members' ([`joint::verify`]).
     fn consent_of(
         &self,
         actor: &str,
         consent: &Value,
     ) -> Result<(crate::proof::Statement, String), &'static str> {
-        let credentials = self
+        let account = self
             .s
             .accounts
             .records
             .get(actor)
-            .map(|a| a.passkeys)
             .ok_or("unknown account")?;
-        crate::proof::verify_consent(consent, &credentials)
+        if let Some(rule) = &account.joint {
+            return joint::verify(self.s, actor, rule, consent);
+        }
+        crate::proof::verify_consent(consent, &account.passkeys)
     }
 
     /// The operator's signature, under the key recorded at genesis.
@@ -6585,6 +6590,9 @@ impl SystemCmd {
             Self::CancelAccountRecovery { .. } => Area::Recovery,
             Self::FinishAccountRecovery { .. } => Area::Recovery,
             Self::CancelAccountChange { .. } | Self::FinishAccountChange { .. } => Area::Accounts,
+            Self::CreateJointAccount { .. }
+            | Self::AcceptJointAccount { .. }
+            | Self::ApproveJointAction { .. } => Area::Accounts,
             Self::SetBackupKey { .. } => Area::Recovery,
             Self::ImportHolder { .. } => Area::Recovery,
             Self::CreateRefresh { .. } => Area::Sessions,
@@ -7789,6 +7797,38 @@ pub enum SystemCmd {
         account: AccountId,
         change: AccountChange,
         at: u64,
+    },
+    /// Make joint account `account`, held by `members` together, `threshold` of whom approve
+    /// what it does. `actor`, one of them, accepts by making it (`account:<actor> /
+    /// __create_joint_account /` [`joint::create_args`]); it holds and does nothing until the
+    /// others accept too.
+    CreateJointAccount {
+        account: AccountId,
+        name: String,
+        members: BTreeSet<AccountId>,
+        threshold: u32,
+        actor: AccountId,
+        at: u64,
+        consent: Value,
+    },
+    /// Member `actor` accepts joint account `account` (`account:<joint> /
+    /// __accept_joint_account /` [`joint::accept_args`]).
+    AcceptJointAccount {
+        account: AccountId,
+        actor: AccountId,
+        consent: Value,
+    },
+    /// Member `actor` approves `action` for joint account `account` until `expires_at`, judged
+    /// at `at` (`account:<joint> / __approve_joint_action /` [`joint::approve_args`]). The first
+    /// approval proposes it. The action itself is its own command, carrying the approvals
+    /// ([`crate::types::JointConsent`]).
+    ApproveJointAction {
+        account: AccountId,
+        action: crate::proof::Statement,
+        expires_at: u64,
+        actor: AccountId,
+        at: u64,
+        consent: Value,
     },
     /// Finish a recovery once its delay passed, judged at `at`: add the
     /// passkey the start logged, end every session the account had, revoke

@@ -669,7 +669,11 @@ impl SystemState {
     ) -> Result<(), Rejection> {
         let (policy, _) = self.upgrade_policy_of(app);
         // A new owner's first update reaches the person on a sheet that names it.
-        if policy.auto_apply != AutoApply::NoDestinations || self.handed_over_unseen(app) {
+        // Nothing moves an app of a joint account but its members' approvals.
+        if policy.auto_apply != AutoApply::NoDestinations
+            || self.handed_over_unseen(app)
+            || self.joint_owns(self.orgs.records.get(&app.org))
+        {
             return Err(AUTO_UPDATE_REFUSED);
         }
         let (Some(to), Some(class)) = (to, class) else {

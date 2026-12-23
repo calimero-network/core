@@ -715,7 +715,7 @@ async fn a_former_owner_does_not_manage_the_app_on_a_follower_behind_the_transfe
     c.hold[follower].send_replace(true);
     bob_on_leader
         .apps()
-        .transfer(&app, &alice_id, Some(&mut b))
+        .transfer(&app, &alice_id, None, Some(&mut b))
         .await
         .unwrap();
     assert_eq!(
@@ -794,7 +794,7 @@ async fn a_follower_behind_the_transfer_answers_the_new_owner() {
     let tenant = follower_node.sys(|s| s.tenant_groups[&org]);
     calimero_log::testing::hold_apply(&dir, tenant);
     bob.apps()
-        .transfer(&app, &alice_id, Some(&mut b))
+        .transfer(&app, &alice_id, None, Some(&mut b))
         .await
         .unwrap();
     assert_eq!(

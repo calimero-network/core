@@ -1605,6 +1605,7 @@ fn transfer_app(
     if !role.is_some_and(|r| r >= OrgRole::Member) {
         return Err(super::NEW_OWNER_NOT_A_MEMBER.into());
     }
+    joint::check_new_owner(state, organization, &to)?;
     let app = state.apps.records.get(&app_id).ok_or(NO_SUCH_APP)?;
     if !state.manages_app(app, &actor, organization) {
         return Err(ONLY_MANAGERS_TRANSFER.into());
@@ -1704,6 +1705,9 @@ fn restore_app(
         return Err(RESTORE_REPLICAS_DISTINCT);
     }
     let app = state.apps.records.get(&app_id).ok_or(NO_SUCH_APP)?;
+    if state.joint_owns(state.orgs.records.get(&app.org)) {
+        return Err(joint::JOINT_NOT_RESTORED);
+    }
     state.ships_on_lineage(app, &bundle, compute_bundle.as_deref())?;
     // A pinned store is not rolled back, whoever signs it: an undo is the owner's way back.
     if state.restores_older(app, &bundle, compute_bundle.as_deref()) {

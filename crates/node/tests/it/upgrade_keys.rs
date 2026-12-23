@@ -309,7 +309,10 @@ async fn an_upgrade_key_upgrades_its_app_and_does_nothing_else() {
         "make a key",
     );
     only(
-        ci.apps().transfer(&app, "someone", None).await.map(wire),
+        ci.apps()
+            .transfer(&app, "someone", None, None)
+            .await
+            .map(wire),
         "transfer the app",
     );
     let e = ci

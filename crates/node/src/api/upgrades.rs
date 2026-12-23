@@ -28,6 +28,9 @@ pub(crate) struct UpgradeBody {
     /// now to that package, and never moves back. The passkey statement names the target.
     #[serde(default)]
     pub(crate) move_lineage: bool,
+    /// Upgrade as this joint account, of which the caller is a member.
+    #[serde(default)]
+    pub(crate) joint_account: Option<String>,
 }
 
 /// The class of `app_id`'s move to `release` alone (its members staying where they are),
@@ -155,6 +158,7 @@ async fn app_upgrade(
         return upgrade_app(&node, &p, app_id, body, Some(key)).await;
     }
     let p = holder(&node, &headers).await?;
+    let p = joint::as_joint(&node, p, body.joint_account.as_deref())?;
     upgrade_app(&node, &p, app_id, body, None).await
 }
 
@@ -367,6 +371,11 @@ pub(crate) async fn upgrade_app(
     if scope.is_some() && !adds.is_empty() {
         return Err(ApiError::forbidden(
             "an upgrade key does not create the apps a release uses: upgrade with a passkey",
+        ));
+    }
+    if p.joint_member.is_some() && !adds.is_empty() {
+        return Err(ApiError::forbidden(
+            "a joint account does not create the apps a release uses",
         ));
     }
     if let Some(to) = release.as_ref() {
@@ -741,6 +750,7 @@ pub(crate) async fn auto_upgrade(
             issuer_release: None,
             consent_page: false,
             sys_index: None,
+            joint_member: None,
         };
         super::apps::add_unit_members(&node, &system, app, to, &adds).await?;
     }

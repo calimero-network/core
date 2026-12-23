@@ -1270,6 +1270,8 @@ fn add_imported_accounts(state: &mut SystemState, incoming: &[&SliceAccount]) {
             passkey_sites: imported_sites(imported),
             // A deployment of the cluster it came from names nothing here.
             deployment: None,
+            // A joint account's organization has no backup to import it from.
+            joint: None,
         };
         for credential in &imported.passkeys {
             let _prev = state

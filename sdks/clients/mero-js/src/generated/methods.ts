@@ -665,6 +665,32 @@ export function createRoutes(api: RouteClient) {
       changeFinish: (args: operations['change_finish']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['change_finish']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"POST","path":"/auth/changes/finish","pathParams":[],"query":[],"body":"fields","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['change_finish']['responses'][200]['content']['application/json']>,
       /**
+       * Accept a joint account.
+       *
+       * `POST /joint-accounts/{account}/accept` (`joint_accept`). **Who:** an account holder (a passkey session not bound to an app's frontend).
+       * Answers `412 CONFIRM_REQUIRED` first: give `confirm` (here or on the client); the passkey must verify the user `required`.
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      jointAccept: (args: operations['joint_accept']['parameters']['path'] & Partial<NonNullable<operations['joint_accept']['requestBody']>['content']['application/json']>, options?: MethodOptions): Promise<operations['joint_accept']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"POST","path":"/joint-accounts/{account}/accept","pathParams":["account"],"query":[],"body":"fields","optionalBody":true,"reply":"json","stepUp":true,"userVerification":"required"}, args as unknown as Record<string, unknown>, options) as Promise<operations['joint_accept']['responses'][200]['content']['application/json']>,
+      /**
+       * Make a joint account.
+       *
+       * `POST /joint-accounts` (`joint_create`). **Who:** an account holder (a passkey session not bound to an app's frontend).
+       * Answers `412 CONFIRM_REQUIRED` first: give `confirm` (here or on the client); the passkey must verify the user `required`.
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      jointCreate: (args: operations['joint_create']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['joint_create']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"POST","path":"/joint-accounts","pathParams":[],"query":[],"body":"fields","optionalBody":false,"reply":"json","stepUp":true,"userVerification":"required"}, args as unknown as Record<string, unknown>, options) as Promise<operations['joint_create']['responses'][200]['content']['application/json']>,
+      /**
+       * Your joint accounts.
+       *
+       * `GET /joint-accounts` (`joint_list`). **Who:** an account holder (a passkey session not bound to an app's frontend).
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      jointList: (args: Record<string, never> = {}, options?: MethodOptions): Promise<operations['joint_list']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/joint-accounts","pathParams":[],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['joint_list']['responses'][200]['content']['application/json']>,
+      /**
        * Start a sign-in.
        *
        * `POST /auth/passkey/login/begin` (`login_begin`). **Who:** anyone.

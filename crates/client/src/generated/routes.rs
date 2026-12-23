@@ -937,10 +937,12 @@ impl Apps<'_> {
         self,
         app: &str,
         to: &str,
+        joint_account: Option<&str>,
         passkey: Option<&mut dyn Passkey>,
     ) -> Result<()> {
         let mut fields = Map::new();
         route::put(&mut fields, "to", &to)?;
+        route::put_some(&mut fields, "jointAccount", joint_account)?;
         let body = Value::Object(fields);
         let req = Request::new(
             Method::POST,
@@ -1407,6 +1409,54 @@ impl Auth<'_> {
         route::put(&mut fields, "change", &change)?;
         let body = Value::Object(fields);
         let req = Request::new(Method::POST, "auth/changes/finish").json(body);
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// Accept a joint account.
+    ///
+    /// `POST /joint-accounts/{account}/accept` (`joint_accept`). Who: an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// Step-up: answers `412 CONFIRM_REQUIRED` first; `passkey` answers it (user verification `required`), without one the refusal is returned.
+    pub async fn joint_accept(
+        self,
+        account: &str,
+        passkey: Option<&mut dyn Passkey>,
+    ) -> Result<Map<String, Value>> {
+        let body = Value::Object(Map::new());
+        let req = Request::new(
+            Method::POST,
+            format!("joint-accounts/{}/accept", route::segment(account)),
+        )
+        .json(body);
+        route::json(self.client.transport(), req, passkey, None, false).await
+    }
+
+    /// Make a joint account.
+    ///
+    /// `POST /joint-accounts` (`joint_create`). Who: an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// Step-up: answers `412 CONFIRM_REQUIRED` first; `passkey` answers it (user verification `required`), without one the refusal is returned.
+    pub async fn joint_create(
+        self,
+        name: &str,
+        members: Vec<String>,
+        threshold: Option<u64>,
+        passkey: Option<&mut dyn Passkey>,
+    ) -> Result<JointAccountMade> {
+        let mut fields = Map::new();
+        route::put(&mut fields, "name", &name)?;
+        route::put(&mut fields, "members", &members)?;
+        route::put_some(&mut fields, "threshold", threshold)?;
+        let body = Value::Object(fields);
+        let req = Request::new(Method::POST, "joint-accounts").json(body);
+        route::json(self.client.transport(), req, passkey, None, false).await
+    }
+
+    /// Your joint accounts.
+    ///
+    /// `GET /joint-accounts` (`joint_list`). Who: an account holder (a passkey session not bound to an app's frontend).
+    pub async fn joint_list(self) -> Result<JointAccounts> {
+        let req = Request::new(Method::GET, "joint-accounts");
         route::json(self.client.transport(), req, None, None, false).await
     }
 

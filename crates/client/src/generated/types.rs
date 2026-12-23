@@ -2920,6 +2920,67 @@ pub struct AccountView {
     pub extra: Map<String, Value>,
 }
 
+/// `GET /joint-accounts`: the caller's joint accounts, each with its members and the actions waiting on them (`args` is the action's own, free-form; `expiresAt` in Unix seconds).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct JointAccounts {
+    pub items: Vec<JointAccount>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// An account its members hold together: what it does needs `threshold` of them.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct JointAccount {
+    #[serde(rename = "accountId")]
+    pub account_id: String,
+    pub name: String,
+    pub threshold: u64,
+    pub members: Vec<JointMember>,
+    pub actions: Vec<JointAction>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// A member of a joint account, and whether they accepted it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct JointMember {
+    #[serde(rename = "accountId")]
+    pub account_id: String,
+    pub name: String,
+    pub accepted: bool,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// An action of a joint account its members are approving: `method` on `subject` (an app) with `args`, until `expiresAt`, and the members who approved it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct JointAction {
+    pub subject: String,
+    pub method: String,
+    /// Free-form JSON: its shape is not this API's (see the description around it for whose it is).
+    pub args: Value,
+    #[serde(rename = "expiresAt")]
+    pub expires_at: u64,
+    #[serde(rename = "approvedBy")]
+    pub approved_by: Vec<String>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `POST /joint-accounts`: the account made.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct JointAccountMade {
+    #[serde(rename = "accountId")]
+    pub account_id: String,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 /// A change of the account under way, which finishes once `readyAt` passed (`POST /auth/changes/finish`) unless another passkey cancels it (`POST /auth/changes/cancel`): `change` names it (`removePasskey` with `credentialId`, or `recoveryCode`, replaced or removed); `by` is the passkey that started it; times are Unix seconds.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PendingChange {
@@ -4398,6 +4459,16 @@ pub struct InitFailed {
     pub app_id: String,
     /// Free-form JSON: its shape is not this API's (see the description around it for whose it is).
     pub error: Value,
+}
+
+/// `details` of a `409 JOINT_APPROVALS_NEEDED`: who approved the action, how many more members must, and until when (Unix seconds).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct JointApprovalsNeeded {
+    #[serde(rename = "approvedBy")]
+    pub approved_by: Vec<String>,
+    pub needed: u64,
+    #[serde(rename = "expiresAt")]
+    pub expires_at: u64,
 }
 
 /// `details` of a `409 RECOVERY_NOT_READY` or `409 CHANGE_NOT_READY`: when the recovery or the change may finish (Unix seconds).
@@ -7803,11 +7874,14 @@ pub struct AppUpgradeRequest {
     pub version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service: Option<String>,
+    #[serde(rename = "jointAccount")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joint_account: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub migrate: Option<String>,
     #[serde(rename = "moveLineage")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub move_lineage: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub migrate: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

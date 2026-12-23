@@ -107,6 +107,7 @@ field or variant, bytes that are no JSON) or a query or path parameter that does
 | 404 | `NOT_FOUND` | No such object, or one the caller may not see. |
 | 405 | `METHOD_NOT_ALLOWED` | The path's route does not take this method (`Allow` names those it takes). |
 | 409 | `CONFLICT`, `UPGRADE_PENDING`, `FEATURE_NOT_ACTIVE` | The state does not allow it now; a fuel cap waits for every node to run this release; a command or field waits for every node to support its [cluster version](/protocol/upgrades/#the-cluster-version) (`details: { feature, needs, active }`). |
+| 409 | `JOINT_APPROVALS_NEEDED` | Your approval of a [joint account](/protocol/identities/#joint-accounts)'s action is recorded; `details` says who approved, how many more must (`needed`) and until when (`expiresAt`). The other members send the same request. |
 | 409 | `APP_RESTORING` | The app is being restored from a backup; retry once the restore answers. |
 | 410 | `UNSUPPORTED_ENGINE` | The app is an SDK 0.12 (wasmer) app: listed and deletable, nothing runs. |
 | 412 | `CONFIRM_REQUIRED` | A passkey assertion is needed; `details` carries the challenge. |
@@ -144,6 +145,9 @@ field or variant, bytes that are no JSON) or a query or path parameter that does
 | `POST /auth/recovery`, `DELETE /auth/recovery` | account holder | Make (shown once, replacing any) or remove the account's recovery code; `412` first. From cluster version 1.0.2 replacing or removing a code waits 24 hours (`pending`) | - |
 | `POST /auth/changes/cancel` | account holder | `{ change, confirm? }`: cancel a change under way with another passkey of the account, `412` first; `403 PASSKEY_TOO_NEW` for one added within 24 hours or after the change started | - |
 | `POST /auth/changes/finish` | account holder | `{ change }`: finish a change once its `readyAt` passed, no passkey; `409 CHANGE_NOT_READY` before | - |
+| `GET /joint-accounts` | account holder | The [joint accounts](/protocol/identities/#joint-accounts) you are a member of: `{ items: [{ accountId, name, threshold, members, actions }] }`, `actions` those waiting on the members' approvals | - |
+| `POST /joint-accounts` | account holder | `{ name, members, threshold?, confirm? }` → `{ accountId }`: make a joint account with 2 to 10 members, you among them; `412` first. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.3 | - |
+| `POST /joint-accounts/{account}/accept` | account holder | Accept a joint account as one of its members; `412` first | - |
 | `POST /auth/recovery/begin`, `POST /auth/recovery/start` | signed out | `begin { code }` → a passkey registration; `start { challengeId, code, registration }` spends the code and logs the new passkey as pending → `{ accountId, credentialId, startedAt, readyAt }`. `401` wrong or spent code, `409 RECOVERY_PENDING` | - |
 | `POST /auth/recovery/cancel` | account holder | Cancel the recovery under way with a passkey the account has; `412` first | - |
 | `POST /auth/recovery/finish` | signed out | `{ accountId? }`, `412` first, approved by the new passkey once `readyAt` passed (72 h): adds it, ends every session of the account → a session. `409 RECOVERY_NOT_READY` before | - |

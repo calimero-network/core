@@ -51,6 +51,14 @@ pub struct Accounts {
         skip_serializing_if = "rows::skip::empty_map"
     )]
     pub changes: TrackedMap<AccountId, Vec<crate::types::PendingChange>>,
+    /// Each joint account's creator and the actions its members are approving, left out when
+    /// none ([Joint accounts](https://calimero-network.github.io/core/protocol/identities/#joint-accounts)).
+    #[serde(
+        rename = "jointAccounts",
+        default,
+        skip_serializing_if = "rows::skip::empty_map"
+    )]
+    pub joint: TrackedMap<AccountId, crate::types::JointBook>,
 }
 
 /// [`Accounts::records`]'s table.
@@ -100,6 +108,7 @@ impl Accounts {
     pub(super) fn attach(&mut self, store: &rows::Store) {
         self.api_keys = TrackedMap::load(store, "api_keys");
         self.changes = TrackedMap::load(store, "account_changes");
+        self.joint = TrackedMap::load(store, "joint_accounts");
         self.records.attach(store.clone());
         self.activity.attach(store.clone());
         self.credentials.attach(store.clone());
@@ -110,12 +119,14 @@ impl Accounts {
     pub(super) fn flush(&mut self, store: &mut rows::Store) {
         self.api_keys.flush("api_keys", store);
         self.changes.flush("account_changes", store);
+        self.joint.flush("joint_accounts", store);
     }
 
     /// Every row of these tables, into `out` ([`SystemState::to_rows`]).
     pub(super) fn write(&self, out: &mut rows::Store) {
         self.api_keys.write_all("api_keys", out);
         self.changes.write_all("account_changes", out);
+        self.joint.write_all("joint_accounts", out);
         self.records.copy_rows(out);
         self.activity.copy_rows(out);
         self.credentials.copy_rows(out);
@@ -142,7 +153,8 @@ const OTHER_COUNTER: Rejection = Rejection::new(
 const CLUSTER_STARTING: Rejection =
     Rejection::new(RejectionKind::Rejected, "the cluster is starting");
 /// A sign-up for an account id that exists already.
-const ACCOUNT_EXISTS: Rejection = Rejection::new(RejectionKind::Rejected, "account exists");
+pub(super) const ACCOUNT_EXISTS: Rejection =
+    Rejection::new(RejectionKind::Rejected, "account exists");
 /// A passkey past an account's ten.
 const TOO_MANY_PASSKEYS: Rejection = Rejection::new(
     RejectionKind::Rejected,
@@ -254,6 +266,9 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             count,
             assertion,
         } => authorize_counter(proofs, credential_id, *count, assertion),
+        SystemCmd::CreateJointAccount { .. }
+        | SystemCmd::AcceptJointAccount { .. }
+        | SystemCmd::ApproveJointAction { .. } => joint::authorize(proofs, cmd),
         _ => Ok(None),
     }
 }
@@ -412,6 +427,9 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             credential,
             label,
         } => set_passkey_label(state, &account, credential, label),
+        cmd @ (SystemCmd::CreateJointAccount { .. }
+        | SystemCmd::AcceptJointAccount { .. }
+        | SystemCmd::ApproveJointAction { .. }) => joint::apply(state, cmd),
         // SAFETY: `SystemCmd::area` sends a command only to the module of
         // its area, and this match has an arm for each command of it.
         _ => unreachable!("a command of another area reached accounts::apply"),
@@ -435,6 +453,10 @@ fn create_account(
     }
     if state.accounts.records.contains_key(&account.account_id) {
         return Err(ACCOUNT_EXISTS);
+    }
+    // Only its members make a joint account (`CreateJointAccount`).
+    if account.joint.is_some() {
+        return Err(CONSENT_FOR_ANOTHER_CHANGE);
     }
     // Judged before anything changes: a refusal leaves no trace.
     let through = account.deployment.clone();

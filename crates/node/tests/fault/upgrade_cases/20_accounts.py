@@ -434,3 +434,9 @@ not_covered("Accounts", "The account screens on the node (`GET /account`, `POST 
             "row), whose stored shapes the `account-sessions` and export cases cover. "
             "`the_account_screens_change_what_is_the_persons_with_a_passkey` (`consent_page/account_page.rs`) covers it "
             "on one build")
+
+not_covered("Accounts", "Joint accounts (`/joint-accounts`, `jointAccount` on an app's upgrade and transfer; "
+            "`Account::joint`, `Accounts::joint`)",
+            "no release has them to roll from, and `.github/upgrade-from` names a hard cutover, so no case seeded after "
+            "the roll could run yet. `a_room_a_joint_account_owns_is_opened_and_upgraded_by_no_company_alone` "
+            "(`component_files/xcall_bytes.rs`) covers them on one build")

@@ -157,6 +157,10 @@ pub fn effect_of(cmd: &SystemCmd) -> SysEffect {
         | C::StartAccountRecovery { .. }
         | C::CancelAccountRecovery { .. }
         | C::CancelAccountChange { .. }
+        // A joint account nobody signs in to reaches nothing yet.
+        | C::CreateJointAccount { .. }
+        | C::AcceptJointAccount { .. }
+        | C::ApproveJointAction { .. }
         | C::PutSession { .. }
         | C::NoteSignIn { .. }
         // Routing and group topology: where records live, not what they say.

@@ -1500,7 +1500,7 @@ fn set_org_role(
     actor: &str,
 ) -> Result<Value, Rejection> {
     let known = state.accounts.records.contains_key(&account);
-    let organization = state.orgs.records.get_mut(org).ok_or(NO_SUCH_ORG)?;
+    let organization = state.orgs.records.get(org).ok_or(NO_SUCH_ORG)?;
     let actor_role = organization.role(actor).ok_or(NOT_A_MEMBER)?;
     let current = organization.role(&account);
     if actor_role < OrgRole::Admin {
@@ -1512,10 +1512,18 @@ fn set_org_role(
     if !known {
         return Err(UNKNOWN_ACCOUNT);
     }
+    joint::check_org_role(state, organization, (&account, role), actor)?;
+    // An admin would upgrade alone what a joint owner upgrades together.
+    let before = if state.is_joint(&account) {
+        OrgRole::Member
+    } else {
+        OrgRole::Admin
+    };
+    let organization = state.orgs.records.get_mut(org).ok_or(NO_SUCH_ORG)?;
     if role == OrgRole::Owner {
         for member_role in organization.members.values_mut() {
             if *member_role == OrgRole::Owner {
-                *member_role = OrgRole::Admin;
+                *member_role = before;
             }
         }
     }

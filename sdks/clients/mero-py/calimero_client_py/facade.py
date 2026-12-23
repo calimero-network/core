@@ -30,6 +30,9 @@ from .openapi.api.accounts import apikey_list as _apikey_list
 from .openapi.api.accounts import apikey_revoke as _apikey_revoke
 from .openapi.api.accounts import change_cancel as _change_cancel
 from .openapi.api.accounts import change_finish as _change_finish
+from .openapi.api.accounts import joint_accept as _joint_accept
+from .openapi.api.accounts import joint_create as _joint_create
+from .openapi.api.accounts import joint_list as _joint_list
 from .openapi.api.accounts import login_begin as _login_begin
 from .openapi.api.accounts import login_finish as _login_finish
 from .openapi.api.accounts import logout as _logout
@@ -363,6 +366,7 @@ from .openapi.models import ExportAppBody
 from .openapi.models import HandoverBody
 from .openapi.models import IntentsBody
 from .openapi.models import InviteBody
+from .openapi.models import JointCreateBody
 from .openapi.models import LoginBeginBody
 from .openapi.models import LoginFinishBody
 from .openapi.models import MemberBody
@@ -1777,21 +1781,28 @@ class Apps(Group):
         """
         return self._run(_APP_STORAGE, (app,), {}, None)
 
-    def transfer(self, *, app, to, confirm=None):
+    def transfer(self, *, app, to, joint_account=UNSET, confirm=None):
         """Hand an app to another account (`POST /apps/{app}/transfer`, `app_transfer`).
 
-        The owner (for an organization's app, while a member and in the app's team), or an organization admin; only to a member of the app's organization (`400 REJECTED` before the passkey is asked for). Answers `null`.
+        The owner (for an organization's app, while a member and in the app's team), or an organization admin; only to a member of the app's organization (`400 REJECTED` before the passkey is asked for). With `jointAccount`, a member acts for that joint account: the step-up is the member's approval of this exact request, and it goes through once enough members made it (`409 JOINT_APPROVALS_NEEDED` until then). A joint account takes an app only in an organization it owns. Answers `null`.
 
         **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
         Args:
             app: path
             to: body `to`
+            joint_account: body `jointAccount`
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
         Returns: None
         """
-        return self._run(_APP_TRANSFER, (app,), {}, {"to": to}, confirm=confirm)
+        return self._run(
+            _APP_TRANSFER,
+            (app,),
+            {},
+            {"to": to, "jointAccount": joint_account},
+            confirm=confirm,
+        )
 
     def undelegate(self, *, app, target):
         """Take back what an app may do on another as you (`DELETE /apps/{app}/delegations/{target}`, `app_undelegate`).
@@ -1894,11 +1905,12 @@ class Apps(Group):
         service=UNSET,
         migrate=UNSET,
         move_lineage=UNSET,
+        joint_account=UNSET,
         confirm=None,
     ):
         """Upgrade an app instance (`POST /apps/{app}/upgrade`, `app_upgrade`).
 
-        To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. Where the release uses (`mode = "create"`) apps the instance lacks, the statement also names them (`adds`: by name, `{ package, version }`), and each is created and linked first, with organization access only, then the app moves. Every one of them, and what each creates in turn, is judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; `409 USES_NOT_INSTALLED`; placement). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the app stays on its release, and a retry creates only those still missing; an upgrade key creates none (`403 FORBIDDEN`), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`, both before the step-up. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`).
+        To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. Where the release uses (`mode = "create"`) apps the instance lacks, the statement also names them (`adds`: by name, `{ package, version }`), and each is created and linked first, with organization access only, then the app moves. Every one of them, and what each creates in turn, is judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; `409 USES_NOT_INSTALLED`; placement). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the app stays on its release, and a retry creates only those still missing; an upgrade key creates none (`403 FORBIDDEN`), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`, both before the step-up. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`). With `jointAccount`, a member acts for that joint account: the step-up is the member's approval of this exact request, and it goes through once enough members made it (`409 JOINT_APPROVALS_NEEDED` until then).
 
         **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
@@ -1910,6 +1922,7 @@ class Apps(Group):
             service: body `service`
             migrate: body `migrate`
             move_lineage: body `moveLineage`
+            joint_account: body `jointAccount`
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
         Returns: UpgradeApplied
@@ -1925,6 +1938,7 @@ class Apps(Group):
                 "service": service,
                 "migrate": migrate,
                 "moveLineage": move_lineage,
+                "jointAccount": joint_account,
             },
             confirm=confirm,
         )
@@ -2143,6 +2157,18 @@ _CHANGE_FINISH = Operation(
     _change_finish,
     "change_finish",
     body=ChangeFinishBody,
+    answer="json",
+)
+_JOINT_ACCEPT = Operation(
+    _joint_accept, "joint_accept", body=ConfirmOnly, answer="json", confirm=True
+)
+_JOINT_CREATE = Operation(
+    _joint_create, "joint_create", body=JointCreateBody, answer="json", confirm=True
+)
+_JOINT_LIST = Operation(
+    _joint_list,
+    "joint_list",
+    body="none",
     answer="json",
 )
 _LOGIN_BEGIN = Operation(
@@ -2509,6 +2535,55 @@ class Auth(Group):
         Returns: ChangeFinishResponse200
         """
         return self._run(_CHANGE_FINISH, (), {}, {"change": change})
+
+    def joint_accept(self, *, account, confirm=None):
+        """Accept a joint account (`POST /joint-accounts/{account}/accept`, `joint_accept`).
+
+        As one of its members, with a passkey over its name, members and threshold (`412` first).
+
+        **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+
+        Args:
+            account: path
+            confirm: a passkey for the step-up, a ready `confirm`, or False
+
+        Returns: JointAcceptResponse200
+        """
+        return self._run(_JOINT_ACCEPT, (account,), {}, {}, confirm=confirm)
+
+    def joint_create(self, *, name, members, threshold=UNSET, confirm=None):
+        """Make a joint account (`POST /joint-accounts`, `joint_create`).
+
+        An account 2 to 10 accounts hold together (`members`, you among them), which acts only when `threshold` of them (all when left out, at least 2) approve the same action with their own passkeys. Nobody signs in to it, and its members and threshold never change. It holds and does nothing until every other member accepts it. `412` first. `400 REJECTED` where the operator upgrades the cluster's apps; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.3.
+
+        **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+
+        Args:
+            name: body `name`
+            members: body `members`
+            threshold: body `threshold`
+            confirm: a passkey for the step-up, a ready `confirm`, or False
+
+        Returns: JointAccountMade
+        """
+        return self._run(
+            _JOINT_CREATE,
+            (),
+            {},
+            {"name": name, "members": members, "threshold": threshold},
+            confirm=confirm,
+        )
+
+    def joint_list(self):
+        """Your joint accounts (`GET /joint-accounts`, `joint_list`).
+
+        Each joint account you are a member of: its members and whether each accepted, how many must approve (`threshold`), and the actions waiting on them, with who approved each. An action done or expired may stay listed until the next approval.
+
+        **Who:** an account holder (a passkey session not bound to an app's frontend).
+
+        Returns: JointAccounts
+        """
+        return self._run(_JOINT_LIST, (), {}, None)
 
     def login_begin(self, *, origin=UNSET, holder_key=UNSET, then=UNSET):
         """Start a sign-in (`POST /auth/passkey/login/begin`, `login_begin`).

@@ -384,6 +384,14 @@ from .job_node_verdict_type_0 import JobNodeVerdictType0
 from .job_node_verdict_type_0_state import JobNodeVerdictType0State
 from .job_node_verdict_type_1 import JobNodeVerdictType1
 from .job_node_verdict_type_1_state import JobNodeVerdictType1State
+from .joint_accept_response_200 import JointAcceptResponse200
+from .joint_account import JointAccount
+from .joint_account_made import JointAccountMade
+from .joint_accounts import JointAccounts
+from .joint_action import JointAction
+from .joint_approvals_needed import JointApprovalsNeeded
+from .joint_create_body import JointCreateBody
+from .joint_member import JointMember
 from .kms_evidence import KmsEvidence
 from .kms_keys import KmsKeys
 from .link_row import LinkRow
@@ -1156,6 +1164,14 @@ __all__ = (
     "JobNodeVerdictType0State",
     "JobNodeVerdictType1",
     "JobNodeVerdictType1State",
+    "JointAcceptResponse200",
+    "JointAccount",
+    "JointAccountMade",
+    "JointAccounts",
+    "JointAction",
+    "JointApprovalsNeeded",
+    "JointCreateBody",
+    "JointMember",
     "KmsEvidence",
     "KmsKeys",
     "LinkRow",
