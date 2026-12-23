@@ -21,6 +21,9 @@ CASES = {
     "no-pause": (
         [LOG + "--lib", "cargo clippy -p calimero-log --all-targets --all-features -- -D warnings"],
         [("its rows are cached", L + "store.rs", r"opts\.fill_cache\(false\)", "opts.fill_cache(true)", LOG + "--lib -- a_count_caches")]),
+    "at-once": (["for i in 1 2 3 4 5; do cargo test -q -p calimero-log --all-features --test cluster -- a_transfer_holds_the_log || exit 1; done"],
+        [("a hold breaks at once, short transfer", L + "cut.rs", r"budget\.saturating_mul\(HELD_BUDGETS\)", "budget.saturating_mul(HELD_BUDGETS - HELD_BUDGETS)", LOG + "--test cluster -- a_transfer_holds_the_log"),
+         ("a hold breaks at once, unit", L + "cut.rs", r"budget\.saturating_mul\(HELD_BUDGETS\)", "budget.saturating_mul(HELD_BUDGETS - HELD_BUDGETS)", LOG + "--lib -- cut::")]),
     "held": ([
         "cargo test -p calimero-log --all-features --test cluster --no-run; f=0; for i in $(seq 8); do cargo test -q -p calimero-log --all-features "
         "--test cluster -- --nocapture a_node_joins_though_writes || f=1; done; exit $f"],
