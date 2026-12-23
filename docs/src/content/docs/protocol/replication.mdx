@@ -70,13 +70,22 @@ refuses a larger command (`WriteError::TooLarge`) before anything is appended.
 
 One append carries at most `MAX_APPEND_BYTES`, 4 MiB of the log, and always at
 least one entry; the rest follows in the next append. It has one heartbeat
-interval to be answered, plus the time its commands take at 2 MB/s (about
-2.7 MB/s on the wire), and `MAX_APPEND_TIME`, 6.5 s, at most. After a timeout
-the next append has half the entries, down to one, and twice the size-based
-time; each answer takes one such step back. So a largest entry needs a link of
-about 1.8 Mbit/s. A follower that returns from silence can wait up to 6.5 s for
-the append left open. Only the leader applies these limits, so nodes of
-different releases replicate together.
+interval to be answered, plus the time its commands take at 2 MB/s (about 2.7
+MB/s on the wire), and `MAX_APPEND_TIME`, 6.5 s, at most. After a timeout the
+next append has half the entries, down to one, and twice the size-based time;
+each answer takes one such step back. So a largest entry needs a link of about
+1.8 Mbit/s. On a link that needs shorter appends every failed one is wasted: by
+calculation 32 to 61 % of the link carries entries that count, and a test at 8
+Mbit/s with 400 KB entries measured 16 %. A follower whose disk takes longer
+than one heartbeat interval to sync catches up in shorter appends too, by
+calculation about 680 small entries a second at 250 ms a sync. A follower that
+returns from silence can wait up to 6.5 s for the append left open. Only the
+leader applies these limits, so nodes of different releases replicate together.
+
+All groups' appends to one node share `MAX_OPEN_APPEND_BYTES`, 8 MiB open at
+once, so that many groups catching one follower up leave it room for heartbeats
+and calls. A further append waits its turn, first come, first served, and its
+time starts when it is sent. One of 64 KiB or less never waits.
 
 ## A log entry's life
 

@@ -54,7 +54,7 @@ pub use machine::{hidden_state_row, write_snapshot_file};
 use network::Batcher;
 pub use network::{
     BoxFuture, RpcRequest, RpcResponse, Transport, HEARTBEAT_BATCH_WINDOW, MAX_APPEND_TIME,
-    MAX_HEARTBEATS_PER_BATCH,
+    MAX_HEARTBEATS_PER_BATCH, MAX_OPEN_APPEND_BYTES,
 };
 pub use openraft::async_runtime::WatchReceiver;
 use store::{Db, LogStore};
@@ -2630,6 +2630,7 @@ impl Engine {
     pub async fn shutdown(&self) {
         // No quiet notice or `Alive` for groups this engine no longer runs.
         self.quiet.set_enabled(false);
+        self.batcher.close();
         #[cfg(feature = "testing")]
         self.db
             .stopping

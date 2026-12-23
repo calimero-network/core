@@ -22,7 +22,7 @@ use openraft::raft::{
 };
 use openraft::{AnyError, BasicNode, EntryPayload, OptionalSend, RaftNetworkV2};
 use serde::{Deserialize, Serialize};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, OwnedSemaphorePermit, Semaphore};
 
 use crate::machine::{Pending, Snapshot, SnapshotData, SnapshotFile};
 use crate::types::{Bytes, Entry, GroupId, LogId, NodeId, SnapshotMeta, TypeConfig, Vote};
@@ -174,6 +174,10 @@ pub const MAX_APPEND_TIME: Duration = Duration::from_millis(6500);
 const APPEND_BYTES_PER_MICRO: u64 = 2; // 2 MB/s of commands, about 2.7 MB/s on the wire as base64
 const MAX_APPEND_DOUBLINGS: u32 = 4; // a small append to a silent peer stays near one heartbeat
 const MAX_APPEND_HALVINGS: u32 = 8; // one entry is left of openraft's 300
+/// The most command bytes all groups' appends to one peer hold open. A peer keeps every node's
+/// requests in one budget, and refuses heartbeats too once it is full.
+pub const MAX_OPEN_APPEND_BYTES: usize = 8 * 1024 * 1024;
+const SMALL_APPEND_BYTES: usize = 64 * 1024; // an append up to this waits for no other group's
 
 type Waiter = oneshot::Sender<Result<RpcResponse, String>>;
 type Queued = (GroupId, AppendEntriesRequest<TypeConfig>, Waiter);
@@ -274,6 +278,8 @@ pub struct Batcher {
     pub(crate) transport: Arc<dyn Transport>,
     pacing: Arc<HeartbeatPacing>,
     queues: Mutex<Queues>,
+    /// What the appends open to each peer leave of [`MAX_OPEN_APPEND_BYTES`].
+    room: Mutex<HashMap<NodeId, Arc<Semaphore>>>,
     /// Whether a leader leaving a group sends [`RpcRequest::TransferLeader`]: only once every
     /// node decodes it (`Engine::set_transfer_leader`).
     pub(crate) transfer: AtomicBool,
@@ -285,8 +291,37 @@ impl Batcher {
             transport,
             pacing,
             queues: Mutex::new(Queues::default()),
+            room: Mutex::default(),
             transfer: AtomicBool::new(false),
         }
+    }
+
+    /// Wait until an append of `bytes` fits beside the others open to `target`, first come,
+    /// first served; it holds its room until the permit drops.
+    async fn turn(
+        &self,
+        target: NodeId,
+        bytes: usize,
+    ) -> Result<Option<OwnedSemaphorePermit>, RPCError<TypeConfig>> {
+        if bytes <= SMALL_APPEND_BYTES {
+            return Ok(None);
+        }
+        let room = {
+            let mut peers = self.room.lock().unwrap_or_else(PoisonError::into_inner);
+            let new = || Arc::new(Semaphore::new(MAX_OPEN_APPEND_BYTES));
+            Arc::clone(peers.entry(target).or_insert_with(new))
+        };
+        let taken = room.acquire_many_owned(bytes.min(MAX_OPEN_APPEND_BYTES) as u32);
+        let permit = taken
+            .await
+            .map_err(|e| RPCError::Unreachable(unreachable(&e)))?;
+        Ok(Some(permit))
+    }
+
+    /// End every wait for a turn: a waiting append would hold a stopped group's store.
+    pub(crate) fn close(&self) {
+        let peers = self.room.lock().unwrap_or_else(PoisonError::into_inner);
+        peers.values().for_each(|room| room.close());
     }
 
     /// Send one group's empty append to `target` and wait for its answer: the tick's
@@ -557,13 +592,17 @@ fn read_piece(path: &std::path::Path, offset: u64) -> std::io::Result<(Vec<u8>, 
     Ok((data, len))
 }
 
-/// The time an append of `entries` has: a heartbeat interval, and more by their commands' size.
-fn time_for(heartbeat: Duration, entries: &[Entry], steps: u32) -> Duration {
+fn command_bytes(entries: &[Entry]) -> usize {
     let bytes = entries.iter().map(|e| match &e.payload {
         EntryPayload::Normal(command) => command.0.len(),
         EntryPayload::Blank | EntryPayload::Membership(_) => 0,
     });
-    let sized = Duration::from_micros(bytes.sum::<usize>() as u64 / APPEND_BYTES_PER_MICRO);
+    bytes.sum()
+}
+
+/// The time an append of `bytes` of commands has: a heartbeat interval, and more by their size.
+fn time_for(heartbeat: Duration, bytes: usize, steps: u32) -> Duration {
+    let sized = Duration::from_micros(bytes as u64 / APPEND_BYTES_PER_MICRO);
     (heartbeat + sized * (1 << steps.min(MAX_APPEND_DOUBLINGS))).min(MAX_APPEND_TIME)
 }
 
@@ -605,10 +644,12 @@ impl RaftNetworkV2<TypeConfig> for Connection {
         // The follower names the last entry it got, and openraft goes on right after that one.
         let keep = (rpc.entries.len() >> self.steps).max(1);
         rpc.entries.truncate(keep);
+        let bytes = command_bytes(&rpc.entries);
+        let _room = self.batcher.turn(self.target, bytes).await?;
         // A heartbeat (nothing to append) joins the peer's batch; entries
         // always go on their own, and their round is timed (`timings::APPEND`).
         let started = (!rpc.entries.is_empty()).then(std::time::Instant::now);
-        let ttl = time_for(option.hard_ttl(), &rpc.entries, self.steps);
+        let ttl = time_for(option.hard_ttl(), bytes, self.steps);
         let send = async {
             if rpc.entries.is_empty() {
                 answered(
@@ -760,7 +801,7 @@ mod append_time {
         }
     }
 
-    fn command(bytes: usize) -> Entry {
+    pub(super) fn command(bytes: usize) -> Entry {
         entry(EntryPayload::Normal(Bytes(vec![7; bytes])))
     }
 
@@ -772,7 +813,7 @@ mod append_time {
             entry(EntryPayload::Membership(voters)),
         ];
         let ms = |entries: &[Entry], steps| {
-            time_for(Duration::from_millis(200), entries, steps).as_millis()
+            time_for(Duration::from_millis(200), command_bytes(entries), steps).as_millis()
         };
         assert_eq!((ms(&[], 8), ms(&none, 8)), (200, 200));
         let largest = [command(crate::MAX_ENTRY_BYTES)];
@@ -875,5 +916,134 @@ mod append_time {
             sent(timeouts.chain(answers)).await,
             [&down[..], &up].concat()
         );
+    }
+}
+
+#[cfg(test)]
+mod append_room {
+    use std::sync::atomic::AtomicUsize;
+
+    use super::append_time::command;
+    use super::*;
+
+    const HELD: Duration = Duration::from_millis(300);
+
+    /// Holds each large append to node 2 for [`HELD`], and counts what it holds at once.
+    #[derive(Default)]
+    struct Slow {
+        open: AtomicUsize,
+        most: AtomicUsize,
+        answered: Mutex<Vec<GroupId>>,
+    }
+
+    impl Transport for Arc<Slow> {
+        fn send(
+            &self,
+            target: NodeId,
+            _addr: String,
+            group: GroupId,
+            request: RpcRequest,
+        ) -> BoxFuture<Result<RpcResponse, String>> {
+            let this = Self::clone(self);
+            Box::pin(async move {
+                let RpcRequest::Append(rpc) = request else {
+                    return Err("not an append".to_owned());
+                };
+                let bytes = command_bytes(&rpc.entries);
+                if target == 2 && bytes > SMALL_APPEND_BYTES {
+                    let open = this.open.fetch_add(bytes, Ordering::SeqCst) + bytes;
+                    let _most = this.most.fetch_max(open, Ordering::SeqCst);
+                    tokio::time::sleep(HELD).await;
+                    let _open = this.open.fetch_sub(bytes, Ordering::SeqCst);
+                    this.answered.lock().unwrap().push(group);
+                }
+                Ok(RpcResponse::Append(Ok(None)))
+            })
+        }
+    }
+
+    fn peer(batcher: &Arc<Batcher>, group: GroupId, target: NodeId) -> Connection {
+        Connection {
+            node: 1,
+            group,
+            target,
+            addr: String::new(),
+            batcher: Arc::clone(batcher),
+            steps: 0,
+        }
+    }
+
+    async fn append(peer: &mut Connection, entries: Vec<Entry>) -> bool {
+        let rpc = AppendEntriesRequest {
+            vote: Vote::new(1, 1),
+            prev_log_id: None,
+            entries,
+            leader_commit: None,
+        };
+        let option = RPCOption::new(Duration::from_millis(100));
+        peer.append_entries(rpc, option).await.is_ok()
+    }
+
+    fn full() -> Vec<Entry> {
+        vec![command(crate::MAX_APPEND_BYTES / 4); 4]
+    }
+
+    /// The last of 32 appends waits longer than its own time to be answered.
+    #[tokio::test]
+    async fn groups_take_turns_to_one_peer_and_small_appends_do_not_wait() {
+        let slow = Arc::new(Slow::default());
+        let batcher = Arc::new(Batcher::new(Arc::new(Arc::clone(&slow)), Arc::default()));
+        let groups: Vec<_> = (0..16)
+            .map(|group| {
+                let mut peer = peer(&batcher, group, 2);
+                tokio::spawn(async move {
+                    let answered =
+                        append(&mut peer, full()).await && append(&mut peer, full()).await;
+                    (answered, peer.steps)
+                })
+            })
+            .collect();
+        tokio::time::sleep(HELD / 2).await;
+        let from = Instant::now();
+        assert!(append(&mut peer(&batcher, 99, 2), Vec::new()).await);
+        assert!(
+            append(
+                &mut peer(&batcher, 99, 2),
+                vec![command(SMALL_APPEND_BYTES)]
+            )
+            .await
+        );
+        assert!(append(&mut peer(&batcher, 99, 3), full()).await);
+        assert!(from.elapsed() < HELD / 3, "{:?}", from.elapsed());
+
+        for group in groups {
+            assert_eq!(group.await.unwrap(), (true, 0));
+        }
+        assert_eq!(slow.most.load(Ordering::SeqCst), MAX_OPEN_APPEND_BYTES);
+        let first: HashSet<_> = slow.answered.lock().unwrap()[..16]
+            .iter()
+            .copied()
+            .collect();
+        assert_eq!(
+            first.len(),
+            16,
+            "each group had one turn before any had two"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stop_ends_the_wait_for_a_turn() {
+        let batcher = Arc::new(Batcher::new(
+            Arc::new(Arc::<Slow>::default()),
+            Arc::default(),
+        ));
+        let _all = batcher.turn(2, MAX_OPEN_APPEND_BYTES).await.unwrap();
+        let waiting = Arc::clone(&batcher);
+        let waiting =
+            tokio::spawn(async move { waiting.turn(2, MAX_OPEN_APPEND_BYTES).await.is_err() });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!waiting.is_finished());
+        batcher.close();
+        assert!(tokio::time::timeout(HELD, waiting).await.unwrap().unwrap());
     }
 }

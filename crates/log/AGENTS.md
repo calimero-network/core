@@ -320,8 +320,12 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   has about 1.8 Mbit/s for it. A follower that returns from silence can wait 6.5 s for the
   append left open, which also holds the store that long when its engine stops (a node waits
   `STOP_WAIT`, 10 s). A shortened append is safe because a follower names the last entry it
-  was sent, never its own log's end, and openraft goes on right after that one. Tests:
-  `tests/large_appends.rs`, `network::append_time`, `store::append_size`.
+  was sent, never its own log's end, and openraft goes on right after that one. All groups'
+  appends to one peer have `MAX_OPEN_APPEND_BYTES` (8 MiB) open at once, since a peer keeps
+  every request in one budget and refuses heartbeats too once it is full; the next waits its
+  turn in order (`Batcher::turn`), outside its time limit and until `Engine::shutdown` at
+  most, and one of 64 KiB or less never waits. Tests: `tests/large_appends.rs`,
+  `network::append_time`, `network::append_room`, `store::append_size`.
 - Heartbeats travel batched per peer, always (`network::Batcher`): openraft's own
   heartbeat timer is off in every group (`enable_heartbeat: false`), and one engine
   ticker (`heartbeat_ticker`, every `heartbeat_ms`) triggers every group's heartbeats at
