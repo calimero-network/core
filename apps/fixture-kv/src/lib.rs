@@ -405,6 +405,31 @@ impl Kv {
         }
     }
 
+    /// Grows memory by nothing `times` over, which takes long for the fuel it costs.
+    pub fn linger(&mut self, times: u32) -> app::Result<u32> {
+        #[cfg(target_arch = "wasm32")]
+        for _ in 0..times {
+            let _pages = core::arch::wasm32::memory_grow::<0>(0);
+        }
+        Ok(times)
+    }
+
+    /// Traps: past the run's memory, past its stack, or in a panic.
+    pub fn trap(&mut self, how: String) -> app::Result<()> {
+        // Keeps nothing in linear memory, whose own stack would end first.
+        #[inline(never)]
+        #[expect(unconditional_recursion, reason = "it is to run out of stack")]
+        fn deeper(n: u64) -> u64 {
+            deeper(n.wrapping_mul(31) ^ 7).rotate_left(3) ^ n
+        }
+        match how.as_str() {
+            "memory" => drop(std::hint::black_box(vec![1_u8; 128 << 20])),
+            "stack" => drop(std::hint::black_box(deeper(0))),
+            _ => panic!("asked to"),
+        }
+        Ok(())
+    }
+
     /// The entry timestamp this call ran at; writes nothing.
     pub fn stamp(&mut self) -> app::Result<u64> {
         Ok(env::time_now())

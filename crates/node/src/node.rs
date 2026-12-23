@@ -57,7 +57,7 @@ pub const COMPONENT_CACHE_SWEEP_EVERY: std::time::Duration =
 const OLD_SEARCH_DIR: &str = "search";
 
 #[cfg(feature = "testing")]
-pub use component::ComputeLimits;
+pub use component::{AttemptLimits, ComputeLimits};
 pub(crate) use job::JobAttestError;
 pub use job::{JobPeer, JOB_CONTROL_TIMEOUT, MAX_INFLIGHT_JOB_OPS};
 pub use peers::{
@@ -4317,6 +4317,7 @@ impl Node {
                 info!(group, "stopped hosting app group");
             }
         }
+        self.engines.keep_cuts_of(|app| self.hosted(app).is_some());
         // Host the tenant system groups this node is a voter of: an
         // organization's own control plane lives in its tenant group, placed on
         // the system voters alongside the root system group. Nothing routes to
@@ -6383,9 +6384,20 @@ impl Node {
         peak: impl FnOnce(&R) -> Option<u64>,
     ) -> R {
         let (out, run) = off_workers(|| crate::usage::measure(f));
-        self.usage.ran(meter, run, peak(&out));
-        crate::metrics::wasm_run(kind, run.wall);
+        self.count_run(meter, kind, run, peak(&out));
         out
+    }
+
+    /// Adds one finished WASM run to `meter`'s app and to the metrics ([`Self::metered`]).
+    pub(crate) fn count_run(
+        &self,
+        meter: &Meter,
+        kind: calimero_app_host::InvocationKind,
+        run: crate::usage::Run,
+        peak: Option<u64>,
+    ) {
+        self.usage.ran(meter, run, peak);
+        crate::metrics::wasm_run(kind, run.wall);
     }
 
     /// Sample the state and blob bytes of every app hosted here

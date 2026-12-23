@@ -30,15 +30,26 @@ pub fn parse_blob_id(id: &str) -> Option<[u8; 32]> {
 /// A value that is not CBOR, or holds no `BlobRef`, refers to none.
 #[must_use]
 pub fn blob_refs(value: &[u8]) -> Vec<[u8; 32]> {
-    if !value.windows(REF_HEAD.len()).any(|w| w == REF_HEAD) {
-        return Vec::new();
+    if may_hold_refs(value) {
+        decoded_refs(value)
+    } else {
+        Vec::new()
     }
+}
+
+/// [`blob_refs`] of a value that [`may_hold_refs`].
+pub(crate) fn decoded_refs(value: &[u8]) -> Vec<[u8; 32]> {
     let Ok(decoded) = calimero_cbor::from_slice::<Value>(value) else {
         return Vec::new();
     };
     let mut out = Vec::new();
     collect(&decoded, &mut out);
     out
+}
+
+/// Whether `value` has the bytes every `BlobRef` starts with.
+pub(crate) fn may_hold_refs(value: &[u8]) -> bool {
+    value.windows(REF_HEAD.len()).any(|w| w == REF_HEAD)
 }
 
 fn collect(value: &Value, out: &mut Vec<[u8; 32]>) {

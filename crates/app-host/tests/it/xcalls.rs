@@ -260,6 +260,26 @@ fn synchronous_xcalls_are_keyed_bounded_and_one_hop_deep() {
     );
 }
 
+/// An attempt's xcalls are refused before the other app hears of them.
+#[test]
+fn an_attempt_calls_no_other_app() {
+    use calimero_app_host::XcallKind::Call;
+    let state = base(&[]);
+    let apps = Arc::new(OtherApps::default());
+    let host = || {
+        core_for(&state, &inv(InvocationKind::Call))
+            .with_xcall_host(Arc::clone(&apps) as Arc<dyn calimero_app_host::XcallHost>)
+    };
+    let far = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let mut attempt = host().with_attempt(far);
+    assert!(attempt.xcall_call("other", "m", b"{}").is_err());
+    assert!(attempt.xcall_view("other", "m", b"{}").is_err());
+    assert!(attempt.xcall_batch(&[request(Call, "other", "m")]).is_err());
+    assert!(apps.calls.lock().unwrap().is_empty());
+    assert!(host().xcall_call("other", "m", b"{}").unwrap().is_ok());
+    assert_eq!(apps.calls.lock().unwrap().len(), 1);
+}
+
 /// A node's reach into other apps, recording what it was asked.
 #[derive(Default)]
 struct OtherApps {
