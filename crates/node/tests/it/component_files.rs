@@ -677,6 +677,17 @@ async fn a_call_fails_retryably_when_a_majority_cannot_take_the_files() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_replica_that_takes_no_file_in_time_fails_no_call() {
+    let f = start().await;
+    let slow = (0..3).find(|i| *i != f.leader()).unwrap();
+    f.node(slow).set_peer_blobs(PeerBlobs::Delay(60_000));
+    let (id, sha, index) = f.put(500_000, 5).await;
+    assert!(!f.holders(&id).contains(&slow));
+    // It lacks the bytes and reads them from a replica that holds them.
+    assert_eq!(f.read_on(slow, &id, index).await.unwrap()["sha256"], sha);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_forwarded_call_that_cannot_store_its_files_is_attempted_once() {
     let f = start().await;
     let leader = f.leader();

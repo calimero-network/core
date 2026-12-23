@@ -11,6 +11,7 @@ use calimero_app_host::{
     NewSegment, ReadError, FILE_CORRUPT, FILE_FAILED, JOIN_BAD_PART, JOIN_NO_PARTS, NO_SUCH_FILE,
 };
 use calimero_log::NodeId;
+use futures_util::stream::{FuturesUnordered, StreamExt as _};
 use ring::digest::{Context, SHA256};
 use serde_json::json;
 use tokio::runtime::{Handle, RuntimeFlavor};
@@ -31,6 +32,8 @@ const FETCH_WAIT: Duration = Duration::from_secs(5);
 /// The longest a call waits for its files to be taken: inside one forward, so the client's
 /// idempotency key makes a retry safe.
 const PUSH_WAIT: Duration = Duration::from_secs(4);
+/// How long a segment's other targets have to take it once a majority did.
+const LATE_WAIT: Duration = Duration::from_secs(1);
 /// The longest a logged entry waits for its new files to be charged to the quota: charge and
 /// push together stay inside one forward.
 const CHARGE_WAIT: Duration = Duration::from_millis(800);
@@ -1040,14 +1043,7 @@ impl Node {
                 for hash in &mark.segments {
                     let bytes = self.segment_from(hash, &source_peers).await?;
                     let bytes = axum::body::Bytes::from(bytes);
-                    let put = futures_util::future::join_all(
-                        (targets.voters.iter())
-                            .map(|a| self.put_segment_on(a, hash, bytes.clone())),
-                    )
-                    .await;
-                    if !targets.is_majority(put.iter().filter(|r| r.is_ok()).count()) {
-                        return Err(files_unavailable());
-                    }
+                    self.put_on_majority(hash, &bytes, &targets).await?;
                 }
             }
             Ok::<(), ApiError>(())
@@ -1114,21 +1110,31 @@ impl Node {
             std::sync::atomic::Ordering::Relaxed,
         );
         let bytes = self.stored_bytes(blob).await?;
-        let id = blob.id.as_str();
-        let (voters, _learners) = futures_util::future::join(
-            futures_util::future::join_all(
-                (targets.voters.iter()).map(|a| self.put_segment_on(a, id, bytes.clone())),
-            ),
-            futures_util::future::join_all(
-                (targets.learners.iter()).map(|a| self.put_segment_on(a, id, bytes.clone())),
-            ),
-        )
-        .await;
-        if targets.is_majority(voters.iter().filter(|r| r.is_ok()).count()) {
-            Ok(())
-        } else {
-            Err(files_unavailable())
+        self.put_on_majority(&blob.id, &bytes, targets).await
+    }
+
+    /// Puts segment `id` on `targets`, waiting for all of them but, once a majority took it, no
+    /// longer than [`LATE_WAIT`]: one that takes connections and answers nothing fails no push.
+    async fn put_on_majority(
+        &self,
+        id: &str,
+        bytes: &axum::body::Bytes,
+        targets: &Targets,
+    ) -> Result<(), ApiError> {
+        let voters = targets.voters.iter().map(|a| (a, true));
+        let learners = targets.learners.iter().map(|a| (a, false));
+        let mut puts: FuturesUnordered<_> = (voters.chain(learners))
+            .map(|(addr, voter)| async move {
+                let put = self.put_segment_on(addr, id, bytes.clone()).await;
+                usize::from(put.is_ok() && voter)
+            })
+            .collect();
+        let mut taken = 0;
+        while !targets.is_majority(taken) {
+            taken += puts.next().await.ok_or_else(files_unavailable)?;
         }
+        let _late = tokio::time::timeout(LATE_WAIT, puts.count()).await;
+        Ok(())
     }
 
     /// [`Self::delete_files_later`] for segments no entry registers; a compute run's outputs only
