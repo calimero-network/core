@@ -679,10 +679,10 @@ fn members_approve_one_action_until_it_expires() {
         at: NOW
     });
     let _ok = r.m.run(transfer("alice", &id, ready)).unwrap();
-    // Done, so its members may ask for it again.
+    // Done, so its members may ask for it again, from the start.
     r.approve("bob", &twin, NOW).unwrap();
     let all = waiting(&r);
-    assert_eq!((all.len(), all[0].approvals.len()), (1, 1));
+    assert_eq!((all.len(), all[1].approvals.len()), (2, 1));
 }
 
 #[test]

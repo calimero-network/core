@@ -343,9 +343,13 @@ fn approve(
         .map(|b| b.actions.clone())
         .unwrap_or_default();
     actions.retain(|a| a.expires_at > at);
-    // One enough members signed is done or about to be: the same action may be asked again.
-    actions.retain(|a| a.statement == action || !a.is_for(&action) || !a.settled);
-    if let Some(waiting) = actions.iter_mut().find(|a| a.is_for(&action)) {
+    // One enough members signed is done or about to be: the same action may be asked again beside
+    // it, so asking takes no approval away from the others.
+    let listed = actions
+        .iter()
+        .position(|a| a.statement == action)
+        .or_else(|| actions.iter().position(|a| a.is_for(&action) && !a.settled));
+    if let Some(waiting) = listed.and_then(|i| actions.get_mut(i)) {
         if waiting.statement != action || waiting.expires_at != expires_at {
             return Err(SAME_ACTION_PENDING);
         }

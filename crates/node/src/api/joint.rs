@@ -415,34 +415,35 @@ pub(super) fn needed(threshold: u32, approved_by: &BTreeSet<String>, expires_at:
 }
 
 /// The action `account`'s members are approving that does what `asked` does, unless it expired
-/// or was done already: its organization's group marks it used, root's list does not.
+/// or was done already. One with enough approvals may wait beside a new one: it goes first.
 fn waiting(node: &Node, account: &str, rule: &JointRule, asked: &Statement) -> Option<Waiting> {
     let now = command_time(node);
-    let (found, org) = node.sys(|s| {
-        let action = s
-            .accounts
-            .joint
-            .get(account)?
-            .actions
-            .iter()
-            .find(|a| a.expires_at > now && a.is_for(asked))?
-            .clone();
-        let approved_by = s.joint_approvers(account, rule, &action);
-        let org = s.apps.records.get(&asked.subject).map(|a| a.org.clone());
-        Some((
-            Waiting {
-                action,
-                approved_by,
-            },
-            org,
-        ))
-    })?;
-    let used = found.action.used().ok()?;
-    let done = org.and_then(|o| node.hosted_tenant_copy(&o)).map_or_else(
-        || node.sys(|s| s.used_proofs.contains_key(&used)),
-        |g| g.read_local(|m, _| m.state.used_proofs.contains_key(&used)),
-    );
-    (!done).then_some(found)
+    let live = |a: &&JointAction| a.expires_at > now && a.is_for(asked);
+    let found: Vec<Waiting> = node.sys(|s| {
+        let book = s.accounts.joint.get(account);
+        let actions = book.iter().flat_map(|b| &b.actions).filter(live);
+        let found = actions.map(|action| Waiting {
+            approved_by: s.joint_approvers(account, rule, action),
+            action: action.clone(),
+        });
+        found.collect()
+    });
+    let waits = |w: &Waiting| {
+        let used = w.action.used();
+        used.is_ok_and(|used| !done(node, &asked.subject, &used))
+    };
+    let waiting = found.into_iter().filter(waits);
+    waiting.max_by_key(|w| w.approved_by.len())
+}
+
+/// Whether the action on `app` that `used` marks was carried out: its organization's group marks
+/// it, root's list does not.
+fn done(node: &Node, app: &str, used: &str) -> bool {
+    let org = node.sys(|s| s.apps.records.get(app).map(|a| a.org.clone()));
+    org.and_then(|o| node.hosted_tenant_copy(&o)).map_or_else(
+        || node.sys(|s| s.used_proofs.contains_key(used)),
+        |g| g.read_local(|m, _| m.state.used_proofs.contains_key(used)),
+    )
 }
 
 pub(super) fn routes() -> Router<Arc<Node>> {
