@@ -740,6 +740,35 @@ fn entry_body(command: &[u8]) -> Option<&[u8]> {
     (entry_format(command) == Some(ENTRY_FORMAT)).then(|| &command[1..])
 }
 
+thread_local! {
+    /// The call entry this thread's leader just encoded, as it decodes: applying it ahead of
+    /// the log ([`calimero_log::Group::propose_pipelined`]) takes it instead of decoding the
+    /// bytes it was encoded to. The build and that apply run on one thread with no await
+    /// between them; anything else finds the slot empty or holding other bytes.
+    static BUILT: std::cell::RefCell<Option<(Vec<u8>, ComponentCmd)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Keep `cmd`, the call just encoded to `bytes`, for the apply ahead of the log that follows.
+/// What its encoding leaves out is cleared, so it is what every replica decodes.
+pub(crate) fn remember_built(bytes: &[u8], mut cmd: ComponentCmd) {
+    let ComponentCmd::Call(call) = &mut cmd else {
+        return;
+    };
+    call.outcome.stream = Vec::new();
+    call.outcome.peak_memory = None;
+    BUILT.with(|b| *b.borrow_mut() = Some((bytes.to_vec(), cmd)));
+}
+
+/// The entry kept for `command` by [`remember_built`], if those are its bytes; the slot is
+/// emptied either way.
+fn take_built(command: &[u8]) -> Option<ComponentCmd> {
+    BUILT
+        .with(|b| b.borrow_mut().take())
+        .filter(|(bytes, _)| bytes.as_slice() == command)
+        .map(|(_, cmd)| cmd)
+}
+
 /// The command a component log entry holds.
 ///
 /// # Errors
@@ -1962,7 +1991,14 @@ impl AppMachine {
         }
         // The state this entry applies on, before it writes anything.
         let digest_before = tx.digest();
-        let cmd = decode_entry(command);
+        // A copy applying ahead of the log takes the entry its leader just built; every
+        // replica's own apply decodes the bytes.
+        let built = if self.ahead {
+            take_built(command)
+        } else {
+            None
+        };
+        let cmd = built.map_or_else(|| decode_entry(command), Ok);
         let entry_ts_ms = match &cmd {
             Ok(ComponentCmd::Init { ts_ms, .. }) => Some(*ts_ms),
             Ok(ComponentCmd::Call(call)) => Some(call.ts_ms),
@@ -3364,6 +3400,63 @@ mod tests {
         );
         assert!(tx.failed(), "the record was dropped as expired");
         assert_eq!(rings[0].first, 0, "the ring moved past the record");
+    }
+
+    /// A call kept from its build is what its bytes decode to: the fields its encoding leaves
+    /// out are cleared, other bytes find nothing, and any take empties the slot.
+    #[test]
+    fn a_call_kept_from_its_build_is_what_its_bytes_decode_to() {
+        let bytes = call(1, Some("k"), vec![]);
+        let Ok(ComponentCmd::Call(mut built)) = decode_entry(&bytes) else {
+            panic!("a call entry");
+        };
+        built.outcome.peak_memory = Some(4096);
+        built.outcome.stream = vec![("f".into(), None)];
+        let built = ComponentCmd::Call(built);
+        assert_eq!(encode_entry(&built), bytes, "neither field is in the entry");
+        remember_built(&bytes, built.clone());
+        assert!(
+            take_built(&call(2, Some("k"), vec![])).is_none(),
+            "other bytes find nothing"
+        );
+        assert!(
+            take_built(&bytes).is_none(),
+            "the take before emptied the slot"
+        );
+        remember_built(&bytes, built);
+        let taken = take_built(&bytes).expect("its own bytes find it");
+        let decoded = decode_entry(&bytes).expect("it decodes");
+        assert_eq!(format!("{taken:?}"), format!("{decoded:?}"));
+    }
+
+    /// Only a copy applying ahead of the log takes the kept entry; the group's own machine,
+    /// every replica's, applies what the bytes say. Kept here under the bytes is a call built
+    /// on another base, which conflicts if taken.
+    #[test]
+    fn only_a_copy_applying_ahead_takes_the_kept_entry() {
+        let bytes = call(1, None, vec![]);
+        let Ok(ComponentCmd::Call(mut other)) = decode_entry(&bytes) else {
+            panic!("a call entry");
+        };
+        other.base_index = 99;
+        let other = ComponentCmd::Call(other);
+
+        let mut r = Rig::new();
+        let _i = r.apply(1, &init(0));
+        remember_built(&bytes, other.clone());
+        assert!(
+            !r.apply(2, &bytes).conflict,
+            "the group's machine decodes the bytes"
+        );
+
+        let mut r = Rig::new();
+        let _i = r.apply(1, &init(0));
+        r.machine.ahead = true;
+        remember_built(&bytes, other);
+        assert!(
+            r.apply(2, &bytes).conflict,
+            "a copy applying ahead takes the kept entry"
+        );
     }
 
     /// A machine on a real, empty group state (the log's store, in a temp dir).
