@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use calimero_log::store::Sealer;
 use ring::hmac;
@@ -156,10 +157,35 @@ pub struct Checked {
 /// A group's newest backup, judged without the cluster key's copy.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct CheckedGroup {
+    group: u64,
     found: GroupBackup,
     /// The newest file and its manifest as they last opened: unchanged, they are not read again.
     opened: Option<[Option<FileStamp>; 2]>,
+    /// Its directory when it was last listed, and when that was.
+    listed: Option<(Directory, Instant)>,
     seen: Seen,
+}
+
+impl CheckedGroup {
+    fn judge(mut self, wrong: Option<&str>) -> Self {
+        self.found.good = wrong.is_none();
+        self.found.reason = wrong.map(str::to_owned);
+        self
+    }
+
+    /// Whether what it found of `group` still stands, with its directory now `listed`.
+    fn stands(&self, group: u64, listed: Option<&(Directory, Instant)>) -> bool {
+        let same = self.listed.as_ref().zip(listed);
+        self.group == group
+            && same.is_some_and(|(then, now)| then.0 == now.0 && now.1 - then.1 < RELIST_AFTER)
+            && self.still_opens()
+    }
+
+    /// Whether the newest file and its manifest opened, and are still as they were then.
+    fn still_opens(&self) -> bool {
+        let same = |f: &Option<FileStamp>| f.is_some() && *f == f.clone().and_then(|f| stamp(f.0));
+        self.opened.as_ref().is_some_and(|o| o.iter().all(same))
+    }
 }
 
 /// What a pass did with a group it covered, for [`check_newest`].
@@ -484,6 +510,8 @@ pub const MAX_NAME_LEN: usize = 160;
 /// A manifest is never larger: a few short fields, sealed.
 pub const MAX_MANIFEST_BYTES: u64 = 16 * 1024;
 
+const SETTLED: Duration = Duration::from_secs(3); // longer than any file system's clock ticks
+const RELIST_AFTER: Duration = Duration::from_secs(10 * 60); // operator.mdx names it
 const MANIFEST_MAGIC: &[u8] = b"calimero.backup-manifest.v1\n";
 const MANIFEST_LABEL: &str = "calimero.backup.manifest.v1";
 
@@ -863,6 +891,15 @@ pub(crate) fn check_newest(
     last: Option<&CheckedGroup>,
 ) -> CheckedGroup {
     let (subject, group) = (covered.subject.as_str(), covered.group);
+    // Before it is listed, so a change made meanwhile shows in the next pass.
+    let listed =
+        Directory::settled(&dir.join(subject), SystemTime::now()).map(|d| (d, Instant::now()));
+    if let Some(last) = last.filter(|l| l.stands(group, listed.as_ref())) {
+        let elsewhere = covered.index.is_some() && covered.index != last.found.index;
+        return last
+            .clone()
+            .judge(covered.fault.or(elsewhere.then_some(reason::UNCLEAR)));
+    }
     let none = Seen::new();
     let (seen, newest) = newest(
         dir,
@@ -872,7 +909,7 @@ pub(crate) fn check_newest(
         last.map_or(&none, |l| &l.seen),
     );
     let mut opened = None;
-    let (mut found, wrong) = match newest {
+    let (found, wrong) = match newest {
         Err(e) => {
             let unclear = matches!(e, BackupError::Unclear { .. });
             let wrong = if unclear {
@@ -903,13 +940,36 @@ pub(crate) fn check_newest(
             (found, wrong)
         }
     };
-    let wrong = covered.fault.or(wrong);
-    found.good = wrong.is_none();
-    found.reason = wrong.map(str::to_owned);
-    CheckedGroup {
+    let checked = CheckedGroup {
+        group,
         found,
         opened,
+        listed,
         seen,
+    };
+    checked.judge(covered.fault.or(wrong))
+}
+
+/// A directory as it last changed: a file that comes, goes or is renamed changes its `ctime`,
+/// which no copy or tool sets back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Directory {
+    inode: (u64, u64),
+    changed: (i64, i64),
+}
+
+impl Directory {
+    /// The one at `at`, unless it changed in the last [`SETTLED`] or, by this clock, later than
+    /// `now`: another change could then show the same time.
+    fn settled(at: &Path, now: SystemTime) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let m = std::fs::metadata(at).ok()?;
+        let changed = UNIX_EPOCH + Duration::from_secs(m.ctime().try_into().ok()?);
+        (now.duration_since(changed).ok()? > SETTLED).then(|| Self {
+            inode: (m.dev(), m.ino()),
+            changed: (m.ctime(), m.ctime_nsec()),
+        })
     }
 }
 
@@ -1321,6 +1381,116 @@ mod tests {
         std::fs::write(&path, b"1234").unwrap();
         assert_eq!(read_at_most(&path, 4).unwrap().unwrap(), b"1234");
         assert_eq!(read_at_most(&path, 3).unwrap(), None);
+    }
+
+    /// Two backups of each subject, and a check of them made once their directories were settled.
+    fn settled_checks(subjects: &[&str], dir: &Path) -> Vec<(Covered, CheckedGroup)> {
+        for s in subjects {
+            let _older = add_backup(dir, s, 4, 3, 4);
+            let _newest = add_backup(dir, s, 9, 3, 5);
+        }
+        std::thread::sleep(SETTLED + Duration::from_millis(1100));
+        let check = |s: &&str| {
+            let covered = Covered {
+                subject: (*s).to_owned(),
+                group: 3,
+                index: Some(9),
+                fault: None,
+            };
+            let mut good = check_newest(dir, &[7; 32], &covered, None);
+            assert!(good.found.good && good.listed.is_some(), "{s}");
+            // Of no file: gone once the directory is listed again.
+            let _none = good.seen.insert(0, 0);
+            (covered, good)
+        };
+        subjects.iter().map(check).collect()
+    }
+
+    #[test]
+    fn a_backup_directory_is_listed_again_once_it_changed_and_after_a_while() {
+        let dir = tempfile::tempdir().unwrap();
+        let subjects = ["same", "came", "went", "replaced", "damaged", "swapped"];
+        let checks = settled_checks(&subjects, dir.path());
+        let of = |s: &str| checks.iter().find(|(c, _)| c.subject == s).unwrap();
+        let check = |c: &Covered, last: &CheckedGroup| {
+            let now = check_newest(dir.path(), &[7; 32], c, Some(last));
+            (!now.seen.contains_key(&0), now)
+        };
+
+        let (covered, good) = of("same");
+        let (listed, again) = check(covered, good);
+        assert!(!listed && again.found == good.found);
+        assert!(!check(covered, &again).0, "nor the time after");
+        let mut long_ago = again;
+        long_ago.listed.as_mut().unwrap().1 -= RELIST_AFTER;
+        assert!(check(covered, &long_ago).0, "after a while");
+        let mut elsewhere = good.clone();
+        elsewhere.listed.as_mut().unwrap().0.inode = of("came").1.listed.as_ref().unwrap().0.inode;
+        assert!(check(covered, &elsewhere).0, "another directory, as old");
+        let moved = Covered {
+            group: 4,
+            index: None,
+            ..covered.clone()
+        };
+        assert!(!check(&moved, good).1.found.good, "another group's");
+        let earlier = Covered {
+            index: Some(8),
+            ..covered.clone()
+        };
+        let (listed, unclear) = check(&earlier, good);
+        assert!(!listed);
+        assert_eq!(unclear.found.reason.as_deref(), Some(reason::UNCLEAR));
+
+        // Each directory's own times are put back, as a copy that keeps them does.
+        let at = |s: &str| dir.path().join(s);
+        let older = |s: &str| {
+            let names = backup_names(&at(s)).unwrap();
+            at(s).join(names.first().unwrap())
+        };
+        let newest = |s: &str| {
+            let names = backup_names(&at(s)).unwrap();
+            at(s).join(names.last().unwrap())
+        };
+        let then: Vec<_> = subjects
+            .iter()
+            .map(|s| std::fs::metadata(at(s)).unwrap().modified().unwrap())
+            .collect();
+        let _came = add_backup(dir.path(), "came", 20, 3, 6);
+        std::fs::remove_file(older("went")).unwrap();
+        let other = at("replaced").join("other");
+        std::fs::write(&other, b"x").unwrap();
+        std::fs::rename(other, older("replaced")).unwrap();
+        std::fs::write(newest("damaged"), b"x").unwrap();
+        std::fs::rename(at("swapped"), at("before")).unwrap();
+        let _status = std::process::Command::new("cp")
+            .arg("-Rp")
+            .args([at("before"), at("swapped")])
+            .status()
+            .unwrap();
+        for (s, then) in subjects.iter().zip(then) {
+            if *s == "damaged" {
+                continue; // its directory did not change
+            }
+            let d = std::fs::File::open(at(s)).unwrap();
+            d.set_modified(then).unwrap();
+        }
+        let changed = || {
+            for s in ["came", "went", "replaced", "swapped"] {
+                let (covered, good) = of(s);
+                assert!(check(covered, good).0, "{s}");
+            }
+            assert_eq!(check(&of("came").0, &of("came").1).1.found.index, Some(20));
+            let (_, damaged) = check(&of("damaged").0, &of("damaged").1);
+            assert_eq!(damaged.found.reason.as_deref(), Some(reason::UNREADABLE));
+        };
+        changed();
+        let settled = |now| Directory::settled(&at("came"), now).is_some();
+        assert!(!settled(SystemTime::now()), "too recent");
+        std::thread::sleep(SETTLED + Duration::from_millis(1100));
+        assert!(settled(SystemTime::now()));
+        let set_back = SystemTime::now() - Duration::from_secs(3600);
+        assert!(!settled(set_back), "the clock was set back");
+        changed();
     }
 
     #[test]
