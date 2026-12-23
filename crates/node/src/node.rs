@@ -1212,6 +1212,9 @@ pub(crate) fn system_write_deadline() -> calimero_log::Deadline {
     tokio::time::Instant::now() + SYSTEM_WRITE_TIMEOUT
 }
 
+/// The longest an app's replicas are asked for its stored bytes: past one that does not answer.
+const STATS_WAIT: Duration = Duration::from_secs(2 * FORWARD_TIMEOUT.as_secs());
+
 /// The deadline of an app-group write made now ([`APP_WRITE_TIMEOUT`]).
 pub(crate) fn app_write_deadline() -> calimero_log::Deadline {
     tokio::time::Instant::now() + APP_WRITE_TIMEOUT
@@ -3357,17 +3360,21 @@ impl Node {
     /// belongs to. So must a replica whose core stopped (a disk error, an entry
     /// it could not apply): its state stays where the disk left it until the
     /// group restarts (`calimero_log::RESTART_FIRST`), while the others go on.
-    pub(crate) fn replica_group(&self, app: &AppRecord) -> Option<Arc<Group<AppMachine>>> {
+    /// Its copy may still be empty: only for what asks who the replicas or the leader are.
+    pub(crate) fn replica_group_even_empty(
+        &self,
+        app: &AppRecord,
+    ) -> Option<Arc<Group<AppMachine>>> {
         if !app.replicas.contains(&self.config.node_id) {
             return None;
         }
         self.app_group(app.group).filter(|g| g.stopped().is_none())
     }
 
-    /// [`Self::replica_group`], unless this node is still getting its copy of the app: then its
-    /// requests go to another replica ([`Self::next_replica`]).
-    pub(crate) fn ready_group(&self, app: &AppRecord) -> Option<Arc<Group<AppMachine>>> {
-        self.replica_group(app).filter(|g| has_copy(g))
+    /// [`Self::replica_group_even_empty`], unless this node is still getting its copy of the
+    /// app: then its requests go to another replica ([`Self::next_replica`]).
+    pub(crate) fn replica_group(&self, app: &AppRecord) -> Option<Arc<Group<AppMachine>>> {
+        self.replica_group_even_empty(app).filter(|g| has_copy(g))
     }
 
     /// Where `app`'s calls may be sent: its leader's address, when this node is a replica that
@@ -3377,7 +3384,7 @@ impl Node {
     /// paying this node's forward
     /// ([Routing](https://calimero-network.github.io/core/protocol/write-path/)).
     pub(crate) fn app_leader_hint(&self, app: &AppRecord) -> Option<String> {
-        let g = self.replica_group(app)?;
+        let g = self.replica_group_even_empty(app)?;
         let status = g.status();
         if status.is_leader {
             return None;
@@ -3400,7 +3407,7 @@ impl Node {
     /// were. The leader this node knows comes first, then the group's voters.
     pub(crate) fn next_replica(&self, app: &AppRecord, tried: &mut Vec<NodeId>) -> Option<String> {
         let (leader, voters) = self
-            .replica_group(app)
+            .replica_group_even_empty(app)
             .map(|g| g.status())
             .map_or((None, Vec::new()), |s| (s.leader, s.voters));
         let replicas: Vec<(NodeId, String)> =
@@ -6122,7 +6129,7 @@ impl Node {
         app: &AppRecord,
         strong: bool,
     ) -> Result<crate::app::StorageStats, ApiError> {
-        if let Some(g) = self.ready_group(app) {
+        if let Some(g) = self.replica_group(app) {
             if !strong {
                 return Ok(g.read_local(|m, _| m.storage_stats()));
             }
@@ -6131,17 +6138,23 @@ impl Node {
             }
         }
         let body = json!({ "app": app.app_id, "strong": strong });
-        for id in &app.replicas {
-            let Some(addr) = self.sys(|s| s.replica_node(id).map(|n| n.addr.clone())) else {
-                continue;
-            };
-            if let Ok(v) = self.peer_forward(&addr, "internal/storage", &body).await {
-                if let Ok(stats) = serde_json::from_value::<StatsWire>(v) {
-                    return Ok(stats.into());
+        let asked = async {
+            for id in &app.replicas {
+                let Some(addr) = self.sys(|s| s.replica_node(id).map(|n| n.addr.clone())) else {
+                    continue;
+                };
+                if let Ok(v) = self.peer_forward(&addr, "internal/storage", &body).await {
+                    if let Ok(stats) = serde_json::from_value::<StatsWire>(v) {
+                        return Some(stats.into());
+                    }
                 }
             }
-        }
-        Err(ApiError::unavailable("no replica answered"))
+            None
+        };
+        (tokio::time::timeout(STATS_WAIT, asked).await)
+            .ok()
+            .flatten()
+            .ok_or_else(|| ApiError::unavailable("no replica answered"))
     }
 
     /// When `app` last committed a write (Unix milliseconds,
@@ -6155,7 +6168,7 @@ impl Node {
     /// How far a replica of `app` got: this node's own if it hosts the app, else the
     /// first replica that answers `internal/last-write`. `None` when no replica answered.
     pub(crate) async fn replica_progress(&self, app: &AppRecord) -> Option<ReplicaProgress> {
-        if let Some(g) = self.ready_group(app) {
+        if let Some(g) = self.replica_group(app) {
             return Some(g.read_local(|m, _| ReplicaProgress {
                 applied: Some(m.state.last_index),
                 last_write_ms: m.last_write_ms(),
@@ -6216,7 +6229,7 @@ impl Node {
     /// replica's if it hosts the app, else the first replica that answers
     /// `internal/xcalls`, as [`Self::storage_stats`].
     pub async fn app_xcalls(&self, app: &AppRecord) -> Result<Value, ApiError> {
-        if let Some(g) = self.ready_group(app) {
+        if let Some(g) = self.replica_group(app) {
             return Ok(g.read_local(|m, _| m.xcalls_report()));
         }
         let body = json!({ "app": app.app_id });
@@ -6679,7 +6692,7 @@ impl Node {
         // Every try is bounded, but 30 of them that each wait on a peer that does not answer
         // (a forward's `FORWARD_TIMEOUT`) held the request for minutes: the tries stop at
         // `APP_WRITE_TIMEOUT`.
-        let until = tokio::time::Instant::now() + APP_WRITE_TIMEOUT;
+        let until = tokio::time::Instant::now() + self.request_wait();
         let mut tried = Vec::new();
         for _attempt in 0..30 {
             if tokio::time::Instant::now() >= until {
@@ -6687,7 +6700,7 @@ impl Node {
             }
             // A conflict (the diff was built on state a leader change replaced)
             // applied nothing and recorded no idempotency key: run it again.
-            let target = if let Some(g) = self.ready_group(&app) {
+            let target = if let Some(g) = self.replica_group(&app) {
                 match self.call_local(&g, req).await {
                     Ok(a) if a.conflict => None,
                     Ok(a) => return Ok(a),
@@ -6753,7 +6766,7 @@ impl Node {
         let app = self.app(&req.app_id).await?;
         #[cfg(feature = "testing")]
         if crate::testing::empty_copies_answer_as_earlier(&self.config.data_dir)
-            && self.ready_group(&app).is_none()
+            && self.replica_group(&app).is_none()
         {
             return Ok(Applied {
                 index: 0,
@@ -6953,13 +6966,13 @@ impl Node {
             self.abi_gate_view(&app, req).await?;
         }
         // Like calls, ride out an election (e.g. right after the leader moved off).
-        let until = tokio::time::Instant::now() + APP_WRITE_TIMEOUT;
+        let until = tokio::time::Instant::now() + self.request_wait();
         let (mut last, mut tried) = (None, Vec::new());
         for _attempt in 0..30 {
             if tokio::time::Instant::now() >= until {
                 break;
             }
-            if passed_on && self.ready_group(&app).is_none() {
+            if passed_on && self.replica_group(&app).is_none() {
                 #[cfg(feature = "testing")]
                 if crate::testing::empty_copies_answer_as_earlier(&self.config.data_dir) {
                     return Err(ApiError::unsupported_engine());
@@ -6981,7 +6994,7 @@ impl Node {
         tried: &mut Vec<NodeId>,
     ) -> Result<ViewAnswer, ApiError> {
         let app = self.app(&req.app_id).await?;
-        if let Some(g) = self.ready_group(&app) {
+        if let Some(g) = self.replica_group(&app) {
             if req.strong {
                 // Strong views arriving together share one read index (`Node::app_read_round`).
                 let round = Box::pin(self.app_read_round(&g, &req.app_id)).await;
@@ -7060,9 +7073,16 @@ impl Node {
         serde_json::from_value(v).map_err(|e| ApiError::internal(&e.to_string()))
     }
 
-    /// A hosted app group, for event streaming.
+    /// The app's group, if this node holds a copy of the app; `None` while it is still getting it.
     #[must_use]
     pub fn hosted(&self, app_id: &str) -> Option<Arc<Group<AppMachine>>> {
+        self.hosted_even_empty(app_id).filter(|g| has_copy(g))
+    }
+
+    /// The app's group on this node, though its copy may still be empty: only for what asks who
+    /// the replicas or the leader are.
+    #[must_use]
+    pub fn hosted_even_empty(&self, app_id: &str) -> Option<Arc<Group<AppMachine>>> {
         let group = self.sys(|s| s.apps.records.get(app_id).map(|a| a.group))?;
         self.app_group(group)
     }
@@ -7195,6 +7215,8 @@ impl Node {
                 Listed::App(_, g) if !self.serves_app(g) => {
                     Err(eyre::eyre!("the app moved to another group"))
                 }
+                // A replica still getting its copy has nothing of the app to back up.
+                Listed::App(_, g) if !has_copy(g) => continue,
                 Listed::App(_, g) => self.back_up_group(&dir, &subject, g).await,
             };
             match done {
@@ -7351,6 +7373,20 @@ impl Node {
             }
         }
         Ok(snap)
+    }
+
+    /// [`Self::fresh_snapshot`] of an app's group; `None` too while it holds no app's state, as
+    /// that of a replica still getting its copy.
+    pub(crate) async fn app_snapshot(
+        &self,
+        g: &Group<AppMachine>,
+    ) -> eyre::Result<Option<(u64, String, PathBuf)>> {
+        let Some(snap) = self.fresh_snapshot(g).await? else {
+            return Ok(None);
+        };
+        let holds =
+            off_workers(|| restore::holds_app(&self.cluster_key, g.id(), &snap.1, &snap.2))?;
+        Ok(holds.then_some(snap))
     }
 
     /// Back up group `g` of `subject` (an app id, or `backup::SYSTEM`) into

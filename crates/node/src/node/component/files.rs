@@ -206,6 +206,8 @@ pub(crate) struct Probes {
     pub app_start_wait: std::sync::Mutex<Duration>,
     /// How long a replica move waits for its voter change to commit.
     pub move_voters_wait: std::sync::Mutex<Duration>,
+    /// How long a call or a view here tries replicas.
+    pub request_wait: std::sync::Mutex<Duration>,
     /// Fails the next segment a body session stores.
     pub segment_store_fault: std::sync::atomic::AtomicBool,
     /// Fails the next barrier a failed mark commit asks for, leaving its outcome unknown.
@@ -284,6 +286,7 @@ impl Default for Probes {
             upload_op_wait: std::sync::Mutex::new(super::uploads::PART_FORWARD_TIMEOUT),
             app_start_wait: std::sync::Mutex::new(crate::api::apps::APP_START_WAIT),
             move_voters_wait: std::sync::Mutex::new(crate::node::APP_WRITE_TIMEOUT),
+            request_wait: std::sync::Mutex::new(crate::node::APP_WRITE_TIMEOUT),
             segment_store_fault: std::sync::atomic::AtomicBool::new(false),
             barrier_fault: std::sync::atomic::AtomicBool::new(false),
             push_hold: std::sync::Mutex::new(None),
@@ -1062,7 +1065,7 @@ impl Node {
     /// none whose release may not hold the app's data ([`Node::may_send`]); one whose release
     /// is not learnt by `deadline` is left out.
     async fn push_targets(&self, app_id: &str, deadline: Instant) -> Option<Targets> {
-        let status = self.hosted(app_id)?.status();
+        let status = self.hosted_even_empty(app_id)?.status();
         let group = self.sys(|s| s.apps.records.get(app_id).map(|a| a.group))?;
         let members: Vec<(NodeId, String)> = self.sys(|s| {
             (status.voters.iter().chain(&status.learners))
