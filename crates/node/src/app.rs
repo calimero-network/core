@@ -536,7 +536,7 @@ impl AppMachine {
                 Some(n) if n < end => {
                     match crate::stored::read(v) {
                         Ok(event) => out.push(event),
-                        Err(e) => unread = Some(e),
+                        Err(e) => unread = Some(e.into()),
                     }
                     Ok(true)
                 }
