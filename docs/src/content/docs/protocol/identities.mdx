@@ -653,11 +653,52 @@ nothing back.
 
 **Handing it an organization.** The owner makes it the owner
 (`POST /orgs/{org}/members { account, role: "owner" }`) and becomes a plain
-member. That is refused while anyone else could still act as an owner would:
-another admin, a recovery key, an invite for an admin, or `MANAGE_PACKAGE` held
-for the organization by a member, by default or through an invite. The host then
-transfers its apps to the joint account (`POST /apps/{app}/transfer`), which
-takes apps only in an organization it owns.
+member. The host then transfers its apps to the joint account
+(`POST /apps/{app}/transfer`), which takes apps only in an organization it
+owns.
+
+The handover is refused while anyone could alone change who reaches the
+organization's apps, and the refusal names what to remove:
+
+- its other admins and its recovery key;
+- every pending invite of the organization, since whoever holds one can add
+  people;
+- every team lead, the owner's own included;
+- `MANAGE_PACKAGE`, `MANAGE_MEMBERS`, `INVITE_MEMBERS`, `MANAGE_VISIBILITY`,
+  `CREATE_TEAM`, `CREATE_CHILD_TEAM` or `DELETE_TEAM`, held by a member, in a
+  team, or in the defaults of the organization or a team
+  ([Capabilities](/protocol/organizations/#capabilities)).
+
+Do it in this order:
+
+1. Make the joint account and have every member accept it.
+2. Add the people (`POST /orgs/{org}/invites`), install the app
+   (`POST /packages/install`, `POST /apps`), and set up its team, access and
+   release approvals (`POST /orgs/{org}/teams/{team}/members`,
+   `POST /apps/{app}/access`, `POST /orgs/{org}/releases`).
+3. Revoke public links (`DELETE /apps/{app}/public-links/{link}`) and any grant
+   to `anyone` (`POST /apps/{app}/access` without it).
+4. Set the capabilities of the organization's default, each team's default and
+   each member's rows, organization-wide and in each team, to 0
+   (`POST /orgs/{org}/capabilities { team?, account?, capabilities }`, a default
+   when `account` is left out). A row copied from a default keeps its bits, so
+   clearing the default is not enough. Whoever is to approve new node releases
+   keeps `APPROVE_RELEASES`, organization-wide.
+5. Revoke the invites (`GET /orgs/{org}/invites`,
+   `DELETE /orgs/{org}/invites/{key}`), expired ones too.
+6. Make the other admins plain members (`POST /orgs/{org}/members`) and remove
+   the recovery key (`POST /orgs/{org}/recovery { publicKey: null }`).
+7. Make every team lead a plain member
+   (`POST /orgs/{org}/teams/{team}/members { account, lead: false }`), yourself
+   last. Installing an app usually makes the installer its team's lead.
+8. Hand the organization over.
+9. Transfer each app to the joint account.
+
+Until an app is transferred, the former owner still owns it and acts on it
+alone, so transfer right after the handover. An app goes to a joint account only
+without public links and without a grant to `anyone`, and one that is part of
+another app (a unit) only after that app. The transfer turns
+[bytes egress](/protocol/blobs/#bytes-egress) off, so public file links stop.
 
 **Acting.** Today it does two things, upgrade an app and transfer one. Each
 member makes the same request naming the account (`{ jointAccount }` on
@@ -666,13 +707,27 @@ the action; each request records its member's approval and answers `409
 JOINT_APPROVALS_NEEDED` with who approved and how many more must. The request
 that completes the approvals carries the action out. If that fails, any member
 may send it again. Approvals last 7 days, count for exactly that action once,
-and stop counting if the passkey that gave them is removed.
+and stop counting if the passkey that gave them is removed. They also satisfy a
+[second approver policy](/protocol/upgrades/#a-second-approver), since there are
+always at least two; an ordinary owner or admin still needs another person.
 
 A member approves with a statement of its own (`account:<joint> /
 __approve_joint_action / { action, expiresAt }`), so it is never a consent to
 act for themselves. The command carries every approval, and each replica checks
 them where it applies: a node cannot make one up, and approvals for one app or
 release do not fit another.
+
+A proposal names an app the joint account manages, and an approval has a size
+limit. The list holds 20 actions. Members have equal shares of it for the
+actions they proposed that still wait: 10 each for two members, 6 for three.
+Past a share the proposal is `429 QUOTA_EXCEEDED`. Finished actions make room;
+at worst one that has its approvals but is not yet carried out needs new ones.
+
+**Withdrawing.** A member takes back their own approval with
+`POST /joint-accounts/{account}/withdraw { action, confirm? }`, `action` being
+its `id` in `GET /joint-accounts`. An action with no approvals left disappears.
+This may not stop an action that already has enough approvals: a node checks the
+approvals a request carries, not the list.
 
 **What stops working under a joint owner.** Everything else an owner does,
 until joint accounts can approve it:
@@ -681,14 +736,24 @@ until joint accounts can approve it:
   files their own access reaches.
 - Nobody changes the organization's roles, settings, recovery key or outbound
   approvals, and the joint account cannot hand the organization back.
+- Nobody adds people, changes teams or access, or makes private channels under
+  the app's team.
 - Updates never apply on their own, and the operator cannot restore its apps.
-- Its apps are left off the [recovery disk](/protocol/storage/#recovery-files):
-  the backup key is the earlier owner's and would open everything to one person.
-  Replication still protects the data; a lost cluster does not come back.
+- Its apps get no new [recovery files](/protocol/storage/#recovery-files). The
+  handover removes the organization's backup key, which is the earlier owner's
+  and would open everything to one person. Files written before are not deleted,
+  so whoever holds that key can still open what they contain. Replication still
+  protects the data; a lost cluster does not come back.
 
-Set up the members, teams, access and release approvals first. An app a member
-still owns stays theirs. With every member needed, one who loses their account
-stops the joint account for good, so consider a lower threshold.
+Two things keep working. A member with `CREATE_APP` can still make their own app
+in the organization. `APPROVE_RELEASES` is not checked at the handover: its
+holder still approves which node releases may hold the organization's apps
+([Release approvals](/protocol/governance/#release-approvals)), but not when an
+app upgrades. If no member holds it, nobody approves a new node release for the
+organization.
+
+An app a member still owns stays theirs. With every member needed, one who loses
+their account stops the joint account for good, so consider a lower threshold.
 
 ## Security alerts
 
@@ -792,7 +857,9 @@ Code: `system/joint.rs`, `api/joint.rs`.
 - `Account::joint` (`types::JointRule`) names the members and the threshold; a tenant keeps it (`Account::tenant_view`). `Accounts::joint` (`types::JointBook`, on root) keeps the actions waiting.
 - `Proofs::consent_of` sends a joint account's consent to `joint::verify`: a `types::JointConsent`, judged from the members' accounts alone. The command names the members in it, so a tenant is synced with them first (`tenant_sync::named_accounts`).
 - `joint::JOINT_METHODS` lists what one may do; `joint::refuse_unsigned` refuses a command that acts as one without a consent.
-- `joint::check_org_role` and `check_new_owner` judge what one may own; `SystemState::joint_owns` turns off updates on their own, restores and backups.
+- `joint::check_org_role` (with `ways_in`) and `check_new_owner` judge what one may own; `SystemState::joint_owns` turns off updates on their own, restores and new recovery files.
+- `recovery::forget_joint_backup_key` drops the organization's backup key when the role changes and when root mirrors the organization.
+- `approve` checks a proposal and keeps the list within each member's share (`make_room`); `withdraw` (`WithdrawJointApproval`) takes one approval back.
 - `api::joint::as_joint` turns the caller into the account, only in the handlers of those two methods; `api::consent` then answers with the approvals (`joint::approvals`).
 
 ### Members' security
