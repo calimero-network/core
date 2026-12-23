@@ -388,7 +388,7 @@ async fn build_manifest(
     group: &Group<AppMachine>,
 ) -> Result<(StreamRecord, tempfile::TempDir), ApiError> {
     let (index, snapshot_id, file) = node
-        .fresh_snapshot(group)
+        .app_snapshot(group)
         .await
         .map_err(|e| ApiError::internal(&format!("the app's state was not read: {e}")))?;
     let parent = node.config.data_dir.join(EXPORT_TMP_DIR);

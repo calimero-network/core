@@ -93,7 +93,7 @@ async fn ops_status(
         })
         .into_iter()
         .filter_map(|(app, _g)| {
-            node.hosted(&app).map(|g| HostedGroup {
+            node.hosted_even_empty(&app).map(|g| HostedGroup {
                 status: g.status(),
                 app,
             })
@@ -665,7 +665,7 @@ async fn ops_set_replicas(
     // Only the leader changes membership; others redirect before writing
     // anything. A node holding no replica names a current replica, which
     // redirects again if it does not lead.
-    let to = match node.hosted(&app_id).map(|g| g.status()) {
+    let to = match node.hosted_even_empty(&app_id).map(|g| g.status()) {
         Some(st) if st.is_leader => None,
         Some(st) => Some(st.leader),
         None => Some(app.replicas.first().copied()),

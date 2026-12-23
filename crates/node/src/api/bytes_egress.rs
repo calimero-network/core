@@ -444,7 +444,7 @@ impl Node {
     /// [`Self::egress_open`] as this node's own replica holds the switch, with no leader read;
     /// `None` when this node has no copy of the app to read it from.
     pub(crate) fn egress_open_here(&self, app: &AppRecord) -> Option<bool> {
-        let g = self.ready_group(app)?;
+        let g = self.replica_group(app)?;
         let state = g.read_local(|m, _| m.bytes_egress(false));
         Some(self.egress_open(&app.app_id, &app.bundle, state.on_under()))
     }

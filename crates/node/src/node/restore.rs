@@ -50,6 +50,7 @@
 //! waits for its own backup (`PendingRestore::AWAITING_BACKUP`).
 
 use std::collections::{BTreeSet, HashMap};
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -196,6 +197,28 @@ pub(crate) fn backup_code(
     let (bundle, compute) = crate::app::backup_code(&head).map_err(|e| bad(&e))?;
     let bundle = bundle.ok_or_else(|| bad(&"the backed-up app never ran a bundle"))?;
     Ok((bundle, compute))
+}
+
+/// Whether the snapshot file `path` of `group` holds an app's state: one that a replica wrote
+/// before it got its copy holds none.
+pub(crate) fn holds_app(
+    cluster_key: &[u8; 32],
+    group: GroupId,
+    snapshot_id: &str,
+    path: &Path,
+) -> eyre::Result<bool> {
+    let mut head = None;
+    let read = calimero_log::read_snapshot_file(cluster_key, group, snapshot_id, path, |k, v| {
+        if k == crate::app::rows::HEAD {
+            head = Some(v.to_vec());
+            eyre::bail!("the row looked for");
+        }
+        Ok(())
+    });
+    match head {
+        Some(head) => Ok(crate::app::backup_code(&head)?.0.is_some()),
+        None => read.map(|()| false),
+    }
 }
 
 /// How long the founder waits for a node of the cluster backed up to answer
@@ -611,6 +634,15 @@ impl Node {
         Ok(())
     }
 
+    /// `409` when `found` holds no app's state: it must never replace an app's.
+    pub(crate) fn require_app_state(&self, found: &Found) -> Result<(), ApiError> {
+        let key = &self.cluster_key;
+        super::off_workers(|| holds_app(key, found.group, &found.snapshot_id, &found.path))
+            .map_err(|e| ApiError::internal(&format!("{} was not read: {e:#}", found.name)))?
+            .then_some(())
+            .ok_or_else(|| ApiError::conflict(&format!("{} holds no app state", found.name)))
+    }
+
     /// On the seed, once `RestoreApp` put `app_id` in `group`: seed the group
     /// from `found` and grow it to the app's replicas (see the module docs).
     pub(crate) async fn seed_restore(
@@ -619,6 +651,7 @@ impl Node {
         group: GroupId,
         found: &Found,
     ) -> Result<AppRestored, ApiError> {
+        self.require_app_state(found)?;
         let backup = RestoredFrom {
             name: Some(found.name.clone()),
             index: found.index,

@@ -199,6 +199,7 @@ impl Node {
                 "the restore point on its node is not the one logged",
             ));
         }
+        self.require_app_state(&found)?;
         let (applied, last_write) = self.hosted(app_id).map_or((None, None), |g| {
             (
                 Some(g.read_local(|m, _| m.state.last_index)),
