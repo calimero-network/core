@@ -79,7 +79,7 @@ pub fn raise_open_files() {
             maximum: had.maximum,
         };
         if let Err(e) = setrlimit(Resource::Nofile, raised) {
-            warn!(error = %e, wanted, "could not raise the limit on open files");
+            warn!(kind = %e.kind(), wanted, "could not raise the limit on open files");
         }
     }
     let files = open_files();
