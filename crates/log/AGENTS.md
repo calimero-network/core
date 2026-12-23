@@ -107,8 +107,8 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   `testing::slow_synced_writes(dir, group, delay)` / `heal_synced_writes` make
   a group's synced writes (appends, votes, purges) block for `delay` longer
   holding the node's write path, as a slow fsync holds RocksDB's write group
-  (every other write of that node waits meanwhile; a heal lets one waiting now
-  go on), and `synced_write_waiting` names the write waiting there, so a test
+  (every other write of that node waits meanwhile, except behind an append's sync, which
+  RocksDB runs beside them; a heal lets one waiting now go on), and `synced_write_waiting` names the write waiting there, so a test
   holds one and checks what runs meanwhile (`tests/slow_disk.rs`).
 - Disk work never runs on an async worker: every group of a node shares them, so
   a slow fsync or a long apply there would hold up the other groups' heartbeats
@@ -133,7 +133,7 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   (a read takes no part in the write path). Regression:
   `a_slow_disk_under_one_group_does_not_stall_the_others` (one worker thread; a
   group's synced writes slowed 250 ms stalled it 750 ms before; then the healthy
-  group's commit reaches a node while a synced write of the slow group holds that
+  group's commit reaches a node while a held synced write has that
   node's write path, and the worker must run while the same write still waits:
   told by order, not latency, since a loaded runner's own fsync can take 300 ms).
 - A read of the applied state waits off the async workers too (`machine::read_applied`:
@@ -377,7 +377,7 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
 Tests: `cargo test -p calimero-log` runs a 3-node cluster in one process
 (replication, failover, restart from disk, a lost or older commit index, learner catch-up, no plaintext in snapshot files,
 a disk machine restarting without replay, a ~6 MiB state streamed to a new node),
-the store format (`format::tests`), and a seeded fault simulator (`tests/sim.rs`:
+the store format (`format::tests`), and a seeded fault simulator (`tests/sim.rs`, two groups on each node:
 writes, crashes losing what no sync covered, restarts, partitions, dropped and delayed
 messages, snapshot builds and log purges; then no acknowledged write lost, strong
 reads see them, every replica's digest equal at one index, and each stopped node's kept

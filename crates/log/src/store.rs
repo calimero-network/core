@@ -657,23 +657,35 @@ impl Db {
     /// meanwhile. Blocks the calling thread.
     fn synced_write(&self, group: GroupId, tx: &Transaction) -> eyre::Result<()> {
         let started = std::time::Instant::now();
-        let written = self.syncing(
-            &[group],
-            || self.write_batch(tx, true),
-            || self.write(tx, true),
-        );
+        #[cfg(feature = "testing")]
+        let written = if self.slowed(&[group]).is_some() {
+            let _path = (self.write_path.write()).unwrap_or_else(PoisonError::into_inner);
+            self.wait_slowed(&[group]);
+            self.write_batch(tx, true)
+        } else {
+            self.write(tx, true)
+        };
+        #[cfg(not(feature = "testing"))]
+        let written = {
+            let _ = group;
+            self.write(tx, true)
+        };
         crate::timings::SYNCED_WRITE.observe(started.elapsed());
         written
     }
 
     /// Make every write before it durable: one fsync of the write-ahead log, for appends of
-    /// `groups` ([`crate::flush`]). Slowed as [`Db::synced_write`] is. Blocks the calling thread.
+    /// `groups` ([`crate::flush`]). One slowed waits as [`Db::synced_write`] does, but beside the
+    /// write path: RocksDB takes writes while it syncs. Blocks the calling thread.
     fn sync(&self, groups: &[GroupId]) -> eyre::Result<()> {
         let started = std::time::Instant::now();
         #[cfg(feature = "testing")]
         let covers = crate::testing::newest_wal(&self.dir);
-        let flush = || Ok(self.db.flush_wal(true)?);
-        let synced = self.syncing(groups, flush, flush);
+        #[cfg(feature = "testing")]
+        self.wait_slowed(groups);
+        #[cfg(not(feature = "testing"))]
+        let _ = groups;
+        let synced = self.db.flush_wal(true).map_err(Into::into);
         crate::timings::WAL_SYNC.observe(started.elapsed());
         #[cfg(feature = "testing")]
         if synced.is_ok() {
@@ -698,50 +710,37 @@ impl Db {
         }
     }
 
-    /// Run `sync`, a write that waits for the disk, as [`crate::testing::slow_synced_writes`]
-    /// (feature `testing`) has it: on the node's write path after the delay when one of `groups` is
-    /// slowed (`slowed`, which takes no turn on the path it holds), else `sync` itself.
-    fn syncing(
-        &self,
-        groups: &[GroupId],
-        slowed_sync: impl FnOnce() -> eyre::Result<()>,
-        sync: impl FnOnce() -> eyre::Result<()>,
-    ) -> eyre::Result<()> {
-        #[cfg(feature = "testing")]
-        {
-            let slowed = || {
-                SLOW_SYNCS.lock().ok().and_then(|s| {
-                    s.iter()
-                        .find(|(d, g, _)| groups.contains(g) && *d == self.dir)
-                        .map(|(_, g, delay)| (*g, *delay))
-                })
-            };
-            if let Some((group, delay)) = slowed() {
-                let _path = self
-                    .write_path
-                    .write()
-                    .unwrap_or_else(PoisonError::into_inner);
-                let started = std::time::Instant::now();
-                let n = NEXT_SLOWED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                if let Ok(mut w) = SYNCS_WAITING.lock() {
-                    w.push((self.dir.clone(), group, n));
-                }
-                while slowed().is_some() {
-                    let left = delay.saturating_sub(started.elapsed());
-                    if left.is_zero() {
-                        break;
-                    }
-                    std::thread::sleep(left.min(std::time::Duration::from_millis(1)));
-                }
-                if let Ok(mut w) = SYNCS_WAITING.lock() {
-                    w.retain(|(_, _, m)| *m != n);
-                }
-                return slowed_sync();
-            }
+    /// The first of `groups` whose syncs are slowed, and by how much (feature `testing`).
+    #[cfg(feature = "testing")]
+    fn slowed(&self, groups: &[GroupId]) -> Option<(GroupId, std::time::Duration)> {
+        let slow = SLOW_SYNCS.lock().ok()?;
+        slow.iter()
+            .find(|(d, g, _)| groups.contains(g) && *d == self.dir)
+            .map(|(_, g, delay)| (*g, *delay))
+    }
+
+    /// Wait as long as [`crate::testing::slow_synced_writes`] slows a sync of `groups`, or until
+    /// healed (feature `testing`).
+    #[cfg(feature = "testing")]
+    fn wait_slowed(&self, groups: &[GroupId]) {
+        let Some((group, delay)) = self.slowed(groups) else {
+            return;
+        };
+        let started = std::time::Instant::now();
+        let n = NEXT_SLOWED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if let Ok(mut w) = SYNCS_WAITING.lock() {
+            w.push((self.dir.clone(), group, n));
         }
-        #[cfg(not(feature = "testing"))]
-        let _ = (groups, slowed_sync);
-        sync()
+        while self.slowed(groups).is_some() {
+            let left = delay.saturating_sub(started.elapsed());
+            if left.is_zero() {
+                break;
+            }
+            std::thread::sleep(left.min(std::time::Duration::from_millis(1)));
+        }
+        if let Ok(mut w) = SYNCS_WAITING.lock() {
+            w.retain(|(_, _, m)| *m != n);
+        }
     }
 
     /// Take RocksDB's write path for a write (feature `testing`): shared, so it

@@ -18,8 +18,8 @@
 //!   session makes (root's read-index round and its session group's).
 //!
 //! Each row of calls also reports, per call, the syncs of the write-ahead log the
-//! three nodes made, the appends their followers answered (one sync each, so the
-//! rest are the leader's) and the CPU time of the whole process.
+//! three nodes made, the appends their followers answered (appends that wait together
+//! share a sync, so there can be more of them than syncs) and the CPU time of the whole process.
 //!
 //! Two apps at about twice one app's rate means the limit is per app (each
 //! app's group proposes one call at a time, `calimero_log::Group::propose`);

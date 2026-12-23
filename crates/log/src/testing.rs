@@ -130,7 +130,8 @@ pub fn release_build(dir: &Path, group: GroupId) {
 }
 
 /// Cut the write-ahead log of the closed store at `dir` back to what its syncs covered, as a
-/// machine that loses power does: a write that returned but was not synced is gone.
+/// machine that loses power does: a write that returned but was not synced is gone. It keeps the
+/// log's older files whole, though a power loss could cut the last writes before a rotation too.
 pub fn lose_unsynced_log(dir: &Path) -> std::io::Result<()> {
     let Some((newest, _)) = newest_wal(dir) else {
         return Ok(());
@@ -139,7 +140,6 @@ pub fn lose_unsynced_log(dir: &Path) -> std::io::Result<()> {
         .lock()
         .ok()
         .and_then(|s| s.iter().find(|(d, _, _)| d == dir).cloned());
-    // Files before the newest were synced as RocksDB left them.
     let bytes = match synced {
         Some((_, file, bytes)) if file == newest => bytes,
         _ => 0,
@@ -167,7 +167,8 @@ pub(crate) fn newest_wal(dir: &Path) -> Option<(std::path::PathBuf, u64)> {
 /// would, until [`heal_synced_writes`]. The write blocks the thread it runs on
 /// and holds the node's write path meanwhile, as an fsync holds RocksDB's
 /// write group: every other write of that node, of any group, synced or not,
-/// waits for it. [`synced_write_waiting`] names it meanwhile; a long `delay`
+/// waits for it. Only an append's sync, apart from its write, holds up no other
+/// write. [`synced_write_waiting`] names it meanwhile; a long `delay`
 /// holds each write until the heal.
 pub fn slow_synced_writes(dir: &Path, group: GroupId, delay: std::time::Duration) {
     if let Ok(mut s) = crate::store::SLOW_SYNCS.lock() {

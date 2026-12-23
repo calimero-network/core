@@ -158,7 +158,7 @@ fn terms(groups: &Groups) -> Vec<u64> {
 /// One worker thread, as a node under load has none to spare: before synced
 /// writes left the workers, every append of the slow group stopped the ticker
 /// (and every other group) for the whole fsync. Then the commit index, an
-/// unsynced write, lands on a node while a synced write of the slow group holds
+/// unsynced write, lands on a node while a synced write holds
 /// its write path: saved on the worker, it stopped the runtime until that
 /// write went on.
 #[tokio::test(flavor = "current_thread")]
@@ -244,7 +244,7 @@ async fn a_slow_disk_under_one_group_does_not_stall_the_others() {
 
     // A follower of the healthy group appends an entry the leader does not
     // hear of (its replies held, the other follower cut off), so the entry
-    // commits only later. A synced write of the slow group then holds that
+    // commits only later. A synced write then holds that
     // follower's write path, and the commit reaches it: openraft saves the
     // commit index from the group's core, on the worker. The held write must
     // still be the one waiting when this test runs again.
@@ -267,37 +267,21 @@ async fn a_slow_disk_under_one_group_does_not_stall_the_others() {
         );
         tokio::time::sleep(Duration::from_millis(2)).await;
     }
-    testing::slow_synced_writes(dir, SLOW, HOLD);
-    let held_put = {
-        let slow = slow.clone();
-        tokio::spawn(async move { put(&slow, "held").await })
-    };
-    let held = {
-        let at = Instant::now();
-        loop {
-            if let Some(n) = testing::synced_write_waiting(dir, SLOW) {
-                break n;
-            }
-            assert!(
-                at.elapsed() < HOLD,
-                "no synced write of the slow group was seen waiting on node {x}"
-            );
-            tokio::time::sleep(Duration::from_millis(2)).await;
-        }
-    };
+    let engine = Arc::clone(&net.engines.read().unwrap()[&x]);
+    let (holder, held) = hold_disk(&engine, dir);
     Net::set(&net.held_replies, (x, HEALTHY), false);
     let index = write.await.unwrap();
     // The leader tells node `x` the commit with its next heartbeat or two.
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(
-        testing::synced_write_waiting(dir, SLOW),
+        testing::synced_write_waiting(dir, NODE_ROWS),
         Some(held),
         "this test's only worker ran again only after node {x}'s held synced write \
          went on: the healthy group's commit index ({index}) was saved on it"
     );
-    testing::heal_synced_writes(dir, SLOW);
+    testing::heal_synced_writes(dir, NODE_ROWS);
     Net::set(&net.paused, (y, HEALTHY), false);
-    let _index = held_put.await.unwrap();
+    holder.join().unwrap().unwrap();
     for g in healthy.values() {
         assert!(
             g.wait_applied(index, HOLD).await,
@@ -495,8 +479,14 @@ async fn one_node(
         Config::default(),
     )
     .unwrap();
-    let g = engine.start_group(group, OnDisk::default()).await.unwrap();
     let _prev = net.engines.write().unwrap().insert(1, Arc::clone(&engine));
+    let g = lone_group(&engine, group).await;
+    (net, engine, g)
+}
+
+/// A group of `engine`'s node alone, with one entry applied.
+async fn lone_group(engine: &Arc<Engine>, group: GroupId) -> Arc<Group<OnDisk>> {
+    let g = engine.start_group(group, OnDisk::default()).await.unwrap();
     g.initialize(BTreeMap::from([(1, "node-1".to_owned())]))
         .await
         .unwrap();
@@ -510,7 +500,7 @@ async fn one_node(
         {
             Ok(p) => {
                 assert!(g.wait_applied(p.index, HOLD).await);
-                return (net, engine, g);
+                return g;
             }
             Err(WriteError::NotLeader { .. } | WriteError::Unavailable(_)) => {
                 tokio::time::sleep(Duration::from_millis(25)).await;
@@ -664,49 +654,67 @@ async fn a_group_being_removed_does_not_start_again_until_its_data_is_gone() {
     assert_eq!(again.read_local(|m, applied| (m.0, applied)), (0, 0));
 }
 
-/// A node that stops while an append waits for its sync keeps the store open until the disk
-/// has answered, and finds the entry when it starts again.
+/// A node that stops while one append's sync runs and another group's append waits for the next
+/// keeps the store open until the disk has answered both, so a power loss takes neither.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_store_stays_open_while_an_append_waits_for_its_sync() {
-    const GROUP: GroupId = 6;
+    const SYNCING: GroupId = 6;
+    const QUEUED: GroupId = 7;
     let dir = tempfile::tempdir().unwrap();
-    let (net, engine, group) = one_node(dir.path(), GROUP).await;
-    let last = group.status().last_log;
-    testing::slow_synced_writes(dir.path(), GROUP, HOLD);
-    let write = tokio::spawn(async move {
-        group
-            .propose(
-                |_m, _applied| Proposal::Append(b"held".to_vec()),
-                calimero_log::testing::soon(),
-            )
-            .await
-    });
-    let at = Instant::now();
-    while testing::synced_write_waiting(dir.path(), GROUP).is_none() {
-        assert!(at.elapsed() < HOLD, "the append's sync never waited");
-        tokio::time::sleep(Duration::from_millis(1)).await;
+    let (net, engine, first) = one_node(dir.path(), SYNCING).await;
+    let second = lone_group(&engine, QUEUED).await;
+    let mut held = Vec::new();
+    for group in [first, second] {
+        testing::slow_synced_writes(dir.path(), group.id(), HOLD);
+        let last = group.status().last_log;
+        let writer = Arc::clone(&group);
+        let write = tokio::spawn(async move {
+            let append = |_m: &OnDisk, _applied| Proposal::Append(b"held".to_vec());
+            writer.propose(append, testing::soon()).await
+        });
+        let at = Instant::now();
+        while group.status().last_log <= last
+            || testing::synced_write_waiting(dir.path(), SYNCING).is_none()
+        {
+            assert!(at.elapsed() < HOLD, "the append never waited for its sync");
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        held.push((group.id(), last, write));
     }
+    assert_eq!(testing::synced_write_waiting(dir.path(), QUEUED), None);
 
     let store = engine.store_watch();
     net.engines.write().unwrap().clear();
     engine.shutdown().await;
     drop(engine);
-    let _unanswered = write.await.unwrap().unwrap_err();
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut appended = Vec::new();
+    for (group, last, write) in held {
+        let _stopped = write.await.unwrap().unwrap_err();
+        appended.push((group, last));
+    }
+    testing::heal_synced_writes(dir.path(), SYNCING);
+    let at = Instant::now();
+    while testing::synced_write_waiting(dir.path(), QUEUED).is_none() {
+        assert!(at.elapsed() < HOLD, "the append behind it got no sync");
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
     assert!(store.is_open(), "the store closed under a waiting append");
 
-    testing::heal_synced_writes(dir.path(), GROUP);
+    testing::heal_synced_writes(dir.path(), QUEUED);
     let at = Instant::now();
     while store.is_open() {
         assert!(at.elapsed() < HOLD, "the store never closed");
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
+    testing::lose_unsynced_log(dir.path()).unwrap();
     let engine = Engine::open(1, dir.path(), &KEY, Arc::new(Wire(net)), Config::default()).unwrap();
-    let group = engine.start_group(GROUP, OnDisk::default()).await.unwrap();
-    let at = Instant::now();
-    while group.status().last_log <= last {
-        assert!(at.elapsed() < HOLD, "the entry is gone");
-        tokio::time::sleep(Duration::from_millis(5)).await;
+    for (id, last) in appended {
+        let group = engine.start_group(id, OnDisk::default()).await.unwrap();
+        let at = Instant::now();
+        while group.status().last_log <= last {
+            assert!(at.elapsed() < HOLD, "group {id}'s entry is gone");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
     }
 }
 
