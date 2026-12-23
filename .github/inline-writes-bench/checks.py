@@ -40,6 +40,7 @@ CASES = {
          "cargo clippy -p calimero-log -p calimero-node -p merod --all-targets --all-features -- -D warnings"],
         [("the cut is not measured before", L + "lib.rs", r"log\.measure\(cut\.through\)", "log.measure(0)", LOG + LEASES + "a_large_cut"),
          ("what was measured is not used", L + "store.rs", r"Some\(bytes\) => Some\(bytes\),", "Some(_) => None,", LOG + "--lib -- a_cut_of_much_log"),
+         ("a removed group's count is not waited for", L + "lib.rs", r"let _log = self\.reopen\.log\.lock_size\(\);", "", LOG + "--lib -- a_group_removed_during"),
          ("a transfer to a node that hangs holds", L + "network.rs", r"\(answers\(t\.target\) \|\| heard\(\)\)", "(answers(t.target) || heard() || true)", LOG + LEASES + "a_follower_that_hangs"),
          ("an answered piece does not count", L + "network.rs", r"sending\.heard\(\);", "", LOG + LEASES + "a_slow_transfer_holds"),
          ("a transfer ends another", L + "network.rs", r"transfers\.fetch_add\(1", "transfers.fetch_add(0", LOG + "--lib -- a_transfer_counts"),
