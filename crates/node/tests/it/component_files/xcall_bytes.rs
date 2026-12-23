@@ -2098,6 +2098,7 @@ async fn a_joint_account_exports_once_to_the_member_its_members_name() {
     let (dave, mut dave_pk) = signed_up(&w.c, 2, "dave").await;
     join(&w.alice, &mut host_pk, &w.org, "member", &dave).await;
     let _s = dave.sign_in(&mut dave_pk).await;
+    let (stranger, _pk) = signed_up(&w.c, 1, "erin").await;
     let host_id = id_of(&wire(w.alice.auth().me().await.unwrap())["accountId"]);
     let dave_id = id_of(&wire(dave.auth().me().await.unwrap())["accountId"]);
     let made = typed(json!({
@@ -2110,6 +2111,12 @@ async fn a_joint_account_exports_once_to_the_member_its_members_name() {
         .unwrap();
     let file = id_of(&put.result);
     w.until_held(&room, &file).await;
+    let put = dave
+        .call_with_body(&room, "putBody", &json!({}), None, stream(LEN, 32))
+        .await
+        .unwrap();
+    let other_file = id_of(&put.result);
+    w.until_held(&room, &other_file).await;
 
     let ops = w.c.client(0);
     ops.use_api_key("ops-secret").await;
@@ -2149,10 +2156,15 @@ async fn a_joint_account_exports_once_to_the_member_its_members_name() {
     let _ok = (post(&w.alice, &mut host_pk, &transfer, to_joint).await).unwrap();
 
     // Alone, neither a file nor the room.
-    for who in [&w.alice, &dave] {
+    for (who, code) in [
+        (&w.alice, "FORBIDDEN"),
+        (&dave, "FORBIDDEN"),
+        (&w.bob, "FORBIDDEN"),
+        (&stranger, "NOT_FOUND"),
+    ] {
         let mut out = Vec::new();
         let e = who.export_ref(&room, &file, &mut out).await.unwrap_err();
-        assert_eq!((e.code(), out.len()), (Some("FORBIDDEN"), 0), "{e}");
+        assert_eq!((e.code(), out.len()), (Some(code), 0), "{e}");
     }
 
     let whole = format!("apps/{room}/export");
@@ -2214,6 +2226,15 @@ async fn a_joint_account_exports_once_to_the_member_its_members_name() {
     let one = format!("{whole}/{file}");
     let e = post(&w.alice, &mut host_pk, &one, to_host).await;
     assert_eq!(e.unwrap_err().code(), Some("JOINT_APPROVALS_NEEDED"));
+    // The host's approval counts for that file and that receiver only.
+    let another = format!("{whole}/{other_file}");
+    for (path, to) in [(&one, &dave_id), (&another, &host_id)] {
+        let body = json!({ "jointAccount": joint, "to": to });
+        let e = post(&dave, &mut dave_pk, path, body).await.unwrap_err();
+        let details = e.details().unwrap();
+        assert_eq!(details["approvedBy"], json!([dave_id]), "{e}");
+        assert_eq!(details["needed"], json!(1), "{e}");
+    }
     let export = calimero_client::JointExport {
         account: &joint,
         to: Some(&host_id),
