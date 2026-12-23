@@ -11,8 +11,8 @@
 //! did not move since the last file is not written again; the newest
 //! [`crate::recovery_disk::KEEP`] files of each subject are kept.
 
-use std::collections::HashMap;
-use std::path::Path;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -24,6 +24,7 @@ use zeroize::Zeroizing;
 use super::Node;
 use crate::recovery_disk::{self as disk, Kind, NodeSigner, Subject};
 use crate::system::{BackupHolder, SystemState};
+use crate::types::AppRecord;
 
 /// How often the recovery disk is written.
 pub const RECOVERY_EVERY: Duration = Duration::from_secs(300);
@@ -31,6 +32,8 @@ pub const RECOVERY_EVERY: Duration = Duration::from_secs(300);
 /// How long a segment no held app lists stays on the disk: an older app
 /// file kept beside the newest (`KEEP`) may still name it.
 pub const SEGMENT_KEEP: Duration = Duration::from_secs(7 * 24 * 3600);
+/// How often a listed segment's time is set anew, so its age tells when it was last listed.
+const SEGMENT_SEEN: Duration = Duration::from_secs(24 * 3600);
 
 /// The name of an app's file segment on the disk, beside its app's files: one per app, since
 /// each is sealed under a key only that app's recovery file leads to ([`seal_segment`]).
@@ -100,6 +103,29 @@ pub(crate) struct RecoveryWriter {
     /// subject, so an unchanged one is not written again.
     last: Mutex<HashMap<String, String>>,
     apps: crate::last_written::LastWritten,
+    /// Segments and code files this process wrote or found sealed under the keys of now, by path
+    /// and key: a disk attached here may hold an earlier cluster's, under the same names.
+    good: Mutex<HashSet<(PathBuf, [u8; 32])>>,
+}
+
+impl RecoveryWriter {
+    /// Whether `path` is good, by `check` the first time.
+    fn is_good(&self, path: &Path, key: &[u8; 32], check: impl FnOnce() -> bool) -> bool {
+        let entry = (path.to_owned(), *key);
+        let known = self.good.lock().is_ok_and(|g| g.contains(&entry));
+        // The file may be gone since: its place on the disk is always looked at.
+        if !path.exists() || !(known || check()) {
+            return false;
+        }
+        self.note_good(entry);
+        true
+    }
+
+    fn note_good(&self, entry: (PathBuf, [u8; 32])) {
+        if let Ok(mut good) = self.good.lock() {
+            let _new = good.insert(entry);
+        }
+    }
 }
 
 /// What one pass wrote.
@@ -198,8 +224,7 @@ impl Node {
         };
 
         // The segments each holder's directory must keep, by directory.
-        let mut listed: HashMap<std::path::PathBuf, std::collections::HashSet<String>> =
-            HashMap::new();
+        let mut listed: HashMap<PathBuf, HashSet<String>> = HashMap::new();
         // Each app this node holds, at its latest snapshot.
         let groups: Vec<_> = self
             .apps
@@ -211,8 +236,17 @@ impl Node {
         // listed after it off the recovery disk. Its holder's directory is not pruned this
         // pass, so the segments the failed app's earlier files name stay.
         let mut failed: Vec<(String, eyre::Report)> = Vec::new();
-        let mut unpruned: std::collections::HashSet<std::path::PathBuf> =
-            std::collections::HashSet::new();
+        let mut unpruned: HashSet<PathBuf> = HashSet::new();
+        // Nor is that of an app placed here that is not open: what it lists is not known.
+        let open: HashSet<u64> = groups.iter().map(|g| g.id()).collect();
+        self.sys(|s| {
+            let closed = |a: &&AppRecord| {
+                a.replicas.contains(&self.config.node_id) && !open.contains(&a.group)
+            };
+            for app in s.apps.records.values().filter(closed) {
+                let _new = unpruned.insert(disk::holder_dir(&dir, &s.backup_holder(app)));
+            }
+        });
         for g in groups {
             let mut tried_at = None;
             let one = async {
@@ -253,61 +287,12 @@ impl Node {
                     .entry(at.clone())
                     .or_default()
                     .extend(segments().iter().map(|h| segment_name(&app_id, h)));
-                // Before a file is sealed for it: a follower keeps none.
-                let prefix = format!("app-{app_id}.");
-                // A new backup key seals the app again.
-                let written = at.join(&prefix).join(hex::encode(to));
-                if self.recovery.apps.holds(&written, g.id(), g.applied()) {
-                    return Ok(());
-                }
-                let (index, snapshot_id, file) = self.fresh_snapshot(&g).await?;
-                // Written before this process started.
-                let there = disk::files_of(&at, &format!("{prefix}{index:020}."))?;
-                let same = |p: &std::path::PathBuf| {
-                    disk::read(p).is_ok_and(|opened| {
-                        let h = opened.header;
-                        h.group == g.id()
-                            && h.cluster == self.config.cluster
-                            && h.node == self.config.node_id
-                            && h.recipient == hex::encode(to)
-                    })
-                };
-                if let Some(path) = there.into_iter().find(same) {
-                    self.recovery.apps.note(written, g.id(), index, vec![path]);
-                    return Ok(());
-                }
-                let mut subject = self.recovery_subject(Kind::App, &holder);
-                subject.app = Some(app_id.clone());
-                subject.group = g.id();
-                subject.index = index;
-                let meta = disk::AppMeta {
-                    record: serde_json::to_value(&app)?,
-                    file_key: hex::encode(Zeroizing::new(crate::backup::file_key(
-                        &self.cluster_key,
-                        &app_id,
-                    ))),
-                };
-                let cluster_key = self.cluster_key;
-                let group = g.id();
-                let wrote = super::off_workers(|| {
-                    disk::write(&at, subject, &to, &signer, |out| {
-                        disk::write_app_meta(out, &meta)?;
-                        calimero_log::read_snapshot_rows(
-                            &cluster_key,
-                            group,
-                            &snapshot_id,
-                            &file,
-                            |r| disk::write_row(out, &r),
-                        )
-                    })
-                })?;
-                drop(file);
-                if let Some(path) = &wrote {
-                    pass.written += 1;
-                    let files = vec![path.clone()];
-                    self.recovery.apps.note(written, g.id(), index, files);
-                }
-                let _pruned = disk::prune(&at, &prefix, wrote.as_deref())?;
+                pass.written += usize::from(
+                    self.write_recovery_app(&g, &app, &holder, &at, &to, &signer)
+                        .await?,
+                );
+                // Even if the app's file stands: one of these may not have been here yet, or not
+                // have been written, when that was.
                 let file_key = crate::backup::file_key(&self.cluster_key, &app_id);
                 for hash in &segments() {
                     pass.written +=
@@ -388,6 +373,71 @@ impl Node {
         )))
     }
 
+    /// Write the app of group `g` as it is now into `at`; answers whether it did (`false`: a file
+    /// of this state stands for it already).
+    async fn write_recovery_app(
+        &self,
+        g: &calimero_log::Group<crate::app::AppMachine>,
+        app: &AppRecord,
+        holder: &BackupHolder,
+        at: &Path,
+        to: &[u8; 32],
+        signer: &NodeSigner<'_>,
+    ) -> EyreResult<bool> {
+        let app_id = g.read_local(|m, _| m.app_id.clone());
+        let prefix = format!("app-{app_id}.");
+        // A new backup key seals the app again.
+        let written = at.join(&prefix).join(hex::encode(to));
+        // Before a file is sealed for it: a follower keeps none.
+        if self.recovery.apps.holds(&written, g.id(), g.applied()) {
+            return Ok(false);
+        }
+        let (index, snapshot_id, file) = self.fresh_snapshot(g).await?;
+        // Written before this process started.
+        let there = disk::files_of(at, &format!("{prefix}{index:020}."))?;
+        let same = |p: &std::path::PathBuf| {
+            disk::read(p).is_ok_and(|opened| {
+                let h = opened.header;
+                // This node's own key: a cluster founded again keeps the name and numbers.
+                h.group == g.id()
+                    && h.signing_key == hex::encode(self.receipt_public())
+                    && h.recipient == hex::encode(to)
+            })
+        };
+        if let Some(path) = there.into_iter().find(same) {
+            self.recovery.apps.note(written, g.id(), index, vec![path]);
+            return Ok(false);
+        }
+        let mut subject = self.recovery_subject(Kind::App, holder);
+        subject.app = Some(app_id.clone());
+        subject.group = g.id();
+        subject.index = index;
+        let meta = disk::AppMeta {
+            record: serde_json::to_value(app)?,
+            file_key: hex::encode(Zeroizing::new(crate::backup::file_key(
+                &self.cluster_key,
+                &app_id,
+            ))),
+        };
+        let cluster_key = self.cluster_key;
+        let group = g.id();
+        let wrote = super::off_workers(|| {
+            disk::write(at, subject, to, signer, |out| {
+                disk::write_app_meta(out, &meta)?;
+                calimero_log::read_snapshot_rows(&cluster_key, group, &snapshot_id, &file, |r| {
+                    disk::write_row(out, &r)
+                })
+            })
+        })?;
+        drop(file);
+        if let Some(path) = &wrote {
+            let files = vec![path.clone()];
+            self.recovery.apps.note(written, g.id(), index, files);
+        }
+        let _pruned = disk::prune(at, &prefix, wrote.as_deref())?;
+        Ok(wrote.is_some())
+    }
+
     /// Write segment `hash` of `app_id`'s files into `at` once, sealed ([`seal_segment`]);
     /// answers whether it did (`false`: there already, or not held here yet).
     fn write_recovery_segment(
@@ -398,7 +448,8 @@ impl Node {
         hash: &str,
     ) -> EyreResult<bool> {
         let path = at.join(segment_file(app_id, hash));
-        if path.exists() {
+        let sealed_now = || super::off_workers(|| segment_opens(&path, file_key, hash));
+        if self.recovery.is_good(&path, file_key, sealed_now) {
             return Ok(false);
         }
         let Some(bytes) = self.engine.get_segment(hash)? else {
@@ -412,6 +463,7 @@ impl Node {
             std::fs::rename(&tmp, &path)?;
             Ok::<_, eyre::Report>(())
         })?;
+        self.recovery.note_good((path, *file_key));
         Ok(true)
     }
 
@@ -427,20 +479,41 @@ impl Node {
     ) -> EyreResult<bool> {
         let mut subject = self.recovery_subject(Kind::Code, holder);
         subject.hash = Some(hash.to_owned());
-        if at.join(disk::file_name(&subject)).exists() {
+        let path = at.join(disk::file_name(&subject));
+        let sealed_now =
+            || disk::read(&path).is_ok_and(|opened| opened.header.recipient == hex::encode(to));
+        if self.recovery.is_good(&path, to, sealed_now) {
             return Ok(false);
         }
         let Some(bytes) = self.engine.get_blob(hash)? else {
             return Ok(false);
         };
-        let wrote = super::off_workers(|| disk::write(at, subject, to, signer, |out| out(&bytes)))?;
-        Ok(wrote.is_some())
+        super::off_workers(|| disk::write(at, subject, to, signer, |out| out(&bytes)))?;
+        self.recovery.note_good((path, *to));
+        Ok(true)
     }
 }
 
-/// Delete the segments in `at` no held app lists (`keep`) that were written
-/// more than [`SEGMENT_KEEP`] ago. Answers how many went.
-fn prune_segments(at: &Path, keep: &std::collections::HashSet<String>) -> EyreResult<usize> {
+/// Whether the segment file at `path` is sealed under the app's key of now, by its first chunk.
+fn segment_opens(path: &Path, file_key: &[u8; 32], hash: &str) -> bool {
+    use crate::files::{FileOpener, CHUNK_BYTES, TAG_BYTES};
+    use std::io::Read as _;
+    let first = CHUNK_BYTES + TAG_BYTES;
+    let mut head = Vec::new();
+    let read =
+        std::fs::File::open(path).and_then(|f| f.take(first as u64 + 1).read_to_end(&mut head));
+    match read {
+        Ok(n) if n > first => FileOpener::new(&segment_key(file_key, hash))
+            .push(&head)
+            .is_ok(),
+        Ok(_) => open_segment(file_key, hash, &head).is_some(),
+        Err(_) => false,
+    }
+}
+
+/// Delete the segments in `at` no held app has listed (`keep`) for more than [`SEGMENT_KEEP`].
+/// Answers how many went.
+fn prune_segments(at: &Path, keep: &HashSet<String>) -> EyreResult<usize> {
     let Ok(entries) = std::fs::read_dir(at) else {
         return Ok(0);
     };
@@ -451,10 +524,14 @@ fn prune_segments(at: &Path, keep: &std::collections::HashSet<String>) -> EyreRe
         let Some(named) = name.strip_prefix("seg-") else {
             continue;
         };
+        let age = entry.metadata()?.modified()?.elapsed().unwrap_or_default();
         if keep.contains(named) {
+            if age > SEGMENT_SEEN {
+                let file = std::fs::File::options().write(true).open(entry.path())?;
+                file.set_modified(std::time::SystemTime::now())?;
+            }
             continue;
         }
-        let age = entry.metadata()?.modified()?.elapsed().unwrap_or_default();
         if age > SEGMENT_KEEP {
             std::fs::remove_file(entry.path())?;
             gone += 1;
@@ -488,6 +565,29 @@ mod segment_tests {
         };
         let e = segments_of_row(&row).unwrap_err().to_string();
         assert!(e.contains("does not read"), "a record with no file: {e}");
+    }
+
+    /// A segment's week starts when no app lists it any more, not when it was written.
+    #[test]
+    fn a_segment_goes_a_week_after_it_was_last_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let segment = dir.path().join("seg-app.one");
+        let aged = |days: u32| {
+            let file = std::fs::File::create(&segment).unwrap();
+            let days = SEGMENT_SEEN * days;
+            file.set_modified(std::time::SystemTime::now() - days)
+                .unwrap();
+        };
+        let listed = HashSet::from(["app.one".to_owned()]);
+        let prune = |keep: &HashSet<String>| prune_segments(dir.path(), keep).unwrap();
+        aged(30);
+        assert_eq!(prune(&listed), 0);
+        assert_eq!(prune(&HashSet::new()), 0, "listed until now");
+        aged(6);
+        assert_eq!(prune(&HashSet::new()), 0);
+        aged(8);
+        assert_eq!(prune(&HashSet::new()), 1);
+        assert!(!segment.exists());
     }
 
     /// A segment sealed for the recovery disk opens only as that segment of that app: another
