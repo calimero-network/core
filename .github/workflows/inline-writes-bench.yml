@@ -64,12 +64,12 @@ jobs:
     name: Machine ${{ matrix.machine }}, ${{ matrix.suite }}
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 200
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
         machine: [1, 2, 3, 4, 5, 6]
-        suite: [many]
+        suite: [applied]
     steps:
       - name: The machine
         run: |
@@ -115,7 +115,7 @@ jobs:
           bash .github/inline-writes-bench/pairs.sh "$RUNNER_TEMP/bin" "$out"
 
       - name: The table
-        run: python3 .github/inline-writes-bench/compare.py machine "results/machine-${{ matrix.machine }}-${{ matrix.suite }}" | tee -a "$GITHUB_STEP_SUMMARY"
+        run: ls "results/machine-${{ matrix.machine }}-${{ matrix.suite }}"
 
       - name: Upload the reports
         if: always()
@@ -157,7 +157,4 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
-          for suite in many; do
-            done=(results/machine-*-$suite/machine.json)
-            { echo "### $suite"; python3 .github/inline-writes-bench/compare.py verdict "${done[@]%/machine.json}"; } | tee -a "$GITHUB_STEP_SUMMARY"
-          done
+          python3 .github/inline-writes-bench/small_gain.py results/machine-*-applied | tee -a "$GITHUB_STEP_SUMMARY"

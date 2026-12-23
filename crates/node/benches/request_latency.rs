@@ -237,6 +237,8 @@ async fn main() {
         };
         let mut report = if args.iter().any(|a| a == "--answers") {
             json!({ "loads": served::answers(&rig, &owner, &app).await })
+        } else if args.iter().any(|a| a == "--served-writes") {
+            json!({ "loads": served::writes(&rig, &app).await })
         } else {
             let apps: usize = arg("--apps").map_or(60, |s| s.parse().unwrap());
             let perf = arg("--perf").zip(arg("--perf-out"));

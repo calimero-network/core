@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Runs both benches: a warm-up, then five pairs in alternating order. pairs.sh BIN_DIR OUT_DIR
+# The `applied` suite runs ROUNDS rounds of base, pr and base again ("same"), in every order in turn.
 # A bench that crashes after it wrote its report is counted in exits.txt, not lost. One that dies
 # on a signal leaves its core, binary and stacks in $RUNNER_TEMP/crashes/<side>-<pair>-<suite>.
 set -euo pipefail
@@ -10,6 +11,7 @@ declare -A full=(
   [answers]="--answers --secs 4"
   [quiet]="--trickle --secs 30"
   [many]="--trickle --many --apps 1000"
+  [applied]="--served-writes --secs 15"
 )
 declare -A warm=(
   [writes]="--n 50 --clients 16 --secs 5"
@@ -17,6 +19,7 @@ declare -A warm=(
   [answers]="--answers --secs 1"
   [quiet]="--trickle --secs 5"
   [many]="--trickle --many --apps 50"
+  [applied]="--served-writes --secs 2"
 )
 cores=/tmp/cores
 keep_crash() { # SIDE NAME CODE BINARY
@@ -34,7 +37,7 @@ keep_crash() { # SIDE NAME CODE BINARY
 run() { # SIDE REPORT ARGS...
   local side=$1 report=$2 code=0
   shift 2
-  case "$*" in --answers*|--trickle*)
+  case "$*" in --answers*|--trickle*|--served-writes*)
     python3 -I "$(dirname "$0")/processes.py" --merod "$bin/merod-$side" --bench "$bin/bench-base" --app "$bin/kv.wasm" --out "$report" -- "$@" || code=$?
     [ "$code" = 0 ] || echo "$side $(basename "$report") exit $code" | tee -a "$out/exits.txt"
     [ "$code" -le 128 ] || keep_crash "$side" "$(basename "$report" .json)" "$code" "$bin/merod-$side"
@@ -52,6 +55,19 @@ touch "$out/exits.txt"
 for suite in $SUITES; do
   for side in base pr; do run "$side" "$RUNNER_TEMP/warm-$side-$suite.json" ${warm[$suite]}; done
 done
+if [ "$SUITES" = applied ]; then
+  orders=("base pr same" "pr same base" "same base pr" "same pr base" "pr base same" "base same pr")
+  for i in $(seq 1 "$ROUNDS"); do
+    for side in ${orders[$(((i - 1) % 6))]}; do
+      echo "== round $i, $side"
+      vmstat -n 1 >"$out/$side-$i-applied.vmstat" &
+      watch=$!
+      run "${side/same/base}" "$out/$side-$i-applied.json" ${full[applied]}
+      kill "$watch"
+    done
+  done
+  exit 0
+fi
 for i in 1 2 3 4 5; do
   if [ $((i % 2)) = 1 ]; then order="base pr"; else order="pr base"; fi
   for suite in $SUITES; do

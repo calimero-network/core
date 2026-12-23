@@ -159,7 +159,12 @@ fn row(name: &str, (times, errors): &Done, wall: f64, cpu_ms: f64) -> Value {
 }
 
 async fn set(c: &Client, app: &str, i: u64) -> bool {
-    let args = json!({ "key": format!("k{}", i % 64), "value": "a value of about sixty-four bytes, as a small record holds today" });
+    let value = "a value of about sixty-four bytes, as a small record holds today";
+    set_value(c, app, i, value).await
+}
+
+async fn set_value(c: &Client, app: &str, i: u64, value: &str) -> bool {
+    let args = json!({ "key": format!("k{}", i % 64), "value": value });
     c.apps()
         .call(app, "set", Some(args), None, None, None)
         .await
@@ -250,6 +255,43 @@ pub async fn answers(rig: &Rig, owner: &Client, app: &str) -> Vec<Value> {
         let (wall, cpu) = (at.elapsed().as_secs_f64(), rig.cpu_ms() - cpu);
         rows.push(row(
             &format!("write, {workers} client(s)"),
+            &done,
+            wall,
+            cpu,
+        ));
+    }
+    rows
+}
+
+/// Writes to one app, back to back: small ones from 1, 16 and 64 clients, then 15 KB ones (an event, which `set` emits with the value, holds 16 KiB).
+pub async fn writes(rig: &Rig, app: &str) -> Vec<Value> {
+    let mut clients = Vec::new();
+    for w in 0..64 {
+        let c = rig.client(w).await;
+        c.follow_leaders(true);
+        clients.push(c);
+    }
+    let (clients, mut rows) = (Arc::new(clients), Vec::new());
+    for (size, bytes, workers) in [
+        ("64 B", 64, 1),
+        ("64 B", 64, 16),
+        ("64 B", 64, 64),
+        ("15 KB", 15_000, 16),
+    ] {
+        let value: Arc<str> = "v".repeat(bytes).into();
+        let load = {
+            let (clients, app) = (Arc::clone(&clients), app.to_owned());
+            move |w: usize, i: u64| {
+                let (c, app, value) = (Arc::clone(&clients[w]), app.clone(), Arc::clone(&value));
+                async move { set_value(&c, &app, i * 64 + w as u64, &value).await }
+            }
+        };
+        let _warm = back_to_back(workers, Duration::from_secs(2), load.clone()).await;
+        let (at, cpu) = (Instant::now(), rig.cpu_ms());
+        let done = back_to_back(workers, rig.secs, load).await;
+        let (wall, cpu) = (at.elapsed().as_secs_f64(), rig.cpu_ms() - cpu);
+        rows.push(row(
+            &format!("write {size}, {workers} client(s)"),
             &done,
             wall,
             cpu,
