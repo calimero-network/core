@@ -1084,3 +1084,44 @@ fn only_the_operator_turns_joint_accounts_on() {
     assert!(m.run(on).is_err());
     assert!(!m.state.joint_accounts_allowed());
 }
+
+/// [`Room::owning`] as `org`'s own tenant group, which judges entries a node logs.
+fn on_its_tenant() -> Room {
+    let mut r = Room::owning();
+    r.m.role = crate::system::shard::ShardId::Tenant("org".into());
+    r.m.state.own_org = Some("org".into());
+    r.m.every_shard = crate::system::EveryShard(false);
+    r
+}
+
+#[test]
+fn a_copy_of_the_organization_in_an_entry_gives_nobody_a_joint_owners_powers() {
+    use crate::types::{Access, Grant};
+    let mut r = on_its_tenant();
+    let id = r.id.clone();
+    let mut hers = r.m.state.orgs.records["org"].clone();
+    let _prev = hers.members.insert("alice".into(), OrgRole::Owner);
+    let hers = Some(Box::new(hers));
+    let access = SystemCmd::SetAccess {
+        app_id: "room".into(),
+        access: Access(vec![Grant::Anyone]),
+        actor: "alice".into(),
+        org: hers.clone(),
+    };
+    assert!(r.m.run(access).is_err(), "changes who reaches it");
+    let metadata = SystemCmd::SetAppMetadata {
+        app_id: "room".into(),
+        metadata: json!({ "a": 1 }),
+        actor: "alice".into(),
+        org: hers.clone(),
+    };
+    assert!(r.m.run(metadata).is_err(), "sets its metadata");
+    let args = json!({ "to": "alice" });
+    let c = consent(&mut r.alice, "room", "__transfer", &args);
+    let mut back = transfer("alice", "alice", c);
+    if let SystemCmd::TransferApp { org, .. } = &mut back {
+        *org = hers;
+    }
+    assert!(r.m.run(back).is_err(), "takes it back");
+    assert_eq!(r.m.state.apps.records["room"].owner, id);
+}

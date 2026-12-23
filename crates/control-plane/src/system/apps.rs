@@ -955,7 +955,7 @@ impl SystemState {
         // the entry at propose; apply cannot read another shard
         // (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
         // `None` reads the organization from this state.
-        let org = org.or_else(|| self.orgs.records.get(&app.org));
+        let org = self.org_carried(&app.org, org);
         check_bundle(
             self,
             &app.bundle,
@@ -1599,7 +1599,7 @@ fn transfer_app(
     // The app's organization comes from its own shard (its tenant group), baked
     // at propose; `apply` cannot read it from root once org membership moved off
     // root (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
-    let organization = baked.as_ref().or_else(|| state.orgs.records.get(&org));
+    let organization = state.org_carried(&org, baked.as_ref());
     // An org's app stays with a member of the org (as `CreateApp`).
     let role = organization.and_then(|o| o.role(&to));
     if !role.is_some_and(|r| r >= OrgRole::Member) {
@@ -1789,7 +1789,7 @@ fn check_access(
     baked: Option<&Org>,
 ) -> Result<Access, Rejection> {
     let app = state.apps.records.get(app_id).ok_or(NO_SUCH_APP)?;
-    let org = baked.or_else(|| state.orgs.records.get(&app.org));
+    let org = state.org_carried(&app.org, baked);
     if !state.owner_acts(app, actor, org) && !state.may_set_access(app, &access, actor, org) {
         return Err(ONLY_MANAGERS_SET_ACCESS);
     }
@@ -2145,7 +2145,7 @@ fn check_app_metadata(
 ) -> Result<(), Rejection> {
     metadata_fits(metadata)?;
     let app = state.apps.records.get(app_id).ok_or(NO_SUCH_APP)?;
-    let org = baked.or_else(|| state.orgs.records.get(&app.org));
+    let org = state.org_carried(&app.org, baked);
     let manages = state.manages_app(app, actor, org);
     // Someone it does not admit learns nothing of it: refused as an id nobody holds.
     if !manages && !state.may_reach(app, Some(actor), org) {
