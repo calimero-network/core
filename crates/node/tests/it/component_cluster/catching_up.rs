@@ -2,10 +2,10 @@
 //! nothing on its node waits for it
 //! ([Forwards are bounded](https://calimero-network.github.io/core/protocol/write-path/#forwards-are-bounded)).
 
-use std::sync::mpsc;
+use std::path::PathBuf;
 use std::time::Instant;
 
-use calimero_node::app::Status;
+use calimero_node::app::{AppMachine, Status};
 use calimero_node::error::ApiError;
 use calimero_node::node::{CallRequest, Node, ViewRequest};
 use calimero_node::recovery_disk;
@@ -16,8 +16,8 @@ use futures_util::StreamExt;
 use crate::harness::poll::{self, EVENTUALLY};
 
 use super::joining::{
-    account, at_once, command, create, no_pass_waits, node, operator_upgrades, set_recovery_key,
-    shared_node, signed_in,
+    account, at_once, command, create, cut_log, no_pass_waits, node, operator_upgrades,
+    read_until_told, set_recovery_key, shared_node, signed_in,
 };
 use super::*;
 
@@ -61,8 +61,20 @@ impl World {
         node(&self.c, i)
     }
 
-    fn group(&self, i: usize) -> Arc<calimero_log::Group<calimero_node::app::AppMachine>> {
+    fn group(&self, i: usize) -> Arc<calimero_log::Group<AppMachine>> {
         self.node(i).hosted_even_empty(&self.app).unwrap()
+    }
+
+    /// The follower misses three writes that only a snapshot has. Answers the newest one's index.
+    async fn fall_behind(&self) -> u64 {
+        let g = self.group(self.follower);
+        calimero_node::testing::hold_raft(&self.c.urls[self.follower], g.id(), true);
+        for i in 0..3 {
+            let value = format!("missed {i}");
+            (set(&self.clients[self.leader], &self.app, &value).await).unwrap();
+        }
+        let holders = (0..3).filter(|i| *i != self.follower);
+        cut_log(&self.c, &self.app, holders).await
     }
 
     fn view(&self, strong: bool, min_index: u64, caller: &Caller) -> ViewRequest {
@@ -86,27 +98,8 @@ async fn a_replica_passes_requests_on_while_it_installs_a_snapshot() {
     let caller = account(&w.clients[0]).await;
     let url = &w.c.urls[w.follower];
 
-    calimero_node::testing::hold_raft(url, g.id(), true);
-    for i in 0..3 {
-        let value = format!("missed {i}");
-        set(&w.clients[w.leader], &w.app, &value).await.unwrap();
-    }
-    let through = w.group(w.leader).applied();
-    for i in (0..3).filter(|i| *i != w.follower) {
-        let g = w.group(i);
-        g.snapshot_through(through, EVENTUALLY).await.unwrap();
-        g.purge_log_through(through, EVENTUALLY).await.unwrap();
-    }
-    let (end, ended) = mpsc::channel::<()>();
-    let (reads, reading) = mpsc::channel();
-    let held = Arc::clone(&g);
-    let reader = std::thread::spawn(move || {
-        held.read_local(|_, _| {
-            reads.send(()).unwrap();
-            let _dropped = ended.recv();
-        });
-    });
-    reading.recv().unwrap();
+    let through = w.fall_behind().await;
+    let stop_reading = read_until_told(Arc::clone(&g));
     calimero_node::testing::hold_raft(url, g.id(), false);
     poll::until(EVENTUALLY, "the snapshot takes the copy's place", || {
         g.installing()
@@ -160,8 +153,7 @@ async fn a_replica_passes_requests_on_while_it_installs_a_snapshot() {
     assert!(g.installing(), "the install ended before the requests");
     assert_eq!(roles(), before);
 
-    drop(end);
-    reader.join().unwrap();
+    stop_reading();
     poll::until(EVENTUALLY, "the replica answers from its new copy", || {
         at.hosted(&w.app).is_some() && g.applied() > through
     })
@@ -221,17 +213,7 @@ async fn an_installing_apps_old_segments_stay_on_the_recovery_disk() {
     })
     .await;
 
-    let disk = node.config.recovery_dir.clone().unwrap();
-    let at = recovery_disk::holder_dir(&disk, &BackupHolder::Operator);
-    std::fs::create_dir_all(&at).unwrap();
-    let name = |app: &str| at.join(format!("seg-{app}.{}", "0".repeat(64)));
-    let (kept, gone) = (name(&w.app), name("deleted"));
-    let old = std::time::SystemTime::now() - Duration::from_secs(30 * 24 * 3600);
-    for path in [&kept, &gone] {
-        std::fs::File::create(path)
-            .and_then(|f| f.set_modified(old))
-            .unwrap();
-    }
+    let [kept, gone] = [w.app.as_str(), "deleted"].map(|app| old_segment(&node, app));
     let g = w.group(w.follower);
     let n = Arc::clone(&node);
     {
@@ -239,10 +221,123 @@ async fn an_installing_apps_old_segments_stay_on_the_recovery_disk() {
         let pass = async move { n.write_recovery().await.unwrap() };
         assert!(at_once("the recovery disk", pass).await.written > 0);
         assert!(kept.exists(), "the app may still list it");
+        assert!(!gone.exists(), "no app here lists it");
     }
-    // With both apps read, the next write prunes what neither lists.
+}
+
+/// Puts a segment of `app` that no app lists on the recovery disk of `node`, written a month ago.
+fn old_segment(node: &Node, app: &str) -> PathBuf {
+    let disk = node.config.recovery_dir.clone().unwrap();
+    let at = recovery_disk::holder_dir(&disk, &BackupHolder::Operator);
+    std::fs::create_dir_all(&at).unwrap();
+    let path = at.join(format!("seg-{app}.{}", "0".repeat(64)));
+    let old = std::time::SystemTime::now() - Duration::from_secs(30 * 24 * 3600);
+    let made = std::fs::File::create(&path).and_then(|f| f.set_modified(old));
+    made.unwrap();
+    path
+}
+
+/// An app that did not start on a node, because its state could not be read, keeps its old segments
+/// on the recovery disk when another app of the holder is written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_old_segments_of_an_app_that_did_not_start_stay() {
+    let c = Cluster::start_with(3, operator_upgrades).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let unread = create(&alice, json!({})).await;
+    set_recovery_key(&c).await;
+    let other = create(&alice, json!({})).await;
+    let mut w = World::of(c, vec![alice], unread).await;
+    let (group, i) = (w.group(w.follower).id(), w.follower);
+    let dir = w.c.configs[i].data_dir.clone();
+    calimero_log::testing::fail_state_reads(&dir, group);
+    w.c.restart(i, |_| {}).await;
+    let node = shared_node(&w.c, i);
+    poll::until(EVENTUALLY, "the other app is here", || {
+        node.hosted(&other).is_some()
+    })
+    .await;
+    assert!(node.hosted_even_empty(&w.app).is_none(), "it started");
+
+    let [kept, gone] = [w.app.as_str(), "deleted"].map(|app| old_segment(&node, app));
+    let pass = node.write_recovery().await.unwrap();
+    assert!(pass.written > 0);
+    assert!(kept.exists(), "the app may still list it");
+    assert!(!gone.exists(), "no app here lists it");
+    calimero_log::testing::heal_state_reads(&dir, group);
+}
+
+/// An app that never started holds up no other app's pruning.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_that_never_started_keeps_no_other_apps_segments() {
+    let c = Cluster::start_with(3, operator_upgrades).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let app = create(&alice, json!({})).await;
+    set_recovery_key(&c).await;
+    let w = World::of(c, vec![alice], app).await;
+    for (i, url) in w.c.urls.iter().enumerate() {
+        calimero_node::testing::slow_prepares(url, Duration::from_secs(60));
+        w.node(i).set_app_start_wait(Duration::from_millis(500));
+    }
+    // The same module under another custom section, which no node has prepared.
+    let mut module = kv_wasm();
+    module.extend_from_slice(&[0, 4, 3, b'v', b'1', b'2']);
+    let bundle = (w.clients[0].packages().bundle_put(module).await).unwrap();
+    let body = json!({ "name": "kv", "bundle": bundle.hash });
+    let _not_started = w.clients[0].apps().create(typed(body)).await;
+    let other = |s: &calimero_node::system::SystemState| {
+        s.apps.records.keys().find(|a| **a != w.app).cloned()
+    };
+    let empty = w.node(0).sys(other).unwrap();
+    let leader = poll::found(EVENTUALLY, "the app's leader", || w.c.app_leader(&empty)).await;
+    let node = shared_node(&w.c, (leader + 1) % 3);
+    poll::until(EVENTUALLY, "the app is here, without a state", || {
+        node.hosted_even_empty(&empty).is_some()
+    })
+    .await;
+    assert!(node.hosted(&empty).is_none(), "it started");
+
+    let gone = old_segment(&node, "deleted");
+    let pass = node.write_recovery().await.unwrap();
+    assert!(pass.written > 0);
+    assert!(!gone.exists(), "no app here lists it");
+}
+
+/// A recovery file written right after an install, before the snapshot's own file is recorded, is of
+/// the newer copy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_recovery_file_right_after_an_install_is_of_the_newer_copy() {
+    let c = Cluster::start_with(3, operator_upgrades).await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let app = create(&alice, json!({})).await;
+    set_recovery_key(&c).await;
+    let mut clients = vec![alice];
+    for i in 1..3 {
+        let client = c.client(i);
+        let _s = client.sign_in(&mut pk).await.unwrap();
+        clients.push(client);
+    }
+    let w = World::of(c, clients, app).await;
+    let (node, g) = (shared_node(&w.c, w.follower), w.group(w.follower));
+    assert!(node.write_recovery().await.unwrap().written > 0);
+    let through = w.fall_behind().await;
+
+    // The record of the snapshot's file is the first of the group's synced writes in an install.
+    let dir = &w.c.configs[w.follower].data_dir;
+    calimero_log::testing::slow_synced_writes(dir, g.id(), Duration::from_secs(3));
+    calimero_node::testing::hold_raft(&w.c.urls[w.follower], g.id(), false);
+    poll::until(EVENTUALLY, "the state can be read, its file not", || {
+        g.read_local(|_, applied| applied) >= through
+    })
+    .await;
+    assert!(g.applied() < through, "the install ended");
     let _pass = node.write_recovery().await.unwrap();
-    assert!(!gone.exists(), "the pass prunes nothing");
+    let disk = node.config.recovery_dir.clone().unwrap();
+    let at = recovery_disk::holder_dir(&disk, &BackupHolder::Operator);
+    let files = recovery_disk::files_of(&at, &format!("app-{}.", w.app)).unwrap();
+    let newest = files.last().unwrap().file_name().unwrap().to_string_lossy();
+    let index: u64 = newest.split('.').nth(1).unwrap().parse().unwrap();
+    assert!(index >= through, "{newest} is older than {through}");
+    calimero_log::testing::heal_synced_writes(dir, g.id());
 }
 
 /// A backup of everything takes an app whose replica installs a newer copy last, once that ended.
@@ -269,9 +364,11 @@ async fn a_backup_waits_for_an_install() {
     let backup = {
         let _installing = g.hold_state();
         let backup = tokio::spawn(async move { n.backup_everything().await });
-        tokio::time::sleep(ROUNDS).await;
+        poll::until(EVENTUALLY, "the other apps are backed up", || {
+            others.iter().all(|a| written(a) > 0)
+        })
+        .await;
         assert!(!backup.is_finished(), "it left the app out");
-        assert!(others.iter().all(|a| written(a) > 0), "others wait too");
         backup
     };
     let report = backup.await.unwrap().unwrap();
@@ -292,6 +389,26 @@ async fn a_backup_waits_for_an_install() {
     let failed = at_once("the backup", backup).await.unwrap_err();
     assert!(failed.to_string().contains(&w.app), "{failed:#}");
     assert!(written(other) > before, "the other app was not written");
+}
+
+/// A backup does not wait for the install of an app that was deleted meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_backup_waits_for_no_app_that_is_gone() {
+    let w = World::start().await;
+    let node = shared_node(&w.c, w.follower);
+    let g = w.group(w.follower);
+    let installing = g.hold_state();
+    let n = Arc::clone(&node);
+    let backup = tokio::spawn(async move { n.backup_everything().await.unwrap() });
+    let dir = node.config.backup_dir.clone().unwrap();
+    poll::until(EVENTUALLY, "the system is backed up", || {
+        dir.join(calimero_node::backup::SYSTEM).exists()
+    })
+    .await;
+    let _deleted = w.clients[w.leader].apps().delete(&w.app).await.unwrap();
+    let report = at_once("the backup", async move { backup.await.unwrap() }).await;
+    assert_eq!(report.skipped, std::slice::from_ref(&w.app));
+    drop(installing);
 }
 
 /// A change noticed as an install begins is not lost to a watched view: it runs once the install

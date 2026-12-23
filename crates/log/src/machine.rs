@@ -893,6 +893,62 @@ impl<M: Machine> StateMachine<M> {
         Ok(record)
     }
 
+    /// [`reload`] after a failure under the lock `st` is held with; another is logged.
+    fn read_back(&self, st: &mut Applied<M>) {
+        if let Err(e) = reload(&self.db, &self.state, st, &self.applied_tx) {
+            tracing::error!(group = self.group, error = %e,
+                "the group's state could not be read again from the disk");
+        }
+    }
+
+    /// Take the installed generation `next`, of `digest`, for the state.
+    fn switch_to(
+        &self,
+        st: &mut Applied<M>,
+        next: u32,
+        meta: &SnapshotMeta,
+        digest: StateDigest,
+    ) -> eyre::Result<()> {
+        let (db, group) = (&self.db, self.group);
+        let mut switch = Transaction::default();
+        db.stage_meta(&mut switch, group, "generation", &next)?;
+        db.stage_meta(
+            &mut switch,
+            group,
+            "applied",
+            &AppliedMeta {
+                last_applied: meta.last_log_id,
+                membership: meta.last_membership.clone(),
+            },
+        )?;
+        let at = DigestAt {
+            index: meta.last_log_id.map_or(0, |l| l.index),
+            digest,
+        };
+        if !M::IN_MEMORY {
+            db.stage_meta(&mut switch, group, DIGEST_META, &at)?;
+        }
+        db.commit(&switch, true)?;
+        self.state.generation.store(next, Ordering::Release);
+        // A state that came by snapshot, not by the entries recorded before.
+        st.recorded.clear();
+        if !M::IN_MEMORY {
+            st.digest = digest;
+            if at.index.is_multiple_of(DIGEST_EVERY) {
+                record(&mut st.recorded, at);
+            }
+        }
+        if M::IN_MEMORY {
+            let data = self.state.get(CHECKPOINT_KEY).unwrap_or_default();
+            st.machine.restore(&data)?;
+        } else {
+            st.machine.restore(&[])?;
+        }
+        st.last_applied = meta.last_log_id;
+        st.membership = meta.last_membership.clone();
+        Ok(())
+    }
+
     fn install(&mut self, meta: &SnapshotMeta, received: SnapshotFile) -> eyre::Result<()> {
         let SnapshotFile { id, path } = received;
         let old = self.state.generation.load(Ordering::Acquire);
@@ -931,42 +987,9 @@ impl<M: Machine> StateMachine<M> {
         {
             self.state.begin_install();
             let mut st = self.shared.write().map_err(|e| eyre::eyre!("{e}"))?;
-            let mut switch = Transaction::default();
-            db.stage_meta(&mut switch, group, "generation", &next)?;
-            db.stage_meta(
-                &mut switch,
-                group,
-                "applied",
-                &AppliedMeta {
-                    last_applied: meta.last_log_id,
-                    membership: meta.last_membership.clone(),
-                },
-            )?;
-            let at = DigestAt {
-                index: meta.last_log_id.map_or(0, |l| l.index),
-                digest,
-            };
-            if !M::IN_MEMORY {
-                db.stage_meta(&mut switch, group, DIGEST_META, &at)?;
-            }
-            db.commit(&switch, true)?;
-            self.state.generation.store(next, Ordering::Release);
-            // A state that came by snapshot, not by the entries recorded before.
-            st.recorded.clear();
-            if !M::IN_MEMORY {
-                st.digest = digest;
-                if at.index.is_multiple_of(DIGEST_EVERY) {
-                    record(&mut st.recorded, at);
-                }
-            }
-            if M::IN_MEMORY {
-                let data = self.state.get(CHECKPOINT_KEY).unwrap_or_default();
-                st.machine.restore(&data)?;
-            } else {
-                st.machine.restore(&[])?;
-            }
-            st.last_applied = meta.last_log_id;
-            st.membership = meta.last_membership.clone();
+            // A core started again since then has read the state already, and reads it no more.
+            self.switch_to(&mut st, next, meta, digest)
+                .inspect_err(|_| self.read_back(&mut st))?;
             self.state.end_install();
         }
         db.drop_generation(group, old)?;
@@ -1089,10 +1112,7 @@ impl<M: Machine> RaftStateMachine<TypeConfig> for StateMachine<M> {
                 // it); until then nothing may read what never committed.
                 tracing::error!(group = sm.group, error = %e,
                     "a batch did not apply: this group's Raft core stops, and restarts from the disk");
-                if let Err(r) = reload(&sm.db, &sm.state, &mut st, &sm.applied_tx) {
-                    tracing::error!(group = sm.group, error = %r,
-                        "the group's state could not be read again from the disk");
-                }
+                sm.read_back(&mut st);
             })
         })
         .await?;
@@ -1743,12 +1763,12 @@ mod large_rows {
     }
 
     /// A machine that notes, each time it reads its state back, whether an install was said to
-    /// hold it, and fails to on demand.
+    /// hold it, and fails to the next `broken` times.
     #[derive(Default)]
     struct Watching {
         state: Option<GroupState>,
         said: Arc<std::sync::Mutex<Vec<bool>>>,
-        broken: Arc<std::sync::atomic::AtomicBool>,
+        broken: Arc<std::sync::atomic::AtomicU8>,
     }
 
     impl Machine for Watching {
@@ -1764,13 +1784,15 @@ mod large_rows {
         fn restore(&mut self, _data: &[u8]) -> eyre::Result<()> {
             let installing = &self.state.as_ref().unwrap().installing;
             (self.said.lock().unwrap()).push(installing.load(Ordering::Acquire));
-            eyre::ensure!(!self.broken.load(Ordering::Acquire), "no state");
+            let left = self.broken.load(Ordering::Acquire);
+            self.broken.store(left.saturating_sub(1), Ordering::Release);
+            eyre::ensure!(left == 0, "no state");
             Ok(())
         }
     }
 
     /// An install says that it holds the state for as long as it does. One that fails half way
-    /// says so until the state was read again.
+    /// reads the state again, and says so until that was done.
     #[tokio::test]
     async fn an_install_says_so_until_it_ends() {
         let open = |dir: &std::path::Path, machine| {
@@ -1795,20 +1817,21 @@ mod large_rows {
         let machine = Watching::default();
         let (said, broken) = (Arc::clone(&machine.said), Arc::clone(&machine.broken));
         let mut behind = open(b.path(), machine);
-        for fails in [false, true] {
-            broken.store(fails, Ordering::Release);
+        for (failures, reads) in [(0, 1), (1, 2), (2, 2)] {
+            broken.store(failures, Ordering::Release);
             said.lock().unwrap().clear();
             let path = receiving_path(&behind.db, 1);
             let _bytes = std::fs::copy(&built.snapshot.path, &path).unwrap();
             let id = built.snapshot.id.clone();
             let received = SnapshotFile { id, path };
             let installed = behind.install_snapshot(&built.meta, received).await;
-            assert_eq!(installed.is_err(), fails);
-            assert_eq!(*said.lock().unwrap(), [true]);
-            assert_eq!(behind.state.installing.load(Ordering::Acquire), fails);
+            assert_eq!(installed.is_err(), failures > 0);
+            assert_eq!(*said.lock().unwrap(), vec![true; reads]);
+            let half_read = behind.state.installing.load(Ordering::Acquire);
+            assert_eq!(half_read, failures == 2);
         }
         for fails in [true, false] {
-            broken.store(fails, Ordering::Release);
+            broken.store(u8::from(fails), Ordering::Release);
             said.lock().unwrap().clear();
             behind.state.installing.store(fails, Ordering::Release);
             let mut st = behind.shared.write().unwrap();

@@ -290,8 +290,8 @@ runs one backup at a time: one the operator asks for while the 60-second one
 runs waits for it, rather than both copying a snapshot into the same file. A
 backup that fails answers `500` naming the groups that failed and the first
 failure.
-An app whose replica takes a newer copy over from a snapshot is backed up last, once that ended; after 40 s of
-waiting it fails like any other group, with every other group written.
+An app whose replica installs a snapshot is backed up last, once that ended.
+After 40 s of waiting it fails like any other group, with every other group written.
 
 ### Restore
 

@@ -1,9 +1,10 @@
 //! Requests through a replica that is still getting its copy of an app go on to one that has it
 //! ([Replica moves](https://calimero-network.github.io/core/protocol/replication/#replica-moves)).
 
+use std::sync::mpsc;
 use std::time::Instant;
 
-use calimero_node::app::Status;
+use calimero_node::app::{AppMachine, Status};
 use calimero_node::backup;
 use calimero_node::error::ApiError;
 use calimero_node::node::{CallRequest, Node, ViewRequest, FORWARD_TIMEOUT, SEGMENT_GRACE};
@@ -849,11 +850,64 @@ async fn an_upgrade_through_an_empty_replica_is_undone_to_the_apps_state() {
 async fn no_pass_over_a_nodes_apps_waits_for_an_install_to_end() {
     let m = moving_with_recovery_key().await;
     no_pass_waits(&m.c, m.new[0], &m.app).await;
+}
+
+/// A backup of everything waits for the first copy a replica installs, and takes it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_backup_waits_for_a_first_copy_that_is_installed() {
+    let m = Moving::start(4, one_exchanged).await;
     let node = shared_node(&m.c, m.new[0]);
+    let record = node.sys(|s| s.apps.records[&m.app].clone());
+    let holders = (record.replicas.iter().map(|id| *id as usize - 1)).filter(|i| *i != m.new[0]);
+    let _through = cut_log(&m.c, &m.app, holders).await;
     let g = node.hosted_even_empty(&m.app).unwrap();
-    let _installing = g.hold_state();
-    let backups = async move { node.backup_everything().await.unwrap() };
-    let _report = at_once("the backups", backups).await;
+    let stop_reading = read_until_told(Arc::clone(&g));
+    calimero_node::testing::hold_raft(&m.c.urls[m.new[0]], m.group, false);
+    poll::until(EVENTUALLY, "the first copy is installed", || g.installing()).await;
+    assert_eq!(g.applied(), 0);
+
+    let dir = node.config.backup_dir.clone().unwrap();
+    let n = Arc::clone(&node);
+    let backup = tokio::spawn(async move { n.backup_everything().await });
+    poll::until(EVENTUALLY, "the system is backed up", || {
+        dir.join(backup::SYSTEM).exists() || backup.is_finished()
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!backup.is_finished(), "it left the app out");
+    stop_reading();
+    let report = backup.await.unwrap().unwrap();
+    assert!(report.backed_up.contains(&m.app), "{report:?}");
+}
+
+/// Cuts `app`'s log on each of `nodes` at the leader's newest entry, so that a replica that lacks
+/// it is sent a snapshot. Answers that entry's index.
+pub(super) async fn cut_log(c: &Cluster, app: &str, nodes: impl Iterator<Item = usize>) -> u64 {
+    let on = |i: usize| node(c, i).hosted_even_empty(app).unwrap();
+    let through = on(c.app_leader(app).unwrap()).applied();
+    for g in nodes.map(on) {
+        g.snapshot_through(through, EVENTUALLY).await.unwrap();
+        g.purge_log_through(through, EVENTUALLY).await.unwrap();
+    }
+    through
+}
+
+/// Reads the state of `g`, which holds up an install as it begins to take that state's place, until
+/// the answer is called.
+pub(super) fn read_until_told(g: Arc<calimero_log::Group<AppMachine>>) -> impl FnOnce() {
+    let (end, ended) = mpsc::channel::<()>();
+    let (reads, reading) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        g.read_local(|_, _| {
+            reads.send(()).unwrap();
+            let _dropped = ended.recv();
+        });
+    });
+    reading.recv().unwrap();
+    move || {
+        drop(end);
+        reader.join().unwrap();
+    }
 }
 
 /// What `work` gives, which must not wait for an install that goes on.

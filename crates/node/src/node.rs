@@ -1194,6 +1194,12 @@ fn has_copy(g: &Group<AppMachine>) -> bool {
     !g.installing() && (g.status().is_leader || (g.leads_or_applied_as_voter() && holds()))
 }
 
+/// The index of `g`'s state itself: [`Group::applied`] follows an install only once its file is
+/// kept, after the state can be read.
+fn applied_here<M: calimero_log::Machine>(g: &Group<M>) -> u64 {
+    g.read_local(|_, applied| applied)
+}
+
 /// `replicas` but `me`: the leader first, then the voters, each in the order listed.
 fn pass_on_order(
     replicas: &[NodeId],
@@ -7213,7 +7219,7 @@ impl Node {
     /// it did with each group ([`crate::backup::BackupReport`]).
     ///
     /// It lists the groups first, then backs each up in turn, last the apps whose replica installs
-    /// a snapshot, each once that ended ([`Self::install_ended`]). A group the node
+    /// a snapshot, each once that ended ([`Self::copy_to_back_up`]). A group the node
     /// stopped holding meanwhile (an organization's tenant group it is no longer
     /// meant to hold, an app deleted or moved off) fails its snapshot with the
     /// group stopped: that group is skipped and named, and the rest are backed
@@ -7271,9 +7277,9 @@ impl Node {
                 Listed::Tenant(_, g) => self.back_up_group(&dir, &subject, g).await,
                 // Checked again here: a restore or an undo may have moved the app to a new
                 // group since the list was taken, and this group's snapshot is not the app's.
-                Listed::App(_, g) => match self.install_ended(g, &mut until).await {
-                    Ok(()) if self.serves_app(g) => self.back_up_group(&dir, &subject, g).await,
-                    Ok(()) => Err(eyre::eyre!("the app moved to another group")),
+                Listed::App(_, g) => match self.copy_to_back_up(g, &mut until).await {
+                    Ok(true) => self.back_up_group(&dir, &subject, g).await,
+                    Ok(false) => continue,
                     Err(e) => Err(e),
                 },
             };
@@ -7364,9 +7370,7 @@ impl Node {
             .unwrap_or_default();
         groups.sort_by_key(|g| g.installing());
         for g in groups {
-            // A replica still getting its first copy has nothing of the app to back up.
-            let holds = has_copy(&g) || (g.installing() && g.applied() > 0);
-            if (!everything && !g.status().is_leader) || !holds {
+            if !everything && !g.status().is_leader {
                 continue;
             }
             if let Some(app_id) = self.served_app(&g) {
@@ -7376,20 +7380,22 @@ impl Node {
         listed
     }
 
-    /// Wait until no install holds the state of `g`, so its backup is of the newer copy. All the
-    /// waits of one backup end at `until`, set by the first, within a client's own timeout.
-    async fn install_ended(
+    /// Whether `g` has something of its app to back up, which a replica still getting its first
+    /// copy has not. Waits until no install holds its state, so the backup is of the newer copy: all
+    /// the waits of one backup end at `until`, set by the first, within a client's own timeout.
+    async fn copy_to_back_up(
         &self,
         g: &Group<AppMachine>,
         until: &mut Option<tokio::time::Instant>,
-    ) -> eyre::Result<()> {
-        while g.installing() {
+    ) -> eyre::Result<bool> {
+        while g.installing() && self.serves_app(g) {
             let now = tokio::time::Instant::now();
             let until = *until.get_or_insert(now + self.request_wait() * 2);
             eyre::ensure!(now < until, "its replica still installs a snapshot");
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        Ok(())
+        eyre::ensure!(self.serves_app(g), "the app moved to another group");
+        Ok(g.status().is_leader || g.read_local(|m, _| m.component_bundle().is_some()))
     }
 
     /// Whether app group `g` is the group its app is in, with this node one of its
@@ -7442,7 +7448,7 @@ impl Node {
         &self,
         g: &Group<M>,
     ) -> eyre::Result<Option<(u64, String, PathBuf)>> {
-        let applied = g.applied();
+        let applied = applied_here(g);
         let fresh = |s: &Option<(u64, String, PathBuf)>| s.as_ref().is_some_and(|s| s.0 >= applied);
         let mut snap = self.engine.snapshot_file(g.id())?;
         if !fresh(&snap) {
@@ -7483,7 +7489,7 @@ impl Node {
         subject: &str,
         g: &Group<M>,
     ) -> eyre::Result<GroupBackedUp> {
-        let applied = g.applied();
+        let applied = applied_here(g);
         let snap = self.fresh_snapshot(g).await?;
         let behind = match &snap {
             Some((index, ..)) if *index >= applied => None,

@@ -197,8 +197,9 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   Installing writes the next state generation (`group ‖ generation ‖ key`) and
   switches in one batch: a crash mid-install keeps the old state. From the switch until the
   machine has read its state back, seconds for a large one, `Group::installing` is true and
-  a read waits: a caller that has another replica asks that one. It stays true after an install
-  that failed there, until the restarting core has read the state (`machine::reload`). openraft runs
+  a read waits: a caller that has another replica asks that one. An install that fails
+  there reads the state again from the disk, as a failed apply does (`machine::reload`); if that
+  fails too it stays true until a restarting core has read the state. openraft runs
   a build beside installs: a build reads its generation, index and view under
   the `shared` read lock, and records its file under `GroupState`'s
   snapshot-record lock only if the generation is unchanged (an install or
