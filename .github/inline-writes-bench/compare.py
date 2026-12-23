@@ -12,6 +12,9 @@ The rules, the same for every comparison and never changed after a result was se
   least 5 % higher or 10 % lower, each with at least 4 of the 5 pairs that way.
 - CPU ms per call (the node processes', where they run apart from the bench) is judged too: worse
   when its median is more than 3 % higher, better when at least 5 % lower, 4 of 5 pairs that way.
+- Raft messages per second between the nodes: worse when at least 10 % higher, better when 10 % lower.
+- FIRST WRITE: a write to a sleeping group (every 5 s) must have a p50 at least 40 % lower, in 4 of
+  5 pairs, on 4 of 6 machines; else the change is not made.
 - WORSE: worse on at least two machines, or more request errors or crashes on the change than on
   the base on any kept machine. Find the cause before a merge.
 - OPEN: worse on one machine only. Report it with its five pairs.
@@ -44,7 +47,8 @@ def load(name, w):
 
 def served(name, w):
     cpu = {f"{name}: CPU ms per call": w["cpuMsPerCall"]} if w["cpuMsPerCall"] else {}
-    return load(name, w) | cpu
+    sent = {f"{name}: Raft messages/s": w["raftMessagesPerCall"] * w["callsPerSecond"]} if w.get("raftMessagesPerCall") else {}
+    return load(name, w) | cpu | sent
 
 
 def latency(name, r):
@@ -75,7 +79,7 @@ def change_of(name, row):
     down = sum(p < 0 for p in row["pairs"]) >= 4
     if name.endswith("calls/s"):
         return -1 if row["change"] < -3 and down else 1 if row["change"] >= 5 and up else 0
-    if name.endswith("p99 ms"):
+    if name.endswith(("p99 ms", "Raft messages/s")):
         return -1 if row["change"] >= 10 and up else 1 if row["change"] <= -10 and down else 0
     if name.endswith("CPU ms per call"):
         return -1 if row["change"] > 3 and up else 1 if row["change"] <= -5 and down else 0
@@ -136,6 +140,10 @@ def verdict(dirs):
         for m in kept:
             if m[what]["pr"] > m[what]["base"]:
                 print(f"WORSE: {what} on {m['machine']}: base {m[what]['base']}, change {m[what]['pr']}")
+    first = [m["rows"][n] for m in kept for n in m["rows"] if "each written every 5000 ms: p50 ms" in n]
+    if first:
+        fell = sum(r["change"] <= -40 and sum(p < 0 for p in r["pairs"]) >= 4 for r in first)
+        print(f"FIRST WRITE: {'met' if fell >= 4 else 'NOT met'}, p50 at least 40 % lower on {fell} of {len(first)} machines")
     for name in kept[0]["rows"]:
         moved = {m["machine"]: change_of(name, m["rows"][name]) for m in kept}
         worse = [m for m, c in moved.items() if c < 0]

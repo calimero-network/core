@@ -238,9 +238,22 @@ async fn main() {
         let mut report = if args.iter().any(|a| a == "--answers") {
             json!({ "loads": served::answers(&rig, &owner, &app).await })
         } else {
-            let apps = arg("--apps").map_or(60, |s| s.parse().unwrap());
+            let apps: usize = arg("--apps").map_or(60, |s| s.parse().unwrap());
             let perf = arg("--perf").zip(arg("--perf-out"));
-            let (idle, rows) = served::trickle(&rig, &owner, &bundle, apps, perf).await;
+            let (idle, rows) = {
+                let many = args.iter().any(|a| a == "--many");
+                let mut owners = vec![(owner, bundle.clone())];
+                // An account owns at most 100 apps.
+                for i in 1..apps.div_ceil(90) {
+                    let c = client_at(0);
+                    let mut pk = SoftAuthenticator::new("localhost", ORIGIN);
+                    let _s = c.sign_up(&mut pk, &format!("owner{i}")).await.unwrap();
+                    let wasm = std::fs::read(arg("--app").unwrap()).unwrap();
+                    let bundle = c.packages().bundle_put(wasm).await.unwrap().hash;
+                    owners.push((c, bundle));
+                }
+                served::trickle(&rig, &owners, apps, perf, many).await
+            };
             json!({ "idleMsPerSecond": idle, "loads": rows })
         };
         report["sysReadLeaseMs"] = json!(lease.as_millis() as u64);

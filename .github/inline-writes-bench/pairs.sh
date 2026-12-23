@@ -9,12 +9,14 @@ declare -A full=(
   [followers]="--follower-load --n 2000 --beside 1500 --secs 15"
   [answers]="--answers --secs 4"
   [quiet]="--trickle --secs 30"
+  [many]="--trickle --many --apps 1000"
 )
 declare -A warm=(
   [writes]="--n 50 --clients 16 --secs 5"
   [followers]="--follower-load --n 100 --beside 200 --secs 3"
   [answers]="--answers --secs 1"
   [quiet]="--trickle --secs 5"
+  [many]="--trickle --many --apps 50"
 )
 cores=/tmp/cores
 keep_crash() { # SIDE NAME CODE BINARY

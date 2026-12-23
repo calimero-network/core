@@ -50,8 +50,12 @@ struct Mark {
 
 impl Rig {
     async fn client(&self, i: usize) -> Arc<Client> {
+        self.client_of(i, &self.session).await
+    }
+
+    async fn client_of(&self, i: usize, session: &Session) -> Arc<Client> {
         let c = (self.connect)(i % self.urls.len());
-        c.use_session(self.session.clone()).await;
+        c.use_session(session.clone()).await;
         Arc::new(c)
     }
 
@@ -89,6 +93,12 @@ impl Rig {
                 let n = text.lines().find_map(|l| l.strip_prefix(name));
                 *counts.entry(what).or_default() += n.expect(name).trim().parse::<f64>().unwrap();
             }
+            let raft = text.lines().filter(|l| {
+                l.starts_with("http_requests_total{") && l.contains("path=\"/internal/raft")
+            });
+            *counts.entry("raftMessages").or_default() += raft
+                .map(|l| l.rsplit(' ').next().unwrap().parse::<f64>().unwrap())
+                .sum::<f64>();
         }
         Mark {
             at: Instant::now(),
@@ -248,8 +258,26 @@ pub async fn answers(rig: &Rig, owner: &Client, app: &str) -> Vec<Value> {
     rows
 }
 
-/// Every app written once per `period`, spread evenly over it, for `secs`.
+async fn read(c: &Client, app: &str) -> bool {
+    let strong = Some(ViewsRequestConsistency::Strong);
+    let args = json!({ "key": "k0" });
+    c.apps()
+        .view(app, "get", Some(args), strong, None)
+        .await
+        .is_ok()
+}
+
 async fn trickled(apps: &[(String, Arc<Client>)], period: Duration, secs: Duration) -> Done {
+    trickled_with(apps, period, secs, false).await
+}
+
+/// Every app written (or read) once per `period`, spread evenly over it, for `secs`.
+async fn trickled_with(
+    apps: &[(String, Arc<Client>)],
+    period: Duration,
+    secs: Duration,
+    reads: bool,
+) -> Done {
     let start = Instant::now();
     let mut tasks = Vec::new();
     for (n, (app, client)) in apps.iter().enumerate() {
@@ -264,7 +292,12 @@ async fn trickled(apps: &[(String, Arc<Client>)], period: Duration, secs: Durati
                 }
                 tokio::time::sleep_until((start + at).into()).await;
                 let t = Instant::now();
-                if set(&client, &app, u64::from(i)).await {
+                let ok = if reads {
+                    read(&client, &app).await
+                } else {
+                    set(&client, &app, u64::from(i)).await
+                };
+                if ok {
                     times.push(t.elapsed());
                 } else {
                     errors += 1;
@@ -297,28 +330,35 @@ fn since(from: &Mark, to: &Mark, writes: usize, idle: f64, row: &mut Value) {
     println!("{row}");
 }
 
+/// `owners`: signed in, each with the hash of its bundle; the apps are spread over them.
 pub async fn trickle(
     rig: &Rig,
-    owner: &Client,
-    bundle: &str,
+    owners: &[(Client, String)],
     n_apps: usize,
     perf: Option<(String, String)>,
+    many: bool,
 ) -> (f64, Vec<Value>) {
-    let mut clients = Vec::new();
-    for i in 0..rig.urls.len() {
-        let c = rig.client(i).await;
-        c.follow_leaders(true);
-        clients.push(c);
-    }
     let mut apps = Vec::new();
-    for i in 0..n_apps {
-        let named = json!({ "name": format!("quiet{i}"), "bundle": bundle });
-        let made = owner.apps().create(typed(named)).await.unwrap();
-        let client = Arc::clone(&clients[i % clients.len()]);
-        apps.push((made.app_id, client));
+    for (o, (owner, bundle)) in owners.iter().enumerate() {
+        let session = owner.session().await.unwrap();
+        let mut clients = Vec::new();
+        for i in 0..rig.urls.len() {
+            let c = rig.client_of(i, &session).await;
+            c.follow_leaders(true);
+            clients.push(c);
+        }
+        for i in (o..n_apps).step_by(owners.len()) {
+            let named = json!({ "name": format!("quiet{i}"), "bundle": bundle });
+            let made = owner.apps().create(typed(named)).await.unwrap();
+            apps.push((
+                made.app_id,
+                Arc::clone(&clients[apps.len() % clients.len()]),
+            ));
+        }
     }
-    for _ in 0..3 {
-        let _warm = trickled(&apps, Duration::from_secs(2), Duration::from_secs(2)).await;
+    let warm = Duration::from_secs(if many { 20 } else { 2 });
+    for _ in 0..if many { 1 } else { 3 } {
+        let _warm = trickled(&apps, warm, warm).await;
     }
     tokio::time::sleep(Duration::from_secs(6)).await;
     let from = rig.mark().await;
@@ -327,9 +367,17 @@ pub async fn trickle(
     let idle = (to.cpu_ms - from.cpu_ms) / (to.at - from.at).as_secs_f64();
     println!("idle: {idle:.1} ms CPU per second");
     let mut rows = Vec::new();
-    for ms in [5000_u64, 3000, 1000] {
+    let loads: &[(u64, bool)] = if many {
+        &[(20_000, false)]
+    } else {
+        &[(5000, false), (5000, true), (3000, false), (1000, false)]
+    };
+    for &(ms, reads) in loads {
         let period = Duration::from_millis(ms);
-        let _warm = trickled(&apps, period, period).await;
+        let secs = if many { period } else { rig.secs };
+        if !many {
+            let _warm = trickled_with(&apps, period, period, reads).await;
+        }
         let recording = perf.as_ref().map(|(perf, out)| {
             let pids: Vec<String> = rig.pids.iter().map(u32::to_string).collect();
             std::process::Command::new(perf)
@@ -340,10 +388,11 @@ pub async fn trickle(
                 .unwrap()
         });
         let from = rig.mark().await;
-        let done = trickled(&apps, period, rig.secs).await;
+        let done = trickled_with(&apps, period, secs, reads).await;
         let to = rig.mark().await;
         let wall = (to.at - from.at).as_secs_f64();
-        let name = format!("{n_apps} apps, each every {ms} ms");
+        let what = if reads { "read" } else { "written" };
+        let name = format!("{n_apps} apps, each {what} every {ms} ms");
         let mut r = row(&name, &done, wall, to.cpu_ms - from.cpu_ms);
         since(&from, &to, done.0.len(), idle, &mut r);
         rows.push(r);
@@ -351,7 +400,7 @@ pub async fn trickle(
             let _status = p.wait().unwrap();
         }
     }
-    if perf.is_some() {
+    if perf.is_some() || many {
         return (idle, rows);
     }
     let ((hot, client), quiet) = apps.split_first().unwrap();
