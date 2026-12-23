@@ -70,7 +70,7 @@ build_components(crate_dir, target_dir)
   └──────────────────────────┘       └──────────────────────────┘
   ```
 
-- **The at-build step** (`src/at_build.rs`, `src/snapshot.rs`): a module that exports `calimero:at-build` is run alone on wasmtime with every import a trap (its constructors, then that function), and its memory and globals become the module's initial ones (wasmtime's Wizer). Its `_initialize` becomes an empty export, as the constructors have run. wasmtime comes with the feature `at-build`, which `meroctl` and the engine's tests turn on; without it a component that has the export is an error, never a slower app. Every app's `build.rs` compiles this crate for `uses`, so the feature is off by default.
+- **The at-build step** (`src/at_build.rs`, `src/snapshot.rs`): a module that exports `calimero:at-build` is run alone on wasmtime with every import a trap and at most 16 MiB of memory, and its memory and globals become the module's initial ones (wasmtime's Wizer). The export runs the constructors first through wit-bindgen's `run_ctors_once`, whose flag is kept, so no run repeats them; a module that exports `_initialize` is refused, as every run would. A compute component that starts with more memory than one of its methods' `memoryMib` is refused too. wasmtime comes with the feature `at-build`, which `meroctl` and the engine's tests turn on; without it a component that has the export is an error, never a slower app. Every app's `build.rs` compiles this crate for `uses`, so the feature is off by default.
 - **Locking**: a build holds an exclusive `File::lock` on its target dir, so threads and processes sharing one (nextest runs each test in its own process) take turns rather than race on artifacts.
 - **A relative `--target-dir`** is made absolute before cargo runs inside the crate; otherwise it would land at `<crate>/<crate>/target`.
 - **No Rust installed**: `cargo` or `rustc` missing names the tool and `rustup target add wasm32-wasip2`, not the OS's "No such file or directory".
@@ -146,7 +146,7 @@ Cargo.toml                         calimero.lock                  calimero/abi/<
 ## Rules
 
 - Section lifting is raw byte surgery on section boundaries (no re-encode of contents); keep it that way.
-- A change to how a component's bytes come out without a change to a `BUILD_SOURCES` module raises `POST_PROCESSING_VERSION`, or caches keep stale components.
+- A change to how a component's bytes come out without a change to a `BUILD_SOURCES` module (another `wasmtime-wizer` or `wasmtime` release is one: `every_host_builds_the_same_bytes` may fail) raises `POST_PROCESSING_VERSION`, or caches keep stale components.
 - A new module that decides a component's bytes joins `BUILD_SOURCES` in `src/cache.rs`.
 - Table `partition` refusal is not here; it is a compile error in the `#[table]` derive.
 - The guests under `tests/guests` are standalone crates (own `[workspace]`), not members of the core workspace.

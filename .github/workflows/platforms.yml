@@ -158,6 +158,10 @@ jobs:
       - name: Test the client
         run: cargo test -p calimero-client -p calimero-sealed -p calimero-identity
 
+      # A component built on a Mac has the bytes one built on Linux has.
+      - name: Test the at-build snapshot
+        run: cargo test -p calimero-app-build --lib snapshot
+
   # A red scheduled run is otherwise read by nobody: keep one open issue for it.
   report:
     name: Report the nightly

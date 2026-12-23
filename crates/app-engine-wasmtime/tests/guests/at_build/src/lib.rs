@@ -1,7 +1,9 @@
 //! Test guest: a table costly to fill, filled by `#[app::at_build]`. `entry` answers from it,
-//! `entryFilledNow` fills one of its own first, `bump` counts in memory the build kept.
+//! `entryFilledNow` fills one of its own first, `bump` counts in memory the build kept, and
+//! `constructed` answers what a constructor set, `warm` changed and how often the first ran.
 
 use std::cell::{Cell, RefCell};
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 use calimero_sdk::prelude::*;
 
@@ -11,6 +13,20 @@ thread_local! {
     static TABLE: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
     static BUMPS: Cell<u32> = const { Cell::new(0) };
 }
+
+static BASE: AtomicU32 = AtomicU32::new(0);
+static CONSTRUCTED: AtomicU32 = AtomicU32::new(0);
+
+/// As a C or C++ library's constructor is linked.
+#[used]
+#[link_section = ".init_array"]
+static CONSTRUCTOR: extern "C" fn() = {
+    extern "C" fn construct() {
+        BASE.store(1, Relaxed);
+        CONSTRUCTED.fetch_add(1, Relaxed);
+    }
+    construct
+};
 
 fn fill() -> Vec<u32> {
     let mut last = 1_u32;
@@ -26,6 +42,7 @@ fn fill() -> Vec<u32> {
 fn warm() {
     TABLE.set(fill());
     BUMPS.set(41);
+    BASE.fetch_add(40, Relaxed);
 }
 
 #[app::state(version = 1)]
@@ -46,6 +63,11 @@ impl Tables {
     #[app::view]
     pub fn entry_filled_now(&self, at: u32) -> app::Result<Option<u32>> {
         Ok(fill().get(at as usize).copied())
+    }
+
+    #[app::view]
+    pub fn constructed(&self) -> app::Result<Vec<u32>> {
+        Ok(vec![BASE.load(Relaxed), CONSTRUCTED.load(Relaxed)])
     }
 
     #[app::view]

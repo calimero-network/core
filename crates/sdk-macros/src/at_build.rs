@@ -5,8 +5,8 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{ItemFn, ReturnType};
 
-/// The function as written, under the core export the build runs, and an empty export the
-/// finished module starts with in place of its constructors.
+/// The function as written, under the core export the build runs. The component's constructors
+/// go first and are marked as run there, or the first call would run them over what it kept.
 pub fn expand(args: &TokenStream, item: &ItemFn) -> syn::Result<TokenStream> {
     let sig = &item.sig;
     let plain = args.is_empty()
@@ -21,6 +21,7 @@ pub fn expand(args: &TokenStream, item: &ItemFn) -> syn::Result<TokenStream> {
         ));
     }
     let name = &sig.ident;
+    let sdk = crate::sdk::path();
     Ok(quote! {
         #item
 
@@ -28,10 +29,9 @@ pub fn expand(args: &TokenStream, item: &ItemFn) -> syn::Result<TokenStream> {
         const _: () = {
             #[export_name = "calimero:at-build"]
             extern "C" fn at_build() {
+                #sdk::__private::run_ctors_once();
                 #name()
             }
-            #[export_name = "calimero:empty"]
-            extern "C" fn empty() {}
         };
     })
 }

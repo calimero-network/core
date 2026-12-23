@@ -830,6 +830,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo test -p calimero-tee-attestation -p calimero-kms-client --features calimero-tee-attestation/mock-attestation,calimero-kms-client/mock-attestation -- --nocapture
 
+      - name: SQLite set up at build time
+        if: ${{ !cancelled() }}
+        run: scripts/test-sqlite-guest.sh
+
   # What earlier releases' clients, peers and apps rely on (docs: operate/compatibility): no
   # route or JSON field of the API removed without a deprecation or a declared cutover, and
   # no WIT or ABI change without its version (scripts/check-api-compat.py, against the base:

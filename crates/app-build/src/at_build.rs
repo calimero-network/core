@@ -5,7 +5,7 @@
 //! component ── module exports calimero:at-build? ──no──▶ unchanged
 //!                  │ yes
 //!                  ▼
-//!   instantiate the module alone, every import a trap ─▶ _initialize ─▶ calimero:at-build
+//!   instantiate the module alone, every import a trap ─▶ calimero:at-build
 //!                  │
 //!                  ▼
 //!   the module with that memory and those globals as its initial ones, in the same place

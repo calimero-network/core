@@ -328,10 +328,12 @@ fn warm() {
 ```
 
 - One function per app, a plain `fn` with no arguments and no answer. An app without one is built as before.
-- It can call nothing outside the component: no state, clock, randomness, caller or configuration. A call to any of them, a panic, or more than 32 MiB of memory left behind fails the build. What it leaves is the same for every instance and every node, and the same input builds the same bytes.
-- What it leaves is in the published component, readable by anyone who has it: never a secret, and never a seed something later takes for random.
+- It can call nothing outside the component: no state, clock, randomness, caller or configuration. A call to any of them, a panic, or more than 16 MiB of memory in use fails the build: a node maps memory up to that into a run at no cost, and may have to copy more. What it leaves is the same for every instance and every node, and the same input builds the same bytes.
+- What it leaves is in the published component, readable by anyone who has it: never a secret, and never a seed something later takes for random. Every value drawn during the build is a public constant.
 - Rust seeds a `HashMap` from the host, so one made here fails the build; use a `BTreeMap`.
-- So does opening SQLite, whose full-text search draws a number as it starts. Open it on a VFS whose `xRandomness` answers zeros, put the default VFS back, then call `sqlite3_randomness(0, NULL)`: the first run that draws a number seeds the generator itself.
+- So does opening SQLite, whose full-text search draws a number as it starts. Copy [`sqlite.rs`](https://github.com/calimero-network/core/blob/master/crates/app-engine-wasmtime/tests/sqlite_guest/src/sqlite.rs) into the app and open the database with its `open_at_build`: SQLite is given zeros during the build, its generator is reset, and every run seeds it from the host. Leave the reset out and `random()` answers the same in every run, to anyone who has the component. The number full-text search drew, its locale marker, is one of the public constants above.
+- The app's constructors (C and C++ ones too) run once, before the function; what they set is kept with the rest, and no run repeats them.
+- A compute method whose `memory_mib` is below what the component starts with fails the build.
 - Each run still starts from that memory alone, whatever another run did to it.
 - The memory it leaves makes the component larger, by about what is not zero in it. A node on Linux maps it, so a run pays no fuel for it; on macOS (`meroctl local`, tests) a run pays one unit a byte.
 

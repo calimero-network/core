@@ -32,6 +32,8 @@ const SECTION_CUSTOM: u8 = 0;
 const SECTION_MODULE: u8 = 1;
 /// A component's nested component.
 const SECTION_COMPONENT: u8 = 4;
+/// The unit of a memory's size.
+const WASM_PAGE: u64 = 65_536;
 
 /// The component's top-level imports, fully qualified (`calimero:app/storage@1.1.0`).
 pub fn imports_of(component: &[u8]) -> EyreResult<Vec<String>> {
@@ -61,6 +63,19 @@ pub fn abi_of(component: &[u8]) -> EyreResult<Option<Value>> {
         }
     }
     Ok(None)
+}
+
+/// The bytes of memory the largest module in the component starts with.
+pub(crate) fn initial_memory(component: &[u8]) -> EyreResult<u64> {
+    let mut most = 0;
+    for payload in Parser::new(0).parse_all(component) {
+        if let Payload::MemorySection(memories) = payload? {
+            for memory in memories {
+                most = most.max(memory?.initial * WASM_PAGE);
+            }
+        }
+    }
+    Ok(most)
 }
 
 /// The component with its `calimero:abi` section replaced by `abi`, for tests that need a
