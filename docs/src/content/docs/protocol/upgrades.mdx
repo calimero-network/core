@@ -538,8 +538,9 @@ Every upgrade that runs on an app's group takes a restore point first
 (1.0.0-rc.34): the group's sealed snapshot, brought up
 to what the replica applied, copied with its manifest into that replica's
 `<data>/restore-points/<app>/` exactly as a backup is written
-(`node::restore_points`; on this node when it hosts the app, else the first
-replica that answers `internal/restore-point`). `UpgradeApp { restore_point }`
+(`node::restore_points`; on this node when it has a copy of the app, else the
+first replica that answers `internal/restore-point`). One that holds no app's
+state is never taken, and an undo from one is refused before it is logged. `UpgradeApp { restore_point }`
 names it in the log and the app keeps it as its one undo
 (`AppRecord::restore_point`, `types::RestorePoint`): the release and bundle it
 ran before, the upgrade's time and run, and the file (its node, group, name,
