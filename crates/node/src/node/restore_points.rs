@@ -72,11 +72,11 @@ impl Node {
         let internal = |e: &dyn std::fmt::Display| {
             ApiError::internal(&format!("the restore point was not taken: {e}"))
         };
-        let (index, snapshot_id, file) =
-            self.fresh_snapshot(&g)
-                .await
-                .map_err(|e| internal(&e))?
-                .ok_or_else(|| ApiError::unavailable("the app's group has no snapshot yet"))?;
+        let (index, snapshot_id, file) = self
+            .app_snapshot(&g)
+            .await
+            .map_err(|e| internal(&e))?
+            .ok_or_else(|| ApiError::unavailable("the app's group has no snapshot yet"))?;
         let manifest = crate::backup::Manifest {
             format: crate::backup::FORMAT,
             merod: env!("CARGO_PKG_VERSION").to_owned(),
@@ -203,6 +203,7 @@ impl Node {
                 "the restore point on its node is not the one logged",
             ));
         }
+        self.require_app_state(&found)?;
         let (applied, last_write) = self.hosted(app_id).map_or((None, None), |g| {
             (
                 Some(g.read_local(|m, _| m.state.last_index)),

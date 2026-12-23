@@ -21,7 +21,7 @@ use serde_json::Value;
 use tracing::warn;
 use zeroize::Zeroizing;
 
-use super::Node;
+use super::{has_copy, Node};
 use crate::recovery_disk::{self as disk, Kind, NodeSigner, Subject};
 use crate::system::{BackupHolder, SystemState};
 
@@ -212,7 +212,8 @@ impl Node {
         let mut failed: Vec<(String, eyre::Report)> = Vec::new();
         let mut unpruned: std::collections::HashSet<std::path::PathBuf> =
             std::collections::HashSet::new();
-        for g in groups {
+        // A replica still getting its copy has nothing of the app to write.
+        for g in groups.into_iter().filter(|g| has_copy(g)) {
             let mut tried_at = None;
             let one = async {
                 let app_id = g.read_local(|m, _| m.app_id.clone());
@@ -235,7 +236,7 @@ impl Node {
                 };
                 let at = disk::holder_dir(&dir, &holder);
                 tried_at = Some(at.clone());
-                let Some((index, snapshot_id, file)) = self.fresh_snapshot(&g).await? else {
+                let Some((index, snapshot_id, file)) = self.app_snapshot(&g).await? else {
                     return Ok(());
                 };
                 let prefix = format!("app-{app_id}.");
