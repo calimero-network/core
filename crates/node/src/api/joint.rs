@@ -185,12 +185,8 @@ async fn joint_withdraw(
     let action = node
         .sys(|s| {
             let book = s.accounts.joint.get(&account)?;
-            // Its proposer picks the nonce, so two may share one: only those the caller approved.
-            let mut given = book
-                .actions
-                .iter()
-                .filter(|a| a.approvals.contains_key(&actor));
-            let action = given.find(|a| a.statement.nonce == body.action)?;
+            let named = |a: &&JointAction| a.used().is_ok_and(|id| id == body.action);
+            let action = book.actions.iter().find(named)?;
             Some(action.statement.clone())
         })
         .ok_or_else(|| crate::node::rejected(NOTHING_TO_WITHDRAW))?;
@@ -235,7 +231,8 @@ async fn joint_list(
                     .iter()
                     .filter(|a| a.expires_at > now)
                     .map(|a| JointActionView {
-                        id: a.statement.nonce.clone(),
+                        // A hash of the whole action: an id never comes to mean another one.
+                        id: a.used().unwrap_or_default(),
                         subject: a.statement.subject.clone(),
                         method: a.statement.method.clone(),
                         args: a.statement.args(),

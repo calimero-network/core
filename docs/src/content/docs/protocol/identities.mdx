@@ -737,7 +737,8 @@ at worst one that has its approvals but is not yet carried out needs new ones.
 
 **Withdrawing.** A member takes back their own approval with
 `POST /joint-accounts/{account}/withdraw { action, confirm? }`, `action` being
-its `id` in `GET /joint-accounts`. An action with no approvals left disappears.
+its `id` in `GET /joint-accounts`, a hash of the whole action, so it never comes
+to name another one. An action with no approvals left disappears.
 This is no guarantee: a node checks the approvals a request carries, not the
 list. An action that already had enough approvals may still go through, and
 whoever kept a copy of an approval given earlier can use it, with enough others,
