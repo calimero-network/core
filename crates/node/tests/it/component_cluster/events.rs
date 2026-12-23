@@ -1,6 +1,8 @@
 //! Event and presence streams: each audience reaches only its members, and a
 //! removal or revocation ends a stream.
 
+use futures_util::{stream, StreamExt};
+
 use super::*;
 
 /// A member removed from the organization stops receiving its apps' events.
@@ -614,19 +616,21 @@ async fn the_event_ring_is_trimmed_by_bytes_once_every_node_can_and_subscribers_
         let args = json!({ "to": "all", "text": text });
         call("tell", args, text.to_owned())
     };
-    // 30 events of 15 kB each time: 9 MB.
-    for n in 0..20 {
-        let _index = call("fill", json!({ "n": 30, "size": 15_000 }), format!("k{n}")).await;
+    // 9 MB in small entries: an append that takes a follower longer than a heartbeat (100 ms
+    // here) is sent again from the start, so on a busy runner a large one never arrives.
+    for n in 0..120 {
+        let _index = call("fill", json!({ "n": 5, "size": 15_000 }), format!("k{n}")).await;
     }
     let _index = tell("mixed").await;
     let got = frames(&through[2], &app, 0, "mixed").await;
-    assert_eq!(got.len(), 20 * 30 + 1, "every event is kept");
+    assert_eq!(got.len(), 120 * 5 + 1, "every event is kept");
 
     crate::common::egress::activate(&c).await;
-    for n in 0..WRITES_TO_TRIM {
+    let writes = (0..WRITES_TO_TRIM).map(|n| {
         let args = json!({ "to": "all", "text": "more" });
-        let _index = call("tell", args, format!("more{n}")).await;
-    }
+        call("tell", args, format!("more{n}"))
+    });
+    let _indexes: Vec<_> = stream::iter(writes).buffer_unordered(16).collect().await;
     let last = tell("limited").await;
     let limit = usize::try_from(calimero_node::app::EVENT_RING_BYTES).unwrap();
     for (i, client) in through.iter().enumerate() {
