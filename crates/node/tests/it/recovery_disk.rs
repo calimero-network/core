@@ -562,6 +562,10 @@ async fn a_key_set_before_an_organization_went_joint_gets_no_new_recovery_file()
     let id = |me: Value| me["accountId"].as_str().unwrap().to_owned();
     let alice_id = id(wire(alice.auth().me().await.unwrap()));
     let dave_id = id(wire(dave.auth().me().await.unwrap()));
+    let ops = c.client(0);
+    ops.use_api_key("ops-secret").await;
+    let sign = Some(&operator_sign as &calimero_client::OperatorSigner);
+    let _ok = ops.ops().joint_accounts_set(true, sign).await.unwrap();
     let both = json!({ "name": "A & B", "members": [alice_id, dave_id] });
     let joint = id(post(&alice, &mut alice_pk, "joint-accounts", both)
         .await
