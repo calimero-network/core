@@ -555,3 +555,20 @@ fn no_policy_or_operator_moves_an_app_of_a_joint_account() {
     let e = fixture(true).run_unproven(restore());
     assert_eq!(e, Err(JOINT_NOT_RESTORED));
 }
+
+#[test]
+fn an_approval_is_no_larger_than_a_passkeys() {
+    let mut r = Room::owning();
+    let action = to_alice();
+    r.alice
+        .set_frame(Some(false), Some(&"x".repeat(3 * 1024 * 1024)));
+    let refused = r.approve("alice", &action, NOW).unwrap_err();
+    assert!(refused.to_string().contains("too large"), "{refused}");
+    r.alice.set_frame(Some(false), None);
+    r.approve("alice", &action, NOW).unwrap();
+
+    // The longest action still fits, its quotes escaped once more in what each member signs.
+    let longest = json!({ "to": "\"".repeat(8 * 1024 - 10) });
+    let action = Statement::new("room", "__transfer", &longest);
+    r.approve("alice", &action, NOW).unwrap();
+}

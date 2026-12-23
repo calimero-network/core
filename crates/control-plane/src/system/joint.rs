@@ -26,6 +26,9 @@ const MAX_ACTIONS: usize = 20;
 const MAX_CREATED: usize = 10;
 /// Longest arguments of an action, in bytes.
 const MAX_ACTION_ARGS: usize = 16 * 1024;
+/// Longest approval of an action, in bytes: the arguments, their quotes escaped once more in
+/// the statement the member signs, and the passkey's assertion.
+const MAX_APPROVAL: usize = 5 * MAX_ACTION_ARGS;
 /// Longest nonce of an action, as base64url.
 const MAX_ACTION_NONCE: usize = 64;
 const MAX_NAME_CHARS: usize = 100;
@@ -65,6 +68,8 @@ const SAME_ACTION_PENDING: Rejection = Rejection::new(
     RejectionKind::ApprovalPending,
     "the members are approving this action already: ask again to approve it too",
 );
+const APPROVAL_TOO_LARGE: Rejection =
+    Rejection::new(RejectionKind::Rejected, "the approval is too large");
 const OWNS_ORG_ONLY: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "a joint account joins an organization only as its owner",
@@ -276,6 +281,10 @@ fn approve(
         || expires_at > at.saturating_add(JOINT_ACTION_TTL_SECS)
     {
         return Err(BAD_ACTION);
+    }
+    // `Value`'s `Display` is its compact JSON, as it is stored.
+    if consent.to_string().len() > MAX_APPROVAL {
+        return Err(APPROVAL_TOO_LARGE);
     }
     let consent: crate::proof::Consent =
         serde_json::from_value(consent.clone()).map_err(|_| BAD_ACTION)?;
