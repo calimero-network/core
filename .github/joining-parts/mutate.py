@@ -10,8 +10,8 @@ INTERNAL = SRC + "api/internal.rs"
 LOG = "crates/log/src/machine.rs"
 PARTS = {
     "export": [(EXPORT, "node.hosted(&app.app_id)", "node.hosted_even_empty(&app.app_id)"), (EXPORT, ".app_snapshot(group)", ".fresh_snapshot(group)")],
-    "restore-point": [(POINTS, "        let g = self\n            .hosted(app_id)", "        let g = self\n            .hosted_even_empty(app_id)"), (POINTS, "if self.hosted(&app.app_id)", "if self.hosted_even_empty(&app.app_id)"), (POINTS, "self.app_snapshot(&g)", "self.fresh_snapshot(&g)")],
-    "backups": [(NODE, "if !has_copy(g) => continue,", "if !has_copy(g) && g.id() == 0 => continue,"), (SRC + "node/recovery_disk.rs", "self.app_snapshot(&g)", "self.fresh_snapshot(&g)")],
+    "restore-point": [(POINTS, "        let g = self\n            .hosted(app_id)", "        let g = self\n            .hosted_even_empty(app_id)"), (POINTS, "if self.hosted(&app.app_id)", "if self.hosted_even_empty(&app.app_id)"), (POINTS, "app_snapshot(&g)", "fresh_snapshot(&g)")],
+    "backups": [(NODE, "if !has_copy(g) => continue,", "if !has_copy(g) && g.id() == 0 => continue,"), (SRC + "node/recovery_disk.rs", "app_snapshot(&g)", "fresh_snapshot(&g)")],
     "fuel": [(SRC + "node/component.rs", ".map(|app| match self.replica_group(app) {", ".map(|app| match self.replica_group_even_empty(app) {")],
     "action-walk": [(SRC + "api/actions.rs", "node.next_replica(app, &mut tried)", "{ tried = Vec::<u64>::new(); let _ = &tried; node.other_replica(app) }")],
     "begin-wait": [(UPLOADS, "Self::BeginBody { .. } => FORWARD_TIMEOUT,", "Self::BeginBody { .. } => { let _ = FORWARD_TIMEOUT; PART_FORWARD_TIMEOUT }")],
