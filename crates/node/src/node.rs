@@ -5103,7 +5103,7 @@ impl Node {
     /// group while it is founded (`SystemState::founding`), and as voting on `id` once it is
     /// formed, until this node learns its membership. Read as "no voters", it would let a node
     /// go while a group just placed on it still votes on it.
-    pub(crate) fn family_groups_voting_on(&self, id: NodeId) -> Vec<GroupId> {
+    pub fn family_groups_voting_on(&self, id: NodeId) -> Vec<GroupId> {
         // This node may hold no copy of a tenant group, or a copy it was removed from (frozen
         // at the voters it last saw): root's record of each tenant group's voters answers for
         // them, and only the session groups, which every system member holds, are read from

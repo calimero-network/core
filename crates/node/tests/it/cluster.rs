@@ -33,6 +33,7 @@ mod presence;
 mod private_releases;
 mod raft;
 mod release_approvals;
+mod repair;
 mod sessions;
 mod system_group;
 mod upgrades;
