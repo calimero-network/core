@@ -91,8 +91,8 @@ pub struct BackupReport {
     /// The subjects of the groups the node stopped holding while the backup ran, so it
     /// backed up none of them.
     pub skipped: Vec<String>,
-    /// The groups whose backup is behind: the fresh snapshot asked for did not come in time, so
-    /// the one before it was taken (or none was there), or no leader confirmed what was applied.
+    /// The groups whose backup may be behind their leader: no leader confirmed what this node
+    /// had applied. A group whose snapshot does not come is an error.
     pub behind: Vec<BehindGroup>,
 }
 
@@ -1136,7 +1136,7 @@ pub fn stored_id(app: &str, id: &str) -> String {
 
 /// Copy the snapshot file `snapshot` of `manifest.app` into `dir` as a backup, with its manifest
 /// beside it.
-/// Answers whether it wrote one (`false`: that backup is there already).
+/// Answers whether it wrote one (`false`: that backup is there already, and good).
 pub fn write(
     dir: &Path,
     cluster_key: &[u8; 32],
@@ -1150,7 +1150,7 @@ pub fn write(
     manifest.snapshot_id = stored_id(&manifest.app, &live_id);
     let name = file_name(manifest.index, manifest.group, &manifest.snapshot_id);
     let out = path.join(&name);
-    if out.exists() {
+    if find(dir, cluster_key, &manifest.app, Some(&name)).is_ok_and(|f| f.manifest.is_some()) {
         return Ok(false);
     }
     // The manifest first, the file it names last: a backup is listed only

@@ -99,6 +99,7 @@ pub(crate) struct RecoveryWriter {
     /// The SHA-256 of the last `holder` or `system` body written, by
     /// subject, so an unchanged one is not written again.
     last: Mutex<HashMap<String, String>>,
+    apps: crate::last_written::LastWritten,
 }
 
 /// What one pass wrote.
@@ -227,6 +228,7 @@ impl Node {
                 // A group being restored, or one this node keeps after the app
                 // moved on, is not the app's state.
                 if app.restore.is_some() || app.group != g.id() {
+                    let _kept = unpruned.insert(disk::holder_dir(&dir, &holder));
                     return Ok(());
                 }
                 let Some(to) = recipient(&holder) else {
@@ -235,11 +237,43 @@ impl Node {
                 };
                 let at = disk::holder_dir(&dir, &holder);
                 tried_at = Some(at.clone());
-                let Some((index, snapshot_id, file)) = self.fresh_snapshot(&g).await? else {
-                    return Ok(());
+                // Before anything is skipped: a segment no app lists goes once it is old.
+                let segments = || -> Vec<String> {
+                    g.read_local(|m, _| {
+                        m.state
+                            .component
+                            .blobs
+                            .records
+                            .values()
+                            .flat_map(|r| r.file.segments.clone())
+                            .collect()
+                    })
                 };
+                listed
+                    .entry(at.clone())
+                    .or_default()
+                    .extend(segments().iter().map(|h| segment_name(&app_id, h)));
+                // Before a file is sealed for it: a follower keeps none.
                 let prefix = format!("app-{app_id}.");
-                if !disk::files_of(&at, &format!("{prefix}{index:020}."))?.is_empty() {
+                // A new backup key seals the app again.
+                let written = at.join(&prefix).join(hex::encode(to));
+                if self.recovery.apps.holds(&written, g.id(), g.applied()) {
+                    return Ok(());
+                }
+                let (index, snapshot_id, file) = self.fresh_snapshot(&g).await?;
+                // Written before this process started.
+                let there = disk::files_of(&at, &format!("{prefix}{index:020}."))?;
+                let same = |p: &std::path::PathBuf| {
+                    disk::read(p).is_ok_and(|opened| {
+                        let h = opened.header;
+                        h.group == g.id()
+                            && h.cluster == self.config.cluster
+                            && h.node == self.config.node_id
+                            && h.recipient == hex::encode(to)
+                    })
+                };
+                if let Some(path) = there.into_iter().find(same) {
+                    self.recovery.apps.note(written, g.id(), index, vec![path]);
                     return Ok(());
                 }
                 let mut subject = self.recovery_subject(Kind::App, &holder);
@@ -268,28 +302,17 @@ impl Node {
                     })
                 })?;
                 drop(file);
-                if wrote.is_some() {
+                if let Some(path) = &wrote {
                     pass.written += 1;
+                    let files = vec![path.clone()];
+                    self.recovery.apps.note(written, g.id(), index, files);
                 }
-                let _pruned = disk::prune(&at, &prefix)?;
-                let segments: Vec<String> = g.read_local(|m, _| {
-                    m.state
-                        .component
-                        .blobs
-                        .records
-                        .values()
-                        .flat_map(|r| r.file.segments.clone())
-                        .collect()
-                });
+                let _pruned = disk::prune(&at, &prefix, wrote.as_deref())?;
                 let file_key = crate::backup::file_key(&self.cluster_key, &app_id);
-                for hash in &segments {
+                for hash in &segments() {
                     pass.written +=
                         usize::from(self.write_recovery_segment(&at, &app_id, &file_key, hash)?);
                 }
-                listed
-                    .entry(at.clone())
-                    .or_default()
-                    .extend(segments.iter().map(|h| segment_name(&app_id, h)));
                 for hash in std::iter::once(&app.bundle).chain(app.compute_bundle.as_ref()) {
                     pass.written +=
                         usize::from(self.write_recovery_code(&at, &holder, &to, &signer, hash)?);
@@ -349,7 +372,7 @@ impl Node {
             if wrote.is_some() {
                 pass.written += 1;
             }
-            let _pruned = disk::prune(&at, &format!("{}.", kind.name()))?;
+            let _pruned = disk::prune(&at, &format!("{}.", kind.name()), wrote.as_deref())?;
             if let Ok(mut l) = self.recovery.last.lock() {
                 let _prev = l.insert(name.clone(), digest);
             }

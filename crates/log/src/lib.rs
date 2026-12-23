@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock, Weak};
 use std::time::Duration;
 
-use futures_util::FutureExt;
+use futures_util::{FutureExt, StreamExt as _};
 use openraft::error::{ClientWriteError, InitializeError, LinearizableReadError, RaftError};
 use openraft::{BasicNode, ReadPolicy, ServerState};
 use tokio::sync::{watch, Mutex, Semaphore};
@@ -555,6 +555,9 @@ trait RpcTarget: Send + Sync {
     /// leader or follower, so each purges its own log. A stopped core or a
     /// group without the entries does nothing.
     fn snapshot_if_due(&self, every: u64, scale: u64) -> BoxFuture<()>;
+    /// Keep the snapshot file at rest only where the group is led ([`snapshot_supervisor`]).
+    /// While no leader is known, whatever was kept stays.
+    fn follow_leader(&self) -> BoxFuture<()>;
     /// What quieting reads of the group on a tick ([`quiet::View`]); its members and their
     /// matched indexes only when `full` (a group about to be quieted), so the per-tick check
     /// of every group copies no membership.
@@ -1851,7 +1854,37 @@ impl<M: Machine> Group<M> {
         ))
     }
 
-    /// Force a snapshot now.
+    /// A sealed file of the state this node has applied, of another reader's seal when that
+    /// covers it: its index, id and the lease that keeps it. An error when it is not there within
+    /// `timeout`; the seal goes on.
+    pub async fn sealed_snapshot(
+        &self,
+        timeout: Duration,
+    ) -> eyre::Result<(u64, String, SnapshotLease)> {
+        let sm = machine::StateMachine::reopened(
+            self.id,
+            Arc::clone(&self.reopen.db),
+            self.state.clone(),
+            Arc::clone(&self.shared),
+            Arc::clone(&self.reopen.applied_tx),
+        );
+        let sealed = tokio::time::timeout(timeout, sm.file_through(self.applied()))
+            .await
+            .map_err(|_| {
+                eyre::eyre!(
+                    "group {}: its snapshot was not sealed within {timeout:?}",
+                    self.id
+                )
+            })??;
+        // openraft takes this file as its snapshot, writing none, and may cut the log up to it.
+        if self.state.flags.reported.load(Ordering::Acquire) < sealed.0 {
+            // Its core may have stopped: the file is as good.
+            let _told = self.snapshot_now().await;
+        }
+        Ok(sealed)
+    }
+
+    /// Force a snapshot now: a file on the leader, on another replica only its point.
     pub async fn snapshot_now(&self) -> eyre::Result<()> {
         self.raft()
             .trigger()
@@ -2100,6 +2133,26 @@ impl<M: Machine> RpcTarget for Group<M> {
         })
     }
 
+    fn follow_leader(&self) -> BoxFuture<()> {
+        let elsewhere = match self.raft().metrics().borrow_watched().current_leader {
+            Some(leader) => leader != self.node,
+            None => return Box::pin(std::future::ready(())),
+        };
+        let state = self.state.clone();
+        Box::pin(async move {
+            if state.flags.led_elsewhere.load(Ordering::Acquire) == elsewhere {
+                return;
+            }
+            let group = state.group;
+            let done = store::off_workers(move || {
+                machine::follow_leader(&state, elsewhere).map_err(store::io)
+            });
+            if let Err(e) = done.await {
+                tracing::warn!(group, error = %e, "the snapshot file was not let go; tried again");
+            }
+        })
+    }
+
     fn drop_data(&self) -> eyre::Result<()> {
         // openraft does not wait for a snapshot build when its core shuts
         // down. Under both locks no build is between its check and its write
@@ -2154,8 +2207,12 @@ async fn receive_snapshot<M: Machine>(
     // A write to the disk: on the blocking pool.
     let (path, first, data) = (r.path.clone(), chunk.offset == 0, chunk.data.0);
     let len = data.len() as u64;
+    #[cfg(feature = "testing")]
+    let db = Arc::clone(db);
     tokio::task::spawn_blocking(move || -> std::io::Result<()> {
         use std::io::Write;
+        #[cfg(feature = "testing")]
+        db.pause_build(group, testing::BuildPoint::Receive);
         let mut file = std::fs::OpenOptions::new()
             .create(first)
             .truncate(first)
@@ -2316,8 +2373,7 @@ pub struct Engine {
     groups: Arc<RwLock<HashMap<GroupId, Arc<dyn RpcTarget>>>>,
     /// Whether the heartbeat ticker ([`heartbeat_ticker`]) runs.
     ticking: AtomicBool,
-    /// Whether the size-aware snapshot supervisor ([`snapshot_supervisor`])
-    /// runs; spawned only when [`Config::snapshot_scale_bytes`] is set.
+    /// Whether the snapshot supervisor ([`snapshot_supervisor`]) runs.
     snapshotting: AtomicBool,
     factory: RwLock<Option<GroupFactory>>,
     removals: Removals,
@@ -2615,14 +2671,12 @@ impl Engine {
                 Duration::from_millis(self.config.election_max_ms),
             )));
         }
-        if let Some(scale) = self.config.snapshot_scale_bytes {
-            if !self.snapshotting.swap(true, Ordering::AcqRel) {
-                drop(tokio::spawn(snapshot_supervisor(
-                    Arc::downgrade(&self.groups),
-                    self.config.snapshot_every,
-                    scale,
-                )));
-            }
+        if !self.snapshotting.swap(true, Ordering::AcqRel) {
+            drop(tokio::spawn(snapshot_supervisor(
+                Arc::downgrade(&self.groups),
+                self.config.snapshot_every,
+                self.config.snapshot_scale_bytes,
+            )));
         }
         let group = Arc::new(Group {
             id,
@@ -2972,17 +3026,17 @@ fn snapshot_due(applied: u64, snapshot_at: u64, bytes: u64, every: u64, scale: u
 /// is a coarse event (the base cadence is [`Config::snapshot_every`] applied
 /// entries), so a check a second is plenty and stays off the write path.
 const SNAPSHOT_CHECK_EVERY: Duration = Duration::from_secs(1);
+const CHECKS_AT_ONCE: usize = 8; // groups
 
-/// Drive size-aware snapshots from the engine ([`Config::snapshot_scale_bytes`]):
-/// every [`SNAPSHOT_CHECK_EVERY`], ask each group to build a snapshot if it
-/// has applied enough entries here past its last one for the state's size
-/// ([`RpcTarget::snapshot_if_due`]). Spawned once, only when the cadence is
-/// size-aware (openraft's own policy is then `Never`); ends when the engine
-/// drops. A group short of the threshold is a no-op.
+/// Every [`SNAPSHOT_CHECK_EVERY`], have each group keep its snapshot file only where it is led
+/// ([`RpcTarget::follow_leader`]) and, under a size-aware cadence
+/// ([`Config::snapshot_scale_bytes`]; openraft's own policy is then `Never`), build a snapshot if
+/// it has applied enough entries here past its last one for the state's size
+/// ([`RpcTarget::snapshot_if_due`]). Spawned once; ends when the engine drops.
 async fn snapshot_supervisor(
     groups: Weak<RwLock<HashMap<GroupId, Arc<dyn RpcTarget>>>>,
     every: u64,
-    scale: u64,
+    scale: Option<u64>,
 ) {
     let mut tick = tokio::time::interval(SNAPSHOT_CHECK_EVERY);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -2998,9 +3052,16 @@ async fn snapshot_supervisor(
             .cloned()
             .collect();
         drop(groups);
-        for t in targets {
-            t.snapshot_if_due(every, scale).await;
-        }
+        // A few at once: a group whose file is slow to go holds up few others, and a change of
+        // many leaders leaves the blocking pool to applies.
+        let checks = futures_util::stream::iter(targets);
+        let check = |t: Arc<dyn RpcTarget>| async move {
+            t.follow_leader().await;
+            if let Some(scale) = scale {
+                t.snapshot_if_due(every, scale).await;
+            }
+        };
+        checks.for_each_concurrent(CHECKS_AT_ONCE, check).await;
     }
 }
 

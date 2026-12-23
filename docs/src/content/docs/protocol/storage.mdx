@@ -11,7 +11,7 @@ Everything a node persists is in its data directory (`--data-dir`, by default
 ```text
 <data-dir>/
 ├── store/          one RocksDB database for every group on this node
-├── snapshots/      sealed snapshot files, one current per group
+├── snapshots/      sealed snapshot files: one per group this node leads, others while they are read
 ├── components/     compiled components, each with a MAC under a key from K_c
 ├── cluster-key     K_c, AES-256-GCM under HMAC-SHA256(K_r, "calimero.cluster-key.wrap.v1")
 └── signing-key     the receipt key, under HMAC-SHA256(K_r, "calimero.signing-key.wrap.v1")
@@ -35,7 +35,7 @@ The `blobs` column keeps values of 64 KiB and up in RocksDB blob files, uncompre
 | Column | Key | Value |
 | --- | --- | --- |
 | `log` | `group (u64 BE) ‖ index (u64 BE)` | A Raft entry, CBOR (its command as a byte string) |
-| `meta` | `group ‖ name` | `vote`, `committed`, `purged`, `applied` (last applied log id and membership), `generation`, `snapshot` (the current snapshot's metadata and file, and the size of the state it holds), `digest` (the state digest at the applied index), `state-bytes` and `log-bytes` (what the group's state and log rows take on this node, moved in the batch that moves the rows; this node's own, in no snapshot or digest, and counted in the background when missing or left behind by a release without them); and, under the node's own group (`u64::MAX`, `NODE_ROWS`), `format` (the [store format](#format-versions)) and `rollback` (`{ node, entry: { generation, mark }, epoch }`, [the rollback counter](/protocol/encryption/#rollback-protection)) |
+| `meta` | `group ‖ name` | `vote`, `committed`, `purged`, `applied` (last applied log id and membership), `generation`, `snapshot` (the current snapshot's metadata and file, which only the leader keeps, and the size of the state it holds), `digest` (the state digest at the applied index), `state-bytes` and `log-bytes` (what the group's state and log rows take on this node, moved in the batch that moves the rows; this node's own, in no snapshot or digest, and counted in the background when missing or left behind by a release without them); and, under the node's own group (`u64::MAX`, `NODE_ROWS`), `format` (the [store format](#format-versions)) and `rollback` (`{ node, entry: { generation, mark }, epoch }`, [the rollback counter](/protocol/encryption/#rollback-protection)) |
 | `state` | `group ‖ generation (u32 BE) ‖ machine key` | The state machine's rows |
 | `blobs` | `name` | Bundles and uploaded releases, by `hex(SHA-256)`; app files' segments as they are, by `seg.` and the segment's hex SHA-256 |
 
@@ -193,7 +193,7 @@ and switches generations in one batch ([Replication](/protocol/replication/#stat
 
 ## Backups
 
-A backup is a copy of a group's current snapshot file under
+A backup is a copy of a snapshot file of what the node has applied of a group, under
 `{backup-dir}/{app}/{index:020}.{group}.{snapshot}.snap`, with its sealed
 manifest beside it (`….snap.manifest`, backup format 1; a lone snapshot file is
 format 0, which a founding does not take: `backup::find_newest`) ([The operator](/protocol/operator/#backups)). `backup::find` checks a
@@ -326,7 +326,7 @@ app's whole storage (`component::Kv`, a persistent map in key order, filled by
 On disk the app's keys are hidden rows of its group (`rows::CKV`), idempotency records too
 (`rows::CIDEM`), events a ring of `EVENT_RING` and `EVENT_RING_BYTES` (`rows::EVENT`, `RingBytes`).
 The system groups keep their state as tables too (`system/rows.rs`, [The system group's tables](#the-system-groups-tables)).
-Backups (`Node::backup`) copy the group's sealed snapshot file, with a sealed manifest beside it
+Backups (`Node::backup`) copy a sealed snapshot file of the group, with a sealed manifest beside it
 (`backup::Manifest`: app, group, index, SHA-256, `backup::FORMAT`, the `merod` and release that
 wrote it, bound to the app and file name under `HMAC(K_c, "calimero.backup.manifest.v1")`);
 `backup::find` checks one, `backup::latest` opens one with K_c.

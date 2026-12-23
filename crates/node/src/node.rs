@@ -810,6 +810,7 @@ pub struct Node {
     ticking: Mutex<HashSet<GroupId>>,
     /// When this node last asked each app it leads whether a sweep is due (app clock).
     swept: Mutex<HashMap<GroupId, u64>>,
+    backups_written: crate::last_written::LastWritten,
     /// What each peer's replicas last said its apps used today, for the fuel cap
     /// (`component::USAGE_REFRESH`).
     peer_usage: Mutex<component::PeerUsage>,
@@ -1187,6 +1188,17 @@ fn forwarded_view_error(e: eyre::Report) -> ApiError {
 
 /// How long a forwarded call or read waits for the leader before retrying.
 pub const FORWARD_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a backup, an export or a restore point waits for a sealed file of a group's state:
+/// this, and the time the state takes at [`SEAL_BYTES_PER_SEC`], well under what a disk does.
+const SEAL_WAIT: Duration = Duration::from_secs(60);
+const SEAL_BYTES_PER_SEC: u64 = 20 * 1024 * 1024;
+const SEAL_WAIT_UNKNOWN: Duration = Duration::from_secs(600); // a state still being counted
+
+fn seal_wait(state_bytes: Option<u64>) -> Duration {
+    state_bytes.map_or(SEAL_WAIT_UNKNOWN, |bytes| {
+        SEAL_WAIT + Duration::from_secs(bytes / SEAL_BYTES_PER_SEC)
+    })
+}
 
 /// How long a node keeps a tenant group it is no longer meant to hold (`Node::meant_to_hold`)
 /// before it drops its copy: long enough that a move of the group's voters, or of an app's
@@ -1535,6 +1547,7 @@ impl Node {
             id_seqs: Mutex::new(HashMap::new()),
             ticking: Mutex::new(HashSet::new()),
             swept: Mutex::new(HashMap::new()),
+            backups_written: crate::last_written::LastWritten::default(),
             peer_usage: Mutex::default(),
             xcall_retry: Mutex::new(HashMap::new()),
             delivery_retry: Mutex::new(HashMap::new()),
@@ -7246,9 +7259,8 @@ impl Node {
     /// meant to hold, an app deleted or moved off) fails its snapshot with the
     /// group stopped: that group is skipped and named, as is one another node leads
     /// by then ([`Self::still_ours`]), and the rest are backed up. Any other group's
-    /// failure fails the backup, once the rest have been tried: a group that fails every
-    /// time (its Raft core stopped on an entry this release cannot decode) did not keep
-    /// every group listed after it from being backed up
+    /// failure (a full disk) fails the backup, once the rest have been tried. A group whose
+    /// Raft core stopped is backed up as far as it has applied
     /// ([operator](https://github.com/calimero-network/core/blob/master/docs/src/content/docs/protocol/operator.mdx#backups)).
     /// So does a copy of K_c that does not open. Whatever failed, the pass ends by checking each
     /// group's newest backup in the directory ([`crate::backup::check_newest`]) for
@@ -7356,38 +7368,17 @@ impl Node {
                     report.skipped.push(subject);
                     continue;
                 }
-                Ok(Some(b)) => {
-                    if b.behind.is_some() {
-                        fault = fault.or(Some(reason::BEHIND));
-                    }
-                    if b.written {
-                        report.written += 1;
-                    }
-                    // A group with no snapshot at all has no backup to name.
-                    let has_backup = b.behind.as_ref().is_none_or(|x| x.index.is_some());
-                    if let Some(behind) = &b.behind {
-                        warn!(
-                            group = item.group(),
-                            index = ?behind.index,
-                            applied = behind.applied,
-                            "backed up a snapshot behind what this node applied"
-                        );
-                    }
-                    let unconfirmed = (!caught_up).then(|| crate::backup::BehindGroup {
-                        subject: String::new(),
-                        index: b.index,
-                        applied: b.index.unwrap_or_default(),
-                    });
-                    if let Some(behind) = b.behind.or(unconfirmed) {
+                Ok(Some((index, written))) => {
+                    report.written += usize::from(written);
+                    if !caught_up {
                         report.behind.push(crate::backup::BehindGroup {
                             subject: subject.clone(),
-                            ..behind
+                            index: Some(index),
+                            applied: index,
                         });
                     }
-                    if has_backup {
-                        report.backed_up.push(subject.clone());
-                    }
-                    b.index
+                    report.backed_up.push(subject.clone());
+                    Some(index)
                 }
                 Err(e) if !self.still_holds(item) => {
                     let error_kind = crate::log_safe::kind(e.as_ref());
@@ -7598,63 +7589,35 @@ impl Node {
         }
     }
 
-    /// Group `g`'s snapshot file, first brought up to what this node has
-    /// applied (waiting up to 5 s for it): `(index, snapshot id, file)`, or
-    /// `None` while it has none. The file stays while its lease is held.
+    /// A sealed file of what this node has applied of group `g`: its index, snapshot id and the
+    /// lease that keeps it. Never an older one: a seal that fails or takes too long is an error.
     pub(crate) async fn fresh_snapshot<M: calimero_log::Machine>(
         &self,
         g: &Group<M>,
-    ) -> eyre::Result<Option<(u64, String, SnapshotLease)>> {
-        let applied = g.applied();
-        let fresh =
-            |s: &Option<(u64, String, SnapshotLease)>| s.as_ref().is_some_and(|s| s.0 >= applied);
-        let mut snap = self.engine.snapshot_file(g.id())?;
-        if !fresh(&snap) {
-            g.snapshot_now().await?;
-            for _ in 0..100 {
-                snap = self.engine.snapshot_file(g.id())?;
-                if fresh(&snap) {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        }
-        Ok(snap)
+    ) -> eyre::Result<(u64, String, SnapshotLease)> {
+        let bytes = self.engine.state_bytes(g.id())?;
+        g.sealed_snapshot(seal_wait(bytes)).await
     }
 
-    /// Back up group `g` of `subject` (an app id, or `backup::SYSTEM`) into
-    /// `dir`, first bringing its snapshot up to what this node has applied:
-    /// whether it wrote one (`false`: that snapshot is there already, or the
-    /// group has none), and how far behind what this node applied the snapshot
-    /// is when [`Self::fresh_snapshot`] gave up waiting for a fresh one. `None`,
-    /// with nothing written, when the group is not `ours` once the snapshot is there.
+    /// Back up group `g` of `subject` (an app id, or `backup::SYSTEM`) into `dir`, as this node
+    /// has applied it: the index of the backup there now, and whether it wrote one (`false`: one
+    /// of that state is there already, and good). `None`, with nothing written, when the group is
+    /// not `ours` once the snapshot is there.
     async fn back_up_group<M: calimero_log::Machine>(
         &self,
         dir: &std::path::Path,
         subject: &str,
         g: &Group<M>,
         ours: impl Fn() -> bool,
-    ) -> eyre::Result<Option<GroupBackedUp>> {
-        let applied = g.applied();
-        let snap = self.fresh_snapshot(g).await?;
+    ) -> eyre::Result<Option<(u64, bool)>> {
+        let (at, applied) = (dir.join(subject), g.applied());
+        if off_workers(|| self.backups_written.holds(&at, g.id(), applied)) {
+            return Ok(ours().then_some((applied, false)));
+        }
+        let (index, snapshot_id, file) = self.fresh_snapshot(g).await?;
         if !ours() {
             return Ok(None);
         }
-        let behind = match &snap {
-            Some((index, ..)) if *index >= applied => None,
-            snap => Some(crate::backup::BehindGroup {
-                subject: String::new(),
-                index: snap.as_ref().map(|s| s.0),
-                applied,
-            }),
-        };
-        let Some((index, snapshot_id, file)) = snap else {
-            return Ok(Some(GroupBackedUp {
-                index: None,
-                written: false,
-                behind,
-            }));
-        };
         let manifest = crate::backup::Manifest {
             format: crate::backup::FORMAT,
             merod: env!("CARGO_PKG_VERSION").to_owned(),
@@ -7667,13 +7630,15 @@ impl Node {
             written_at: crate::types::now_secs(),
             node: self.config.node_id,
         };
-        let written =
-            off_workers(|| crate::backup::write(dir, &self.cluster_key, &file, &manifest))?;
-        Ok(Some(GroupBackedUp {
-            index: Some(index),
-            written,
-            behind,
-        }))
+        off_workers(|| {
+            let wrote = crate::backup::write(dir, &self.cluster_key, &file, &manifest)?;
+            let id = crate::backup::stored_id(subject, &manifest.snapshot_id);
+            let name = crate::backup::file_name(index, g.id(), &id);
+            let sealed = at.join(format!("{name}{}", crate::backup::MANIFEST_SUFFIX));
+            let files = vec![at.join(name), sealed];
+            self.backups_written.note(at, g.id(), index, files);
+            Ok(Some((index, wrote)))
+        })
     }
 
     /// Keep in `dir` the code the system state names that this node holds:
@@ -7736,16 +7701,6 @@ impl Listed {
             Self::App(_, g) => Some(g.id()),
         }
     }
-}
-
-/// What [`Node::back_up_group`] did with one group.
-struct GroupBackedUp {
-    /// The index of the backup the directory now holds.
-    index: Option<u64>,
-    /// Whether it wrote a backup (`false`: the directory holds that snapshot already).
-    written: bool,
-    /// Set when the snapshot it backed up (or found none of) is behind what the node applied.
-    behind: Option<crate::backup::BehindGroup>,
 }
 
 /// The key this cluster's nodes prove an identified sealed handshake a peer's
@@ -8272,5 +8227,18 @@ mod stats_wire_tests {
         });
         let stats: StorageStats = serde_json::from_value::<StatsWire>(new).unwrap().into();
         assert_eq!(stats.hidden_files, 4);
+    }
+}
+
+#[cfg(test)]
+mod seal_wait_tests {
+    use super::*;
+
+    #[test]
+    fn a_small_group_that_hangs_is_given_up_long_before_a_large_one() {
+        let secs = |bytes| seal_wait(bytes).as_secs();
+        assert_eq!(secs(Some(0)), 60);
+        assert_eq!(secs(Some(10 << 30)), 60 + 512);
+        assert_eq!(secs(None), 600);
     }
 }
