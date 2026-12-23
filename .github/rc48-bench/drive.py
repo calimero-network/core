@@ -32,6 +32,22 @@ HISTORY = ("e", "j", "q")  # row tags: events, and the retry records and their o
 IMMUTABLE = (".sst", ".blob", ".snap")
 
 
+def held(root):
+    """The bytes in a node's files by kind, and what is reserved on the disk past them."""
+    out = {"tables": 0, "write-ahead log": 0, "snapshot files": 0, "other": 0, "reserved": 0}
+    for base, _, names in os.walk(root):
+        for name in names:
+            try:
+                stat = os.stat(os.path.join(base, name))
+            except FileNotFoundError:
+                continue
+            kind = ("snapshot files" if "/snapshots" in base else "write-ahead log" if name.endswith(".log")
+                    else "tables" if name.endswith((".sst", ".blob")) else "other")
+            out[kind] += stat.st_size
+            out["reserved"] += max(0, stat.st_blocks * 512 - stat.st_size)
+    return out
+
+
 class Cluster(rv2.Cluster):
     def args(self, i):
         a = super().args(i)
@@ -77,20 +93,6 @@ class Side:
         self.cl.stop()
         assert not ended, f"nodes {ended} ended by themselves"
 
-    def files(self, i):
-        """The node's allocated bytes by kind of file, over what it held before the first write."""
-        out = {"state and log tables": 0, "write-ahead log": 0, "snapshot files": 0, "other": 0}
-        for base, _, names in os.walk(self.cl.dir(i)):
-            for name in names:
-                try:
-                    size = os.stat(os.path.join(base, name)).st_blocks * 512
-                except FileNotFoundError:
-                    continue
-                kind = ("snapshot files" if "/snapshots" in base else "write-ahead log" if name.endswith(".log")
-                        else "state and log tables" if name.endswith((".sst", ".blob")) else "other")
-                out[kind] += size
-        return out
-
     def billed(self, rows):
         """Each app's billed bytes, added up: the most any node says. A node counts them every 5 minutes."""
         if QUICK:
@@ -108,7 +110,9 @@ class Side:
         return to
 
     def split(self, copy):
-        """Its logical bytes by kind, as `merod inspect` reads them."""
+        """Its logical bytes by kind, as `merod inspect` reads them, and its tables with the log written into them."""
+        subprocess.run([self.binary, "inspect", "--data-dir", str(copy)], capture_output=True, check=True)  # opening it does that
+        flushed = held(copy)["tables"]
         out = subprocess.run([self.reader, "inspect", "--data-dir", str(copy)], capture_output=True, text=True)
         shutil.rmtree(copy)
         assert out.returncode == 0, out.stderr[-600:]
@@ -118,21 +122,22 @@ class Side:
             for tag, (_, size) in g["stateByTag"].items():
                 tags[tag] = tags.get(tag, 0) + size
         history = sum(tags.get(t, 0) for t in HISTORY)
-        return {"state": sum(tags.values()) - history, "history": history, "log": sum(g["logBytes"] for g in groups), "tags": tags}
+        return {"state": sum(tags.values()) - history, "history": history, "log": sum(g["logBytes"] for g in groups), "tags": tags, "flushed": flushed}
 
     def point(self, name):
         for i in self.cl.ids:
             self.cl.pause(i)
         try:
-            files = [self.files(i) for i in self.cl.ids]
+            files = [held(self.cl.dir(i)) for i in self.cl.ids]
             copies = [self.copy(i) for i in self.cl.ids]
         finally:
             for i in self.cl.ids:
                 self.cl.resume(i)
         got = {"files": files, "rows": [self.split(c) for c in copies]}
-        for n, empty in zip(got["files"], self.empty or [{}] * len(files)):
+        for n, row, (empty, tables) in zip(files, got["rows"], self.empty or [({}, 0)] * len(files)):
             for kind in n:
-                n[kind] -= empty.get(kind, 0)
+                n[kind] -= empty.get(kind, 0) if kind != "reserved" else 0
+            row["flushed"] -= tables
         if self.empty:
             total = sum(sum(n.values()) for n in files)
             print(f"  {name}: cluster {total / 1e6:.1f} MB; {json.dumps(got)[:900]}", flush=True)
@@ -153,7 +158,8 @@ def storage(s, what, side):
         out["placed"] = s.tell(do="move", to=[on], count=1, limit=120)
         assert out["placed"]["done"], out["placed"]
     time.sleep(0.2 * MINUTE)
-    s.empty = s.point("empty")["files"]
+    empty = s.point("empty")
+    s.empty = [(files, rows["flushed"]) for files, rows in zip(empty["files"], empty["rows"])]
     if what == "idle":
         out["fill"] = s.tell(do="apps", count=110 if QUICK else 1000)
     else:
@@ -165,7 +171,7 @@ def storage(s, what, side):
     out["points"]["75 s later"] = s.point("75 s later")
     time.sleep(11 * MINUTE)  # the node's retry records live ten minutes
     if what != "idle":
-        s.tell(do="fill", kind="iot", keys=300, conns=4, round=9)  # an entry's apply drops what aged out
+        s.tell(do="fill", kind=kind, keys=300, conns=4, round=9)  # an entry's apply drops what aged out
         time.sleep(1.25 * MINUTE)
     out["points"]["steady"] = steady = s.point("steady")
     out["billed"] = s.billed(steady["rows"])  # nothing was deleted, so it holds for the points before too

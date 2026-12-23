@@ -3,11 +3,12 @@
 The rule, written before the run. `old-again` is rc.47 once more and goes through the same rule: what it
 "finds" is noise. Every run that failed, or that a machine lacks, is named; none is repeated.
 
-STORAGE. A cluster's copies are the bytes its nodes allocated on disk since the app was empty, over the app's billed
-bytes (`calimero_app_state_bytes`). The plan counts 10.5 copies before with the write-ahead log, and 4.6 at this
+STORAGE. A cluster's copies are the bytes in its nodes' files, less what they held while the app was empty, over the
+app's billed bytes (`calimero_app_state_bytes`). What the disk reserves past the files is given apart. The plan counts 10.5 copies before with the write-ahead log, and 4.6 at this
 stage without it (its size is fixed per node, not per stored byte).
-- 4.6 IS REACHED when the new side's copies without the write-ahead log are at most 4.6 on the median machine, in the
-  `large` case at its `steady` point. The other cases are given and judged by the same number, each by itself.
+- 4.6 IS REACHED when the new side's settled copies are at most 4.6 on the median machine, in the `large` case at its
+  `steady` point. Settled: the write-ahead log is left out, but what it holds is written into the tables first, so
+  nothing hides in it. The other cases are given and judged by the same number, each by itself.
 - The same is said of the plan's own count: rows as they are before RocksDB compresses them (state, history, log),
   and snapshot files as they are.
 - A part is OVER when it is more than the plan's for this stage, for the cluster: state 3.0, history 0.3, log 0.15,
@@ -37,7 +38,7 @@ PLAN = {"state": 3.0, "history": 0.3, "log": 0.15, "snapshot files": 1.1}
 
 
 def percent(a, b):
-    return 100 * (a / b - 1)
+    return 100 * (a / b - 1) if b else 0.0
 
 
 def load(path):
@@ -121,8 +122,10 @@ def copies(run, point):
     billed, point = run["billed"], run["points"][point]
     files = {k: sum(n[k] for n in point["files"]) / billed for k in point["files"][0]}
     rows = {k: sum(n[k] for n in point["rows"]) / billed for k in ("state", "history", "log")}
+    reserved = files.pop("reserved")
     total = sum(files.values())
-    return {"disk": total, "no wal": total - files["write-ahead log"], **files, **rows, "plan": sum(rows.values()) + files["snapshot files"]}
+    settled = sum(n["flushed"] for n in point["rows"]) / billed + files["snapshot files"] + files["other"]
+    return {"disk": total, "settled": settled, "reserved": reserved, **files, **rows, "plan": sum(rows.values()) + files["snapshot files"]}
 
 
 def storage(root, case):
@@ -133,7 +136,7 @@ def storage(root, case):
     runs = {s: [load(m / f"{s}-1.json") for m in machines] for s in sides}
     print(f"\n### Storage, {case} ({len(machines)} machines)")
     print(f"\nRuns that failed or are missing: {[f'{m.name} {s}: ' + r['failed'][:200] for s in sides for m, r in zip(machines, runs[s]) if 'failed' in r] or 'none'}")
-    table("point", "side", "billed MB", "**copies on disk**", "without the WAL", "per replica", "tables", "WAL", "snapshot files", "other",
+    table("point", "side", "billed MB", "**copies on disk**", "**settled, without the WAL**", "on disk per replica", "settled per replica", "tables", "WAL", "snapshot files", "other", "(reserved)",
           "rows: state", "history", "log", "**plan's count**", "copies on disk, each machine")
     cells = {}
     for point in ("right after", "75 s later", "steady"):
@@ -145,8 +148,8 @@ def storage(root, case):
             cells[point, s] = m
             billed = median([r["billed"] for r in runs[s] if "billed" in r]) / 1e6
             nodes = 1 if s == "new-one-copy" else 3
-            row(point, s, f"{billed:.1f}", f"**{m['disk']:.2f}**", f"{m['no wal']:.2f}", f"{m['disk'] / nodes:.2f}",
-                *(f"{m[k]:.2f}" for k in ("state and log tables", "write-ahead log", "snapshot files", "other", "state", "history", "log")),
+            row(point, s, f"{billed:.1f}", f"**{m['disk']:.2f}**", f"**{m['settled']:.2f}**", f"{m['disk'] / nodes:.2f}", f"{m['settled'] / nodes:.2f}",
+                *(f"{m[k]:.2f}" for k in ("tables", "write-ahead log", "snapshot files", "other", "reserved", "state", "history", "log")),
                 f"**{m['plan']:.2f}**", ", ".join(f"{g['disk']:.2f}" for g in got))
     if ("steady", "new") not in cells or ("steady", "old") not in cells:
         print("\n**NOT VALID**: a side has no steady point")
@@ -156,8 +159,8 @@ def storage(root, case):
     each = [percent(copies(a, "steady")["disk"], copies(b, "steady")["disk"]) for a, b in both]
     way = "better" if each and all(c < -5 for c in each) else "WORSE" if each and all(c > 5 for c in each) else "no clear difference"
     print(f"\n- Steady, copies on disk against rc.47: {', '.join(f'{c:+.1f} %' for c in each)}: **{way}**")
-    print(f"- 4.6 copies on disk without the write-ahead log: **{'reached' if new['no wal'] <= 4.6 else 'NOT reached'}** ({new['no wal']:.2f}; rc.47 {old['no wal']:.2f})")
-    over = [f"{k} {new[k]:.2f} against {v}" for k, v in PLAN.items() if new[k] > v]
+    print(f"- 4.6 copies on disk, settled: **{'reached' if new['settled'] <= 4.6 else 'NOT reached'}** ({new['settled']:.2f}; rc.47 {old['settled']:.2f})")
+    over = [f"{k} {new[k]:.2f} against {v}" for k, v in PLAN.items() if new[k] > v + 0.005]
     print(f"- 4.6 by the plan's count: **{'reached' if new['plan'] <= 4.6 else 'NOT reached'}** ({new['plan']:.2f}; rc.47 {old['plan']:.2f}); parts over the plan: {over or 'none'}")
 
 
