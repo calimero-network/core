@@ -1982,7 +1982,7 @@ impl LogStore {
         }
         let (mut bytes, end) = (0, log_key(self.group, through));
         let (col, start) = (Column::Log, log_key(self.group, from));
-        let _rested = self.db.scan_resting(col, &start, |k, v| {
+        self.db.scan_uncached(col, &start, |k, v| {
             let within = k <= end.as_slice();
             if within {
                 bytes += v.len() as u64;
