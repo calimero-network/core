@@ -23,7 +23,9 @@ CASES = {
         [("its rows are cached", L + "store.rs", r"opts\.fill_cache\(false\)", "opts.fill_cache(true)", LOG + "--lib -- a_count_caches")]),
     "held": ([
         "cargo test -p calimero-log --all-features --test cluster --no-run; f=0; for i in $(seq 8); do cargo test -q -p calimero-log --all-features "
-        "--test cluster -- --nocapture a_node_joins_though_writes || f=1; done; exit $f"], []),
+        "--test cluster -- --nocapture a_node_joins_though_writes || f=1; done; exit $f"],
+        [("nothing holds the log", L + "cut.rs", r"\.min_by_key\(\|h\| h\.after\);", ".min_by_key(|h| h.after).filter(|_| false);", LOG + "--test cluster -- --nocapture a_node_joins_though_writes"),
+         ("a hold breaks at once", L + "cut.rs", r"budget\.saturating_mul\(HELD_BUDGETS\)", "budget.saturating_mul(HELD_BUDGETS - HELD_BUDGETS)", LOG + "--test cluster -- --nocapture a_node_joins_though_writes")]),
     "mute": (["for i in 1 2 3; do cargo test -q -p calimero-log --all-features --test cluster -- --nocapture a_slow_transfer_holds; done"],
         [("an answered piece does not count", L + "network.rs", r"sending\.heard\(\);", "", LOG + LEASES + "--nocapture a_slow_transfer_holds")]),
     "ten-old": ([TEN % (LOG + LEASES + BOTH)], []),

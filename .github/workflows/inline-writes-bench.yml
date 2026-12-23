@@ -18,9 +18,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { cases: held, part: tests, ref: test/bench-src-cuts-slow-old }
-          - { cases: held, part: tests, ref: test/bench-src-cuts-slow-new }
-          - { cases: mute, part: "", ref: test/bench-src-cuts-mute-2 }
+          - { cases: held, part: "", ref: test/bench-src-cuts-9 }
+          - { cases: held, part: "", ref: test/bench-src-cuts-9-slow }
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
