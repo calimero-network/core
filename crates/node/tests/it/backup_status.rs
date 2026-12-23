@@ -158,6 +158,8 @@ async fn a_stopped_group_s_backup_is_not_good() {
 
     let system = calimero_node::node::SYSTEM_GROUP;
     calimero_log::testing::fail_applies(c._dirs[follower].path(), system, u32::MAX);
+    // Nothing is applied from here on, so this leaves a snapshot of all the node applied.
+    let _report = node.backup_everything().await;
     let _account = signed_up(&c, leader, "bob").await;
     crate::harness::poll::until(
         crate::harness::poll::EVENTUALLY,
@@ -165,10 +167,14 @@ async fn a_stopped_group_s_backup_is_not_good() {
         || node.system.stopped().is_some(),
     )
     .await;
-    let report = node.backup_everything().await.unwrap();
-    // No leader confirmed it either, and the answer says so.
-    let behind = |b: &calimero_node::backup::BehindGroup| b.subject == "system";
-    assert!(report.behind.iter().any(behind), "{report:?}");
+    // The answer names the group: no leader confirmed it, or it stopped before that snapshot.
+    match node.backup_everything().await {
+        Ok(report) => assert!(
+            report.behind.iter().any(|b| b.subject == "system"),
+            "{report:?}"
+        ),
+        Err(e) => assert!(e.to_string().starts_with("backing up system"), "{e:#}"),
+    }
     let root = control_groups(&ops).await[0]["backup"].clone();
     assert_eq!(
         (&root["good"], &root["reason"]),

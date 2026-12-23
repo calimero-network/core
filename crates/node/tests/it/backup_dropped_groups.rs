@@ -419,8 +419,8 @@ struct Five {
     c: Cluster,
     alice: calimero_client::Client,
     system: Arc<calimero_node::Node>,
-    voters: Vec<u64>,
-    others: Vec<u64>,
+    stay: Vec<u64>,
+    stop: Vec<u64>,
 }
 
 async fn five() -> Five {
@@ -430,20 +430,17 @@ async fn five() -> Five {
     let nodes = nodes(&c);
     tenant_leaders_back_up(&nodes).await;
     let system = system_leader(&nodes);
-    harness::poll::until(FOUNDED, "three nodes vote in the system group", || {
-        system.system.status().voters.len() == 3
-    })
-    .await;
-    let mut voters = system.system.status().voters;
-    voters.retain(|id| *id != system.config.node_id);
-    let mut others: Vec<u64> = (1..=5).collect();
-    others.retain(|id| *id != system.config.node_id && !voters.contains(id));
+    // All five vote in it, so it keeps its majority without any two of them.
+    assert_eq!(system.system.status().voters.len(), 5);
+    let mut stay: Vec<u64> = (1..=5).collect();
+    stay.retain(|id| *id != system.config.node_id);
+    let stop = stay.split_off(2);
     Five {
         c,
         alice,
         system,
-        voters,
-        others,
+        stay,
+        stop,
     }
 }
 
@@ -461,12 +458,12 @@ impl Five {
         made.org_id
     }
 
-    /// Stops the two nodes that do not vote in the system group, two of `org`'s three voters, so
-    /// no leader of it answers, and checks that the system group's leader then backs `org` up and
-    /// says that its copy is unconfirmed.
+    /// Stops the two nodes of `stop`, two of `org`'s three voters, so no leader of it answers,
+    /// and checks that the system group's leader then backs `org` up and says that its copy is
+    /// unconfirmed.
     async fn stands_in(mut self, org: &str) {
         let subject = calimero_node::backup::tenant_subject(org);
-        for id in self.others {
+        for id in self.stop {
             self.c.stop(usize::try_from(id).unwrap() - 1).await;
         }
         // A leader answers for as long as its lease lasts.
@@ -488,7 +485,7 @@ impl Five {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn the_system_leader_backs_up_an_organization_it_votes_in_whose_leader_is_gone() {
     let five = five().await;
-    let org = five.org(&five.voters).await;
+    let org = five.org(&five.stay).await;
     five.stands_in(&org).await;
 }
 
@@ -497,9 +494,10 @@ async fn the_system_leader_backs_up_an_organization_it_votes_in_whose_leader_is_
 async fn the_system_leader_backs_up_an_organization_it_learns_from_a_leader_that_is_gone() {
     let five = five().await;
     let id = five.system.config.node_id;
-    let org = five.org(&[id, five.voters[0]]).await;
+    let org = five.org(&[id, five.stay[0]]).await;
     // Its app is on the system group's leader, which holds the organization for that alone.
-    testing::never_place(&five.c.name, &five.voters);
+    let others: Vec<u64> = (1..=5).filter(|n| *n != id).collect();
+    testing::never_place(&five.c.name, &others);
     let bundle = five.alice.packages().bundle_put(harness::kv_wasm()).await;
     let made = five.alice.apps().create(harness::typed(
         json!({ "name": "kv", "bundle": bundle.unwrap().hash, "org": &org }),
