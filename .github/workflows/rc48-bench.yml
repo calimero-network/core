@@ -1,0 +1,113 @@
+# Compares merod of test/rc48-candidate with rc.47: storage, speed, and moves of a large app.
+# The rule is in .github/rc48-bench/judge.py. Never merged.
+name: Rc48 bench
+
+permissions:
+  contents: read
+  actions: read
+
+on:
+  push:
+    branches: ["test/bench-rc48"]
+    paths: [".github/workflows/rc48-bench.yml"]
+
+env:
+  # The runs of rc48-build.yml that built them.
+  OLD_RUN: "51419467829"
+  NEW_RUN: "51420923197"
+  LOAD_RUN: "51420923197"
+
+jobs:
+  measure:
+    name: ${{ matrix.what }} ${{ matrix.disk }} ${{ matrix.machine }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 170
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [large, small, burst, idle, speed, move]
+        disk: [fast]
+        machine: [1, 2, 3]
+        include:
+          - { what: speed, disk: fast, machine: 4 }
+          - { what: speed, disk: slow, machine: 1 }
+          - { what: speed, disk: slow, machine: 2 }
+          - { what: speed, disk: slow, machine: 3 }
+          - { what: speed, disk: slow, machine: 4 }
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$OLD_RUN" -n bin-OLD -D "$RUNNER_TEMP/bin"
+          gh run download "$NEW_RUN" -n bin-NEW -D "$RUNNER_TEMP/bin"
+          gh run download "$LOAD_RUN" -n bin-load -D "$RUNNER_TEMP/bin"
+          chmod +x "$RUNNER_TEMP"/bin/*
+
+      # A network disk: each write and each flush takes 2 ms longer.
+      - name: Mount the slow disk
+        if: matrix.disk == 'slow'
+        run: |
+          set -euo pipefail
+          sudo modprobe dm-delay || { sudo apt-get update -q && sudo apt-get install -yq "linux-modules-extra-$(uname -r)" && sudo modprobe dm-delay; }
+          sudo fallocate -l 12G /mnt/slow.img
+          loop="$(sudo losetup --find --show --direct-io=on /mnt/slow.img)"
+          sectors="$(sudo blockdev --getsz "$loop")"
+          echo "0 $sectors delay $loop 0 0 $loop 0 2 $loop 0 2" | sudo dmsetup create slow
+          sudo mkfs.ext4 -q /dev/mapper/slow
+          sudo mkdir /slow
+          sudo mount /dev/mapper/slow /slow
+          sudo chown "$USER" /slow
+          echo "WORK=/slow" >> "$GITHUB_ENV"
+
+      - name: Measure
+        env:
+          WHAT: ${{ matrix.what }}
+          MACHINE: ${{ matrix.machine }}
+          PLACE: ${{ matrix.what == 'speed' && format('speed-{0}', matrix.disk) || matrix.what }}
+        run: |
+          set -euo pipefail
+          out="results/$PLACE-$MACHINE"
+          mkdir -p results
+          sudo prlimit --pid $$ --nofile=524288:524288
+          { lscpu | grep -E 'Model name|^CPU\(s\)'; free -h; df -h "$RUNNER_TEMP"; uname -r; } | tee "$RUNNER_TEMP/machine.txt"
+          QUICK=1 python3 .github/rc48-bench/drive.py "$WHAT" "$RUNNER_TEMP/bin" "$RUNNER_TEMP/quick" "$MACHINE"
+          python3 .github/rc48-bench/drive.py "$WHAT" "$RUNNER_TEMP/bin" "$out" "$MACHINE"
+          cp "$RUNNER_TEMP/machine.txt" "$out/"
+
+      - name: Upload the figures
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rc48-${{ matrix.what }}-${{ matrix.disk }}-${{ matrix.machine }}
+          path: results/
+          retention-days: 30
+
+  verdict:
+    name: Verdict
+    needs: measure
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the figures
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: rc48-*
+          merge-multiple: true
+          path: results
+
+      - name: Judge them
+        run: |
+          set -euo pipefail
+          python3 .github/rc48-bench/judge.py results | tee -a "$GITHUB_STEP_SUMMARY"
