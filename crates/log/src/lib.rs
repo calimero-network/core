@@ -2834,7 +2834,7 @@ async fn heartbeat_ticker(
             })
             .collect();
         // The batcher coalesces the heartbeats these ticks trigger (`network::HeartbeatPacing`);
-        // a read-index confirm is sent at once.
+        // any other empty append is sent at once.
         pacing.begin_burst(every, ticked.keys().map(|id| **id).collect());
         for t in ticked.values() {
             t.tick().await;

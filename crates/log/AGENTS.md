@@ -313,10 +313,11 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   ticker (`heartbeat_ticker`, every `heartbeat_ms`) triggers every group's heartbeats at
   once (`RpcTarget::tick`); the burst to a peer waits up to `HEARTBEAT_BATCH_WINDOW`
   (5 ms) to coalesce and goes in one `Transport::send_batch` of at most
-  `MAX_HEARTBEATS_PER_BATCH` (1024). Only the tick's heartbeats wait: the ticker opens a
-  burst for the groups it ticks (`HeartbeatPacing::begin_burst`, until its next firing), and such
-  a group's first empty append to a peer within it waits the window. Any other is a read-index
-  confirm, which openraft sends as an empty append between ticks, and goes at once: a later one
+  `MAX_HEARTBEATS_PER_BATCH` (1024). Only the tick's heartbeats wait: once it has decided on
+  every group, the ticker opens a burst for those it ticks (`HeartbeatPacing::begin_burst`, until
+  its next firing), and such a group's first empty append to a peer within it waits the window.
+  Any other is a read-index confirm or a commit notice, which openraft sends as empty appends
+  between ticks, and goes at once: a later one
   from the same group in the same burst (`Queues::holds`), or one from a quiet group, which
   sends no heartbeat. The
   burst is the whole interval, not a grace after the tick: each group's core sends its

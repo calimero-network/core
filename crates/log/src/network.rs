@@ -172,14 +172,14 @@ pub const HEARTBEAT_BATCH_WINDOW: Duration = Duration::from_millis(5);
 type Waiter = oneshot::Sender<Result<RpcResponse, String>>;
 type Queued = (GroupId, AppendEntriesRequest<TypeConfig>, Waiter);
 
-/// The ticker's bursts: the engine's ticker opens one as it fires ([`Self::begin_burst`]),
-/// lasting until its next firing, for the groups it ticks. Within it, such a group's first empty
-/// append to a peer is the heartbeat the tick triggered, and waits up to
+/// The ticker's bursts: at each firing the engine's ticker decides which groups to tick, then
+/// opens one for them ([`Self::begin_burst`]), which lasts until the next. Within it, such a
+/// group's first empty append to a peer is the heartbeat the tick triggered, and waits up to
 /// [`HEARTBEAT_BATCH_WINDOW`] to travel with the others to that peer; any later one from the
 /// same group in the same burst, any from a group not ticked (a quiet one) and any outside a
 /// burst is a read-index confirm that a read or a write waits for
-/// ([the write path](https://calimero-network.github.io/core/protocol/write-path/))
-/// and goes at once, never held for a batch (`Batcher::heartbeat`).
+/// ([the write path](https://calimero-network.github.io/core/protocol/write-path/)), or a
+/// commit notice, and goes at once, never held for a batch (`Batcher::heartbeat`).
 ///
 /// The burst runs the whole interval, not a grace after the tick: a trigger only queues a
 /// group's heartbeat, and its core sends it on its own task, so with thousands of groups
@@ -214,8 +214,8 @@ impl HeartbeatPacing {
         self.epoch.elapsed().as_millis() as u64
     }
 
-    /// Called by the ticker as it fires, before it ticks any of `ticked`: a burst of `length`
-    /// (the heartbeat interval) begins for those groups.
+    /// Called by the ticker once it has decided on every group, before it ticks any of `ticked`:
+    /// a burst of `length` (the heartbeat interval) begins for those groups.
     pub fn begin_burst(&self, length: Duration, ticked: HashSet<GroupId>) {
         self.begin_burst_at(self.now_ms(), length, ticked);
     }

@@ -25,9 +25,9 @@ followers the group is quiet. From then on:
 - each follower turns the group's elections off (openraft's `runtime_config().elect(false)`),
   so its election timer, which no heartbeat resets now, never fires.
 
-Any message for the group wakes it on the node that sees it: the next write's append, a
-read-index confirm, a vote, a snapshot. The follower turns elections back on, and the
-leader's tick includes the group again.
+The next write's append, a vote or a snapshot wakes the group on the node that sees it: the
+follower turns elections back on, and the leader's tick includes the group again. An empty
+append from its leader, such as a read-index confirm, does not (see "A silent leader's write").
 
 ## Safety and liveness
 
