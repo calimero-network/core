@@ -78,7 +78,8 @@ older than `election_timeout_max`. A quiet group's leader hears no acknowledgeme
 is silent, so a write (or a membership change) to a quiet group first runs one confirmation
 round (`Group::renew_quorum_if_lapsed`). A read-index confirm is an empty append from the
 leader, and it leaves a quiet follower quiet: waking it would let its election timer run
-while the leader still holds the group quiet.
+while the leader still holds the group quiet. It does not wait for the tick's heartbeat batch,
+since a quiet group has no heartbeat in it (`network::HeartbeatPacing`).
 
 ## Measured
 

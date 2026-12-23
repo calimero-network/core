@@ -314,15 +314,19 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   once (`RpcTarget::tick`); the burst to a peer waits up to `HEARTBEAT_BATCH_WINDOW`
   (5 ms) to coalesce and goes in one `Transport::send_batch` of at most
   `MAX_HEARTBEATS_PER_BATCH` (1024). Only the tick's heartbeats wait: the ticker opens a
-  burst as it fires (`HeartbeatPacing::begin_burst`, until its next firing), and a group's
-  first empty append to a peer within it waits the window, while a later one from the same
-  group in the same burst — a read-index confirm on a hot group's write path, which
-  openraft sends as an empty append between ticks — goes at once (`Queues::holds`). The
+  burst as it fires (`HeartbeatPacing::begin_burst`, until its next firing) and names the groups
+  it ticks (`set_ticked`), and a ticked group's first empty append to a peer within the burst
+  waits the window. Any other is a read-index confirm, which openraft sends as an empty append
+  between ticks: a later one from the same group in the same burst (`Queues::holds`), or one
+  from a quiet group, which sends no heartbeat. It goes at once, in one message with the
+  confirms of other groups about to leave for that peer. The
   burst is the whole interval, not a grace after the tick: each group's core sends its
   heartbeat on its own task, so with thousands of groups they arrive tens of ms after the
   tick (a 10 ms grace sent 3,577 messages a tick to one peer at 5,000 idle groups; now 15).
   So idle heartbeats still batch (about one message per peer per tick up to some thousand groups) but a
-  write no longer pays the batching delay once per read-index round. A batch not answered
+  write no longer pays the batching delay once per read-index round, nor does the first write or
+  strong read of a quiet group (`tests/quiet.rs`,
+  `a_strong_read_on_a_quiet_group_does_not_wait_for_a_batch`). A batch not answered
   as a whole (unreachable,
   refused, the wrong number of answers) is sent again item by item, so each group gets
   its own answer (a peer on a release before it, which has no batch route, keeps its
