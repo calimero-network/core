@@ -614,7 +614,7 @@ class ReplicaCounts(DeepCase):
         eq(_placed(w, s["one"]), (s["count"], s["count"]), "the app with a replica count")
         eq(_placed(w, s["three"]), (3, None), "the app without one")
         for app in (s["one"], s["three"]):
-            eq(ona.view(app, "get", {"key": "kept"}), "v", "what the app held")
+            eq(ona.view(app, "get", {"key": "kept"})["result"], "v", "what the app held")
 
     def exercise(self, w, s):
         if s["count"] == 1:
