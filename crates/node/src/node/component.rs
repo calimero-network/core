@@ -53,7 +53,7 @@ use serde_json::{json, Value};
 use tracing::debug;
 
 use self::files::{blobs_of, stored_of_blobs, Blob, NodeFiles, PendingBytes, Stored};
-use super::{status_of, CallRequest, Node, ViewAnswer, ViewRequest, APP_WRITE_TIMEOUT};
+use super::{status_of, CallRequest, Node, ViewAnswer, ViewRequest};
 use crate::api::{Reach, FEATURE_NOT_ACTIVE};
 use crate::app::{AppMachine, Status};
 use crate::component::action::Admit;
@@ -867,6 +867,31 @@ impl Node {
     pub fn set_app_start_wait(&self, wait: Duration) {
         *(self.probes.app_start_wait.lock()).unwrap_or_else(std::sync::PoisonError::into_inner) =
             wait;
+    }
+
+    /// Makes a call or a view here try replicas for `wait` instead of `APP_WRITE_TIMEOUT`. Tests
+    /// only.
+    #[cfg(feature = "testing")]
+    pub fn set_request_wait(&self, wait: Duration) {
+        *(self.probes.request_wait.lock()).unwrap_or_else(std::sync::PoisonError::into_inner) =
+            wait;
+    }
+
+    /// Makes this node forget its peers' releases, as one that started a moment ago. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn forget_peer_releases(&self) {
+        self.peers.forget_releases();
+    }
+
+    #[cfg(feature = "testing")]
+    pub(super) fn request_wait(&self) -> Duration {
+        *(self.probes.request_wait.lock()).unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    #[cfg(not(feature = "testing"))]
+    #[allow(clippy::unused_self)]
+    pub(super) fn request_wait(&self) -> Duration {
+        crate::node::APP_WRITE_TIMEOUT
     }
 
     /// How long creating an app here waits for its `init` to commit.
@@ -3042,6 +3067,7 @@ impl Node {
     #[must_use]
     pub fn running_bundle(&self, app: &AppRecord) -> String {
         self.app_group(app.group)
+            .filter(|g| super::has_copy(g))
             .and_then(|g| g.read_local(|m, _| m.state.bundle.clone()))
             .unwrap_or_else(|| app.bundle.clone())
     }
@@ -3098,7 +3124,7 @@ impl Node {
         // Every try is bounded, but 30 of them that each wait on a peer that does not answer
         // (a forward's `FORWARD_TIMEOUT`) held the request for minutes: the tries stop at
         // `APP_WRITE_TIMEOUT`.
-        let until = tokio::time::Instant::now() + APP_WRITE_TIMEOUT;
+        let until = tokio::time::Instant::now() + self.request_wait();
         let mut tried = Vec::new();
         for _attempt in 0..30 {
             if tokio::time::Instant::now() >= until {
@@ -3106,7 +3132,7 @@ impl Node {
             }
             // A conflict (the diff was built on state a leader change replaced)
             // applied nothing and recorded no idempotency key: run it again.
-            let target = if let Some(g) = self.ready_group(&app) {
+            let target = if let Some(g) = self.replica_group(&app) {
                 match self.call_local_component(&g, req, &charged).await {
                     Ok((a, _)) if a.conflict => None,
                     Ok(ran) => return Ok(ran),

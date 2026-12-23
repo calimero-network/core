@@ -1,6 +1,7 @@
 //! Fuel caps and quotas: an account's, an organization's and a developer's daily
 //! fuel, and quota settings that wait for every node to run this release.
 
+use super::joining::{Held, Moving};
 use super::*;
 
 /// A developer at its daily fuel quota gets `429 QUOTA_EXCEEDED` on a call to
@@ -309,6 +310,30 @@ async fn apps_apart(c: &Cluster, cl: &Client, bundle: &str) -> ((String, usize),
         placed.push((app, idx));
     }
     panic!("every app landed on one node: {placed:?}");
+}
+
+/// An app's replica that is still getting its copy does not count as an app that used nothing:
+/// its developer's cap holds on that node as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_fuel_cap_counts_an_app_whose_copy_here_is_still_empty() {
+    let c = Cluster::start_with(3, |cfg| cfg.replicas = 1).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let bundle = (alice.packages().bundle_put(kv_wasm()).await).unwrap().hash;
+    let ((a, ia), (b, _ib)) = apps_apart(&c, &alice, &bundle).await;
+    for i in 0..20 {
+        set(&alice, &b, &format!("v{i}")).await.unwrap();
+    }
+    let b_fuel = figure(&app_usage(&alice, &b).await["today"]["fuel"]);
+    let ops = c.client(ia);
+    ops.use_api_key("ops-secret").await;
+    set_fuel_limit(&ops, b_fuel).await;
+    fuel_limit_everywhere(&c, b_fuel).await;
+    let onto = |_: &[u64], _| vec![1, 2, 3];
+    let m = Moving::of(c, vec![], b, Held::Messages, onto).await;
+    let asked = &m.c.nodes[ia].as_ref().unwrap().node;
+    asked.refresh_usage().await;
+    let e = set(&alice, &a, "v").await.unwrap_err();
+    assert_eq!(e.code(), Some("QUOTA_EXCEEDED"), "{e}");
 }
 
 /// Stops node `i` and leaves its port accepting connections that never answer: a

@@ -235,11 +235,13 @@ that did commit.
 The node's own commands (`CallRequest::host`) record no key: one that committed without its answer
 arriving is written again by the retry.
 A node without a copy of the app that can answer, because it holds none or is still getting it
-(`Node::ready_group`), sends a call or a view to the replicas one after another until one answers
+(`Node::replica_group`), sends a call or a view to the replicas one after another until one answers
 (`Node::next_replica`), for at most `APP_WRITE_TIMEOUT` (20 s): the leader first when it knows one,
 then the voters.
 A replica that is still getting its copy refuses what a peer sent it with a `503`, and the peer tries
 the next one, so no request goes back and forth.
+Backups, recovery files, exports and restore points are taken only from a replica that has its copy
+(`Node::app_snapshot`).
 System-log forwards keep the long timeout: some system commands are not idempotent yet.
 
 ### Forwarded system writes are read where they were asked
