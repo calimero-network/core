@@ -1,4 +1,4 @@
-//! 64 clients on one kv app of a running dev cluster, and what the nodes' processes spent:
+//! 1, 16 and 64 clients on one kv app of a running dev cluster, and what the nodes' processes spent:
 //! `one_app --urls URL,.. --pids PID,.. --kv kv.wasm --out FILE.json`. Every client goes to the
 //! app's leader. Each load runs 2 s unmeasured, then [`SECS`] seconds.
 
@@ -29,7 +29,16 @@ fn spent(pids: &[String]) -> [f64; 3] {
     out
 }
 
-async fn load(clients: &[Arc<Client>], app: &str, write: bool, pids: &[String]) -> Value {
+/// What every client of a load repeats, with values of 1 KB.
+#[derive(Clone, Copy)]
+enum Op {
+    Get,
+    Set,
+    /// One call, so one log entry, that writes 32 keys.
+    SetMany,
+}
+
+async fn load(clients: &[Arc<Client>], app: &str, op: Op, pids: &[String]) -> Value {
     let from = Instant::now() + WARM;
     let until = from + Duration::from_secs(SECS);
     let workers: Vec<_> = (clients.iter().cloned().enumerate())
@@ -40,15 +49,23 @@ async fn load(clients: &[Arc<Client>], app: &str, write: bool, pids: &[String]) 
                 while Instant::now() < until {
                     i += 1;
                     let at = Instant::now();
-                    let key = format!("w{w}-{}", i % 64);
-                    let ok = if write {
-                        let args = json!({ "key": key, "value": "v".repeat(200) });
-                        let sent = c.apps().call(&app, "set", Some(args), None, None, None);
-                        sent.await.is_ok()
-                    } else {
-                        let args = json!({ "key": key });
-                        let sent = c.apps().view(&app, "get", Some(args), None, None);
-                        sent.await.is_ok()
+                    let ok = match op {
+                        Op::Get => {
+                            let args = json!({ "key": format!("w{w}-0") });
+                            let sent = c.apps().view(&app, "get", Some(args), None, None);
+                            sent.await.is_ok()
+                        }
+                        Op::Set => {
+                            let key = format!("w{w}-{}", i % 64);
+                            let args = json!({ "key": key, "value": "v".repeat(1024) });
+                            let sent = c.apps().call(&app, "set", Some(args), None, None, None);
+                            sent.await.is_ok()
+                        }
+                        Op::SetMany => {
+                            let args = Some(json!({ "n": 32, "size": 1024 }));
+                            let sent = c.apps().call(&app, "fill_quiet", args, None, None, None);
+                            sent.await.is_ok()
+                        }
                     };
                     if !ok {
                         errors += 1;
@@ -112,15 +129,18 @@ async fn main() {
         let c = Client::connect(&urls[i % urls.len()], policy.clone()).unwrap();
         c.use_session(session.clone()).await;
         c.follow_leaders(true);
-        let first = json!({ "key": format!("w{i}-0"), "value": "v" });
+        let first = json!({ "key": format!("w{i}-0"), "value": "v".repeat(1024) });
         let sent = c.apps().call(&app, "set", Some(first), None, None, None);
         let _answer = sent.await.unwrap();
         clients.push(Arc::new(c));
     }
     let report = json!({
-        "64 writers": load(&clients, &app, true, &pids).await,
-        "64 readers": load(&clients, &app, false, &pids).await,
-        "1 writer": load(&clients[..1], &app, true, &pids).await,
+        "64 writers": load(&clients, &app, Op::Set, &pids).await,
+        "64 readers": load(&clients, &app, Op::Get, &pids).await,
+        "1 writer": load(&clients[..1], &app, Op::Set, &pids).await,
+        "16 readers": load(&clients[..16], &app, Op::Get, &pids).await,
+        "16 writers": load(&clients[..16], &app, Op::Set, &pids).await,
+        "16 writers of 32 keys": load(&clients[..16], &app, Op::SetMany, &pids).await,
     });
     std::fs::write(arg("--out"), report.to_string()).unwrap();
 }

@@ -17,9 +17,11 @@ A small library is loaded into every side; it answers what the allocator holds w
                     half a second; then 5 minutes of rest
 Resident memory at rest is the median of the last 3 minutes, sampled every 5 s, all nodes added.
 `speed`: five rounds, each side once in every round, the order rotated and turned round; a new
-cluster each time, one app, 64 clients that write for 20 s, then read for 20 s, then 1 writer.
+cluster each time, one app, values of 1 KB, 20 s for each load: 64 writers, 64 readers, 1 writer,
+then 16 readers, 16 writers, and 16 writers of 32 keys in one call.
 
-The rule, committed before the first run and never changed after a result was seen:
+The rule, committed before the first run and never changed after a result was seen.
+Question 1, memory:
 - memory is judged on states 2 and 3. State 1 is only reported: no customer makes 1,000 apps in
   20 seconds. A machine is steady for a state when its two glibc runs differ by at most 15 % of
   their mean; three steady machines are needed for each state;
@@ -33,6 +35,11 @@ The rule, committed before the first run and never changed after a result was se
 - a side is worth it if it saves enough and does not fail on speed. If arenas2 is worth it, a
   jemalloc side beats it only if it takes at least another 20 % less memory than arenas2 in both
   states on every steady machine: arenas2 is one line in a service file, jemalloc a dependency.
+Question 2, speed alone, for the jemalloc sides, on the three loads of 16 clients:
+- worth it if, for one figure of one load, the median CPU per call is at least 10 % lower or
+  calls/s at least 10 % higher than glibc's on 4 of the steady machines (all of them if there are
+  only 3; fewer: no verdict), it does not fail on speed above, and its memory in states 2 and 3 is
+  at most 10 % above glibc's on every steady machine (three needed).
 """
 
 import collections
@@ -63,7 +70,9 @@ REST = int(os.environ.get("BENCH_REST", 300))
 WINDOW = min(180, REST)
 SAMPLE = 5
 ROUNDS = int(os.environ.get("BENCH_ROUNDS", 5))
+LOADS = ("64 writers", "64 readers", "1 writer", "16 readers", "16 writers", "16 writers of 32 keys")
 SAVES, STEADY, STEADY_P99, BEATS = 0.75, 0.15, 0.20, 0.80
+GAIN, GROWS = 0.10, 1.10
 STATES = ("made at once", "restarted", "made slowly")
 
 
@@ -267,7 +276,7 @@ def speed(libs, machine, out):
                 urls = ",".join(fleet.url(i).rstrip("/") for i in fleet.ids)
                 to = work / "load.json"
                 subprocess.run([str(libs / "one-app"), "--bench", "--urls", urls, "--pids", pids, "--kv", str(wasm), "--out", str(to)],
-                               check=True, timeout=300)
+                               check=True, timeout=600)
                 got[side] = json.loads(to.read_text())
                 got[side]["residentMB"] = round(sum(resident(fleet.procs[i].pid)["VmRSS"] for i in fleet.ids), 1)
             finally:
@@ -298,6 +307,7 @@ def judge(results):
     mem = [json.loads(p.read_text()) for p in sorted(results.rglob("memory-*.json"))]
     fast = [json.loads(p.read_text()) for p in sorted(results.rglob("speed-*.json"))]
     mem = [m for m in mem if len(m["runs"]) == 5]
+    print("Machines:", dict(collections.Counter(f"{m['cores']} cores, {m['cpu']}, {m['libc']}" for m in mem + fast)))
     ratio, enough = {}, {s: True for s in SIDES[1:]}  # ratio[state][machine][side]
     for state in STATES:
         judged = state != "made at once"
@@ -322,9 +332,9 @@ def judge(results):
                     enough[s] &= all(r[s] <= SAVES for r in ratio[state].values())
     print("\n### Speed, one app\n\nThe median change of the steady machines, then how many are steady, and the worse ones.\n")
     print("| figure | glibc | arenas2 | jemalloc | rust |\n|---|---|---|---|---|")
-    fails = {s: "passes" for s in SIDES[1:]}
+    fails, faster = {s: "passes" for s in SIDES[1:]}, {s: [] for s in SIDES[1:]}
     fast = [m for m in fast if len(m["rounds"]) == ROUNDS and m["stealPercent"] <= 2]
-    for load in ("64 writers", "64 readers", "1 writer"):
+    for load in LOADS:
         for figure, higher in (("callsPerSecond", True), ("p50Ms", None), ("p99Ms", False), ("cpuUsPerCall", False)):
             cells, bases = [], []
             for s in SIDES[1:]:
@@ -343,20 +353,31 @@ def judge(results):
                 if len(changes) < 3:
                     cells.append(f"no verdict ({len(changes)} steady)")
                     continue
+                gain = {"callsPerSecond": 1, "cpuUsPerCall": -1}.get(figure, 0)
+                better = sum(gain * c >= GAIN for c in changes)
+                if load.startswith("16") and gain and better >= min(4, len(changes)):
+                    faster[s].append(f"{figure} of {load} ({better} of {len(changes)} machines)")
                 cells.append(f"{100 * statistics.median(changes):+.1f} % ({len(changes)} steady{', worse on ' + str(worse) if worse else ''})")
                 if len(worse) > 1:
                     fails[s] = "fails"
                 elif worse and fails[s] == "passes":
                     fails[s] = "open"
             print(f"| {load}: {figure} | {f'{statistics.median(bases):.4g}' if bases else ''} | {' | '.join(cells)} |")
-    errors = {s: sum(r[s][k]["errors"] for m in fast for r in m["rounds"] for k in ("64 writers", "64 readers", "1 writer")) for s in SIDES}
-    print(f"\nFailed calls: {errors}. Machines kept: {len(mem)} for memory, {len(fast)} for speed.\n\n### Verdict\n")
+    errors = {s: sum(r[s][k]["errors"] for m in fast for r in m["rounds"] for k in LOADS) for s in SIDES}
+    print(f"\nFailed calls: {errors}. Machines kept: {len(mem)} for memory, {len(fast)} for speed.\n\n### Verdict\n\nQuestion 1, memory:\n")
     for s in SIDES[1:]:
         saves = {True: "saves enough", False: "does not save enough", None: "too few steady machines"}[enough[s]]
         print(f"- {s}: {saves}; speed {fails[s]}.")
         if s != "arenas2" and enough[s]:
             beats = all(r[s] <= BEATS * r["arenas2"] for st in STATES[1:] for r in ratio[st].values())
             print(f"  Another 20 % below arenas2 everywhere: {'yes' if beats else 'no'}.")
+    print("\nQuestion 2, speed alone:\n")
+    for s in ("jemalloc", "rust"):
+        known = [list(ratio.get(st, {}).values()) for st in STATES[1:]]
+        grows = "unknown" if min(map(len, known)) < 3 else "no" if all(r[s] <= GROWS for k in known for r in k) else "yes"
+        passes = faster[s] and fails[s] != "fails" and grows == "no"
+        print(f"- {s}: {'worth it' if passes else 'not shown'}; at least 10 % better: {', '.join(faster[s]) or 'nothing'}; "
+              f"over 10 % more memory: {grows}; worse elsewhere: {fails[s]}.")
 
 
 if __name__ == "__main__":
