@@ -3901,12 +3901,60 @@ impl Node {
         }
     }
 
-    /// Whether this node leads app group `group` as one of its voters.
-    fn votes_and_leads(&self, group: GroupId) -> bool {
-        self.app_group(group).is_some_and(|g| {
-            let st = g.status();
-            st.is_leader && st.voters.contains(&self.config.node_id)
-        })
+    /// The app groups hosted here that the app has left, as records read fresh say: an older one
+    /// may name where the app was before it came back here, and this copy may be the only one.
+    async fn app_groups_left(&self) -> Vec<GroupId> {
+        #[cfg(feature = "testing")]
+        if crate::testing::app_groups_kept(&self.config.data_dir) {
+            return Vec::new();
+        }
+        if self.app_groups_not_here().is_empty() || !self.sys_caught_up().await {
+            return Vec::new();
+        }
+        // Root only mirrors an app's record: its organization's own group says where it is.
+        let orgs: BTreeSet<crate::types::OrgId> = (self.app_groups_not_here().into_iter())
+            .filter_map(|(_, org)| org)
+            .collect();
+        let behind = futures_util::future::join_all(orgs.into_iter().map(|org| async move {
+            let caught_up = !self.meant_to_hold(&org) || self.org_fresh(&org).await;
+            (!caught_up).then_some(org)
+        }))
+        .await;
+        let behind: BTreeSet<_> = behind.into_iter().flatten().collect();
+        (self.app_groups_not_here().into_iter())
+            .filter(|(_, org)| org.as_ref().is_none_or(|org| !behind.contains(org)))
+            .map(|(group, _)| group)
+            .collect()
+    }
+
+    /// The app groups hosted here whose app's record, as applied here, names other nodes only,
+    /// with its organization, or is gone. One this node must not lose is left out
+    /// ([`crate::membership::may_be_the_only_copy`]), whatever the record says.
+    fn app_groups_not_here(&self) -> Vec<(GroupId, Option<crate::types::OrgId>)> {
+        let me = self.config.node_id;
+        let hosted: Vec<Arc<Group<AppMachine>>> = self
+            .apps
+            .read()
+            .map(|a| a.values().cloned().collect())
+            .unwrap_or_default();
+        (hosted.into_iter())
+            .filter_map(|g| {
+                // One index probe per hosted group, not a scan of every app.
+                let Some(root) = self.sys_machine(|m| m.app_of_group(g.id()).cloned()) else {
+                    return Some((g.id(), None));
+                };
+                let own = self.hosted_tenant(&root.org).is_some_and(|t| {
+                    t.read_local(|m, _| {
+                        (m.state.apps.records.get(&root.app_id))
+                            .is_some_and(|a| a.replicas.contains(&me))
+                    })
+                });
+                let here = own
+                    || root.replicas.contains(&me)
+                    || crate::membership::may_be_the_only_copy(&g.status(), me);
+                (!here).then_some((g.id(), Some(root.org)))
+            })
+            .collect()
     }
 
     /// Claim `app` for a replica move: `None` while another move of it runs
@@ -4285,38 +4333,19 @@ impl Node {
             }
         }
         // Stop groups this node no longer replicates.
-        let hosted: Vec<GroupId> = self
-            .apps
-            .read()
-            .map(|a| a.keys().copied().collect())
-            .unwrap_or_default();
-        for group in hosted {
-            // One index probe per hosted group, not a scan of every app. A record that leaves
-            // out the voter that leads its group is wrong or early: the group may be here alone.
-            let named = self.sys_machine(|m| {
-                m.app_of_group(group)
-                    .map(|a| a.replicas.contains(&self.config.node_id))
-            });
-            let keep = named.is_some_and(|named| named || self.votes_and_leads(group));
-            #[cfg(feature = "testing")]
-            if !keep && crate::testing::app_groups_kept(&self.config.data_dir) {
-                continue;
+        for group in self.app_groups_left().await {
+            let stopped = self.apps.write().ok().and_then(|mut a| a.remove(&group));
+            // A deleted app's files go with it; an app restored into a new
+            // group keeps them, as the restored state names them.
+            let app_id = stopped
+                .as_ref()
+                .map(|g| g.read_local(|m, _| m.app_id.clone()));
+            let deleted = app_id.is_some_and(|id| self.sys(|s| !s.apps.records.contains_key(&id)));
+            if let Some(g) = stopped.filter(|_| deleted) {
+                self.drop_deleted_files(&g);
             }
-            if !keep {
-                let stopped = self.apps.write().ok().and_then(|mut a| a.remove(&group));
-                // A deleted app's files go with it; an app restored into a new
-                // group keeps them, as the restored state names them.
-                let app_id = stopped
-                    .as_ref()
-                    .map(|g| g.read_local(|m, _| m.app_id.clone()));
-                let deleted =
-                    app_id.is_some_and(|id| self.sys(|s| !s.apps.records.contains_key(&id)));
-                if let Some(g) = stopped.filter(|_| deleted) {
-                    self.drop_deleted_files(&g);
-                }
-                let _r = self.engine.remove_group(group).await;
-                info!(group, "stopped hosting app group");
-            }
+            let _r = self.engine.remove_group(group).await;
+            info!(group, "stopped hosting app group");
         }
         // Host the tenant system groups this node is a voter of: an
         // organization's own control plane lives in its tenant group, placed on

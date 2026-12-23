@@ -379,3 +379,58 @@ async fn a_node_keeps_the_group_it_leads_whatever_the_record_says() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
+
+/// A node whose own record names other nodes keeps the app until it has read the record fresh, in
+/// root's group and in the organization's: the app may be back on it, alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_drops_an_app_only_once_its_record_is_read_fresh() {
+    let mut f = start_with(Cluster::start_with(4, more_fuel).await).await;
+    let (on, off) = nodes_of(&f);
+    let (org, tenant) = f.node(0).sys(|s| {
+        let org = s.apps.records[&f.app].org.clone();
+        let tenant = s.tenant_groups[&org];
+        (org, tenant)
+    });
+    // One that votes on the organization's group, so it holds that group without the app, but
+    // does not lead it, which would leave nothing for it to miss.
+    let leaves = (on[1..].iter().copied())
+        .find(|i| {
+            f.node(0)
+                .sys(|s| s.group_voters[&tenant].contains(&(*i as u64 + 1)))
+        })
+        .unwrap();
+    if f.node(leaves).leads_org(&org) {
+        f.c.stop(leaves).await;
+        f.until("another node leads the organization's group", || {
+            (0..4).any(|i| i != leaves && f.node(i).leads_org(&org))
+        })
+        .await;
+        f.c.restart(leaves, more_fuel).await;
+    }
+    let stays = on[1] + on[2] - leaves;
+    let target = [on[0], stays, off[0]];
+    let node = f.node(leaves);
+    let kept = async |why: &str| {
+        for _ in 0..25 {
+            assert!(node.hosted(&f.app).is_some(), "dropped {why}");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    node.set_system_outage(true);
+    let _moved = moved(&f, on[0], &target, None).await.unwrap();
+    f.until("its own record names the other nodes", || {
+        placed(&f, leaves).0 == ids(&target)
+    })
+    .await;
+    kept("before root's group was read fresh").await;
+    // Another entry of the organization's group this node has not applied.
+    calimero_log::testing::hold_apply(&node.config.data_dir, tenant);
+    let _counted = moved(&f, f.leader(), &target, Some(3)).await.unwrap();
+    node.set_system_outage(false);
+    kept("before the organization's group was read fresh").await;
+    calimero_log::testing::release_apply(&node.config.data_dir, tenant);
+    f.until("the node the app left drops it", || {
+        node.hosted(&f.app).is_none()
+    })
+    .await;
+}
