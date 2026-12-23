@@ -1,8 +1,7 @@
 # Benchmarking core
 
-Two tiers, neither of which fails a PR: a timing result never does. (The storage
-cost gate and the wasmer runtime's scaling guards went with SDK 0.12's storage
-and runtime crates.)
+Two tiers. A timing result never fails a PR; the storage cost gate does (below). (The
+wasmer runtime's scaling guards went with SDK 0.12's runtime crate.)
 
 Write a scaling guard (an ordinary `#[test]` that times one operation at a small
 and a large input and asserts the *ratio*, never an absolute time) when a path's
@@ -47,7 +46,8 @@ One bench is not criterion, and runs as its own job of the same workflow:
     cargo bench -p calimero-node --bench cluster_throughput -- --secs 20 --out cluster-throughput.json
 
 - `crates/node/benches/request_latency.rs`: one client, one request at a time, for each kind of request (`me`, a stale and a strong view, a call) on the app's leader and on a follower, then writes per second at `--clients` writers (default 1, 4, 16). A fixed per-request cost shows on its own, as the rc.38 heartbeat window did. `--urls` measures a real cluster. Results: [core performance](design/core-performance.md).
-- `crates/node/benches/state_on_disk.rs`: one app on a 3-node cluster, `--keys` keys of `--value-bytes` written with 64 calls in flight, then overwritten `--rewrites` times. After each phase, and again after `--settle-secs`, it prints the app's billed state (`calimero_app_state_bytes`) against each node's bytes on disk by directory (store, snapshots, backups), the process's CPU per write, and the cluster's idle CPU (`--out FILE.json`). It sizes what a stored byte and a write cost to serve. Not run in CI.
+- `crates/node/benches/state_on_disk.rs`: one app on a cluster of `--nodes` (3 by default), `--keys` keys written with 64 calls in flight, then overwritten `--rewrites` times. A value is a record of `--app` (`crm`, `chat`, `wiki`, `issues`, `booking`, `iot`, `docs`, `agent`, or `mixed`, the default: each in turn) as JSON text. After each phase, and again after `--settle-secs`, it prints the app's billed state (`calimero_app_state_bytes`) against each node's bytes on disk by directory (store, snapshots, backups), the process's CPU per write, and the cluster's idle CPU (`--out FILE.json`). It sizes what a stored byte and a write cost to serve. Not run in CI: two identical runs differ by about 6% (snapshot and purge timing), too much for a gate.
+- `crates/node/benches/state_compression.rs`: what RocksDB makes of each app kind's state. `--mb` of records per kind (`--app` picks one) go through the log store with its real tuning, under hidden keys as an app's own rows are; it prints the `state` column's SST bytes per level as flushes and compactions left them, and again after a full compaction, against the key and value bytes written. The records are `crates/node/benches/realistic.rs`'s: CBOR maps with an app's field names, ids, timestamps, enums, numbers and English (a word model trained on `english.txt`, Pride and Prejudice from Project Gutenberg), 8 kinds at the value sizes the pricing model assumes, the same bytes every run.
 - `crates/node/benches/scale_load.rs`: many organizations and people at once (`--orgs`, `--users`, `--think-ms`): a sign-up rush, then each person writing, reading and refreshing on their organization's app, then every owner writing its organization's metadata at once (`--org-write-secs`). It reports rates, p50/p99 and errors, the system log's rate, the process's memory, and the root system state measured and projected to `--project-users`: as one document (its size and encode / decode times, what the system group wrote at every checkpoint before it kept rows) and as rows (their size, the time to write them, to open a machine on them as a restart does and its memory, to read an account, to write a snapshot file), plus node 1's own snapshot build of root's rows and every system group's collections by size. Each node's share of the system family (the tenant and session groups it holds, the entries it applies per second on root, its tenant groups and its session groups) and the process's CPU per phase; `--refresh-rotate-after-secs 0` makes every refresh exchange its token in a session group's log (by default a token is kept for production's hour, so a short run writes nothing), which sizes what session refreshes cost every node. `--urls` drives a real cluster's nodes instead of one in process (`--tee-profile`, `--rp-id`, `--origin`, `--sign-up-invite`, `--sign-up-retries`). Not run in CI.
 - `crates/node/benches/cluster_throughput.rs`: calls per second and p50/p99 through a 3-node cluster in one process (the real node, sealed channels, the kv component, merod's Raft timing): 1 app with 1 and 64 calls in flight, 2 apps with 64 each (led by one node and by two), and 64 sessions refreshing back to back. `--sys-read-lease-ms` sets `Config::sys_read_lease` (zero by default), so a run can measure the system read-index round the access-check lease saves on the refresh rows. It builds `apps/fixture-kv` on first use and writes JSON, uploaded as `cluster-throughput-<sha>`; the `compare` job adds a table of it against the base commit's to the PR comment. The [testing page](src/content/docs/contribute/testing.mdx#benchmarks-and-cost-gates) has a reference run.
 
@@ -61,6 +61,15 @@ The soak records per-call latency (p50/p95/p99) and calls/s per operation (`soak
 The calls run one at a time, so the numbers are one caller's latency and rate, not the cluster's capacity (the cluster bench measures that); compare a night with earlier nights of the same job, and read the release image's rows for the shipped build's speed.
 The same nightly run profiles one node through the kv-store soak with `perf record -g` and renders a flamegraph with inferno (artifact `merod-flamegraph`, with the folded stacks for `inferno-diff-folded`).
 The [testing page](src/content/docs/contribute/testing.mdx#soak-latency-and-throughput) has the commands and a sample.
+
+## Storage cost gate
+
+`scripts/check-storage-cost.py` runs `state_compression` at 40 MB per app kind and fails when the SST bytes per billed byte of any kind, after a full compaction, rise more than 5% over `crates/node/benches/storage-cost-baseline.json`.
+The numbers do not depend on timing: the records and the compaction are the same every run, so a rise is a change to the compression tuning (`crates/log/src/tuning.rs`), the row layout or what an app stores.
+CI runs it as the `Storage cost` job of `ci-checks.yml`.
+When the rise is intended, record the new numbers and commit the baseline with the change:
+
+    scripts/check-storage-cost.py --update
 
 ## Adding a bench
 
