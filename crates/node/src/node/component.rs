@@ -1561,6 +1561,7 @@ impl Node {
             _pin: Some(self.pin_segments(&[segments.clone(), body].concat())),
             ..stored_of_blobs(blobs)
         };
+        crate::component::remember_built(&bytes, cmd);
         Ok((bytes, stored))
     }
 
