@@ -1,5 +1,5 @@
 diff --git a/crates/node/src/consent_page.rs b/crates/node/src/consent_page.rs
-index 8dff15587..57f7ecdb8 100644
+index 8dff15587..aea72bcc9 100644
 --- a/crates/node/src/consent_page.rs
 +++ b/crates/node/src/consent_page.rs
 @@ -4038,6 +4038,11 @@ pub(crate) fn page_principal(node: &Node, account: &str, sys_index: Option<u64>)
@@ -14,7 +14,7 @@ index 8dff15587..57f7ecdb8 100644
  async fn act(
      node: &Arc<Node>,
      req: &ConsentRequest,
-@@ -4047,22 +4052,24 @@ async fn act(
+@@ -4047,10 +4052,10 @@ async fn act(
      let p = page_principal(node, &req.account, sys_index);
      let account_subject = format!("account:{}", req.account);
      let Json(v) = match &req.action {
@@ -28,29 +28,7 @@ index 8dff15587..57f7ecdb8 100644
          }
          Action::Updates { org } => {
              // Nothing is logged: the passkey shows the list to the person on this page,
-             // never to the app that holds its address.
--            let _consent = consent(
--                node,
--                &p,
--                &account_subject,
--                "__view_updates",
--                &json!({ "org": org }),
--                confirm,
--            )
-+            let _consent = boxed(|| {
-+                consent(
-+                    node,
-+                    &p,
-+                    &account_subject,
-+                    "__view_updates",
-+                    &json!({ "org": org }),
-+                    confirm,
-+                )
-+            })
-             .await?;
-             return Ok(Acted::shown(json!({ "unlocked": true })));
-         }
-@@ -4076,18 +4083,21 @@ async fn act(
+@@ -4076,18 +4081,21 @@ async fn act(
                  "deployment": install.deployment,
                  "org": install.org,
              });
@@ -82,7 +60,7 @@ index 8dff15587..57f7ecdb8 100644
              let outcome = json!({ "appId": v["appId"], "links": v["links"] });
              return Ok(Acted {
                  shown: outcome.clone(),
-@@ -4097,7 +4107,10 @@ async fn act(
+@@ -4097,7 +4105,10 @@ async fn act(
          Action::UpdatePolicy {
              org, app, policy, ..
          } => {
@@ -94,7 +72,7 @@ index 8dff15587..57f7ecdb8 100644
          }
          Action::ApproveFirst {
              app,
-@@ -4108,8 +4121,10 @@ async fn act(
+@@ -4108,8 +4119,10 @@ async fn act(
          } => {
              let record = node.app(app).await?;
              let package = package.as_deref();
@@ -107,7 +85,7 @@ index 8dff15587..57f7ecdb8 100644
          }
          Action::CreateOrg {
              name,
-@@ -4128,16 +4143,19 @@ async fn act(
+@@ -4128,16 +4141,19 @@ async fn act(
                  args["capabilities"] = json!(bits);
              }
              let _consent =
@@ -137,7 +115,7 @@ index 8dff15587..57f7ecdb8 100644
              .await?;
              return Ok(Acted {
                  shown: v.clone(),
-@@ -4145,20 +4163,22 @@ async fn act(
+@@ -4145,20 +4161,22 @@ async fn act(
              });
          }
          Action::CreateInvite { terms } => {
@@ -174,35 +152,16 @@ index 8dff15587..57f7ecdb8 100644
              .await?;
              // The token goes to the app that asked, over the sealed
              // `/result`, never in the page's answer, which travels in the
-@@ -4170,16 +4190,18 @@ async fn act(
-         }
-         Action::AcceptInvite { token } => {
-             // `POST /invites/{token}/redeem` takes no passkey; the page does.
--            let _consent = consent(
--                node,
--                &p,
--                &account_subject,
--                "__accept_invite",
--                &json!({ "inviteKey": crate::proof::invite_key(&token.0) }),
--                confirm,
--            )
-+            let _consent = boxed(|| {
-+                consent(
-+                    node,
-+                    &p,
-+                    &account_subject,
-+                    "__accept_invite",
-+                    &json!({ "inviteKey": crate::proof::invite_key(&token.0) }),
-+                    confirm,
-+                )
-+            })
+@@ -4179,7 +4197,7 @@ async fn act(
+                 confirm,
+             )
              .await?;
 -            let Json(v) = redeem_invite(node, req.account.clone(), &token.0).await?;
 +            let Json(v) = boxed(|| redeem_invite(node, req.account.clone(), &token.0)).await?;
              return Ok(Acted {
                  shown: v.clone(),
                  outcome: Some(v),
-@@ -4194,17 +4216,19 @@ async fn act(
+@@ -4194,17 +4212,19 @@ async fn act(
                  ReleaseChange::Approve { policy_digest } => (true, Some(policy_digest.as_str())),
                  ReleaseChange::Withdraw => (false, None),
              };
@@ -233,7 +192,7 @@ index 8dff15587..57f7ecdb8 100644
              .await?
          }
          Action::UpgradeUnit {
-@@ -4216,14 +4240,14 @@ async fn act(
+@@ -4216,14 +4236,14 @@ async fn act(
          } => {
              // What the page showed is what is approved: the same members to the same
              // releases, and the same apps created, judged again now.
@@ -250,7 +209,7 @@ index 8dff15587..57f7ecdb8 100644
          }
          Action::Delegate {
              source,
-@@ -4233,11 +4257,12 @@ async fn act(
+@@ -4233,11 +4253,12 @@ async fn act(
          } => {
              // What the page listed is what is granted: the same methods, judged again now.
              let (_, _, now) =
@@ -265,7 +224,7 @@ index 8dff15587..57f7ecdb8 100644
          }
          Action::Upgrade {
              app,
-@@ -4256,24 +4281,26 @@ async fn act(
+@@ -4256,24 +4277,26 @@ async fn act(
                  service: service.clone(),
                  compute: false,
              };
@@ -307,7 +266,7 @@ index 8dff15587..57f7ecdb8 100644
              .await?
          }
          Action::Outbound {
-@@ -4282,19 +4309,21 @@ async fn act(
+@@ -4282,19 +4305,21 @@ async fn act(
              prefixes,
              ..
          } => {
