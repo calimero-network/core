@@ -4329,6 +4329,7 @@ impl Node {
             // A group being restored is seeded from its backup, never initialized.
             let needs_init = app.executor == Kind::Component
                 && app.restore.is_none()
+                && g.status().is_leader
                 && g.read_local(|m, _| {
                     !m.state.initialized
                         && (m.state.bundle.is_none()
@@ -4341,7 +4342,7 @@ impl Node {
             // are still tended. While an entry of ours is still uncommitted in its log (a cut
             // init, or a call's), none is proposed behind it: it would wait out its bound for
             // nothing, every pass.
-            if needs_init && g.status().is_leader && !write_in_flight(&g) {
+            if needs_init && !write_in_flight(&g) {
                 if let Err(e) = self.init_component(&g, &app).await {
                     debug!(app = %app.app_id, error = %e.message, "init not yet possible");
                 }
@@ -7219,8 +7220,6 @@ impl Node {
                 Listed::App(_, g) if !self.serves_app(g) => {
                     Err(eyre::eyre!("the app moved to another group"))
                 }
-                // A replica still getting its copy has nothing of the app to back up.
-                Listed::App(_, g) if !has_copy(g) => continue,
                 Listed::App(_, g) => self.back_up_group(&dir, &subject, g).await,
             };
             match done {
@@ -7291,7 +7290,8 @@ impl Node {
             .map(|a| a.values().cloned().collect())
             .unwrap_or_default();
         for g in groups {
-            if (!everything && !g.status().is_leader) || !self.serves_app(&g) {
+            // A replica still getting its copy has nothing of the app to back up.
+            if (!everything && !g.status().is_leader) || !self.serves_app(&g) || !has_copy(&g) {
                 continue;
             }
             let app_id = g.read_local(|m, _| m.app_id.clone());
