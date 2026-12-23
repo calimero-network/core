@@ -18,6 +18,11 @@ OUTSIDE = re.compile(
     r"|\?\?|std::|core::|alloc::|hashbrown::|bytes::|smallvec::|indexmap::|serde_json::|serde::|ciborium|tokio::|futures"
     r"|void std::|__gnu_cxx|<(alloc|core|std|hashbrown|bytes|smallvec|indexmap|serde|serde_json|ciborium|tokio|futures)[a-z_]*::|<&?mut |<T as )")
 
+# The same by source file: an inlined function's name comes without its module.
+OUTSIDE_FILES = re.compile(
+    r"/library/(alloc|core|std)/|/rustc/|/include/c\+\+/|/registry/src/[^/]+/"
+    r"(bytes|hashbrown|smallvec|indexmap|serde|serde_json|serde_core|ciborium|tokio|futures)[a-z_-]*-\d")
+
 
 def read(path):
     """A dump: `{stack: (objects, bytes)}`, scaled, and where the program is mapped."""
@@ -49,7 +54,8 @@ def symbols(merod, addresses):
     for ln in out.splitlines():
         got = json.loads(ln)
         found[int(got["Address"], 16)] = [
-            f"{s.get('FunctionName') or '??'} ({Path(s.get('FileName') or '?').name}:{s.get('Line', 0)})" for s in got.get("Symbol", [])]
+            (f"{s.get('FunctionName') or '??'} ({Path(s.get('FileName') or '?').name}:{s.get('Line', 0)})",
+             bool(OUTSIDE_FILES.search(s.get("FileName") or ""))) for s in got.get("Symbol", [])]
     return found
 
 
@@ -62,10 +68,10 @@ def main():
     names = symbols(merod, {a - base - 1 for stacks, _ in dumps.values() for s in stacks for a in s if a > base})
 
     def frames(stack):
-        return [f for a in stack for f in names.get(a - base - 1, ["??"])]
+        return [f for a in stack for f in names.get(a - base - 1, [("??", True)])]
 
     def site(stack):
-        return next((f for f in frames(stack) if not OUTSIDE.match(f)), "unknown")
+        return next((f for f, outside in frames(stack) if not outside and not OUTSIDE.match(f)), "unknown")
 
     sites, whole, total = {}, {}, {}
     for name, (stacks, _) in dumps.items():
@@ -84,7 +90,7 @@ def main():
         "riseMB": round(grew / 1e6, 1),
         "shareOfTheFiveLargest": round(sum(max(rise[s], 0) for s in top[:5]) / grew, 3) if grew > 0 else None,
         "sites": [{"site": s, "riseMB": round(rise[s] / 1e6, 2), **{n: round(sites[n][s] / 1e6, 2) for n in sites}} for s in top[:60]],
-        "stacks": [{"riseMB": round((whole["peak"][s] - whole["before"][s]) / 1e6, 2), "frames": frames(s)} for s in most[:40]],
+        "stacks": [{"riseMB": round((whole["peak"][s] - whole["before"][s]) / 1e6, 2), "frames": [f for f, _ in frames(s)]} for s in most[:40]],
     }, indent=1))
 
 
