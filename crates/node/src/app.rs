@@ -17,7 +17,7 @@ use std::sync::Arc;
 use calimero_log::{Bytes, GroupState, Machine, StateTx};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 
 use crate::component::blobs::EgressState;
 use crate::types::{AppId, EventRecord};
@@ -325,6 +325,8 @@ pub struct Changed {
 pub struct AppMachine {
     pub app_id: AppId,
     pub state: AppState,
+    /// Where the event ring ends once a batch committed: what an event stream waits on.
+    events_tx: watch::Sender<u64>,
     /// Every applied change to a component's storage, while anyone watches.
     pub changes_tx: broadcast::Sender<Arc<Changed>>,
     /// The stored keys the entry being applied wrote, for its [`Changed`].
@@ -345,6 +347,7 @@ impl AppMachine {
         Self {
             app_id,
             state: AppState::default(),
+            events_tx: watch::Sender::new(0),
             changes_tx,
             changed_keys: Vec::new(),
             #[cfg(feature = "testing")]
@@ -469,20 +472,33 @@ impl AppMachine {
             .is_none_or(|last| from <= last)
     }
 
-    /// The next events of a stream that starts at entry `from` and has passed the ring's positions
-    /// before `next` (`0`: none yet).
+    /// Where the event ring ends, for an event stream to wait on.
     #[must_use]
-    pub fn events_since(&self, from: u64, next: u64) -> Unsent {
+    pub fn subscribe_events(&self) -> watch::Receiver<u64> {
+        self.events_tx.subscribe()
+    }
+
+    fn tell_streams(&self) {
+        let end = self.state.events_next;
+        let _changed = self
+            .events_tx
+            .send_if_modified(|told| std::mem::replace(told, end) != end);
+    }
+
+    /// The next events, of at most `most` ring positions, of a stream that starts at entry `from`
+    /// and has passed the ring's positions before `next`.
+    #[must_use]
+    pub fn events_since(&self, from: u64, next: u64, most: u32) -> Unsent {
         let (oldest, end) = (self.state.events_first, self.state.events_next);
         let first = next.max(oldest);
-        let held = end.saturating_sub(first);
-        let mut events = self.ring_events(first, u32::try_from(held).unwrap_or(u32::MAX));
+        let read = end.saturating_sub(first).min(u64::from(most));
+        let mut events = self.ring_events(first, u32::try_from(read).unwrap_or(most));
         // An event that does not read back is missing as a dropped one is.
-        let unread = (events.len() as u64) < held;
+        let unread = (events.len() as u64) < read;
         events.retain(|e| e.index >= from);
         Unsent {
             events,
-            next: end.max(next),
+            next: first + read,
             missing: unread || (next < oldest && self.events_dropped_since(from)),
         }
     }
@@ -490,7 +506,7 @@ impl AppMachine {
     /// The events kept, from entry `from` on.
     #[cfg(test)]
     pub(crate) fn events_from(&self, from: u64) -> Vec<EventRecord> {
-        self.events_since(from, 0).events
+        self.events_since(from, 0, u32::MAX).events
     }
 
     /// Where the last `count` events pushed sit in the ring, `(first, count)`, if it still holds
@@ -503,26 +519,31 @@ impl AppMachine {
         Some((next - n, u32::try_from(n).ok()?))
     }
 
-    /// The events at ring positions `first` to `first + count` the ring still holds, in order.
+    /// The events at ring positions `first` to `first + count` the ring still holds, in order,
+    /// without any that does not read back.
     pub(crate) fn ring_events(&self, first: u64, count: u32) -> Vec<EventRecord> {
         let mut out = Vec::new();
         let Some(state) = &self.state.kv.state else {
             return out;
         };
         let end = first.saturating_add(u64::from(count));
+        let mut unread = None;
         let res = state.scan(&rows::event(first), |k, v| {
             let n = (k.strip_prefix(&[rows::EVENT]))
                 .and_then(|n| <[u8; 8]>::try_from(n).ok())
                 .map(u64::from_be_bytes);
             match n {
                 Some(n) if n < end => {
-                    out.push(crate::stored::read(v)?);
+                    match crate::stored::read(v) {
+                        Ok(event) => out.push(event),
+                        Err(e) => unread = Some(e.into()),
+                    }
                     Ok(true)
                 }
                 _ => Ok(false),
             }
         });
-        if let Err(e) = res {
+        if let Some(e) = res.err().or(unread) {
             // An event row's decode error quotes the app's event.
             let named = crate::log_safe::kind(e.as_ref());
             tracing::error!(app = %self.app_id, error_kind = %named, "reading events failed");
@@ -761,6 +782,7 @@ impl Machine for AppMachine {
                 self.state.component.load(&state)?;
             }
         }
+        self.tell_streams();
         // Watched views may have read anything that changed.
         if self.changes_tx.receiver_count() > 0 {
             let _receivers = self.changes_tx.send(Arc::new(Changed {
@@ -774,6 +796,7 @@ impl Machine for AppMachine {
 
     fn committed(&mut self) {
         self.state.component.tables.committed();
+        self.tell_streams();
     }
 
     /// A copy that reads `state` (the group's rows with those of the calls in flight over them),
@@ -786,6 +809,7 @@ impl Machine for AppMachine {
         let mut copy = Self {
             app_id: self.app_id.clone(),
             state: self.state.clone(),
+            events_tx: watch::Sender::new(0),
             changes_tx,
             changed_keys: Vec::new(),
             #[cfg(feature = "testing")]
