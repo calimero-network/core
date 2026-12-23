@@ -365,8 +365,12 @@ pub async fn trickle(
     tokio::time::sleep(Duration::from_secs(12)).await;
     let to = rig.mark().await;
     let idle = (to.cpu_ms - from.cpu_ms) / (to.at - from.at).as_secs_f64();
-    println!("idle: {idle:.1} ms CPU per second");
-    let mut rows = Vec::new();
+    let sent = to.counts["raftMessages"] - from.counts["raftMessages"];
+    let mut rows = vec![json!({
+        "idleApps": n_apps, "cpuMsPerSecond": idle,
+        "raftMessagesPerSecond": sent / (to.at - from.at).as_secs_f64(),
+    })];
+    println!("{}", rows[0]);
     let loads: &[(u64, bool)] = if many {
         &[(20_000, false)]
     } else {

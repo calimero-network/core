@@ -240,7 +240,7 @@ async fn main() {
         } else {
             let apps: usize = arg("--apps").map_or(60, |s| s.parse().unwrap());
             let perf = arg("--perf").zip(arg("--perf-out"));
-            let (idle, rows) = {
+            let (idle, mut rows) = {
                 let many = args.iter().any(|a| a == "--many");
                 let mut owners = vec![(owner, bundle.clone())];
                 // An account owns at most 100 apps.
@@ -254,7 +254,8 @@ async fn main() {
                 }
                 served::trickle(&rig, &owners, apps, perf, many).await
             };
-            json!({ "idleMsPerSecond": idle, "loads": rows })
+            let idle_row = rows.remove(0);
+            json!({ "idleMsPerSecond": idle, "idle": idle_row, "loads": rows })
         };
         report["sysReadLeaseMs"] = json!(lease.as_millis() as u64);
         std::fs::write(arg("--out").unwrap(), report.to_string()).unwrap();

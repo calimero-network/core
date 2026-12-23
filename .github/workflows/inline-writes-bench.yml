@@ -61,7 +61,7 @@ jobs:
           retention-days: 3
 
   measure:
-    name: Machine ${{ matrix.machine }}
+    name: Machine ${{ matrix.machine }}, ${{ matrix.suite }}
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 150
@@ -69,6 +69,7 @@ jobs:
       fail-fast: false
       matrix:
         machine: [1, 2, 3, 4, 5, 6]
+        suite: [quiet, many]
     steps:
       - name: The machine
         run: |
@@ -105,7 +106,8 @@ jobs:
           for side in base pr; do cp crates/node/benches/{request_latency.rs,served.rs,realistic.rs,english.txt} "$RUNNER_TEMP/$side/crates/node/benches/"; done
           chmod +x "$RUNNER_TEMP"/bin/*
           sha256sum "$RUNNER_TEMP"/bin/*
-          out="$GITHUB_WORKSPACE/results/machine-${{ matrix.machine }}"
+          export SUITES=${{ matrix.suite }}
+          out="$GITHUB_WORKSPACE/results/machine-${{ matrix.machine }}-${{ matrix.suite }}"
           mkdir -p "$out"
           cp "$RUNNER_TEMP/machine.txt" "$out/"
           command -v gdb || (sudo apt-get update -q && sudo apt-get install -yq gdb)
@@ -113,13 +115,13 @@ jobs:
           bash .github/inline-writes-bench/pairs.sh "$RUNNER_TEMP/bin" "$out"
 
       - name: The table
-        run: python3 .github/inline-writes-bench/compare.py machine "results/machine-${{ matrix.machine }}" | tee -a "$GITHUB_STEP_SUMMARY"
+        run: python3 .github/inline-writes-bench/compare.py machine "results/machine-${{ matrix.machine }}-${{ matrix.suite }}" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: inline-writes-machine-${{ matrix.machine }}
+          name: inline-writes-machine-${{ matrix.machine }}-${{ matrix.suite }}
           path: results/
           retention-days: 30
 
@@ -127,7 +129,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: crash-machine-${{ matrix.machine }}
+          name: crash-machine-${{ matrix.machine }}-${{ matrix.suite }}
           path: ${{ runner.temp }}/crashes/
           if-no-files-found: ignore
           retention-days: 30
@@ -155,5 +157,7 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
-          done=(results/machine-*/machine.json)
-          python3 .github/inline-writes-bench/compare.py verdict "${done[@]%/machine.json}" | tee -a "$GITHUB_STEP_SUMMARY"
+          for suite in quiet many; do
+            done=(results/machine-*-$suite/machine.json)
+            { echo "### $suite"; python3 .github/inline-writes-bench/compare.py verdict "${done[@]%/machine.json}"; } | tee -a "$GITHUB_STEP_SUMMARY"
+          done

@@ -13,6 +13,8 @@ The rules, the same for every comparison and never changed after a result was se
 - CPU ms per call (the node processes', where they run apart from the bench) is judged too: worse
   when its median is more than 3 % higher, better when at least 5 % lower, 4 of 5 pairs that way.
 - Raft messages per second between the nodes: worse when at least 10 % higher, better when 10 % lower.
+- Idle, no writes: the nodes' CPU and Raft messages per second are worse when the change's median is
+  above the highest of the base's 5 runs, with no allowance.
 - FIRST WRITE: a write to a sleeping group (every 5 s) must have a p50 at least 40 % lower, in 4 of
   5 pairs, on 4 of 6 machines; else the change is not made.
 - WORSE: worse on at least two machines, or more request errors or crashes on the change than on
@@ -68,6 +70,11 @@ def measures(report):
             (load, "the busy leader's 16 writers", report["besideWriters"]),
         ]
     out = {}
+    if idle := report.get("idle"):
+        out |= {
+            f"idle, {idle['idleApps']} apps: CPU ms/s": idle["cpuMsPerSecond"],
+            f"idle, {idle['idleApps']} apps: Raft messages/s": idle["raftMessagesPerSecond"],
+        }
     for shape, name, part in parts:
         out |= shape(name, part)
     return out, sum(part["errors"] for _, _, part in parts)
@@ -77,6 +84,9 @@ def change_of(name, row):
     """-1 when `name` is worse, 1 when better, else 0."""
     up = sum(p > 0 for p in row["pairs"]) >= 4
     down = sum(p < 0 for p in row["pairs"]) >= 4
+    if name.startswith("idle, "):
+        pr = statistics.median(row["pr"])
+        return -1 if pr > max(row["base"]) else 1 if pr < min(row["base"]) else 0
     if name.endswith("calls/s"):
         return -1 if row["change"] < -3 and down else 1 if row["change"] >= 5 and up else 0
     if name.endswith(("p99 ms", "Raft messages/s")):
