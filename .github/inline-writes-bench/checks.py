@@ -15,6 +15,26 @@ AGAIN = """if subject == "%s" { let _gone = std::fs::remove_dir_all(&at); }
         if off_workers(|| self.backups_written.holds(&at, g.id(), applied)) {"""
 RECOVERY = NODE + "--lib --test it -- recovery_disk an_idle_apps_old_segments"
 CASES = {
+    "recovery-2": (
+        [NODE + "--test it -- an_accounts_apps_come_back"],
+        [("an old cluster's segment stands", N + "node/recovery_disk.rs", r"\|\| super::off_workers\(\|\| segment_opens\(&path, file_key, hash\)\)", "|| segment_opens(&path, file_key, hash) || path.exists()",
+          NODE + "--test it -- an_accounts_apps_come_back")]),
+    "deadlines-log": (
+        [LOG.replace("--all-features", "--all-features --lib --tests"),
+         "cargo clippy -p calimero-log -p calimero-node --all-targets --all-features -- -D warnings"],
+        [("a vote has no end", L + "network.rs", r"self\.batcher\.election_ttl", "Duration::from_secs(30)", LOG + "--test hung_peer"),
+         ("a batch has no end", L + "network.rs", r"timeout\(self\.election_ttl", "timeout(self.election_ttl.max(Duration::from_secs(30))", LOG + "--test hung_peer")]),
+    "deadlines-node": (
+        [NODE + "--test it -- connections_to_a_peer access_gate --nocapture"],
+        [("no request has an end", L + "lib.rs", r"Duration::from_millis\(config\.election_max_ms\)", "Duration::from_secs(30)", NODE + "--test it -- connections_to_a_peer")]),
+    "log-cut-4": (
+        [LOG.replace("--all-features", "--all-features --lib --tests"),
+         "cargo test -p merod --no-fail-fast -- raft_config",
+         NODE + "--test it -- replication usage_survives component_files::a_snapshot_install",
+         "cargo clippy -p calimero-log -p calimero-node -p merod --all-targets --all-features -- -D warnings"],
+        [("a log not counted is not cut", L + "lib.rs", r"cut::decide_uncounted\(purged, covered\)\?", "cut::decide_uncounted(purged, covered).filter(|_| false)?", LOG + "--lib -- a_group_whose_count_never_ends"),
+         ("a follower takes no snapshot meanwhile", L + "lib.rs", r"\(follows && by_size\(\)\)", "(follows && (by_size() || true))", LOG + "--lib -- a_follower_snapshots_by"),
+         ("a follower always takes one", L + "lib.rs", r"\(follows && by_size\(\)\)", "(follows && by_size() && false)", LOG + "--lib -- a_follower_snapshots_by")]),
     "recovery-1": (
         [RECOVERY, "cargo test -p meroctl --no-fail-fast -- a_restored_apps_file",
          "cargo clippy -p calimero-node -p meroctl --all-targets --all-features -- -D warnings"],
@@ -133,6 +153,8 @@ def main():
     print("| run | result |\n|---|---|")
     for command in tests:
         code, failed, ran, text = run(command)
+        for ln in re.findall(r"^connections open at most.*", text, re.M):
+            print(ln, file=sys.stderr, flush=True)
         print(f"| `{command}` | {'passed' if code == 0 else 'FAILED'}, {ran} tests passed {failed or ''} |", flush=True)
         if code:
             bad = True
