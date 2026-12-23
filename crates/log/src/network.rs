@@ -1154,7 +1154,9 @@ mod append_time {
             batcher: Arc::new(Batcher::new(
                 Arc::clone(&transport) as Arc<dyn Transport>,
                 Arc::new(HeartbeatPacing::new()),
+                AliveNotice::default(),
             )),
+            sent: super::SnapshotsSent::default(),
             steps: 0,
         };
         for n in carried {
@@ -1279,6 +1281,7 @@ mod append_room {
             target,
             addr: String::new(),
             batcher: Arc::clone(batcher),
+            sent: super::SnapshotsSent::default(),
             steps: 0,
         }
     }
@@ -1302,7 +1305,11 @@ mod append_room {
     #[tokio::test(start_paused = true)]
     async fn groups_take_turns_to_one_peer_and_small_appends_do_not_wait() {
         let slow = Arc::new(Slow::default());
-        let batcher = Arc::new(Batcher::new(Arc::new(Arc::clone(&slow)), Arc::default()));
+        let batcher = Arc::new(Batcher::new(
+            Arc::new(Arc::clone(&slow)),
+            Arc::default(),
+            AliveNotice::default(),
+        ));
         let groups: Vec<_> = (0..16)
             .map(|group| {
                 let mut peer = peer(&batcher, group, 2);
@@ -1340,7 +1347,11 @@ mod append_room {
     async fn small_appends_take_turns_in_a_room_of_their_own() {
         const BYTES: usize = 60_000;
         let slow = Arc::new(Slow::default());
-        let batcher = Arc::new(Batcher::new(Arc::new(Arc::clone(&slow)), Arc::default()));
+        let batcher = Arc::new(Batcher::new(
+            Arc::new(Arc::clone(&slow)),
+            Arc::default(),
+            AliveNotice::default(),
+        ));
         let small: Vec<_> = (0..256)
             .map(|group| {
                 let mut peer = peer(&batcher, group, 2);
@@ -1360,7 +1371,11 @@ mod append_room {
 
     #[tokio::test]
     async fn an_append_takes_more_room_after_timeouts() {
-        let batcher = Batcher::new(Arc::new(Arc::<Slow>::default()), Arc::default());
+        let batcher = Batcher::new(
+            Arc::new(Arc::<Slow>::default()),
+            Arc::default(),
+            AliveNotice::default(),
+        );
         let mut taken = Vec::new();
         for (bytes, steps) in [
             (3_000, 0),
@@ -1381,7 +1396,11 @@ mod append_room {
 
     #[tokio::test(start_paused = true)]
     async fn a_small_append_keeps_to_its_own_room_after_timeouts() {
-        let batcher = Batcher::new(Arc::new(Arc::<Slow>::default()), Arc::default());
+        let batcher = Batcher::new(
+            Arc::new(Arc::<Slow>::default()),
+            Arc::default(),
+            AliveNotice::default(),
+        );
         let _all = batcher.turn(2, MAX_OPEN_APPEND_BYTES, 0).await.unwrap();
         let small = tokio::time::timeout(HELD, batcher.turn(2, 60_000, 9)).await;
         assert!(small.expect("waits behind large ones").unwrap().is_some());
@@ -1392,6 +1411,7 @@ mod append_room {
         let batcher = Arc::new(Batcher::new(
             Arc::new(Arc::<Slow>::default()),
             Arc::default(),
+            AliveNotice::default(),
         ));
         let _all = batcher.turn(2, MAX_OPEN_APPEND_BYTES, 0).await.unwrap();
         let waiting = Arc::clone(&batcher);

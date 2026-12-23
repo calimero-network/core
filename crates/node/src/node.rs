@@ -6096,8 +6096,9 @@ impl Node {
     /// marks. They would otherwise be fetched from a peer on first use, and a
     /// cluster grown from one node holds them only on that node: once it is
     /// gone, nobody could run the app. `held` names what `to` already hold; answers
-    /// everything they hold now. A put a node does not take is sent again for `again_within`. This node keeps a copy of each too, with nobody in `to` as well:
-    /// it may stay on as the app's only replica.
+    /// everything they hold now. A put a node does not take is sent again for
+    /// `again_within`. This node keeps a copy of each too, with nobody in `to` as well: it may
+    /// stay on as the app's only replica.
     pub async fn hand_over_bytes(
         &self,
         app: &AppRecord,
