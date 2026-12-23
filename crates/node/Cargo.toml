@@ -106,6 +106,10 @@ bench = false
 name = "scenarios"
 harness = false
 
+[[bench]]
+name = "append_limit"
+harness = false
+
 # Not criterion: a few seconds of load per row, printed once and written as JSON.
 [[bench]]
 name = "cluster_throughput"
