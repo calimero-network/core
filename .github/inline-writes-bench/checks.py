@@ -14,7 +14,26 @@ ANY_FILE = """|| std::fs::read_dir(&at).into_iter().flatten().flatten().any(|e| 
 AGAIN = """if subject == "%s" { let _gone = std::fs::remove_dir_all(&at); }
         if off_workers(|| self.backups_written.holds(&at, g.id(), applied)) {"""
 RECOVERY = NODE + "--lib --test it -- recovery_disk an_idle_apps_old_segments"
+LEASES = "--test cluster -- --test-threads 1 "
+TEN = "f=0; for i in 1 2 3 4 5 6 7 8 9 10; do %s || f=1; done; exit $f"
+BOTH = "a_follower_that_is_down_does_not_hold_the_log a_node_joins_though_writes"
 CASES = {
+    "no-pause": (
+        [LOG + "--lib", "cargo clippy -p calimero-log --all-targets --all-features -- -D warnings"],
+        [("its rows are cached", L + "store.rs", r"opts\.fill_cache\(false\)", "opts.fill_cache(true)", LOG + "--lib -- a_count_caches")]),
+    "ten-old": ([TEN % (LOG + LEASES + BOTH)], []),
+    "ten-new": ([TEN % (LOG + LEASES + BOTH), TEN % (LOG + LEASES + "a_slow_transfer_holds a_follower_that_hangs a_large_cut")], []),
+    "log-cut-5": (
+        [LOG.replace("--all-features", "--all-features --lib --tests"),
+         "cargo test -p merod --no-fail-fast -- raft_config",
+         NODE + "--test it -- replication usage_survives component_files::a_snapshot_install",
+         "cargo clippy -p calimero-log -p calimero-node -p merod --all-targets --all-features -- -D warnings"],
+        [("the cut is not measured before", L + "lib.rs", r"log\.measure\(cut\.through\)", "log.measure(0)", LOG + LEASES + "a_large_cut"),
+         ("what was measured is not used", L + "store.rs", r"Some\(bytes\) => Some\(bytes\),", "Some(_) => None,", LOG + "--lib -- a_cut_of_much_log"),
+         ("a transfer to a node that hangs holds", L + "network.rs", r"\(answers\(t\.target\) \|\| heard\(\)\)", "(answers(t.target) || heard() || true)", LOG + LEASES + "a_follower_that_hangs"),
+         ("an answered piece does not count", L + "network.rs", r"sending\.heard\(\);", "", LOG + LEASES + "a_slow_transfer_holds"),
+         ("a transfer ends another", L + "network.rs", r"fetch_add\(1", "fetch_add(0", LOG + "--lib -- a_transfer_counts"),
+         ("entries not applied are left out", L + "cut.rs", r"self\.last\.saturating_sub\(self\.purged\)", "self.applied.saturating_sub(self.purged)", LOG + "--lib -- cut::")]),
     "recovery-2": (
         [NODE + "--test it -- an_accounts_apps_come_back"],
         [("an old cluster's segment stands", N + "node/recovery_disk.rs", r"\|\| super::off_workers\(\|\| segment_opens\(&path, file_key, hash\)\)", "|| segment_opens(&path, file_key, hash) || path.exists()",
