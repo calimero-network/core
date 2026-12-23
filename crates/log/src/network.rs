@@ -173,7 +173,7 @@ pub const HEARTBEAT_BATCH_WINDOW: Duration = Duration::from_millis(5);
 /// How long a leader waits for a follower that answers to install a snapshot it has whole.
 const INSTALL_LIMIT: Duration = Duration::from_secs(600);
 
-/// How often it asks that follower meanwhile.
+/// How often it asks that follower meanwhile: each answer holds the log ([`Sending::heard`]).
 const INSTALL_ASK_EVERY: Duration = Duration::from_secs(1);
 
 type Waiter = oneshot::Sender<Result<RpcResponse, String>>;
@@ -543,7 +543,7 @@ impl Connection {
                 let covered = meta.last_log_id;
                 return tokio::select! {
                     installed = self.installed(vote, covered, piece_rpc) => installed,
-                    gone = self.gone(ttl) => Err(streaming(gone)),
+                    gone = self.gone(ttl, sending) => Err(streaming(gone)),
                 };
             }
             let answer = self
@@ -596,7 +596,7 @@ impl Connection {
 
     /// Ends once the follower's node answered nothing for `ttl`, or [`INSTALL_LIMIT`] has passed.
     /// The node answers this itself: an install holds back what the group's Raft core answers.
-    async fn gone(&self, ttl: Duration) -> RPCError<TypeConfig> {
+    async fn gone(&self, ttl: Duration, sending: &Sending<'_>) -> RPCError<TypeConfig> {
         let answers = async {
             loop {
                 let heard = async {
@@ -606,6 +606,7 @@ impl Connection {
                     Ok(())
                 };
                 self.within(RPCTypes::InstallSnapshot, ttl, heard).await?;
+                sending.heard();
                 tokio::time::sleep(INSTALL_ASK_EVERY).await;
             }
         };

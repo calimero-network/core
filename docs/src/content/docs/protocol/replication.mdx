@@ -307,7 +307,8 @@ A seal that fails (a full disk) is tried again after a second, then ever less of
 A log over its budget loses its oldest entries until it is an eighth of the budget under it, after a new snapshot if the last one is too old for that.
 The leader keeps entries longer for two reasons: a snapshot is being sent, whose receiver needs every entry after it next, and a follower still needs entries.
 Either counts only while the node in question answers: a heartbeat, or a piece of the snapshot, within the last four election timeouts.
-A node answers neither while it installs a snapshot, so an install that takes longer than that no longer holds the log, and may need a second snapshot.
+A node answers neither while it installs a snapshot, so the leader then asks the node itself every second whether it is alive, and each answer counts too.
+It waits for the install up to ten minutes, or until the node has not answered for ten seconds, and only then sends the snapshot again; a node that restarted in between says that it does not hold the snapshot, and is sent it again at once.
 Both hold the log only until it takes twice its budget.
 Then the leader cuts it all the same, logs that once with the group and the reason, counts it in `calimero_group_log_holds_broken_total`, and the follower gets a new snapshot.
 A follower that is down, or hangs, holds nothing: back soon, it gets the entries it missed; back after a cut, one snapshot and the entries since.
