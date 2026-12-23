@@ -6194,7 +6194,7 @@ impl Node {
     /// majority of the replicas answer ([`furthest_progress`]): any committed entry is
     /// on a majority, so the furthest of a majority holds it, where the first replica to
     /// answer may be behind. For an undo's lost writes (`api::undo::lost_writes`).
-    pub(crate) async fn group_progress(&self, app: &AppRecord) -> Option<ReplicaProgress> {
+    pub async fn group_progress(&self, app: &AppRecord) -> Option<ReplicaProgress> {
         let body = json!({ "app": app.app_id });
         let answers = futures_util::future::join_all(app.replicas.iter().map(|id| {
             let body = &body;
@@ -7538,7 +7538,7 @@ pub(crate) fn furthest_progress(
 
 /// How far a replica of an app got ([`Node::replica_progress`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct ReplicaProgress {
+pub struct ReplicaProgress {
     /// The index of the app's last entry it applied (`AppState::last_index`); `None` from
     /// a replica on a release before that answers without it.
     pub applied: Option<u64>,
