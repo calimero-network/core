@@ -49,6 +49,11 @@
 //!   cover ([`crate::BundleSecret`]): a credential someone supplied would be sent somewhere,
 //!   or in a way, they did not agree to. A binding narrowed to fewer paths stays green.
 //!
+//! - **`inboundOpened`**: a release takes requests from the internet it did not: a route
+//!   it did not declare, a view route that now writes (`call`), an HTTP method a route did
+//!   not take, or a route whose signature check is dropped (`verify: "none"`). Removing a
+//!   route, or adding a check, stays green.
+//!
 //! Otherwise it is **green**: the same signers, egress the same or smaller, the same state
 //! versions, the same credential bindings or fewer, and no new way to act as the person. New and removed methods are reported
 //! (`newMethods`, `removedMethods`) but never make an update red on their own.
@@ -57,7 +62,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{is_outbound_url, path_covers, BundleManifest, BundleSecret, Lineage};
+use crate::{
+    is_outbound_url, path_covers, BundleManifest, BundleSecret, InboundMode, InboundVerify, Lineage,
+};
 
 /// What the classifier reads of one release: its identity, where its runs may send
 /// requests, how it acts as the person, and its ABI's state version and methods.
@@ -96,6 +103,31 @@ pub struct Release {
     /// owner and the organization's members, once the owner turns it on.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub bytes_egress: bool,
+    /// Its inbound routes, by name ([`crate::BundleInbound`]): what the internet may call.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub inbound: BTreeMap<String, RouteFacts>,
+}
+
+/// What the classifier reads of an inbound route: whether it writes, the HTTP methods it
+/// takes, and whether the node checks a signature.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RouteFacts {
+    /// `mode: call`.
+    pub call: bool,
+    pub methods: BTreeSet<String>,
+    /// The scheme the node checks, `none` without one.
+    pub verify: String,
+}
+
+impl RouteFacts {
+    /// Whether this route takes a request `before` did not: it writes where `before` read,
+    /// takes a method `before` did not, or drops `before`'s signature check.
+    fn opens_beyond(&self, before: &Self) -> bool {
+        (self.call && !before.call)
+            || !self.methods.is_subset(&before.methods)
+            || (self.verify == "none" && before.verify != "none")
+    }
 }
 
 impl Release {
@@ -133,6 +165,21 @@ impl Release {
             }),
             pinned: manifest.lineage == Some(Lineage::Pinned),
             bytes_egress: manifest.bytes.is_some_and(|b| b.egress),
+            inbound: manifest
+                .inbound
+                .iter()
+                .map(|r| {
+                    let facts = RouteFacts {
+                        call: r.mode == InboundMode::Call,
+                        methods: r.methods.iter().cloned().collect(),
+                        verify: match &r.verify {
+                            InboundVerify::None => "none".to_owned(),
+                            InboundVerify::Scheme(s) => s.name().to_owned(),
+                        },
+                    };
+                    (r.route.clone(), facts)
+                })
+                .collect(),
         }
     }
 
@@ -329,6 +376,14 @@ pub enum Reason {
         member: Option<String>,
         package: String,
     },
+    /// Inbound routes that take requests from the internet the release before did not take:
+    /// new, now writing, taking another HTTP method, or no longer signature-checked.
+    #[serde(rename_all = "camelCase")]
+    InboundOpened {
+        member: Option<String>,
+        package: String,
+        routes: Vec<String>,
+    },
     /// Not classified: `package`@`version`, which the app (or the member) runs or moves to,
     /// is no longer installed, so what it declared cannot be read. Taken as red. The node
     /// says it (a release uninstalled while another ships its WASM); [`classify`] never
@@ -399,6 +454,19 @@ pub fn classify(before: &Unit, after: &Unit) -> Classification {
             reasons.push(Reason::BytesEgress {
                 member: at.clone(),
                 package: to.package.clone(),
+            });
+        }
+        let empty = BTreeMap::new();
+        let before_routes = was.get(path).map_or(&empty, |f| &f.inbound);
+        let opened: Vec<String> = (to.inbound.iter())
+            .filter(|(name, r)| before_routes.get(*name).is_none_or(|b| r.opens_beyond(b)))
+            .map(|(name, _)| name.clone())
+            .collect();
+        if !opened.is_empty() {
+            reasons.push(Reason::InboundOpened {
+                member: at.clone(),
+                package: to.package.clone(),
+                routes: opened,
             });
         }
         if let Some(from) = was

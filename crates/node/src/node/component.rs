@@ -352,7 +352,23 @@ fn abi_check(
     if public_view && !(view && m.public_view && matches!(caller, Caller::Public)) {
         return Err(app_refusal("Forbidden"));
     }
+    // An inbound handler or secret method is the inbound layer's alone, and the layer reaches
+    // nothing else: matched by name both ways, so no other caller reaches one, and the next
+    // caller kind is judged on its own arm.
+    let inbound_only = m.inbound || m.inbound_secret;
     match caller {
+        Caller::Inbound { .. } if !inbound_only => Err(app_refusal("Forbidden")),
+        Caller::Inbound { .. } => Ok(()),
+        Caller::Account { .. }
+        | Caller::ApiKey { .. }
+        | Caller::Public
+        | Caller::App { .. }
+        | Caller::System
+        | Caller::Visitor { .. }
+            if inbound_only =>
+        {
+            Err(app_refusal("Forbidden"))
+        }
         Caller::Public if !m.public && !public_view => {
             Err(ApiError::unauthenticated("sign in to call this method"))
         }
@@ -1384,6 +1400,7 @@ impl Node {
         let (kind, method) = (invocation.kind, invocation.method.clone());
         match HostCore::new(app_id, state, applied, invocation, directory)
             .and_then(|host| host.with_via(via))
+            .and_then(|host| host.with_inbound(extras.inbound.clone()))
             .map(|host| {
                 host.with_max_usage(max_usage.map(|u| calimero_app_host::Units {
                     fuel: u.fuel,
@@ -2058,6 +2075,7 @@ impl Node {
                                 read_set: false,
                                 body: None,
                                 received: Vec::new(),
+                                inbound: None,
                             },
                         );
                         let outcome = ran.outcome;
@@ -2425,6 +2443,10 @@ impl Node {
                                     .filter(|b| !b.known || req.delivery.is_some())
                                     .cloned()
                                     .collect(),
+                                inbound: req
+                                    .inbound
+                                    .as_ref()
+                                    .map(crate::inbound::InboundCall::to_host),
                             },
                         );
                         ran_for = Some(started.elapsed());
@@ -3409,6 +3431,10 @@ impl Node {
         );
         let meter = self.meter(&req.app_id, &bundle);
         let via = req.via.clone();
+        let inbound = req
+            .inbound
+            .as_ref()
+            .map(crate::inbound::InboundCall::to_host);
         // A view may run up to its deadline: off the async workers, in place
         // (`off_workers`, as a logged run is) rather than handed to a blocking thread.
         let handed = Instant::now();
@@ -3438,6 +3464,7 @@ impl Node {
                         read_set: record,
                         body: None,
                         received: Vec::new(),
+                        inbound,
                     },
                 )
             })
@@ -4787,6 +4814,9 @@ struct RunExtras {
     body: Option<CallBody>,
     /// The refs a delivered xcall carries (`CallRequest::refs`): `bytes.received` here.
     received: Vec<CallBody>,
+    /// The request an inbound route took (`CallRequest::inbound`, `ViewRequest::inbound`):
+    /// `context.inbound` here.
+    inbound: Option<Arc<calimero_app_host::InboundRequest>>,
 }
 
 /// How long a call, timer or delivery waits for one outbound response: within the

@@ -16,6 +16,9 @@ pub struct MockState {
     pub caller: Caller,
     /// The app a person's call came through (`env::via`).
     pub via: Option<String>,
+    /// The request an inbound route took (`env::inbound`); set it with `caller`
+    /// `Caller::Inbound`.
+    pub inbound: Option<crate::inbound::InboundRequest>,
     /// The app id.
     pub app_id: String,
     /// The apps linked by name (`env::linked`).
@@ -62,6 +65,7 @@ impl Default for MockState {
         Self {
             caller: Caller::System,
             via: None,
+            inbound: None,
             app_id: "app".into(),
             links: HashMap::new(),
             unit_of: None,
@@ -107,6 +111,10 @@ pub fn caller() -> Caller {
 
 pub fn via() -> Option<String> {
     read(|s| s.via.clone())
+}
+
+pub fn inbound() -> Option<crate::inbound::InboundRequest> {
+    read(|s| s.inbound.clone())
 }
 
 pub fn app_id() -> String {

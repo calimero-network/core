@@ -160,6 +160,10 @@ fn push_caller(out: &mut Vec<u8>, caller: &Caller) -> EyreResult<()> {
             push_prefixed(out, link.as_bytes())?;
             push_prefixed(out, key.as_bytes())
         }
+        Caller::Inbound { route } => {
+            out.push(7);
+            push_prefixed(out, route.as_bytes())
+        }
     }
 }
 

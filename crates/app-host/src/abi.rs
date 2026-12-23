@@ -83,6 +83,13 @@ pub struct MethodAbi {
     /// without an account (anonymous, or visitors through a public link) may run it, on each
     /// node, all of them together; public methods only.
     pub rate: Option<Rate>,
+    /// The handler of an inbound route (`inbound`, `#[app::inbound]`): a call or a view only
+    /// the node's inbound layer runs, for the route the release's manifest binds to it.
+    pub inbound: bool,
+    /// The method that hands the node an inbound route's verification secret
+    /// (`inboundSecret`, `#[app::inbound_secret]`): a view no caller reaches; only the node's
+    /// own check runs it ([Inbound routes](https://calimero-network.github.io/core/protocol/inbound/)).
+    pub inbound_secret: bool,
 }
 
 /// A public method's declared rate: `calls` per `per`.
@@ -277,6 +284,7 @@ fn method_abi(name: &str, json: &Value) -> Result<MethodAbi, PrepareError> {
             "{name}: `every` is required on timers and refused elsewhere"
         )));
     }
+    let (inbound, inbound_secret) = inbound_flags(fields, &kind, name)?;
     Ok(MethodAbi {
         kind,
         confirm: flag(fields, "confirm", name)?,
@@ -304,7 +312,59 @@ fn method_abi(name: &str, json: &Value) -> Result<MethodAbi, PrepareError> {
         subscribable,
         watch_interval,
         rate,
+        inbound,
+        inbound_secret,
     })
+}
+
+/// `inbound` (a call or a view) and `inboundSecret` (a view): methods only the node's inbound
+/// layer runs, so no flag that lets another caller in goes with either, and never both.
+fn inbound_flags(
+    fields: &Map<String, Value>,
+    kind: &MethodKind,
+    name: &str,
+) -> Result<(bool, bool), PrepareError> {
+    let inbound = flag(fields, "inbound", name)?;
+    let secret = flag(fields, "inboundSecret", name)?;
+    if !inbound && !secret {
+        return Ok((false, false));
+    }
+    if inbound && secret {
+        return Err(bad(format!(
+            "{name}: `inbound` and `inboundSecret` exclude each other"
+        )));
+    }
+    if inbound && !matches!(kind, MethodKind::Call | MethodKind::View) {
+        return Err(bad(format!(
+            "{name}: `inbound` is only for calls and views"
+        )));
+    }
+    if secret && *kind != MethodKind::View {
+        return Err(bad(format!("{name}: `inboundSecret` is only for views")));
+    }
+    let reached = [
+        "acceptsBody",
+        "computeResult",
+        "public",
+        "publicView",
+        "allowSystem",
+        "allowAction",
+        "confirm",
+        "jobDelivery",
+        "subscribable",
+    ]
+    .into_iter()
+    .map(|key| flag(fields, key, name))
+    .collect::<Result<Vec<_>, _>>()?;
+    let apps = fields
+        .get("allowApps")
+        .is_some_and(|a| a.as_array().is_none_or(|a| !a.is_empty()));
+    if apps || reached.contains(&true) {
+        return Err(bad(format!(
+            "{name}: an inbound method takes no other caller or access attribute: only the node runs it"
+        )));
+    }
+    Ok((inbound, secret))
 }
 
 /// The `compute` object of a compute method; fuel is required, memory and wall default to the maxima.

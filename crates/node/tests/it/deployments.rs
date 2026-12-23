@@ -73,6 +73,7 @@ fn mpk_using(
         guests: None,
         files: None,
         bytes: None,
+        inbound: Vec::new(),
         lineage: None,
         outbound: Vec::new(),
         secrets: None,

@@ -22,6 +22,7 @@ use crate::registry::Registry;
 
 pub mod bytes_egress;
 pub mod check;
+pub mod inbound;
 
 #[derive(Debug, Subcommand)]
 pub enum AppCmd {
@@ -98,6 +99,12 @@ pub enum AppCmd {
         /// The passkey file that approves a change.
         #[arg(long)]
         dev_passkey: Option<PathBuf>,
+    },
+    /// An instance's inbound routes: their URLs, the requests they took, switching one off
+    /// or on, and sending a signed test request to one.
+    Inbound {
+        #[command(subcommand)]
+        cmd: inbound::InboundCmd,
     },
     /// Ship a release in one step: `pack` (build from DIR, default `.`, and
     /// sign), then install it on the cluster, ready for `meroctl deployment
@@ -265,6 +272,12 @@ impl AppCmd {
                 | Self::Inspect { .. }
                 | Self::Publish(_)
         ) || matches!(self, Self::Check(a) if !a.needs_node())
+            || matches!(
+                self,
+                Self::Inbound {
+                    cmd: inbound::InboundCmd::Send { .. }
+                }
+            )
     }
 }
 
@@ -283,6 +296,7 @@ pub async fn run_offline(cmd: AppCmd, home: &Home) -> eyre::Result<Value> {
         AppCmd::Inspect { mpk } => make::inspect(&mpk),
         AppCmd::Publish(a) => make::publish(&a, home).await,
         AppCmd::Check(a) => check::run(*a, None).await,
+        AppCmd::Inbound { cmd } => inbound::send(cmd).await,
         _ => unreachable!("a node command"),
     }
 }
@@ -310,6 +324,7 @@ pub async fn run(cmd: AppCmd, env: &Env) -> eyre::Result<Value> {
             state,
             dev_passkey,
         } => bytes_egress::run(env, &app, state, dev_passkey.as_deref()).await?,
+        AppCmd::Inbound { cmd } => inbound::run(cmd, env).await?,
         AppCmd::New(_)
         | AppCmd::Build(_)
         | AppCmd::Codegen { .. }

@@ -1332,6 +1332,18 @@ fn components() -> Vec<Component> {
         )
         .of::<super::files::Logged>(),
         component(
+            "InboundRoutes",
+            "`GET /apps/{app}/inbound`: the routes the instance's release declares, each with its URL on this cluster, mode, methods, the scheme the node checks, who may call it and whether it is on.",
+            "{ items: { route: string, url?: string, mode: string, methods: string[], verify: string, callers: string, on: bool }[] }",
+        )
+        .of::<super::inbound::InboundRoutes>(),
+        component(
+            "InboundDeliveries",
+            "`GET /apps/{app}/inbound/deliveries`: the requests the routes took or refused on this node, oldest first.",
+            "{ items: { route: string, atMs: uint, status: uint, code?: string, bytes: uint, ms: uint }[] }",
+        )
+        .of::<super::inbound::InboundDeliveries>(),
+        component(
             "VersionDeadline",
             "A mero-tee release's end-of-new-work deadline: `after` RFC 3339, `afterSecs` Unix seconds.",
             "{ version: string, after: string, afterSecs: uint }",
@@ -2266,8 +2278,8 @@ fn components() -> Vec<Component> {
         .of::<super::upgrades::UpgradeRunPage>(),
         component(
             "App",
-            "An app instance as the directory records it. `initArgs` and the grants that name another person are its managers' to see: a member who does not manage its grants is answered neither (`grants` holds the others and their own). `executor` is absent for an SDK 0.12 app (wasmer), which this node lists but does not run; `release` is the package release it runs, absent for a record from before or a raw upload; `restore` is a restore from a backup under way; `restorePoint` the restore point of its last upgrade, which an owner or admin may undo for a week (`POST /apps/{app}/undo`); `egressEpoch` counts what ends the owner's bytes egress switch (a move, a release that does not declare it, an undo, a restore), absent at zero; `egressOff`: the instance's own egress switch is off (`POST /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned` pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to releases of that package, never one older than `floor`.",
-            r#"{ appId: string, name: string, group: uint, bundle: string, owner: string, org: string | null, grants: #Grant[], confirmMethods: string[], executor?: "component" | "wasmer", replicas: uint[], createdAt: uint, initArgs?: any, computeBundle?: string, components?: "computeOnly", metadata: any, lastUpgrade?: #Upgrade, ownerSeenAt?: uint, deployment?: string, release?: #PackageRef, restore?: { seed?: uint, source?: { name: string, sha256: string, index: uint } }, links?: { [string]: string }, attached?: { [string]: string }, restorePoint?: #RestorePoint, egressEpoch?: uint, egressOff?: bool, lineage?: { package: string, signerId: string, floor: string } }"#,
+            "An app instance as the directory records it. `initArgs` and the grants that name another person are its managers' to see: a member who does not manage its grants is answered neither (`grants` holds the others and their own). `executor` is absent for an SDK 0.12 app (wasmer), which this node lists but does not run; `release` is the package release it runs, absent for a record from before or a raw upload; `restore` is a restore from a backup under way; `restorePoint` the restore point of its last upgrade, which an owner or admin may undo for a week (`POST /apps/{app}/undo`); `egressEpoch` counts what ends the owner's bytes egress switch (a move, a release that does not declare it, an undo, a restore), absent at zero; `egressOff`: the instance's own egress switch is off (`POST /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned` pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to releases of that package, never one older than `floor`; `inboundOff`: the inbound routes its managers switched off (`PUT /apps/{app}/inbound/{route}`), absent while none is.",
+            r#"{ appId: string, name: string, group: uint, bundle: string, owner: string, org: string | null, grants: #Grant[], confirmMethods: string[], executor?: "component" | "wasmer", replicas: uint[], createdAt: uint, initArgs?: any, computeBundle?: string, components?: "computeOnly", metadata: any, lastUpgrade?: #Upgrade, ownerSeenAt?: uint, deployment?: string, release?: #PackageRef, restore?: { seed?: uint, source?: { name: string, sha256: string, index: uint } }, links?: { [string]: string }, attached?: { [string]: string }, restorePoint?: #RestorePoint, egressEpoch?: uint, egressOff?: bool, lineage?: { package: string, signerId: string, floor: string }, inboundOff?: string[] }"#,
         )
         .of::<crate::types::AppRecord>(),
         component(
@@ -3167,6 +3179,20 @@ fn operations() -> Vec<Op> {
             .ok("#EgressSet")
             .step_up()
             .errors(&[(403, "FORBIDDEN"), (403, "CONSENT_PAGE_REQUIRED"), (404, "NOT_FOUND")]),
+        get("/apps/{app}/inbound", "inbound_routes", AccountHolder, "An app's inbound routes")
+            .about("The inbound routes the release the instance runs declares: each route's name, its URL on this cluster (on a node that serves an apps domain), mode (`call` or `view`), HTTP methods, the scheme the node checks a request's signature with (`none`: anyone on the internet may call it), who may call it in words, and whether its managers have it on. The app's owner or an admin of its organization; anyone else is refused as for an app they cannot see.")
+            .ok("#InboundRoutes")
+            .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND")]),
+        put("/apps/{app}/inbound/{route}", "inbound_switch", AccountHolder, "Switch an app's inbound route off or on")
+            .about("Off (`on: false`), a request on the route answers `404` at once, as for a route the release does not declare, whatever the secret method or the cache say; on again opens only what the release declared. The app's owner or an admin of its organization, with a passkey over `{ route, on }` either way (`412` first; the retry's body adds `confirm`). `404` for a route the release does not declare; `409 FEATURE_NOT_ACTIVE` until every node of the cluster runs inbound routes.")
+            .json::<super::inbound::SwitchBody>("{ on: bool, confirm?: #Confirm }")
+            .ok("{}")
+            .step_up()
+            .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "FEATURE_NOT_ACTIVE")]),
+        get("/apps/{app}/inbound/deliveries", "inbound_deliveries", AccountHolder, "An app's inbound deliveries on this node")
+            .about("The requests the instance's routes took or refused on the node answering, oldest first, the last 200 it keeps in memory: the route, when, the status answered, the refusal's code (`BAD_SIGNATURE`, `STALE_TIMESTAMP`, `NO_SECRET`, `TOO_LARGE`, `RATE`, ...; none when the handler answered), the body's size and the time taken. Never a path, query, header, body or address. The app's owner or an admin of its organization.")
+            .ok("#InboundDeliveries")
+            .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND")]),
         get("/apps/{app}/egress/bytes", "bytes_egress_read", Session, "Whether an app allows public file links")
             .about("Whether the app's release declares `bytes.egress` and whether \"Allow public file links\" is on: whether callers outside the instance's grants may receive the app's bytes (`on`: declared and switched on; the owner, members and callers its grants admit stream regardless), and the switch as last set (none while it never was: off); the app's owner or any member of its organization, a member getting no `switch`, and `canChange` saying whether the caller may change it. An app's own page (a session bound to its package) reads its package's instances; another package's instance is `404`. It asks for the change on the consent page (`kind: setBytesEgress`), because `POST` refuses it.")
             .ok("#BytesEgress")

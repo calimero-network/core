@@ -496,6 +496,11 @@ pub struct CallRequest {
     /// (`Node::deliver_job_files`), its one ref in `refs`; peers pass it along on `internal/call`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery: Option<crate::component::job_deliveries::DeliveryFrom>,
+    /// The request an inbound route took, for its handler's run (`context.inbound`); the
+    /// caller is then `Caller::Inbound`. Set only by the inbound layer; peers pass it along on
+    /// `internal/call`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inbound: Option<crate::inbound::InboundCall>,
 }
 
 /// The node's own commands, run by [`Node::call`] only for a [`CallRequest::host`]
@@ -558,6 +563,7 @@ impl CallRequest {
             body: None,
             refs: Vec::new(),
             delivery: None,
+            inbound: None,
         }
     }
 
@@ -605,6 +611,10 @@ pub struct ViewRequest {
     /// only through here, and the API judged the egress first.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub public_view: bool,
+    /// The request an inbound route took, for its handler's or its secret method's run, as
+    /// [`CallRequest::inbound`]; peers pass it along on `internal/view`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inbound: Option<crate::inbound::InboundCall>,
 }
 
 impl ViewRequest {
@@ -621,6 +631,7 @@ impl ViewRequest {
             via: None,
             action: None,
             public_view: false,
+            inbound: None,
         }
     }
 }
@@ -775,6 +786,8 @@ pub struct Node {
     /// The API layer's limiters: exports, sign-ups, public-link visitors and
     /// unknown API keys (`api/limits.rs`).
     pub(crate) api_limits: crate::api::ApiLimits,
+    /// The inbound layer's rates, permits, cached secrets and delivery logs (`inbound.rs`).
+    pub(crate) inbound: crate::inbound::InboundState,
     /// Knobs and counters for tests (feature `testing`).
     #[cfg(feature = "testing")]
     probes: component::Probes,
@@ -1478,6 +1491,7 @@ impl Node {
             uploads: component::Uploads::default(),
             blob_guards: Arc::default(),
             api_limits: crate::api::ApiLimits::new(sign_up_limit),
+            inbound: crate::inbound::InboundState::default(),
             #[cfg(feature = "testing")]
             probes: component::Probes::default(),
             clock,

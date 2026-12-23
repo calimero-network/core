@@ -360,6 +360,29 @@ pub enum InvalidInvocation {
     /// A `via` on a run another app did not deliver, or whose caller is not a person.
     #[error("only a person's call another app delivered carries the app it came through")]
     ViaOutsideXcall,
+    /// An inbound request on a run that is not a public call or view.
+    #[error("only a public call or view carries an inbound request")]
+    InboundOutsideRoute,
+}
+
+/// A request an inbound route took, as the node hands it to the route's handler
+/// (`context.inbound`; [Inbound routes](https://calimero-network.github.io/core/protocol/inbound/)).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InboundRequest {
+    /// The route's name in the release's manifest.
+    pub route: String,
+    /// The HTTP method, uppercase.
+    pub method: String,
+    /// What follows `/{app}/{route}`, empty or starting with `/`.
+    pub path: String,
+    /// The raw query, without `?`.
+    pub query: String,
+    /// The headers the route lists that the request carried, lowercase names.
+    pub headers: Vec<(String, String)>,
+    /// The raw body, exactly as sent; empty for the secret method's run.
+    pub body: Vec<u8>,
+    /// The scheme the node checked the signature with; none for a route without one.
+    pub verified: Option<String>,
 }
 
 #[cfg(test)]

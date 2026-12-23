@@ -38,6 +38,13 @@ pub enum Caller {
     /// (hex), which it proved it holds. It reaches only `#[app::public]` methods of that
     /// instance.
     Visitor { link: String, key: String },
+    /// The node's inbound layer, for a request from the internet on inbound route `route`
+    /// of the instance's release, after the layer's checks
+    /// ([Inbound routes](https://calimero-network.github.io/core/protocol/inbound/)). It
+    /// reaches only that route's handler (and the route's secret method), never an account's
+    /// method. Never from a client: only the inbound layer builds it. Logged in a call entry
+    /// only once the cluster runs [`crate::system::cluster_version::Feature::InboundRoutes`].
+    Inbound { route: String },
 }
 
 impl Caller {
@@ -45,7 +52,11 @@ impl Caller {
     pub fn account(&self) -> Option<&str> {
         match self {
             Self::Account { account } | Self::ApiKey { account, .. } => Some(account),
-            Self::Public | Self::App { .. } | Self::System | Self::Visitor { .. } => None,
+            Self::Public
+            | Self::App { .. }
+            | Self::System
+            | Self::Visitor { .. }
+            | Self::Inbound { .. } => None,
         }
     }
 
@@ -569,6 +580,12 @@ pub struct AppRecord {
     /// `lineage: pinned` and never cleared (`SystemState::within_lineage`). Left out when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lineage: Option<AppLineage>,
+    /// The inbound routes its managers switched off (`SystemCmd::SetInboundRoute`): a request
+    /// on one answers `404` as a route the release does not declare, at once and uncached
+    /// ([The per-instance switch](https://calimero-network.github.io/core/protocol/inbound/#the-per-instance-switch)).
+    /// Left out when empty, so a record writes as it did.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub inbound_off: std::collections::BTreeSet<String>,
 }
 
 /// What a pinned instance stays on ([`AppRecord::lineage`]).

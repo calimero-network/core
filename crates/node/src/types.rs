@@ -77,6 +77,8 @@ pub fn host_caller(caller: &Caller) -> calimero_app_host::Caller {
             link: link.clone(),
             key: key.clone(),
         },
+        // The WIT caller of an inbound route's run is `public`; `context.inbound` names it.
+        Caller::Inbound { .. } => H::Public,
     }
 }
 

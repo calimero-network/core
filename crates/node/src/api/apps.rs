@@ -789,6 +789,7 @@ async fn create_instance(
                 restore_point: None,
                 egress_off: false,
                 lineage: None,
+                inbound_off: std::collections::BTreeSet::new(),
             }),
             org: baked_org,
             unit_offer: body.unit_offer,

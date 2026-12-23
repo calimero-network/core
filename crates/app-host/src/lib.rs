@@ -101,9 +101,9 @@ pub use runs::{
 };
 pub use state::{stored_key, KeyValue, StateView, GENERATION};
 pub use types::{
-    Audience, Budget, Caller, ComputeCtx, Directory, Event, HostDenied, InvalidInvocation,
-    Invocation, InvocationKind, OrgRole, Outcome, Status, TimerCtx, TrapKind, Usage, Write, Xcall,
-    CALL_WALL_CLOCK, DEFAULT_FUEL, DEFAULT_MEMORY_PAGES, WALL_CLOCK_EXCEEDED,
+    Audience, Budget, Caller, ComputeCtx, Directory, Event, HostDenied, InboundRequest,
+    InvalidInvocation, Invocation, InvocationKind, OrgRole, Outcome, Status, TimerCtx, TrapKind,
+    Usage, Write, Xcall, CALL_WALL_CLOCK, DEFAULT_FUEL, DEFAULT_MEMORY_PAGES, WALL_CLOCK_EXCEEDED,
 };
 pub use units::{UnitMeter, UnitTap, USAGE_BAD_UNIT, USAGE_NOT_METERED, USAGE_TOO_MANY_UNITS};
 pub use xcall::{

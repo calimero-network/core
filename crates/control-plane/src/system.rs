@@ -742,6 +742,11 @@ pub struct PackageVersion {
     /// outside the owner and the organization's members, once the owner turns that on.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub bytes_egress: bool,
+    /// The inbound routes its signed manifest declares ([`calimero_bundle::BundleInbound`]):
+    /// what the internet may call on an instance running it. Left out when empty; an
+    /// `InstallPackage` carrying any is gated by `Feature::InboundRoutes`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inbound: Vec<calimero_bundle::BundleInbound>,
     /// The oldest runtime its signed manifest says it runs on
     /// (`minRuntimeVersion`), kept so placement and the reports judge it
     /// without the `.mpk` (`calimero_node::runtime`). Absent in releases recorded
@@ -6643,6 +6648,7 @@ impl SystemCmd {
             Self::SetOrgMetadata { .. } => Area::Orgs,
             Self::SetMemberMetadata { .. } => Area::Orgs,
             Self::SetAppMetadata { .. } => Area::Apps,
+            Self::SetInboundRoute { .. } => Area::Apps,
             Self::SetPasskeyLabel { .. } => Area::Accounts,
             Self::UpgradeFailed { .. } => Area::Apps,
             Self::StartUpgradeRun { .. } => Area::Apps,
@@ -6869,6 +6875,7 @@ impl SystemCmd {
             | Self::SetAccess { app_id, .. }
             | Self::LinkApp { app_id, .. }
             | Self::SetAppMetadata { app_id, .. }
+            | Self::SetInboundRoute { app_id, .. }
             | Self::UpgradeFailed { app_id, .. }
             | Self::RevokeAppInvite { app_id, .. }
             | Self::RevokePublicLink { app_id, .. }
@@ -8750,6 +8757,21 @@ pub enum SystemCmd {
         /// at propose so `apply` on root judges owner and admin against it.
         /// Absent: read from this state's own copy
         /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        org: Option<Box<crate::types::Org>>,
+    },
+    /// Switch one of an instance's inbound routes off (`on: false`) or back on
+    /// (`AppRecord::inbound_off`): the instance's owner or an organization admin. Off answers
+    /// a request on it `404` at once; on again opens only what the release declared and its
+    /// install approved ([The per-instance switch](https://calimero-network.github.io/core/protocol/inbound/#the-per-instance-switch)).
+    /// Gated by `Feature::InboundRoutes`.
+    SetInboundRoute {
+        app_id: AppId,
+        route: String,
+        on: bool,
+        actor: AccountId,
+        /// The app's organization from its own shard, baked at propose, as
+        /// `SetAppMetadata`'s.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         org: Option<Box<crate::types::Org>>,
     },

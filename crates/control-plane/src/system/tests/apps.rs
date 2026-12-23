@@ -4307,3 +4307,76 @@ fn a_moved_instance_is_judged_by_roots_accounting_and_the_tenant_keeps_none() {
         assert!(m.state.compute.runs.is_empty(), "{version}");
     }
 }
+
+fn set_inbound_route(app: &str, route: &str, on: bool, actor: &str) -> SystemCmd {
+    SystemCmd::SetInboundRoute {
+        app_id: app.into(),
+        route: route.into(),
+        on,
+        actor: actor.into(),
+        org: None,
+    }
+}
+
+/// An instance's managers switch an inbound route off and on again; a member who does not
+/// manage it, someone it does not admit, a malformed name and a seventeenth route switched
+/// off are refused, and nothing changes.
+#[test]
+fn an_inbound_route_is_switched_by_the_instances_managers_only() {
+    let (mut m, _alice, _bob) = org_app_of_bob();
+    let off = |m: &SystemMachine| m.state.apps.records["oa"].inbound_off.clone();
+    let _ok = m
+        .run(set_inbound_route("oa", "stripe", false, "bob"))
+        .unwrap();
+    assert_eq!(off(&m), ["stripe".to_owned()].into());
+    let _ok = m
+        .run(set_inbound_route("oa", "status", false, "alice"))
+        .unwrap();
+    let _ok = m
+        .run(set_inbound_route("oa", "stripe", true, "alice"))
+        .unwrap();
+    assert_eq!(off(&m), ["status".to_owned()].into());
+
+    let before = off(&m);
+    for (cmd, why) in [
+        (
+            set_inbound_route("oa", "stripe", false, "carol"),
+            "no such app",
+        ),
+        (
+            set_inbound_route("oa", "stripe", false, "mallory"),
+            "no such app",
+        ),
+        (
+            set_inbound_route("oa", "Bad Route", false, "bob"),
+            "an inbound route is",
+        ),
+        (
+            set_inbound_route("nope", "stripe", false, "bob"),
+            "no such app",
+        ),
+    ] {
+        let err = m.run(cmd).unwrap_err();
+        assert!(format!("{err:?}").contains(why), "{err:?}");
+    }
+    m.state.apps.records.get_mut("oa").unwrap().access =
+        Access::new(vec![crate::types::Grant::Anyone]);
+    let err = m
+        .run(set_inbound_route("oa", "stripe", false, "carol"))
+        .unwrap_err();
+    assert!(
+        format!("{err:?}").contains("only the app's owner"),
+        "{err:?}"
+    );
+    assert_eq!(off(&m), before);
+    for i in 1..calimero_bundle::MAX_INBOUND_ROUTES {
+        let _ok = m
+            .run(set_inbound_route("oa", &format!("r{i}"), false, "bob"))
+            .unwrap();
+    }
+    assert_eq!(off(&m).len(), calimero_bundle::MAX_INBOUND_ROUTES);
+    assert!(m
+        .run(set_inbound_route("oa", "one-more", false, "bob"))
+        .is_err());
+    let _again = m.run(set_inbound_route("oa", "r1", false, "bob")).unwrap();
+}

@@ -77,6 +77,8 @@ pub struct HostCore {
     dir: Arc<dyn Directory>,
     /// The app a person's call came through ([`HostCore::with_via`]).
     via: Option<String>,
+    /// The request an inbound route took ([`HostCore::with_inbound`]).
+    inbound: Option<std::sync::Arc<crate::types::InboundRequest>>,
     /// The budget the caller stated for the work this call starts, as the entry records it.
     max_usage: Option<crate::jobs::Units>,
 
@@ -187,6 +189,7 @@ impl HostCore {
             applied_index,
             dir,
             via: None,
+            inbound: None,
             max_usage: None,
             mac_key: None,
             action: None,

@@ -415,6 +415,7 @@ pub(crate) fn mpk_bound_for(
         services: None,
         files,
         bytes,
+        inbound: Vec::new(),
         recipes: Vec::new(),
         signature: None,
     };

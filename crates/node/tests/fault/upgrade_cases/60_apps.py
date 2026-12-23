@@ -844,3 +844,6 @@ not_covered("Apps", "An action started by a delivered xcall (`env::start_action`
 not_covered("Apps", ("The TXT record that proves an origin's domain (`422 ORIGIN_NOT_PROVEN`)"),
             "the upgrade path runs `--dev` nodes, which ask for no proof; the check is the proposing node's and "
             "changes no stored data or entry, and `origin_proof.rs` (`tests/it`) covers it on one build")
+not_covered("Apps", "Inbound routes (`inbound` in a release's manifest, since 1.0.3): a release declaring them, a route switched off (`PUT /apps/{app}/inbound/{route}`, `AppRecord::inboundOff`), and a handler's call entry as `Caller::Inbound`",
+            "all are gated by cluster version 1.0.3, which a cluster rolled from an older release reaches only after the roll, and the old build can install no release declaring a route; "
+            "`tests/it/inbound.rs` covers them end to end and `system/tests/apps.rs` the switch at apply")

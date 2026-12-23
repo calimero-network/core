@@ -378,6 +378,7 @@ pub(crate) fn named(caller: &Caller) -> String {
         Caller::ApiKey { key, .. } => format!("key:{key}"),
         Caller::Visitor { key, .. } => format!("visitor:{key}"),
         Caller::Public => "public".to_owned(),
+        Caller::Inbound { route } => format!("inbound:{route}"),
         Caller::App { .. } | Caller::System => "app".to_owned(),
     }
 }

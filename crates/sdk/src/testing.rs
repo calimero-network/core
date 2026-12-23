@@ -7,6 +7,7 @@
 //! and resolves event audiences against the org when events are read.
 
 mod directory;
+pub mod inbound;
 mod linked;
 #[cfg(feature = "releases")]
 mod release;
@@ -181,6 +182,8 @@ pub struct TestApp {
     in_action: bool,
     files: MemoryFiles,
     stream: Vec<StreamPart>,
+    /// The request the next run hands its guest (`TestApp::inbound`), taken by that run.
+    inbound: Option<Arc<calimero_app_host::InboundRequest>>,
 }
 
 /// What `mock_app` answers another app's synchronous xcalls with: the JSON result, or
@@ -470,6 +473,7 @@ impl TestApp {
             in_action: false,
             files: bytes_closed(),
             stream: Vec::new(),
+            inbound: None,
         };
         let owner = HostCaller::Account(OWNER.to_owned());
         let res = app.run(InvocationKind::Init, owner, "init", Vec::new(), None);
@@ -881,6 +885,7 @@ impl TestApp {
             in_action: false,
             files: bytes_closed(),
             stream: Vec::new(),
+            inbound: None,
         }
     }
 
@@ -1046,8 +1051,9 @@ impl TestApp {
             Arc::new(HarnessDir(self.org.clone())),
         )
         .and_then(|h| h.with_via(via))
-        // SAFETY: the harness builds timer slots exactly for timer invocations, and a
-        // via only for a person's delivery.
+        .and_then(|h| h.with_inbound(self.inbound.take()))
+        // SAFETY: the harness builds timer slots exactly for timer invocations, a via only
+        // for a person's delivery, and an inbound request only for a public call or view.
         .expect("harness builds valid invocations")
         .with_mac_key(MAC_KEY)
         .with_xcall_host(Arc::new(HarnessApps::new(self.apps.clone(), forward.clone())))
@@ -1239,6 +1245,10 @@ impl TestApp {
         if m.action_only && !self.in_action {
             return refuse("Forbidden");
         }
+        // An inbound handler or secret method is the inbound layer's alone (`TestApp::inbound`).
+        if m.inbound || m.inbound_secret {
+            return refuse("Forbidden");
+        }
         if view && m.confirm {
             return refuse("ConfirmNotAView");
         }
@@ -1257,6 +1267,72 @@ impl TestApp {
             _ if m.confirm && !view && !confirmed => Some(Failure::ConfirmRequired),
             _ => None,
         }
+    }
+
+    /// Runs inbound handler `method` (its ABI name) on `request`, as the node's inbound layer
+    /// does once a request passed its checks: as `Caller::Inbound`, a call or a view as the
+    /// method is, logged when a call. The node's own checks (the route, its limits, the
+    /// signature) are not run: build a signed request with [`inbound`] and test the app's own
+    /// checks. Answers the handler's `InboundResponse` as the node reads it
+    /// (`{"status", "headers", "body"}`, the body base64).
+    ///
+    /// # Errors
+    ///
+    /// `UnknownMethod` or `Forbidden` for a method that is not an inbound handler, or the run's
+    /// `Failure`.
+    pub fn inbound(
+        &mut self,
+        method: &str,
+        request: crate::inbound::InboundRequest,
+    ) -> Result<Value, Failure> {
+        self.run_inbound(method, request, |m| m.inbound)
+    }
+
+    /// Runs `#[app::inbound_secret]` method `method` as the node's check does, for `route`:
+    /// the secrets it answers.
+    ///
+    /// # Errors
+    ///
+    /// As [`TestApp::inbound`].
+    pub fn inbound_secret(&mut self, method: &str, route: &str) -> Result<Value, Failure> {
+        let request = crate::inbound::InboundRequest {
+            route: route.to_owned(),
+            method: "POST".to_owned(),
+            ..crate::inbound::InboundRequest::default()
+        };
+        self.run_inbound(method, request, |m| m.inbound_secret)
+    }
+
+    fn run_inbound(
+        &mut self,
+        method: &str,
+        request: crate::inbound::InboundRequest,
+        marked: fn(&calimero_app_host::MethodAbi) -> bool,
+    ) -> Result<Value, Failure> {
+        self.stream.clear();
+        let Some(m) = (self.prepared.abi.methods.get(method)).filter(|m| marked(m)) else {
+            return Err(Failure::App {
+                code: "Forbidden".to_owned(),
+                fields: Value::Object(serde_json::Map::new()),
+            });
+        };
+        let kind = if m.kind == MethodKind::View {
+            InvocationKind::View
+        } else {
+            InvocationKind::Call
+        };
+        self.inbound = Some(Arc::new(calimero_app_host::InboundRequest {
+            route: request.route,
+            method: request.method,
+            path: request.path,
+            query: request.query,
+            headers: request.headers,
+            body: request.body,
+            verified: request.verified,
+        }));
+        let out = self.run(kind, HostCaller::Public, method, Vec::new(), None);
+        self.inbound = None;
+        out
     }
 
     /// The stored key of a key the app wrote, for tests that read state directly.

@@ -223,6 +223,9 @@ struct Registry {
     /// Route template → requests this node relayed whole to a node holding the organization
     /// they name (`api/relay.rs`), because it holds no copy.
     relayed: BTreeMap<String, u64>,
+    /// Inbound requests by outcome (`ok`, or the refusal's code) and HTTP status; never a route,
+    /// path, header or body ([`crate::inbound`]).
+    inbound: BTreeMap<(&'static str, u16), u64>,
     /// Fresh reads of an organization this node holds no copy of, refused rather than judged
     /// on root's mirror (`Node::org_fresh`): a route that should relay and does not.
     fresh_without_copy: u64,
@@ -346,6 +349,12 @@ pub fn request_shed() {
 /// template ([Clients are sent to a holder](https://calimero-network.github.io/core/protocol/write-path/#clients-are-sent-to-a-holder)).
 pub fn relayed(route: &str) {
     *registry().relayed.entry(route.to_owned()).or_default() += 1;
+}
+
+/// Count one inbound request by its outcome (`ok` for one the handler answered, else the
+/// refusal's code) and the status it was answered with.
+pub fn inbound(outcome: &'static str, status: u16) {
+    *registry().inbound.entry((outcome, status)).or_default() += 1;
 }
 
 /// The requests of `route` this node relayed so far (every node of a test process together).
@@ -743,6 +752,16 @@ pub fn render(out: &mut String) {
         let _w = writeln!(
             out,
             "calimero_relayed_requests_total{{path=\"{path}\"}} {n}"
+        );
+    }
+    let _w = writeln!(
+        out,
+        "# HELP calimero_inbound_requests_total Requests on apps' inbound routes, by outcome (ok, or the node's refusal code) and status; a refusal never ran app code and is not billed.\n# TYPE calimero_inbound_requests_total counter"
+    );
+    for ((outcome, status), n) in &r.inbound {
+        let _w = writeln!(
+            out,
+            "calimero_inbound_requests_total{{outcome=\"{outcome}\",status=\"{status}\"}} {n}"
         );
     }
     let _w = writeln!(

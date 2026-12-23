@@ -125,6 +125,7 @@ export default defineConfig({
                 'build/guides/cross-instance',
                 'build/guides/blobs',
                 'build/guides/outbound',
+                'build/guides/webhooks',
                 'build/guides/connectors',
                 'build/guides/timers-and-actions',
                 'build/guides/compute-actions',
@@ -263,6 +264,7 @@ export default defineConfig({
                 'protocol/key-rotation',
                 'protocol/security-model',
                 'protocol/secrets',
+                'protocol/inbound',
               ],
             },
             {

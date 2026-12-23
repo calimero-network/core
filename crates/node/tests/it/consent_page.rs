@@ -104,6 +104,7 @@ fn release_of(
         frontend: None,
         frontend_aliases: d.aliases.iter().map(|a| (*a).to_owned()).collect(),
         outbound: d.outbound.iter().map(|u| (*u).to_owned()).collect(),
+        inbound: Vec::new(),
         secrets: None,
         uses: d.uses.clone().map(|u| serde_json::from_value(u).unwrap()),
         upgrades: d

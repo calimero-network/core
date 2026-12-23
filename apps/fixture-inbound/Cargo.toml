@@ -1,0 +1,49 @@
+[package]
+name = "fixture-inbound"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "The inbound routes fixture: a Stripe-signed call route, a status view route, an open route and their secret method"
+
+# What `meroctl app pack` signs into the manifest: the routes the internet may call.
+[package.metadata.calimero]
+package = "com.calimero.inbound-fixture"
+
+[[package.metadata.calimero.inbound]]
+route = "stripe"
+handler = "stripe"
+mode = "call"
+methods = ["POST"]
+headers = ["content-type"]
+verify = { scheme = "stripe", secrets = "webhookSecret" }
+
+[[package.metadata.calimero.inbound]]
+route = "status"
+handler = "status"
+mode = "view"
+methods = ["GET"]
+verify = "none"
+
+[[package.metadata.calimero.inbound]]
+route = "open"
+handler = "open"
+mode = "call"
+methods = ["POST", "PUT"]
+headers = ["x-echo"]
+verify = "none"
+maxBodyBytes = 1024
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+calimero-sdk = { path = "../../crates/sdk" }
+serde = { version = "1", features = ["derive"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+calimero-sdk = { path = "../../crates/sdk", features = ["testing"] }
+calimero-app-build = { path = "../../crates/app-build" }
+serde_json = "1"
+
+# Standalone, like the SDK's sample guest: the test builds this crate for wasm32-wasip2.
+[workspace]

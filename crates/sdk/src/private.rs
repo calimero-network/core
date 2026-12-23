@@ -48,6 +48,8 @@ pub struct Method {
     pub allow_apps: &'static [&'static str],
     /// `#[app::job_delivery]`: only the node's delivery of a job's file runs it.
     pub job_delivery: bool,
+    /// `#[app::inbound]` or `#[app::inbound_secret]`: only the node's inbound layer runs it.
+    pub inbound: bool,
 }
 
 /// The invocation kind of `handle`, mirroring the WIT `invocation-kind`.
@@ -134,6 +136,10 @@ pub fn handle<D: Dispatch>(kind: Kind, method: &str, args: &[u8]) -> Result<Vec<
     // The node vets the caller when it starts a compute run, so the run itself is not checked.
     if kind != Kind::Init && m.kind != MethodKind::Compute {
         match env::caller() {
+            // The inbound layer reaches its methods and nothing else; no one else reaches them.
+            Caller::Inbound { .. } if m.inbound => {}
+            Caller::Inbound { .. } => return Err(AppError::forbidden()),
+            _ if m.inbound => return Err(AppError::forbidden()),
             Caller::Account(_) | Caller::ApiKey { .. } => {}
             Caller::System if m.allow_system || m.job_delivery => {}
             Caller::Public | Caller::Visitor { .. } if m.public => {}

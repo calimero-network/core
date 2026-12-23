@@ -45,9 +45,11 @@ fn the_compute_world_allows_job_files_and_wasi_but_no_state_or_http() {
 #[test]
 fn imports_match_the_lists_with_older_patches_only() {
     for accepted in [
+        "calimero:app/storage@1.1.1",
         "calimero:app/storage@1.1.0",
         "calimero:app/storage@1.0.8",
         "calimero:app/storage@1.0.0",
+        "calimero:app/rebuild@1.1.1",
         "calimero:app/rebuild@1.1.0",
         "wasi:cli/stdin@0.2.12",
         "wasi:cli/stdin@0.2.0",
@@ -59,11 +61,11 @@ fn imports_match_the_lists_with_older_patches_only() {
         assert!(allowed(World::App, accepted), "{accepted}");
     }
     for refused in [
-        "calimero:app/storage@1.1.1",
+        "calimero:app/storage@1.1.2",
         "calimero:app/storage@1.0.9",
         "calimero:app/storage@1.2.0",
         "calimero:app/storage@2.0.0",
-        "calimero:app/rebuild@1.1.1",
+        "calimero:app/rebuild@1.1.2",
         "calimero:app/rebuild@1.0.8",
         "calimero:app/rebuild@1.0.0",
         "calimero:app/storage@0.7.0",

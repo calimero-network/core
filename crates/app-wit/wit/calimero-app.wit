@@ -1,4 +1,4 @@
-package calimero:app@1.1.0;
+package calimero:app@1.1.1;
 
 interface types {
   type account-id = string;
@@ -21,6 +21,16 @@ interface types {
   record app-error { code: string, message: string }
   record blob-info { size: u64, sha256: list<u8>, mime: string }
   enum invocation-kind { call, view, action, timer, xcall-deliver, init, migrate }
+  // A request from the internet on one of the release's inbound routes, as the node passed it
+  // on after its checks. `path` is what follows `/{app}/{route}`, `query` the raw query
+  // without `?`; `headers` holds only the names the route lists, lowercase; `body` is the
+  // raw body, exactly as sent. `verified` names the scheme the node checked the signature
+  // with (`hmac`, `stripe`, `slack`, `ed25519`, `token`), none for a route without one.
+  // Never the client's address.
+  record inbound-request {
+    route: string, method: string, path: string, query: string,
+    headers: list<tuple<string, string>>, body: list<u8>, verified: option<string>,
+  }
 }
 
 interface storage {
@@ -65,13 +75,16 @@ interface rebuild {
 
 interface context {
   use types.{caller as caller-t, account-id, org-id, team-id, org-role as org-role-t, org-membership, action-id};
-  use types.{visitor-caller};
+  use types.{visitor-caller, inbound-request};
   // A visitor through a public link is `public` here, so a component that reads only `caller`
   // sees an anonymous caller; `visitor` names them.
   caller: func() -> caller-t;
   // The visitor a public link let in, when `caller` is `public` because of one; none for
   // any other run.
   visitor: func() -> option<visitor-caller>;
+  // The request an inbound route took, when `caller` is `public` because the node ran the
+  // route's handler (or its secret method, with an empty body); none for any other run.
+  inbound: func() -> option<inbound-request>;
   // The app this call came through, when another app called as the person it serves (who
   // granted it this method; `caller` is that person): set by the node, never by an
   // argument; none for any other run.
