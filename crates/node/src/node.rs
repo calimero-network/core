@@ -1157,7 +1157,9 @@ fn from_empty_copy(a: &Applied) -> bool {
 
 /// Whether `g`'s copy can answer: it holds the app's state, or it is the leader's.
 fn has_copy(g: &Group<AppMachine>) -> bool {
-    g.status().is_leader || g.read_local(|m, _| m.component_bundle().is_some())
+    // An install holds the state while it reads all of it back, with nothing applied until then.
+    let applied = || g.applied() > 0 && g.read_local(|m, _| m.component_bundle().is_some());
+    g.status().is_leader || applied()
 }
 
 /// `replicas` but `me`: the leader first, then the voters, each in the order listed.
