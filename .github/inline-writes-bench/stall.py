@@ -12,7 +12,7 @@ from pathlib import Path
 
 TEST = "cluster::cluster_version::nodes_on_the_next_release_keep_the_data_of_the_ones_before"
 runs, at_once = int(sys.argv[1]), int(sys.argv[2])
-built = subprocess.run("cargo test -p calimero-node --test it --no-run --message-format=json", shell=True,
+built = subprocess.run("cargo test -p calimero-node --test it --no-run --message-format=json-render-diagnostics", shell=True,
                        stdout=subprocess.PIPE, text=True, check=True).stdout
 exe = next(m["executable"] for m in map(json.loads, built.splitlines())
            if m.get("executable") and m["target"]["name"] == "it")
