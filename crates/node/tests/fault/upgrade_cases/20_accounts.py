@@ -159,7 +159,8 @@ class Activity(DeepCase):
         ann.cli("account", "api-key", "create", "--label", "on-new", "--dev-passkey", str(ann.passkey))
         ann.sign_in(w.members()[0])
         after = items(ann.get("auth/activity"), "activity")
-        eq([e["kind"] for e in after[:2]], ["signIn", "approval"], "the newest activity on the new release")
+        # Entries of one second are listed by digest, not arrival (`report::newest_first_page`).
+        eq(sorted(e["kind"] for e in after[:2]), ["approval", "signIn"], "the newest activity on the new release")
         eq(len(after), len(before) + 2, "activity entries after an approval and a sign-in on the new release")
 
 
