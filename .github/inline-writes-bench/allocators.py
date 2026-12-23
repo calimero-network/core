@@ -12,7 +12,7 @@ A small library is loaded into every side; it answers what the allocator holds w
 `memory`: each side once, glibc first and last. Three states of 1,000 kv apps:
   1 made at once    16 callers make them back to back, one write each; then 10 minutes of rest
   2 restarted       every node restarts, then 30,000 calls over all apps (4 reads to 1 write),
-                    about an hour of 8 calls a second; then 5 minutes of rest
+                    an hour of 8 calls a second put into 3 minutes; then 5 minutes of rest
   3 made slowly     a new cluster: 3 apps at a time, 30 such calls after each batch, a pause of
                     half a second; then 5 minutes of rest
 Resident memory at rest is the median of the last 3 minutes, sampled every 5 s, all nodes added.
@@ -193,13 +193,15 @@ class Apps:
         again(lambda: self.owner.call(app, "set", {"key": "first", "value": f"app {n}"}, timeout=20))
         return app
 
-    def calls(self, pool, count, seed):
+    def calls(self, pool, count, seed, seconds=0):
         """`count` calls over every app, 4 reads to 1 write, through all nodes: what became of them."""
         dice = random.Random(seed)
         plan = [(dice.choice(self.all), dice.randrange(5), dice.randrange(50), dice.randrange(3) + 1) for _ in range(count)]
+        began = time.time()
 
-        def one(p):
-            app, kind, key, node = p
+        def one(n):
+            app, kind, key, node = plan[n]
+            time.sleep(max(0, began + seconds * n / count - time.time()))
             try:
                 if kind:
                     got = self.owner.view(app, "get", {"key": f"k{key}"}, node=node, timeout=20)
@@ -210,7 +212,7 @@ class Apps:
             except Exception:  # noqa: BLE001 -- counted
                 return "failed"
 
-        return collections.Counter(pool.map(one, plan))
+        return collections.Counter(pool.map(one, range(count)))
 
 
 def memory(libs, machine, out):
@@ -238,7 +240,7 @@ def memory(libs, machine, out):
                             wait(f"node {i} serves", lambda i=i: fleet.app_status(i, apps.all[0]) is not None, 600)
                             time.sleep(10)
                         began = time.time()
-                        calls = apps.calls(pool, CALLS, machine)
+                        calls = apps.calls(pool, CALLS, machine, CALLS / 170)
                         took = round(time.time() - began, 1)
                         run["restarted"] = {"calls": calls, "secondsOfCalls": took, **rest(fleet, where, samples, REST)}
                     else:
