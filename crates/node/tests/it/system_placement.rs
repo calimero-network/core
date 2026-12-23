@@ -1060,15 +1060,17 @@ async fn an_organization_is_held_by_its_voters_and_its_apps_replicas_only() {
             .map(|s| s.learners.into_iter().collect::<BTreeSet<u64>>())
     };
     let grace = c.nodes[0].as_ref().unwrap().node.config.tenant_drop_grace + FOUNDED;
-    harness::poll::until(grace, "only the voters hold the organization", || {
-        held(&voters)
-    })
+    // `learners` reads the leader's status (`Node::tenant_status`), which a node answers only
+    // once its own root state names it a voter (`Node::meant_to_hold`), while `held` counts any
+    // copy: right after the organization forms, a leader whose root lags holds the group and
+    // answers no status. Both are waited for together, as below; read once, the learners were
+    // `None` on a loaded runner.
+    harness::poll::until(
+        grace,
+        "only the voters hold the organization, with no learners",
+        || held(&voters) && learners() == Some(BTreeSet::new()),
+    )
     .await;
-    assert_eq!(
-        learners(),
-        Some(BTreeSet::new()),
-        "no learners without apps"
-    );
 
     let bundle = alice
         .packages()

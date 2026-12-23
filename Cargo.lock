@@ -665,6 +665,7 @@ name = "calimero-app-build"
 version = "0.0.0"
 dependencies = [
  "calimero-app-abi",
+ "calimero-app-build",
  "calimero-app-wit",
  "calimero-bundle",
  "eyre",
@@ -673,6 +674,9 @@ dependencies = [
  "tempfile",
  "toml",
  "wasmparser 0.263.0",
+ "wasmtime",
+ "wasmtime-wizer",
+ "wat",
 ]
 
 [[package]]
@@ -7543,6 +7547,18 @@ dependencies = [
  "bytes",
  "futures",
  "tracing",
+ "wasmtime",
+]
+
+[[package]]
+name = "wasmtime-wizer"
+version = "51.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b01d6514ba5bbdad56bcea9ba73531730d655bead3af2e10a485549060942037"
+dependencies = [
+ "log",
+ "wasm-encoder 0.263.0",
+ "wasmparser 0.263.0",
  "wasmtime",
 ]
 

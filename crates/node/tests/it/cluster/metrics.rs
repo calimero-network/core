@@ -129,14 +129,7 @@ async fn the_control_planes_share_of_a_node_is_on_its_metrics() {
         text.contains("calimero_leader_index_requests_total "),
         "{text}"
     );
-    // Root's state size is its latest snapshot's: the state is rows, with no checkpoint to
-    // measure, and a snapshot carries every row.
-    let node = &c.nodes[0].as_ref().unwrap().node;
-    node.system
-        .snapshot_through(node.system.applied(), std::time::Duration::from_secs(30))
-        .await
-        .unwrap();
-    let text = scrape().await;
+    // Root's state size is counted as it applies: it is known before any snapshot is built.
     let root = text.lines().find_map(|l| {
         l.strip_prefix("calimero_system_state_bytes ")?
             .parse::<f64>()
