@@ -3,6 +3,7 @@ name: Inline writes bench
 
 permissions:
   contents: read
+  actions: read
 
 on:
   push:
@@ -12,9 +13,10 @@ jobs:
   merod:
     name: Build
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 180
     outputs:
       run: ${{ steps.plan.outputs.run }}
+      bin: ${{ steps.plan.outputs.bin }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -22,7 +24,15 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
+      - name: Read the plan
+        id: plan
+        run: |
+          . .github/inline-writes-bench/alloc.env
+          echo "run=$RUN" >> "$GITHUB_OUTPUT"
+          echo "bin=$BIN_RUN" >> "$GITHUB_OUTPUT"
+
       - name: Setup Rust CI
+        if: steps.plan.outputs.bin == ''
         uses: ./.github/actions/setup-rust-ci
         with:
           shared-key: bench
@@ -30,13 +40,8 @@ jobs:
           rust-cache: false
           targets: wasm32-wasip2
 
-      - name: Read the plan
-        id: plan
-        run: |
-          . .github/inline-writes-bench/alloc.env
-          echo "run=$RUN" >> "$GITHUB_OUTPUT"
-
       - name: Build both merods, jemalloc and the load client
+        if: steps.plan.outputs.bin == ''
         run: |
           set -euo pipefail
           . .github/inline-writes-bench/alloc.env
@@ -75,6 +80,7 @@ jobs:
           ls -la "$bin"
 
       - name: Upload them
+        if: steps.plan.outputs.bin == ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bin
@@ -102,6 +108,8 @@ jobs:
         with:
           name: bin
           path: ${{ runner.temp }}/bin
+          run-id: ${{ needs.merod.outputs.bin || github.run_id }}
+          github-token: ${{ github.token }}
 
       - name: Measure
         run: |
