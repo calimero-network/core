@@ -830,3 +830,22 @@ async fn a_restore_point_of_an_empty_copy_is_refused() {
     assert_eq!((e.status, e.code.as_str()), (409, "CONFLICT"));
     assert!(e.message.ends_with("holds no app state"), "{}", e.message);
 }
+
+/// How far an app got is said only by a majority of its replicas that have their copy: with two of
+/// three old ones silent, two new ones without a copy do not make up a majority of five.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn empty_replicas_do_not_count_toward_how_far_an_app_got() {
+    let mut m = Moving::start(5, |_, _| (1..=5).collect::<Vec<u64>>()).await;
+    let record = m.node(0).sys(|s| s.apps.records[&m.app].clone());
+    assert_eq!((record.replicas.len(), m.new.len()), (5, 2));
+    assert!(m.node(m.new[0]).group_progress(&record).await.is_some());
+    let old = (0..5).filter(|i| !m.new.contains(i)).collect::<Vec<_>>();
+    let _silent = [
+        silenced(&mut m.c, old[0]).await,
+        silenced(&mut m.c, old[1]).await,
+    ];
+    for i in [old[2], m.new[0]] {
+        let far = m.node(i).group_progress(&record).await;
+        assert!(far.is_none(), "node {i}");
+    }
+}
