@@ -55,6 +55,31 @@ def test_the_holder_body_takes_only_that_holders_files():
         recovery.holder_recovery_body({"kind": "org", "id": "other"}, listed, secret)
 
 
+def test_the_file_written_last_is_taken_not_the_one_with_the_highest_index():
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    key = Ed25519PrivateKey.generate()
+
+    def signed(name, **fields):
+        header = {**json.loads(FIXTURE["header"]), **fields}
+        header["signingKey"] = key.public_key().public_bytes_raw().hex()
+        text = json.dumps(header)
+        signature = key.sign(recovery.SIGNING_LABEL + text.encode()).hex()
+        return {"name": name, "header": text, "signature": signature}
+
+    listed = [
+        signed("app-app-1.9.1.rbak", index=9, writtenAt=1),
+        signed("app-app-1.2.5.rbak", index=2, writtenAt=5),
+        signed("holder.9.1.rbak", kind="holder", index=9, writtenAt=1),
+        signed("holder.2.5.rbak", kind="holder", index=2, writtenAt=5),
+    ]
+    body = recovery.holder_recovery_body(
+        {"kind": "org", "id": "org-1"}, listed, bytes.fromhex(FIXTURE["secret"])
+    )
+    assert body["slice"]["file"] == "holder.2.5.rbak"
+    assert [a["file"] for a in body["apps"]] == ["app-app-1.2.5.rbak"]
+
+
 BINDING = json.loads(
     (Path(__file__).parent / "fixtures" / "recovery-binding-rust.json").read_text()
 )

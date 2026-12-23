@@ -480,8 +480,14 @@ async fn recovery_files(
             .map_err(|e| eyre::eyre!("{name}: not written by an attested node: {e}"))?;
         out.push((name, header));
     }
-    out.sort_by(|a, b| a.0.cmp(&b.0));
+    sort_oldest_first(&mut out);
     Ok(out)
+}
+
+/// By when each was written: a restored app's log starts again, so its newest file may have a
+/// lower index in its name.
+fn sort_oldest_first(files: &mut [(String, calimero_client::recovery::Header)]) {
+    files.sort_by(|a, b| (a.1.written_at, &a.0).cmp(&(b.1.written_at, &b.0)));
 }
 
 /// A backup key's private half, from the file `ops recovery-keygen` wrote.
@@ -547,4 +553,26 @@ fn leader_of(e: &calimero_client::Error) -> Option<String> {
         return None;
     }
     e.details()?["leaderUrl"].as_str().map(str::to_owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_restored_apps_file_counts_as_newer_than_one_with_a_higher_index() {
+        let file = |name: &str, index: u64, written_at: u64| {
+            let header = serde_json::json!({
+                "format": 1, "kind": "app", "holder": { "kind": "operator" }, "cluster": "c",
+                "app": "a", "group": 1, "index": index, "writtenAt": written_at, "merod": "1",
+                "release": "1", "node": 1, "recipient": "", "enc": "", "wrappedKey": "",
+                "size": 0, "sha256": "", "bodyBytes": 0, "bodySha256": "", "signingKey": "",
+                "attestation": null,
+            });
+            (name.to_owned(), serde_json::from_value(header).unwrap())
+        };
+        let mut files = [file("app-a.9.1", 9, 1), file("app-a.2.5", 2, 5)];
+        sort_oldest_first(&mut files);
+        assert_eq!(files[1].0, "app-a.2.5");
+    }
 }

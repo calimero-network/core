@@ -211,6 +211,8 @@ export async function holderRecoveryBody(
     }
     checked.push({ name: f.name, header });
   }
+  // A restored app's log starts again: its newest file may have a lower index in its name.
+  checked.sort((a, b) => a.header.writtenAt - b.header.writtenAt);
   const open = async (c: { name: string; header: RecoveryHeader }) => ({
     file: c.name,
     key: hex(await openDataKey(c.header, secret)),
