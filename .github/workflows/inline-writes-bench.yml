@@ -108,8 +108,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shape: [apps-100, gb-1]
-        machine: [1]
+        shape: [apps-100, apps-1000, gb-1]
+        machine: [1, 2, 3]
     env:
       OUT: results/${{ matrix.shape }}/machine-${{ matrix.machine }}
     steps:
