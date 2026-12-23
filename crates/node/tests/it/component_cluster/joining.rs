@@ -699,6 +699,10 @@ async fn a_body_goes_past_a_replica_that_does_not_answer() {
         m.c.app_leader(&m.app).is_some()
     })
     .await;
+    // One that never learnt the silent replica's release asks for it first.
+    for node in m.c.nodes.iter().flatten() {
+        node.node.forget_peer_releases();
+    }
     let asked = m.node(m.new[0]);
     let sent = Instant::now();
     let stored = asked.store_body(&record, vec![7; 100_000].into(), &account, None);
@@ -708,27 +712,15 @@ async fn a_body_goes_past_a_replica_that_does_not_answer() {
     assert!(sent.elapsed() < FORWARD_TIMEOUT * 2, "{:?}", sent.elapsed());
 }
 
-/// The same when the replicas that take the body started after that one fell silent, so that they
-/// never learnt its release.
+/// A new node whose install reads the app's state back passes requests on without waiting for it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_body_goes_past_a_replica_that_never_answered() {
-    let mut c = Cluster::start(3).await;
-    let (alice, _pk) = signed_up(&c, 0, "alice").await;
-    let app = create(&alice, json!({})).await;
-    let account = alice.auth().me().await.unwrap().account_id;
-    let _silent = silenced(&mut c, 2).await;
-    for i in 0..2 {
-        c.restart(i, |_| {}).await;
-    }
-    poll::until(EVENTUALLY, "the replicas left have a leader", || {
-        c.app_leader(&app).is_some()
-    })
-    .await;
-    let asked = node(&c, c.app_leader(&app).unwrap());
-    let record = asked.sys(|s| s.apps.records[&app].clone());
-    let stored = asked.store_body(&record, vec![7; 100_000].into(), &account, None);
-    let (mark, _hold) = stored.await.unwrap();
-    assert_eq!(mark.size, 100_000);
+async fn a_request_does_not_wait_for_an_install_to_end() {
+    let m = Moving::start(4, one_exchanged).await;
+    let g = m.node(m.new[0]).hosted_even_empty(&m.app).unwrap();
+    let _installing = g.hold_state();
+    let written = set(&m.clients[m.new[0]], &m.app, "v");
+    let written = tokio::time::timeout(FORWARD_TIMEOUT, written).await;
+    let _index = written.expect("waited for the install").unwrap();
 }
 
 /// A whole export is taken only from a replica that has its copy.
