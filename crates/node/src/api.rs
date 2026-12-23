@@ -177,7 +177,7 @@ use {
         ClusterOwnerBody, DeployerBody, DeploymentBody, DeploymentGateBody, DeploymentSecretBody,
         DeploymentSignUpBody, DeploymentTransferBody, OfferBody,
     },
-    joint::{JointAcceptBody, JointAccountBody, JointApproveBody, JointWithdrawBody},
+    joint::{JointAccountBody, JointApproveBody, JointWithdrawBody},
     ops::{
         BackupQuery, JointSettingBody, NodeBody, OperatorSecretBody, OperatorSecretChange,
         PoolsBody, PricesBody, ReplicaBody,
@@ -854,7 +854,7 @@ pub struct Principal {
     pub sys_index: Option<u64>,
     /// The member asking, when `caller` is a joint account ([`joint::as_joint`]): a consent of
     /// this principal is its members' approvals.
-    pub(crate) joint_member: Option<joint::Member>,
+    pub(crate) joint_member: Option<String>,
 }
 
 impl Principal {

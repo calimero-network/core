@@ -2952,15 +2952,13 @@ pub struct JointAccount {
     pub extra: Map<String, Value>,
 }
 
-/// A member of a joint account, and whether they accepted it. `key`: the signing key they approve with (base64url of its DER); absent when it is a passkey.
+/// A member of a joint account, and whether they accepted it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct JointMember {
     #[serde(rename = "accountId")]
     pub account_id: String,
     pub name: String,
     pub accepted: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub key: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -4512,12 +4510,6 @@ pub struct JointApprovalsNeeded {
     pub needed: u64,
     #[serde(rename = "expiresAt")]
     pub expires_at: u64,
-}
-
-/// `details` of a `409 JOINT_SIGNATURE_REQUIRED`: the statement to sign.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct JointSignatureRequired {
-    pub statement: JointStatement,
 }
 
 /// `details` of a `409 RECOVERY_NOT_READY` or `409 CHANGE_NOT_READY`: when the recovery or the change may finish (Unix seconds).
@@ -7667,31 +7659,7 @@ pub struct OperatorSecretChange {
     pub operator_proof: Option<OperatorProof>,
 }
 
-/// A signing key a joint account's member approves with, in place of their passkey, fixed once registered: `publicKey` is a P-256 or Ed25519 public key (PEM, or base64 of its DER), `proof` its signature (base64) of `calimero.joint-key-proof.v1`, a zero byte and the member's account id. A P-256 signature is ASN.1 DER over SHA-256, as a KMS and openssl make it.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct NewJointKey {
-    #[serde(rename = "publicKey")]
-    pub public_key: String,
-    pub proof: String,
-}
-
-/// A statement a signing key signs: the key signs `calimero.joint-key.v1`, a zero byte and the statement's 32-byte challenge, `SHA-256("calimero.confirm.v1" | subject | 0 | method | 0 | SHA-256(args) | nonce)`, `nonce` decoded from base64url. `args` is JSON text: the action and when its approvals expire.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct JointStatement {
-    pub subject: String,
-    pub method: String,
-    pub args: String,
-    pub nonce: String,
-}
-
-/// The answer to a `409 JOINT_SIGNATURE_REQUIRED`: the statement it named and the registered key's signature of it, base64.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct JointSignature {
-    pub statement: JointStatement,
-    pub signature: String,
-}
-
-/// What an export carries: `confirm` after a `412`; for a joint account's, `jointAccount`, the member who receives it (`to`, the caller when left out) and `jointSignature` after a `409 JOINT_SIGNATURE_REQUIRED`.
+/// What an export carries: `confirm` after a `412`; for a joint account's, `jointAccount` and the member who receives it (`to`, the caller when left out).
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AppExport {
@@ -7700,9 +7668,6 @@ pub struct AppExport {
     pub joint_account: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,
-    #[serde(rename = "jointSignature")]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub joint_signature: Option<JointSignature>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirm: Option<Confirm>,
 }
@@ -7963,17 +7928,14 @@ pub struct AppUpgradeRequest {
     pub version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service: Option<String>,
-    #[serde(rename = "jointSignature")]
+    #[serde(rename = "jointAccount")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub joint_signature: Option<JointSignature>,
+    pub joint_account: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub migrate: Option<String>,
     #[serde(rename = "moveLineage")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub move_lineage: Option<bool>,
-    #[serde(rename = "jointAccount")]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub joint_account: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

@@ -2,7 +2,7 @@
 
 use ciborium::value::Value;
 use ring::rand::SystemRandom;
-use ring::signature::{EcdsaKeyPair, Ed25519KeyPair, KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
+use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
 
 use crate::webauthn::{Assertion, Registration};
 use crate::{b64url, random, sha256};
@@ -207,49 +207,6 @@ impl SoftAuthenticator {
             authenticator_data: b64url(&auth_data),
             client_data_json: b64url(&client_data),
             signature: b64url(sig.as_ref()),
-        }
-    }
-}
-
-/// A joint account member's signing key held in memory, as a KMS would hold it.
-pub enum JointSigner {
-    P256(EcdsaKeyPair),
-    Ed25519(Ed25519KeyPair),
-}
-
-impl JointSigner {
-    #[must_use]
-    pub fn p256() -> Self {
-        let (alg, rng) = (&ECDSA_P256_SHA256_ASN1_SIGNING, SystemRandom::new());
-        let pkcs8 = EcdsaKeyPair::generate_pkcs8(alg, &rng).expect("key generation");
-        Self::P256(EcdsaKeyPair::from_pkcs8(alg, pkcs8.as_ref(), &rng).expect("the key just made"))
-    }
-
-    #[must_use]
-    pub fn ed25519() -> Self {
-        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).expect("key generation");
-        Self::Ed25519(Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).expect("the key just made"))
-    }
-
-    /// As `joint_key::canonical` writes it.
-    #[must_use]
-    pub fn public_key(&self) -> String {
-        let (prefix, key) = match self {
-            Self::P256(k) => (crate::joint_key::P256_PREFIX, k.public_key().as_ref()),
-            Self::Ed25519(k) => (crate::joint_key::ED25519_PREFIX, k.public_key().as_ref()),
-        };
-        b64url(&[prefix, key].concat())
-    }
-
-    #[must_use]
-    pub fn sign(&self, message: &[u8]) -> String {
-        match self {
-            Self::P256(k) => b64url(
-                k.sign(&SystemRandom::new(), message)
-                    .expect("signing")
-                    .as_ref(),
-            ),
-            Self::Ed25519(k) => b64url(k.sign(message).as_ref()),
         }
     }
 }

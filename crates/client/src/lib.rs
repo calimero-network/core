@@ -37,7 +37,7 @@ pub use calimero_primitives::limits;
 pub use calimero_sealed::file::ExportManifest;
 pub use files::ExportedFile;
 pub use generated::{routes, types};
-pub use joint::{Approver, Joint, JointExport, KeySigner};
+pub use joint::{Joint, JointExport};
 pub use route::OperatorSigner;
 pub use transport::{Body, Credential, Request, Transport};
 use types::ReplicaAttestation;

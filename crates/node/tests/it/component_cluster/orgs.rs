@@ -783,7 +783,7 @@ async fn an_owner_removed_from_the_organization_no_longer_manages_its_app() {
         assert_eq!(err.code(), Some("NOT_FOUND"), "{app}: metadata: {err}");
         let err = bob
             .apps()
-            .transfer(app, &bob_id, None, None, Some(&mut b))
+            .transfer(app, &bob_id, None, Some(&mut b))
             .await
             .unwrap_err();
         assert_eq!(err.code(), Some("NOT_FOUND"), "{app}: transfer: {err}");
@@ -797,7 +797,7 @@ async fn an_owner_removed_from_the_organization_no_longer_manages_its_app() {
     // The organization's owner hands one to a member and deletes the other.
     let _ok = alice
         .apps()
-        .transfer(&kept, &carol_id, None, None, Some(&mut a))
+        .transfer(&kept, &carol_id, None, Some(&mut a))
         .await
         .map(wire)
         .unwrap();
@@ -856,13 +856,13 @@ async fn a_member_owner_and_a_personal_owner_still_manage_their_apps() {
             .unwrap();
     }
     bob.apps()
-        .transfer(&in_org, &carol_id, None, None, Some(&mut b))
+        .transfer(&in_org, &carol_id, None, Some(&mut b))
         .await
         .unwrap();
     // Carol is not a member of Bob's own organization: refused before the passkey.
     let err = bob
         .apps()
-        .transfer(&personal, &carol_id, None, None, None)
+        .transfer(&personal, &carol_id, None, None)
         .await
         .unwrap_err();
     assert_eq!(err.code(), Some("REJECTED"), "{err}");
@@ -1000,7 +1000,7 @@ async fn an_owner_out_of_the_apps_team_no_longer_reaches_or_manages_it() {
     assert_eq!(err.code(), Some("NOT_FOUND"), "metadata: {err}");
     let err = bob
         .apps()
-        .transfer(&bobs, &bob_id, None, None, Some(&mut b))
+        .transfer(&bobs, &bob_id, None, Some(&mut b))
         .await
         .unwrap_err();
     assert_eq!(err.code(), Some("NOT_FOUND"), "transfer: {err}");
@@ -1011,7 +1011,7 @@ async fn an_owner_out_of_the_apps_team_no_longer_reaches_or_manages_it() {
     // Blocks, has his again.
     let _ok = alice
         .apps()
-        .transfer(&bobs, &alice_id, None, None, Some(&mut a))
+        .transfer(&bobs, &alice_id, None, Some(&mut a))
         .await
         .map(wire)
         .unwrap();

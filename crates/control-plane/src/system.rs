@@ -7835,9 +7835,6 @@ pub enum SystemCmd {
         actor: AccountId,
         at: u64,
         consent: Value,
-        /// The signing key `actor` approves with from then on, in place of their passkey.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        key: Option<crate::types::NewJointKey>,
     },
     /// Member `actor` accepts joint account `account` (`account:<joint> /
     /// __accept_joint_account /` [`joint::accept_args`]).
@@ -7845,9 +7842,6 @@ pub enum SystemCmd {
         account: AccountId,
         actor: AccountId,
         consent: Value,
-        /// The signing key `actor` approves with from then on, in place of their passkey.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        key: Option<crate::types::NewJointKey>,
     },
     /// Member `actor` approves `action` for joint account `account` until `expires_at`, judged
     /// at `at` (`account:<joint> / __approve_joint_action /` [`joint::approve_args`]). The first

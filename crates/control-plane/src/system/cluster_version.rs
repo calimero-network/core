@@ -98,9 +98,6 @@ pub enum Feature {
     /// A joint account's exports (`SpendJointExport`, and an approval of one): an older node
     /// refuses the approval and does not know the command.
     JointExports,
-    /// A member's signing key in place of their passkey (`NewJointKey`): an older node drops it
-    /// and counts the passkey instead.
-    JointKeys,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -127,7 +124,6 @@ pub const FEATURES: &[Feature] = &[
     Feature::RingReplayEvents,
     Feature::JointAccounts,
     Feature::JointExports,
-    Feature::JointKeys,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -160,7 +156,6 @@ impl Feature {
             Self::RingReplayEvents => "ringReplayEvents",
             Self::JointAccounts => "jointAccounts",
             Self::JointExports => "jointExports",
-            Self::JointKeys => "jointKeys",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -189,9 +184,7 @@ impl Feature {
             Self::DeploymentSignUp => "1.0.2",
             Self::UnitJoin => "1.0.2",
             // Above 1.0.2, which rc.47 already advertises.
-            Self::RingReplayEvents | Self::JointAccounts | Self::JointExports | Self::JointKeys => {
-                "1.0.3"
-            }
+            Self::RingReplayEvents | Self::JointAccounts | Self::JointExports => "1.0.3",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
@@ -468,10 +461,6 @@ impl SystemCmd {
                 vec![Feature::DeploymentSignUp]
             }
             Self::CreateApp { join: Some(_), .. } => vec![Feature::UnitJoin],
-            Self::CreateJointAccount { key: Some(_), .. }
-            | Self::AcceptJointAccount { key: Some(_), .. } => {
-                vec![Feature::JointAccounts, Feature::JointKeys]
-            }
             Self::ApproveJointAction { action, .. }
                 if super::joint::JOINT_EXPORTS.contains(&action.method.as_str()) =>
             {

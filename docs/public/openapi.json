@@ -94,9 +94,6 @@
     "JOINT_APPROVALS_NEEDED": {
       "$ref": "#/components/schemas/JointApprovalsNeeded"
     },
-    "JOINT_SIGNATURE_REQUIRED": {
-      "$ref": "#/components/schemas/JointSignatureRequired"
-    },
     "NOT_LEADER": {
       "$ref": "#/components/schemas/NotLeader"
     },
@@ -2698,7 +2695,7 @@
             ]
           },
           "409": {
-            "description": "`FEATURE_NOT_ACTIVE`; `JOINT_APPROVALS_NEEDED`; `JOINT_SIGNATURE_REQUIRED`; `NOT_SUPPORTED`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`, `JOINT_APPROVALS_NEEDED`: a `JointApprovalsNeeded`, `JOINT_SIGNATURE_REQUIRED`: a `JointSignatureRequired`.",
+            "description": "`FEATURE_NOT_ACTIVE`; `JOINT_APPROVALS_NEEDED`; `NOT_SUPPORTED`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`, `JOINT_APPROVALS_NEEDED`: a `JointApprovalsNeeded`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2709,7 +2706,6 @@
             "x-calimero-codes": [
               "FEATURE_NOT_ACTIVE",
               "JOINT_APPROVALS_NEEDED",
-              "JOINT_SIGNATURE_REQUIRED",
               "NOT_SUPPORTED"
             ],
             "x-calimero-details": {
@@ -2718,9 +2714,6 @@
               },
               "JOINT_APPROVALS_NEEDED": {
                 "$ref": "#/components/schemas/JointApprovalsNeeded"
-              },
-              "JOINT_SIGNATURE_REQUIRED": {
-                "$ref": "#/components/schemas/JointSignatureRequired"
               }
             }
           },
@@ -2948,7 +2941,7 @@
         ],
         "x-calimero-group": "apps",
         "summary": "Export one file of the app",
-        "description": "The owner and the organization's members, 30 a minute per account (shared with the whole-app export), held to the files routes' reach rules: a key scoped to methods without `__blob` is `403`. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app and one that may not leave are `404`. The stream stops when the caller stops being a member. A node streams at most `maxRefExportStreamsPerNode` single-file exports at once, 24 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). Where a joint account owns the organization, a member alone is `403`: its members export the file with `jointAccount`, as the whole app (`412`, or `409 JOINT_SIGNATURE_REQUIRED` with a signing key, then `409 JOINT_APPROVALS_NEEDED` until enough approved), to `to` alone, once.\n\n**Who:** signed in (a session or an API key). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.",
+        "description": "The owner and the organization's members, 30 a minute per account (shared with the whole-app export), held to the files routes' reach rules: a key scoped to methods without `__blob` is `403`. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app and one that may not leave are `404`. The stream stops when the caller stops being a member. A node streams at most `maxRefExportStreamsPerNode` single-file exports at once, 24 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). Where a joint account owns the organization, a member alone is `403`: its members export the file with `jointAccount`, as the whole app (`412`, then `409 JOINT_APPROVALS_NEEDED` until enough approved), to `to` alone, once.\n\n**Who:** signed in (a session or an API key). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.",
         "security": [
           {
             "session": []
@@ -3060,7 +3053,7 @@
             ]
           },
           "409": {
-            "description": "`FEATURE_NOT_ACTIVE`; `JOINT_APPROVALS_NEEDED`; `JOINT_SIGNATURE_REQUIRED`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`, `JOINT_APPROVALS_NEEDED`: a `JointApprovalsNeeded`, `JOINT_SIGNATURE_REQUIRED`: a `JointSignatureRequired`.",
+            "description": "`FEATURE_NOT_ACTIVE`; `JOINT_APPROVALS_NEEDED`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`, `JOINT_APPROVALS_NEEDED`: a `JointApprovalsNeeded`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3070,8 +3063,7 @@
             },
             "x-calimero-codes": [
               "FEATURE_NOT_ACTIVE",
-              "JOINT_APPROVALS_NEEDED",
-              "JOINT_SIGNATURE_REQUIRED"
+              "JOINT_APPROVALS_NEEDED"
             ],
             "x-calimero-details": {
               "FEATURE_NOT_ACTIVE": {
@@ -3079,9 +3071,6 @@
               },
               "JOINT_APPROVALS_NEEDED": {
                 "$ref": "#/components/schemas/JointApprovalsNeeded"
-              },
-              "JOINT_SIGNATURE_REQUIRED": {
-                "$ref": "#/components/schemas/JointSignatureRequired"
               }
             }
           },
@@ -8008,9 +7997,6 @@
                   },
                   "jointAccount": {
                     "type": "string"
-                  },
-                  "jointSignature": {
-                    "$ref": "#/components/schemas/JointSignature"
                   }
                 },
                 "required": [
@@ -8088,7 +8074,7 @@
             ]
           },
           "409": {
-            "description": "`JOINT_APPROVALS_NEEDED`; `JOINT_SIGNATURE_REQUIRED`. `details` of `JOINT_APPROVALS_NEEDED`: a `JointApprovalsNeeded`, `JOINT_SIGNATURE_REQUIRED`: a `JointSignatureRequired`.",
+            "description": "`JOINT_APPROVALS_NEEDED`. `details` of `JOINT_APPROVALS_NEEDED`: a `JointApprovalsNeeded`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8097,15 +8083,11 @@
               }
             },
             "x-calimero-codes": [
-              "JOINT_APPROVALS_NEEDED",
-              "JOINT_SIGNATURE_REQUIRED"
+              "JOINT_APPROVALS_NEEDED"
             ],
             "x-calimero-details": {
               "JOINT_APPROVALS_NEEDED": {
                 "$ref": "#/components/schemas/JointApprovalsNeeded"
-              },
-              "JOINT_SIGNATURE_REQUIRED": {
-                "$ref": "#/components/schemas/JointSignatureRequired"
               }
             }
           },
@@ -8617,9 +8599,6 @@
                   },
                   "jointAccount": {
                     "type": "string"
-                  },
-                  "jointSignature": {
-                    "$ref": "#/components/schemas/JointSignature"
                   }
                 }
               }
@@ -8706,7 +8685,7 @@
             ]
           },
           "409": {
-            "description": "`CONFLICT`: the state does not allow it now; `FEATURE_NOT_ACTIVE`; `JOINT_APPROVALS_NEEDED`; `JOINT_SIGNATURE_REQUIRED`; `LINEAGE_OLDER_RELEASE`; `OUTSIDE_DEPLOYMENT`; `OUTSIDE_LINEAGE`; `OUTSIDE_UNIT_RANGE`; `RELEASE_DEADLINE`; `RUNTIME_TOO_OLD`; `USES_NOT_INSTALLED`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`, `JOINT_APPROVALS_NEEDED`: a `JointApprovalsNeeded`, `JOINT_SIGNATURE_REQUIRED`: a `JointSignatureRequired`, `RELEASE_DEADLINE`: a `ReleaseDeadline`, `RUNTIME_TOO_OLD`: a `RuntimeTooOld`.",
+            "description": "`CONFLICT`: the state does not allow it now; `FEATURE_NOT_ACTIVE`; `JOINT_APPROVALS_NEEDED`; `LINEAGE_OLDER_RELEASE`; `OUTSIDE_DEPLOYMENT`; `OUTSIDE_LINEAGE`; `OUTSIDE_UNIT_RANGE`; `RELEASE_DEADLINE`; `RUNTIME_TOO_OLD`; `USES_NOT_INSTALLED`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`, `JOINT_APPROVALS_NEEDED`: a `JointApprovalsNeeded`, `RELEASE_DEADLINE`: a `ReleaseDeadline`, `RUNTIME_TOO_OLD`: a `RuntimeTooOld`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8718,7 +8697,6 @@
               "CONFLICT",
               "FEATURE_NOT_ACTIVE",
               "JOINT_APPROVALS_NEEDED",
-              "JOINT_SIGNATURE_REQUIRED",
               "LINEAGE_OLDER_RELEASE",
               "OUTSIDE_DEPLOYMENT",
               "OUTSIDE_LINEAGE",
@@ -8733,9 +8711,6 @@
               },
               "JOINT_APPROVALS_NEEDED": {
                 "$ref": "#/components/schemas/JointApprovalsNeeded"
-              },
-              "JOINT_SIGNATURE_REQUIRED": {
-                "$ref": "#/components/schemas/JointSignatureRequired"
               },
               "RELEASE_DEADLINE": {
                 "$ref": "#/components/schemas/ReleaseDeadline"
@@ -19174,7 +19149,7 @@
         ],
         "x-calimero-group": "auth",
         "summary": "Make a joint account",
-        "description": "An account 2 to 10 accounts hold together (`members`, you among them), which acts only when `threshold` of them (all when left out, at least 2) approve the same action, each with their own passkey or signing key. Nobody signs in to it, and its members, their keys and its threshold never change. It holds and does nothing until every other member accepts it. `412` first. `400 REJECTED` where the operator upgrades the cluster's apps; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.3. `key` registers a signing key you approve with in place of your passkey, `400 BAD_JOINT_KEY` unless it is P-256 or Ed25519 and `proof` is its signature.\n\n**Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.",
+        "description": "An account 2 to 10 accounts hold together (`members`, you among them), which acts only when `threshold` of them (all when left out, at least 2) approve the same action with their own passkeys. Nobody signs in to it, and its members and threshold never change. It holds and does nothing until every other member accepts it. `412` first. `400 REJECTED` where the operator upgrades the cluster's apps; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.3.\n\n**Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.",
         "security": [
           {
             "session": []
@@ -19205,9 +19180,6 @@
                     "format": "int64",
                     "minimum": 0
                   },
-                  "key": {
-                    "$ref": "#/components/schemas/NewJointKey"
-                  },
                   "confirm": {
                     "$ref": "#/components/schemas/Confirm"
                   }
@@ -19233,7 +19205,7 @@
             }
           },
           "400": {
-            "description": "`BAD_JOINT_KEY`; `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `REJECTED`: the system log refused the command when it applied; `message` says why; `UNKNOWN_CHALLENGE`",
+            "description": "`BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `REJECTED`: the system log refused the command when it applied; `message` says why; `UNKNOWN_CHALLENGE`",
             "content": {
               "application/json": {
                 "schema": {
@@ -19242,7 +19214,6 @@
               }
             },
             "x-calimero-codes": [
-              "BAD_JOINT_KEY",
               "BAD_REQUEST",
               "EXPIRED_CHALLENGE",
               "REJECTED",
@@ -19376,7 +19347,7 @@
         ],
         "x-calimero-group": "auth",
         "summary": "Accept a joint account",
-        "description": "As one of its members, with a passkey over its name, members and threshold (`412` first), and over the signing key `key` registers, if any (as `POST /joint-accounts`).\n\n**Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.",
+        "description": "As one of its members, with a passkey over its name, members and threshold (`412` first).\n\n**Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.",
         "security": [
           {
             "session": []
@@ -19401,16 +19372,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "properties": {
-                  "key": {
-                    "$ref": "#/components/schemas/NewJointKey"
-                  },
-                  "confirm": {
-                    "$ref": "#/components/schemas/Confirm"
-                  }
-                },
-                "additionalProperties": false
+                "$ref": "#/components/schemas/ConfirmOnly"
               }
             }
           },
@@ -19428,7 +19390,7 @@
             }
           },
           "400": {
-            "description": "`BAD_JOINT_KEY`; `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE`",
+            "description": "`BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE`",
             "content": {
               "application/json": {
                 "schema": {
@@ -19437,7 +19399,6 @@
               }
             },
             "x-calimero-codes": [
-              "BAD_JOINT_KEY",
               "BAD_REQUEST",
               "EXPIRED_CHALLENGE",
               "UNKNOWN_CHALLENGE"
@@ -19483,24 +19444,6 @@
             "x-calimero-codes": [
               "NOT_FOUND"
             ]
-          },
-          "409": {
-            "description": "`FEATURE_NOT_ACTIVE`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "x-calimero-codes": [
-              "FEATURE_NOT_ACTIVE"
-            ],
-            "x-calimero-details": {
-              "FEATURE_NOT_ACTIVE": {
-                "$ref": "#/components/schemas/FeatureNotActive"
-              }
-            }
           },
           "412": {
             "description": "`CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`.",
@@ -19570,7 +19513,7 @@
         ],
         "x-calimero-group": "auth",
         "summary": "Approve a waiting action",
-        "description": "As a member of the joint account, the action `GET /joint-accounts` lists with this `id`: with a passkey (`412` first), or with the member's signing key (`409 JOINT_SIGNATURE_REQUIRED` names the statement to sign; the retry carries `jointSignature`). It records the approval and carries nothing out: once `needed` is 0, the request that proposed the action goes through when a member sends it again. `404` when the action was done or expired.\n\n**Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.",
+        "description": "As a member of the joint account, the action `GET /joint-accounts` lists with this `id`: with your passkey (`412` first). It records the approval and carries nothing out: once `needed` is 0, the request that proposed the action goes through when a member sends it again. `404` when the action was done or expired.\n\n**Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.",
         "security": [
           {
             "session": []
@@ -19600,9 +19543,6 @@
                   "action": {
                     "type": "string"
                   },
-                  "jointSignature": {
-                    "$ref": "#/components/schemas/JointSignature"
-                  },
                   "confirm": {
                     "$ref": "#/components/schemas/Confirm"
                   }
@@ -19627,7 +19567,7 @@
             }
           },
           "400": {
-            "description": "`BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `NO_JOINT_KEY`; `UNKNOWN_CHALLENGE`",
+            "description": "`BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE`",
             "content": {
               "application/json": {
                 "schema": {
@@ -19638,7 +19578,6 @@
             "x-calimero-codes": [
               "BAD_REQUEST",
               "EXPIRED_CHALLENGE",
-              "NO_JOINT_KEY",
               "UNKNOWN_CHALLENGE"
             ]
           },
@@ -19682,24 +19621,6 @@
             "x-calimero-codes": [
               "NOT_FOUND"
             ]
-          },
-          "409": {
-            "description": "`JOINT_SIGNATURE_REQUIRED`. `details` of `JOINT_SIGNATURE_REQUIRED`: a `JointSignatureRequired`.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "x-calimero-codes": [
-              "JOINT_SIGNATURE_REQUIRED"
-            ],
-            "x-calimero-details": {
-              "JOINT_SIGNATURE_REQUIRED": {
-                "$ref": "#/components/schemas/JointSignatureRequired"
-              }
-            }
           },
           "412": {
             "description": "`CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`.",
@@ -41608,9 +41529,6 @@
           },
           "accepted": {
             "type": "boolean"
-          },
-          "key": {
-            "type": "string"
           }
         },
         "required": [
@@ -41618,7 +41536,7 @@
           "name",
           "accepted"
         ],
-        "description": "A member of a joint account, and whether they accepted it. `key`: the signing key they approve with (base64url of its DER); absent when it is a passkey."
+        "description": "A member of a joint account, and whether they accepted it."
       },
       "JointAction": {
         "type": "object",
@@ -44116,18 +44034,6 @@
           "expiresAt"
         ],
         "description": "`details` of a `409 JOINT_APPROVALS_NEEDED`: who approved the action, how many more members must, and until when (Unix seconds)."
-      },
-      "JointSignatureRequired": {
-        "type": "object",
-        "properties": {
-          "statement": {
-            "$ref": "#/components/schemas/JointStatement"
-          }
-        },
-        "required": [
-          "statement"
-        ],
-        "description": "`details` of a `409 JOINT_SIGNATURE_REQUIRED`: the statement to sign."
       },
       "RecoveryNotReady": {
         "type": "object",
@@ -48578,62 +48484,6 @@
         "description": "A change of the operator's secrets that names nothing else: none at first, then the operator's proof and the `version` the `428` named (its `args.version`).",
         "additionalProperties": false
       },
-      "NewJointKey": {
-        "type": "object",
-        "properties": {
-          "publicKey": {
-            "type": "string"
-          },
-          "proof": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "publicKey",
-          "proof"
-        ],
-        "description": "A signing key a joint account's member approves with, in place of their passkey, fixed once registered: `publicKey` is a P-256 or Ed25519 public key (PEM, or base64 of its DER), `proof` its signature (base64) of `calimero.joint-key-proof.v1`, a zero byte and the member's account id. A P-256 signature is ASN.1 DER over SHA-256, as a KMS and openssl make it."
-      },
-      "JointStatement": {
-        "type": "object",
-        "properties": {
-          "subject": {
-            "type": "string"
-          },
-          "method": {
-            "type": "string"
-          },
-          "args": {
-            "type": "string"
-          },
-          "nonce": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "subject",
-          "method",
-          "args",
-          "nonce"
-        ],
-        "description": "A statement a signing key signs: the key signs `calimero.joint-key.v1`, a zero byte and the statement's 32-byte challenge, `SHA-256(\"calimero.confirm.v1\" | subject | 0 | method | 0 | SHA-256(args) | nonce)`, `nonce` decoded from base64url. `args` is JSON text: the action and when its approvals expire."
-      },
-      "JointSignature": {
-        "type": "object",
-        "properties": {
-          "statement": {
-            "$ref": "#/components/schemas/JointStatement"
-          },
-          "signature": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "statement",
-          "signature"
-        ],
-        "description": "The answer to a `409 JOINT_SIGNATURE_REQUIRED`: the statement it named and the registered key's signature of it, base64."
-      },
       "AppExport": {
         "type": "object",
         "properties": {
@@ -48643,14 +48493,11 @@
           "to": {
             "type": "string"
           },
-          "jointSignature": {
-            "$ref": "#/components/schemas/JointSignature"
-          },
           "confirm": {
             "$ref": "#/components/schemas/Confirm"
           }
         },
-        "description": "What an export carries: `confirm` after a `412`; for a joint account's, `jointAccount`, the member who receives it (`to`, the caller when left out) and `jointSignature` after a `409 JOINT_SIGNATURE_REQUIRED`.",
+        "description": "What an export carries: `confirm` after a `412`; for a joint account's, `jointAccount` and the member who receives it (`to`, the caller when left out).",
         "additionalProperties": false
       },
       "ConfirmOnly": {

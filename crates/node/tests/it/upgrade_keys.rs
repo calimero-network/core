@@ -312,7 +312,7 @@ async fn an_upgrade_key_upgrades_its_app_and_does_nothing_else() {
     );
     only(
         ci.apps()
-            .transfer(&app, "someone", None, None, None)
+            .transfer(&app, "someone", None, None)
             .await
             .map(wire),
         "transfer the app",

@@ -640,9 +640,8 @@ several companies share one app, that is more than any of them should hold
 alone. A joint account is an account that 2 to 10 accounts hold together. It
 owns an organization and its apps like any other account, but acts only when
 enough of its members (`threshold`, all of them unless set lower, never below
-2) approve the same action, each with their own passkey or
-[signing key](#signing-keys). From cluster version 1.0.3 (the `jointAccounts`
-feature).
+2) approve the same action, each with their own passkey. From cluster version
+1.0.3 (the `jointAccounts` feature).
 
 **Turning them on.** A cluster makes none until its operator says so (`POST
 /ops/joint-accounts { allowed }`, signed as `cluster / __set_joint_accounts`):
@@ -652,10 +651,10 @@ off again, the accounts already made are still accepted, approve and act.
 **Making one.** A member makes it (`POST /joint-accounts { name, members,
 threshold? }`), and every other member accepts it
 (`POST /joint-accounts/{account}/accept`), each signing its name, members and
-threshold. Until all have accepted it can own and do nothing. Members, their
-signing keys and the threshold never change. It has no passkey, API key or
-recovery code, so nobody signs in to it. Where the operator upgrades apps, one
-is refused: it would hold nothing back.
+threshold. Until all have accepted it can own and do nothing. Members and
+threshold never change. It has no passkey, API key or recovery code, so nobody
+signs in to it. Where the operator upgrades apps, one is refused: it would hold
+nothing back.
 
 **Handing it an organization.** The owner makes it the owner
 (`POST /orgs/{org}/members { account, role: "owner" }`) and becomes a plain
@@ -718,12 +717,12 @@ out. If that fails, any member may send it again.
 A member may also approve what waits without making the
 request (`POST /joint-accounts/{account}/approve`, by the action's `id` in
 `GET /joint-accounts`): from the command line with
-[`meroctl joint`](/operate/meroctl/#joint), or with a passkey on the
-node's [account screens](/protocol/consent-page/#the-account-screens), which
-show the app, the release or receiver, and the ids behind the names. That only
-records the approval; whoever asked then sends the request once more. Approvals
-last 7 days, count for exactly that action once, and stop counting if the
-passkey that gave them is removed.
+[`meroctl joint`](/operate/meroctl/#joint), or on the node's
+[account screens](/protocol/consent-page/#the-account-screens), which show the
+app, the release or receiver, and the ids behind the names. That only records
+the approval; whoever asked then sends the request once more. Approvals last 7
+days, count for exactly that action once, and stop counting if the passkey that
+gave them is removed.
 
 The approvals also satisfy a
 [second approver policy](/protocol/upgrades/#a-second-approver), since there are
@@ -769,25 +768,6 @@ the organization's log marks the approvals used (`SpendJointExport`), so they
 are good for one export. A stream cut short needs new ones; an export refused
 before it started does not. Every member reads the export log
 (`GET /apps/{app}/export/log`), which names the receiver.
-
-### Signing keys
-
-A member may approve with a key kept elsewhere, a KMS, an HSM or a hardware
-token, in place of their passkey: P-256 or Ed25519 (the `jointKeys` feature).
-They register it when they make or accept the account (`key: { publicKey, proof
-}`), a step their passkey signs too, with the key's own signature over
-`calimero.joint-key-proof.v1`, a zero byte and their account id as proof that it
-signs. From then on only that key approves for them: their passkey, or whoever
-gets hold of it, does not. It cannot be changed, so a lost key counts as a lost
-member.
-
-They still sign in to make the request, which answers `409
-JOINT_SIGNATURE_REQUIRED` with the statement to sign instead of asking for a
-passkey. The key signs `calimero.joint-key.v1`, a zero byte and the statement's
-32-byte challenge (the one a passkey would sign), and the retry carries it
-(`jointSignature: { statement, signature }`). `meroctl` rebuilds the message
-from the statement and refuses one that is not for the account and app it was
-asked about, so a node cannot have the key sign something else.
 
 ### Under a joint owner
 

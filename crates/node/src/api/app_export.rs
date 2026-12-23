@@ -101,8 +101,6 @@ pub struct ExportBody {
     #[serde(default)]
     to: Option<String>,
     #[serde(default)]
-    joint_signature: Option<crate::proof::KeyConsent>,
-    #[serde(default)]
     confirm: Option<ConfirmBody>,
 }
 
@@ -275,7 +273,7 @@ async fn export_ref(
     if body.joint_account.is_some() {
         return export_ref_jointly(node, &headers, &app_id, raw, body).await;
     }
-    if body.to.is_some() || body.joint_signature.is_some() || body.confirm.is_some() {
+    if body.to.is_some() || body.confirm.is_some() {
         return Err(ApiError::bad_request(
             "BAD_REQUEST",
             "one file is exported with no approval, unless `jointAccount` exports it",
@@ -311,12 +309,7 @@ async fn export_ref_jointly(
     body: ExportBody,
 ) -> Result<Response, ApiError> {
     let p = holder(&node, headers).await?;
-    let p = joint::as_joint(
-        &node,
-        p,
-        body.joint_account.as_deref(),
-        body.joint_signature,
-    )?;
+    let p = joint::as_joint(&node, p, body.joint_account.as_deref())?;
     let app = manager_as(&node, &p, app_id, "exports its files").await?;
     let account = p.account()?;
     let to = joint::receiver(&node, &p, body.to)?.unwrap_or_else(|| account.clone());
@@ -337,9 +330,7 @@ async fn export_ref_jointly(
 
 /// The person asking: the member, when `p` is a joint account.
 fn asking(p: &super::Principal) -> Result<String, ApiError> {
-    p.joint_member
-        .as_ref()
-        .map_or_else(|| p.account(), |m| Ok(m.account.clone()))
+    p.joint_member.clone().map_or_else(|| p.account(), Ok)
 }
 
 /// Mark joint account `account`'s approvals of an export to `to` used, before any byte leaves:
@@ -400,12 +391,7 @@ async fn export_app(
     Json(body): Json<ExportBody>,
 ) -> Result<Response, ApiError> {
     let p = holder(&node, &headers).await?;
-    let p = joint::as_joint(
-        &node,
-        p,
-        body.joint_account.as_deref(),
-        body.joint_signature,
-    )?;
+    let p = joint::as_joint(&node, p, body.joint_account.as_deref())?;
     let app = manager_as(&node, &p, &app_id, "exports it whole").await?;
     if p.api_key.is_some() {
         return Err(ApiError::forbidden(

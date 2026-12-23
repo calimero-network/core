@@ -93,8 +93,7 @@
         var needed = Math.max(0, j.threshold - a.approvedBy.length), mine = a.approvedBy.indexOf(m.account.id) >= 0;
         var state = needed ? needed + " more needed by " + new Date(a.expiresAt * 1000).toLocaleString() : "Approved: whoever asked for it can now carry it out";
         var sub = actionIds(a) + " For joint account " + named(j.name, j.accountId) + ". Approved by " + (a.approvedBy.map(function (id) { return people[id]; }).join(", ") || "nobody") + ". " + state + ".";
-        if (needed && !mine && own.key) sub += " You approve with your signing key: meroctl joint approve " + j.accountId + " " + a.id + " --signer …";
-        items.push(fact(actionText(a), sub, needed && !mine && !own.key ? [{ label: "Approve", id: "joint-approve-" + a.id, run: function () { jointly("joint/approve", { account: j.accountId, action: a.id }); } }] : []));
+        items.push(fact(actionText(a), sub, needed && !mine ? [{ label: "Approve", id: "joint-approve-" + a.id, run: function () { jointly("joint/approve", { account: j.accountId, action: a.id }); } }] : []));
       });
     });
     fill("joint", items, "No joint accounts");

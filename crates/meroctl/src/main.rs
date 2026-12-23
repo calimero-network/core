@@ -212,7 +212,7 @@ enum Cmd {
     #[command(subcommand)]
     Account(account::AccountCmd),
     /// Joint accounts: accounts several accounts hold together, which act only when enough of
-    /// them approve, each with a passkey or a signing key.
+    /// them approve, each with their own passkey.
     #[command(subcommand)]
     Joint(joint::JointCmd),
     /// A development cluster on this machine (`merod local` in the release's

@@ -13,7 +13,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::Mutex;
 
 use super::files::{hex32, names_requested_file, write_plaintext};
-use super::{route, Client, Error, ExportedFile, Passkey, Result};
+use super::{route, Client, ExportedFile, Passkey, Result};
 use crate::transport::{confirmation, Request};
 use crate::view_stream::{open, pump};
 
@@ -221,26 +221,18 @@ impl Client {
         &self,
         app: &str,
         dir: &Path,
-        mut passkey: Option<&mut dyn Passkey>,
+        passkey: Option<&mut dyn Passkey>,
     ) -> Result<ExportManifest> {
-        self.export_app_with(app, dir, Map::new(), async |e| match &mut passkey {
-            Some(pk) if e.code() == Some("CONFIRM_REQUIRED") => {
-                let confirm = confirmation(e.details().unwrap_or(&Value::Null), &mut **pk)?;
-                Ok(Some(("confirm", confirm)))
-            }
-            _ => Ok(None),
-        })
-        .await
+        self.export_app_with(app, dir, Map::new(), passkey).await
     }
 
-    /// [`Self::export_app`], sending `body`; `answer` gives the field and value that answer a
-    /// refusal, which the request is then sent again with, once.
+    /// [`Self::export_app`], sending `body`.
     pub(crate) async fn export_app_with(
         &self,
         app: &str,
         dir: &Path,
         mut body: Map<String, Value>,
-        mut answer: impl AsyncFnMut(&Error) -> Result<Option<(&'static str, Value)>>,
+        passkey: Option<&mut dyn Passkey>,
     ) -> Result<ExportManifest> {
         if std::fs::read_dir(dir).is_ok_and(|mut d| d.next().is_some()) {
             return Err(eyre::Report::new(DirNotEmpty(dir.to_path_buf())).into());
@@ -262,15 +254,18 @@ impl Client {
             None => Ok(()),
         };
         let resp = self.transport().send(first).await?;
-        if let Err(e) = pump(resp, &mut on_record, &mut on_bytes).await {
-            let Some((field, value)) = answer(&e).await? else {
-                return Err(e);
-            };
-            let _prev = body.insert(field.into(), value);
-            let resp = (self.transport())
-                .send(req.json(Value::Object(body)))
-                .await?;
-            let _proof = pump(resp, &mut on_record, &mut on_bytes).await?;
+        match (pump(resp, &mut on_record, &mut on_bytes).await, passkey) {
+            (Err(e), Some(pk)) if e.code() == Some("CONFIRM_REQUIRED") => {
+                let confirm = confirmation(e.details().unwrap_or(&Value::Null), pk)?;
+                let _prev = body.insert("confirm".into(), confirm);
+                let resp = (self.transport())
+                    .send(req.json(Value::Object(body)))
+                    .await?;
+                let _proof = pump(resp, &mut on_record, &mut on_bytes).await?;
+            }
+            (done, _) => {
+                let _proof = done?;
+            }
         }
         let Some((_, manifest)) = split.into_inner().filter(|(s, _)| s.done()) else {
             return Err(eyre::eyre!("the export ended before its files").into());

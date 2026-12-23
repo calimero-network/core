@@ -118,33 +118,6 @@ impl Consent {
     }
 }
 
-/// A joint account member's approval by the signing key they registered.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct KeyConsent {
-    pub statement: Statement,
-    /// Over `calimero_identity::joint_key::approval_message` of the statement's challenge, base64.
-    pub signature: String,
-}
-
-/// Check that `consent` is a signature by `key` over its own statement, and answer the
-/// statement and what marks it used.
-///
-/// # Errors
-/// A consent that is missing, malformed or signed otherwise, a passkey's among them.
-pub fn verify_key_consent(consent: &Value, key: &str) -> Result<(Statement, String), &'static str> {
-    use calimero_identity::joint_key::{approval_message, verify};
-    let KeyConsent {
-        statement,
-        signature,
-    } = serde_json::from_value(consent.clone())
-        .map_err(|_| "this member approves with their signing key, not a passkey")?;
-    let challenge = statement.challenge()?;
-    verify(key, &approval_message(&challenge), &signature)
-        .map_err(|_| "the signature is not by the member's signing key")?;
-    Ok((statement, used(b"consent", &challenge)))
-}
-
 /// The operator's signature over a statement (Ed25519, hex).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct OperatorProof {

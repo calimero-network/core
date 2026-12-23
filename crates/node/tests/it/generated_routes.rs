@@ -46,7 +46,7 @@ async fn a_step_up_route_that_answers_a_stream_is_answered_with_the_passkey_give
     let refused = w
         .alice
         .apps()
-        .export_app(&w.app, None, None, None, None)
+        .export_app(&w.app, None, None, None)
         .await
         .unwrap_err();
     assert_eq!(refused.code(), Some("CONFIRM_REQUIRED"), "{refused:?}");
@@ -54,7 +54,7 @@ async fn a_step_up_route_that_answers_a_stream_is_answered_with_the_passkey_give
     let bytes = w
         .alice
         .apps()
-        .export_app(&w.app, None, None, None, Some(&mut w.alice_pk))
+        .export_app(&w.app, None, None, Some(&mut w.alice_pk))
         .await
         .unwrap();
     let (mut reader, mut plain) = (StreamReader::new(), Vec::new());

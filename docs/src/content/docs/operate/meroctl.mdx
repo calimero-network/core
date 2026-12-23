@@ -414,8 +414,8 @@ Every command takes the joint account's id (`joint list` shows yours).
 | Command | Route | Meaning |
 | --- | --- | --- |
 | `joint list` (`ls`) | `GET /joint-accounts` | Yours: members, who accepted, and the actions waiting on them, each with its `id`. |
-| `joint create NAME --member ACCOUNT... [--threshold N] [--key FILE]` | `POST /joint-accounts` | Make one with other accounts; you are a member yourself. `--threshold` defaults to all. |
-| `joint accept ACCOUNT [--key FILE]` | `POST /joint-accounts/{account}/accept` | Accept one you are a member of. |
+| `joint create NAME --member ACCOUNT... [--threshold N]` | `POST /joint-accounts` | Make one with other accounts; you are a member yourself. `--threshold` defaults to all. |
+| `joint accept ACCOUNT` | `POST /joint-accounts/{account}/accept` | Accept one you are a member of. |
 | `joint approve ACCOUNT [ACTION]` | `POST /joint-accounts/{account}/approve` | Approve a waiting action, the only one when `ACTION` is left out. |
 | `joint upgrade ACCOUNT INSTANCE --version V` | `POST /apps/{app}/upgrade` | Upgrade an instance it owns. |
 | `joint transfer ACCOUNT INSTANCE --to TO` | `POST /apps/{app}/transfer` | Hand an instance it owns to another account. |
@@ -423,28 +423,9 @@ Every command takes the joint account's id (`joint list` shows yours).
 
 `upgrade`, `transfer` and `export` record your approval and print `{ "done": false,
 approvedBy, needed, expiresAt }` until enough members ran the same command or
-approved it; the run after that does it. Each command but `list` takes how you approve:
-
-- `--dev-passkey FILE`: a passkey file, on a development cluster. With a real
-  passkey, approve on the node's own page instead (`/account`).
-- `--signer COMMAND`: your [signing key](/protocol/identities/#signing-keys). The
-  shell command gets the message on stdin and prints its base64 signature;
-  `meroctl` first checks that the message is an approval for the account and
-  instance you named and prints the action on stderr. For AWS KMS (P-256):
-
-```bash
-cat > sign.sh <<'SH'
-cat > /tmp/message && aws kms sign --key-id alias/clean-room --message-type RAW \
-  --message fileb:///tmp/message --signing-algorithm ECDSA_SHA_256 \
-  --query Signature --output text
-SH
-aws kms get-public-key --key-id alias/clean-room --query PublicKey --output text > key.b64
-meroctl joint accept ACCOUNT --key key.b64 --signer 'sh sign.sh'
-```
-
-`--key FILE` registers the public key (PEM, or base64 of its DER) while making or
-accepting the account, with `--signer` showing that it signs; the step itself is
-approved with your passkey. From then on only that key approves for you.
+approved it; the run after that does it. Each command but `list` takes
+`--dev-passkey FILE`, a passkey file, on a development cluster. With a real
+passkey, approve on the node's own page instead (`/account`).
 
 ## deployment
 

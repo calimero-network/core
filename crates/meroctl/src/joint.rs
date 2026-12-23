@@ -2,38 +2,28 @@
 //! their members approve
 //! ([Joint accounts](https://calimero-network.github.io/core/protocol/identities/#joint-accounts)).
 
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 
-use calimero_client::types::{JointAccount, JointApprovals};
-use calimero_client::{Approver, Joint, JointExport, KeySigner};
-use calimero_identity::joint_key;
+use calimero_client::types::{AppUpgradeRequest, JointAccount, JointApprovals};
+use calimero_client::{Joint, JointExport, Passkey};
 use clap::{Args, Subcommand};
-use eyre::WrapErr;
-use serde_json::{json, Map, Value};
+use serde::Serialize;
+use serde_json::{json, Value};
 
 use crate::env::{to_json, DevPasskey, Env};
 
-/// How this member approves. With neither, approve on the node's account page (`/account`).
+/// How this member approves. Without it, approve on the node's account page (`/account`).
 #[derive(Debug, Args)]
 pub struct ApproveWith {
     /// Approve with this passkey file (development clusters).
     #[arg(long)]
     dev_passkey: Option<PathBuf>,
-    /// Approve with your registered signing key: a shell command that reads the message on
-    /// stdin and prints its base64 signature.
-    #[arg(long, value_name = "COMMAND")]
-    signer: Option<String>,
 }
 
-/// The signing key to register, in place of your passkey for this account's approvals.
-#[derive(Debug, Args)]
-pub struct NewKey {
-    /// A P-256 or Ed25519 public key (PEM, or base64 of its DER), kept in a KMS, an HSM or a
-    /// hardware token. Fixed once accepted. Needs `--signer`, which shows that it signs.
-    #[arg(long, value_name = "FILE", requires = "signer")]
-    key: Option<PathBuf>,
+impl ApproveWith {
+    fn load(&self) -> eyre::Result<DevPasskey> {
+        DevPasskey::load(self.dev_passkey.as_deref())
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -51,15 +41,11 @@ pub enum JointCmd {
         #[arg(long)]
         threshold: Option<u64>,
         #[command(flatten)]
-        key: NewKey,
-        #[command(flatten)]
         with: ApproveWith,
     },
     /// Accept one you are a member of.
     Accept {
         account: String,
-        #[command(flatten)]
-        key: NewKey,
         #[command(flatten)]
         with: ApproveWith,
     },
@@ -113,135 +99,40 @@ pub enum JointCmd {
     },
 }
 
-/// A signing key behind a shell command.
-struct CommandSigner(String);
-
-impl CommandSigner {
-    fn run(&self, message: &[u8]) -> eyre::Result<String> {
-        let mut child = Command::new("sh")
-            .args(["-c", &self.0])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .wrap_err("the signer did not start")?;
-        // Closed when dropped here, so the command reads to the end.
-        let wrote = child.stdin.take().expect("piped").write_all(message);
-        let out = child.wait_with_output()?;
-        if !out.status.success() {
-            eyre::bail!("the signer failed ({})", out.status);
-        }
-        // A command that signed without reading it all signed something else.
-        wrote.wrap_err("the signer did not read the message")?;
-        let signature = String::from_utf8(out.stdout)
-            .wrap_err("the signer printed no base64")?
-            .split_whitespace()
-            .collect::<String>();
-        eyre::ensure!(!signature.is_empty(), "the signer printed nothing");
-        Ok(signature)
-    }
-}
-
-impl KeySigner for CommandSigner {
-    fn sign(&mut self, message: &[u8], action: &Value) -> eyre::Result<String> {
-        eprintln!("signing an approval of {action}");
-        self.run(message)
-    }
-}
-
-/// The passkey and signer of one command, and the passkey's file written back after it.
-struct With {
-    passkey: DevPasskey,
-    signer: Option<CommandSigner>,
-}
-
-impl With {
-    fn load(with: ApproveWith) -> eyre::Result<Self> {
-        Ok(Self {
-            passkey: DevPasskey::load(with.dev_passkey.as_deref())?,
-            signer: with.signer.map(CommandSigner),
-        })
-    }
-
-    fn approver(&mut self) -> Approver<'_> {
-        Approver {
-            passkey: self.passkey.get(),
-            signer: self.signer.as_mut().map(|s| s as &mut dyn KeySigner),
-        }
-    }
-
-    /// The `key` a request registers: `file`'s, with its signature naming this member.
-    async fn key(&self, env: &Env, file: Option<&Path>) -> eyre::Result<Option<Value>> {
-        let (Some(file), Some(signer)) = (file, &self.signer) else {
-            return Ok(None);
-        };
-        let text = std::fs::read_to_string(file).wrap_err_with(|| file.display().to_string())?;
-        let public =
-            joint_key::canonical(&text).map_err(|e| eyre::eyre!("{}: {e}", file.display()))?;
-        let me = env.client.auth().me().await?.account_id;
-        let message = joint_key::proof_message(&me);
-        let proof = signer.run(&message)?;
-        joint_key::verify(&public, &message, &proof)
-            .map_err(|e| eyre::eyre!("the signer does not sign with {}: {e}", file.display()))?;
-        Ok(Some(json!({ "publicKey": public, "proof": proof })))
-    }
-}
-
 fn waits(w: &JointApprovals) -> Value {
     json!({ "done": false, "approvedBy": w.approved_by, "needed": w.needed, "expiresAt": w.expires_at })
 }
 
-fn outcome(sent: Joint<Value>) -> Value {
-    match sent {
+fn outcome<T: Serialize>(sent: calimero_client::Result<T>) -> eyre::Result<Value> {
+    Ok(match Joint::of(sent)? {
         Joint::Done(result) => json!({ "done": true, "result": result }),
         Joint::Waiting(w) => waits(&w),
-    }
-}
-
-/// `fields` without the absent ones.
-fn body(fields: Value) -> Map<String, Value> {
-    match fields {
-        Value::Object(m) => m.into_iter().filter(|(_, v)| !v.is_null()).collect(),
-        _ => Map::new(),
-    }
+    })
 }
 
 pub async fn run(cmd: JointCmd, env: &Env) -> eyre::Result<Value> {
-    let client = &env.client;
-    let post = async |path: String, fields: Value, whom: (&str, Option<&str>), with: &mut With| {
-        client
-            .joint_request(&path, body(fields), whom, with.approver())
-            .await
-    };
+    let (auth, apps) = (env.client.auth(), env.client.apps());
     match cmd {
-        JointCmd::List => to_json(&client.auth().joint_list().await?),
+        JointCmd::List => to_json(&auth.joint_list().await?),
         JointCmd::Create {
             name,
             mut members,
             threshold,
-            key,
             with,
         } => {
-            let mut with = With::load(with)?;
-            let me = client.auth().me().await?.account_id;
+            let me = auth.me().await?.account_id;
             if !members.contains(&me) {
                 members.push(me);
             }
-            let key = with.key(env, key.key.as_deref()).await?;
-            let fields =
-                json!({ "name": name, "members": members, "threshold": threshold, "key": key });
-            let made = post("joint-accounts".into(), fields, ("", None), &mut with).await;
-            with.passkey.save()?;
-            Ok(match made? {
-                Joint::Done(v) => v,
-                Joint::Waiting(w) => waits(&w),
-            })
+            let mut pk = with.load()?;
+            let made = auth.joint_create(&name, members, threshold, pk.get()).await;
+            pk.save()?;
+            to_json(&made?)
         }
-        JointCmd::Accept { account, key, with } => {
-            let mut with = With::load(with)?;
-            let key = with.key(env, key.key.as_deref()).await?;
-            let path = format!("joint-accounts/{account}/accept");
-            let done = post(path, json!({ "key": key }), (&account, None), &mut with).await;
-            with.passkey.save()?;
+        JointCmd::Accept { account, with } => {
+            let mut pk = with.load()?;
+            let done = auth.joint_accept(&account, pk.get()).await;
+            pk.save()?;
             let _accepted = done?;
             Ok(json!({ "accountId": account, "accepted": true }))
         }
@@ -250,13 +141,11 @@ pub async fn run(cmd: JointCmd, env: &Env) -> eyre::Result<Value> {
             action,
             with,
         } => {
-            let listed = client.auth().joint_list().await?.items;
+            let listed = auth.joint_list().await?.items;
             let action = waiting_action(&listed, &account, action.as_deref())?;
-            let mut with = With::load(with)?;
-            let done = client
-                .joint_approve(&account, &action, with.approver())
-                .await;
-            with.passkey.save()?;
+            let mut pk = with.load()?;
+            let done = auth.joint_approve(&account, &action, pk.get()).await;
+            pk.save()?;
             Ok(waits(&done?))
         }
         JointCmd::Upgrade {
@@ -266,12 +155,19 @@ pub async fn run(cmd: JointCmd, env: &Env) -> eyre::Result<Value> {
             with,
         } => {
             let app = env.app(&instance).await?;
-            let mut with = With::load(with)?;
-            let fields = json!({ "version": version, "jointAccount": account });
-            let whom = (account.as_str(), Some(app.as_str()));
-            let done = post(format!("apps/{app}/upgrade"), fields, whom, &mut with).await;
-            with.passkey.save()?;
-            Ok(outcome(done?))
+            let body = AppUpgradeRequest {
+                bundle: None,
+                package: None,
+                version: Some(version),
+                service: None,
+                migrate: None,
+                move_lineage: None,
+                joint_account: Some(account),
+            };
+            let mut pk = with.load()?;
+            let sent = apps.upgrade(&app, body, pk.get()).await;
+            pk.save()?;
+            outcome(sent)
         }
         JointCmd::Transfer {
             account,
@@ -280,12 +176,10 @@ pub async fn run(cmd: JointCmd, env: &Env) -> eyre::Result<Value> {
             with,
         } => {
             let app = env.app(&instance).await?;
-            let mut with = With::load(with)?;
-            let fields = json!({ "to": to, "jointAccount": account });
-            let whom = (account.as_str(), Some(app.as_str()));
-            let done = post(format!("apps/{app}/transfer"), fields, whom, &mut with).await;
-            with.passkey.save()?;
-            Ok(outcome(done?))
+            let mut pk = with.load()?;
+            let sent = apps.transfer(&app, &to, Some(&account), pk.get()).await;
+            pk.save()?;
+            outcome(sent)
         }
         JointCmd::Export {
             account,
@@ -297,16 +191,16 @@ pub async fn run(cmd: JointCmd, env: &Env) -> eyre::Result<Value> {
             with,
         } => {
             let app = env.app(&instance).await?;
-            let mut with = With::load(with)?;
             let export = JointExport {
                 account: &account,
                 to: to.as_deref(),
             };
+            let mut pk = with.load()?;
             let done = match reference {
-                Some(id) => file(env, (&app, &id), &out, export, with.approver()).await,
-                None => whole(env, &app, &out, export, with.approver(), allow_incomplete).await,
+                Some(id) => file(env, (&app, &id), &out, export, pk.get()).await,
+                None => whole(env, &app, &out, export, pk.get(), allow_incomplete).await,
             };
-            with.passkey.save()?;
+            pk.save()?;
             done
         }
     }
@@ -344,10 +238,10 @@ async fn whole(
     app: &str,
     out: &Path,
     export: JointExport<'_>,
-    approver: Approver<'_>,
+    passkey: Option<&mut dyn Passkey>,
     allow_incomplete: bool,
 ) -> eyre::Result<Value> {
-    let sent = env.client.export_app_jointly(app, out, export, approver);
+    let sent = env.client.export_app_jointly(app, out, export, passkey);
     Ok(match sent.await? {
         Joint::Done(manifest) => crate::app::exported(&manifest, out, allow_incomplete)?,
         Joint::Waiting(w) => waits(&w),
@@ -359,13 +253,13 @@ async fn file(
     (app, id): (&str, &str),
     out: &Path,
     export: JointExport<'_>,
-    approver: Approver<'_>,
+    passkey: Option<&mut dyn Passkey>,
 ) -> eyre::Result<Value> {
     let mut waiting = None;
     let done = crate::part::write_atomically(out, async |file| {
         let sent = env
             .client
-            .export_ref_jointly(app, id, file, export, approver);
+            .export_ref_jointly(app, id, file, export, passkey);
         match sent.await? {
             Joint::Done(f) => Ok(f),
             Joint::Waiting(w) => {

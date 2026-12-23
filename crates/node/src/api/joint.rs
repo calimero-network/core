@@ -3,23 +3,23 @@
 //!
 //! A route a joint account may act on takes `jointAccount`, and its handler goes on as that
 //! account ([`as_joint`]). Each member makes the same request: it is judged each time as if the
-//! account made it, [`approvals`] records the member's own approval of exactly that request, by
-//! their passkey or the signing key they registered, and the request of the member who completes
-//! them goes through. A member may instead approve an action that waits ([`joint_approve`]).
+//! account made it, [`approvals`] records the member's own passkey approval of exactly that
+//! request, and the request of the member who completes them goes through. A member may instead
+//! approve an action that waits ([`joint_approve`]).
 
 #[allow(
     clippy::wildcard_imports,
     reason = "the handlers read `api.rs`'s items, as every area's do"
 )]
 use super::*;
-use crate::proof::{KeyConsent, Statement};
+use crate::proof::Statement;
 use crate::report::{release_of_bundle, Reader};
 use crate::system::cluster_version::Feature;
 use crate::system::joint::{
     accept_args, approve_args, create_args, withdraw_args, JOINT_ACTION_TTL_SECS,
     NOTHING_TO_WITHDRAW,
 };
-use crate::types::{JointAction, JointConsent, JointRule, NewJointKey};
+use crate::types::{JointAction, JointConsent, JointRule};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -30,19 +30,6 @@ pub(super) struct JointAccountBody {
     /// How many of them approve an action; all when absent.
     #[serde(default)]
     threshold: Option<u32>,
-    /// The signing key the caller approves with, in place of their passkey.
-    #[serde(default)]
-    key: Option<NewJointKey>,
-    #[serde(default)]
-    confirm: Option<ConfirmBody>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct JointAcceptBody {
-    /// The signing key the caller approves with, in place of their passkey.
-    #[serde(default)]
-    key: Option<NewJointKey>,
     #[serde(default)]
     confirm: Option<ConfirmBody>,
 }
@@ -52,8 +39,6 @@ pub(super) struct JointAcceptBody {
 pub(super) struct JointApproveBody {
     /// The waiting action's `id` ([`JointActionView`]).
     action: String,
-    #[serde(default)]
-    joint_signature: Option<KeyConsent>,
     #[serde(default)]
     confirm: Option<ConfirmBody>,
 }
@@ -65,14 +50,6 @@ pub(super) struct JointApprovals {
     approved_by: BTreeSet<String>,
     needed: usize,
     expires_at: u64,
-}
-
-/// The member a request for a joint account comes from.
-#[derive(Clone, Debug)]
-pub(crate) struct Member {
-    pub(super) account: String,
-    /// What their signing key signed, sent with the request.
-    signature: Option<KeyConsent>,
 }
 
 #[derive(Deserialize)]
@@ -111,9 +88,6 @@ pub(super) struct JointMember {
     account_id: String,
     name: String,
     accepted: bool,
-    /// The signing key they approve with (base64url of its DER); absent for a passkey.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    key: Option<String>,
 }
 
 /// An action members are approving: what the account would do, and who approved it.
@@ -136,19 +110,6 @@ fn no_such_joint() -> ApiError {
     ApiError::not_found("no such joint account")
 }
 
-/// `key` as an account's record spells it, refused when it is no key of a kind that signs or its
-/// proof is not its own signature: before the caller's passkey is asked for.
-fn key_of(key: Option<NewJointKey>, member: &str) -> Result<Option<NewJointKey>, ApiError> {
-    use calimero_identity::joint_key::{canonical, proof_message, verify};
-    let Some(NewJointKey { public_key, proof }) = key else {
-        return Ok(None);
-    };
-    let bad = |e: calimero_identity::Error| ApiError::bad_request("BAD_JOINT_KEY", &e.to_string());
-    let public_key = canonical(&public_key).map_err(bad)?;
-    verify(&public_key, &proof_message(member), &proof).map_err(bad)?;
-    Ok(Some(NewJointKey { public_key, proof }))
-}
-
 /// Make a joint account: one of its members, with their passkey (412 first).
 async fn joint_create(
     State(node): State<Arc<Node>>,
@@ -157,10 +118,7 @@ async fn joint_create(
 ) -> ApiResult<Json<JointAccountMade>> {
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
-    let mut needs = vec![Feature::JointAccounts];
-    needs.extend(body.key.as_ref().map(|_| Feature::JointKeys));
-    node.require_features(&needs).await?;
-    let key = key_of(body.key, &actor)?;
+    node.require_features(&[Feature::JointAccounts]).await?;
     crate::node::require_caught_up(node.sys_fresh().await)?;
     // Before the passkey is asked for; `CreateJointAccount` is refused too.
     if !node.sys(SystemState::joint_accounts_allowed) {
@@ -168,8 +126,7 @@ async fn joint_create(
     }
     let count = u32::try_from(body.members.len()).unwrap_or(u32::MAX);
     let threshold = body.threshold.unwrap_or(count);
-    let public = key.as_ref().map(|k| k.public_key.as_str());
-    let args = |id: &str| create_args(id, &body.name, &body.members, threshold, public);
+    let args = |id: &str| create_args(id, &body.name, &body.members, threshold);
     let c = consent_minted(
         &node,
         &p,
@@ -194,7 +151,6 @@ async fn joint_create(
             actor,
             at: command_time(&node),
             consent: c.consent,
-            key,
         })
         .await?;
     Ok(Json(JointAccountMade {
@@ -207,32 +163,27 @@ async fn joint_accept(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path(account): Path<String>,
-    body: Option<Json<JointAcceptBody>>,
+    body: Option<Json<ConfirmOnlyBody>>,
 ) -> ApiResult {
     let p = holder(&node, &headers).await?;
-    let body = body.map(|Json(b)| b).unwrap_or_default();
-    accept_as(&node, &p, account, body).await
+    let confirm = body.and_then(|Json(b)| b.confirm);
+    accept_joint_as(&node, &p, account, confirm).await.map(Json)
 }
 
 /// [`joint_accept`] by `p`: the route's caller, or the account page's.
-pub(super) async fn accept_as(
+pub(crate) async fn accept_joint_as(
     node: &Node,
     p: &Principal,
     account: String,
-    body: JointAcceptBody,
-) -> ApiResult {
+    confirm: Option<ConfirmBody>,
+) -> Result<Value, ApiError> {
     let actor = p.account()?;
-    if body.key.is_some() {
-        node.require_features(&[Feature::JointKeys]).await?;
-    }
-    let key = key_of(body.key, &actor)?;
-    let public = key.as_ref().map(|k| k.public_key.as_str());
     crate::node::require_caught_up(node.sys_fresh().await)?;
     let args = node
         .sys(|s| {
             let record = s.accounts.records.get(&account)?;
             let rule = record.joint.filter(|r| r.members.contains_key(&actor))?;
-            Some(accept_args(&record.name, &rule, public))
+            Some(accept_args(&record.name, &rule))
         })
         .ok_or_else(no_such_joint)?;
     let consent = consent(
@@ -241,7 +192,7 @@ pub(super) async fn accept_as(
         &format!("account:{account}"),
         "__accept_joint_account",
         &args,
-        body.confirm,
+        confirm,
     )
     .await?;
     let _ok = node
@@ -249,10 +200,9 @@ pub(super) async fn accept_as(
             account,
             actor,
             consent,
-            key,
         })
         .await?;
-    Ok(Json(json!({})))
+    Ok(json!({}))
 }
 
 /// Approve an action that waits, as a member of its joint account. It is carried out by the
@@ -274,10 +224,10 @@ pub(super) async fn approve_as(
     account: &str,
     body: JointApproveBody,
 ) -> ApiResult<JointApprovals> {
-    let p = as_joint(node, p, Some(account), body.joint_signature)?;
+    let p = as_joint(node, p, Some(account))?;
     let member = p.joint_member.clone().ok_or_else(no_such_joint)?;
     crate::node::require_caught_up(node.sys_fresh().await)?;
-    let rule = rule_for(node, account, &member.account).ok_or_else(no_such_joint)?;
+    let rule = rule_for(node, account, &member).ok_or_else(no_such_joint)?;
     let gone = || ApiError::not_found("no such action waits: it was done, or it expired");
     let asked = node
         .sys(|s| {
@@ -288,8 +238,8 @@ pub(super) async fn approve_as(
         })
         .ok_or_else(gone)?;
     let before = waiting(node, account, &rule, &asked).ok_or_else(gone)?;
-    let counts = before.approved_by.len() >= rule.threshold as usize
-        || before.approved_by.contains(&member.account);
+    let counts =
+        before.approved_by.len() >= rule.threshold as usize || before.approved_by.contains(&member);
     if !counts {
         record(node, &p, &member, &asked, Some(before), body.confirm).await?;
     }
@@ -405,7 +355,6 @@ pub(super) fn listed(node: &Node, me: &str) -> Vec<JointAccountView> {
                                 .map(|a| a.name)
                                 .unwrap_or_default(),
                             accepted: *accepted,
-                            key: rule.keys.get(m).cloned(),
                         })
                         .collect(),
                     actions,
@@ -433,7 +382,6 @@ pub(super) fn as_joint(
     node: &Node,
     p: Principal,
     account: Option<&str>,
-    signature: Option<KeyConsent>,
 ) -> Result<Principal, ApiError> {
     let Some(account) = account else {
         return Ok(p);
@@ -450,10 +398,7 @@ pub(super) fn as_joint(
         caller: Caller::Account {
             account: account.to_owned(),
         },
-        joint_member: Some(Member {
-            account: member,
-            signature,
-        }),
+        joint_member: Some(member),
         ..p
     })
 }
@@ -480,18 +425,18 @@ impl Waiting {
 }
 
 /// The consent joint account `p` does `method` on app `app` with: its members' approvals, once
-/// there are enough. Before that, `member`'s own approval is asked for (`412`, or a signature from one
-/// with a signing key) and recorded, and the answer is `409 JOINT_APPROVALS_NEEDED`.
+/// there are enough. Before that, `member`'s own approval is asked for (412) and recorded, and
+/// the answer is `409 JOINT_APPROVALS_NEEDED`.
 pub(super) async fn approvals(
     node: &Node,
     p: &Principal,
-    member: &Member,
+    member: &str,
     (app, method, args): (&str, &str, &Value),
     confirm: Option<ConfirmBody>,
 ) -> Result<Value, ApiError> {
     let account = p.account()?;
     crate::node::require_caught_up(node.sys_fresh().await)?;
-    let rule = rule_for(node, &account, &member.account).ok_or_else(no_such_joint)?;
+    let rule = rule_for(node, &account, member).ok_or_else(no_such_joint)?;
     if !rule.accepted() {
         return Err(crate::node::rejected(
             crate::system::joint::JOINT_NOT_ACCEPTED,
@@ -499,12 +444,11 @@ pub(super) async fn approvals(
     }
     let asked = Statement::new(app, method, args);
     let waiting = waiting(node, &account, &rule, &asked);
-    let answered = confirm.is_some() || member.signature.is_some();
-    if let Some(w) = waiting.as_ref().filter(|_| !answered) {
+    if let Some(w) = waiting.as_ref().filter(|_| confirm.is_none()) {
         if w.approved_by.len() >= rule.threshold as usize {
             return ready(node, w.action.clone());
         }
-        if w.approved_by.contains(&member.account) {
+        if w.approved_by.contains(member) {
             return Err(w.needs(&rule));
         }
     }
@@ -523,57 +467,40 @@ pub(super) async fn approvals(
 async fn record(
     node: &Node,
     p: &Principal,
-    member: &Member,
+    member: &str,
     asked: &Statement,
     waiting: Option<Waiting>,
     confirm: Option<ConfirmBody>,
 ) -> Result<(), ApiError> {
     let account = p.account()?;
-    let keyed = rule_for(node, &account, &member.account)
-        .is_some_and(|r| r.keys.contains_key(&member.account));
-    let subject = format!("account:{account}");
-    let method = "__approve_joint_action";
     let (action, expires_at) = waiting.map_or_else(
         || (asked.clone(), command_time(node) + JOINT_ACTION_TTL_SECS),
         |w| (w.action.statement, w.action.expires_at),
     );
-    let stated = approve_args(&action, expires_at);
-    let (args, consent) = if keyed {
-        let Some(signature) = &member.signature else {
-            return Err(signature_required(Statement::new(
-                &subject, method, &stated,
-            )));
-        };
-        if signature.statement.subject != subject || signature.statement.method != method {
-            return Err(another_call());
-        }
-        let consent =
-            serde_json::to_value(signature).map_err(|e| ApiError::internal(&e.to_string()))?;
-        (signature.statement.args(), consent)
-    } else {
-        if member.signature.is_some() {
-            return Err(ApiError::bad_request(
-                "NO_JOINT_KEY",
-                "you registered no signing key with this joint account: approve with your passkey",
-            ));
-        }
-        // The member's own passkey approves, not the account's, which has none.
-        let own = Principal {
-            caller: Caller::Account {
-                account: member.account.clone(),
-            },
-            joint_member: None,
-            ..p.clone()
-        };
-        let c = consent_minted(node, &own, &subject, method, &stated, None, confirm).await?;
-        (c.args, c.consent)
+    // The member's own passkey approves, not the account's, which has none.
+    let own = Principal {
+        caller: Caller::Account {
+            account: member.to_owned(),
+        },
+        joint_member: None,
+        ..p.clone()
     };
+    let c = consent_minted(
+        node,
+        &own,
+        &format!("account:{account}"),
+        "__approve_joint_action",
+        &approve_args(&action, expires_at),
+        None,
+        confirm,
+    )
+    .await?;
     let signed: Statement =
-        serde_json::from_value(args["action"].clone()).map_err(|_| another_call())?;
+        serde_json::from_value(c.args["action"].clone()).map_err(|_| another_call())?;
     let same = signed.subject == asked.subject
         && signed.method == asked.method
         && signed.args == asked.args;
-    let expires_at = args["expiresAt"]
+    let expires_at = c.args["expiresAt"]
         .as_u64()
         .filter(|_| same)
         .ok_or_else(another_call)?;
@@ -582,23 +509,12 @@ async fn record(
             account,
             action: signed,
             expires_at,
-            actor: member.account.clone(),
+            actor: member.to_owned(),
             at: command_time(node),
-            consent,
+            consent: c.consent,
         })
         .await?;
     Ok(())
-}
-
-/// `409 JOINT_SIGNATURE_REQUIRED`: the statement the member's signing key signs, over
-/// `joint_key::approval_message` of its challenge. The node keeps nothing of it.
-pub(super) fn signature_required(statement: Statement) -> ApiError {
-    ApiError::new(
-        409,
-        "JOINT_SIGNATURE_REQUIRED",
-        "sign this with the key you registered with the joint account",
-    )
-    .with_details(json!({ "statement": statement }))
 }
 
 /// Whether `account` is a member of a joint account that manages `app`: they may read what was
@@ -637,9 +553,9 @@ pub(super) fn receiver(
             )),
         };
     };
-    let to = to.unwrap_or_else(|| member.account.clone());
+    let to = to.unwrap_or_else(|| member.clone());
     let account = p.account()?;
-    let rule = rule_for(node, &account, &member.account).ok_or_else(no_such_joint)?;
+    let rule = rule_for(node, &account, member).ok_or_else(no_such_joint)?;
     if !rule.members.contains_key(&to) {
         return Err(ApiError::bad_request(
             "BAD_REQUEST",
@@ -718,17 +634,6 @@ fn waiting(node: &Node, account: &str, rule: &JointRule, asked: &Statement) -> O
     (!done).then_some(found)
 }
 
-/// [`joint_accept`] for the account page's principal `p`, who approves with a passkey.
-pub(crate) async fn accept_joint_as(
-    node: &Node,
-    p: &Principal,
-    account: String,
-    confirm: Option<ConfirmBody>,
-) -> Result<Value, ApiError> {
-    let body = JointAcceptBody { key: None, confirm };
-    accept_as(node, p, account, body).await.map(|Json(v)| v)
-}
-
 /// [`joint_approve`] of `action` for the account page's principal `p`.
 pub(crate) async fn approve_joint_as(
     node: &Node,
@@ -738,7 +643,6 @@ pub(crate) async fn approve_joint_as(
 ) -> Result<Value, ApiError> {
     let body = JointApproveBody {
         action: action.to_owned(),
-        joint_signature: None,
         confirm,
     };
     let done = approve_as(node, p, account, body).await?;

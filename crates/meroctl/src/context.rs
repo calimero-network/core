@@ -433,7 +433,6 @@ pub async fn run(cmd: ContextCmd, env: &Env) -> eyre::Result<Value> {
                 migrate,
                 move_lineage: move_lineage.then_some(true),
                 joint_account: None,
-                joint_signature: None,
             };
             let mut pk = DevPasskey::load(dev_passkey.as_deref())?;
             let out = apps.upgrade(&app, body, pk.get()).await;
@@ -489,7 +488,7 @@ pub async fn run(cmd: ContextCmd, env: &Env) -> eyre::Result<Value> {
         } => {
             let app = env.app(&context).await?;
             let mut pk = DevPasskey::load(dev_passkey.as_deref())?;
-            let out = apps.transfer(&app, &to, None, None, pk.get()).await;
+            let out = apps.transfer(&app, &to, None, pk.get()).await;
             pk.save()?;
             to_json(&out?)?
         }

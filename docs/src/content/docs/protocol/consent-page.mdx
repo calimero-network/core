@@ -511,8 +511,7 @@ that passkey is removed, the key opens nothing. With it, `POST
   of;
 - `joint/approve { account, action }`: approve an action that waits on one's
   members, as `POST /joint-accounts/{account}/approve`. `model` lists the
-  accounts and what waits on them, with the app and receiver by name and id. A
-  member with a signing key is shown the `meroctl` command instead;
+  accounts and what waits on them, with the app and receiver by name and id;
 - `export { app }`: the whole export `POST /apps/{app}/export` streams, for
   an instance the person owns or administers;
 - `signout`: the key is forgotten.

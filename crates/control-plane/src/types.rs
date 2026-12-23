@@ -902,11 +902,6 @@ pub struct JointRule {
     /// Each member, and whether they accepted; fixed for the account's life.
     pub members: BTreeMap<AccountId, bool>,
     pub threshold: u32,
-    /// The signing key of each member who chose one when making or accepting the account
-    /// (`calimero_identity::joint_key`): only its signature is that member's approval, never
-    /// their passkey's. Fixed as the members are.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub keys: BTreeMap<AccountId, String>,
 }
 
 impl JointRule {
@@ -946,7 +941,7 @@ pub struct JointAction {
     /// Once enough members approved it: the list keeps no place for it, whatever is taken back.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub settled: bool,
-    pub approvals: BTreeMap<AccountId, JointApproval>,
+    pub approvals: BTreeMap<AccountId, crate::proof::Consent>,
 }
 
 impl JointAction {
@@ -965,24 +960,6 @@ impl JointAction {
     pub fn used(&self) -> Result<String, &'static str> {
         crate::proof::joint_used(&self.statement)
     }
-}
-
-/// A member's approval of an action: with a passkey, or with the signing key they registered.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum JointApproval {
-    Passkey(crate::proof::Consent),
-    Key(crate::proof::KeyConsent),
-}
-
-/// A signing key a member registers for their approvals.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct NewJointKey {
-    /// `calimero_identity::joint_key::canonical`.
-    pub public_key: String,
-    /// The key's signature over `joint_key::proof_message` of the member's account, base64.
-    pub proof: String,
 }
 
 /// What a command of a joint account carries as its consent.
