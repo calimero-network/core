@@ -142,7 +142,7 @@ def storage(root, case):
             if not got:
                 continue
             m = {k: median([g[k] for g in got]) for k in got[0]}
-            cells[point, s] = got, m
+            cells[point, s] = m
             billed = median([r["billed"] for r in runs[s] if "billed" in r]) / 1e6
             nodes = 1 if s == "new-one-copy" else 3
             row(point, s, f"{billed:.1f}", f"**{m['disk']:.2f}**", f"{m['no wal']:.2f}", f"{m['disk'] / nodes:.2f}",
@@ -151,8 +151,9 @@ def storage(root, case):
     if ("steady", "new") not in cells or ("steady", "old") not in cells:
         print("\n**NOT VALID**: a side has no steady point")
         return
-    (news, new), (olds, old) = cells["steady", "new"], cells["steady", "old"]
-    each = [percent(a["disk"], b["disk"]) for a, b in zip(news, olds)] if len(news) == len(olds) else []
+    new, old = cells["steady", "new"], cells["steady", "old"]
+    both = [(a, b) for a, b in zip(runs["new"], runs["old"]) if "billed" in a and "billed" in b]
+    each = [percent(copies(a, "steady")["disk"], copies(b, "steady")["disk"]) for a, b in both]
     way = "better" if each and all(c < -5 for c in each) else "WORSE" if each and all(c > 5 for c in each) else "no clear difference"
     print(f"\n- Steady, copies on disk against rc.47: {', '.join(f'{c:+.1f} %' for c in each)}: **{way}**")
     print(f"- 4.6 copies on disk without the write-ahead log: **{'reached' if new['no wal'] <= 4.6 else 'NOT reached'}** ({new['no wal']:.2f}; rc.47 {old['no wal']:.2f})")
