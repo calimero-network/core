@@ -17,6 +17,9 @@ const LOG_BUDGET_MAX: u64 = 256 * 1024 * 1024;
 const HELD_BUDGETS: u64 = 2;
 /// A cut takes one budget over this off the log: small, since appends wait while it is measured.
 const CUTS_PER_BUDGET: u64 = 8;
+/// A follower is sent a file only this part of a budget old, or a new one: the rest of what a log
+/// may hold is for the entries written while it is sent.
+const FILE_AGES_PER_BUDGET: u64 = 4;
 /// A follower that answered within this many election timeouts holds the log; one that is down
 /// does not.
 const REACHABLE_ELECTIONS: u32 = 4;
@@ -136,6 +139,16 @@ pub(crate) fn decide(
     })
 }
 
+/// Whether a snapshot file at `index` is too old to begin sending it to a follower.
+pub(crate) fn too_old_to_send(
+    log: Extent,
+    state_bytes: u64,
+    index: u64,
+    budget: LogBudget,
+) -> bool {
+    log.applied_after(index) > budget.of(state_bytes) / FILE_AGES_PER_BUDGET
+}
+
 /// [`decide`] while a size is not known.
 pub(crate) fn decide_uncounted(purged: u64, covered: u64) -> Option<Cut> {
     let through = covered.saturating_sub(UNCOUNTED_KEPT);
@@ -211,6 +224,12 @@ mod tests {
         assert_eq!((old.through, old.snapshot), (400, true));
         let recent = cut(log(0, 1000, 8), 0, 600, &[]).unwrap();
         assert_eq!((recent.through, recent.snapshot), (563, false));
+    }
+
+    #[test]
+    fn a_file_a_quarter_of_a_budget_old_is_sent_and_an_older_one_is_not() {
+        let old = |at| too_old_to_send(log(0, 1000, 4), 0, at, LogBudget::default());
+        assert_eq!([old(1000), old(750), old(749)], [false, false, true]);
     }
 
     /// They are in the log's bytes, but neither a cut nor a snapshot rids the log of them.

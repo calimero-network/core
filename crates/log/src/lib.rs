@@ -70,27 +70,13 @@ pub struct Config {
     pub heartbeat_ms: u64,
     pub election_min_ms: u64,
     pub election_max_ms: u64,
-    /// Build a snapshot after this many applied entries. When
-    /// [`Config::snapshot_scale_bytes`] is `None` this is the fixed cadence
-    /// (openraft's `LogsSinceLast`); when it is `Some`, this is the cadence for
-    /// a state small enough to fit one scale unit, and the engine widens it in
-    /// proportion to a larger state.
+    /// Build a snapshot after this many applied entries: always when
+    /// [`Config::snapshot_scale_bytes`] is `None`, else only while a group's sizes are counted.
     pub snapshot_every: u64,
-    /// Make the snapshot cadence size-aware (on by default, at
-    /// [`DEFAULT_SNAPSHOT_SCALE_BYTES`]; `None` keeps the fixed cadence). A full
-    /// snapshot re-seals the whole state, so building one every
-    /// [`Config::snapshot_every`] entries whatever the state's size makes a
-    /// large app re-seal hundreds of MB for a few MB of new log — write
-    /// amplification that competes with the write path. When set, a group
-    /// snapshots every `snapshot_every * clamp(state_bytes / scale, 1,
-    /// MAX_SNAPSHOT_SCALE)` applied entries, where `state_bytes` is the size of
-    /// its state rows at its last snapshot, or now ([`Engine::state_bytes`]) if they
-    /// shrank since: a state within one `scale` keeps the base
-    /// cadence, a `k`-unit state snapshots every `k` intervals (capped at
-    /// [`MAX_SNAPSHOT_SCALE`]), so the re-seal stays a bounded fraction of the
-    /// bytes written. The engine drives these builds itself, since openraft's
-    /// policies are only `LogsSinceLast(n)` and `Never`, on the leader alone:
-    /// a follower snapshots when it needs one to cut its log ([`LogBudget`]).
+    /// When set (the default), a replica takes a snapshot when it needs one to cut its log
+    /// ([`Config::log_budget`]). While the group's sizes are still being counted, the leader
+    /// takes one every `snapshot_every * clamp(state_bytes / this, 1, MAX_SNAPSHOT_SCALE)`
+    /// applied entries. `None`: every `snapshot_every` entries, whatever the state's size.
     pub snapshot_scale_bytes: Option<u64>,
     /// The bytes a group's log may take before a replica cuts it.
     pub log_budget: LogBudget,
@@ -113,18 +99,10 @@ impl Default for Config {
     }
 }
 
-/// The default [`Config::snapshot_scale_bytes`]: 16 MiB. A state under it keeps
-/// the base cadence (a build of it is short); above it the whole-state re-seal
-/// is bounded to about this over [`Config::snapshot_every`] bytes per applied
-/// entry (16 KiB at the default 1,000), up to the [`MAX_SNAPSHOT_SCALE`] cap at
-/// 1 GiB. Chosen from a measurement in `docs/design/core-performance.md`
-/// (item 14).
+/// Chosen from a measurement in `docs/design/core-performance.md` (item 14).
 pub const DEFAULT_SNAPSHOT_SCALE_BYTES: u64 = 16 * 1024 * 1024;
 
-/// The most [`Config::snapshot_every`] is multiplied by for a large state: a
-/// state this many `snapshot_scale_bytes` units or larger snapshots at this
-/// multiple of the base cadence and no wider, so the log between snapshots
-/// (and a new replica's replay) stays bounded however large the state grows.
+/// The most [`Config::snapshot_every`] is multiplied by while a large state is counted.
 pub const MAX_SNAPSHOT_SCALE: u64 = 64;
 
 /// Why a proposal or a strong read did not complete.
@@ -557,12 +535,8 @@ trait RpcTarget: Send + Sync {
     /// (`enable_heartbeat: false`), so every group's go out together and
     /// those to one peer join one batch.
     fn tick(&self) -> BoxFuture<()>;
-    /// The size-aware snapshot check ([`snapshot_supervisor`]): if this node
-    /// has applied enough entries past the group's last snapshot
-    /// for the state's size (`snapshot_every * clamp(state_bytes / scale, 1,
-    /// MAX_SNAPSHOT_SCALE)`), trigger a build. A follower keeps no file and records a
-    /// snapshot only to cut its log ([`RpcTarget::cut_log`]). A stopped core or a
-    /// group without the entries does nothing.
+    /// While the group's sizes are being counted, have the leader build a snapshot if it applied
+    /// enough entries since the last ([`snapshot_due`]); otherwise [`Self::cut_log`] asks for one.
     fn snapshot_if_due(&self, every: u64, scale: u64) -> BoxFuture<()>;
     /// Keep the snapshot file at rest only where the group is led ([`snapshot_supervisor`]).
     /// While no leader is known, whatever was kept stays.
@@ -2549,7 +2523,7 @@ impl Engine {
         transport: Arc<dyn Transport>,
         config: Config,
     ) -> eyre::Result<Arc<Self>> {
-        let db = Db::open_with(dir, key, config.memory)?;
+        let db = Db::open_with(dir, key, config.memory, config.log_budget)?;
         let _settled = format::settle(&db).map_err(|e| {
             e.wrap_err(format!(
                 "the node store at {}",
@@ -3152,17 +3126,14 @@ fn snapshot_due(applied: u64, snapshot_at: u64, bytes: u64, every: u64, scale: u
     applied.saturating_sub(snapshot_at) >= every.saturating_mul(units)
 }
 
-/// How often the size-aware snapshot supervisor checks each group. A snapshot
-/// is a coarse event (the base cadence is [`Config::snapshot_every`] applied
-/// entries), so a check a second is plenty and stays off the write path.
+/// Coarse on purpose: a snapshot or a cut is rare, and the check stays off the write path.
 const SNAPSHOT_CHECK_EVERY: Duration = Duration::from_secs(1);
 const CHECKS_AT_ONCE: usize = 8; // groups
 
 /// Every [`SNAPSHOT_CHECK_EVERY`], have each group keep its snapshot file only where it is led
 /// ([`RpcTarget::follow_leader`]) and, under a size-aware cadence
-/// ([`Config::snapshot_scale_bytes`]; openraft's own policy is then `Never`), build a snapshot if
-/// it has applied enough entries here past its last one for the state's size
-/// ([`RpcTarget::snapshot_if_due`]); then have it cut its log if that outgrew its budget
+/// ([`Config::snapshot_scale_bytes`]; openraft's own policy is then `Never`), build a snapshot
+/// if one is due while its sizes are counted ([`RpcTarget::snapshot_if_due`]); then have it cut its log if that outgrew its budget
 /// ([`RpcTarget::cut_log`]). Spawned once; ends when the engine drops.
 async fn snapshot_supervisor(
     groups: Weak<RwLock<HashMap<GroupId, Arc<dyn RpcTarget>>>>,

@@ -41,8 +41,8 @@ that is cheap at 3 to 10 nodes; at 100 it is every node applying every organizat
 
 ### 1. Size-aware snapshots for system groups (configuration)
 
-Done: `--snapshot-scale-bytes` is on by default (16 MiB), so a group snapshots every
-`1000 * clamp(state_bytes / scale, 1, 64)` entries instead of every 1,000 and a large root
+Done: `--snapshot-scale-bytes` is on by default (16 MiB), so a group
+takes a snapshot when it needs one to cut its log instead of every 1,000 entries, and a large root
 streams its rows less often. No Cloud configuration is needed; `0` turns it off.
 
 ### 2. An index of sessions by account

@@ -53,6 +53,7 @@ use rocksdb::{
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
+use crate::cut::LogBudget;
 use crate::sizes::{row_change, LogBytesAt, StateBytesAt, Tally, LOG_BYTES_META, STATE_BYTES_META};
 use crate::types::{Entry, GroupId, LogId, StorageError, TypeConfig, Vote};
 
@@ -407,6 +408,7 @@ pub struct Db {
     pub(crate) seals: Arc<tokio::sync::Semaphore>,
     /// The appends that wait for a sync ([`crate::flush`]).
     flushes: Arc<crate::flush::Flushes>,
+    pub(crate) log_budget: LogBudget,
     /// Groups whose unsynced writes (the commit index, applied batches) are
     /// dropped, as a crash before they reached the disk would (feature `testing`).
     #[cfg(feature = "testing")]
@@ -525,11 +527,16 @@ impl Db {
     /// Open (or create) the database under `dir`: the store in `dir/store`,
     /// snapshot files in `dir/snapshots`.
     pub fn open(dir: &Path, key: &[u8; 32]) -> eyre::Result<Arc<Self>> {
-        Self::open_with(dir, key, MemoryBudget::default())
+        Self::open_with(dir, key, MemoryBudget::default(), LogBudget::default())
     }
 
-    /// [`Db::open`], with the memory its caches may use.
-    pub fn open_with(dir: &Path, key: &[u8; 32], budget: MemoryBudget) -> eyre::Result<Arc<Self>> {
+    /// [`Db::open`], with the memory its caches may use and the bytes a group's log may take.
+    pub fn open_with(
+        dir: &Path,
+        key: &[u8; 32],
+        budget: MemoryBudget,
+        log_budget: LogBudget,
+    ) -> eyre::Result<Arc<Self>> {
         std::fs::create_dir_all(dir)?;
         let snapshot_dir = dir.join("snapshots");
         std::fs::create_dir_all(&snapshot_dir)?;
@@ -573,6 +580,7 @@ impl Db {
             leases: crate::leases::Leases::default(),
             seals: Arc::new(tokio::sync::Semaphore::new(crate::leases::MAX_SEALS)),
             flushes: Arc::default(),
+            log_budget,
             #[cfg(feature = "testing")]
             losing: std::sync::RwLock::default(),
             #[cfg(feature = "testing")]
@@ -1494,6 +1502,9 @@ pub(crate) struct GroupFlags {
     pub(crate) seal_retry: crate::leases::SealRetry,
     /// Wakes the seals that wait their turn: the group has a new file.
     pub(crate) file_recorded: tokio::sync::Notify,
+    /// The index of the file last sealed for a follower, until it is read: it is sent however much
+    /// was written meanwhile, or a follower of a busy group would wait for ever.
+    pub(crate) sealed_for_follower: AtomicU64,
     /// Another node leads the group: this one keeps no snapshot file at rest.
     pub(crate) led_elsewhere: AtomicBool,
     /// The index of the snapshot openraft last heard of: it cuts the log no further.
@@ -2702,7 +2713,7 @@ mod disk_gauges {
             max_wal_bytes: 1024 * 1024,
             ..MemoryBudget::default()
         };
-        let db = Db::open_with(dir.path(), &[1; 32], budget).unwrap();
+        let db = Db::open_with(dir.path(), &[1; 32], budget, LogBudget::default()).unwrap();
         let mut written = 0;
         for group in 0..20 {
             write(&db, group, 1000);

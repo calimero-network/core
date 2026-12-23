@@ -1924,8 +1924,7 @@ async fn the_engine_drives_snapshots_when_the_cadence_is_size_aware() {
     engine.shutdown().await;
 }
 
-/// Under a size-aware cadence only the leader snapshots by its entries, yet every replica cuts
-/// its own log once that outgrows its budget.
+/// Every replica, the leader too, takes a snapshot when it needs one to cut its log.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn every_replica_cuts_its_log_when_the_cadence_is_size_aware() {
     let net = Arc::new(Net::default());
@@ -1974,135 +1973,6 @@ async fn every_replica_cuts_its_log_when_the_cadence_is_size_aware() {
     }
     for (_, engine) in &engines {
         engine.shutdown().await;
-    }
-}
-
-/// A whole snapshot re-seals the entire state, so building one every
-/// `snapshot_every` entries whatever the size is write amplification for a
-/// large app. This measures it: the same workload at a ~1 MB state under the
-/// fixed cadence and under a size-aware one. Every snapshot build calls
-/// `Machine::snapshot`, so the counter is the exact number of whole-state
-/// re-seals. The size-aware run re-seals far fewer times (the benchmark number
-/// in the PR / docs); the first build still lands at the base cadence.
-mod snapshot_amplification {
-    use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    #[derive(Default)]
-    struct Counted {
-        map: BTreeMap<u64, Vec<u8>>,
-        builds: Arc<AtomicUsize>,
-    }
-
-    impl Machine for Counted {
-        const IN_MEMORY: bool = true;
-        fn apply(&mut self, _index: u64, command: &[u8], _state: &mut StateTx<'_>) -> Vec<u8> {
-            // `key:<u64> ‖ 0x00 ‖ <value bytes>`
-            let cut = command
-                .iter()
-                .position(|&b| b == 0)
-                .unwrap_or(command.len());
-            let key: u64 = std::str::from_utf8(&command[..cut])
-                .unwrap()
-                .parse()
-                .unwrap();
-            let _prev = self
-                .map
-                .insert(key, command[cut.min(command.len())..].to_vec());
-            Vec::new()
-        }
-        fn snapshot(&self) -> eyre::Result<Vec<u8>> {
-            self.builds.fetch_add(1, Ordering::SeqCst);
-            let rows: Vec<(u64, &Vec<u8>)> = self.map.iter().map(|(k, v)| (*k, v)).collect();
-            Ok(serde_json::to_vec(&rows)?)
-        }
-        fn restore(&mut self, data: &[u8]) -> eyre::Result<()> {
-            let rows: Vec<(u64, Vec<u8>)> = if data.is_empty() {
-                Vec::new()
-            } else {
-                serde_json::from_slice(data)?
-            };
-            self.map = rows.into_iter().collect();
-            Ok(())
-        }
-    }
-
-    async fn re_seals(scale: Option<u64>, entries: u64, value: &[u8]) -> (usize, u64) {
-        let net = Arc::new(Net::default());
-        let dir = tempfile::tempdir().unwrap();
-        let cfg = Config {
-            snapshot_scale_bytes: scale,
-            ..config()
-        };
-        let engine = Engine::open(
-            1,
-            dir.path(),
-            &KEY,
-            Arc::new(Wire(Arc::clone(&net), 1)),
-            cfg,
-        )
-        .unwrap();
-        let builds = Arc::new(AtomicUsize::new(0));
-        let group = engine
-            .start_group(
-                1,
-                Counted {
-                    map: BTreeMap::new(),
-                    builds: Arc::clone(&builds),
-                },
-            )
-            .await
-            .unwrap();
-        net.engines.write().unwrap().insert(1, Arc::clone(&engine));
-        let voters: BTreeMap<NodeId, String> = [(1u64, "node-1".to_owned())].into_iter().collect();
-        group.initialize(voters).await.unwrap();
-        for _ in 0..100 {
-            if group.status().is_leader {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        for i in 0..entries {
-            let mut cmd = format!("{i}").into_bytes();
-            cmd.push(0);
-            cmd.extend_from_slice(value);
-            group
-                .propose(
-                    move |_, _| Proposal::Append(cmd.clone()),
-                    calimero_log::testing::soon(),
-                )
-                .await
-                .unwrap();
-        }
-        // The size-aware cadence builds on the supervisor's 1 s tick; give it
-        // time to settle so the counts compare over the same workload.
-        tokio::time::sleep(Duration::from_secs(4)).await;
-        let n = builds.load(Ordering::SeqCst);
-        let at = engine.snapshot_file(1).unwrap().map_or(0, |(at, _, _)| at);
-        engine.shutdown().await;
-        (n, at)
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn a_size_aware_cadence_re_seals_a_large_state_far_less_often() {
-        // 256 keys of 4 KiB each ≈ a 1 MiB state, written over 400 entries.
-        let value = vec![b'x'; 4 * 1024];
-        let entries = 400;
-        // snapshot_every = 20; scale = 128 KiB, so a ~1 MiB state is ~8 units
-        // and snapshots about every 160 entries instead of every 20.
-        let (fixed, fixed_at) = re_seals(None, entries, &value).await;
-        let (aware, aware_at) = re_seals(Some(128 * 1024), entries, &value).await;
-        println!(
-            "whole-state re-seals over {entries} entries at ~1 MiB: fixed={fixed} (snapshot@{fixed_at}), size-aware={aware} (snapshot@{aware_at})"
-        );
-        assert!(
-            fixed >= 5,
-            "the fixed cadence re-seals every 20 entries: {fixed}"
-        );
-        assert!(
-            aware < fixed,
-            "the size-aware cadence re-seals less often: size-aware={aware} fixed={fixed}"
-        );
     }
 }
 
@@ -3035,10 +2905,13 @@ mod snapshot_leases {
     }
 
     /// Write `writes` entries of 10 KiB (as the log stores them) to a state of 3 MiB while a new node is sent it, slower
-    /// than they come; the files it was sent until it had all, the holds broken for it, and the most
-    /// the log held before the first of them, in the state's budgets.
-    async fn joins_during(writes: usize) -> (usize, u64, f64) {
-        let mut c = DiskCluster::new(3).await;
+    /// than they come, `aged` more written before it since the leader's file; the files it was sent
+    /// until it had all, the holds broken for it, and the most the log held before the first of
+    /// them, in the state's budgets.
+    async fn joins_during(scale: Option<u64>, aged: usize, writes: usize) -> (usize, u64, f64) {
+        let mut cfg = config();
+        cfg.snapshot_scale_bytes = scale;
+        let mut c = DiskCluster::with(3, &[], cfg).await;
         let value = "v".repeat(256 * 1024);
         for i in 0..12 {
             let _index = c.put(&format!("k{i}"), &format!("{i}{value}")).await;
@@ -3046,13 +2919,20 @@ mod snapshot_leases {
         let leader = c.leader().await;
         let purged = |c: &DiskCluster| c.groups[&leader].metrics().purged.map_or(0, |l| l.index);
         wait_for("a log cut", || purged(&c) > 0).await;
+        let small = &value[..5 * 1024];
+        if aged > 0 {
+            let last = c.put("n", "before").await;
+            c.cut(last).await;
+            for i in 0..aged {
+                let _index = c.put("n", &format!("{i}{small}")).await;
+            }
+        }
         let _held = c.net.paused.lock().unwrap().insert(4);
         let adding = c.join(leader, 4).await;
         let first_piece = || !c.net.snapshots.lock().unwrap().is_empty();
         wait_for("the transfer", first_piece).await;
 
         let engine = c.engine(leader);
-        let small = &value[..5 * 1024];
         let broken = || c.groups[&leader].status().holds_broken;
         let mut served = BTreeSet::new();
         let mut held = 0;
@@ -3064,9 +2944,13 @@ mod snapshot_leases {
             }
             let _new = served.insert(engine.snapshot_file(1).unwrap().unwrap().1);
         }
-        assert!(served.len() > 3, "replaced several times over");
-        // The log is checked once a second.
-        tokio::time::sleep(Duration::from_millis(2500)).await;
+        assert!(
+            scale.is_some() || served.len() > 3,
+            "replaced several times"
+        );
+        // The log is checked once a second. A hold is broken by the third check at the latest: the
+        // first two bring openraft the snapshots that a cut needs.
+        tokio::time::sleep(Duration::from_millis(4500)).await;
         let before = broken();
         let _go = c.net.paused.lock().unwrap().remove(&4);
         caught_up(adding).await;
@@ -3085,7 +2969,15 @@ mod snapshot_leases {
     /// The state's budget is about 610 KiB: the log grows to 900 KiB for the transfer.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_transfer_holds_the_log_past_its_budget() {
-        let (files, broken, _held) = joins_during(90).await;
+        let (files, broken, _held) = joins_during(None, 0, 90).await;
+        assert_eq!((files, broken), (1, 0));
+    }
+
+    /// As every node runs by default. The leader's file is 0.8 of a budget old: with it the hold
+    /// would be broken at 1.2 budgets of writes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_node_that_joins_when_the_file_is_old_is_sent_one_new_file() {
+        let (files, broken, _held) = joins_during(Some(4096), 50, 90).await;
         assert_eq!((files, broken), (1, 0));
     }
 
@@ -3093,7 +2985,17 @@ mod snapshot_leases {
     /// when the once-a-second checks fall between the writes, and never for less than a budget.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_node_joins_though_writes_outrun_its_first_transfer() {
-        let (files, broken, held) = joins_during(300).await;
+        outruns_its_transfer(None).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_node_joins_though_writes_outrun_its_first_transfer_when_snapshots_are_taken_on_need()
+    {
+        outruns_its_transfer(Some(4096)).await;
+    }
+
+    async fn outruns_its_transfer(scale: Option<u64>) {
+        let (files, broken, held) = joins_during(scale, 0, 300).await;
         assert!((1..=3).contains(&broken), "{broken}");
         assert_eq!(files as u64, broken + 1);
         assert!(held > 1.9, "broken at {held} budgets");
@@ -3245,6 +3147,11 @@ mod snapshot_leases {
             c.put_small(1).await;
         }
         wait_for("the log to be cut past it", || purged() > had).await;
+        // An older file is sealed anew first, once the node answers.
+        let now = c.put("n", "now").await;
+        let soon = Duration::from_secs(5);
+        let fresh = c.groups[&leader].snapshot_through(now, soon).await;
+        fresh.unwrap();
         let tried = || {
             let sent = c.net.snapshots.lock().unwrap();
             sent.iter().any(|(to, _)| *to == hangs)

@@ -146,22 +146,19 @@ pub struct NodeArgs {
     #[arg(long, env = "MEROD_APP_READ_LEASE", value_parser = ["auto", "on", "off"])]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app_read_lease: Option<String>,
-    /// How many applied entries a group's log grows between snapshots
-    /// [default: 1000]: the fixed cadence, or with a size-aware one
-    /// (`--snapshot-scale-bytes`) the cadence of a state within one scale unit.
+    /// Applied entries between a group's snapshots [default: 1000], with
+    /// `--snapshot-scale-bytes 0`. Otherwise it counts only while a group's sizes are
+    /// still being counted: after that a snapshot is taken when the log has to be cut.
     #[arg(long, env = "MEROD_SNAPSHOT_EVERY", value_parser = clap::value_parser!(u64).range(1..))]
     #[serde(
         deserialize_with = "at_least_one",
         skip_serializing_if = "Option::is_none"
     )]
     pub snapshot_every: Option<u64>,
-    /// Make each group's snapshot cadence size-aware: the state size in bytes
-    /// one snapshot interval covers [default: 16777216, 16 MiB]. A group
-    /// snapshots every `snapshot_every * clamp(state_bytes / this, 1, 64)`
-    /// applied entries, so a large app re-seals its whole state less often
-    /// (less write amplification) at the cost of a longer log between
-    /// snapshots. 0: off, every group snapshots every `snapshot_every` entries
-    /// whatever its size.
+    /// Take a group's snapshot when its log has to be cut, not every so many entries
+    /// [default: 16777216, 16 MiB]. While a group's sizes are still being counted, its
+    /// leader takes one every `snapshot_every * clamp(state_bytes / this, 1, 64)` applied
+    /// entries. 0: off, every group snapshots every `snapshot_every` entries.
     #[arg(long, env = "MEROD_SNAPSHOT_SCALE_BYTES")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snapshot_scale_bytes: Option<u64>,

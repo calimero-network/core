@@ -220,8 +220,8 @@ Decided: `Config::snapshot_scale_bytes` defaults to 16 MiB (`DEFAULT_SNAPSHOT_SC
   instead of every 1,000: at ~400 writes a second, one ~2.7 s build every ~50 s rather than every
   ~2.5 s, about 5% of a core instead of the whole one measured, which is near the "cadence off"
   numbers above.
-- `calimero-log`'s `snapshot_amplification` test shows the mechanism at test scale (20 re-seals
-  of a ~1 MiB state over 400 entries at the fixed cadence, 1 with a 128 KiB scale).
+- Since then the log's size decides: a replica takes a snapshot when it needs one to cut its log, and
+  this cadence counts only while a group's sizes are still being counted.
 
 Building it found that the engine-driven cadence triggered builds on the leader only, so under a
 size-aware cadence a follower never snapshotted and never purged its log. Every replica now

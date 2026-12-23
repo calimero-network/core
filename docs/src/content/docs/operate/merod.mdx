@@ -214,8 +214,8 @@ prints the node URLs, the state directory, the ops token and the two
 | `--origins URL,...` | | `http://localhost:3000,http://localhost:5173` | Origins allowed to run passkey ceremonies and to call the API from a browser (CORS). |
 | `--rp-id ID` | | `localhost` | The WebAuthn relying-party id passkeys are bound to; each `--origins` host and `--apps-domain` must equal it or be a subdomain of it, or `merod local` refuses to start, naming the host. |
 | `--apps-domain DOMAIN` | | `localhost` | The domain app frontends are served under, at `{label}.{domain}`. |
-| `--snapshot-every N` | `MEROD_SNAPSHOT_EVERY` | `1000` | Every node's snapshot cadence, as the [node flag](#node-flags). |
-| `--snapshot-scale-bytes BYTES` | `MEROD_SNAPSHOT_SCALE_BYTES` | `16777216` (16 MiB) | Every node's size-aware snapshot scale, as the [node flag](#node-flags); `0` for the fixed cadence. |
+| `--snapshot-every N` | `MEROD_SNAPSHOT_EVERY` | `1000` | As the [node flag](#node-flags), for every node. |
+| `--snapshot-scale-bytes BYTES` | `MEROD_SNAPSHOT_SCALE_BYTES` | `16777216` (16 MiB) | As the [node flag](#node-flags), for every node: a snapshot is taken when the log has to be cut; `0` for one every `--snapshot-every` entries. |
 
 The nodes listen on `127.0.0.1` unless `--bind` says otherwise; in a container,
 `--bind 0.0.0.0` and publishing ports `P+1` to `P+N` make the cluster reachable
