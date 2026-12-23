@@ -154,6 +154,14 @@ impl Quiet {
         }
     }
 
+    /// This node's notice that it lives.
+    pub(crate) fn alive(&self) -> AliveNotice {
+        AliveNotice {
+            from: self.node,
+            started: self.started,
+        }
+    }
+
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -359,10 +367,7 @@ impl Quiet {
                 }));
             }
         }
-        let alive = AliveNotice {
-            from: self.node,
-            started: self.started,
-        };
+        let alive = self.alive();
         for (peer, addr) in peers {
             let (this, transport) = (Arc::clone(self), Arc::clone(transport));
             drop(tokio::spawn(async move {
