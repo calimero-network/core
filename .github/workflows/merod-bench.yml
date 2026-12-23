@@ -8,17 +8,23 @@ permissions:
 
 on:
   push:
-    branches: ["test/bench-write-pauses"]
+    branches: ["test/bench-write-p99"]
 
 jobs:
   build:
-    name: Build the load tool
+    name: Build ${{ matrix.side }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 150
+    strategy:
+      matrix:
+        include:
+          - { side: before, commit: 1a092fa353479f425963bba6ca1b42a6e73cc4a4 }
+          - { side: after, commit: 45e56c905e817c582949fef0d1c6120aee6054bf }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ matrix.commit }}
       - uses: ./.github/actions/setup-rust-ci
         with:
           shared-key: bench
@@ -29,27 +35,28 @@ jobs:
         run: |
           set -euo pipefail
           mkdir "$RUNNER_TEMP/bin"
-          CARGO_PROFILE_BENCH_LTO=false CARGO_PROFILE_BENCH_CODEGEN_UNITS=16 cargo bench -p calimero-node --bench state_on_disk --features testing --no-run --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.json"
-          cp "$(jq -r 'select(.executable and .target.name == "state_on_disk") | .executable' "$RUNNER_TEMP/build.json")" "$RUNNER_TEMP/bin/bench"
+          CARGO_PROFILE_RELEASE_STRIP=none cargo build --release -p merod -p meroctl
+          cp target/release/merod "$RUNNER_TEMP/bin/merod-${{ matrix.side }}"
+          if [ "${{ matrix.side }}" = after ]; then cp target/release/meroctl "$RUNNER_TEMP/bin/"; fi
+          sha256sum "$RUNNER_TEMP"/bin/*
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: merod-bench-bin-bench
+          name: merod-p99-bin-${{ matrix.side }}
           path: ${{ runner.temp }}/bin/
           retention-days: 7
 
   measure:
     needs: build
-    name: merod ${{ matrix.kind }}, machine ${{ matrix.machine }}
+    name: merod machine ${{ matrix.machine }}, ${{ matrix.order }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 240
+    timeout-minutes: 300
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { machine: 1, kind: head }
-          - { machine: 2, kind: head }
-          - { machine: 1, kind: base }
-          - { machine: 2, kind: base }
+          - { machine: 1, order: before after }
+          - { machine: 2, order: after before }
+          - { machine: 3, order: before after }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -62,21 +69,15 @@ jobs:
           targets: wasm32-wasip2
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: merod-bench-bin-bench
+          name: merod-bench-bin-bench
+          path: ${{ runner.temp }}/bin
+          run-id: 51309018776
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: merod-p99-bin-*
           merge-multiple: true
           path: ${{ runner.temp }}/bin
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: merod-bench-bin-head
-          path: ${{ runner.temp }}/bin
-          run-id: 51288584908
-          github-token: ${{ github.token }}
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: merod-bench-bin-base
-          path: ${{ runner.temp }}/bin
-          run-id: 51189747833
-          github-token: ${{ github.token }}
       - name: Swap one of three replicas while the app is written to
         run: |
           set -euo pipefail
@@ -92,25 +93,32 @@ jobs:
           run() { # REPORT ARGS...
             python3 .github/merod-bench/drive.py --merod "$RUNNER_TEMP/bin/merod-$side" --bench "$RUNNER_TEMP/bin/bench" --out "$1" "${@:2}"
           }
-          side=head
-          case "${{ matrix.kind }}" in
-            base) side=base ;;
-          esac
-          python3 .github/merod-bench/watch.py "merod-$side" | tee "$out/watch.txt" &
-          trap 'sudo pkill -P $$ || true' EXIT
           log=(--env "RUST_LOG=info,openraft=warn,openraft::replication::snapshot_transmitter=info,openraft::engine::engine_impl=info,openraft::engine::handler::vote_handler=info")
-          run "$RUNNER_TEMP/warm.json" --raise-mb 5 --swaps 2 "${log[@]}"
-          run "$out/swap-1000.json" --raise-mb 1000 --swaps 4 "${log[@]}"
+          failed=
+          for side in ${{ matrix.order }}; do
+            echo "== $side"
+            python3 .github/merod-bench/watch.py "merod-$side" > >(tee "$out/watch-$side.txt") &
+            watch=$!
+            run "$RUNNER_TEMP/warm-$side.json" --raise-mb 5 --swaps 2 "${log[@]}" || failed="$failed warm-$side"
+            run "$out/$side-1000.json" --raise-mb 1000 --swaps 4 "${log[@]}" || failed="$failed $side"
+            kill "$watch"
+            # a run that failed leaves its nodes on the ports the next one needs
+            pkill -x "merod-$side" || true
+            pkill -x bench || true
+            sleep 5
+            rm -rf /tmp/merod-bench-*
+          done
+          [ -z "$failed" ] || { echo "not finished:$failed"; exit 1; }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: merod-machine-${{ matrix.kind }}-${{ matrix.machine }}
+          name: merod-machine-${{ matrix.machine }}
           path: results/
           retention-days: 30
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: merod-crash-machine-${{ matrix.kind }}-${{ matrix.machine }}
+          name: merod-crash-machine-${{ matrix.machine }}
           path: ${{ runner.temp }}/crashes/
           if-no-files-found: ignore
           retention-days: 30
