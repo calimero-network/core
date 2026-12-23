@@ -1112,6 +1112,15 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `POST /joint-accounts/{account}/accept`.
     /// - Remark: Generated from `#/paths//joint-accounts/{account}/accept/post(joint_accept)`.
     func jointAccept(_ input: Operations.JointAccept.Input) async throws -> Operations.JointAccept.Output
+    /// Take back your approval
+    ///
+    /// Of the action `GET /joint-accounts` lists with this `id`, with your passkey (`412` first); an action nobody approves any more disappears. It may not stop one that already has enough approvals. `404` when you have no approval of it.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `POST /joint-accounts/{account}/withdraw`.
+    /// - Remark: Generated from `#/paths//joint-accounts/{account}/withdraw/post(joint_withdraw)`.
+    func jointWithdraw(_ input: Operations.JointWithdraw.Input) async throws -> Operations.JointWithdraw.Output
     /// What each app runs
     ///
     /// Each app's bundle, package, publisher, who holds its upgrades and release approvals, its last upgrade, approved releases, replicas' releases and `lastWriteAt`.
@@ -3894,6 +3903,25 @@ extension APIProtocol {
         body: Operations.JointAccept.Input.Body? = nil
     ) async throws -> Operations.JointAccept.Output {
         try await jointAccept(Operations.JointAccept.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Take back your approval
+    ///
+    /// Of the action `GET /joint-accounts` lists with this `id`, with your passkey (`412` first); an action nobody approves any more disappears. It may not stop one that already has enough approvals. `404` when you have no approval of it.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `POST /joint-accounts/{account}/withdraw`.
+    /// - Remark: Generated from `#/paths//joint-accounts/{account}/withdraw/post(joint_withdraw)`.
+    public func jointWithdraw(
+        path: Operations.JointWithdraw.Input.Path,
+        headers: Operations.JointWithdraw.Input.Headers = .init(),
+        body: Operations.JointWithdraw.Input.Body
+    ) async throws -> Operations.JointWithdraw.Output {
+        try await jointWithdraw(Operations.JointWithdraw.Input(
             path: path,
             headers: headers,
             body: body
@@ -10411,10 +10439,12 @@ public enum Components {
                 case accepted
             }
         }
-        /// An action of a joint account its members are approving: `method` on `subject` (an app) with `args`, until `expiresAt`, and the members who approved it.
+        /// An action of a joint account its members are approving: `method` on `subject` (an app) with `args`, until `expiresAt`, and the members who approved it. `id` names it in `POST /joint-accounts/{account}/withdraw`.
         ///
         /// - Remark: Generated from `#/components/schemas/JointAction`.
         public struct JointAction: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/JointAction/id`.
+            public var id: Swift.String
             /// - Remark: Generated from `#/components/schemas/JointAction/subject`.
             public var subject: Swift.String
             /// - Remark: Generated from `#/components/schemas/JointAction/method`.
@@ -10430,18 +10460,21 @@ public enum Components {
             /// Creates a new `JointAction`.
             ///
             /// - Parameters:
+            ///   - id:
             ///   - subject:
             ///   - method:
             ///   - args: Free-form JSON: its shape is not this API's (see the description around it for whose it is).
             ///   - expiresAt:
             ///   - approvedBy:
             public init(
+                id: Swift.String,
                 subject: Swift.String,
                 method: Swift.String,
                 args: OpenAPIRuntime.OpenAPIValueContainer,
                 expiresAt: Swift.Int64,
                 approvedBy: [Swift.String]
             ) {
+                self.id = id
                 self.subject = subject
                 self.method = method
                 self.args = args
@@ -10449,6 +10482,7 @@ public enum Components {
                 self.approvedBy = approvedBy
             }
             public enum CodingKeys: String, CodingKey {
+                case id
                 case subject
                 case method
                 case args
@@ -40786,6 +40820,185 @@ public enum Operations {
             /// - Throws: An error if `self` is not `.ok`.
             /// - SeeAlso: `.ok`.
             public var ok: Operations.JointAccept.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// Take back your approval
+    ///
+    /// Of the action `GET /joint-accounts` lists with this `id`, with your passkey (`412` first); an action nobody approves any more disappears. It may not stop one that already has enough approvals. `404` when you have no approval of it.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `POST /joint-accounts/{account}/withdraw`.
+    /// - Remark: Generated from `#/paths//joint-accounts/{account}/withdraw/post(joint_withdraw)`.
+    public enum JointWithdraw {
+        public static let id: Swift.String = "joint_withdraw"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/joint-accounts/{account}/withdraw/POST/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/joint-accounts/{account}/withdraw/POST/path/account`.
+                public var account: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - account:
+                public init(account: Swift.String) {
+                    self.account = account
+                }
+            }
+            public var path: Operations.JointWithdraw.Input.Path
+            /// - Remark: Generated from `#/paths/joint-accounts/{account}/withdraw/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.JointWithdraw.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.JointWithdraw.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.JointWithdraw.Input.Headers
+            /// - Remark: Generated from `#/paths/joint-accounts/{account}/withdraw/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/joint-accounts/{account}/withdraw/POST/requestBody/json`.
+                public struct JsonPayload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from `#/paths/joint-accounts/{account}/withdraw/POST/requestBody/json/action`.
+                    public var action: Swift.String
+                    /// - Remark: Generated from `#/paths/joint-accounts/{account}/withdraw/POST/requestBody/json/confirm`.
+                    public var confirm: Components.Schemas.Confirm?
+                    /// Creates a new `JsonPayload`.
+                    ///
+                    /// - Parameters:
+                    ///   - action:
+                    ///   - confirm:
+                    public init(
+                        action: Swift.String,
+                        confirm: Components.Schemas.Confirm? = nil
+                    ) {
+                        self.action = action
+                        self.confirm = confirm
+                    }
+                    public enum CodingKeys: String, CodingKey {
+                        case action
+                        case confirm
+                    }
+                    public init(from decoder: any Decoder) throws {
+                        let container = try decoder.container(keyedBy: CodingKeys.self)
+                        self.action = try container.decode(
+                            Swift.String.self,
+                            forKey: .action
+                        )
+                        self.confirm = try container.decodeIfPresent(
+                            Components.Schemas.Confirm.self,
+                            forKey: .confirm
+                        )
+                        try decoder.ensureNoAdditionalProperties(knownKeys: [
+                            "action",
+                            "confirm"
+                        ])
+                    }
+                }
+                /// - Remark: Generated from `#/paths/joint-accounts/{account}/withdraw/POST/requestBody/content/application\/json`.
+                case json(Operations.JointWithdraw.Input.Body.JsonPayload)
+            }
+            public var body: Operations.JointWithdraw.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.JointWithdraw.Input.Path,
+                headers: Operations.JointWithdraw.Input.Headers = .init(),
+                body: Operations.JointWithdraw.Input.Body
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/joint-accounts/{account}/withdraw/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/joint-accounts/{account}/withdraw/POST/responses/200/content/application\/json`.
+                    case json(OpenAPIRuntime.OpenAPIObjectContainer)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: OpenAPIRuntime.OpenAPIObjectContainer {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.JointWithdraw.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.JointWithdraw.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//joint-accounts/{account}/withdraw/post(joint_withdraw)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.JointWithdraw.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.JointWithdraw.Output.Ok {
                 get throws {
                     switch self {
                     case let .ok(response):
