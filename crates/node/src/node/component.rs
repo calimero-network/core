@@ -877,6 +877,12 @@ impl Node {
             wait;
     }
 
+    /// Makes this node forget its peers' releases, as one that started a moment ago. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn forget_peer_releases(&self) {
+        self.peers.forget_releases();
+    }
+
     #[cfg(feature = "testing")]
     pub(super) fn request_wait(&self) -> Duration {
         *(self.probes.request_wait.lock()).unwrap_or_else(std::sync::PoisonError::into_inner)

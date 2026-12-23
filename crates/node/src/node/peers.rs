@@ -148,6 +148,16 @@ impl Peers {
         r
     }
 
+    /// Forget every peer's release, as a node that started a moment ago.
+    #[cfg(feature = "testing")]
+    pub(super) fn forget_releases(&self) {
+        for slot in self.releases.lock().iter().flat_map(|r| r.values()) {
+            if let Ok(mut release) = slot.lock() {
+                *release = None;
+            }
+        }
+    }
+
     /// The opening of the channel to `addr` under way, else `open` started in
     /// a task of its own. `None`: too many are being opened.
     pub(super) fn opening(

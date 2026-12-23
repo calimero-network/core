@@ -1515,6 +1515,12 @@ impl<M: Machine> Group<M> {
         f(&st.machine, st.applied_index())
     }
 
+    /// Holds this node's applied state as an install that reads it back does, until dropped.
+    #[cfg(feature = "testing")]
+    pub fn hold_state(&self) -> impl Drop + '_ {
+        (self.shared.write()).unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// The digests of this node's applied state ([`digest`]) to compare with
     /// another replica's: `None` for an in-memory machine, which has none.
     #[must_use]
