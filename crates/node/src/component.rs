@@ -5281,7 +5281,8 @@ mod tests {
         let state = r.engine.group_state(5);
         let mut tx = StateTx::new(&state);
         for (key, value) in state_rows(r) {
-            match crate::app::restored_row(&key, value).unwrap() {
+            match crate::app::restored_row(&key, value, Some(crate::app::EVENT_RING_BYTES)).unwrap()
+            {
                 Some(value) => tx.put(key, value),
                 None => drop(tx.take(key)),
             }
@@ -5324,6 +5325,20 @@ mod tests {
         let fill = vec![1; crate::app::EVENT_RING];
         let _a = r.apply(7, &emitting(6, (None, 1), &fill, Some(u64::MAX)));
         assert_eq!(ring(&r), vec![7; crate::app::EVENT_RING], "and the count");
+    }
+
+    /// A backup from before the byte limit: the restored app has it from the start, so a stream
+    /// from its first entry is not told of events it never missed.
+    #[test]
+    fn an_app_restored_from_before_the_byte_limit_missed_nothing() {
+        let mut r = Rig::new();
+        let _i = r.apply(1, &init(0));
+        let _a = r.apply(2, &emitting(1, (None, 1), &[1_000], None));
+        assert!(r.machine.state.ring_bytes.is_none());
+        seed_from_itself(&mut r);
+        let told = [0, 1, 3].map(|from| r.machine.events_dropped_since(from));
+        assert_eq!(told, [true, false, false]);
+        assert_eq!(r.machine.event_budget_to_stamp(), None);
     }
 
     /// An entry's `ActionFailed` event goes ahead of its own events: a subscriber is told when

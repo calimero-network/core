@@ -161,6 +161,17 @@ pub(crate) struct RingBytes {
 }
 
 impl RingBytes {
+    /// A ring that counts from `counted_from` on.
+    const fn empty(budget: u64, counted_from: u64) -> Self {
+        Self {
+            budget,
+            total: 0,
+            counted_from,
+            receipts_from: 0,
+            last_dropped: None,
+        }
+    }
+
     /// The bytes one entry may count, look through or drop, so an old ring slows no single write.
     pub(crate) const fn step(&self) -> u64 {
         self.budget / EVENT_TRIM_SHARE + 1
@@ -221,8 +232,12 @@ pub(crate) fn backup_code(head: &[u8]) -> eyre::Result<(Option<String>, Option<S
 
 /// The row `key` of a backup as a restored app starts with it: its events stay behind (`None`),
 /// as the new group's entries count from 1 again. The ring's places go on, so that no receipt of
-/// before points at a new event.
-pub(crate) fn restored_row(key: &[u8], value: Vec<u8>) -> eyre::Result<Option<Vec<u8>>> {
+/// before points at a new event. The ring gets the byte limit `budget` if the backup has none.
+pub(crate) fn restored_row(
+    key: &[u8],
+    value: Vec<u8>,
+    budget: Option<u64>,
+) -> eyre::Result<Option<Vec<u8>>> {
     if key.first() == Some(&rows::EVENT) {
         return Ok(None);
     }
@@ -231,12 +246,14 @@ pub(crate) fn restored_row(key: &[u8], value: Vec<u8>) -> eyre::Result<Option<Ve
     }
     let mut head: Head = crate::stored::read(&value)?;
     head.events_first = head.events_next;
-    if let Some(ring) = &mut head.ring_bytes {
-        ring.total = 0;
-        ring.counted_from = head.events_next;
+    let empty = budget.map(|b| RingBytes::empty(b, head.events_next));
+    head.ring_bytes = head.ring_bytes.or(empty).map(|ring| RingBytes {
+        total: 0,
+        counted_from: head.events_next,
         // Only a stream from before the first entry missed what stayed behind.
-        ring.last_dropped = Some(0);
-    }
+        last_dropped: Some(0),
+        ..ring
+    });
     Ok(Some(crate::stored::row(&head)?))
 }
 
@@ -418,13 +435,7 @@ impl AppMachine {
     pub(crate) fn set_event_budget(&mut self, budget: u64) {
         let counted_from = self.state.events_next;
         (self.state.ring_bytes)
-            .get_or_insert(RingBytes {
-                budget,
-                total: 0,
-                counted_from,
-                receipts_from: 0,
-                last_dropped: None,
-            })
+            .get_or_insert(RingBytes::empty(budget, counted_from))
             .budget = budget;
     }
 
@@ -508,7 +519,7 @@ impl AppMachine {
             .send_if_modified(|told| std::mem::replace(told, end) != end);
     }
 
-    /// The next events, of at most `most` ring positions and [`MAX_EVENTS_READ_BYTES`], of a stream
+    /// The next events, of at most `most` ring positions and `MAX_EVENTS_READ_BYTES`, of a stream
     /// that starts at entry `from` and has passed the ring's positions before `next`.
     #[must_use]
     pub fn events_since(&self, from: u64, next: u64, most: u32) -> Unsent {

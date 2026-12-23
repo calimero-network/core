@@ -990,6 +990,7 @@ async fn a_stream_from_past_every_entry_gets_what_happens_next() {
 async fn a_stream_resumed_after_a_restore_gets_what_happens_next() {
     let live = (1 << 53) - 1;
     let t = Told::start(4, |_| {}).await;
+    common::egress::activate(&t.c).await;
     for n in 0..20 {
         let _i = t.tell(&format!("kept{n}")).await;
     }

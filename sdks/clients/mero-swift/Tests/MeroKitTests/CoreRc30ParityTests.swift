@@ -91,8 +91,8 @@ final class CoreRc30ParityTests: XCTestCase {
         let node = FakeCloudNode { _ in
             .events(
                 [
-                    FakeCloudEvent(id: "4:0", kind: "Posted", data: ["id": "m1"]),
-                    FakeCloudEvent(id: "5:0", kind: "Posted", data: ["id": "m2"]),
+                    FakeCloudEvent(id: "49:0", kind: "Posted", data: ["id": "m1"]),
+                    FakeCloudEvent(id: "50:0", kind: "Posted", data: ["id": "m2"]),
                 ], holdOpen: true)
         }
         node.install()
@@ -101,7 +101,7 @@ final class CoreRc30ParityTests: XCTestCase {
             seen.append(event)
             if seen.count == 2 { break }
         }
-        XCTAssertEqual(seen.map(\.id), ["4:0", "5:0"])
+        XCTAssertEqual(seen.map(\.id), ["49:0", "50:0"])
     }
 
     func testStartsAnAccountRecoveryAndTypesAWrongCode() async throws {

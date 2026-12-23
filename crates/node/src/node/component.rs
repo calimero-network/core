@@ -2360,6 +2360,12 @@ impl Node {
             .filter(|_| self.feature_logged(Feature::EventByteBudget))
     }
 
+    /// The event byte limit a restored app starts with, if its backup has none.
+    pub(crate) fn seeded_event_budget(&self) -> Option<u64> {
+        self.feature_logged(Feature::EventByteBudget)
+            .then_some(crate::app::EVENT_RING_BYTES)
+    }
+
     /// Run a component's call on this node, which must be the app group's leader; with the files
     /// its run opened, which a call that did not run (a replay, a refusal) has none of. `charged`
     /// is set once the call has been counted among its caller's egress starts, whatever number

@@ -102,6 +102,8 @@ export async function followEvents(f: Follow): Promise<void> {
     try {
       const stream = f.client.events(f.appId, from, f.signal);
       let opened = false;
+      // What the node sends again comes first: after any other frame, the same id is a new event.
+      let seen = last;
       for await (const frame of stream) {
         if (!opened) {
           opened = true;
@@ -110,7 +112,8 @@ export async function followEvents(f: Follow): Promise<void> {
         }
         if (f.signal.aborted) return;
         const at = position(frame.id);
-        if (at && last && repeats(at, last)) continue;
+        if (at && seen && repeats(at, seen)) continue;
+        seen = null;
         if (at) last = at;
         f.deliver({
           appId: f.appId,
