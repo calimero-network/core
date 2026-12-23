@@ -76,7 +76,7 @@ def main():
 
     rows, written = [restarted()], 0
     print(json.dumps(rows[-1]), flush=True)
-    batch = max(1, min(6000, 700_000 // (a.value_bytes + 60)))
+    batch = max(1, min(4900, 700_000 // (a.value_bytes + 60)))
     for mb in map(int, a.mb.split(",")):
         since = time.monotonic()
         with ThreadPoolExecutor(8) as pool:
