@@ -798,10 +798,11 @@ async fn snapshot_files_hold_no_plaintext() {
     for g in c.groups.values() {
         assert!(g.wait_applied(index, Duration::from_secs(5)).await);
     }
+    // Held: a replica that follows keeps no file longer than someone reads it.
+    let mut held = Vec::new();
     for g in c.groups.values() {
-        g.snapshot_now().await.unwrap();
+        held.push(g.sealed_snapshot(Duration::from_secs(10)).await.unwrap());
     }
-    tokio::time::sleep(Duration::from_millis(300)).await;
     for dir in &c.dirs {
         let snapshots = dir.path().join("snapshots");
         assert!(
