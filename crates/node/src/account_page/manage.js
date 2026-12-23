@@ -79,7 +79,13 @@
     return a.method + " on " + app + ": " + JSON.stringify(a.args);
   }
   function actionIds(a) {
-    return "App " + a.subject + "." + (a.args.to ? " Receiver " + a.args.to + "." : "") + (a.args.ref ? " File " + a.args.ref + "." : "") + (a.args.bundle ? " Code " + a.args.bundle + "." : "");
+    var labels = { to: "Receiver", ref: "File", bundle: "Code", compute: "Compute code" };
+    var ids = Object.keys(labels).filter(function (k) { return a.args[k]; }).map(function (k) { return " " + labels[k] + " " + a.args[k] + "."; });
+    // Whatever else is approved is shown as it is, so nothing is approved unseen.
+    Object.keys(a.args).forEach(function (k) {
+      if (!labels[k] && k !== "release" && a.args[k] !== null) ids.push(" " + k + ": " + JSON.stringify(a.args[k]) + ".");
+    });
+    return "App " + a.subject + "." + ids.join("");
   }
   function renderJoint(m) {
     var items = [];

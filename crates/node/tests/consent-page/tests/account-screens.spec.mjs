@@ -80,6 +80,8 @@ test('a joint account exports once one member approves with meroctl and the othe
     const take = ['joint', 'export', joint, appId, '--out', out];
     const asked = ctl(host, take, { passkey: true });
     expect(asked).toMatchObject({ done: false, approvedBy: [host.id], needed: 1 });
+    install(host, { pkg: jointPkg, version: '1.1.0', tag: 'account-screens-joint-2' });
+    ctl(host, ['joint', 'upgrade', joint, appId, '--version', '1.1.0'], { passkey: true });
     expect(fs.existsSync(path.join(out, 'manifest.json'))).toBe(false);
 
     await p.page.reload();
@@ -88,6 +90,9 @@ test('a joint account exports once one member approves with meroctl and the othe
     const waiting = p.page.locator('#joint li', { hasText: 'Export all of' });
     await expect(waiting).toContainText(`${name} to ${host.name}`);
     await expect(waiting).toContainText(`App ${appId}. Receiver ${host.id}.`);
+    const update = p.page.locator('#joint li', { hasText: 'Upgrade ' });
+    await expect(update).toContainText(`${name} to ${jointPkg} 1.1.0`);
+    await expect(update).toContainText(/ Code [0-9a-f]{64}\./);
     await shoot(p, 'account-screens-joint');
     await advanceCounter(p);
     await waiting.getByRole('button', { name: 'Approve' }).click();
