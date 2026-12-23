@@ -8,6 +8,8 @@ use calimero_node::error::ApiError;
 use calimero_node::node::{CallRequest, Node, ViewRequest};
 use calimero_node::types::Caller;
 
+use crate::common::egress;
+use crate::common::UploadBytes;
 use crate::harness::poll::{self, EVENTUALLY};
 
 use super::*;
@@ -15,8 +17,16 @@ use super::*;
 /// The most time a request no replica can answer may take: a call's tries stop at 20 s.
 const BOUNDED: Duration = Duration::from_secs(25);
 
-/// An app on three nodes of a cluster, moving to others that no Raft message reaches: they are
-/// replicas with an empty copy, and know no leader.
+/// What a new replica of a move is kept from, so that its copy stays empty.
+#[derive(Clone, Copy, PartialEq)]
+enum Held {
+    /// The group's Raft messages: it knows no leader.
+    Messages,
+    /// Applying the log it receives: it knows the leader.
+    Applies,
+}
+
+/// An app on three nodes of a cluster, moving to others whose copy stays empty.
 struct Moving {
     c: Cluster,
     app: String,
@@ -25,6 +35,7 @@ struct Moving {
     clients: Vec<Client>,
     /// The positions of the new nodes.
     new: Vec<usize>,
+    held: Held,
     moving: tokio::task::JoinHandle<()>,
 }
 
@@ -57,13 +68,14 @@ impl Moving {
     async fn start(nodes: u64, to: impl Fn(&[u64], u64) -> Vec<u64>) -> Self {
         let (c, clients, _pk) = signed_in(nodes).await;
         let app = create(&clients[0], json!({})).await;
-        Self::of(c, clients, app, to).await
+        Self::of(c, clients, app, Held::Messages, to).await
     }
 
     async fn of(
         c: Cluster,
         clients: Vec<Client>,
         app: String,
+        held: Held,
         to: impl Fn(&[u64], u64) -> Vec<u64>,
     ) -> Self {
         let record = node(&c, 0).sys(|s| s.apps.records[&app].clone());
@@ -74,7 +86,14 @@ impl Moving {
             .map(|n| *n as usize - 1)
             .collect();
         for i in &new {
-            calimero_node::testing::hold_raft(&c.urls[*i], record.group, true);
+            match held {
+                Held::Messages => {
+                    calimero_node::testing::hold_raft(&c.urls[*i], record.group, true);
+                }
+                Held::Applies => {
+                    calimero_log::testing::hold_apply(&c.configs[*i].data_dir, record.group);
+                }
+            }
         }
         let ops = c.client(leader);
         ops.use_api_key("ops-secret").await;
@@ -97,6 +116,7 @@ impl Moving {
             group: record.group,
             clients,
             new,
+            held,
             moving,
         };
         m.still_empty();
@@ -122,7 +142,14 @@ impl Drop for Moving {
     fn drop(&mut self) {
         self.moving.abort();
         for i in &self.new {
-            calimero_node::testing::hold_raft(&self.c.urls[*i], self.group, false);
+            match self.held {
+                Held::Messages => {
+                    calimero_node::testing::hold_raft(&self.c.urls[*i], self.group, false);
+                }
+                Held::Applies => {
+                    calimero_log::testing::release_apply(&self.c.configs[*i].data_dir, self.group);
+                }
+            }
         }
     }
 }
@@ -250,6 +277,177 @@ async fn a_request_goes_past_a_replica_that_is_down() {
     }
 }
 
+/// A replica with an empty copy that knows the leader passes requests on as one that knows none,
+/// and refuses at once what a peer passed on to it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_empty_replica_that_knows_the_leader_passes_requests_on() {
+    let (c, clients, _pk) = signed_in(4).await;
+    let app = create(&clients[0], json!({})).await;
+    let m = Moving::of(c, clients, app, Held::Applies, one_exchanged).await;
+    let joining = m.new[0];
+    poll::until(EVENTUALLY, "the empty replica knows the leader", || {
+        let g = m.node(joining).hosted(&m.app).unwrap();
+        g.status().leader.is_some()
+    })
+    .await;
+    let caller = account(&m.clients[0]).await;
+    let args = json!({ "key": "k", "value": "during" });
+    let call = CallRequest::new(m.app.clone(), "set".into(), args, caller.clone());
+    let ran = m.node(joining).call_component(&call).await.unwrap();
+    assert_eq!(ran.status, Status::Ok, "{:?}", ran.error);
+    for strong in [true, false] {
+        let args = json!({ "key": "k" });
+        let view = ViewRequest {
+            strong,
+            ..ViewRequest::new(m.app.clone(), "get".into(), args, caller.clone())
+        };
+        let read = m.node(joining).view(&view).await.unwrap();
+        assert_eq!(read.result, json!("during"), "strong {strong}");
+        let sent = Instant::now();
+        let body = serde_json::to_value(&view).unwrap();
+        let refused = (m.node(0))
+            .peer_forward(&m.c.urls[joining], "internal/view", &body)
+            .await
+            .unwrap_err();
+        let e = refused.downcast::<ApiError>().unwrap();
+        assert_eq!((e.status, e.code.as_str()), (503, "UNAVAILABLE"));
+        assert!(sent.elapsed() < Duration::from_secs(2), "strong {strong}");
+    }
+    let ran = m.node(joining).call(&command(&m.app)).await.unwrap();
+    assert_eq!(ran.status, Status::Ok, "{:?}", ran.error);
+    m.still_empty();
+}
+
+/// The app's stored bytes, its last write and an action's stream, asked of a replica with an
+/// empty copy, are those of a replica that holds the app.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_empty_replica_reports_the_app_as_another_holds_it() {
+    let (c, clients, _pk) = signed_in(4).await;
+    let app = create(&clients[0], json!({})).await;
+    set(&clients[0], &app, "before").await.unwrap();
+    let m = Moving::of(c, clients, app, Held::Messages, one_exchanged).await;
+    let empty = m.node(m.new[0]);
+    let record = empty.sys(|s| s.apps.records[&m.app].clone());
+    assert!(empty.storage_stats(&record).await.unwrap().keys > 0);
+    assert!(empty.last_write_ms(&record).await.is_some());
+    let stream = m.clients[m.new[0]].action_stream(&m.app, "a.1.1.0").await;
+    let e = stream.err().expect("no such action");
+    assert_eq!(e.code(), Some("NOT_FOUND"), "{e}");
+    m.still_empty();
+}
+
+/// A public view through a replica with an empty copy is served: the app's switch is asked of a
+/// replica that has it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_public_view_through_an_empty_replica_is_served() {
+    let mut w = egress::open_in(Cluster::start(4).await, true).await;
+    egress::set_everywhere(&mut w, true).await;
+    let m = Moving::of(w.c, vec![w.alice], w.app, Held::Messages, one_exchanged).await;
+    let url = format!("{}apps/{}/public/publicEcho", m.c.urls[m.new[0]], m.app);
+    let query = [("args", json!({ "text": "hello" }).to_string())];
+    let url = reqwest::Url::parse_with_params(&url, query).unwrap();
+    let got = reqwest::get(url).await.unwrap();
+    assert_eq!(got.status(), 200);
+    assert_eq!(got.json::<Value>().await.unwrap(), json!("hello"));
+    m.still_empty();
+}
+
+/// A call with a byte body through a replica with an empty copy reaches the leader, past a
+/// replica that is down.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_body_sent_through_an_empty_replica_is_stored() {
+    let (c, clients, _pk) = signed_in(5).await;
+    let files = common::component("fixture-files");
+    let bundle = clients[0].packages().bundle_put(files).await.unwrap().hash;
+    let app = create(&clients[0], json!({ "bundle": bundle })).await;
+    let mut m = Moving::of(c, clients, app, Held::Messages, one_exchanged).await;
+    let through = &m.clients[m.new[0]];
+    let sent = Instant::now();
+    let _up = through
+        .upload_bytes(&m.app, vec![7; 100_000])
+        .await
+        .unwrap();
+    // A client goes on to another node on its own once this one gave up.
+    assert!(sent.elapsed() < BOUNDED / 3, "{:?}", sent.elapsed());
+
+    let record = m.node(0).sys(|s| s.apps.records[&m.app].clone());
+    m.c.stop(record.replicas[0] as usize - 1).await;
+    poll::until(EVENTUALLY, "the replicas left have a leader", || {
+        m.c.app_leader(&m.app).is_some()
+    })
+    .await;
+    let through = &m.clients[m.new[0]];
+    let sent = Instant::now();
+    let _up = through
+        .upload_bytes(&m.app, vec![8; 100_000])
+        .await
+        .unwrap();
+    assert!(sent.elapsed() < BOUNDED / 3, "{:?}", sent.elapsed());
+    m.still_empty();
+}
+
+/// What a peer on an earlier release answers from its empty copy, that the app's engine is gone,
+/// is not taken as the app's answer: with no other replica up, the request is one to retry.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_earlier_releases_answer_from_an_empty_copy_is_not_final() {
+    let mut m = Moving::start(5, one_exchanged).await;
+    let record = m.node(0).sys(|s| s.apps.records[&m.app].clone());
+    let outside = (0..5).find(|i| !record.replicas.contains(&(*i as u64 + 1)));
+    let outside = outside.unwrap();
+    let caller = account(&m.clients[outside]).await;
+    let args = json!({ "key": "k" });
+    let view = ViewRequest::new(m.app.clone(), "get".into(), args, caller);
+    let _read = m.node(outside).view(&view).await.unwrap();
+    calimero_node::testing::earlier_empty_copies(&m.c.configs[m.new[0]].data_dir, true);
+    for id in record.replicas.iter().map(|r| *r as usize - 1) {
+        if id != m.new[0] {
+            m.c.stop(id).await;
+        }
+    }
+    let empty = &m.c.urls[m.new[0]];
+    let asked = m.node(outside);
+    let body = serde_json::to_value(&view).unwrap();
+    let e = asked.peer_forward(empty, "internal/view", &body).await;
+    let e = e.unwrap_err().downcast::<ApiError>().unwrap();
+    assert_eq!(e.code, "UNSUPPORTED_ENGINE", "the peer answers as it did");
+
+    let command = command(&m.app);
+    let (read, ran) = tokio::join!(asked.view(&view), asked.call(&command));
+    for e in [read.unwrap_err(), ran.unwrap_err()] {
+        assert_eq!((e.status, e.code.as_str()), (503, "UNAVAILABLE"));
+    }
+}
+
+/// A replica commits a write and does not answer in time, and the next one is asked: the write
+/// runs once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_write_that_committed_before_the_next_replica_is_asked_runs_once() {
+    let m = Moving::start(4, one_exchanged).await;
+    let leader = m.c.app_leader(&m.app).unwrap();
+    let dir = m.c.configs[leader].data_dir.clone();
+    let caller = account(&m.clients[0]).await;
+    calimero_log::testing::hold_apply(&dir, m.group);
+    let args = json!({ "key": "k", "spins": 0 });
+    let call = CallRequest::new(m.app.clone(), "slowBump".into(), args, caller);
+    let sent = Instant::now();
+    let release = async {
+        poll::until(EVENTUALLY, "the write waits to be applied", || {
+            calimero_log::testing::apply_waiting(&dir, m.group)
+        })
+        .await;
+        // Past the time a replica has to answer.
+        tokio::time::sleep(calimero_node::node::FORWARD_TIMEOUT + Duration::from_secs(1)).await;
+        calimero_log::testing::release_apply(&dir, m.group);
+    };
+    let asked = m.node(m.new[0]);
+    let (ran, ()) = tokio::join!(asked.call_component(&call), release);
+    let ran = ran.unwrap();
+    assert!(sent.elapsed() > calimero_node::node::FORWARD_TIMEOUT);
+    assert_eq!((ran.status, ran.result), (Status::Ok, json!(1)));
+    let read = get(&m.clients[0], &m.app, ViewsRequestConsistency::Strong, None).await;
+    assert_eq!(read.unwrap(), json!("1"));
+}
+
 /// A view or a command a peer passed on is not passed on again by a replica with an empty copy:
 /// it is refused at once, as one to retry elsewhere.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -353,7 +551,7 @@ async fn a_call_an_empty_replica_passes_on_is_judged_where_it_runs() {
         .unwrap();
     let grants = json!({ "org": org, "grants": [{ "kind": "team", "team": team }] });
     let app = create(alice, grants).await;
-    let m = Moving::of(c, clients, app, one_exchanged).await;
+    let m = Moving::of(c, clients, app, Held::Messages, one_exchanged).await;
 
     let record = m.node(0).sys(|s| s.apps.records[&m.app].clone());
     let outside = (0..5).find(|i| !record.replicas.contains(&(*i as u64 + 1)));
@@ -417,13 +615,24 @@ async fn an_app_no_replica_has_initialized_is_unavailable_within_the_deadline() 
             "node {i}"
         );
         assert!(sent.elapsed() < BOUNDED, "node {i}: {:?}", sent.elapsed());
+        let e = node(&c, i).call(&command(&app)).await.unwrap_err();
+        assert_eq!(
+            (e.status, e.code.as_str()),
+            (503, "UNAVAILABLE"),
+            "node {i}"
+        );
         for strong in [true, false] {
             let sent = Instant::now();
             let view = ViewRequest {
                 strong,
                 ..view.clone()
             };
-            let _e = node(&c, i).view(&view).await.unwrap_err();
+            let e = node(&c, i).view(&view).await.unwrap_err();
+            assert_eq!(
+                (e.status, e.code.as_str()),
+                (503, "UNAVAILABLE"),
+                "node {i}, strong {strong}"
+            );
             assert!(sent.elapsed() < BOUNDED, "node {i}: {:?}", sent.elapsed());
         }
     }
