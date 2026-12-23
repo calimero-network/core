@@ -8,6 +8,7 @@
 )]
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
@@ -16,6 +17,7 @@ use calimero_log::{
     BoxFuture, Config, Engine, Group, GroupId, Machine, NodeId, RpcRequest, RpcResponse, StateTx,
     Transport,
 };
+use tokio::sync::oneshot;
 
 /// Counts the entries it applied.
 #[derive(Default)]
@@ -52,6 +54,8 @@ struct Net {
     lose_alive: AtomicU64,
     /// How long an alive notice's answer takes.
     late_alive_ms: AtomicU64,
+    /// Told when this group's next heartbeat leaves.
+    first_heartbeat: Mutex<Option<(GroupId, oneshot::Sender<()>)>>,
 }
 
 impl Net {
@@ -85,9 +89,13 @@ impl Wire {
             .ok_or_else(|| "no such node".to_owned())
     }
 
-    fn count(&self, request: &RpcRequest) {
+    fn count(&self, group: GroupId, request: &RpcRequest) {
         match request {
             RpcRequest::Append(r) if r.entries.is_empty() => {
+                let mut first = self.net.first_heartbeat.lock().unwrap();
+                if let Some((_, left)) = first.take_if(|(g, _)| *g == group) {
+                    let _gone = left.send(());
+                }
                 let _n = self.net.heartbeats.fetch_add(1, Ordering::Relaxed);
             }
             RpcRequest::Alive(_) => {
@@ -108,7 +116,7 @@ impl Transport for Wire {
     ) -> BoxFuture<Result<RpcResponse, String>> {
         let engine = self.engine(target);
         if engine.is_ok() {
-            self.count(&request);
+            self.count(group, &request);
         }
         let alive = matches!(request, RpcRequest::Alive(_));
         let lost = alive && self.net.loses_alive();
@@ -133,8 +141,8 @@ impl Transport for Wire {
     ) -> BoxFuture<Result<Vec<Result<RpcResponse, String>>, String>> {
         let engine = self.engine(target);
         if engine.is_ok() {
-            for (_, r) in &items {
-                self.count(r);
+            for (g, r) in &items {
+                self.count(*g, r);
             }
         }
         Box::pin(async move {
@@ -499,26 +507,39 @@ async fn a_late_alive_answer_wakes_no_quiet_group() {
     c.shutdown().await;
 }
 
-/// A strong read on a quiet group waits for one confirmation round and not for the tick's
-/// batch. Not every read is judged: a loaded runner can hold one up for longer than the window.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_strong_read_on_a_quiet_group_does_not_wait_for_a_batch() {
+/// How long the first empty append of quiet group `g`, its leader's confirmation, waits once
+/// `ask` runs. On a paused clock, which moves only when every task waits for a timer: a loaded
+/// machine adds nothing, and a wait for the tick's batch shows as its 5 ms.
+async fn confirm_leaves_after(c: &Cluster, g: GroupId, ask: impl Future) -> Duration {
+    let (left, leaves) = oneshot::channel();
+    *c.net.first_heartbeat.lock().unwrap() = Some((g, left));
+    tokio::time::pause();
+    let from = tokio::time::Instant::now();
+    let waited = async {
+        leaves.await.unwrap();
+        let waited = from.elapsed();
+        tokio::time::resume();
+        waited
+    };
+    tokio::join!(ask, waited).1
+}
+
+/// The first strong read of a quiet group, and the first write to one, ask a follower whether
+/// their node still leads: neither question waits for the tick's heartbeat batch.
+#[tokio::test]
+async fn a_quiet_groups_first_read_and_write_wait_for_no_batch() {
     let c = cluster().await;
-    c.until("every group goes quiet", Cluster::all_quiet).await;
-    let leaders = c.leaders(&[1, 2, 3]);
-    let mut at_once = 0;
-    for (g, (leader, _)) in &leaders {
-        let from = std::time::Instant::now();
-        c.replicas[&(*leader, *g)]
-            .read_strong(|_, applied| applied)
-            .await
-            .unwrap();
-        at_once += usize::from(from.elapsed() < calimero_log::HEARTBEAT_BATCH_WINDOW);
-        tokio::time::sleep(Duration::from_millis(HEARTBEAT_MS)).await;
+    c.stays_quiet(&[1, 2, 3]).await;
+    for (g, (leader, _)) in c.leaders(&[1, 2, 3]) {
+        let group = &c.replicas[&(leader, g)];
+        let waited = if g % 2 == 0 {
+            let read = group.read_strong(|_, applied| applied);
+            confirm_leaves_after(&c, g, async { read.await.unwrap() }).await
+        } else {
+            let write = group.write(b"+1".to_vec(), calimero_log::testing::soon());
+            confirm_leaves_after(&c, g, async { write.await.unwrap() }).await
+        };
+        assert_eq!(waited, Duration::ZERO, "group {g}");
     }
-    assert!(
-        at_once >= leaders.len() / 2,
-        "{at_once} of {}",
-        leaders.len()
-    );
+    c.shutdown().await;
 }
