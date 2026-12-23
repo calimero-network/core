@@ -706,3 +706,5 @@ mod tests {
         );
     }
 }
+
+// A change of source only.
