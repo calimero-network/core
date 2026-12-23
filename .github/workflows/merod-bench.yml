@@ -8,7 +8,7 @@ permissions:
 
 on:
   push:
-    branches: ["test/bench-move-memory"]
+    branches: ["test/bench-move-transfers"]
 
 jobs:
   measure:
@@ -19,7 +19,7 @@ jobs:
       fail-fast: false
       matrix:
         machine: [1, 2, 3]
-        kind: [base, head, two-arenas]
+        kind: [base]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -63,15 +63,21 @@ jobs:
             base) side=base ;;
             two-arenas) arenas=(--env MALLOC_ARENA_MAX=2) ;;
           esac
-          # Each node's memory in the order they started, and every snapshot file received so far.
-          while sleep 5; do
-            find /tmp/merod-bench-* -name '*-recv-*' 2>/dev/null | sed -E 's|.*merod-bench-([^/]*)/([^/]*)/.*/|\1 \2 |' >> "$out/received.txt" || true
-            echo "$(date +%T) available MB $(free -m | awk '/Mem/ {print $7}') disk free MB $(df -m / | awk 'END {print $4}') merod MB $(ps -C "merod-$side" -o rss= --sort=pid | awk '{printf "%d ", $1/1024}')"
-          done &
-          trap "kill $!" EXIT
-          run "$RUNNER_TEMP/warm.json" --raise-mb 5 --swaps 2
-          run "$out/swap-1000.json" --raise-mb 1000 --swaps 4 "${arenas[@]}"
-          sort "$out/received.txt" | uniq -c | awk '{print $2, $3}' | sort | uniq -c | sed 's/^/snapshots received (count, cluster, node): /'
+          sudo apt-get install -yq bpftrace > /dev/null
+          # Every open of a snapshot file that is not there; the probe shows that the trace sees one.
+          sudo BPFTRACE_STRLEN=200 bpftrace -B line -e 'tracepoint:syscalls:sys_enter_openat { @f[tid] = args->filename; }
+            tracepoint:syscalls:sys_exit_openat /@f[tid]/ { if (args->ret == -2) { time("%H:%M:%S "); printf("missing pid %d %s\n", pid, str(@f[tid])); } delete(@f[tid]); }' \
+            2>&1 | grep --line-buffered -E '\.snap$|rror' | tee "$out/missing.txt" &
+          sleep 15
+          cat /tmp/probe.snap 2> /dev/null || true
+          sleep 2
+          grep -q probe.snap "$out/missing.txt"
+          python3 .github/merod-bench/watch.py "merod-$side" | tee "$out/watch.txt" &
+          trap 'sudo pkill -P $$ || true' EXIT
+          log=(--env "RUST_LOG=info,openraft=warn,openraft::replication::snapshot_transmitter=info")
+          run "$RUNNER_TEMP/warm.json" --raise-mb 5 --swaps 2 "${log[@]}"
+          run "$out/swap-1000.json" --raise-mb 1000 --swaps 4 "${log[@]}"
+          run "$out/swap-1000-again.json" --raise-mb 1000 --swaps 4 "${log[@]}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
