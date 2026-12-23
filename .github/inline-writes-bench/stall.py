@@ -20,12 +20,23 @@ kept = Path("stalls")
 kept.mkdir()
 
 
+def stacks(pid, i):
+    """Every thread's stack while the test is past its usual time."""
+    with (kept / f"{i}.stacks").open("w") as out:
+        subprocess.run(["sudo", "gdb", "-p", str(pid), "-batch", "-ex", "thread apply all bt 40"],
+                       stdout=out, stderr=subprocess.STDOUT, timeout=30, check=False)
+
+
 def once(i):
     began, log = time.time(), kept / f"{i}.log"
     with log.open("w") as out:
         p = subprocess.Popen([exe, "--exact", TEST, "--nocapture"], cwd="crates/node", stdout=out, stderr=subprocess.STDOUT)
         try:
-            code = p.wait(60)
+            try:
+                code = p.wait(25)
+            except subprocess.TimeoutExpired:
+                stacks(p.pid, i)
+                code = p.wait(35)
         except subprocess.TimeoutExpired:
             p.kill()
             p.wait()
@@ -34,6 +45,7 @@ def once(i):
     waits = len(re.findall(r"did not commit", said))
     if code == 0 and not waits:
         log.unlink()
+        (kept / f"{i}.stacks").unlink(missing_ok=True)
     return code, waits, time.time() - began
 
 
