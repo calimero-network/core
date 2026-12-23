@@ -392,6 +392,7 @@ async fn a_few_groups_catch_up_with_large_entries_over_one_link() {
 async fn a_group_commits_small_writes_while_others_catch_a_needed_node_up() {
     let c = cluster(None).await;
     let behind = backlogs(&c, 16, 4, MAX_ENTRY_BYTES).await;
+    let _index = write(&c.groups, vec![0, 0]).await; // so that node 3 cannot win this group either
     let lead = leader(&c.groups).await.node_id();
     *c.net.shared.lock().unwrap() = Some((1e7, tokio::time::Instant::now()));
     assert!(c.net.down.lock().unwrap().insert(3 - lead));
@@ -412,9 +413,8 @@ async fn a_group_commits_small_writes_while_others_catch_a_needed_node_up() {
         answers.iter().filter(theirs).count()
     };
     let before = of_others();
-    for written in 0..10 {
-        let sent = c.groups[&lead].write(vec![7; 5_000], testing::soon());
-        assert!(sent.await.is_ok(), "after {written} writes");
+    for _ in 0..10 {
+        let _index = write(&c.groups, vec![7; 5_000]).await;
     }
     let meanwhile = of_others() - before;
     let left = |(groups, last): &&(Replicas, u64)| groups[&3].applied() < *last;
