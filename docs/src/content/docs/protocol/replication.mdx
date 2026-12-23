@@ -394,9 +394,19 @@ already has (as a set, in any order) writes nothing and answers
 `unchanged: true`. While a move of an app runs on its leader, a second move of
 that app is refused `409 MOVE_IN_PROGRESS` before it writes anything, so two
 moves never mix their replica sets in the directory; the move runs to the end
-even if its caller disconnects. The guard is the leader's: a move sent to a new
-leader while the old one is still moving is refused by the group's own
-membership change instead.
+even if its caller disconnects. That guard is in the leader's memory, so the
+log judges too: step 2 writes the move's id (the hash of the operator's
+signature over it) into the app's record and spends the signature, and step 6
+applies only while the record still names that move. A newer move, sent to a new
+leader, and a restore take its place; the older move then ends `400 REJECTED`
+and records nothing, or it would name nodes the app has left since, and the
+node holding the only copy would delete it.
+A node keeps the group, whatever the record says, while it leads it as a voter.
+
+The id is written from cluster version 1.0.4 on. Below it a move records both
+sets without one: two moves of one app sent to two leaders at about the same
+time can still end on the older one's nodes, so send the next move once the one
+before has answered.
 
 ## Joining nodes
 

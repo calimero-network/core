@@ -51,7 +51,7 @@ pub use approvals::{
     egress_args, managed_package_args, ApprovedReleases, Deadlines, EgressSet, ManagedPackages,
     OutboundApproved, VersionDeadline,
 };
-pub use apps::Apps;
+pub use apps::{Apps, MOVE_REPLACED};
 pub use byte_caps::ByteCaps;
 pub use compute::Compute;
 pub use deployments::DeploymentTables;
@@ -258,6 +258,18 @@ pub struct OrgQuotas {
     /// ([`AppRecord::replica_count`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replicas_per_app: Option<u32>,
+}
+
+/// Which write of a replica move a `SetReplicas` is ([How many replicas an app
+/// has](https://calimero-network.github.io/core/protocol/replication/#how-many-replicas-an-app-has)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MoveStep {
+    /// Records the old and new nodes together and the move ([`AppRecord::moving`]), in place of
+    /// any other; spends the signature, which only this move can use from then on.
+    Begin,
+    /// Records the target; refused once another move or a restore took this one's place.
+    Finish,
 }
 
 /// Whether an app may be kept on `count` replicas: one, or enough to outlive a lost one. Two are
@@ -993,6 +1005,7 @@ pub fn refound(s: &mut SystemState, founders: &[NodeRecord], replicas: usize) {
                 app.replicas.push(*id);
             }
         }
+        app.moving = None;
         app.restore = Some(crate::types::PendingRestore::AWAITING_BACKUP);
     }
 }
@@ -7569,13 +7582,16 @@ pub enum SystemCmd {
     },
     /// The operator moves an app (`<app> / __set_replicas / { replicas }`,
     /// the sorted target, with `count` where the move changes how many replicas the app is
-    /// kept on): one signature covers the move's two writes ([`authorize`]).
+    /// kept on): one signature covers the move's two writes ([`MoveStep`], [`authorize`]).
     SetReplicas {
         app_id: AppId,
         replicas: Vec<u64>,
         /// The app's replica count from here on ([`AppRecord::replica_count`]); `None` leaves it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         count: Option<u32>,
+        /// Which of the move's writes this is; `None` below [`cluster_version::Feature::AppReplicaCount`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        step: Option<MoveStep>,
         /// The operator's signature over it ([`crate::proof`]).
         #[serde(default)]
         proof: Value,

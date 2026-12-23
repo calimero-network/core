@@ -878,19 +878,42 @@ impl Node {
             wait;
     }
 
-    /// Make a replica move's hand-over after its voter change fail. Tests only.
+    /// Hold a replica move this node runs at the step named, or fail it there; `None` lets it
+    /// go on. Tests only.
     #[cfg(feature = "testing")]
-    pub fn fail_hand_over_again(&self, fails: bool) {
-        self.probes
-            .hand_over_again_fault
-            .store(fails, Ordering::Relaxed);
+    pub fn stop_move_at(&self, step: Option<&'static str>, fails: bool) {
+        *(self.probes.move_stop.lock()).unwrap_or_else(std::sync::PoisonError::into_inner) =
+            step.map(|at| (at, fails));
     }
 
+    /// The step a replica move is held at here. Tests only.
     #[cfg(feature = "testing")]
-    pub(crate) fn hand_over_again_fault(&self) -> Result<(), ApiError> {
-        if self.probes.hand_over_again_fault.load(Ordering::Relaxed) {
-            return Err(ApiError::unavailable("the test fails this hand-over"));
+    pub fn move_held_at(&self) -> Option<&'static str> {
+        *(self.probes.move_held.lock()).unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Stops a replica move at `step` when a test asked for it.
+    #[cfg(feature = "testing")]
+    pub(crate) async fn move_step(&self, step: &'static str) -> Result<(), ApiError> {
+        let stop =
+            || *(self.probes.move_stop.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        let held = |at| {
+            *(self.probes.move_held.lock()).unwrap_or_else(std::sync::PoisonError::into_inner) = at;
+        };
+        if stop() == Some((step, true)) {
+            return Err(ApiError::unavailable("the test fails the move here"));
         }
+        while stop() == Some((step, false)) {
+            held(Some(step));
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        held(None);
+        Ok(())
+    }
+
+    #[cfg(not(feature = "testing"))]
+    #[allow(clippy::unused_self, clippy::unused_async)]
+    pub(crate) async fn move_step(&self, _step: &'static str) -> Result<(), ApiError> {
         Ok(())
     }
 

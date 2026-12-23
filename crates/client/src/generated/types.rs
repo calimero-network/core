@@ -6255,6 +6255,8 @@ pub struct App {
     #[serde(rename = "replicaCount")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replica_count: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moving: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,

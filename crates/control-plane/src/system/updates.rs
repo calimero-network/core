@@ -432,6 +432,7 @@ fn undo_one(
     };
     app.group = group;
     app.replicas = replicas;
+    app.moving = None;
     app.restore = Some(crate::types::PendingRestore {
         seed: Some(file.node),
         source: Some(file.source.clone()),

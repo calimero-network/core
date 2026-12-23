@@ -573,6 +573,10 @@ pub struct AppRecord {
     /// at its create, then a move's `count`); `None`, and left out: the cluster's own count.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replica_count: Option<u32>,
+    /// The move under way ([`crate::system::MoveStep`]): the hash of the operator's signature
+    /// over it. Only that move may end; left out when none is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moving: Option<String>,
 }
 
 impl AppRecord {

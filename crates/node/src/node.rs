@@ -3901,6 +3901,14 @@ impl Node {
         }
     }
 
+    /// Whether this node leads app group `group` as one of its voters.
+    fn votes_and_leads(&self, group: GroupId) -> bool {
+        self.app_group(group).is_some_and(|g| {
+            let st = g.status();
+            st.is_leader && st.voters.contains(&self.config.node_id)
+        })
+    }
+
     /// Claim `app` for a replica move: `None` while another move of it runs
     /// here. The claim ends when the guard drops.
     #[must_use]
@@ -4283,11 +4291,13 @@ impl Node {
             .map(|a| a.keys().copied().collect())
             .unwrap_or_default();
         for group in hosted {
-            // One index probe per hosted group, not a scan of every app.
-            let keep = self.sys_machine(|m| {
+            // One index probe per hosted group, not a scan of every app. A record that leaves
+            // out the voter that leads its group is wrong or early: the group may be here alone.
+            let named = self.sys_machine(|m| {
                 m.app_of_group(group)
-                    .is_some_and(|a| a.replicas.contains(&self.config.node_id))
+                    .map(|a| a.replicas.contains(&self.config.node_id))
             });
+            let keep = named.is_some_and(|named| named || self.votes_and_leads(group));
             #[cfg(feature = "testing")]
             if !keep && crate::testing::app_groups_kept(&self.config.data_dir) {
                 continue;

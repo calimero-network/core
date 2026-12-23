@@ -16002,6 +16002,8 @@ public enum Components {
             public var lineage: Components.Schemas.App.LineagePayload?
             /// - Remark: Generated from `#/components/schemas/App/replicaCount`.
             public var replicaCount: Swift.Int64?
+            /// - Remark: Generated from `#/components/schemas/App/moving`.
+            public var moving: Swift.String?
             /// Creates a new `App`.
             ///
             /// - Parameters:
@@ -16032,6 +16034,7 @@ public enum Components {
             ///   - egressOff:
             ///   - lineage:
             ///   - replicaCount:
+            ///   - moving:
             public init(
                 appId: Swift.String,
                 name: Swift.String,
@@ -16059,7 +16062,8 @@ public enum Components {
                 egressEpoch: Swift.Int64? = nil,
                 egressOff: Swift.Bool? = nil,
                 lineage: Components.Schemas.App.LineagePayload? = nil,
-                replicaCount: Swift.Int64? = nil
+                replicaCount: Swift.Int64? = nil,
+                moving: Swift.String? = nil
             ) {
                 self.appId = appId
                 self.name = name
@@ -16088,6 +16092,7 @@ public enum Components {
                 self.egressOff = egressOff
                 self.lineage = lineage
                 self.replicaCount = replicaCount
+                self.moving = moving
             }
             public enum CodingKeys: String, CodingKey {
                 case appId
@@ -16117,6 +16122,7 @@ public enum Components {
                 case egressOff
                 case lineage
                 case replicaCount
+                case moving
             }
         }
         /// An app as `GET /apps` lists it: `package` and `version` name the release it runs where the caller may read it (`null` otherwise, and for a raw upload); `?package=` keeps the instances whose row names that package, `deployment` the deployment it was created from (`null` for none).

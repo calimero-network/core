@@ -26,6 +26,7 @@ use serde_json::{json, Value};
 
 mod bytes_bodies;
 mod joins;
+mod replica_moves;
 mod streamed_views;
 mod xcall_bytes;
 
@@ -1243,7 +1244,7 @@ async fn a_move_to_one_replica_keeps_the_old_ones_until_every_file_is_handed_ove
         f.node(leader)
             .sys(|s| s.apps.records[&f.app].replicas.len())
     };
-    f.node(leader).fail_hand_over_again(true);
+    f.node(leader).stop_move_at(Some("handing over"), true);
     let e = set(leader).await.unwrap_err();
     assert_eq!(e.code(), Some("UNAVAILABLE"), "{e}");
     assert_eq!(replicas(), 3, "the old nodes are still the app's");

@@ -419,7 +419,9 @@ impl SystemCmd {
                 .filter_map(|(uses, feature)| uses.then_some(feature))
                 .collect()
             }
-            Self::SetReplicas { count: Some(_), .. } => vec![Feature::AppReplicaCount],
+            Self::SetReplicas { count, step, .. } if count.is_some() || step.is_some() => {
+                vec![Feature::AppReplicaCount]
+            }
             Self::SetOrgQuotas { quotas, .. } if quotas.replicas_per_app.is_some() => {
                 vec![Feature::AppReplicaCount]
             }
@@ -701,10 +703,11 @@ mod tests {
     /// entry that carries one is refused below its version; the same entries without one are not.
     #[test]
     fn a_replica_count_needs_its_cluster_version() {
-        let moved = |count| SystemCmd::SetReplicas {
+        let moved = |count, step| SystemCmd::SetReplicas {
             app_id: "a".into(),
             replicas: vec![1],
             count,
+            step,
             proof: Value::Null,
         };
         let quotas = |replicas_per_app| SystemCmd::SetOrgQuotas {
@@ -735,10 +738,16 @@ mod tests {
                 proof: Value::Null,
             }
         };
-        for cmd in [moved(Some(1)), quotas(Some(1)), import(Some(1))] {
+        let begins = Some(crate::system::MoveStep::Begin);
+        for cmd in [
+            moved(Some(1), None),
+            moved(None, begins),
+            quotas(Some(1)),
+            import(Some(1)),
+        ] {
             assert_gated(&cmd, Feature::AppReplicaCount);
         }
-        for cmd in [moved(None), quotas(None), import(None)] {
+        for cmd in [moved(None, None), quotas(None), import(None)] {
             assert!(cmd.features().is_empty(), "{cmd:?}");
         }
     }

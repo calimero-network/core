@@ -206,8 +206,10 @@ pub(crate) struct Probes {
     pub app_start_wait: std::sync::Mutex<Duration>,
     /// How long a replica move waits for its voter change to commit.
     pub move_voters_wait: std::sync::Mutex<Duration>,
-    /// Fails the hand-over a replica move makes once its voters changed.
-    pub hand_over_again_fault: std::sync::atomic::AtomicBool,
+    /// The step a replica move stops at (`Node::stop_move_at`), and whether it fails there.
+    pub move_stop: std::sync::Mutex<Option<(&'static str, bool)>>,
+    /// The step a replica move is held at now.
+    pub move_held: std::sync::Mutex<Option<&'static str>>,
     /// Fails the next segment a body session stores.
     pub segment_store_fault: std::sync::atomic::AtomicBool,
     /// Fails the next barrier a failed mark commit asks for, leaving its outcome unknown.
@@ -286,7 +288,8 @@ impl Default for Probes {
             upload_op_wait: std::sync::Mutex::new(super::uploads::PART_FORWARD_TIMEOUT),
             app_start_wait: std::sync::Mutex::new(crate::api::apps::APP_START_WAIT),
             move_voters_wait: std::sync::Mutex::new(crate::node::APP_WRITE_TIMEOUT),
-            hand_over_again_fault: std::sync::atomic::AtomicBool::new(false),
+            move_stop: std::sync::Mutex::new(None),
+            move_held: std::sync::Mutex::new(None),
             segment_store_fault: std::sync::atomic::AtomicBool::new(false),
             barrier_fault: std::sync::atomic::AtomicBool::new(false),
             push_hold: std::sync::Mutex::new(None),

@@ -83,6 +83,7 @@ class App:
             egress_off (Union[Unset, bool]):
             lineage (Union[Unset, AppLineage]):
             replica_count (Union[Unset, int]):
+            moving (Union[Unset, str]):
     """
 
     app_id: str
@@ -121,6 +122,7 @@ class App:
     egress_off: Union[Unset, bool] = UNSET
     lineage: Union[Unset, "AppLineage"] = UNSET
     replica_count: Union[Unset, int] = UNSET
+    moving: Union[Unset, str] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -227,6 +229,8 @@ class App:
 
         replica_count = self.replica_count
 
+        moving = self.moving
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -276,6 +280,8 @@ class App:
             field_dict["lineage"] = lineage
         if replica_count is not UNSET:
             field_dict["replicaCount"] = replica_count
+        if moving is not UNSET:
+            field_dict["moving"] = moving
 
         return field_dict
 
@@ -462,6 +468,8 @@ class App:
 
         replica_count = d.pop("replicaCount", UNSET)
 
+        moving = d.pop("moving", UNSET)
+
         app = cls(
             app_id=app_id,
             name=name,
@@ -490,6 +498,7 @@ class App:
             egress_off=egress_off,
             lineage=lineage,
             replica_count=replica_count,
+            moving=moving,
         )
 
         app.additional_properties = d

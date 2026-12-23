@@ -735,8 +735,13 @@ async fn move_replicas(
 ) -> ApiResult {
     // The replica set as of now, not as of before the guard.
     crate::node::require_caught_up(node.sys_fresh().await)?;
-    let app = node.app(&app_id).await?;
+    let app = node.app_caught_up(&app_id).await?;
     check_replica_target(&node, &app, target.len(), count)?;
+    // Asked of the nodes where the log does not say yet: a move without steps could undo another.
+    let steps = node
+        .require_features(&[crate::system::cluster_version::Feature::AppReplicaCount])
+        .await
+        .is_ok();
     let g = node
         .hosted(&app_id)
         .ok_or_else(|| ApiError::bad_request("NOT_HOSTED", "send this to a current replica"))?;
@@ -744,7 +749,7 @@ async fn move_replicas(
     let st = g.status();
     let voters: std::collections::BTreeSet<u64> = st.voters.iter().copied().collect();
     let counted = count.is_none() || count == app.replica_count;
-    if current == target && voters == target && counted {
+    if current == target && voters == target && counted && app.moving.is_none() {
         return Ok(Json(json!(ReplicasSet {
             status: st,
             unchanged: true,
@@ -766,15 +771,16 @@ async fn move_replicas(
             .collect()
     };
     let union: Vec<u64> = kept(&current.union(&target).copied().collect());
-    // Already the target (the move only adds nodes): this write spends the
+    // Already the target (the move only adds nodes): without steps this write spends the
     // signature, and the final one is not needed.
     let grows = union.len() == target.len();
     // Every node of the union starts the group before membership changes.
-    let _ok = node
+    let began = node
         .sys_write(&SystemCmd::SetReplicas {
             app_id: app_id.clone(),
             replicas: union,
             count,
+            step: steps.then_some(crate::system::MoveStep::Begin),
             proof: proof.clone(),
         })
         .await?;
@@ -818,6 +824,9 @@ async fn move_replicas(
                 .map_err(|e| membership_err(&e))?;
         }
     }
+    if steps && node.app_caught_up(&app_id).await?.moving.as_deref() != began["move"].as_str() {
+        return Err(crate::node::rejected(crate::system::MOVE_REPLACED));
+    }
     g.change_voters(
         target.clone(),
         tokio::time::Instant::now() + node.move_voters_wait(),
@@ -828,8 +837,7 @@ async fn move_replicas(
     // out: hand those over before the old nodes go. Only a move onto one node stops for it.
     let again =
         crate::node::retry_within(HAND_OVER_AGAIN_WITHIN, HAND_OVER_AGAIN_PAUSE, || async {
-            #[cfg(feature = "testing")]
-            node.hand_over_again_fault()?;
+            node.move_step("handing over").await?;
             node.hand_over_bytes(&app, &g, &joining, &handed).await
         })
         .await;
@@ -840,12 +848,14 @@ async fn move_replicas(
         }
         warn!(app = %app_id, status = e.status, code = %e.code, "files made during the move were not handed over");
     }
-    if !grows {
+    node.move_step("voted").await?;
+    if steps || !grows {
         let _ok = node
             .sys_write(&SystemCmd::SetReplicas {
                 app_id,
                 replicas: kept(&target),
                 count,
+                step: steps.then_some(crate::system::MoveStep::Finish),
                 proof,
             })
             .await?;

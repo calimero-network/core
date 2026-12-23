@@ -7227,6 +7227,7 @@ export interface components {
             };
             /** Format: int64 */
             replicaCount?: number;
+            moving?: string;
         };
         /** @description An app as `GET /apps` lists it: `package` and `version` name the release it runs where the caller may read it (`null` otherwise, and for a raw upload); `?package=` keeps the instances whose row names that package, `deployment` the deployment it was created from (`null` for none). */
         AppEntry: {
