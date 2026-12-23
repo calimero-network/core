@@ -6,7 +6,7 @@ permissions:
 
 on:
   push:
-    branches: ["test/bench-joining-stacks"]
+    branches: ["test/bench-joining-stacks-2"]
 
 env:
   CARGO_TERM_COLOR: always
@@ -23,7 +23,7 @@ jobs:
       matrix:
         include:
           - { name: stacks }
-          - { name: body }
+          - { name: restore }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -51,7 +51,7 @@ jobs:
         run: |
           sed -i 's/tokio::time::timeout(FORWARD_TIMEOUT, written).await;/{ eprintln!("HELD"); tokio::time::timeout(Duration::from_secs(120), written).await };/' crates/node/tests/it/component_cluster/joining.rs
           git diff --stat
-          sudo apt-get install -y -q gdb >/dev/null
+          sudo apt-get update -q >/dev/null; sudo apt-get install -y -q gdb >/dev/null; gdb --version | head -1
           name=component_cluster::joining::a_request_does_not_wait_for_an_install_to_end
           bin=$(cargo test --workspace --no-run --message-format=json 2>/dev/null | jq -r 'select(.executable != null and .target.name == "it" and (.package_id | contains("node"))) | .executable' | tail -1)
           echo "$bin"
@@ -59,5 +59,14 @@ jobs:
           for _ in $(seq 100); do grep -q HELD "$RUNNER_TEMP/out" && break; sleep 1; done
           sleep 6
           pid=$(pgrep -f -- "--exact $name" | tail -1)
-          sudo gdb -p "$pid" -batch -ex "set print frame-arguments none" -ex "thread apply all bt 90" 2>&1 | grep -E "^#|^Thread" | grep -vE "/rustc/|\.cargo/registry|core::|std::" | sed 's/@entry//g' | cut -c1-230
+          sudo gdb -p "$pid" -batch -ex "set print frame-arguments none" -ex "thread apply all bt 90" 2>&1 | tee "$RUNNER_TEMP/raw" | grep -E "^Thread|calimero|RwLock|Mutex|Condvar|futex" | sed 's/@entry//g' | cut -c1-230
+          wc "$RUNNER_TEMP/raw"
           tail -5 "$RUNNER_TEMP/out"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.name == 'stacks'
+        with:
+          name: stacks
+          path: ${{ runner.temp }}/raw
+      - name: The restore test, twenty times
+        if: matrix.name == 'restore'
+        run: for n in $(seq 20); do cargo nextest run --workspace --profile ci -E "test(/a_cluster_founded_again_keeps/)" || failed=1; done; exit ${failed:-0}
