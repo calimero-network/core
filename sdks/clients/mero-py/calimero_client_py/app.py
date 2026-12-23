@@ -103,7 +103,9 @@ def _method(
     send, options, takes_body = _sender(client, app, name, method)
     taken = set(options) | ({"data"} if takes_body else set())
     # Required parameters first: Python wants defaults last.
-    params = sorted(method["params"], key=lambda p: p[1].startswith("option<"))
+    params = sorted(
+        method.get("params") or [], key=lambda p: p[1].startswith("option<")
+    )
     wire: Dict[str, str] = {}  # the Python name of each argument to the app's
     required, optional, types = [], [], []
     for param, kind in params:
@@ -189,7 +191,8 @@ class App:
     def __getattr__(self, name: str) -> Any:
         message = f"the app has no method {name!r}"
         if not name.startswith("_"):
-            near = difflib.get_close_matches(name, vars(self))
+            public = [n for n in vars(self) if not n.startswith("_")]
+            near = difflib.get_close_matches(name, public)
             message += f"; did you mean {', '.join(near)}?" if near else ""
         raise AttributeError(message)
 

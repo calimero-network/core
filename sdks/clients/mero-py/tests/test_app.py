@@ -3,14 +3,17 @@
 serves. Runs on the stand-in native client of test_openapi_client.py: no node.
 """
 
+import base64
 import importlib.util
 import inspect
 import json
+from urllib.parse import parse_qs
 
 import pytest
 
-from calimero_client_py import CloudError
+from calimero_client_py import CloudError, SoftPasskey
 
+from test_byte_calls import METHOD_RESULT, VALID, client_on_stream, stream
 from test_openapi_client import ROOT, Native, answer, client_on, refusal
 
 APP_ABI = ROOT.parents[2] / "crates" / "app-abi" / "tests"
@@ -96,6 +99,71 @@ def test_a_view_and_a_call_send_the_apps_own_names():
     ]
 
 
+def test_a_confirm_method_is_answered_with_the_passkey_given():
+    challenge = refusal(
+        412, "CONFIRM_REQUIRED", {"challengeId": "c", "challenge": "aGk"}
+    )
+    app, sent = app_with(
+        {"wipe": call(confirm=True)},
+        challenge,
+        answer(200, {"index": 1, "result": "gone", "receipt": {}}),
+    )
+    assert app.wipe(passkey=SoftPasskey(), idempotency_key="k") == "gone"
+    first, second = [r["body"] for r in sent]
+    assert first == {"method": "wipe", "args": {}, "idempotencyKey": "k"}
+    assert second["confirm"]["challengeId"] == "c"
+    assert second["idempotencyKey"] == "k"
+
+
+def test_a_method_that_takes_a_body_sends_the_bytes():
+    app, sent = app_with(
+        {"putFile": call(["fileName", "string"], acceptsBody=True)},
+        answer(200, {**METHOD_RESULT, "result": "f-1"}),
+    )
+    assert app.put_file("a.txt", b"\x00bytes", idempotency_key="k") == "f-1"
+    (r,) = sent
+    assert r["path"] == "/apps/a%201/methods/putFile"
+    assert r["raw"] == b"\x00bytes"
+    assert r["headers"]["idempotency-key"] == "k"
+    args = base64.urlsafe_b64decode(r["headers"]["x-calimero-args"] + "==")
+    assert json.loads(args) == {"fileName": "a.txt"}
+
+
+def test_a_streamed_view_is_read_in_parts():
+    methods = {"readFile": view(["fileName", "string"], answersStream=True)}
+    native, client = client_on_stream(stream(VALID))
+    app = client.app("a", abi={"methods": methods})
+    parts = app.read_file("a.txt", min_index=3)
+    assert len(b"".join(parts)) == parts.size > 0
+    assert native.sent[0]["path"] == "/apps/a/views"
+    assert native.sent[0]["body"] == {
+        "method": "readFile",
+        "args": {"fileName": "a.txt"},
+        "minIndex": 3,
+        "consistency": "stale",
+    }
+
+
+def test_a_public_streamed_view_is_read_by_its_public_route():
+    app, sent = app_with(
+        {"logo": view(["pageId", "string"], answersStream=True, publicView=True)},
+        (200, [("content-type", "application/octet-stream")], b"\x89PNG"),
+    )
+    assert app.logo("p 1") == b"\x89PNG"
+    path, _, query = sent[0]["path"].partition("?")
+    assert (sent[0]["method"], path) == ("GET", "/apps/a%201/public/logo")
+    assert parse_qs(query) == {"args": ['{"pageId":"p 1"}']}
+
+
+@pytest.mark.parametrize("method", [{"kind": "view"}, {"kind": "view", "params": None}])
+def test_a_method_whose_abi_lists_no_params_takes_none(method):
+    app, sent = app_with(
+        {"count": method}, answer(200, {"index": 1, "result": "3", "receipt": {}})
+    )
+    assert app.count() == "3"
+    assert sent[0]["body"] == {"method": "count", "args": {}}
+
+
 def test_wrong_arguments_send_nothing():
     app, sent = app_with({"get": view(["key", "string"])})
     with pytest.raises(TypeError, match="missing a required argument: 'key'"):
@@ -109,6 +177,9 @@ def test_an_unknown_method_names_the_near_ones():
     app, _ = app_with({"roomCount": view()})
     with pytest.raises(AttributeError, match="room_count"):
         app.room_cuont
+    with pytest.raises(AttributeError) as e:
+        app.methods
+    assert "_methods" not in str(e.value)
     assert not hasattr(app, "_repr_html_")
 
 

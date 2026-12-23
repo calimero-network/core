@@ -232,6 +232,7 @@ db = client.app(app_id, abi=abi)
 
 The methods are those of the release the app ran when `client.app` was called: call it again after an upgrade.
 For code that a type checker should read, [generate a client](/build/guides/typed-clients/) instead: its methods have the same names and arguments.
+A generated client never reads the ABI, so it also works with a key scoped to `methods`.
 
 ## Streams
 
