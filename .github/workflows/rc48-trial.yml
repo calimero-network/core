@@ -1,0 +1,44 @@
+# Tries the bench's driver on the published rc.47 as both sides, before the candidate is built. Never merged.
+name: Rc48 bench trial
+
+permissions:
+  contents: read
+  actions: read
+
+on:
+  push:
+    branches: ["test/bench-rc48"]
+    paths: [".github/workflows/rc48-trial.yml"]
+
+jobs:
+  trial:
+    name: Trial ${{ matrix.what }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [small, large, burst, idle, speed, move]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Measure
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WHAT: ${{ matrix.what }}
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/bin"
+          gh run download 51420923197 -n bin-load -D "$bin"
+          gh release download 1.0.0-rc.47 -p merod_x86_64-unknown-linux-gnu.tar.gz -D "$RUNNER_TEMP"
+          tar -xzf "$RUNNER_TEMP/merod_x86_64-unknown-linux-gnu.tar.gz" -C "$RUNNER_TEMP"
+          merod="$(find "$RUNNER_TEMP" -type f -name merod | head -1)"
+          cp "$merod" "$bin/merod-old"
+          cp "$merod" "$bin/merod-new"
+          chmod +x "$bin"/*
+          sudo prlimit --pid $$ --nofile=524288:524288
+          QUICK=1 python3 .github/rc48-bench/drive.py "$WHAT" "$bin" "results/$WHAT-1" 1
+          python3 .github/rc48-bench/judge.py results
