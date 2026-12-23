@@ -170,6 +170,8 @@ const MAX_DISCARDED_BYTES: usize = 16 * MAX_SEALED_BYTES;
 /// Sealed bytes held at once for sessions that proved their caller a peer, and as many again
 /// for all others.
 const MAX_SEALED_IN_FLIGHT: usize = 3 * MAX_SEALED_BYTES;
+const LARGE_SEALED_BYTES: usize = 8 * 1024 * 1024; // a request past this is large
+const KEPT_FROM_LARGE: usize = 32 * 1024 * 1024; // of the peers' bytes, for requests not large
 pub const SEALED_READ_TIME: Duration = Duration::from_secs(120); // a 64 MiB body at 4.5 Mbit/s
 const HANDSHAKE_READ_TIME: Duration = Duration::from_secs(10); // about a hundred bytes
 const MAX_GROWTH: usize = 4 * 1024 * 1024; // unused capacity a request's buffer is charged for
@@ -302,6 +304,8 @@ pub struct SealedTransport {
     clients_in_flight: Arc<Semaphore>,
     /// The same for the requests of proven peers.
     peers_in_flight: Arc<Semaphore>,
+    /// Held to look at what is left and take from it in one step.
+    taking: Mutex<()>,
     /// Where the envelope is served: the root, and the path prefix if any.
     mounts: Vec<String>,
     /// The unsealed paths still served when sealing is required; `None` when
@@ -372,6 +376,7 @@ impl SealedTransport {
             seen_cookies_cap: cookie_cap(options),
             clients_in_flight: Arc::new(Semaphore::new(MAX_SEALED_IN_FLIGHT)),
             peers_in_flight: Arc::new(Semaphore::new(MAX_SEALED_IN_FLIGHT)),
+            taking: Mutex::default(),
             mounts: vec![String::new()],
             unsealed_allowed,
             metrics,
@@ -447,8 +452,11 @@ impl SealedTransport {
     }
 
     /// Grow `sealed` to take `more` bytes, counting what it allocates into `held`,
-    /// or refuse once the budget `held` is of has no room.
+    /// or refuse once the budget `held` is of has no room. Of the peers' budget a large
+    /// request, by its `declared` length or what has come of it, leaves [`KEPT_FROM_LARGE`].
     fn reserve(
+        &self,
+        declared: Option<usize>,
         held: &mut OwnedSemaphorePermit,
         sealed: &mut Vec<u8>,
         more: usize,
@@ -462,8 +470,18 @@ impl SealedTransport {
             .max(2 * sealed.capacity())
             .min(needed + MAX_GROWTH)
             .min(MAX_SEALED_BYTES);
-        let permit = u32::try_from(capacity - sealed.capacity())
+        let of_peers = Arc::ptr_eq(held.semaphore(), &self.peers_in_flight);
+        let large = needed.max(declared.unwrap_or(0)) > LARGE_SEALED_BYTES;
+        let kept = if of_peers && large {
+            KEPT_FROM_LARGE
+        } else {
+            0
+        };
+        let grown = capacity - sealed.capacity();
+        let taking = self.taking.lock().unwrap_or_else(PoisonError::into_inner);
+        let permit = u32::try_from(grown)
             .ok()
+            .filter(|_| held.semaphore().available_permits() >= grown + kept)
             .and_then(|len| {
                 Arc::clone(held.semaphore())
                     .try_acquire_many_owned(len)
@@ -474,6 +492,7 @@ impl SealedTransport {
                 code: "busy",
                 message: "the node is holding too many sealed requests; retry shortly",
             })?;
+        drop(taking);
         held.merge(permit);
         sealed.reserve_exact(capacity - sealed.len());
         Ok(())
@@ -1098,10 +1117,12 @@ async fn read_envelope(
                 &[]
             };
             let rest = &chunk[taken..];
-            SealedTransport::reserve(&mut held, &mut sealed, first.len() + rest.len()).map(|()| {
-                sealed.extend_from_slice(first);
-                sealed.extend_from_slice(rest);
-            })
+            transport
+                .reserve(declared, &mut held, &mut sealed, first.len() + rest.len())
+                .map(|()| {
+                    sealed.extend_from_slice(first);
+                    sealed.extend_from_slice(rest);
+                })
         });
         if let Err(refusal) = admitted {
             drop((sealed, held, chunk));
@@ -1520,8 +1541,8 @@ mod tests {
 
     use super::{
         handshake, read_envelope, unix_secs, Admission, PeerProofKey, Refusal, SealedOptions,
-        SealedTransport, SessionKeys, MAX_SEALED_BYTES, MAX_SEALED_IN_FLIGHT, SESSION_ID_LEN,
-        VERSION,
+        SealedTransport, SessionKeys, CONTENT_LENGTH, KEPT_FROM_LARGE, LARGE_SEALED_BYTES,
+        MAX_SEALED_BYTES, MAX_SEALED_IN_FLIGHT, SESSION_ID_LEN, VERSION,
     };
 
     /// A refusal in the clear is the node's common error shape, so one decoder reads it.
@@ -1557,35 +1578,13 @@ mod tests {
         assert_eq!(refusal.status, StatusCode::REQUEST_TIMEOUT);
     }
 
-    /// Reads a request of `len` bytes in session `id`, which then never ends unless `whole`.
-    async fn read(
-        transport: &SealedTransport,
-        id: u8,
-        len: usize,
-        whole: bool,
-    ) -> Result<(), &'static str> {
-        let mut bytes = vec![0; len];
-        bytes[0] = VERSION;
-        bytes[1..=SESSION_ID_LEN].fill(id);
-        let start = futures_util::stream::iter([Ok::<_, core::convert::Infallible>(bytes)]);
-        let body = if whole {
-            Body::from_stream(start)
-        } else {
-            Body::from_stream(start.chain(futures_util::stream::pending()))
-        };
-        let read = read_envelope(transport, &HeaderMap::new(), body).await;
-        read.map(|_| ()).map_err(|refusal| refusal.code)
-    }
+    const STRANGER: u8 = 1;
+    const CLAIMS_TO_BE_A_PEER: u8 = 2;
+    const PEER: u8 = 3;
+    const HEARTBEAT: usize = 200;
 
-    /// Unfinished requests of one kind of caller take that kind's budget only, and give it back
-    /// when they are cancelled.
-    #[tokio::test(start_paused = true)]
-    async fn clients_and_peers_hold_sealed_bytes_apart() {
-        const STRANGER: u8 = 1;
-        const CLAIMS_TO_BE_A_PEER: u8 = 2;
-        const PEER: u8 = 3;
-        const HEARTBEAT: usize = 200;
-        const APPEND: usize = 4 << 20;
+    /// A node with a session of each kind of caller.
+    fn node_with_sessions() -> Arc<SealedTransport> {
         let transport = Arc::new(SealedTransport::generate(&SealedOptions::default()));
         for (id, key, proven) in [
             (STRANGER, None, false),
@@ -1601,32 +1600,104 @@ mod tests {
                 .sessions()
                 .insert(id, keys, key, proven, Instant::now());
         }
+        transport
+    }
+
+    /// The first `len` bytes of a request in session `id`.
+    fn start_of(id: u8, len: usize) -> Vec<u8> {
+        let mut bytes = vec![0; len];
+        bytes[0] = VERSION;
+        bytes[1..=SESSION_ID_LEN].fill(id);
+        bytes
+    }
+
+    /// Reads a whole request of `len` bytes in session `id`.
+    async fn read(transport: &SealedTransport, id: u8, len: usize) -> Result<(), &'static str> {
+        let body = Body::from(start_of(id, len));
+        let read = read_envelope(transport, &HeaderMap::new(), body).await;
+        read.map(|_| ()).map_err(|refusal| refusal.code)
+    }
+
+    /// `n` requests in session `id` that stop after `len` bytes.
+    async fn unfinished(
+        transport: &Arc<SealedTransport>,
+        id: u8,
+        n: usize,
+        len: usize,
+    ) -> tokio::task::JoinSet<()> {
+        unfinished_declaring(transport, id, n, len, None).await
+    }
+
+    async fn unfinished_declaring(
+        transport: &Arc<SealedTransport>,
+        id: u8,
+        n: usize,
+        len: usize,
+        declared: Option<usize>,
+    ) -> tokio::task::JoinSet<()> {
+        let mut held = tokio::task::JoinSet::new();
+        for _ in 0..n {
+            let transport = Arc::clone(transport);
+            let _reading = held.spawn(async move {
+                let start = Ok::<_, core::convert::Infallible>(start_of(id, len));
+                let rest = futures_util::stream::pending();
+                let body = Body::from_stream(futures_util::stream::iter([start]).chain(rest));
+                let headers = declared.map(|len| (CONTENT_LENGTH, len.into()));
+                let headers = headers.into_iter().collect();
+                let _never = read_envelope(&transport, &headers, body).await;
+            });
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        held
+    }
+
+    /// Unfinished requests of one kind of caller take that kind's budget only, and give it back
+    /// when they are cancelled.
+    #[tokio::test(start_paused = true)]
+    async fn clients_and_peers_hold_sealed_bytes_apart() {
+        let transport = node_with_sessions();
         for (filling, refused, served) in [
             (STRANGER, vec![STRANGER, CLAIMS_TO_BE_A_PEER], vec![PEER]),
             (PEER, vec![PEER], vec![STRANGER, CLAIMS_TO_BE_A_PEER]),
         ] {
-            let mut unfinished = tokio::task::JoinSet::new();
-            for _ in 0..MAX_SEALED_IN_FLIGHT / MAX_SEALED_BYTES {
-                let transport = Arc::clone(&transport);
-                let _held = unfinished
-                    .spawn(async move { read(&transport, filling, MAX_SEALED_BYTES, false).await });
-            }
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            for len in [HEARTBEAT, APPEND] {
+            // Not large, so they may take all of it.
+            let n = MAX_SEALED_IN_FLIGHT / LARGE_SEALED_BYTES;
+            let mut held = unfinished(&transport, filling, n, LARGE_SEALED_BYTES).await;
+            for len in [HEARTBEAT, 4 << 20] {
                 for id in &refused {
-                    let got = read(&transport, *id, len, true).await;
+                    let got = read(&transport, *id, len).await;
                     assert_eq!(got, Err("busy"), "{filling} fills, {id} asks");
                 }
                 for id in &served {
-                    let got = read(&transport, *id, len, true).await;
+                    let got = read(&transport, *id, len).await;
                     assert_eq!(got, Ok(()), "{filling} fills, {id} asks");
                 }
             }
-            unfinished.shutdown().await;
+            held.shutdown().await;
             for id in &refused {
-                let got = read(&transport, *id, MAX_SEALED_BYTES, true).await;
+                let got = read(&transport, *id, MAX_SEALED_BYTES).await;
                 assert_eq!(got, Ok(()), "room again for {id}");
             }
+        }
+    }
+
+    /// Large requests of peers, however many and whether they have come or are only declared,
+    /// leave room for the small ones.
+    #[tokio::test(start_paused = true)]
+    async fn large_requests_of_peers_leave_room_for_small_ones() {
+        const APPEND: usize = 6 << 20;
+        for (len, declared) in [
+            (16 << 20, None),
+            (LARGE_SEALED_BYTES, Some(MAX_SEALED_BYTES)),
+        ] {
+            let transport = node_with_sessions();
+            let _held = unfinished_declaring(&transport, PEER, 64, len, declared).await;
+            let left = transport.peers_in_flight.available_permits();
+            assert_eq!(left, KEPT_FROM_LARGE, "{len} bytes of {declared:?}");
+            assert_eq!(read(&transport, PEER, 16 << 20).await, Err("busy"));
+            let _appends = unfinished(&transport, PEER, 3, APPEND).await;
+            assert_eq!(read(&transport, PEER, APPEND).await, Ok(()));
+            assert_eq!(read(&transport, PEER, HEARTBEAT).await, Ok(()));
         }
     }
 
