@@ -1056,7 +1056,8 @@ impl Transport for PeerTransport {
 
     /// Heartbeats of several groups in one message (`internal/raft-batch`).
     /// A peer on a release before it has no such route: the batcher then
-    /// sends each heartbeat on its own (`calimero_log::network::Batcher`).
+    /// sends each heartbeat on its own (`calimero_log::network::Batcher`). A peer that
+    /// refused the batch or could not be reached is not asked again ([`batch_answers`]).
     /// A group whose data the peer may not hold is answered here, as `send`
     /// refuses it, and never sent.
     fn send_batch(
@@ -1084,25 +1085,46 @@ impl Transport for PeerTransport {
                 }
             }
             let body = json!({ "target": target, "items": sent });
-            let resp = node
-                .peer_post(&addr, "internal/raft-batch", &body)
-                .await
-                .map_err(|e| e.to_string())?;
-            let mut replies: std::collections::VecDeque<RpcResponse> =
-                serde_json::from_value(resp).map_err(|e| e.to_string())?;
-            if replies.len() != sent.len() {
-                return Err(format!(
-                    "{} answers to {} heartbeats",
-                    replies.len(),
-                    sent.len()
-                ));
-            }
-            Ok(answers
-                .into_iter()
-                .map(|a| a.unwrap_or_else(|| replies.pop_front().ok_or_else(String::new)))
-                .collect())
+            let reply = node
+                .peer_post_answer(&addr, "internal/raft-batch", &body)
+                .await;
+            batch_answers(reply, answers)
         })
     }
+}
+
+/// What a peer's `reply` to a batch says to each of its items, those this node refused itself
+/// (`answers`) aside. An error only when the items are worth sending one by one: the peer does
+/// not know batches, or answered this one wrongly. A peer too busy for one request, or gone, is
+/// not sent hundreds.
+fn batch_answers(
+    reply: eyre::Result<(reqwest::StatusCode, Value)>,
+    answers: Vec<Option<Result<RpcResponse, String>>>,
+) -> Result<Vec<Result<RpcResponse, String>>, String> {
+    let failed = match reply {
+        Ok((reqwest::StatusCode::NOT_FOUND, _)) => {
+            return Err("the peer knows no heartbeat batches".to_owned())
+        }
+        Ok((status, body)) if status.is_success() => {
+            let replies: Vec<RpcResponse> =
+                serde_json::from_value(body).map_err(|e| e.to_string())?;
+            let sent = answers.iter().filter(|a| a.is_none()).count();
+            if replies.len() != sent {
+                return Err(format!("{} answers to {sent} heartbeats", replies.len()));
+            }
+            let mut replies = replies.into_iter();
+            return Ok(answers
+                .into_iter()
+                .map(|a| a.unwrap_or_else(|| replies.next().ok_or_else(String::new)))
+                .collect());
+        }
+        Ok((status, body)) => format!("the peer refused the batch: {status} {}", body["code"]),
+        Err(e) => e.to_string(),
+    };
+    Ok(answers
+        .into_iter()
+        .map(|a| a.unwrap_or_else(|| Err(failed.clone())))
+        .collect())
 }
 
 /// What the node answers a component app's call that reaches its own commands
@@ -7882,5 +7904,44 @@ mod stats_wire_tests {
         });
         let stats: StorageStats = serde_json::from_value::<StatsWire>(new).unwrap().into();
         assert_eq!(stats.hidden_files, 4);
+    }
+}
+
+#[cfg(test)]
+mod batch_answer_tests {
+    use super::batch_answers;
+    use calimero_log::RpcResponse;
+    use reqwest::StatusCode;
+    use serde_json::json;
+
+    /// An error of the whole is what makes the batcher send each heartbeat alone.
+    #[test]
+    fn only_a_peer_that_knows_no_batches_is_sent_each_heartbeat() {
+        let refused_here = || vec![None, Some(Err("not approved".to_owned())), None];
+        for reply in [
+            Ok((
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({ "code": "UNAVAILABLE" }),
+            )),
+            Ok((StatusCode::SERVICE_UNAVAILABLE, json!(null))),
+            Ok((StatusCode::PAYLOAD_TOO_LARGE, json!(null))),
+            Err(eyre::eyre!("connection refused")),
+        ] {
+            let each = batch_answers(reply, refused_here()).expect("nothing is sent again");
+            assert_eq!(each.len(), 3);
+            assert!(each.iter().all(Result::is_err));
+            assert!(matches!(&each[1], Err(e) if e == "not approved"));
+        }
+        let unknown = Ok((StatusCode::NOT_FOUND, json!(null)));
+        let _each_alone = batch_answers(unknown, refused_here()).unwrap_err();
+
+        let one = json!([RpcResponse::Error("a".to_owned())]);
+        let _too_few = batch_answers(Ok((StatusCode::OK, one)), refused_here()).unwrap_err();
+        let two = json!([
+            RpcResponse::Error("a".to_owned()),
+            RpcResponse::Error("b".to_owned())
+        ]);
+        let each = batch_answers(Ok((StatusCode::OK, two)), refused_here()).unwrap();
+        assert!(matches!(&each[2], Ok(RpcResponse::Error(e)) if e == "b"));
     }
 }
