@@ -339,20 +339,38 @@ pub struct Batcher {
     /// Whether a leader leaving a group sends [`RpcRequest::TransferLeader`]: only once every
     /// node decodes it (`Engine::set_transfer_leader`).
     pub(crate) transfer: AtomicBool,
-    /// The snapshots being sent, by group and peer, with the index each is at: the peer needs
-    /// every entry after it next.
-    sending: Mutex<HashMap<(GroupId, NodeId), u64>>,
+    /// The snapshots being sent, by a number of their own: one that ends late may overlap the next.
+    sending: Mutex<HashMap<u64, Transfer>>,
+    transfers: AtomicU64,
+}
+
+/// A snapshot being sent.
+struct Transfer {
+    group: GroupId,
+    target: NodeId,
+    /// What the snapshot is at: the target needs every entry after it next.
+    index: u64,
+    /// When the target last answered a piece.
+    heard: Option<Instant>,
 }
 
 /// One entry of [`Batcher::sending`], for as long as it lives.
 struct Sending<'a> {
     batcher: &'a Batcher,
-    key: (GroupId, NodeId),
+    key: u64,
+}
+
+impl Sending<'_> {
+    fn heard(&self) {
+        if let Some(transfer) = self.batcher.lock_sending().get_mut(&self.key) {
+            transfer.heard = Some(Instant::now());
+        }
+    }
 }
 
 impl Drop for Sending<'_> {
     fn drop(&mut self) {
-        let _index = self.batcher.lock_sending().remove(&self.key);
+        let _transfer = self.batcher.lock_sending().remove(&self.key);
     }
 }
 
@@ -365,6 +383,7 @@ impl Batcher {
             room: Mutex::new(Some(Rooms::new())),
             transfer: AtomicBool::new(false),
             sending: Mutex::default(),
+            transfers: AtomicU64::new(0),
         }
     }
 
@@ -409,21 +428,36 @@ impl Batcher {
         peers.values().for_each(|room| room.close());
     }
 
-    fn lock_sending(&self) -> MutexGuard<'_, HashMap<(GroupId, NodeId), u64>> {
+    fn lock_sending(&self) -> MutexGuard<'_, HashMap<u64, Transfer>> {
         self.sending.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn sending(&self, group: GroupId, target: NodeId, index: u64) -> Sending<'_> {
-        let key = (group, target);
-        let _earlier = self.lock_sending().insert(key, index);
+        let key = self.transfers.fetch_add(1, Ordering::Relaxed);
+        let transfer = Transfer {
+            group,
+            target,
+            index,
+            heard: None,
+        };
+        let _none = self.lock_sending().insert(key, transfer);
         Sending { batcher: self, key }
     }
 
-    /// The index of the oldest snapshot of `group` being sent.
-    pub(crate) fn oldest_sent(&self, group: GroupId) -> Option<u64> {
+    /// The index of the oldest snapshot of `group` being sent to a node that `answers`, or
+    /// answered a piece `within` this time.
+    pub(crate) fn oldest_sent(
+        &self,
+        group: GroupId,
+        within: Duration,
+        answers: impl Fn(NodeId) -> bool,
+    ) -> Option<u64> {
         let sending = self.lock_sending();
-        let of_group = sending.iter().filter(|((g, _), _)| *g == group);
-        of_group.map(|(_, index)| *index).min()
+        let live = sending.values().filter(|t| {
+            let heard = || t.heard.is_some_and(|at| at.elapsed() < within);
+            t.group == group && (answers(t.target) || heard())
+        });
+        live.map(|t| t.index).min()
     }
 
     /// Send one group's empty append to `target` and wait for its answer: the tick's
@@ -591,6 +625,7 @@ impl Connection {
         meta: SnapshotMeta,
         SnapshotFile { id, path }: SnapshotFile,
         ttl: Duration,
+        sending: &Sending<'_>,
     ) -> Result<SnapshotResponse<TypeConfig>, StreamingError<TypeConfig>> {
         let mut offset = 0_u64;
         loop {
@@ -614,6 +649,7 @@ impl Connection {
                 .within(RPCTypes::InstallSnapshot, ttl, piece_rpc)
                 .await
                 .map_err(streaming)?;
+            sending.heard();
             let RpcResponse::Snapshot(r) = answer else {
                 return Err(StreamingError::Network(NetworkError::new(
                     &AnyError::error("unexpected RPC response"),
@@ -832,11 +868,12 @@ impl RaftNetworkV2<TypeConfig> for Connection {
     ) -> Result<SnapshotResponse<TypeConfig>, StreamingError<TypeConfig>> {
         let ttl = option.hard_ttl();
         let index = snapshot.meta.last_log_id.map_or(0, |l| l.index);
-        let _sending = self.batcher.sending(self.group, self.target, index);
+        let sending = self.batcher.sending(self.group, self.target, index);
         let send = async {
             match snapshot.snapshot {
                 SnapshotData::File(file) => {
-                    self.send_snapshot(vote, snapshot.meta, file, ttl).await
+                    self.send_snapshot(vote, snapshot.meta, file, ttl, &sending)
+                        .await
                 }
                 SnapshotData::Pending(pending) => self.seal_first(vote, pending, ttl).await,
             }
@@ -874,12 +911,14 @@ impl RaftNetworkV2<TypeConfig> for Connection {
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
+    use std::sync::Arc;
     use std::time::Duration;
 
     use super::{
-        AppendEntriesRequest, HeartbeatPacing, Queues, RpcRequest, RpcResponse, StreamAppendError,
-        Vote,
+        AppendEntriesRequest, Batcher, BoxFuture, HeartbeatPacing, Queues, RpcRequest, RpcResponse,
+        StreamAppendError, Transport, Vote,
     };
+    use crate::types::{GroupId, NodeId};
 
     /// Votes are ordered by term, then node id, then whether a majority granted them.
     #[test]
@@ -904,6 +943,37 @@ mod tests {
         for own in [Vote::new(1, 3), Vote::new(2, 1), Vote::new(2, 2), leads] {
             assert!(append(leads).outdated_append(own).is_none(), "{own}");
         }
+    }
+
+    struct Nowhere;
+
+    impl Transport for Nowhere {
+        fn send(
+            &self,
+            _: NodeId,
+            _: String,
+            _: GroupId,
+            _: RpcRequest,
+        ) -> BoxFuture<Result<RpcResponse, String>> {
+            Box::pin(async { Err("no such node".into()) })
+        }
+    }
+
+    #[test]
+    fn a_transfer_counts_while_its_target_answers_and_ends_alone() {
+        let batcher = Batcher::new(Arc::new(Nowhere), Arc::default());
+        let within = Duration::from_secs(60);
+        let oldest = |answers: bool| batcher.oldest_sent(1, within, |id| answers && id == 2);
+        let late = batcher.sending(1, 2, 50);
+        let _other = (batcher.sending(1, 3, 10), batcher.sending(9, 2, 10));
+        assert_eq!((oldest(true), oldest(false)), (Some(50), None));
+        late.heard();
+        assert_eq!(oldest(false), Some(50), "it answers the pieces");
+        let next = batcher.sending(1, 2, 90);
+        drop(late);
+        assert_eq!(oldest(true), Some(90), "the next one's stays");
+        drop(next);
+        assert_eq!(oldest(true), None);
     }
 
     #[test]
