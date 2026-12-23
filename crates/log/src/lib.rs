@@ -2268,12 +2268,13 @@ impl<M: Machine> RpcTarget for Group<M> {
 /// (`Raft::install_full_snapshot`, which checks the leader's vote). A piece out of order
 /// (a send that began again, one this node restarted in the middle of) is refused, and the
 /// leader sends the snapshot again from its start. A node whose vote is greater answers it
-/// without taking the piece, which stops the sending.
+/// without taking the piece, which stops the sending. A piece that arrives during an install
+/// waits for its end.
 async fn receive_snapshot<M: Machine>(
     raft: &Raft<M>,
     db: &Arc<Db>,
     group: GroupId,
-    receiving: &Mutex<Option<Receiving>>,
+    receiving: &Arc<Mutex<Option<Receiving>>>,
     chunk: network::SnapshotChunk,
 ) -> eyre::Result<RpcResponse> {
     let current = raft.metrics().borrow_watched().vote;
@@ -2282,7 +2283,7 @@ async fn receive_snapshot<M: Machine>(
             vote: current,
         }));
     }
-    let mut slot = receiving.lock().await;
+    let mut slot = Arc::clone(receiving).lock_owned().await;
     if chunk.offset == 0 {
         *slot = Some(Receiving {
             vote: chunk.vote,
@@ -2331,9 +2332,13 @@ async fn receive_snapshot<M: Machine>(
             path: done.path,
         }),
     };
-    drop(slot);
-    let answer = raft.install_full_snapshot(chunk.vote, snapshot).await?;
-    Ok(RpcResponse::Snapshot(answer))
+    // On a task of its own: a sender that stops waiting ends this call, not the install.
+    let raft = raft.clone();
+    let answer = tokio::spawn(async move {
+        let _next_send_waits = slot;
+        raft.install_full_snapshot(chunk.vote, snapshot).await
+    });
+    Ok(RpcResponse::Snapshot(answer.await??))
 }
 
 /// Watch a group's Raft core and start it again from the disk whenever it
@@ -2548,12 +2553,13 @@ impl Engine {
         })?;
         machine::clean_snapshot_dir(&db)?;
         let pacing = Arc::new(network::HeartbeatPacing::new());
+        let quiet = Arc::new(quiet::Quiet::new(node));
         Ok(Arc::new(Self {
             node,
             db,
-            batcher: Arc::new(Batcher::new(transport, Arc::clone(&pacing))),
+            batcher: Arc::new(Batcher::new(transport, Arc::clone(&pacing), quiet.alive())),
             pacing,
-            quiet: Arc::new(quiet::Quiet::new(node)),
+            quiet,
             config,
             groups: Arc::new(RwLock::new(HashMap::new())),
             ticking: AtomicBool::new(false),

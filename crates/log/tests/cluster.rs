@@ -90,6 +90,10 @@ struct Net {
     hung: Mutex<BTreeSet<NodeId>>,
     /// How long each piece of a snapshot takes, in milliseconds.
     piece_ms: std::sync::atomic::AtomicU64,
+    /// End a snapshot's requests unanswered after `CUT`, as an HTTP client's timeout does.
+    cut: std::sync::atomic::AtomicBool,
+    /// The last piece of a snapshot sent, as the node's transport encodes it.
+    last_piece: Mutex<serde_json::Value>,
 }
 
 struct Wire(Arc<Net>, NodeId);
@@ -114,6 +118,10 @@ impl Transport for Wire {
             _ => None,
         };
         let append = matches!(&request, RpcRequest::Append(_));
+        if piece.is_some() {
+            *net.last_piece.lock().unwrap() = serde_json::to_value(&request).unwrap();
+        }
+        let cut = piece.is_some() && net.cut.load(std::sync::atomic::Ordering::Relaxed);
         let entries = matches!(&request, RpcRequest::Append(rpc) if !rpc.entries.is_empty());
         Box::pin(async move {
             if append && net.mute.lock().unwrap().contains(&target) {
@@ -148,6 +156,10 @@ impl Transport for Wire {
             }
             let engine = net.engines.read().unwrap().get(&target).cloned();
             let answer = match engine {
+                Some(e) if cut => {
+                    let answer = tokio::time::timeout(CUT, e.handle_rpc(group, request)).await;
+                    answer.map_err(|_| "timed out")?
+                }
                 Some(e) => e.handle_rpc(group, request).await,
                 None => return Err("no such node".into()),
             };
@@ -169,6 +181,7 @@ struct Cluster {
 }
 
 const KEY: [u8; 32] = [7; 32];
+const CUT: Duration = Duration::from_millis(300);
 const LATE: Duration = Duration::from_millis(100); // twice `config()`'s heartbeat
 
 /// About twenty small entries.
@@ -900,6 +913,8 @@ struct DiskKv {
     /// Applies differently from every other replica (writes `value!`): what a
     /// replica that misread a row, or skipped an entry, would hold.
     skew: bool,
+    /// How many times it took up a state the disk holds: at its start and after each install.
+    restores: usize,
 }
 
 impl DiskKv {
@@ -933,6 +948,7 @@ impl Machine for DiskKv {
             data.is_empty(),
             "a disk machine restores from its own state"
         );
+        self.restores += 1;
         Ok(())
     }
 }
@@ -965,6 +981,7 @@ impl DiskCluster {
                     state: None,
                     applies: Arc::clone(&applies),
                     skew: self.skewed.contains(&id),
+                    restores: 0,
                 },
             )
             .await
@@ -1415,6 +1432,7 @@ async fn portable_rows_seed_a_group_under_another_clusters_key() {
                 state: None,
                 applies: Arc::default(),
                 skew: false,
+                restores: 0,
             },
         )
         .await
@@ -1480,6 +1498,7 @@ async fn a_backup_seeds_another_group_that_replicas_then_join() {
         state: None,
         applies: Arc::default(),
         skew: false,
+        restores: 0,
     };
     let seed = engine(1).start_group(2, disk()).await.unwrap();
     seed.initialize([(1, "node-1".to_owned())].into_iter().collect())
@@ -1858,6 +1877,7 @@ async fn the_engine_drives_snapshots_when_the_cadence_is_size_aware() {
                 state: None,
                 applies: Arc::new(Mutex::new(Vec::new())),
                 skew: false,
+                restores: 0,
             },
         )
         .await
@@ -2661,6 +2681,7 @@ mod snapshot_leases {
             state: None,
             applies: Arc::default(),
             skew: false,
+            restores: 0,
         };
         let group = engine.start_group(1, machine).await.unwrap();
         let held = group.read_local(|m, _| m.get(key));
@@ -3154,17 +3175,17 @@ mod snapshot_leases {
         assert_eq!(sent, 1, "{:?}", c.net.snapshots.lock().unwrap());
     }
 
-    /// Holds each count of a size on one node, until dropped: a test that fails would wait for it.
-    struct HeldCount(PathBuf);
+    /// Holds one node at a point, until dropped: a test that fails would wait for it.
+    pub(super) struct Held(PathBuf);
 
-    impl HeldCount {
-        fn at(dir: PathBuf) -> Self {
-            hold_build(&dir, 1, BuildPoint::Count);
+    impl Held {
+        pub(super) fn at(dir: PathBuf, point: BuildPoint) -> Self {
+            hold_build(&dir, 1, point);
             Self(dir)
         }
     }
 
-    impl Drop for HeldCount {
+    impl Drop for Held {
         fn drop(&mut self) {
             release_build(&self.0, 1);
         }
@@ -3192,7 +3213,7 @@ mod snapshot_leases {
                 .wait_applied(last, Duration::from_secs(10))
                 .await
         );
-        let _count = HeldCount::at(c.dir(leader));
+        let _count = Held::at(c.dir(leader), BuildPoint::Count);
         let _held = c.net.behind.lock().unwrap().insert(slow);
         while purged() == 0 {
             let _index = c.put("n", &value).await;
@@ -3234,6 +3255,38 @@ mod snapshot_leases {
         assert_eq!(c.groups[&leader].status().holds_broken, 0);
     }
 
+    /// A node that installs the snapshot it was sent answers neither its last piece nor a
+    /// heartbeat until it is done: it holds the log by its answers to the leader's `Alive`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_node_that_installs_a_snapshot_holds_the_log() {
+        let mut c = DiskCluster::new(3).await;
+        let value = "v".repeat(256 * 1024);
+        for i in 0..24 {
+            let _index = c.put(&format!("k{i}"), &format!("{i}{value}")).await;
+        }
+        let leader = c.leader().await;
+        let purged = |c: &DiskCluster| c.groups[&leader].metrics().purged.map_or(0, |l| l.index);
+        wait_for("a log cut", || purged(&c) > 0).await;
+        let _paused = c.net.paused.lock().unwrap().insert(4);
+        let adding = c.join(leader, 4).await;
+        let installing = Held::at(c.dir(4), BuildPoint::Install);
+        let _going = c.net.paused.lock().unwrap().remove(&4);
+        wait_for("the install", || build_waiting(&c.dir(4), 1)).await;
+        let (at, _, _file) = c.engine(leader).snapshot_file(1).unwrap().unwrap();
+        // Past the time the last piece's answer counts, so only `Alive` holds the log.
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        // More than the log's budget of about 1.2 MiB after the snapshot, less than twice that.
+        for _ in 0..84 {
+            let _index = c.put("n", &value[..16 * 1024]).await;
+        }
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        assert!(purged(&c) <= at, "cut to {} past {at}", purged(&c));
+        drop(installing);
+        caught_up(adding).await;
+        let sent = c.net.snapshots.lock().unwrap().len();
+        assert_eq!(sent, 1, "transfers");
+    }
+
     /// A node that answers the pieces it is sent, though no heartbeat, holds the log.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_slow_transfer_holds_the_log_by_the_pieces_answered() {
@@ -3271,5 +3324,216 @@ mod snapshot_leases {
             .piece_ms
             .store(0, std::sync::atomic::Ordering::Relaxed);
         caught_up(adding).await;
+    }
+}
+
+/// A node that takes longer to install a snapshot than one request may last.
+mod slow_installs {
+    use std::path::PathBuf;
+
+    use calimero_log::testing::{build_waiting, release_build, soon, BuildPoint};
+
+    use super::snapshot_leases::Held;
+    use super::*;
+
+    type Adding = tokio::task::JoinHandle<Result<(), WriteError>>;
+
+    struct Joining {
+        c: DiskCluster,
+        leader: NodeId,
+        dir: PathBuf,
+        adding: Adding,
+        _held: Held,
+    }
+
+    impl Joining {
+        /// Node 4 joins three nodes by snapshot, and its install is held.
+        async fn installing() -> Self {
+            Self::installing_with(false).await
+        }
+
+        /// The same, its last request cut or not.
+        async fn installing_with(cut: bool) -> Self {
+            let mut c = DiskCluster::new(3).await;
+            c.net.cut.store(cut, std::sync::atomic::Ordering::Relaxed);
+            let mut last = 0;
+            for i in 0..5 {
+                last = c.put(&format!("k{i}"), "v").await;
+            }
+            for g in c.groups.values() {
+                assert!(g.wait_applied(last, Duration::from_secs(10)).await);
+                g.snapshot_through(last, Duration::from_secs(10))
+                    .await
+                    .unwrap();
+                g.purge_log_through(last, Duration::from_secs(10))
+                    .await
+                    .unwrap();
+            }
+            let leader = c.leader().await;
+            let home = tempfile::tempdir().unwrap();
+            let dir = home.path().to_owned();
+            let held = Held::at(dir.clone(), BuildPoint::Install);
+            let _g4 = c.start_node(4, home).await;
+            let group = Arc::clone(&c.groups[&leader]);
+            let adding =
+                tokio::spawn(async move { group.add_learner(4, "node-4".into(), soon()).await });
+            wait_for("node 4 installs", || build_waiting(&dir, 1)).await;
+            Self {
+                c,
+                leader,
+                dir,
+                adding,
+                _held: held,
+            }
+        }
+
+        fn sends(&self) -> usize {
+            let sent = self.c.net.snapshots.lock().unwrap();
+            sent.iter().filter(|(to, _)| *to == 4).count()
+        }
+
+        fn received_files(&self) -> usize {
+            std::fs::read_dir(self.dir.join("snapshots"))
+                .unwrap()
+                .filter(|e| {
+                    let name = e.as_ref().unwrap().file_name();
+                    name.to_string_lossy().contains("-recv-")
+                })
+                .count()
+        }
+
+        fn restores(&self) -> usize {
+            self.c.groups[&4].read_local(|m, _| m.restores)
+        }
+
+        fn holds_all(&self) -> bool {
+            let g = &self.c.groups[&4];
+            (0..5).all(|i| g.read_local(|m, _| m.get(&format!("k{i}"))).as_deref() == Some("v"))
+        }
+    }
+
+    /// Longer than the 10 s one piece may take: the leader waits, sends nothing again, and keeps
+    /// the log the node needs next.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_slow_install_is_sent_once() {
+        let mut j = Joining::installing().await;
+        let began = tokio::time::Instant::now();
+        let purged = j.c.groups[&j.leader].metrics().purged;
+        // More than the log's budget and less than its cap, past a snapshot it could be cut at.
+        for i in 0..25 {
+            let _at = j.c.put("more", &format!("{i}{}", "v".repeat(200))).await;
+        }
+        tokio::time::sleep_until(began + Duration::from_secs(12)).await;
+        assert_eq!(j.sends(), 1);
+        let leader = &j.c.groups[&j.leader];
+        assert_eq!(leader.metrics().purged, purged, "the log was cut");
+        assert!(!j.adding.is_finished(), "nothing is installed yet");
+        release_build(&j.dir, 1);
+        let added = tokio::time::timeout(Duration::from_secs(10), &mut j.adding).await;
+        added.expect("node 4 never caught up").unwrap().unwrap();
+        assert_eq!(j.sends(), 1, "the log it needed next was cut meanwhile");
+        assert_eq!(j.c.groups[&j.leader].status().holds_broken, 0);
+    }
+
+    /// The request for the last piece ends before the install does: the install goes on, and the
+    /// leader learns of its end without sending again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_install_goes_on_when_its_request_is_cut() {
+        let mut j = Joining::installing_with(true).await;
+        tokio::time::sleep(4 * CUT).await;
+        assert!(!j.adding.is_finished(), "nothing is installed yet");
+        release_build(&j.dir, 1);
+        let added = tokio::time::timeout(Duration::from_secs(10), &mut j.adding).await;
+        added.expect("node 4 never caught up").unwrap().unwrap();
+        assert_eq!(j.sends(), 1);
+        assert!(j.holds_all());
+    }
+
+    /// The node restarts during its install, which leaves it the state it had before: it is alive
+    /// again at once, and the leader notices all the same that it holds no snapshot.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_node_that_restarts_during_its_install_is_sent_the_snapshot_again() {
+        let mut j = Joining::installing_with(true).await;
+        // The process that died: nothing reaches it, and its files stay until the test ends.
+        let _dead = (
+            Arc::clone(&j.c.net.engines.read().unwrap()[&4]),
+            j.c.dirs.remove(&4),
+        );
+        let g4 = j.c.start_node(4, tempfile::tempdir().unwrap()).await;
+        let added = tokio::time::timeout(Duration::from_secs(8), &mut j.adding).await;
+        added
+            .expect("the leader still waits for the lost install")
+            .unwrap()
+            .unwrap();
+        assert_eq!(j.sends(), 2);
+        assert_eq!(g4.read_local(|m, _| m.get("k4")).as_deref(), Some("v"));
+    }
+
+    /// A leader on an earlier release sends the snapshot again after 10 s: its first piece
+    /// waits for the install, and the copy is not installed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_snapshot_sent_again_during_its_install_waits_and_is_not_installed_twice() {
+        let j = Joining::installing().await;
+        let to = Arc::clone(&j.c.net.engines.read().unwrap()[&4]);
+        // The snapshot was one piece: the copy goes in two, so that its first does not end it.
+        let whole = j.c.net.last_piece.lock().unwrap().clone();
+        let piece = || match serde_json::from_value(whole.clone()).unwrap() {
+            RpcRequest::Snapshot(piece) => piece,
+            other => panic!("{other:?}"),
+        };
+        let (mut first, mut last) = (piece(), piece());
+        last.data.0 = first.data.0.split_off(first.data.0.len() / 2);
+        last.offset = first.data.0.len() as u64;
+        first.done = false;
+        let send = |piece| {
+            let to = Arc::clone(&to);
+            tokio::spawn(async move { to.handle_rpc(1, RpcRequest::Snapshot(piece)).await })
+        };
+        let mut again = send(first);
+        let early = tokio::time::timeout(Duration::from_millis(500), &mut again).await;
+        assert!(early.is_err(), "taken during the install: {early:?}");
+
+        let before = j.restores();
+        release_build(&j.dir, 1);
+        for answer in [again.await.unwrap(), send(last).await.unwrap()] {
+            assert!(matches!(answer, RpcResponse::Snapshot(_)), "{answer:?}");
+        }
+        assert_eq!(j.restores() - before, 1, "installed a second time");
+        assert!(j.holds_all());
+    }
+
+    /// The leader goes while the node installs: the next one sends nothing until the install is
+    /// done, and the node follows it then.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_new_leader_waits_for_the_install_the_last_one_began() {
+        let mut j = Joining::installing().await;
+        let _new = j.c.net.down.lock().unwrap().insert(j.leader);
+        let _gone = j.c.groups.remove(&j.leader);
+        let (old, sent) = (j.leader, j.sends());
+        j.leader = 0;
+        let next = |j: &Joining| {
+            let leads = |id: &NodeId| *id != 4 && j.c.groups[id].status().is_leader;
+            j.c.groups
+                .keys()
+                .copied()
+                .filter(|id| *id != old)
+                .find(leads)
+        };
+        wait_for("a new leader", || next(&j).is_some()).await;
+        let leader = next(&j).unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(j.sends(), sent, "sent again during the install");
+        assert_eq!(j.received_files(), 1, "a second copy during the install");
+
+        release_build(&j.dir, 1);
+        let g = Arc::clone(&j.c.groups[&leader]);
+        let last = g.status().last_log.unwrap();
+        assert!(
+            j.c.groups[&4]
+                .wait_applied(last, Duration::from_secs(20))
+                .await
+        );
+        assert!(j.holds_all());
+        assert_eq!(j.c.groups[&4].status().restarts, 0);
     }
 }

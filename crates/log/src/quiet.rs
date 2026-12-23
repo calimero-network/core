@@ -57,7 +57,7 @@ pub struct WakeNotice {
 
 /// A node's notice that it lives, sent once a tick to every other member of the quiet groups it
 /// leads; `started` is when it started (ms since the epoch), so a restart shows.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AliveNotice {
     pub from: NodeId,
     pub started: u64,
@@ -151,6 +151,14 @@ impl Quiet {
             started,
             enabled: AtomicBool::new(false),
             state: Mutex::new(State::default()),
+        }
+    }
+
+    /// This node's notice that it lives.
+    pub(crate) fn alive(&self) -> AliveNotice {
+        AliveNotice {
+            from: self.node,
+            started: self.started,
         }
     }
 
@@ -374,10 +382,7 @@ impl Quiet {
 
     /// Send `peer` this node's [`AliveNotice`] and take its answer.
     async fn say_alive(&self, peer: NodeId, addr: String, transport: &Arc<dyn Transport>) {
-        let alive = RpcRequest::Alive(AliveNotice {
-            from: self.node,
-            started: self.started,
-        });
+        let alive = RpcRequest::Alive(self.alive());
         if let Ok(RpcResponse::Alive { started }) =
             transport.send(peer, addr, ALIVE_GROUP, alive).await
         {

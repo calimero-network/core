@@ -209,7 +209,14 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   `SNAPSHOT_CHUNK_BYTES` pieces (`RpcRequest::Snapshot`, a `SnapshotChunk`), each answered
   before the next, and the receiver writes them in order to `g<group>-recv-*.snap` and
   installs the file whole on the last (`Raft::install_full_snapshot`); a piece out of
-  order is refused and the leader starts again (`a_snapshot_of_several_pieces_reaches_a_new_node_whole`). Every node of a cluster shares K_r, so a follower opens a leader's file.
+  order is refused and the leader starts again (`a_snapshot_of_several_pieces_reaches_a_new_node_whole`).
+  An install may outlast a request, so after the last piece the leader waits while the follower's
+  node answers an `Alive` notice (`Connection::gone`: 10 s without an answer, or `INSTALL_LIMIT`),
+  and when the request ends unanswered it asks for the snapshot's last entry
+  (`Connection::installed`). openraft's core answers no append while it installs, so a heartbeat
+  shows nothing of an installing node. Every release answers both.
+  A piece that arrives during an install waits for its end
+  (`receive_snapshot`). Regressions: `machine::installs`, `tests/cluster.rs`'s `slow_installs`. Every node of a cluster shares K_r, so a follower opens a leader's file.
   Installing writes the next state generation (`group ‖ generation ‖ key`) and
   switches in one batch: a crash mid-install keeps the old state. openraft runs
   a build beside installs: a build reads its generation, index and view under

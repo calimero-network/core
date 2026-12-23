@@ -1089,6 +1089,9 @@ impl<M: Machine> StateMachine<M> {
     }
 
     fn install(&mut self, meta: &SnapshotMeta, received: SnapshotFile) -> eyre::Result<()> {
+        #[cfg(feature = "testing")]
+        self.db
+            .pause_build(self.group, crate::testing::BuildPoint::Install);
         let SnapshotFile { id, path } = received;
         let old = self.state.generation.load(Ordering::Acquire);
         let next = old.wrapping_add(1);
@@ -1841,6 +1844,10 @@ pub(crate) fn replace_state_rows<M: Machine>(
 #[cfg(test)]
 #[cfg(feature = "testing")]
 mod build_races;
+
+#[cfg(test)]
+#[cfg(feature = "testing")]
+mod installs;
 
 #[cfg(test)]
 #[cfg(feature = "testing")]
