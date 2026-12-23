@@ -1187,14 +1187,15 @@ class CalimeroClient(
     /**
      * The events after the one whose id was [after] (`<index>:<seq>`, [CloudEvent.id]), then live:
      * how a stream that dropped picks up where it stopped. The node replays from that log index,
-     * and the events of that entry up to [after] are left out.
+     * and the events of that entry up to [after] are left out. An app restored since counts its
+     * entries from 1 again: its events have lower indexes, and an `events-reset` may come first.
      */
     fun events(
         app: String,
         after: String,
     ): Flow<CloudEvent> {
         val last = requireNotNull(EventPosition.parse(after)) { "not an event id (<index>:<seq>): $after" }
-        return events(app, last.index).filter { e -> e.position?.let { it > last } ?: true }
+        return events(app, last.index).filter { e -> e.position?.let { it.index != last.index || it > last } ?: true }
     }
 
     /** A server-sent event stream on [path], sealed like every other answer. Cancelling the collector closes it. */
