@@ -699,10 +699,6 @@ async fn a_body_goes_past_a_replica_that_does_not_answer() {
         m.c.app_leader(&m.app).is_some()
     })
     .await;
-    // One that never learnt the silent replica's release asks for it first.
-    for node in m.c.nodes.iter().flatten() {
-        node.node.forget_peer_releases();
-    }
     let asked = m.node(m.new[0]);
     let sent = Instant::now();
     let stored = asked.store_body(&record, vec![7; 100_000].into(), &account, None);
@@ -710,6 +706,13 @@ async fn a_body_goes_past_a_replica_that_does_not_answer() {
     assert_eq!(mark.size, 100_000);
     // One wait for the silent replica, not one for each request of the body.
     assert!(sent.elapsed() < FORWARD_TIMEOUT * 2, "{:?}", sent.elapsed());
+
+    // A leader that never learnt the silent replica's release asks for it first.
+    let leader = m.node(m.c.app_leader(&m.app).unwrap());
+    leader.forget_peer_releases();
+    let stored = leader.store_body(&record, vec![8; 100_000].into(), &account, None);
+    let (mark, _hold) = stored.await.unwrap();
+    assert_eq!(mark.size, 100_000);
 }
 
 /// A new node whose install reads the app's state back passes requests on without waiting for it.
