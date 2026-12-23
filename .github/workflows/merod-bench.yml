@@ -8,18 +8,17 @@ permissions:
 
 on:
   push:
-    branches: ["test/bench-move-memory"]
+    branches: ["test/bench-state-memory"]
 
 jobs:
   measure:
-    name: merod ${{ matrix.kind }}, machine ${{ matrix.machine }}
+    name: Memory of ${{ matrix.value }}-byte values
     runs-on: ubuntu-24.04
-    timeout-minutes: 240
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        machine: [1, 2, 3]
-        kind: [base, head, two-arenas]
+        value: [60, 1000, 4096, 16384]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -32,56 +31,24 @@ jobs:
           targets: wasm32-wasip2
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: merod-bench-bin-{bench,head}
-          merge-multiple: true
+          name: merod-bench-bin-head
           path: ${{ runner.temp }}/bin
           run-id: 51252762936
           github-token: ${{ github.token }}
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: merod-bench-bin-base
-          path: ${{ runner.temp }}/bin
-          run-id: 51189747833
-          github-token: ${{ github.token }}
-      - name: Swap one of three replicas while the app is written to
+      - name: Restart a node over its app's state and read its memory
         run: |
           set -euo pipefail
           export RV2_MEROCTL="$RUNNER_TEMP/bin/meroctl"
           chmod +x "$RUNNER_TEMP"/bin/*
-          command -v gdb || (sudo apt-get update -q && sudo apt-get install -yq gdb)
-          sudo sysctl -w kernel.core_pattern=/tmp/cores/core.%p kernel.core_uses_pid=0
-          mkdir -p /tmp/cores
-          ulimit -c unlimited
-          out="$GITHUB_WORKSPACE/results/machine-${{ matrix.machine }}"
-          mkdir -p "$out"
-          { echo "nproc $(nproc)"; lscpu | grep -E 'Model name|L3'; free -h; df -h /; } | tee "$out/../machine-${{ matrix.machine }}.txt"
-          run() { # REPORT ARGS...
-            python3 .github/merod-bench/drive.py --merod "$RUNNER_TEMP/bin/merod-$side" --bench "$RUNNER_TEMP/bin/bench" --out "$1" "${@:2}"
-          }
-          side=head; arenas=()
-          case "${{ matrix.kind }}" in
-            base) side=base ;;
-            two-arenas) arenas=(--env MALLOC_ARENA_MAX=2) ;;
-          esac
-          # Each node's memory in the order they started, and every snapshot file received so far.
-          while sleep 5; do
-            find /tmp/merod-bench-* -name '*-recv-*' 2>/dev/null | sed -E 's|.*merod-bench-([^/]*)/([^/]*)/.*/|\1 \2 |' >> "$out/received.txt" || true
-            echo "$(date +%T) available MB $(free -m | awk '/Mem/ {print $7}') disk free MB $(df -m / | awk 'END {print $4}') merod MB $(ps -C "merod-$side" -o rss= --sort=pid | awk '{printf "%d ", $1/1024}')"
-          done &
-          trap "kill $!" EXIT
-          run "$RUNNER_TEMP/warm.json" --raise-mb 5 --swaps 2
-          run "$out/swap-1000.json" --raise-mb 1000 --swaps 4 "${arenas[@]}"
-          sort "$out/received.txt" | uniq -c | awk '{print $2, $3}' | sort | uniq -c | sed 's/^/snapshots received (count, cluster, node): /'
+          "$RV2_MEROCTL" app build apps/fixture-kv --out "$RUNNER_TEMP/kv.wasm"
+          mkdir results
+          run() { python3 .github/merod-bench/memory.py --merod "$RUNNER_TEMP/bin/merod-head" --kv "$RUNNER_TEMP/kv.wasm" --value-bytes ${{ matrix.value }} "$@"; }
+          { nproc; free -h; ldd --version | head -1; } || true
+          run --mb 5 --out "$RUNNER_TEMP/warm.json"
+          run --mb 100,1000 --out results/memory-${{ matrix.value }}.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: merod-machine-${{ matrix.kind }}-${{ matrix.machine }}
+          name: merod-memory-${{ matrix.value }}
           path: results/
-          retention-days: 30
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: merod-crash-machine-${{ matrix.kind }}-${{ matrix.machine }}
-          path: ${{ runner.temp }}/crashes/
-          if-no-files-found: ignore
           retention-days: 30

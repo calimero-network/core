@@ -397,6 +397,18 @@ impl Kv {
         Ok(())
     }
 
+    /// Writes `n` new keys from `from` on, of `size` bytes each, without events.
+    pub fn fill_at(&mut self, from: u64, n: u32, size: u32) -> app::Result<()> {
+        for i in from..from + u64::from(n) {
+            self.entries.upsert(Entry {
+                key: format!("r{i:010}"),
+                value: format!("{i:0width$}", width = size as usize),
+            })?;
+        }
+        self.size.add(i64::from(n))?;
+        Ok(())
+    }
+
     /// Never returns: runs until the node's fuel or wall-clock budget stops it.
     pub fn spin(&mut self) -> app::Result<()> {
         let mut n: u64 = 0;
