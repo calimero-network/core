@@ -666,14 +666,27 @@ impl<M: Machine> Group<M> {
             let shared = Arc::clone(&self.shared);
             let (db, state) = (Arc::clone(&self.reopen.db), self.state.clone());
             let applied_tx = Arc::clone(&self.reopen.applied_tx);
+            let group = self.id;
             tokio::task::spawn_blocking(move || {
+                // The new core counts every entry it finds as this node's, and the stopped one may
+                // have left some whose sync failed or has not run.
+                db.sync(&[group])?;
                 let mut st = shared
                     .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 shared.clear_poison();
+                // Set under this lock: the rows may be of the group started again since.
+                if state.flags.removed.load(Ordering::Acquire) {
+                    return Ok(());
+                }
                 machine::reload(&db, &state, &mut st, &applied_tx)
             })
             .await??;
+        }
+        // Closed meanwhile, the group may run again on this log: a core opened now would apply
+        // that one's entries to this state.
+        if self.reopen.closed.load(Ordering::Acquire) {
+            return Ok(());
         }
         let sm = machine::StateMachine::reopened(
             self.id,

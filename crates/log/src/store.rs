@@ -486,6 +486,11 @@ pub(crate) static SYNCS_WAITING: std::sync::Mutex<Vec<(PathBuf, GroupId, u64)>> 
 #[cfg(feature = "testing")]
 pub(crate) static WRITES_QUEUED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
+/// The stores whose write-ahead log cannot be synced, by directory (feature `testing`; see
+/// [`crate::testing::fail_syncs`]).
+#[cfg(feature = "testing")]
+pub(crate) static FAILING_SYNCS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
 /// How far each open store's write-ahead log is synced: its directory, the log's newest file
 /// and the bytes of it (feature `testing`; see [`crate::testing::lose_unsynced_log`]).
 #[cfg(feature = "testing")]
@@ -675,14 +680,19 @@ impl Db {
     }
 
     /// Make every write before it durable: one fsync of the write-ahead log, for appends of
-    /// `groups` ([`crate::flush`]). One slowed waits as [`Db::synced_write`] does, but beside the
-    /// write path: RocksDB takes writes while it syncs. Blocks the calling thread.
-    fn sync(&self, groups: &[GroupId]) -> eyre::Result<()> {
+    /// `groups` ([`crate::flush`]) or a restart of one ([`crate::Group`]). One slowed waits as
+    /// [`Db::synced_write`] does, but beside the write path: RocksDB takes writes while it syncs.
+    /// Blocks the calling thread.
+    pub(crate) fn sync(&self, groups: &[GroupId]) -> eyre::Result<()> {
         let started = std::time::Instant::now();
         #[cfg(feature = "testing")]
         let covers = crate::testing::newest_wal(&self.dir);
         #[cfg(feature = "testing")]
-        self.wait_slowed(groups);
+        {
+            self.wait_slowed(groups);
+            let failing = FAILING_SYNCS.lock().is_ok_and(|f| f.contains(&self.dir));
+            eyre::ensure!(!failing, "the disk does not sync (testing)");
+        }
         #[cfg(not(feature = "testing"))]
         let _ = groups;
         let synced = self.db.flush_wal(true).map_err(Into::into);

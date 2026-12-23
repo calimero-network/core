@@ -79,7 +79,10 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   machine's `restore` rereads everything, an in-memory one from its checkpoint, or
   from nothing when `data` is empty), and a panic in `Machine::apply` is caught and
   fails the batch like a refused write. After `RESTART_FIRST` (1 s, doubled per stop
-  within `RESTART_MAX`, 5 min, ±25 % jitter) `Group::restart` starts a new core on
+  within `RESTART_MAX`, 5 min, ±25 % jitter) `Group::restart` syncs the write-ahead log
+  (the new core counts every entry it finds as this node's; test:
+  `a_restarted_core_answers_for_no_entry_that_is_not_synced`) and, unless the group was closed
+  meanwhile (test: `a_group_removed_while_its_core_restarts_leaves_the_log_to_the_next`), starts a new core on
   the same `Shared`, `GroupState` and applied watch, so readers and subscribers keep
   their handles; `Group::raft()` answers the current core. `Group::stopped`,
   `Status::stopped`/`restarts` (not serialized). The engine's `shutdown` and
@@ -92,6 +95,8 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   sync, as a power loss does (the simulator's crashes);
   `testing::fail_applies(dir, group, n)` makes the next `n` applied batches of a
   group fail to commit, as a disk answering EIO would;
+  `testing::fail_syncs(dir)` / `heal_syncs` make every sync of the log fail, an append's or a
+  restart's;
   `Engine::lose_unsynced_writes(group)` drops a group's commit index and applied
   batches from then on, as a crash before they reach the disk would;
   `testing::hold_apply(dir, group)` / `release_apply` hold every apply of a group

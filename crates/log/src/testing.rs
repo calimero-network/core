@@ -129,6 +129,21 @@ pub fn release_build(dir: &Path, group: GroupId) {
     }
 }
 
+/// Make every sync of the write-ahead log of the node at `dir` fail, an append's or a restart's,
+/// as a disk answering EIO would, until [`heal_syncs`]: what was written stays readable.
+pub fn fail_syncs(dir: &Path) {
+    if let Ok(mut f) = crate::store::FAILING_SYNCS.lock() {
+        f.push(dir.to_owned());
+    }
+}
+
+/// Let the write-ahead log of the node at `dir` sync again.
+pub fn heal_syncs(dir: &Path) {
+    if let Ok(mut f) = crate::store::FAILING_SYNCS.lock() {
+        f.retain(|d| d != dir);
+    }
+}
+
 /// Cut the write-ahead log of the closed store at `dir` back to what its syncs covered, as a
 /// machine that loses power does: a write that returned but was not synced is gone. It keeps the
 /// log's older files whole, though a power loss could cut the last writes before a rotation too.
@@ -169,9 +184,11 @@ pub(crate) fn newest_wal(dir: &Path) -> Option<(std::path::PathBuf, u64)> {
 /// write group: every other write of that node, of any group, synced or not,
 /// waits for it. Only an append's sync, apart from its write, holds up no other
 /// write. [`synced_write_waiting`] names it meanwhile; a long `delay`
-/// holds each write until the heal.
+/// holds each write until the heal. A `delay` set later is for the writes from then on: one that
+/// waits keeps its own.
 pub fn slow_synced_writes(dir: &Path, group: GroupId, delay: std::time::Duration) {
     if let Ok(mut s) = crate::store::SLOW_SYNCS.lock() {
+        s.retain(|(d, g, _)| !(*g == group && d == dir));
         s.push((dir.to_owned(), group, delay));
     }
 }

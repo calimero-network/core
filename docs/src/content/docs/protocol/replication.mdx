@@ -260,7 +260,8 @@ state and applied index back from the disk: the last committed batch. A stopped 
 like one that lags (a read that waits for an index waits for it to be applied
 again), and the node forwards its app's calls and views to the other replicas.
 After `RESTART_FIRST` (1 s) it starts a new core on the disk's state, which
-catches up from the log and the leader. A core that stops again within
+catches up from the log and the leader. The new core starts once the log is synced, as it
+answers for every entry it finds there. A core that stops again within
 `RESTART_MAX` (5 min) waits twice as long before the next try, up to that, with
 up to a quarter of jitter, so a fault that persists (a full disk, an entry this
 release cannot decode) keeps the group stopped without a hot loop. Each stop is
