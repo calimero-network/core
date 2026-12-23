@@ -124,25 +124,39 @@ async fn joint_create(
     }
     let count = u32::try_from(body.members.len()).unwrap_or(u32::MAX);
     let threshold = body.threshold.unwrap_or(count);
-    let args = |id: &str| create_args(id, &body.name, &body.members, threshold);
+    let args = |salt: &str| create_args(salt, &body.name, &body.members, threshold);
+    let rule = |salt: String| JointRule {
+        members: body.members.iter().map(|m| (m.clone(), false)).collect(),
+        threshold,
+        salt,
+    };
+    // An id that starts with `-` reads as a flag on a command line, as `typed_id` says.
+    let salt = || loop {
+        let salt = b64url(&random::<32>());
+        if !rule(salt.clone()).id().starts_with('-') {
+            return salt;
+        }
+    };
     let c = consent_minted(
         &node,
         &p,
         &format!("account:{actor}"),
         "__create_joint_account",
-        &args(&typed_id::<32>()),
+        &args(&salt()),
         None,
         body.confirm,
     )
     .await?;
-    let account = c.args["accountId"]
+    let salt = c.args["salt"]
         .as_str()
-        .filter(|id| args(id) == c.args)
+        .filter(|salt| args(salt) == c.args)
         .ok_or_else(another_call)?
         .to_owned();
+    let account = rule(salt.clone()).id();
     let _ok = node
         .sys_write(&SystemCmd::CreateJointAccount {
             account: account.clone(),
+            salt,
             name: body.name,
             members: body.members,
             threshold,
@@ -230,8 +244,8 @@ pub(super) async fn approve_as(
     let asked = node
         .sys(|s| {
             let book = s.accounts.joint.get(account)?;
-            let actions = &book.actions;
-            let action = actions.iter().find(|a| a.statement.nonce == body.action)?;
+            let named = |a: &&JointAction| a.used().is_ok_and(|id| id == body.action);
+            let action = book.actions.iter().find(named)?;
             Some(action.statement.clone())
         })
         .ok_or_else(gone)?;
@@ -263,12 +277,8 @@ async fn joint_withdraw(
     let action = node
         .sys(|s| {
             let book = s.accounts.joint.get(&account)?;
-            // Its proposer picks the nonce, so two may share one: only those the caller approved.
-            let mut given = book
-                .actions
-                .iter()
-                .filter(|a| a.approvals.contains_key(&actor));
-            let action = given.find(|a| a.statement.nonce == body.action)?;
+            let named = |a: &&JointAction| a.used().is_ok_and(|id| id == body.action);
+            let action = book.actions.iter().find(named)?;
             Some(action.statement.clone())
         })
         .ok_or_else(|| crate::node::rejected(NOTHING_TO_WITHDRAW))?;
@@ -337,7 +347,8 @@ pub(super) fn listed(node: &Node, me: &str) -> Vec<JointAccountView> {
                     .iter()
                     .filter(|a| a.used().is_ok_and(|used| waiting.contains(&used)))
                     .map(|a| JointActionView {
-                        id: a.statement.nonce.clone(),
+                        // A hash of the whole action: an id never comes to mean another one.
+                        id: a.used().unwrap_or_default(),
                         release: serde_json::from_value(a.statement.args()["release"].take())
                             .unwrap_or_default(),
                         subject: a.statement.subject.clone(),
@@ -614,22 +625,25 @@ pub(super) fn needed(threshold: u32, approved_by: &BTreeSet<String>, expires_at:
 }
 
 /// The action `account`'s members are approving that does what `asked` does, unless it expired
-/// or was done already.
+/// or was done already. One with enough approvals may wait beside a new one: it goes first.
 fn waiting(node: &Node, account: &str, rule: &JointRule, asked: &Statement) -> Option<Waiting> {
     let now = command_time(node);
     let live = |a: &&JointAction| a.expires_at > now && a.is_for(asked);
-    let action = node.sys(|s| {
-        let book = s.accounts.joint.get(account)?;
-        book.actions.iter().find(live).cloned()
-    })?;
-    if done(node, &asked.subject, &action.used().ok()?) {
-        return None;
-    }
-    let approved_by = node.sys(|s| s.joint_approvers(account, rule, &action));
-    Some(Waiting {
-        action,
-        approved_by,
-    })
+    let found: Vec<Waiting> = node.sys(|s| {
+        let book = s.accounts.joint.get(account);
+        let actions = book.iter().flat_map(|b| &b.actions).filter(live);
+        let found = actions.map(|action| Waiting {
+            approved_by: s.joint_approvers(account, rule, action),
+            action: action.clone(),
+        });
+        found.collect()
+    });
+    let waits = |w: &Waiting| {
+        let used = w.action.used();
+        used.is_ok_and(|used| !done(node, &asked.subject, &used))
+    };
+    let waiting = found.into_iter().filter(waits);
+    waiting.max_by_key(|w| w.approved_by.len())
 }
 
 /// [`joint_approve`] of `action` for the account page's principal `p`.

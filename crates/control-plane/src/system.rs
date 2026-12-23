@@ -7826,9 +7826,11 @@ pub enum SystemCmd {
     /// Make joint account `account`, held by `members` together, `threshold` of whom approve
     /// what it does. `actor`, one of them, accepts by making it (`account:<actor> /
     /// __create_joint_account /` [`joint::create_args`]); it holds and does nothing until the
-    /// others accept too.
+    /// others accept too. `account` is made from the rule ([`crate::types::JointRule::id`]).
     CreateJointAccount {
         account: AccountId,
+        /// [`crate::types::JointRule::salt`].
+        salt: String,
         name: String,
         members: BTreeSet<AccountId>,
         threshold: u32,

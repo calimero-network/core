@@ -44,8 +44,10 @@ const OPERATOR_UPGRADES: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "the operator upgrades this cluster's apps, so a joint account would hold nothing back",
 );
-const BAD_JOINT_ID: Rejection =
-    Rejection::new(RejectionKind::Rejected, "malformed joint account id");
+const BAD_JOINT_ID: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "a joint account's id is made from its rule",
+);
 const BAD_JOINT_NAME: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "a joint account's name is 1 to 100 characters",
@@ -128,10 +130,11 @@ const EXPORTS_TO_A_MEMBER: Rejection = Rejection::new(
     "a joint account exports only to one of its members",
 );
 
-/// What the creator signs (`account:<creator> / __create_joint_account`).
+/// What the creator signs (`account:<creator> / __create_joint_account`); `salt` is
+/// [`JointRule::salt`].
 #[must_use]
-pub fn create_args(id: &str, name: &str, members: &BTreeSet<AccountId>, threshold: u32) -> Value {
-    json!({ "accountId": id, "name": name, "members": members, "threshold": threshold })
+pub fn create_args(salt: &str, name: &str, members: &BTreeSet<AccountId>, threshold: u32) -> Value {
+    json!({ "salt": salt, "name": name, "members": members, "threshold": threshold })
 }
 
 /// What each other member signs (`account:<joint> / __accept_joint_account`): all of it, so a
@@ -176,7 +179,7 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
     };
     match cmd {
         SystemCmd::CreateJointAccount {
-            account,
+            salt,
             name,
             members,
             threshold,
@@ -184,7 +187,7 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             consent,
             ..
         } => {
-            let stated = create_args(account, name, members, *threshold);
+            let stated = create_args(salt, name, members, *threshold);
             signed(actor, consent, actor, "__create_joint_account", stated)
         }
         SystemCmd::AcceptJointAccount {
@@ -270,13 +273,27 @@ pub(super) fn apply(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Re
     match cmd {
         SystemCmd::CreateJointAccount {
             account,
+            salt,
             name,
             members,
             threshold,
             actor,
             at,
             ..
-        } => create(state, account, name, &members, threshold, (actor, at)),
+        } => {
+            let rule = JointRule {
+                members: members
+                    .into_iter()
+                    .map(|m| {
+                        let made = m == actor;
+                        (m, made)
+                    })
+                    .collect(),
+                threshold,
+                salt,
+            };
+            create(state, account, name, rule, (actor, at))
+        }
         SystemCmd::AcceptJointAccount { account, actor, .. } => accept(state, &account, &actor),
         SystemCmd::ApproveJointAction {
             account,
@@ -308,8 +325,7 @@ fn create(
     state: &mut SystemState,
     id: AccountId,
     name: String,
-    members: &BTreeSet<AccountId>,
-    threshold: u32,
+    rule: JointRule,
     (actor, at): (AccountId, u64),
 ) -> Result<Value, Rejection> {
     if state.governance().app_upgrades == Authority::Operator {
@@ -319,16 +335,14 @@ fn create(
     if !state.joint_accounts_allowed() {
         return Err(super::JOINT_ACCOUNTS_OFF);
     }
-    if calimero_identity::from_b64url(&id).map_or(true, |raw| raw.len() != 32) {
-        return Err(BAD_JOINT_ID);
-    }
+    let (members, threshold) = (&rule.members, rule.threshold);
     if state.accounts.records.contains_key(&id) {
         return Err(super::accounts::ACCOUNT_EXISTS);
     }
     if name.trim().is_empty() || name.chars().count() > MAX_NAME_CHARS {
         return Err(BAD_JOINT_NAME);
     }
-    if !MEMBERS.contains(&members.len()) || !members.contains(&actor) {
+    if !MEMBERS.contains(&members.len()) || !members.contains_key(&actor) {
         return Err(BAD_JOINT_MEMBERS);
     }
     let threshold_fits =
@@ -336,7 +350,11 @@ fn create(
     if !threshold_fits {
         return Err(BAD_JOINT_THRESHOLD);
     }
-    for member in members {
+    let salted = calimero_identity::from_b64url(&rule.salt).is_ok_and(|raw| raw.len() == 32);
+    if !salted || rule.id() != id {
+        return Err(BAD_JOINT_ID);
+    }
+    for member in members.keys() {
         let record = state.accounts.records.get(member).ok_or(UNKNOWN_ACCOUNT)?;
         if record.joint.is_some() {
             return Err(JOINT_IN_JOINT);
@@ -349,10 +367,6 @@ fn create(
     if books.values().filter(|b| b.created_by == actor).count() >= MAX_CREATED {
         return Err(Rejection::quota("joint accounts"));
     }
-    let rule = JointRule {
-        members: members.iter().map(|m| (m.clone(), *m == actor)).collect(),
-        threshold,
-    };
     let record = Account::joint(id.clone(), name, at, rule);
     let _prev = state.accounts.records.insert(id.clone(), record);
     let book = JointBook {
@@ -413,9 +427,13 @@ fn approve(
         .map(|b| b.actions.clone())
         .unwrap_or_default();
     actions.retain(|a| a.expires_at > at);
-    // One enough members signed is done or about to be: the same action may be asked again.
-    actions.retain(|a| a.statement == action || !a.is_for(&action) || !a.settled);
-    if let Some(waiting) = actions.iter_mut().find(|a| a.is_for(&action)) {
+    // One enough members signed is done or about to be: the same action may be asked again beside
+    // it, so asking takes no approval away from the others.
+    let listed = actions
+        .iter()
+        .position(|a| a.statement == action)
+        .or_else(|| actions.iter().position(|a| a.is_for(&action) && !a.settled));
+    if let Some(waiting) = listed.and_then(|i| actions.get_mut(i)) {
         if waiting.statement != action || waiting.expires_at != expires_at {
             return Err(SAME_ACTION_PENDING);
         }
@@ -509,7 +527,7 @@ fn withdraw(
 }
 
 /// The arguments of an owner's or admin's `__set_org_role`. One that names a joint account says
-/// so, so no entry can pass it off as an ordinary account and skip [`check_org_role`].
+/// so, so no entry can pass it off as an ordinary account and skip `check_org_role`.
 #[must_use]
 pub fn role_args(account: &str, role: OrgRole, joint: bool) -> Value {
     let mut args = json!({ "account": account, "role": role });
@@ -701,6 +719,17 @@ fn unsigned_actor(cmd: &SystemCmd) -> Option<&str> {
         | SystemCmd::SetRecoveryKey { .. }
         | SystemCmd::CancelRecovery { .. }
         | SystemCmd::FinishRecovery { .. } => None,
+    }
+}
+
+impl SystemState {
+    /// Hold `account`, which an entry carries for a command that names it, unless one is held or
+    /// it is a joint account whose rule is not the one its id commits to.
+    pub(super) fn hold_account(&mut self, account: Account) {
+        if account.rule_fits() && !self.accounts.records.contains_key(&account.account_id) {
+            let id = account.account_id.clone();
+            let _new = self.accounts.records.insert(id, account);
+        }
     }
 }
 
