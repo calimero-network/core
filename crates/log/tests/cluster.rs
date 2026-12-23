@@ -3131,8 +3131,10 @@ mod snapshot_leases {
         assert_eq!((c.sent_to(slow).await, broken()), (0, 0));
 
         let _held = c.net.behind.lock().unwrap().insert(slow);
-        c.put_small(80).await;
-        wait_for("the hold to break", || broken() == 1).await;
+        // No further: each cap's worth of log more breaks the hold again.
+        while broken() == 0 {
+            c.put_small(1).await;
+        }
         tokio::time::sleep(Duration::from_millis(2500)).await;
         assert!(log() <= SMALL_LOG.min * 2, "{}", log());
         let _go = c.net.behind.lock().unwrap().remove(&slow);

@@ -669,14 +669,13 @@ impl<M: Machine> Group<M> {
             .collect()
     }
 
-    /// The log's last purged index and the cut it needs now, if any. A size that is not known
-    /// (it is being counted) cuts nothing.
+    /// The log's last purged index and the cut it needs now, if any.
     fn next_cut(&self, raft: &Raft<M>, budget: LogBudget) -> Option<(u64, cut::Cut)> {
-        let bytes = self.reopen.db.log_bytes(self.id).ok()??;
-        if bytes <= budget.min {
+        let bytes = self.reopen.db.log_bytes(self.id).ok()?;
+        if bytes.is_some_and(|b| b <= budget.min) {
             return None;
         }
-        let state_bytes = self.reopen.db.state_bytes(self.id).ok()??;
+        let state_bytes = self.reopen.db.state_bytes(self.id).ok()?;
         let recorded = machine::last_snapshot(&self.reopen.db, self.id).ok()?;
         let watched = raft.metrics();
         let m = watched.borrow_watched();
@@ -686,6 +685,11 @@ impl<M: Machine> Group<M> {
         let purged = m.purged.map_or(0, |l| l.index);
         // Just after a start openraft has not reported the snapshot it holds.
         let covered = m.snapshot.map(|l| l.index).or(recorded.map(|(at, _)| at));
+        let covered = covered.unwrap_or(0);
+        let (Some(bytes), Some(state_bytes)) = (bytes, state_bytes) else {
+            // Being counted, which takes hours for a large state and starts over with the node.
+            return Some((purged, cut::decide_uncounted(purged, covered)?));
+        };
         let log = cut::Extent {
             purged,
             applied: self.applied(),
@@ -702,7 +706,7 @@ impl<M: Machine> Group<M> {
             self.node,
             cut::reachable_within(&self.reopen.config),
         ));
-        let cut = cut::decide(log, state_bytes, covered.unwrap_or(0), budget, holds)?;
+        let cut = cut::decide(log, state_bytes, covered, budget, holds)?;
         Some((purged, cut))
     }
 
@@ -2261,8 +2265,15 @@ impl<M: Machine> RpcTarget for Group<M> {
 
     fn snapshot_if_due(&self, every: u64, scale: u64) -> BoxFuture<()> {
         let status = self.status();
+        // A follower takes one when its log's size asks for it ([`Self::cut_log`]).
+        let by_size = || {
+            let db = &self.reopen.db;
+            let known = |size: eyre::Result<Option<u64>>| size.is_ok_and(|s| s.is_some());
+            known(db.log_bytes(self.id)) && known(db.state_bytes(self.id))
+        };
+        let follows = self.state.flags.led_elsewhere.load(Ordering::Acquire);
         // A stopped core would answer an error.
-        if status.stopped.is_some() || self.state.flags.led_elsewhere.load(Ordering::Acquire) {
+        if status.stopped.is_some() || (follows && by_size()) {
             return Box::pin(std::future::ready(()));
         }
         // No snapshot yet: both 0, so the first build lands at the base cadence, as
