@@ -285,10 +285,16 @@ pub struct Leadership {
     pub term: u64,
 }
 
+/// A command as its machine decodes it, in a type the machine knows ([`Proposal::Built`]).
+pub type Built = Box<dyn std::any::Any + Send>;
+
 /// What a proposal builder decided.
 pub enum Proposal {
     /// Append these command bytes to the log.
     Append(Vec<u8>),
+    /// Append these command bytes, with the command they decode to: only
+    /// [`Machine::apply_built`] reads it, and the log and every replica get the bytes alone.
+    Built(Vec<u8>, Built),
     /// Answer without appending (for example, an idempotent replay).
     Reply(Vec<u8>),
 }
@@ -1199,8 +1205,9 @@ impl<M: Machine> Group<M> {
                 )
             })?;
         }
-        let cmd = match proposal {
-            Proposal::Append(cmd) => cmd,
+        let (cmd, built) = match proposal {
+            Proposal::Append(cmd) => (cmd, None),
+            Proposal::Built(cmd, built) => (cmd, Some(built)),
             Proposal::Reply(output) => {
                 // A read: confirmed as `propose_held` confirms one.
                 let read = by(deadline, LEAD, self.confirm_leader()).await??;
@@ -1221,7 +1228,7 @@ impl<M: Machine> Group<M> {
                         },
                     )
                 })? {
-                    (Proposal::Append(cmd), _) => cmd,
+                    (Proposal::Append(cmd) | Proposal::Built(cmd, _), _) => (cmd, None),
                     (Proposal::Reply(output), applied) => {
                         return Ok(Proposed {
                             index: applied,
@@ -1255,7 +1262,7 @@ impl<M: Machine> Group<M> {
             }
         };
         // Apply it ahead of the log, to a copy of the machine.
-        let (next, ahead_out) = match self.apply_ahead(spec, predicted, &cmd) {
+        let (next, ahead_out) = match self.apply_ahead(spec, predicted, &cmd, built) {
             Some((next, out)) => (
                 Some(Spec {
                     term: leadership.term,
@@ -1352,6 +1359,7 @@ impl<M: Machine> Group<M> {
         on: Option<Spec<M>>,
         index: u64,
         cmd: &[u8],
+        built: Option<Built>,
     ) -> Option<(Spec<M>, Vec<u8>)> {
         let (machine, mut ahead, base) = match on {
             Some(s) => (s.machine, s.ahead, s.digest),
@@ -1366,8 +1374,9 @@ impl<M: Machine> Group<M> {
         let view = self.state.with_overlay(Arc::new(ahead.rows.clone()));
         let mut machine = machine.fork(view.clone())?;
         let mut tx = StateTx::at(&view, base);
-        let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            machine.apply(index, cmd, &mut tx)
+        let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match built {
+            Some(built) => machine.apply_built(index, cmd, built, &mut tx),
+            None => machine.apply(index, cmd, &mut tx),
         }))
         .ok()?;
         let (staged, digest, failed) = tx.into_staged();
@@ -1400,7 +1409,9 @@ impl<M: Machine> Group<M> {
     {
         let (proposal, built_at) = self.build(&mut build)?;
         let output = match proposal {
-            Proposal::Append(cmd) => return self.append(cmd, deadline).await,
+            Proposal::Append(cmd) | Proposal::Built(cmd, _) => {
+                return self.append(cmd, deadline).await
+            }
             Proposal::Reply(output) => output,
         };
         let read = by(deadline, LEAD, self.confirm_leader()).await??;
@@ -1415,7 +1426,7 @@ impl<M: Machine> Group<M> {
         // reply was built: build again on the state the confirmation waited for.
         let (proposal, applied) = self.build(&mut build)?;
         match proposal {
-            Proposal::Append(cmd) => self.append(cmd, deadline).await,
+            Proposal::Append(cmd) | Proposal::Built(cmd, _) => self.append(cmd, deadline).await,
             Proposal::Reply(output) => Ok(Proposed {
                 index: applied,
                 output,

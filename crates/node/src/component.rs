@@ -45,7 +45,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Weak};
 
 use calimero_app_host as host;
-use calimero_log::{Bytes, GroupState, StateTx};
+use calimero_log::{Bytes, GroupState, Proposal, StateTx};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tracing::error;
@@ -727,7 +727,6 @@ pub struct TickEntry {
 pub const ENTRY_FORMAT: u32 = 2;
 // The marker is one byte: a CBOR unsigned integer below 24.
 const _: () = assert!(ENTRY_FORMAT < 24);
-const CHECKED_BUILT_BYTES: usize = 64 * 1024; // a debug build checks kept calls up to this long
 
 /// The format of a component entry, read from its first byte without decoding the entry: an
 /// entry starts with its format, a CBOR unsigned integer below 24. `None` for anything else (a
@@ -763,43 +762,15 @@ fn entry_body(command: &[u8]) -> Option<&[u8]> {
     (entry_format(command) == Some(ENTRY_FORMAT)).then(|| &command[1..])
 }
 
-thread_local! {
-    /// The call this thread's leader just built and its entry's bytes, until the apply ahead of
-    /// the log that follows with no await between them ([Write path](https://calimero-network.github.io/core/protocol/write-path/)).
-    static BUILT: std::cell::RefCell<Option<(Vec<u8>, ComponentCmd)>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-/// Keep `cmd`, the call just encoded to `bytes`, as every replica decodes it: without what its
-/// encoding leaves out. An entry over the log's limit is never applied, so it is not kept.
-pub(crate) fn remember_built(bytes: &[u8], cmd: ComponentCmd) {
+/// The proposal of `cmd`, just encoded to `bytes`: a call goes with its entry as the bytes
+/// decode, so without what the encoding leaves out.
+pub(crate) fn proposal_of(bytes: Vec<u8>, cmd: ComponentCmd) -> Proposal {
     let ComponentCmd::Call(mut call) = cmd else {
-        return;
+        return Proposal::Append(bytes);
     };
     call.outcome.stream = Vec::new();
     call.outcome.peak_memory = None;
-    let cmd = ComponentCmd::Call(call);
-    debug_assert!(
-        bytes.len() > CHECKED_BUILT_BYTES || decodes_to(bytes, &cmd),
-        "a call built is not what its entry decodes to"
-    );
-    let kept = (bytes.len() <= calimero_log::MAX_ENTRY_BYTES).then(|| (bytes.to_vec(), cmd));
-    BUILT.with(|b| *b.borrow_mut() = kept);
-}
-
-/// Whether `bytes` decode to `cmd`, by their `Debug` forms: map order counts too, which rows
-/// keep and `Value`'s equality ignores.
-fn decodes_to(bytes: &[u8], cmd: &ComponentCmd) -> bool {
-    decode_entry(bytes).is_ok_and(|decoded| format!("{decoded:?}") == format!("{cmd:?}"))
-}
-
-/// The entry kept for `command` by [`remember_built`], if those are its bytes; the slot is
-/// emptied either way.
-fn take_built(command: &[u8]) -> Option<ComponentCmd> {
-    BUILT
-        .with(|b| b.borrow_mut().take())
-        .filter(|(bytes, _)| bytes.as_slice() == command)
-        .map(|(_, cmd)| cmd)
+    Proposal::Built(bytes, call)
 }
 
 /// The command a component log entry holds.
@@ -2029,6 +2000,7 @@ impl AppMachine {
         tx: &mut StateTx<'_>,
         index: u64,
         command: &[u8],
+        built: Option<Box<CallEntry>>,
     ) -> Vec<u8> {
         // An entry a later release wrote in a newer format is not applied in part: it answers
         // as a malformed one does (the same on every replica of this release), and says why.
@@ -2074,14 +2046,16 @@ impl AppMachine {
         }
         // The state this entry applies on, before it writes anything.
         let digest_before = tx.digest();
-        // A copy applying ahead of the log takes the entry its leader just built; every
-        // replica's own apply decodes the bytes.
-        let built = if self.ahead {
-            take_built(command)
-        } else {
-            None
-        };
-        let cmd = built.map_or_else(|| decode_entry(command), Ok);
+        #[cfg(feature = "testing")]
+        if built.is_some() {
+            let _n = self
+                .built_applied
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        let cmd = built.map_or_else(
+            || decode_entry(command),
+            |call| Ok(ComponentCmd::Call(call)),
+        );
         let entry_ts_ms = match &cmd {
             Ok(ComponentCmd::Init { ts_ms, .. }) => Some(*ts_ms),
             Ok(ComponentCmd::Call(call)) => Some(call.ts_ms),
@@ -3500,72 +3474,10 @@ mod tests {
         assert_eq!(rings[0].first, 0, "the ring moved past the record");
     }
 
-    /// A call kept from its build is what its bytes decode to: the fields its encoding leaves
-    /// out are cleared, other bytes find nothing, and any take empties the slot.
-    #[test]
-    fn a_call_kept_from_its_build_is_what_its_bytes_decode_to() {
-        let bytes = call(1, Some("k"), vec![]);
-        let Ok(ComponentCmd::Call(mut built)) = decode_entry(&bytes) else {
-            panic!("a call entry");
-        };
-        built.outcome.peak_memory = Some(4096);
-        built.outcome.stream = vec![("f".into(), None)];
-        let built = ComponentCmd::Call(built);
-        assert_eq!(encode_entry(&built), bytes, "neither field is in the entry");
-        remember_built(&bytes, built.clone());
-        assert!(
-            take_built(&call(2, Some("k"), vec![])).is_none(),
-            "other bytes find nothing"
-        );
-        assert!(
-            take_built(&bytes).is_none(),
-            "the take before emptied the slot"
-        );
-        remember_built(&bytes, built);
-        let taken = take_built(&bytes).expect("its own bytes find it");
-        let decoded = decode_entry(&bytes).expect("it decodes");
-        assert_eq!(format!("{taken:?}"), format!("{decoded:?}"));
-    }
-
-    /// Only a copy applying ahead of the log takes the kept entry; the group's own machine,
-    /// every replica's, applies what the bytes say. Kept here under the bytes is a call built
-    /// on another base, which conflicts if taken.
-    #[test]
-    fn only_a_copy_applying_ahead_takes_the_kept_entry() {
-        let bytes = call(1, None, vec![]);
-        let Ok(ComponentCmd::Call(mut other)) = decode_entry(&bytes) else {
-            panic!("a call entry");
-        };
-        other.base_index = 99;
-        let other = ComponentCmd::Call(other);
-
-        let mut r = Rig::new();
-        let _i = r.apply(1, &init(0));
-        keep(&bytes, other.clone());
-        assert!(
-            !r.apply(2, &bytes).conflict,
-            "the group's machine decodes the bytes"
-        );
-
-        let mut r = Rig::new();
-        let _i = r.apply(1, &init(0));
-        r.machine.ahead = true;
-        keep(&bytes, other);
-        assert!(
-            r.apply(2, &bytes).conflict,
-            "a copy applying ahead takes the kept entry"
-        );
-    }
-
-    /// Fills the slot as it is, without [`remember_built`]'s care that `cmd` is what `bytes` say.
-    fn keep(bytes: &[u8], cmd: ComponentCmd) {
-        BUILT.with(|b| *b.borrow_mut() = Some((bytes.to_vec(), cmd)));
-    }
-
     /// Values an encoding could change on the way (number kinds, a map's order, empty and null
-    /// members) and the fields a plain call leaves unset are kept as they decode.
+    /// members) and the fields a plain call leaves unset are handed over as they decode.
     #[test]
-    fn a_kept_call_with_every_field_set_is_what_its_bytes_decode_to() {
+    fn a_call_handed_over_built_is_what_its_bytes_decode_to() {
         let value = json!({
             "z": 1, "a": [1.0, -0.0, 0.1, 1e300, 5e-324, 100_000.0, u64::MAX, i64::MIN, null],
             "": {}, "m": { "y": [], "b": "\u{0}\u{e9}\u{1f600}" },
@@ -3637,62 +3549,45 @@ mod tests {
         };
         let cmd = ComponentCmd::Call(Box::new(entry));
         let bytes = encode_entry(&cmd);
-        assert!(!decodes_to(&bytes, &cmd), "the entry has no stream");
-        remember_built(&bytes, cmd);
-        assert!(decodes_to(&bytes, &take_built(&bytes).expect("kept")));
+        let Proposal::Built(sent, built) = proposal_of(bytes.clone(), cmd) else {
+            panic!("a call goes with its entry");
+        };
+        let built = ComponentCmd::Call(built.downcast().expect("a call entry"));
+        let decoded = decode_entry(&bytes).unwrap();
+        assert_eq!(sent, bytes);
+        // `Debug` shows the fields the encoding leaves out, the encoding what `Bytes` hold.
+        assert_eq!(format!("{built:?}"), format!("{decoded:?}"));
+        assert_eq!(encode_entry(&built), bytes);
+        assert_eq!(encode_entry(&decoded), bytes);
     }
 
-    /// An entry a later term put at the index a kept call was built for is applied from its own
-    /// bytes, ahead of the log as on the group's machine, and the kept call is gone.
+    /// A copy ahead of the log applies the call handed over with the entry, told apart here by
+    /// a base that conflicts; the same copy handed nothing applies the bytes.
     #[test]
-    fn a_later_terms_entry_at_a_kept_calls_index_is_applied_from_its_bytes() {
-        let write = |v: &[u8]| {
-            vec![Write {
-                key: Bytes(b"k".to_vec()),
-                value: Some(Bytes(v.to_vec())),
-            }]
-        };
-        let old = call(1, Some("k"), write(b"old"));
-        let Ok(ComponentCmd::Call(mut later)) = decode_entry(&call(1, Some("k"), write(b"new")))
-        else {
+    fn a_copy_ahead_of_the_log_applies_the_call_handed_over() {
+        let bytes = call(1, None, vec![]);
+        let Ok(ComponentCmd::Call(mut other)) = decode_entry(&bytes) else {
             panic!("a call entry");
         };
-        later.id_term = 2;
-        let later = enc(&ComponentCmd::Call(later)).unwrap();
-        let applied = |ahead: bool| {
-            let mut r = Rig::new();
-            let _i = r.apply(1, &init(0));
-            r.machine.ahead = ahead;
-            remember_built(&old, decode_entry(&old).unwrap());
-            let state = r.engine.group_state(5);
+        other.base_index = 99;
+        let mut r = Rig::new();
+        let _i = r.apply(1, &init(0));
+        let state = r.engine.group_state(5);
+        use calimero_log::Machine;
+        let conflicts = |built: Option<Box<CallEntry>>| {
+            let mut copy = r
+                .machine
+                .fork(state.clone())
+                .expect("an app's machine forks");
             let mut tx = StateTx::new(&state);
-            let out = calimero_log::Machine::apply(&mut r.machine, 2, &later, &mut tx);
-            (out, tx.digest())
+            let out = match built {
+                Some(built) => copy.apply_built(2, &bytes, built, &mut tx),
+                None => copy.apply(2, &bytes, &mut tx),
+            };
+            serde_json::from_slice::<Applied>(&out).unwrap().conflict
         };
-        let ahead = applied(true);
-        assert!(take_built(&old).is_none(), "the kept call was dropped");
-        assert_eq!(ahead, applied(false));
-    }
-
-    /// The log refuses an entry over its limit, so nothing would take one out of the slot.
-    #[test]
-    fn a_call_over_the_logs_limit_is_not_kept() {
-        let long = |n: usize| {
-            call(
-                1,
-                None,
-                vec![Write {
-                    key: Bytes(b"k".to_vec()),
-                    value: Some(Bytes(vec![0; n])),
-                }],
-            )
-        };
-        let over = long(calimero_log::MAX_ENTRY_BYTES);
-        remember_built(&over, decode_entry(&over).unwrap());
-        assert!(take_built(&over).is_none());
-        let under = long(calimero_log::MAX_ENTRY_BYTES / 2);
-        remember_built(&under, decode_entry(&under).unwrap());
-        assert!(take_built(&under).is_some());
+        assert!(conflicts(Some(other)));
+        assert!(!conflicts(None));
     }
 
     /// A machine on a real, empty group state (the log's store, in a temp dir).

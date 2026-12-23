@@ -328,9 +328,9 @@ pub struct AppMachine {
     pub ticks: crate::component::Ticks,
     /// Idempotency floors and cap (tests scale them down).
     pub(crate) idem_limits: crate::idempotency::Limits,
-    /// A copy that applies entries ahead of the log ([`Machine::fork`]), never the group's
-    /// own machine.
-    pub(crate) ahead: bool,
+    /// Calls its copies applied as built, not decoded, for tests (feature `testing`).
+    #[cfg(feature = "testing")]
+    pub built_applied: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl AppMachine {
@@ -347,7 +347,8 @@ impl AppMachine {
             #[cfg(feature = "testing")]
             ticks: crate::component::Ticks::new(),
             idem_limits: crate::idempotency::Limits::default(),
-            ahead: false,
+            #[cfg(feature = "testing")]
+            built_applied: Arc::default(),
         }
     }
 
@@ -685,16 +686,16 @@ pub(crate) fn applied_bytes<T: Serialize>(index: u64, answer: &T) -> Vec<u8> {
     })
 }
 
-impl Machine for AppMachine {
-    fn attach(&mut self, state: GroupState) {
-        // The tables read the group from here; `restore`, which follows, opens them again and
-        // answers a table it cannot open (a row that does not read, another version).
-        self.state.component.tables =
-            crate::component::tables::AppTables::open(state.clone()).unwrap_or_default();
-        self.state.kv.state = Some(state);
-    }
-
-    fn apply(&mut self, index: u64, command: &[u8], tx: &mut StateTx<'_>) -> Vec<u8> {
+impl AppMachine {
+    /// Apply one entry, from the call it holds when its proposer handed that over, else from
+    /// its bytes.
+    fn apply_entry(
+        &mut self,
+        index: u64,
+        command: &[u8],
+        built: Option<Box<crate::component::CallEntry>>,
+        tx: &mut StateTx<'_>,
+    ) -> Vec<u8> {
         use crate::types::Executor as Kind;
         // Each entry is applied with the executor the app's state names; before
         // `init`, the entry itself names it. An SDK 0.12 app's entries (its
@@ -710,7 +711,7 @@ impl Machine for AppMachine {
         self.changed_keys.clear();
         self.state.component.tables.forget_fault();
         let out = if component {
-            self.apply_component(tx, index, command)
+            self.apply_component(tx, index, command, built)
         } else {
             Self::unsupported(index)
         };
@@ -737,6 +738,30 @@ impl Machine for AppMachine {
             Err(e) => tx.fail(e),
         }
         out
+    }
+}
+
+impl Machine for AppMachine {
+    fn attach(&mut self, state: GroupState) {
+        // The tables read the group from here; `restore`, which follows, opens them again and
+        // answers a table it cannot open (a row that does not read, another version).
+        self.state.component.tables =
+            crate::component::tables::AppTables::open(state.clone()).unwrap_or_default();
+        self.state.kv.state = Some(state);
+    }
+
+    fn apply(&mut self, index: u64, command: &[u8], tx: &mut StateTx<'_>) -> Vec<u8> {
+        self.apply_entry(index, command, None, tx)
+    }
+
+    fn apply_built(
+        &mut self,
+        index: u64,
+        command: &[u8],
+        built: calimero_log::Built,
+        tx: &mut StateTx<'_>,
+    ) -> Vec<u8> {
+        self.apply_entry(index, command, built.downcast().ok(), tx)
     }
 
     fn restore(&mut self, _data: &[u8]) -> eyre::Result<()> {
@@ -794,7 +819,8 @@ impl Machine for AppMachine {
             #[cfg(feature = "testing")]
             ticks: crate::component::Ticks::new(),
             idem_limits: self.idem_limits,
-            ahead: true,
+            #[cfg(feature = "testing")]
+            built_applied: Arc::clone(&self.built_applied),
         };
         copy.state.component.tables = self.state.component.tables.fork(state.clone());
         copy.state.kv.state = Some(state);

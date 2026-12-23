@@ -1846,9 +1846,9 @@ impl Drive<'_> {
                                 other => other,
                             };
                             return Staged::Done(match built {
-                                Ok((bytes, stored)) => {
+                                Ok((proposal, stored)) => {
                                     persisted = stored;
-                                    Proposal::Append(bytes)
+                                    proposal
                                 }
                                 Err(_) => {
                                     unfit = true;
