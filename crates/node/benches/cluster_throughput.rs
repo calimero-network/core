@@ -3,7 +3,7 @@
 //! sent to the app's leader. Calls per second and p50 / p99 latency for:
 //!
 //! - one app, 1 call in flight;
-//! - one app, 64 in flight;
+//! - one app, 16 and 64 in flight;
 //! - two apps, 64 in flight each, both led by the same node;
 //! - two apps, 64 in flight each, led by different nodes;
 //! - session refreshes, 64 sessions refreshing back to back on all three
@@ -16,6 +16,10 @@
 //! - authenticated reads, 64 sessions reading their own account back to back
 //!   (`GET /auth/me`): no write, only the access check every request with a
 //!   session makes (root's read-index round and its session group's).
+//!
+//! Each row of calls also reports, per call, the syncs of the write-ahead log the
+//! three nodes made, the appends their followers answered (one sync each, so the
+//! rest are the leader's) and the CPU time of the whole process.
 //!
 //! Two apps at about twice one app's rate means the limit is per app (each
 //! app's group proposes one call at a time, `calimero_log::Group::propose`);
@@ -85,6 +89,8 @@ struct Row {
     secs: f64,
     p50_ms: f64,
     p99_ms: f64,
+    /// What the calls cost the three nodes together, when the row measures it.
+    cost: Option<Cost>,
     /// Entries the system log appended per second over the row, when the row
     /// measures it.
     system_entries: Option<f64>,
@@ -93,12 +99,56 @@ struct Row {
     session_entries: Option<f64>,
 }
 
+/// Counts since the process started, or between two such reads ([`Cost::since`]).
+#[derive(Clone, Copy)]
+struct Cost {
+    wal_syncs: u64,
+    follower_appends: u64,
+    cpu: Duration,
+}
+
+impl Cost {
+    fn now() -> Self {
+        // SAFETY: getrusage writes only the struct it is handed.
+        let mut u: libc::rusage = unsafe { std::mem::zeroed() };
+        // SAFETY: as above.
+        let _ = unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut u) };
+        let t = |v: libc::timeval| {
+            Duration::from_secs(v.tv_sec as u64) + Duration::from_micros(v.tv_usec as u64)
+        };
+        Self {
+            wal_syncs: calimero_log::timings::WAL_SYNC.snapshot().count,
+            follower_appends: calimero_log::timings::APPEND.snapshot().count,
+            cpu: t(u.ru_utime) + t(u.ru_stime),
+        }
+    }
+
+    fn since(self, start: Self) -> Self {
+        Self {
+            wal_syncs: self.wal_syncs - start.wal_syncs,
+            follower_appends: self.follower_appends - start.follower_appends,
+            cpu: self.cpu - start.cpu,
+        }
+    }
+}
+
 impl Row {
+    /// `(syncs, follower appends, CPU ms)` per answered call.
+    fn cost_per_call(&self) -> Option<(f64, f64, f64)> {
+        let (cost, calls) = (self.cost?, self.calls as f64);
+        Some((
+            cost.wal_syncs as f64 / calls,
+            cost.follower_appends as f64 / calls,
+            cost.cpu.as_secs_f64() * 1e3 / calls,
+        ))
+    }
+
     fn per_sec(&self) -> f64 {
         self.calls as f64 / self.secs
     }
 
     fn json(&self) -> Value {
+        let cost = self.cost_per_call();
         json!({
             "name": self.name,
             "apps": self.per_app.len(),
@@ -111,6 +161,9 @@ impl Row {
             "callsPerSecond": self.per_sec(),
             "p50Ms": self.p50_ms,
             "p99Ms": self.p99_ms,
+            "walSyncsPerCall": cost.map(|c| c.0),
+            "followerAppendsPerCall": cost.map(|c| c.1),
+            "cpuMsPerCall": cost.map(|c| c.2),
             "systemEntriesPerSecond": self.system_entries,
             "sessionGroupEntriesPerSecond": self.session_entries,
         })
@@ -178,11 +231,13 @@ async fn load(
         }
     }
     tokio::time::sleep(WARM_UP).await;
+    let cost = Cost::now();
     measuring.store(true, Ordering::Relaxed);
     let start = Instant::now();
     tokio::time::sleep(secs).await;
     stop.store(true, Ordering::Relaxed);
     let measured = start.elapsed().as_secs_f64();
+    let cost = Cost::now().since(cost);
     let mut all = Vec::new();
     let mut per_app = vec![0_usize; targets.len()];
     let mut errors = 0;
@@ -206,6 +261,7 @@ async fn load(
         secs: measured,
         p50_ms: pct(&all, 0.5),
         p99_ms: pct(&all, 0.99),
+        cost: Some(cost),
         system_entries: None,
         session_entries: None,
     }
@@ -314,6 +370,7 @@ async fn sessions_back_to_back(
         secs: measured,
         p50_ms: pct(&all, 0.5),
         p99_ms: pct(&all, 0.99),
+        cost: None,
         system_entries: Some(last.saturating_sub(first) as f64 / measured),
         session_entries: Some(sessions_last.saturating_sub(sessions_first) as f64 / measured),
     }
@@ -573,6 +630,7 @@ async fn main() {
     lead_on(&c, &b, 0).await;
     for (name, apps, in_flight) in [
         ("1 app, 1 in flight", 1, 1),
+        ("1 app, 16 in flight", 1, 16),
         ("1 app, 64 in flight", 1, WIDE),
         ("2 apps, 64 in flight each, same leader node", 2, WIDE),
     ] {
@@ -637,8 +695,8 @@ async fn main() {
     }
 
     println!();
-    println!("| scenario | leader node(s) | calls/s | per app | p50 | p99 | errors | system log entries/s | session group entries/s |");
-    println!("|---|---|---|---|---|---|---|---|---|");
+    println!("| scenario | leader node(s) | calls/s | per app | p50 | p99 | errors | WAL syncs, follower appends, CPU per call | system log entries/s | session group entries/s |");
+    println!("|---|---|---|---|---|---|---|---|---|---|");
     for r in &rows {
         let per_app: Vec<String> = r.per_app.iter().map(|x| format!("{x:.1}")).collect();
         let entries = r
@@ -647,8 +705,12 @@ async fn main() {
         let session_entries = r
             .session_entries
             .map_or_else(|| "-".to_owned(), |e| format!("{e:.1}"));
+        let cost = r.cost_per_call().map_or_else(
+            || "-".to_owned(),
+            |(syncs, appends, cpu)| format!("{syncs:.2}, {appends:.2}, {cpu:.2} ms"),
+        );
         println!(
-            "| {} | {:?} | {:.1} | {} | {:.2} ms | {:.2} ms | {} | {} | {session_entries} |",
+            "| {} | {:?} | {:.1} | {} | {:.2} ms | {:.2} ms | {} | {cost} | {} | {session_entries} |",
             r.name,
             r.leaders,
             r.per_sec(),
@@ -659,9 +721,9 @@ async fn main() {
             entries
         );
     }
-    let one = rows[1].per_sec();
-    let same = rows[2].per_sec();
-    let apart = rows[3].per_sec();
+    let one = rows[2].per_sec();
+    let same = rows[3].per_sec();
+    let apart = rows[4].per_sec();
     println!(
         "\n2 apps / 1 app at 64 in flight: {:.2}x on one leader node, {:.2}x on two; 1 ÷ sync time = {:.0}/s",
         same / one,

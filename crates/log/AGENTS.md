@@ -385,7 +385,9 @@ appended, committed and applied on one group, on 1 node and on a 3-node group
 over the in-memory transport, 1 and 64 in flight (64 only queue behind the
 propose lock; an append takes no leadership round); 64 `Group::write`s in flight
 (the system group's path, straight to openraft's `client_write`: openraft 0.10 merges
-queued appends into one storage append, up to `max_append_entries`); and one RocksDB write synced and unsynced on the same disk, the
+queued appends into one storage append, up to `max_append_entries`); the process's CPU time
+for 32 commands handed to openraft one by one, in one `client_write_many` and as one entry
+(`hand_over_cpu`); and one RocksDB write synced and unsynced on the same disk, the
 unit a commit's latency is made of.
 
 Bench: `cargo bench -p calimero-log --bench heartbeats` (`benches/heartbeats.rs`):
