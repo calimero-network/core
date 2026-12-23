@@ -154,6 +154,8 @@ async fn app_upgrade(
         .await?
         .ok_or_else(|| ApiError::unauthenticated("sign in first"))?;
     if p.upgrade_key() {
+        // Refuses a `jointAccount` rather than ignoring it.
+        let p = joint::as_joint(&node, p, body.joint_account.as_deref())?;
         let key = bearer(&headers).unwrap_or_default();
         return upgrade_app(&node, &p, app_id, body, Some(key)).await;
     }

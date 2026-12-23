@@ -7,8 +7,10 @@
 //! Builds the component kv fixture `apps/fixture-kv` from this checkout
 //! (see `harness/cluster.rs`).
 
+use calimero_client::transport::Request;
 use calimero_client::Client;
 use calimero_node::system::SystemCmd;
+use reqwest::Method;
 use serde_json::{json, Value};
 
 use crate::harness;
@@ -340,6 +342,19 @@ async fn an_upgrade_key_upgrades_its_app_and_does_nothing_else() {
         .await
         .unwrap_err();
     assert_eq!(code(&e), Some("FORBIDDEN"), "another signer's package: {e}");
+    assert_eq!(
+        running(&alice, &app).await,
+        bundle_of(&alice, "com.test.ci", "1.1.0").await,
+        "nothing refused moved the app"
+    );
+
+    // Nor for a joint account, which only a member's passkey session acts for: refused, not
+    // applied as the key's account with the field ignored.
+    let upgrade = format!("apps/{app}/upgrade");
+    let joint = json!({ "version": "1.2.0", "jointAccount": "x" });
+    let joint = Request::new(Method::POST, upgrade).json(joint);
+    let e = ci.transport().json(joint).await.unwrap_err();
+    assert_eq!(code(&e), Some("FORBIDDEN"), "for a joint account: {e}");
     assert_eq!(
         running(&alice, &app).await,
         bundle_of(&alice, "com.test.ci", "1.1.0").await,
