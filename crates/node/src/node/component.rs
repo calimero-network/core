@@ -53,7 +53,7 @@ use serde_json::{json, Value};
 use tracing::debug;
 
 use self::files::{blobs_of, stored_of_blobs, Blob, NodeFiles, PendingBytes, Stored};
-use super::{status_of, CallRequest, Node, ViewAnswer, ViewRequest, APP_WRITE_TIMEOUT};
+use super::{status_of, CallRequest, Node, ViewAnswer, ViewRequest};
 use crate::api::{Reach, FEATURE_NOT_ACTIVE};
 use crate::app::{AppMachine, Status};
 use crate::component::action::Admit;
@@ -885,7 +885,7 @@ impl Node {
     #[cfg(not(feature = "testing"))]
     #[allow(clippy::unused_self)]
     pub(super) fn request_wait(&self) -> Duration {
-        APP_WRITE_TIMEOUT
+        crate::node::APP_WRITE_TIMEOUT
     }
 
     /// How long creating an app here waits for its `init` to commit.
