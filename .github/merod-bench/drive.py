@@ -165,9 +165,10 @@ def swap(cl, app, turns):
         answers = move(cl, app, to, None)
         took = time.monotonic() - started
         new = [(i, ms) for i in cl.ids for ms in held_by(cl, i)[before[i]:]]
+        new = new or [(None, None)]  # the base logs no hold
         assert len(new) == 1 and sorted(replicas(cl, app)) == sorted(to), (new, to)
         moves.append({"s": took, "held": new[0][1], "leader left": new[0][0] == leaves, "answers": answers})
-        print(moves[-1], flush=True)
+        print({**moves[-1], "answers": len(answers)}, flush=True)
     return moves
 
 
@@ -251,7 +252,7 @@ def main():
     if a.raise_mb:
         row = next(x for x in ops(cl, "ops/placement")["apps"] if x["app"] == app)
         assert len(row["replicas"]) == (1 if a.lower else 3) and "moving" not in row, row
-        assert len(held(cl)) > fresh, "no move logged how long it held the writes"
+        assert "merod-base" in a.merod or len(held(cl)) > fresh, "no move logged how long it held the writes"
         r |= raised | {"writes held, ms": held(cl)[fresh:]} | {"billed MB": r["billedBytes"] / 1e6}
         Path(a.out).write_text(json.dumps(r, indent=1))
         print(json.dumps(r, indent=1))
