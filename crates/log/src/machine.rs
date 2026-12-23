@@ -1081,6 +1081,7 @@ impl<M: Machine> StateMachine<M> {
         self.db
             .pause_build(self.group, crate::testing::BuildPoint::Install);
         let SnapshotFile { id, path } = received;
+        let started = std::time::Instant::now();
         let old = self.state.generation.load(Ordering::Acquire);
         let next = old.wrapping_add(1);
         self.db.drop_generation(self.group, next)?;
@@ -1116,6 +1117,7 @@ impl<M: Machine> StateMachine<M> {
         let _held = self.state.lock_snapshot_record();
         {
             let mut st = self.shared.write().map_err(|e| eyre::eyre!("{e}"))?;
+            let held = std::time::Instant::now();
             let mut switch = Transaction::default();
             db.stage_meta(&mut switch, group, "generation", &next)?;
             db.stage_meta(
@@ -1155,6 +1157,12 @@ impl<M: Machine> StateMachine<M> {
             }
             st.last_applied = meta.last_log_id;
             st.membership = meta.last_membership.clone();
+            tracing::info!(
+                group,
+                wrote_ms = (held - started).as_millis() as u64,
+                held_ms = held.elapsed().as_millis() as u64,
+                "install timed"
+            );
         }
         db.drop_generation(group, old)?;
         let record = SnapshotRecord {
