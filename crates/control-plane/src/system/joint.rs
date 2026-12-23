@@ -688,6 +688,14 @@ fn ways_in(state: &SystemState, org: &Org, account: &str, actor: &str) -> Vec<St
     if let Some(t) = org.teams.values().find(led) {
         found.push(format!("the leads of its teams (team {})", t.team_id));
     }
+    // Joining an open team writes one's own row, which would end its read-only role.
+    let open = |t: &&crate::types::Team| t.join == TeamJoin::Everyone && !t.read_only.is_empty();
+    if let Some(t) = org.teams.values().find(open) {
+        found.push(format!(
+            "the read-only members of its open teams, or close those (team {})",
+            t.team_id
+        ));
+    }
     let members = org.capabilities.values().copied();
     let teams = org.teams.values().flat_map(|t| {
         let rows = t.capabilities.values().copied();

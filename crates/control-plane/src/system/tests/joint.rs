@@ -422,6 +422,15 @@ fn a_joint_account_takes_an_organization_only_when_nobody_else_holds_the_owners_
         names(&mut r, "the leads of its teams (team t)");
         team(&mut r, &|t| t.members.clear());
     }
+    team(&mut r, &|t| {
+        t.join = crate::types::TeamJoin::Everyone;
+        let _new = t.read_only.insert("bob".into());
+    });
+    names(&mut r, "the read-only members of its open teams");
+    team(&mut r, &|t| {
+        t.join = crate::types::TeamJoin::Invite;
+        t.read_only.clear();
+    });
     for (bit, name) in [
         (caps::MANAGE_PACKAGE, "MANAGE_PACKAGE"),
         (caps::MANAGE_MEMBERS, "MANAGE_MEMBERS"),
