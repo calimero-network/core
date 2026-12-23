@@ -43,8 +43,8 @@ pub mod types;
 pub use digest::{Comparison, DigestAt, Digests, StateDigest, DIGEST_VERSION};
 pub use format::{OtherStore, STORE_FORMAT};
 pub use machine::{
-    filter_snapshot_file, read_snapshot_file, read_snapshot_rows, Applied, Machine, PortableRow,
-    Shared, SNAPSHOT_FORMAT,
+    filter_snapshot_file, read_snapshot, read_snapshot_file, read_snapshot_rows, Applied, Machine,
+    PortableRow, Shared, SNAPSHOT_FORMAT,
 };
 #[cfg(any(test, feature = "testing"))]
 pub use machine::{hidden_state_row, write_snapshot_file};

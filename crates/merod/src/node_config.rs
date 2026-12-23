@@ -223,6 +223,9 @@ pub struct NodeArgs {
     #[arg(long, env = "MEROD_REPLICAS")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replicas: Option<usize>,
+    /// Where this node writes encrypted backups of the groups it leads, every
+    /// 60 seconds. Set it on every node: a group led by a node without it is
+    /// not backed up.
     #[arg(long, env = "MEROD_BACKUP_DIR")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub backup_dir: Option<PathBuf>,
@@ -252,7 +255,9 @@ pub struct NodeArgs {
     /// Found the cluster again from the backups in this directory (with
     /// `--bootstrap`, on an empty data directory): its cluster key from the
     /// copy this release's mero-kms opens, its system state from the newest
-    /// system backup. Every node of the cluster backed up must be stopped.
+    /// system backup. It must hold every node's backups: one node's own has old
+    /// files, or none, of the groups others led. Every node of the cluster
+    /// backed up must be stopped.
     #[arg(long, env = "MEROD_RESTORE_FROM")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub restore_from: Option<PathBuf>,

@@ -228,14 +228,15 @@ fn state_of_group(cluster_key: &[u8; 32], found: &Found, group: u64) -> eyre::Re
 }
 
 /// The state to found group `group` of the system family from: its newest backup in `dir`; `None`
-/// when its directory is not there or lists none of it. Anything else stops the founding, before
+/// when its directory is not there or lists none of it. With it, when that was written (Unix
+/// seconds). Anything else stops the founding, before
 /// anything is seeded.
 fn founding_state(
     dir: &std::path::Path,
     cluster_key: &[u8; 32],
     subject: &str,
     group: u64,
-) -> eyre::Result<Option<SystemState>> {
+) -> eyre::Result<Option<(SystemState, u64)>> {
     let refused = |e: crate::backup::BackupError| eyre::eyre!("{}: {e}", e.code());
     let found = match crate::backup::find_newest(dir, cluster_key, subject, Some(group)) {
         Err(crate::backup::BackupError::NotFound(_)) => {
@@ -249,13 +250,26 @@ fn founding_state(
         .map_err(refused)?;
     let state = state_of_group(cluster_key, &found, group)
         .map_err(|e| eyre::eyre!("BAD_BACKUP: {subject}/{} does not open: {e:#}", found.name))?;
+    let written_at = found.manifest.as_ref().map_or(0, |m| m.written_at);
     info!(
         group,
         index = found.index,
-        written_at = found.manifest.as_ref().map(|m| m.written_at),
+        written_at,
         "founding a group again from its backup"
     );
-    Ok(Some(state))
+    Ok(Some((state, written_at)))
+}
+
+/// Say how current the organizations' own backups are, of which `written` holds when each was
+/// written (`None`: it has none): a node's directory holds only those it backed up.
+fn log_tenant_backups(written: &[Option<u64>], now: u64) {
+    let oldest = written.iter().flatten().min();
+    warn!(
+        organizations = written.len(),
+        without_backup = written.iter().filter(|w| w.is_none()).count(),
+        oldest_backup_secs = oldest.map(|at| now.saturating_sub(*at)),
+        "each organization's pending invites and used proofs are as of its own backup"
+    );
 }
 
 /// Refuse a system backup an earlier release than the sharded system group wrote: it holds
@@ -297,7 +311,7 @@ impl Node {
             return Ok(());
         };
         let key = self.cluster_key;
-        let mut state =
+        let (mut state, _) =
             super::off_workers(|| founding_state(&dir, &key, crate::backup::SYSTEM, SYSTEM_GROUP))?
                 .ok_or_else(|| eyre::eyre!("{} holds no system backup", dir.display()))?;
         refuse_unsharded(&state)?;
@@ -306,7 +320,8 @@ impl Node {
         for k in 0..crate::system::shard::SESSION_SHARDS {
             let subject = crate::backup::session_subject(k);
             let group = crate::system::shard::session_group(k);
-            let Some(session) = super::off_workers(|| founding_state(&dir, &key, &subject, group))?
+            let Some((session, _)) =
+                super::off_workers(|| founding_state(&dir, &key, &subject, group))?
             else {
                 continue;
             };
@@ -329,10 +344,12 @@ impl Node {
                  they are left out"
             );
         }
+        let mut written = Vec::new();
         for (org, group) in tenants {
             let subject = crate::backup::tenant_subject(&org);
-            let Some(tenant) = super::off_workers(|| founding_state(&dir, &key, &subject, group))?
-            else {
+            let found = super::off_workers(|| founding_state(&dir, &key, &subject, group))?;
+            written.push(found.as_ref().map(|(_, at)| *at));
+            let Some((tenant, _)) = found else {
                 continue;
             };
             let invites: Vec<(String, crate::types::Invite)> = tenant
@@ -350,6 +367,9 @@ impl Node {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .insert(org, (invites, used));
             }
+        }
+        if !written.is_empty() {
+            log_tenant_backups(&written, crate::types::now_secs());
         }
         self.check_same_deployment(&state)?;
         self.refuse_while_old_nodes_answer(&state).await?;
@@ -998,7 +1018,19 @@ mod founding_tests {
         (dir, found.path)
     }
 
-    fn found(dir: &Path, subject: &str) -> eyre::Result<Option<SystemState>> {
+    #[test]
+    fn a_founding_says_which_organizations_have_an_old_backup_or_none() {
+        let ((), log) = logged(|| log_tenant_backups(&[Some(900), None, Some(400)], 1000));
+        for part in [
+            "organizations=3",
+            "without_backup=1",
+            "oldest_backup_secs=600",
+        ] {
+            assert!(log.contains(part), "{part}: {log}");
+        }
+    }
+
+    fn found(dir: &Path, subject: &str) -> eyre::Result<Option<(SystemState, u64)>> {
         founding_state(dir, &KEY, subject, GROUP)
     }
 

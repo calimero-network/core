@@ -735,6 +735,8 @@ pub struct Node {
     /// one the operator asks for would otherwise copy the same snapshot into the same
     /// temporary file of `--backup-dir`, and the second to rename it fails.
     backing_up: tokio::sync::Mutex<()>,
+    /// Held while a backup the operator asked for waits or runs: a second one is refused.
+    pub(crate) backup_asked: tokio::sync::Mutex<()>,
     /// What this node's last backup pass found in `--backup-dir` (`GET /ops/status`).
     backups_checked: Mutex<Option<Arc<crate::backup::Checked>>>,
     /// Held while this node places a new tenant or session group and records it
@@ -1467,6 +1469,7 @@ impl Node {
             founding_seen: Mutex::default(),
             unmeant_since: Mutex::default(),
             backing_up: tokio::sync::Mutex::new(()),
+            backup_asked: tokio::sync::Mutex::new(()),
             backups_checked: Mutex::new(None),
             placing: tokio::sync::Mutex::new(()),
             inflight,
@@ -2319,6 +2322,14 @@ impl Node {
     #[must_use]
     pub fn tenant_status(&self, org: &str) -> Option<calimero_log::Status> {
         self.hosted_tenant(org).map(|g| g.status())
+    }
+
+    /// Test hook: ask the other voters of organization `org`'s tenant group to elect this node.
+    #[cfg(feature = "testing")]
+    pub async fn stand_for_tenant(&self, org: &str) {
+        if let Some(g) = self.hosted_tenant(org) {
+            let _asked = g.raft().trigger().elect(false).await;
+        }
     }
 
     /// Test hook: the voters of every session group this node hosts, by shard, sorted.
@@ -7043,10 +7054,11 @@ impl Node {
     /// It lists the groups first, then backs each up in turn. A group the node
     /// stopped holding meanwhile (an organization's tenant group it is no longer
     /// meant to hold, an app deleted or moved off) fails its snapshot with the
-    /// group stopped: that group is skipped and named, and the rest are backed
-    /// up. Any other group's failure fails the backup, once the rest have been tried: a group
-    /// that fails every time (its Raft core stopped on an entry this release cannot decode) did
-    /// not keep every group listed after it from being backed up
+    /// group stopped: that group is skipped and named, as is one another node leads
+    /// by then ([`Self::still_ours`]), and the rest are backed up. Any other group's
+    /// failure fails the backup, once the rest have been tried: a group that fails every
+    /// time (its Raft core stopped on an entry this release cannot decode) did not keep
+    /// every group listed after it from being backed up
     /// ([operator](https://github.com/calimero-network/core/blob/master/docs/src/content/docs/protocol/operator.mdx#backups)).
     /// So does a copy of K_c that does not open. Whatever failed, the pass ends by checking each
     /// group's newest backup in the directory ([`crate::backup::check_newest`]) for
@@ -7089,6 +7101,7 @@ impl Node {
             groups: BTreeMap::new(),
         };
         let listed = self.backup_groups(everything);
+        let ours: Vec<_> = (listed.iter().map(|i| self.still_ours(i, everything))).collect();
         #[cfg(feature = "testing")]
         crate::testing::backup_listed(&dir).await;
         let mut failed: Vec<(String, eyre::Report)> = Vec::new();
@@ -7107,7 +7120,11 @@ impl Node {
         }))
         .await;
         let mut covered: Vec<Covered> = Vec::new();
-        for (item, caught_up) in listed.iter().zip(fresh) {
+        for ((item, ours), caught_up) in listed.iter().zip(ours).zip(fresh) {
+            // Its leader answered, and is another node: that one backs it up.
+            if caught_up && !everything && self.led_elsewhere(item) {
+                continue;
+            }
             let subject = item.subject();
             let mut fault = (!caught_up).then_some(reason::BEHIND);
             if !caught_up {
@@ -7118,8 +7135,8 @@ impl Node {
             }
             let done = match item {
                 Listed::Root => {
-                    let done = self.back_up_group(&dir, &subject, &self.system).await;
-                    if done.is_ok() {
+                    let done = self.back_up_group(&dir, &subject, &self.system, ours).await;
+                    if matches!(done, Ok(Some(_))) {
                         if let Err(e) = off_workers(|| self.keep_code(&dir)) {
                             failed.push(("code".to_owned(), e));
                             fault = Some(reason::FAILED);
@@ -7133,20 +7150,23 @@ impl Node {
                 // its leader could be backed up by no one). A cluster founded again
                 // folds their sessions into root's state (`Node::refound`).
                 Listed::Session(_, g) | Listed::Tenant(_, g) => {
-                    self.back_up_group(&dir, &subject, g).await
+                    self.back_up_group(&dir, &subject, g, ours).await
                 }
-                // Checked again here: a restore or an undo may have moved the app to a new
-                // group since the list was taken, and this group's snapshot is not the app's.
-                Listed::App(_, g) if !self.serves_app(g) => {
-                    Err(eyre::eyre!("the app moved to another group"))
-                }
-                Listed::App(_, g) => self.back_up_group(&dir, &subject, g).await,
+                Listed::App(_, g) => self.back_up_group(&dir, &subject, g, ours).await,
             };
             if self.is_stopped(item) {
                 fault = Some(reason::STOPPED);
             }
             let index = match done {
-                Ok(b) => {
+                Ok(None) => {
+                    info!(
+                        group = item.group(),
+                        "skipped backing up a group that is no longer this node's to back up"
+                    );
+                    report.skipped.push(subject);
+                    continue;
+                }
+                Ok(Some(b)) => {
                     if b.behind.is_some() {
                         fault = fault.or(Some(reason::BEHIND));
                     }
@@ -7163,8 +7183,7 @@ impl Node {
                             "backed up a snapshot behind what this node applied"
                         );
                     }
-                    let no_leader = fault == Some(reason::BEHIND);
-                    let unconfirmed = no_leader.then(|| crate::backup::BehindGroup {
+                    let unconfirmed = (!caught_up).then(|| crate::backup::BehindGroup {
                         subject: String::new(),
                         index: b.index,
                         applied: b.index.unwrap_or_default(),
@@ -7251,40 +7270,32 @@ impl Node {
     }
 
     /// The groups a backup takes, in the order it takes them: with `everything`
-    /// or as the system group's leader, the system group and each session group; each
-    /// tenant group as [`Self::backs_up_tenant`] says (its pending invites and used proofs are
-    /// in no other backup: root mirrors its records, not those); then the app groups this
-    /// node leads (every one with `everything`), each only while it is the group its
+    /// every one, else those [`Self::backs_up`] says: the system group, each session group, each
+    /// tenant group (its pending invites and used proofs are in no other backup: root mirrors
+    /// its records, not those), then the app groups, each only while it is the group its
     /// app is in here ([`Self::serves_app`]). A group a restore or an undo moved its
     /// app out of is held until the next reconcile drops it, beside the app's new
     /// group: its snapshot is not the app's state, and is not backed up under the app.
     fn backup_groups(&self, everything: bool) -> Vec<Listed> {
-        let mut listed = Vec::new();
-        if everything || self.system.status().is_leader {
-            listed.push(Listed::Root);
-            listed.extend(
-                self.hosted_sessions_by_shard()
-                    .into_iter()
-                    .map(|(k, g)| Listed::Session(k, g)),
-            );
-        }
-        // Judged with the lock released: `backs_up_tenant` takes it again.
+        let mut listed = vec![Listed::Root];
+        listed.extend(
+            self.hosted_sessions_by_shard()
+                .into_iter()
+                .map(|(k, g)| Listed::Session(k, g)),
+        );
+        // Judged below with the lock released: `backs_up` takes it again.
         let tenants = self
             .tenants
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        listed.extend(
-            tenants
-                .into_iter()
-                .filter(|(o, g)| everything || self.backs_up_tenant(o, g))
-                .map(|(o, g)| Listed::Tenant(o, g)),
-        );
+        listed.extend(tenants.into_iter().map(|(o, g)| Listed::Tenant(o, g)));
         let groups: Vec<Arc<Group<AppMachine>>> = self
             .apps
             .read()
             .map(|a| a.values().cloned().collect())
             .unwrap_or_default();
+        listed.retain(|item| everything || self.backs_up(item));
         for g in groups {
             if (!everything && !g.status().is_leader) || !self.serves_app(&g) {
                 continue;
@@ -7295,13 +7306,57 @@ impl Node {
         listed
     }
 
-    /// Whether this node backs up organization `org`'s tenant group `g`: its leader, or the
-    /// system group's while no leader of `g` is known and its copy is one it is meant to hold
-    /// ([`Self::meant_to_hold`]). A second one could leave the last written at a lower index.
-    fn backs_up_tenant(&self, org: &str, g: &Group<SystemMachine>) -> bool {
-        let status = g.status();
-        let stands_in = || self.system.status().is_leader && self.meant_to_hold(org);
-        status.is_leader || (status.leader.is_none() && stands_in())
+    /// Whether this node backs `item` up while its cluster has its leaders: an app group's and a
+    /// tenant group's own leader, the system group's for that group and the session groups. The
+    /// system group's leader also stands in for a tenant group it is meant to hold, unless
+    /// another leader answers ([`Self::led_elsewhere`]); below
+    /// [`Self::tenant_leaders_back_up`] it alone backs up tenant groups, every one it holds.
+    fn backs_up(&self, item: &Listed) -> bool {
+        let leads_system = self.system.status().is_leader;
+        match item {
+            Listed::Root | Listed::Session(..) => leads_system,
+            Listed::Tenant(..) if !self.tenant_leaders_back_up() => leads_system,
+            Listed::Tenant(org, g) => {
+                g.status().is_leader || (leads_system && self.meant_to_hold(org))
+            }
+            Listed::App(_, g) => g.status().is_leader,
+        }
+    }
+
+    /// Whether every node runs a release whose tenant leaders back their groups up.
+    fn tenant_leaders_back_up(&self) -> bool {
+        self.feature_logged(crate::system::cluster_version::Feature::TenantLeaderBackups)
+    }
+
+    /// Whether `item` is a tenant group its own leader backs up, another node: judged once this
+    /// node caught up with it, as the leader a replica names may be long gone.
+    fn led_elsewhere(&self, item: &Listed) -> bool {
+        matches!(item, Listed::Tenant(_, g) if !g.status().is_leader)
+            && self.tenant_leaders_back_up()
+    }
+
+    /// Asked again just before `item`, just listed, is written: whether it is still this node's to
+    /// back up, and no other leader was elected since. A node that lost the group would write an
+    /// older state later than its new leader.
+    fn still_ours<'a>(
+        &'a self,
+        item: &'a Listed,
+        everything: bool,
+    ) -> impl Fn() -> bool + Send + 'a {
+        let leader = |item: &Listed| match item {
+            Listed::Tenant(_, g) => {
+                let s = g.status();
+                (!s.is_leader).then_some((s.leader?, s.term))
+            }
+            _ => None,
+        };
+        let before = leader(item);
+        move || {
+            let served = !matches!(item, Listed::App(_, g) if !self.serves_app(g));
+            let elected = || leader(item).filter(|l| Some(*l) != before).is_some();
+            let ours = || self.backs_up(item) && !(self.tenant_leaders_back_up() && elected());
+            served && (everything || ours())
+        }
     }
 
     /// Whether this node was started to found the cluster again and holds nothing yet.
@@ -7380,15 +7435,20 @@ impl Node {
     /// `dir`, first bringing its snapshot up to what this node has applied:
     /// whether it wrote one (`false`: that snapshot is there already, or the
     /// group has none), and how far behind what this node applied the snapshot
-    /// is when [`Self::fresh_snapshot`] gave up waiting for a fresh one.
+    /// is when [`Self::fresh_snapshot`] gave up waiting for a fresh one. `None`,
+    /// with nothing written, when the group is not `ours` once the snapshot is there.
     async fn back_up_group<M: calimero_log::Machine>(
         &self,
         dir: &std::path::Path,
         subject: &str,
         g: &Group<M>,
-    ) -> eyre::Result<GroupBackedUp> {
+        ours: impl Fn() -> bool,
+    ) -> eyre::Result<Option<GroupBackedUp>> {
         let applied = g.applied();
         let snap = self.fresh_snapshot(g).await?;
+        if !ours() {
+            return Ok(None);
+        }
         let behind = match &snap {
             Some((index, ..)) if *index >= applied => None,
             snap => Some(crate::backup::BehindGroup {
@@ -7398,11 +7458,11 @@ impl Node {
             }),
         };
         let Some((index, snapshot_id, file)) = snap else {
-            return Ok(GroupBackedUp {
+            return Ok(Some(GroupBackedUp {
                 index: None,
                 written: false,
                 behind,
-            });
+            }));
         };
         let manifest = crate::backup::Manifest {
             format: crate::backup::FORMAT,
@@ -7418,11 +7478,11 @@ impl Node {
         };
         let written =
             off_workers(|| crate::backup::write(dir, &self.cluster_key, &file, &manifest))?;
-        Ok(GroupBackedUp {
+        Ok(Some(GroupBackedUp {
             index: Some(index),
             written,
             behind,
-        })
+        }))
     }
 
     /// Keep in `dir` the code the system state names that this node holds:

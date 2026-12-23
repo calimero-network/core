@@ -1149,16 +1149,26 @@ async fn ops_backup(
     operator(&node, &headers)?;
     // In a task of its own: a caller that disconnects, or waits no longer, does not end it.
     let report = tokio::spawn(async move {
-        if q.all {
+        let Ok(_asked) = node.backup_asked.try_lock() else {
+            return Err(ApiError::new(
+                409,
+                "BACKUP_IN_PROGRESS",
+                "a backup asked of this node still runs; ask again once it ends",
+            ));
+        };
+        let done = if q.all {
             node.backup_everything().await
         } else {
             node.backup().await
-        }
+        };
+        done.map_err(|e| {
+            tracing::warn!(error = %e, "a backup the operator asked for failed");
+            // The whole chain: the group it failed on and why.
+            ApiError::internal(&format!("{e:#}"))
+        })
     })
     .await
-    .map_err(|e| ApiError::internal(&e.to_string()))?
-    // The whole chain: the group it failed on and why.
-    .map_err(|e| ApiError::internal(&format!("{e:#}")))?;
+    .map_err(|e| ApiError::internal(&e.to_string()))??;
     Ok(Json(json!(BackupWritten {
         written: report.written as u64,
         backed_up: report.backed_up,

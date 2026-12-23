@@ -137,7 +137,8 @@ set the app already has answers `unchanged: true`.
 
 ## Back up app state
 
-With `--backup-dir` set, every node writes, every 60 seconds, a snapshot of
+Set `--backup-dir` on every node: a group is backed up by the node that leads it, so one led by
+a node without it is not backed up. Each node then writes, every 60 seconds, a snapshot of
 each app group it leads that has moved since its last one:
 `{backup-dir}/{app-id}/{index:020}.{group}.{snapshot-id}.snap`, with its
 manifest beside it (`….snap.manifest`). Each organization's group is written the same
@@ -157,7 +158,8 @@ backup --all` backs up every group the node holds, leader or not.
   app and the file name. Only a node holding this cluster's K_c, on any
   release, opens either.
 - Only leaders write, so collect `--backup-dir` from every node into one
-  place. Never mix in backups from before the cluster was last founded again:
+  place. While a cluster is being upgraded to the first release whose organizations are backed
+  up by their own leaders, the system group's leader still backs up those it holds. Never mix in backups from before the cluster was last founded again:
   its log indexes start over, and which file is the newest is then not clear
   ([Found a cluster again](#found-a-cluster-again-from-its-backups)).
   Copy the manifest with its file: a backup without one is taken only as a
@@ -291,7 +293,10 @@ cluster (the cluster identity and every app's keys derive from K_c).
    Then copy what you want to found from into a fresh directory, `/backups` below: all of
    `cluster-key/` and `code/`, and for each group one `.snap` file, the newest you want,
    with its `.snap.manifest`. One file per group leaves no doubt about which is taken, and
-   leaves out backups from before the cluster was last founded again.
+   leaves out backups from before the cluster was last founded again. Do not found from one
+   node's directory: it holds only the groups that node backed up, and an organization's file
+   there may be old or missing, which nothing refuses. That organization's pending invites and
+   used proofs are then as of that file; its members, teams and roles are in the system backup.
 
 2. Stop every node of the cluster backed up. A founder refuses to start while
    one still answers, as a node of this cluster, at an address the new
@@ -322,11 +327,13 @@ cluster (the cluster identity and every app's keys derive from K_c).
    - the backup written last is not the one at the highest log index (the log names
      both, with their index and time): one is from before an earlier founding, or
      from a node that was behind. After an earlier founding keep the one written
-     last; with a survivor's `ops backup --all` keep the one at the highest index.
-     Move the other away.
+     last; with a survivor's `ops backup --all`, or when the group's leadership moved between
+     nodes whose clocks differ, keep the one at the highest index. Move the other away.
 
    A group with no backup at all is only warned about: its sessions, or its pending
-   invites, do not come back, and a session ended since may be valid again. The
+   invites, do not come back, and a session ended since may be valid again. One line
+   sums up the organizations: how many there are, how many have no backup
+   (`without_backup`) and the age of the oldest one's (`oldest_backup_secs`). The
    founder logs the `index` and `written_at` of every backup it used: check them.
    The fleet becomes `--peers`; replica nodes of the old fleet
    that are not in it are removed, job nodes stay. Start the other `--peers`
@@ -519,12 +526,15 @@ without a majority: the surviving nodes found the cluster again.
    meroctl --api https://n1.eu1.example.com/ ops backup --all
    ```
 
-   Each survivor writes its system group and every app group it hosts, as
-   far as it applied them, and its copy of the cluster key.
+   Each survivor writes the system group, the session groups, and every
+   organization's and app's group it holds, as far as it applied them, and its
+   copy of the cluster key.
 
-3. Collect the survivors' backups with the regular ones. Per app and for
-   `system/`, the restore takes the newest file by index (the file names
-   sort by it); a survivor that lagged wrote an older one.
+3. Collect the survivors' backups with the regular ones, then keep one file per
+   group (`system/`, each `session-*/`, `tenant-*/` and app): the one at the highest
+   index, which the file names sort by. A survivor that lagged wrote an older state
+   later, and where the file written last is not the one at the highest index nothing is
+   chosen: the founding stops, and a restore asks for a name.
 
 4. Stop the survivors, then [found the cluster again](#found-a-cluster-again-from-its-backups)
    from that directory and restore every app.

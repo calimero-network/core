@@ -165,7 +165,10 @@ async fn a_stopped_group_s_backup_is_not_good() {
         || node.system.stopped().is_some(),
     )
     .await;
-    let _report = node.backup_everything().await;
+    let report = node.backup_everything().await.unwrap();
+    // No leader confirmed it either, and the answer says so.
+    let behind = |b: &calimero_node::backup::BehindGroup| b.subject == "system";
+    assert!(report.behind.iter().any(behind), "{report:?}");
     let root = control_groups(&ops).await[0]["backup"].clone();
     assert_eq!(
         (&root["good"], &root["reason"]),
@@ -243,6 +246,33 @@ async fn a_survivor_waits_once_for_every_silent_leader() {
     assert!(report.behind.len() > 7, "{report:?}");
     assert!(took >= wait, "it waited for a leader: {took:?}");
     assert!(took < wait * 3, "one after another: {took:?}");
+}
+
+/// A backup asked for while one asked for earlier still runs is refused, not queued behind it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_second_backup_asked_for_is_refused_until_the_first_ends() {
+    let c = Cluster::start_dense(1).await;
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let dir = node.config.backup_dir.clone().unwrap();
+    testing::hold_backups(&dir);
+    let ask = || async {
+        let ops = c.client(0);
+        ops.use_api_key("ops-secret").await;
+        ops.ops().backup(Some(true)).await
+    };
+    let second = async {
+        let held = || testing::backup_held(&dir);
+        let what = "the first backup listed its groups";
+        harness::poll::until(harness::poll::EVENTUALLY, what, held).await;
+        let refused = tokio::time::timeout(Duration::from_secs(5), ask()).await;
+        testing::release_backups(&dir);
+        refused
+    };
+    let (first, second) = tokio::join!(ask(), second);
+    let refused = second.expect("answered at once").unwrap_err();
+    assert_eq!(refused.code(), Some("BACKUP_IN_PROGRESS"), "{refused}");
+    let _first = first.unwrap();
+    let _third = ask().await.unwrap();
 }
 
 /// A caller of `POST /ops/backup` that disconnects does not end the backup.

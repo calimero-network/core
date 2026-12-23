@@ -1193,3 +1193,97 @@ async fn a_cluster_founded_again_keeps_invites_and_ends_a_reused_session() {
         .expect_err("the reused token's session ended");
     assert!(ended.to_string().starts_with("401"), "{ended}");
 }
+
+/// An organization's group moves to another leader while the first one's backup runs: the first
+/// writes nothing more of it, so the backups of all nodes together still found the cluster, with
+/// what the new leader wrote.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_cluster_is_founded_from_every_nodes_backups_after_an_organization_changed_leader() {
+    use calimero_node::testing;
+
+    use crate::backup_dropped_groups::{lead_moves, nodes, org_led, tenant_leaders_back_up};
+
+    let mut old = Cluster::start_dense_with(3, |config| {
+        config.read_wait = Duration::from_secs(1);
+    })
+    .await;
+    let (alice, mut pk) = signed_up(&old, 0, "alice").await;
+    let nodes = nodes(&old);
+    tenant_leaders_back_up(&nodes).await;
+    // Its first leader is not the system group's.
+    let leads = |n: &Arc<calimero_node::Node>| n.system.status().is_leader;
+    let system = nodes.iter().find(|n| leads(n)).unwrap();
+    let org = org_led(&alice, system, false).await;
+    let leader = system.tenant_status(&org).unwrap().leader.unwrap();
+    let first = usize::try_from(leader).unwrap() - 1;
+    let _earlier = nodes[first].backup().await.unwrap();
+
+    let dir = backup_dir(&old, first);
+    testing::hold_backups(&dir);
+    let running = {
+        let node = Arc::clone(&nodes[first]);
+        tokio::spawn(async move { node.backup().await })
+    };
+    let held = || testing::backup_held(&dir);
+    crate::harness::poll::until(
+        Duration::from_secs(30),
+        "the backup listed its groups",
+        held,
+    )
+    .await;
+    // The first leader hears nothing more of the group, so it stays behind the next one.
+    let role = json!({ "role": "member" });
+    let _unseen = alice
+        .orgs()
+        .invite_create(&org, typed(role.clone()), Some(&mut pk))
+        .await
+        .unwrap();
+    let group = nodes[first].tenant_status(&org).unwrap().group;
+    let next = lead_moves(&old, &nodes, &org, first).await;
+    let made = alice
+        .orgs()
+        .invite_create(&org, typed(role), Some(&mut pk))
+        .await;
+    let token = made.map(wire).unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let _later = nodes[next].backup().await.unwrap();
+    next_second().await;
+    testing::release_backups(&dir);
+    let report = running.await.unwrap().unwrap();
+
+    let store = tempfile::tempdir().unwrap();
+    for (i, n) in nodes.iter().enumerate() {
+        if i != first {
+            let _report = n.backup().await.unwrap();
+        }
+        collect(&backup_dir(&old, i), store.path());
+    }
+    drop(nodes);
+    let name = old.name.clone();
+    for i in 0..3 {
+        old.stop(i).await;
+    }
+    testing::hold_raft(&old.urls[first], group, false);
+    let new = found_again(&name, store.path()).await;
+    let mut joined = false;
+    for _ in 0..100 {
+        let bob = new.client(1);
+        let mut bob_pk =
+            calimero_identity::testing::SoftAuthenticator::new("localhost", harness::ORIGIN);
+        let up = bob.sign_up_invited(&mut bob_pk, "bob", Some(&token)).await;
+        if up.is_ok() {
+            joined = bob.sole_org().await.is_ok_and(|o| o == org);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(
+        joined,
+        "bob joined with the invite the new leader's backup holds"
+    );
+    let subject = calimero_node::backup::tenant_subject(&org);
+    assert!(!report.backed_up.contains(&subject), "{report:?}");
+    assert!(report.skipped.contains(&subject), "{report:?}");
+}

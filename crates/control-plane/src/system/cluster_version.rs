@@ -91,6 +91,10 @@ pub enum Feature {
     /// events sit in the app's event ring instead of a copy of them, and a replay reads them
     /// back from the ring. An older node would keep the copy, so the replicas' rows differ.
     RingReplayEvents,
+    /// An organization's tenant group is backed up by the node that leads it; below it the system
+    /// group's leader backs up every one it holds. Nothing is refused for it: it keeps an old and
+    /// a new node from both backing a group up, or neither.
+    TenantLeaderBackups,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -115,6 +119,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::DeploymentSignUp,
     Feature::UnitJoin,
     Feature::RingReplayEvents,
+    Feature::TenantLeaderBackups,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -145,6 +150,7 @@ impl Feature {
             Self::DeploymentSignUp => "deploymentSignUp",
             Self::UnitJoin => "unitJoin",
             Self::RingReplayEvents => "ringReplayEvents",
+            Self::TenantLeaderBackups => "tenantLeaderBackups",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -174,6 +180,8 @@ impl Feature {
             Self::UnitJoin => "1.0.2",
             // Above 1.0.2, which rc.47 already advertises.
             Self::RingReplayEvents => "1.0.3",
+            // Above 1.0.3, which builds between releases already advertise.
+            Self::TenantLeaderBackups => "1.0.4",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }

@@ -884,11 +884,7 @@ pub(crate) fn check_newest(
             let at = dir.join(subject);
             let files = [stamp(at.join(&c.name)), stamp(manifest_path(&at, &c.name))];
             let opens = last.is_some_and(|l| l.opened.as_ref() == Some(&files))
-                || find(dir, cluster_key, subject, &c.name).is_ok_and(|f| {
-                    let id = &f.snapshot_id;
-                    calimero_log::read_snapshot_file(cluster_key, group, id, &f.path, |_, _| Ok(()))
-                        .is_ok()
-                });
+                || opens_whole(&at, cluster_key, subject, &c.name).unwrap_or(false);
             opened = opens.then_some(files);
             let wrong = if !opens {
                 Some(reason::UNREADABLE)
@@ -912,6 +908,41 @@ pub(crate) fn check_newest(
         found,
         opened,
         seen,
+    }
+}
+
+/// Whether backup `name` in `app_dir` is the file its manifest names and every frame of it opens,
+/// read once from the disk.
+fn opens_whole(
+    app_dir: &Path,
+    cluster_key: &[u8; 32],
+    app_id: &str,
+    name: &str,
+) -> eyre::Result<bool> {
+    let Some(m) = read_manifest(app_dir, cluster_key, app_id, name)? else {
+        return Ok(false);
+    };
+    let mut file = Hashed {
+        file: std::fs::File::open(app_dir.join(name))?,
+        read: ring::digest::Context::new(&ring::digest::SHA256),
+    };
+    calimero_log::read_snapshot(cluster_key, m.group, &m.snapshot_id, &mut file, |_, _| {
+        Ok(())
+    })?;
+    Ok(hex::encode(file.read.finish()) == m.sha256)
+}
+
+/// A file, and the digest of what was read of it.
+struct Hashed {
+    file: std::fs::File,
+    read: ring::digest::Context,
+}
+
+impl Read for Hashed {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.file.read(buf)?;
+        self.read.update(&buf[..n]);
+        Ok(n)
     }
 }
 
@@ -1365,6 +1396,9 @@ mod tests {
         let mut m = open_manifest(&key, "app", &name, &sealed).unwrap();
         m.sha256 = file_sha256(&file).unwrap();
         std::fs::write(&manifest_file, seal_manifest(&key, &name, &m).unwrap()).unwrap();
+        assert_eq!(check(None).found, expect(Some(9), Some("unreadable")));
+        // Nor do frames that open make good a file that is not the one it names.
+        put(&bytes, later);
         assert_eq!(check(None).found, expect(Some(9), Some("unreadable")));
 
         // Whole again, but with no manifest.
