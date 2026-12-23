@@ -90,16 +90,17 @@ and calls. Appends of 64 KiB or less share a room of their own,
 `MAX_OPEN_SMALL_APPEND_BYTES`, 2 MiB, so a small write does not wait behind
 large ones. A further append waits its turn, first come, first served, and its
 time starts when it is sent. After timeouts an append takes up to 16 times its
-size of that room, so that fewer share a slow link. One that takes 4 KiB or less
-never waits.
+size of that room, one of 64 KiB or less up to 4 times, so that fewer share a
+slow link. One that takes 4 KiB or less never waits.
 
 So a group that needs the returning node for its majority commits a write over
 64 KiB only after the large appends ahead of it, up to 4 MiB for each group. With
 100 such groups on a 1 Gbit/s link that is about 4.5 s, and the leaders hold the
 waiting appends in memory, about 400 MiB. A smaller write waits only behind small
-appends: about 4 s at worst when 1,000 groups return at once after a long
-silence. An append whose leader has stepped down keeps its place until its turn,
-and the follower then refuses it.
+appends. When 1,000 groups with 60 KB each return at once after a long silence,
+that is by calculation about 4 s at worst with a round trip of 1 ms, and about
+7 s with one of 50 ms. An append whose leader has stepped down keeps its place
+until its turn, and the follower then refuses it.
 
 ## A log entry's life
 

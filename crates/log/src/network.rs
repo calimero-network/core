@@ -180,7 +180,8 @@ const SMALL_APPEND_BYTES: usize = 64 * 1024; // entries up to this stay together
 pub const MAX_OPEN_APPEND_BYTES: usize = 8 * 1024 * 1024;
 /// The same for appends of 64 KiB or less, so that a small write does not wait behind large ones.
 pub const MAX_OPEN_SMALL_APPEND_BYTES: usize = 2 * 1024 * 1024;
-const FREE_APPEND_BYTES: usize = 4 * 1024; // an append up to this waits for no other group's
+const FREE_APPEND_BYTES: usize = 4 * 1024; // an append that takes this or less never waits
+const MAX_SMALL_ROOM_DOUBLINGS: u32 = 2; // eight of 64 KiB stay open to a peer back from a long silence
 
 type Waiter = oneshot::Sender<Result<RpcResponse, String>>;
 /// By peer, and whether it is the room of the small appends.
@@ -311,16 +312,16 @@ impl Batcher {
         bytes: usize,
         steps: u32,
     ) -> Result<Option<OwnedSemaphorePermit>, RPCError<TypeConfig>> {
-        let takes = bytes << steps.min(MAX_APPEND_DOUBLINGS);
+        let small = bytes <= SMALL_APPEND_BYTES;
+        let (most, doublings) = if small {
+            (MAX_OPEN_SMALL_APPEND_BYTES, MAX_SMALL_ROOM_DOUBLINGS)
+        } else {
+            (MAX_OPEN_APPEND_BYTES, MAX_APPEND_DOUBLINGS)
+        };
+        let takes = bytes << steps.min(doublings);
         if takes <= FREE_APPEND_BYTES {
             return Ok(None);
         }
-        let small = bytes <= SMALL_APPEND_BYTES;
-        let most = if small {
-            MAX_OPEN_SMALL_APPEND_BYTES
-        } else {
-            MAX_OPEN_APPEND_BYTES
-        };
         let room = {
             let mut room = self.room.lock().unwrap_or_else(PoisonError::into_inner);
             let Some(peers) = room.as_mut() else {
@@ -1132,8 +1133,16 @@ mod append_room {
         let large = Some(MAX_OPEN_APPEND_BYTES);
         assert_eq!(
             taken,
-            [None, Some(6_000), Some(960_000), Some(400_000), large]
+            [None, Some(6_000), Some(240_000), Some(400_000), large]
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_small_append_keeps_to_its_own_room_after_timeouts() {
+        let batcher = Batcher::new(Arc::new(Arc::<Slow>::default()), Arc::default());
+        let _all = batcher.turn(2, MAX_OPEN_APPEND_BYTES, 0).await.unwrap();
+        let small = tokio::time::timeout(HELD, batcher.turn(2, 60_000, 9)).await;
+        assert!(small.expect("waits behind large ones").unwrap().is_some());
     }
 
     #[tokio::test(start_paused = true)]

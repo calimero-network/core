@@ -417,8 +417,13 @@ async fn a_group_commits_small_writes_while_others_catch_a_needed_node_up() {
         assert!(sent.await.is_ok(), "after {written} writes");
     }
     let meanwhile = of_others() - before;
-    println!("{meanwhile} appends of others answered meanwhile, {before} before");
+    let left = |(groups, last): &&(Replicas, u64)| groups[&3].applied() < *last;
+    let left = behind.iter().filter(left).count();
+    println!(
+        "{meanwhile} appends of others answered meanwhile, {before} before, {left} groups left"
+    );
     assert!(meanwhile <= 4, "{meanwhile}");
+    assert!(left > 0, "no other group was still behind");
 }
 
 #[tokio::test(flavor = "multi_thread")]

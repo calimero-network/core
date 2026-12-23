@@ -329,8 +329,8 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   turn in order (`Batcher::turn`), outside its time limit and until `Engine::shutdown` at
   most, and one that takes 4 KiB or less never waits. Appends of 64 KiB or less have
   `MAX_OPEN_SMALL_APPEND_BYTES` (2 MiB) of their own, so a small write does not wait behind
-  large ones. After timeouts an append takes up to 16 times its size of that room, so that
-  fewer share a slow link. Tests: `tests/large_appends.rs`,
+  large ones. After timeouts an append takes up to 16 times its size of that room, one of
+  64 KiB or less up to 4 times, so that fewer share a slow link. Tests: `tests/large_appends.rs`,
   `network::append_time`, `network::append_room`, `store::append_size`.
 - Heartbeats travel batched per peer, always (`network::Batcher`): openraft's own
   heartbeat timer is off in every group (`enable_heartbeat: false`), and one engine
