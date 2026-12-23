@@ -861,20 +861,21 @@ async fn a_cluster_founded_again_keeps_invites_and_ends_a_reused_session() {
 
     let new = found_again(&name, store.path()).await;
     // The invite comes back with the tenant group, and is redeemed.
-    let mut redeemed = None;
-    for _ in 0..100 {
-        let bob = new.client(1);
-        let mut bob_pk =
-            calimero_identity::testing::SoftAuthenticator::new("localhost", harness::ORIGIN);
-        match bob.sign_up_invited(&mut bob_pk, "bob", Some(&token)).await {
-            Ok(_) => {
-                redeemed = Some(bob);
-                break;
-            }
-            Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
-        }
-    }
-    let bob = redeemed.expect("bob signs up with the invite made before the backup");
+    let (cluster, token) = (&new, &token);
+    let bob = harness::poll::eventually(
+        harness::poll::EVENTUALLY,
+        "bob signs up with the invite made before the backup",
+        || async move {
+            let bob = cluster.client(1);
+            let mut bob_pk =
+                calimero_identity::testing::SoftAuthenticator::new("localhost", harness::ORIGIN);
+            bob.sign_up_invited(&mut bob_pk, "bob", Some(token))
+                .await
+                .map(|_| bob)
+                .map_err(|e| e.to_string())
+        },
+    )
+    .await;
     assert!(
         bob.sole_org().await.is_ok_and(|o| o == org),
         "bob joined Acme"
