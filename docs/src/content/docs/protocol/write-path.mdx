@@ -359,6 +359,9 @@ The next call builds on a copy of the app's machine (`AppMachine::fork`: its sto
 persistent maps, so the copy shares them until written) with the calls in flight applied to it ahead of
 the log, over the group's rows (`GroupState` with an overlay of the rows those calls wrote, dropped as
 the group applies them).
+The leader applies its own call to that copy from the entry it just built, not by decoding the
+entry's bytes again (`component::remember_built`); the group's own apply, on the leader as on every
+replica, decodes the bytes the log holds.
 So a call's run overlaps the commits before it, and their entries reach the followers and the disk
 together.
 
