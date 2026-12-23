@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use calimero_client::types::{AppUpgradeRequest, JointAccount, JointApprovals};
+use calimero_client::types::{AppUpgradeRequest, JointApprovals};
 use calimero_client::{Joint, JointExport, Passkey};
 use clap::{Args, Subcommand};
 use serde::Serialize;
@@ -49,11 +49,12 @@ pub enum JointCmd {
         #[command(flatten)]
         with: ApproveWith,
     },
-    /// Approve a waiting action (`list` shows its `id`; the only one when left out). The member
-    /// who proposed it then sends their command again to carry it out.
+    /// Approve a waiting action, by the `id` `list` shows beside what it does. The member who
+    /// proposed it then sends their command again to carry it out.
     Approve {
         account: String,
-        action: Option<String>,
+        #[arg(allow_hyphen_values = true)]
+        action: String,
         #[command(flatten)]
         with: ApproveWith,
     },
@@ -141,8 +142,6 @@ pub async fn run(cmd: JointCmd, env: &Env) -> eyre::Result<Value> {
             action,
             with,
         } => {
-            let listed = auth.joint_list().await?.items;
-            let action = waiting_action(&listed, &account, action.as_deref())?;
             let mut pk = with.load()?;
             let done = auth.joint_approve(&account, &action, pk.get()).await;
             pk.save()?;
@@ -206,33 +205,6 @@ pub async fn run(cmd: JointCmd, env: &Env) -> eyre::Result<Value> {
     }
 }
 
-/// The id of `account`'s waiting action `named`, or of its only one.
-fn waiting_action(
-    listed: &[JointAccount],
-    account: &str,
-    named: Option<&str>,
-) -> eyre::Result<String> {
-    if let Some(id) = named {
-        return Ok(id.to_owned());
-    }
-    let found = listed
-        .iter()
-        .find(|a| a.account_id == account)
-        .ok_or_else(|| eyre::eyre!("you are no member of joint account {account}"))?;
-    match found.actions.as_slice() {
-        [only] => Ok(only.id.clone()),
-        [] => eyre::bail!("no action waits on {account}"),
-        many => eyre::bail!(
-            "{} actions wait on {account}; name one: {}",
-            many.len(),
-            many.iter()
-                .map(|a| a.id.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-    }
-}
-
 async fn whole(
     env: &Env,
     app: &str,
@@ -272,5 +244,28 @@ async fn file(
     match waiting {
         Some(w) => Ok(w),
         None => Ok(json!({ "id": id, "size": done?.size, "path": out.display().to_string() })),
+    }
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    reason = "a test panics on a failed step, which is its failure"
+)]
+mod tests {
+    use clap::Parser as _;
+
+    #[derive(clap::Parser)]
+    struct Cli {
+        #[command(subcommand)]
+        cmd: super::JointCmd,
+    }
+
+    #[test]
+    fn an_approval_names_its_action() {
+        let parse = |words: &[&str]| Cli::try_parse_from([&["joint", "approve"], words].concat());
+        assert!(parse(&["acc"]).is_err(), "whichever one waits by then");
+        let named = parse(&["acc", "-id", "--dev-passkey", "f"]).unwrap().cmd;
+        assert!(matches!(named, super::JointCmd::Approve { action, .. } if action == "-id"));
     }
 }
