@@ -1845,8 +1845,7 @@ async fn a_fault_that_outlasts_a_restart_backs_off_and_shows_in_the_status() {
 
 /// With a size-aware cadence (`Config::snapshot_scale_bytes`), openraft's own
 /// snapshot policy is `Never`: a snapshot can appear only because the engine's
-/// supervisor drove it. Past the base cadence a single-node group's snapshot
-/// lands, proving the engine-driven path works end to end.
+/// supervisor drove it, once a single-node group's log outgrew its budget.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_engine_drives_snapshots_when_the_cadence_is_size_aware() {
     let net = Arc::new(Net::default());
@@ -1886,12 +1885,12 @@ async fn the_engine_drives_snapshots_when_the_cadence_is_size_aware() {
     }
     assert!(group.status().is_leader, "the sole voter leads");
 
-    // The base cadence is snapshot_every = 20; with no snapshot yet the state
-    // counts as small, so the first build is due once 20 entries have applied.
-    for i in 0..30u64 {
+    let value = "v".repeat(200);
+    for i in 0..40u64 {
+        let command = format!("k={i}{value}").into_bytes();
         group
             .propose(
-                move |_, _| Proposal::Append(format!("k{i}=v{i}").into_bytes()),
+                move |_, _| Proposal::Append(command.clone()),
                 calimero_log::testing::soon(),
             )
             .await
@@ -1909,7 +1908,7 @@ async fn the_engine_drives_snapshots_when_the_cadence_is_size_aware() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     let at = snapped.expect("the engine drove a snapshot under the Never policy");
-    assert!(at >= 20, "the snapshot covers the applied entries: {at}");
+    assert!(at > 0, "the snapshot covers applied entries: {at}");
 
     engine.shutdown().await;
 }

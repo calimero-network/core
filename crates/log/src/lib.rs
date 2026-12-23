@@ -2062,15 +2062,14 @@ impl<M: Machine> RpcTarget for Group<M> {
 
     fn snapshot_if_due(&self, every: u64, scale: u64) -> BoxFuture<()> {
         let status = self.status();
-        // A follower takes one when its log's size asks for it ([`Self::cut_log`]).
+        // The log's size asks for one when it has to be cut ([`Self::cut_log`]).
         let by_size = || {
             let db = &self.reopen.db;
             let known = |size: eyre::Result<Option<u64>>| size.is_ok_and(|s| s.is_some());
             known(db.log_bytes(self.id)) && known(db.state_bytes(self.id))
         };
-        let follows = self.state.flags.led_elsewhere.load(Ordering::Acquire);
         // A stopped core would answer an error.
-        if status.stopped.is_some() || (follows && by_size()) {
+        if status.stopped.is_some() || by_size() {
             return Box::pin(std::future::ready(()));
         }
         // No snapshot yet: both 0, so the first build lands at the base cadence, as

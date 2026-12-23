@@ -868,11 +868,11 @@ async fn a_group_whose_count_never_ends_still_cuts_its_log() {
     engine.shutdown().await;
 }
 
-/// A follower snapshots when its log's size asks for it, and by its entries while that is
+/// A replica snapshots when its log's size asks for it, and by its entries while that is
 /// being counted: no log grows without a bound.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_follower_snapshots_by_its_entries_only_while_a_size_is_counted() {
-    for counting in [true, false] {
+async fn a_replica_snapshots_by_its_entries_only_while_a_size_is_counted() {
+    for (counting, follows) in [(true, true), (true, false), (false, true), (false, false)] {
         let dir = tempfile::tempdir().unwrap();
         older_store(dir.path()).await;
         let held = counting.then(|| HeldCount::at(dir.path()));
@@ -887,7 +887,7 @@ async fn a_follower_snapshots_by_its_entries_only_while_a_size_is_counted() {
             .state
             .flags
             .led_elsewhere
-            .store(true, Ordering::Release);
+            .store(follows, Ordering::Release);
         crate::RpcTarget::snapshot_if_due(&*group, 1, u64::MAX).await;
         if counting {
             until("the snapshot", || snapshot().is_some()).await;
@@ -966,6 +966,8 @@ async fn an_unreadable_snapshot_record_makes_no_snapshot_due() {
     propose(&group, "a=one").await;
     crate::testing::hold_build(dir.path(), GROUP, crate::testing::BuildPoint::Read);
     let building = || crate::testing::build_waiting(dir.path(), GROUP);
+    // With both sizes known the log asks for snapshots, not the cadence.
+    forget_sizes(&engine.db);
     engine.db.put_meta(GROUP, "snapshot", &"none").unwrap();
     crate::RpcTarget::snapshot_if_due(&*group, 1, 1).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -1010,6 +1012,8 @@ async fn a_seal_for_a_follower_does_not_put_off_the_next_snapshot() {
     let sealed = engine.snapshot_file(GROUP).unwrap().unwrap().0;
     assert_eq!(sealed, group.applied());
 
+    // With both sizes known the log asks for snapshots, not the cadence.
+    forget_sizes(&engine.db);
     crate::RpcTarget::snapshot_if_due(&*group, 100, u64::MAX).await;
     until("openraft knows a snapshot as new", || {
         let known = group.raft().metrics().borrow_watched().snapshot;
