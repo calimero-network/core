@@ -170,18 +170,22 @@ impl Node {
     }
 }
 
-/// Writes the app of the recovery file `opened` into the new group `g`; how many rows.
+/// Writes the app of the recovery file `opened` into the new group `g`; how many rows. `budget`:
+/// [`Node::seeded_event_budget`].
 pub(crate) fn fill_from_file(
     g: &Group<AppMachine>,
     opened: &crate::recovery_disk::Opened,
     key: &[u8; 32],
+    budget: Option<u64>,
 ) -> eyre::Result<u64> {
     g.replace_state_rows(|stage| {
         let _meta = opened.app(key, |row| match row {
-            PortableRow::Plain { key, value } => match crate::app::restored_row(&key, value)? {
-                Some(value) => stage(PortableRow::Plain { key, value }),
-                None => Ok(()),
-            },
+            PortableRow::Plain { key, value } => {
+                match crate::app::restored_row(&key, value, budget)? {
+                    Some(value) => stage(PortableRow::Plain { key, value }),
+                    None => Ok(()),
+                }
+            }
             hidden @ PortableRow::Hidden { .. } => stage(hidden),
         })?;
         Ok(())
@@ -640,12 +644,13 @@ impl Node {
             merod: found.manifest.as_ref().map(|m| m.merod.clone()),
             release: found.manifest.as_ref().map(|m| m.release.clone()),
         };
+        let budget = self.seeded_event_budget();
         self.seed_with(app_id, group, found.index, backup, |g| {
             g.replace_state(
                 found.group,
                 &found.snapshot_id,
                 &found.path,
-                crate::app::restored_row,
+                |key, value| crate::app::restored_row(key, value, budget),
             )
         })
         .await

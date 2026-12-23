@@ -39,7 +39,7 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
-import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.dropWhile
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -1195,7 +1195,7 @@ class CalimeroClient(
         after: String,
     ): Flow<CloudEvent> {
         val last = requireNotNull(EventPosition.parse(after)) { "not an event id (<index>:<seq>): $after" }
-        return events(app, last.index).filter { e -> e.position?.let { it.index != last.index || it > last } ?: true }
+        return events(app, last.index).dropWhile { e -> e.position?.let { it.index == last.index && it <= last } ?: false }
     }
 
     /** A server-sent event stream on [path], sealed like every other answer. Cancelling the collector closes it. */

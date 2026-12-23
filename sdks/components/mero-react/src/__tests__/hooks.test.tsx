@@ -365,7 +365,7 @@ describe('useSubscription', () => {
     }
   });
 
-  it('delivers what a restored app does next, whose entries count from low indexes again', async () => {
+  it('delivers what a restored app does next, at the index of the last event too', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       let round = 0;
@@ -376,7 +376,8 @@ describe('useSubscription', () => {
             yield { id: '50:0', kind: 'Before', data: 1 };
             return; // the restore closed the stream
           }
-          yield { id: '4:0', kind: 'After', data: 2 };
+          yield { id: '', kind: 'events-reset', data: {} };
+          yield { id: '50:0', kind: 'After', data: 2 };
           await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve()));
         }),
       });
@@ -388,7 +389,7 @@ describe('useSubscription', () => {
       await act(async () => {
         await vi.advanceTimersByTimeAsync(1100);
       });
-      await waitFor(() => expect(kinds).toEqual(['Before', 'After']));
+      await waitFor(() => expect(kinds).toEqual(['Before', 'events-reset', 'After']));
       unmount();
     } finally {
       vi.useRealTimers();

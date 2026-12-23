@@ -21,9 +21,10 @@ use calimero_client::types::ViewsRequestConsistency;
 use calimero_client::{Client, Policy};
 use calimero_node::recovery_disk::{self as disk, Kind};
 use calimero_node::system::{Authority, BackupHolder};
+use futures_util::StreamExt;
 use serde_json::{json, Value};
 
-use crate::common::ExportFile;
+use crate::common::{egress, ExportFile};
 use crate::harness;
 
 use harness::{home_org, kv_wasm, operator_sign, signed_up, typed, wire, Cluster};
@@ -381,6 +382,7 @@ async fn an_accounts_apps_come_back_with_its_own_key_on_a_new_cluster() {
         }
     })
     .await;
+    egress::activate(&new).await;
     let at = disk::holder_dir(disk_copy.path(), &holder);
     let code: Vec<Value> = disk::files_of(&at, "code-")
         .unwrap()
@@ -427,7 +429,12 @@ async fn an_accounts_apps_come_back_with_its_own_key_on_a_new_cluster() {
     );
     let got = get(&cl, &kv, "a").await.unwrap();
     assert_eq!(got, json!("1"));
+    // The events of before stay behind, and a stream from the first entry missed none.
+    let mut events = Box::pin(cl.events(&kv, 1).await.unwrap());
     put(&cl, &kv, "after", "1").await;
+    let first = tokio::time::timeout(Duration::from_secs(20), events.next()).await;
+    let (_id, kind, data) = first.unwrap().unwrap();
+    assert_eq!((kind.as_str(), &data["key"]), ("Inserted", &json!("after")));
     // The organization's files keep going to the key they were sealed to.
     let key = cl.orgs().backup_key(&mine).await.map(wire).unwrap();
     assert_eq!(key["key"]["publicKey"], hex::encode(public));

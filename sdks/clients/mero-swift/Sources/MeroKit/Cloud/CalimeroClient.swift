@@ -954,10 +954,12 @@ public actor CalimeroClient {
         return AsyncThrowingStream { continuation in
             let task = Task {
                 do {
+                    var skipping = true
                     for try await event in replay {
-                        if let at = CloudEvent.position(event.id), at.index == last.index, at.seq <= last.seq {
+                        if skipping, let at = CloudEvent.position(event.id), at.index == last.index, at.seq <= last.seq {
                             continue
                         }
+                        skipping = false
                         continuation.yield(event)
                     }
                     continuation.finish()

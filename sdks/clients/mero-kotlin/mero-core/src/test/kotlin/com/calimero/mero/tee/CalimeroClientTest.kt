@@ -443,6 +443,7 @@ class CalimeroClientTest {
             }
             assertEquals(listOf("4:1", "5:0"), after("4:0", 2))
             assertEquals(listOf("4:0", "4:1", "5:0"), after("50:0", 3))
+            assertEquals(listOf("4:0", "4:1", "5:0"), after("5:0", 3))
         }
 
     @Test
