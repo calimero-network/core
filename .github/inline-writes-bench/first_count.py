@@ -6,21 +6,30 @@ again on that data, each time after a start on BASE, whose writes make the next 
 FIRST, the other, the other, FIRST. After each start one caller writes and one reads, back to back,
 for a minute at least and until every node has logged that it counted the app's state.
 
-The rule, written before the first run. What a count adds to a figure is its value while counting
-less BASE's, as medians of the starts of one machine. The rests clearly help if they take at least
-a third off what is added to the write p50, and to the write p99, each on two of three machines.
-More errors than on BASE are a fault. How long a count takes is reported, not judged.
+The second version: the first took its figures from the start of the process on, startup and all.
+A call counts only if it began while the leader's own count was open, by the lines the node logs at
+the start and the end of it, and callers start once there is a leader. BASE's calls are those of its
+first minute. Nodes take no snapshots (`--snapshot-every`), as a build settles a size
+too. PLAIN and REST are one commit, but for the rests and the block cache.
+
+The rule, written before the first run of this version. What a count adds to a figure is its value
+while counting less BASE's, as medians of the starts of one machine. The rests clearly help if they
+take at least a third off what is added to the write p50, and to the write p99, each on two of three
+machines. A start whose window has fewer than 200 writes is left out of the p99 and said so.
+More errors than on BASE are a fault. How long a count takes and how much of it is rest is reported.
 """
 
 import json
 import os
 import random
+import re
 import statistics
 import sys
 import tarfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -30,7 +39,8 @@ from rollout import Fleet, wait  # noqa: E402
 
 WORDS = (HERE / "english.txt").read_text().split()
 VALUE = 12 * 1024  # within an event's 16 KiB
-COUNTED = "state's size was counted"
+OPENED, COUNTED = "counting the state's size", "state's rows were counted"
+NO_SNAPSHOTS = "1000000000"
 GIVE_UP_S = int(os.environ.get("GIVE_UP_S", "1500"))
 LEAST_S = min(60, GIVE_UP_S)
 
@@ -42,6 +52,11 @@ def text(rng):
         out.append(w)
         size += len(w) + 1
     return " ".join(out)
+
+
+class Nodes(Fleet):
+    def args(self, i):
+        return super().args(i) + ["--snapshot-every", NO_SNAPSHOTS]
 
 
 def pct(times, p):
@@ -56,7 +71,7 @@ def main():
     with tarfile.open(mpk) as tar:
         name = next(n for n in tar.getnames() if n.endswith(".wasm"))
         (wd / "kv.wasm").write_bytes(tar.extractfile(name).read())
-    fleet = Fleet(wd, base_port=7870, cluster="first-count", binary=base, meroctl=meroctl, release="2.3.1000")
+    fleet = Nodes(wd, base_port=7870, cluster="first-count", binary=base, meroctl=meroctl, release="2.3.1000")
     report = {"gb": float(gb), "starts": []}
     try:
         fleet.start()
@@ -107,7 +122,7 @@ def main():
                             owner.call(app, "set", {"key": "beside", "value": str(n)}, node=leader)
                         else:
                             owner.view(app, "get", {"key": f"k{n % keys:08}"}, node=leader)
-                        took[kind].append(time.time() - t)
+                        took[kind].append((t, time.time() - t))
                     except Exception:  # noqa: BLE001 -- counted
                         errors[kind] += 1
 
@@ -116,23 +131,37 @@ def main():
                 t.start()
             group = fleet.app_status(leader, app)["group"]
 
-            def counted(i):
+            def lines(i, what):
                 with open(wd / f"node{i}.log", errors="replace") as f:
                     f.seek(sizes[i])
-                    return [ln for ln in f if COUNTED in ln and str(group) in ln]
+                    return [ln for ln in (re.sub(r"\x1b\[[0-9;]*m", "", ln) for ln in f) if what in ln and f"group={group} " in ln.replace("\n", " ")]
 
-            done, counting = {}, None
+            def counted(i):
+                return lines(i, COUNTED)
+
+            def at(ln):
+                return datetime.fromisoformat(ln.split()[0].replace("Z", "+00:00")).timestamp()
+
+            done = {}
             while time.time() - started < (GIVE_UP_S if side != "base" and len(done) < 3 else LEAST_S):
                 for i in fleet.ids:
                     if i not in done and counted(i):
                         done[i] = round(time.time() - started, 1)
-                if counting is None and len(done) == 3:
-                    counting = {k: list(v) for k, v in took.items()}
                 time.sleep(0.25)
             stop.set()
             for t in threads:
                 t.join()
-            report["starts"].append({"side": side,
+            windows = {i: (at(lines(i, OPENED)[0]), at(counted(i)[0])) for i in fleet.ids if side != "base" and counted(i)}
+            assert side == "base" or len(windows) == 3, (side, windows)
+            counting = None
+            if side != "base":
+                lo, hi = windows[leader]
+                counting = {k: [d for t, d in v if lo <= t < hi] for k, v in took.items()}
+            raw = {k: [(round(t - started, 3), round(d, 5)) for t, d in v] for k, v in took.items()}
+            took = {k: [d for _, d in v] for k, v in took.items()}
+            report["starts"].append({"side": side, "raw": raw,
+                "count": {i: {"openedAfter": round(a - started, 1), "took": round(b - a, 1),
+                              "rested": float(re.search(r"resting_seconds=([\d.e-]+)", counted(i)[0])[1])} for i, (a, b) in windows.items()},
                 "secondsToALeader": round(serving, 1),
                 "secondsUntilCounted": done,
                 "calls": {k: {"n": len(v), "p50Ms": pct(v, 0.5), "p99Ms": pct(v, 0.99),
@@ -143,16 +172,17 @@ def main():
     finally:
         fleet.stop()
     Path(out).write_text(json.dumps(report, indent=1))
-    print(f"{first} first\n\n| start on | counted after s | write p50, p99 ms | read p50, p99 ms | errors |\n|---|---|---|---|---|")
+    print(f"{first} first\n\n| start on | leader after s | each count: s, of it rest | writes in the window | write p50, p99 ms | read p50, p99 ms | errors |\n|---|---|---|---|---|---|---|")
     seen = {}
     for s in report["starts"]:
         c = s["whileCounting"] or s["calls"]
         for kind in c:
             for p in ("p50Ms", "p99Ms"):
-                if c[kind][p] is not None:  # it had counted before the first call
+                if c[kind][p] is not None and (p == "p50Ms" or c[kind]["n"] >= 200):
                     seen.setdefault((s["side"], kind, p), []).append(c[kind][p])
         cells = [f"{c[k]['p50Ms']}, {c[k]['p99Ms']}" for k in ("write", "read")]
-        print(f"| {s['side']} | {list(s['secondsUntilCounted'].values())} | {' | '.join(cells)} | {sum(v['errors'] for v in s['calls'].values())} |")
+        counts = ", ".join(f"{x['took']} ({x['rested']:.1f})" for x in s["count"].values())
+        print(f"| {s['side']} | {s['secondsToALeader']} | {counts} | {c['write']['n']} | {' | '.join(cells)} | {sum(v['errors'] for v in s['calls'].values())} |")
     print("\n| figure | base | added, plain | added, with rests | taken off |\n|---|---|---|---|---|")
     for kind in ("write", "read"):
         for p in ("p50Ms", "p99Ms"):
