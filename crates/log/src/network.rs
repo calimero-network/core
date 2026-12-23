@@ -128,7 +128,7 @@ pub trait Transport: Send + Sync + 'static {
 
     /// Send several groups' heartbeats to node `target` as one message
     /// ([`Batcher`]); the answers come back in order, one per item. `Err`
-    /// means the target does not take batches, or answered this one wrongly:
+    /// means the target does not take batches, or answered another number of items:
     /// the batcher then sends each item on its own. A batch refused, or that
     /// did not arrive, is an `Err` for each item instead. By default each goes on its own already.
     fn send_batch(

@@ -7807,7 +7807,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`. */
+            /** @description `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (all but a ceremony with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -8322,7 +8322,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`. */
+            /** @description `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (all but a ceremony with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -9090,7 +9090,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`. */
+            /** @description `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (all but a ceremony with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -9217,7 +9217,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`); `TOO_MANY_EXPORTS`. `details` of `RATE_LIMITED`: a `RetryAfter`. */
+            /** @description `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (all but a ceremony with `Retry-After` and its `details`); `TOO_MANY_EXPORTS`. `details` of `RATE_LIMITED`: a `RetryAfter`. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -9373,7 +9373,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`); `TOO_MANY_EXPORTS`. `details` of `RATE_LIMITED`: a `RetryAfter`. */
+            /** @description `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (all but a ceremony with `Retry-After` and its `details`); `TOO_MANY_EXPORTS`. `details` of `RATE_LIMITED`: a `RetryAfter`. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -9519,7 +9519,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `QUOTA_EXCEEDED`; `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`. */
+            /** @description `QUOTA_EXCEEDED`; `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (all but a ceremony with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -10479,7 +10479,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `QUOTA_EXCEEDED`; `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`); `TOO_MANY_BODIES`; `TOO_MANY_UNUSED_BODIES`. `details` of `RATE_LIMITED`: a `RetryAfter`, `TOO_MANY_BODIES`: a `RetryAfter`. */
+            /** @description `QUOTA_EXCEEDED`; `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (all but a ceremony with `Retry-After` and its `details`); `TOO_MANY_BODIES`; `TOO_MANY_UNUSED_BODIES`. `details` of `RATE_LIMITED`: a `RetryAfter`, `TOO_MANY_BODIES`: a `RetryAfter`. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -13085,7 +13085,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`. */
+            /** @description `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (all but a ceremony with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -14550,7 +14550,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`. */
+            /** @description `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (all but a ceremony with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -14714,7 +14714,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `QUOTA_EXCEEDED`; `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`. */
+            /** @description `QUOTA_EXCEEDED`; `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (all but a ceremony with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -14826,7 +14826,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `QUOTA_EXCEEDED`; `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`. */
+            /** @description `QUOTA_EXCEEDED`; `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (all but a ceremony with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -15401,7 +15401,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`. */
+            /** @description `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (all but a ceremony with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`. */
             429: {
                 headers: {
                     [name: string]: unknown;

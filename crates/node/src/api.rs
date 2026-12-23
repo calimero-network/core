@@ -3646,7 +3646,7 @@ async fn admit(
     };
     let Ok(_permit) = Arc::clone(limit).try_acquire_owned() else {
         crate::metrics::request_shed();
-        return ApiError::unavailable(
+        return ApiError::unavailable_now(
             "this node is serving as many requests as it takes; retry shortly",
         )
         .into_response();

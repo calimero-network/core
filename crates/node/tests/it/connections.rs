@@ -46,21 +46,18 @@ async fn clients(at: &str, n: usize) -> Vec<TcpStream> {
     held
 }
 
-/// Whether a newcomer is soon served, or refused, as `wanted` says.
-async fn healthy(at: &str, wanted: bool) -> bool {
+/// Whether a newcomer is served.
+async fn healthy(at: &str) -> bool {
+    let answer = answered(&mut sent(at, HEALTH).await).await;
+    answer.starts_with("HTTP/1.1 200")
+}
+
+async fn soon_healthy(at: &str) {
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while std::time::Instant::now() < deadline {
-        let answer = answered(&mut sent(at, HEALTH).await).await;
-        if answer.starts_with(if wanted {
-            "HTTP/1.1 200"
-        } else {
-            "HTTP/1.1 503"
-        }) {
-            return true;
-        }
+    while !healthy(at).await {
+        assert!(std::time::Instant::now() < deadline, "no place came free");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    false
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -90,18 +87,52 @@ async fn only_a_peer_or_the_operator_keeps_a_reserved_connection() {
         ("authorization: Bearer another".to_owned(), false),
     ] {
         // Its body never ends, so the request holds the connection.
-        let mut held = sent(
-            &at,
-            &format!(
-                "POST /internal/raft HTTP/1.1\r\nhost: n\r\ncontent-type: application/json\r\n\
-                 {header}\r\ncontent-length: 99\r\n\r\npart"
-            ),
-        )
-        .await;
-        assert!(healthy(&at, !kept).await, "{header}: a newcomer's place");
+        let request = format!(
+            "POST /internal/raft HTTP/1.1\r\nhost: n\r\ncontent-type: application/json\r\n\
+             {header}\r\ncontent-length: 99\r\n\r\npart"
+        );
+        let mut held = sent(&at, &request).await;
+        if kept {
+            // A newcomer that comes before the proof is judged takes the place: ask again then.
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while healthy(&at).await {
+                assert!(std::time::Instant::now() < deadline, "{header}: not kept");
+                held = sent(&at, &request).await;
+            }
+        } else {
+            assert!(healthy(&at).await, "{header}: a newcomer's place");
+            assert_eq!(answered(&mut held).await, "", "{header}: its place is gone");
+        }
         drop(held.shutdown().await);
         drop(held);
-        assert!(healthy(&at, true).await, "{header}: its place again");
+        soon_healthy(&at).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_serving_all_the_requests_it_takes_says_when_to_ask_again() {
+    let c = Cluster::start_with(1, |cfg| {
+        cfg.sealed_required = false;
+        cfg.max_inflight_requests = 1;
+    })
+    .await;
+    let at = address(&c, 0);
+    // Its body never ends, so it is being served from its head on.
+    let _served = sent(
+        &at,
+        "POST /auth/passkey/register/begin HTTP/1.1\r\nhost: n\r\ncontent-type: application/json\r\n\
+         content-length: 99\r\n\r\npart",
+    )
+    .await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let ask = "GET /auth/me HTTP/1.1\r\nhost: n\r\n\r\n";
+        let refused = answered(&mut sent(&at, ask).await).await;
+        if refused.starts_with("HTTP/1.1 503") {
+            assert!(refused.contains("retry-after: 1\r\n"), "{refused}");
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{refused}");
     }
 }
 

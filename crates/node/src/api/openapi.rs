@@ -666,7 +666,7 @@ one that is not base64url or not UTF-8, or one over 512 characters is `400 BAD_C
 an idempotency key). The sealed channel's own `503` (an `Error` with `error: \"busy\"`, \
 outside the envelope: too many sealed requests or sessions at once) carries `Retry-After: 1` on any sealed route, and so does \
 `GET /attestation`'s `503 BUSY` (too many quotes at once); a `503 UNAVAILABLE` of the node \
-carries it, without `details`, when the node or the one it asked is only full or out of reach for the moment. While the node is under load a handshake's `503` also carries \
+may carry it, without `details`. While the node is under load a handshake's `503` also carries \
 `x-calimero-handshake-cookie`: send the same handshake again once with that header before \
 waiting out the `Retry-After`. \
 `x-calimero-step-up` (with `x-calimero-user-verification`, and `x-calimero-step-up-when` \
