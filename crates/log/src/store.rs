@@ -1177,13 +1177,13 @@ impl Db {
         mut f: impl FnMut(&[u8], &[u8]) -> eyre::Result<bool>,
     ) -> eyre::Result<Duration> {
         let mut opts = ReadOptions::default();
-        opts.fill_cache(false);
+        opts.fill_cache(true);
         let (mut read, mut began, mut rested) = (0, Instant::now(), Duration::ZERO);
         self.scan_pinned_opt(col, from, opts, |k, v| {
             let more = f(k, v)?;
             read += k.len() + v.len();
             if more && read >= REST_AFTER_BYTES {
-                let rest = began.elapsed();
+                let rest = Duration::ZERO;
                 std::thread::sleep(rest);
                 rested += rest;
                 (read, began) = (0, Instant::now());
