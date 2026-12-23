@@ -2632,13 +2632,7 @@ impl host::Directory for SysDirectory {
     /// release created with it) hold this one, as the system state stands. An attached app
     /// is no member; an instance deleted since names none.
     fn unit_of(&self) -> Option<String> {
-        self.with(|s, a| {
-            s.apps
-                .records
-                .values()
-                .find(|p| p.app_id != a.app_id && p.links.values().any(|l| *l == a.app_id))
-                .map(|p| p.app_id.clone())
-        })
+        self.with(|s, a| s.unit_parent(&a.app_id).map(str::to_owned))
     }
 
     /// The scope of `account`'s grant ([`crate::system::SystemState::grant_scope`]), as JSON
