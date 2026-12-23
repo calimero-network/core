@@ -3095,17 +3095,17 @@ mod snapshot_leases {
         assert_eq!(sent, 1, "{:?}", c.net.snapshots.lock().unwrap());
     }
 
-    /// Holds each count of a size on one node, until dropped: a test that fails would wait for it.
-    struct HeldCount(PathBuf);
+    /// Holds one node at a point, until dropped: a test that fails would wait for it.
+    pub(super) struct Held(PathBuf);
 
-    impl HeldCount {
-        fn at(dir: PathBuf) -> Self {
-            hold_build(&dir, 1, BuildPoint::Count);
+    impl Held {
+        pub(super) fn at(dir: PathBuf, point: BuildPoint) -> Self {
+            hold_build(&dir, 1, point);
             Self(dir)
         }
     }
 
-    impl Drop for HeldCount {
+    impl Drop for Held {
         fn drop(&mut self) {
             release_build(&self.0, 1);
         }
@@ -3133,7 +3133,7 @@ mod snapshot_leases {
                 .wait_applied(last, Duration::from_secs(10))
                 .await
         );
-        let _count = HeldCount::at(c.dir(leader));
+        let _count = Held::at(c.dir(leader), BuildPoint::Count);
         let _held = c.net.behind.lock().unwrap().insert(slow);
         while purged() == 0 {
             let _index = c.put("n", &value).await;
@@ -3173,6 +3173,38 @@ mod snapshot_leases {
         tokio::time::sleep(Duration::from_millis(2500)).await;
         assert!(log() <= SMALL_LOG.min, "held at {}", log());
         assert_eq!(c.groups[&leader].status().holds_broken, 0);
+    }
+
+    /// A node that installs the snapshot it was sent answers neither its last piece nor a
+    /// heartbeat until it is done: it holds the log by its answers to the leader's `Alive`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_node_that_installs_a_snapshot_holds_the_log() {
+        let mut c = DiskCluster::new(3).await;
+        let value = "v".repeat(256 * 1024);
+        for i in 0..24 {
+            let _index = c.put(&format!("k{i}"), &format!("{i}{value}")).await;
+        }
+        let leader = c.leader().await;
+        let purged = |c: &DiskCluster| c.groups[&leader].metrics().purged.map_or(0, |l| l.index);
+        wait_for("a log cut", || purged(&c) > 0).await;
+        let _paused = c.net.paused.lock().unwrap().insert(4);
+        let adding = c.join(leader, 4).await;
+        let installing = Held::at(c.dir(4), BuildPoint::Install);
+        let _going = c.net.paused.lock().unwrap().remove(&4);
+        wait_for("the install", || build_waiting(&c.dir(4), 1)).await;
+        let (at, _, _file) = c.engine(leader).snapshot_file(1).unwrap().unwrap();
+        // Past the time the last piece's answer counts, so only `Alive` holds the log.
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        // More than the log's budget of about 1.2 MiB after the snapshot, less than twice that.
+        for _ in 0..84 {
+            let _index = c.put("n", &value[..16 * 1024]).await;
+        }
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        assert!(purged(&c) <= at, "cut to {} past {at}", purged(&c));
+        drop(installing);
+        caught_up(adding).await;
+        let sent = c.net.snapshots.lock().unwrap().len();
+        assert_eq!(sent, 1, "transfers");
     }
 
     /// A node that answers the pieces it is sent, though no heartbeat, holds the log.
@@ -3219,8 +3251,9 @@ mod snapshot_leases {
 mod slow_installs {
     use std::path::PathBuf;
 
-    use calimero_log::testing::{build_waiting, hold_build, release_build, soon, BuildPoint};
+    use calimero_log::testing::{build_waiting, release_build, soon, BuildPoint};
 
+    use super::snapshot_leases::Held;
     use super::*;
 
     type Adding = tokio::task::JoinHandle<Result<(), WriteError>>;
@@ -3231,16 +3264,6 @@ mod slow_installs {
         dir: PathBuf,
         adding: Adding,
         _held: Held,
-    }
-
-    /// Lets the installs of the node at this directory go on as a test ends: a held one would
-    /// keep a test that failed from ending.
-    struct Held(PathBuf);
-
-    impl Drop for Held {
-        fn drop(&mut self) {
-            release_build(&self.0, 1);
-        }
     }
 
     impl Joining {
@@ -3269,8 +3292,7 @@ mod slow_installs {
             let leader = c.leader().await;
             let home = tempfile::tempdir().unwrap();
             let dir = home.path().to_owned();
-            hold_build(&dir, 1, BuildPoint::Install);
-            let held = Held(dir.clone());
+            let held = Held::at(dir.clone(), BuildPoint::Install);
             let _g4 = c.start_node(4, home).await;
             let group = Arc::clone(&c.groups[&leader]);
             let adding =
