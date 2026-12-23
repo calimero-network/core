@@ -1078,6 +1078,9 @@ impl<M: Machine> StateMachine<M> {
 
     fn install(&mut self, meta: &SnapshotMeta, received: SnapshotFile) -> eyre::Result<()> {
         let SnapshotFile { id, path } = received;
+        #[cfg(feature = "testing")]
+        self.db
+            .pause_build(self.group, crate::testing::BuildPoint::Install);
         let old = self.state.generation.load(Ordering::Acquire);
         let next = old.wrapping_add(1);
         self.db.drop_generation(self.group, next)?;

@@ -1827,7 +1827,12 @@ pub struct LogStore {
     db: Arc<Db>,
     /// Shared by every handle, and held while the entries change.
     size: Arc<Mutex<LogSize>>,
+    measured: Arc<Mutex<Measured>>,
 }
+
+/// The bytes of applied entries measured ahead of a cut ([`LogStore::measure`]), by the last
+/// index of each stretch: its first index and its bytes.
+type Measured = BTreeMap<u64, (u64, u64)>;
 
 /// The bytes of a log's entries and its ends as the disk holds them ([`LogBytesAt`]).
 #[derive(Clone, Copy)]
@@ -1835,6 +1840,13 @@ pub(crate) struct LogSize {
     pub(crate) tally: Tally,
     last: Option<LogId>,
     purged: Option<LogId>,
+}
+
+impl LogSize {
+    /// The first index the log may hold.
+    fn first(&self) -> u64 {
+        self.purged.map_or(0, |p| p.index.saturating_add(1))
+    }
 }
 
 impl LogStore {
@@ -1859,6 +1871,7 @@ impl LogStore {
             group,
             db,
             size: Arc::new(Mutex::new(size)),
+            measured: Arc::default(),
         };
         // A row that does not describe this log is replaced, or dropped until it is counted.
         if row.map(|r| r.bytes) != tally.known() {
@@ -1943,22 +1956,81 @@ impl LogStore {
         self.write(tx, &mut size, after)
     }
 
-    /// Delete the entries through `through`, reading the bytes of whichever is fewer: the
-    /// entries that go, or those that stay (which alone says the size, known before or not).
+    fn lock_measured(&self) -> MutexGuard<'_, Measured> {
+        self.measured.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Read the bytes of the entries through `through`, all applied, before they are cut: the
+    /// cut holds off appends, so it reads few itself. Stretches, since openraft may put a cut off
+    /// and make it at an earlier index than the last one asked for.
+    pub(crate) fn measure(&self, through: u64) -> eyre::Result<()> {
+        let (known, first) = {
+            let size = self.lock_size();
+            (size.tally.known().is_some(), size.first())
+        };
+        let before = {
+            let measured = self.lock_measured();
+            measured
+                .range(..=through)
+                .next_back()
+                .map(|(last, _)| *last)
+        };
+        let from = before.map_or(first, |last| (last + 1).max(first));
+        // An unknown size stays unknown: its count reads the log.
+        if !known || from > through {
+            return Ok(());
+        }
+        let (mut bytes, end) = (0, log_key(self.group, through));
+        let (col, start) = (Column::Log, log_key(self.group, from));
+        self.db.scan_uncached(col, &start, |k, v| {
+            let within = k <= end.as_slice();
+            if within {
+                bytes += v.len() as u64;
+            }
+            Ok(within)
+        })?;
+        let _same = self.lock_measured().insert(through, (from, bytes));
+        Ok(())
+    }
+
+    /// The bytes of the entries from `first` through `through`, if they were measured; those
+    /// measured up to there are forgotten.
+    fn take_measured(&self, first: u64, through: u64) -> Option<u64> {
+        let mut measured = self.lock_measured();
+        let later = measured.split_off(&through.saturating_add(1));
+        let gone = std::mem::replace(&mut *measured, later);
+        let (mut bytes, mut last) = (0, through);
+        loop {
+            let (from, of) = gone.get(&last)?;
+            bytes += of;
+            if *from <= first {
+                return (*from == first).then_some(bytes);
+            }
+            last = from - 1;
+        }
+    }
+
+    /// Delete the entries through `through`. Of those that go and those that stay, the fewer are
+    /// read here (those that stay alone say the size, known before or not); what a cut measured
+    /// before stands in where that is too much.
     fn drop_through(&self, through: LogId) -> eyre::Result<()> {
         let mut size = self.lock_size();
         let next = through.index.saturating_add(1);
-        let first = size.purged.map_or(0, |p| p.index.saturating_add(1));
+        let first = size.first();
+        let measured = self.take_measured(first, through.index);
         let last = size.last.map_or(0, |l| l.index);
         let stay = last.saturating_sub(through.index);
         let go = through.index.min(last).saturating_add(1);
         let tally = if stay <= go.saturating_sub(first) {
             match self.db.log_range_bytes(self.group, next..=u64::MAX)? {
                 Some(left) => size.tally.reset(left),
-                None => size.tally.lost(&self.state),
+                None => size.tally.less(measured, &self.state),
             }
         } else {
-            let gone = self.db.log_range_bytes(self.group, 0..=through.index)?;
+            let gone = match measured {
+                Some(bytes) => Some(bytes),
+                None => self.db.log_range_bytes(self.group, 0..=through.index)?,
+            };
             size.tally.less(gone, &self.state)
         };
         let (start, end) = (log_key(self.group, 0), log_key(self.group, next));
@@ -1990,6 +2062,9 @@ impl LogStore {
         self.db.scan_uncached(Column::Log, &prefix, |k, v| {
             // The view is pinned: let appends continue.
             drop(guard.take());
+            #[cfg(feature = "testing")]
+            self.db
+                .pause_build(self.group, crate::testing::BuildPoint::Count);
             if stop() || !k.starts_with(&prefix) {
                 return Ok(false);
             }
