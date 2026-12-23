@@ -255,13 +255,18 @@ impl World {
         sources: Vec<String>,
         seq: u64,
     ) -> Result<calimero_node::component::Applied, calimero_node::error::ApiError> {
+        let req = self.delivery(id, sources, seq);
+        self.node(0).call_component(&req).await
+    }
+
+    fn delivery(&self, id: &str, sources: Vec<String>, seq: u64) -> CallRequest {
         let raw = <[u8; 32]>::try_from(hex::decode(id).unwrap()).unwrap();
         let mark = self
             .record(0, &self.sender, id)
             .unwrap()
             .mark(&raw)
             .unwrap();
-        let req = CallRequest {
+        CallRequest {
             xcall: Some(XcallFrom {
                 source: self.sender.clone(),
                 seq,
@@ -281,8 +286,7 @@ impl World {
                     app: self.sender.clone(),
                 },
             )
-        };
-        self.node(0).call_component(&req).await
+        }
     }
 
     /// Waits until every node holds `id` as `app`'s.
@@ -759,6 +763,25 @@ async fn a_delivery_commits_only_where_its_bytes_are() {
 
     drop_everywhere();
     let _again = deliver().await.unwrap();
+}
+
+/// A delivery refused for what it names copies none of its bytes to the leader.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_refused_delivery_brings_no_bytes() {
+    let w = world(false, false).await;
+    let leader = w.c.app_leader(&w.peer).unwrap();
+    let ok = w.delivery(&w.id, vec![w.sender.clone()], 1);
+    let hash = ok.refs[0].mark.segments[0].clone();
+    w.node(leader).engine.delete_segment(&hash).unwrap();
+
+    let mut misnamed = ok.clone();
+    misnamed.refs[0].uploader = "account:mallory".into();
+    let e = w.node(0).call_component(&misnamed).await.unwrap_err();
+    assert_eq!(e.code, "BAD_BODY", "{e}");
+    assert!(!w.node(leader).engine.has_segment(&hash).unwrap());
+
+    let _ok = w.node(0).call_component(&ok).await.unwrap();
+    assert!(w.node(leader).engine.has_segment(&hash).unwrap());
 }
 
 /// A non-member streams a received ref only while egress is open for the app that sent it as

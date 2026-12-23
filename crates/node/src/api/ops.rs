@@ -840,7 +840,8 @@ async fn move_replicas(
     // Otherwise a file that reached a majority without a joining node during the cut-short
     // move would be lost with the nodes that leave. So would one a node that stays never got,
     // where the move leaves the app on fewer nodes than hold its files now.
-    let hand_to_all = voters != current || target.len() < current.len();
+    // And a move cut short may have left every set at the target already.
+    let hand_to_all = voters != current || target.len() < current.len() || app.moving.is_some();
     let joining: Vec<(u64, String)> = addrs
         .iter()
         .filter(|(id, _)| {
@@ -900,6 +901,7 @@ async fn move_replicas(
             // Refused the second time where the first one's answer was lost: the record tells.
             let done = node.app_caught_up(&app_id).await.is_ok_and(|a| {
                 a.moving.is_none()
+                    && a.group == app.group
                     && a.replicas
                         .iter()
                         .copied()

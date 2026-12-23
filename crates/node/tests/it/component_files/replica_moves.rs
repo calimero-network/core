@@ -592,3 +592,259 @@ async fn a_move_the_cluster_version_rose_during_ends_when_sent_again() {
     assert_eq!(voters(&f, on[0]), ids(&target));
     assert!(target.iter().all(|i| holds_all(&f, *i, &id)));
 }
+
+/// Two apps leave a node, which is held in the pass that drops them with one of them gone and
+/// the other, `f.app` from here on, still to go. Answers that node and the others.
+async fn held_between_two_removals(f: &mut Fixture) -> (usize, Vec<usize>) {
+    let (on, off) = nodes_of(f);
+    let first = f.app.clone();
+    let (org, bundle) = f.node(0).sys(|s| {
+        let a = &s.apps.records[&first];
+        (a.org.clone(), a.bundle.clone())
+    });
+    let second = f.clients[0]
+        .apps()
+        .create(typed(json!({ "name": "second", "bundle": bundle })))
+        .await
+        .map(|a| a.app_id)
+        .unwrap();
+    f.app.clone_from(&second);
+    let _moved = moved_in_the_end(f, &on, None).await;
+    // One that leads neither group a test makes it lag in.
+    let leaves = (on.iter().copied())
+        .find(|i| !f.node(*i).leads_org(&org) && !f.node(*i).system.status().is_leader)
+        .unwrap();
+    let dir = f.node(leaves).config.data_dir.clone();
+    calimero_node::testing::keep_app_groups(&dir, true);
+    let others: Vec<usize> = (0..4).filter(|i| *i != leaves).collect();
+    assert_eq!(off.len(), 1);
+    for app in [&first, &second] {
+        f.app.clone_from(app);
+        let _moved = moved_in_the_end(f, &others, None).await;
+        f.until("its own record names the other nodes", || {
+            placed(f, leaves).0 == ids(&others)
+        })
+        .await;
+    }
+    f.node(leaves).stop_move_at(Some("removing"), false);
+    calimero_node::testing::keep_app_groups(&dir, false);
+    until_held(f, leaves, "removing").await;
+    if f.node(leaves).hosted(&second).is_none() {
+        f.app = first;
+    }
+    assert!(f.node(leaves).hosted(&f.app).is_some());
+    (leaves, others)
+}
+
+async fn stays_on(f: &Fixture, node: usize, id: &str) {
+    for _ in 0..30 {
+        assert!(f.mark(node, id).is_some(), "node {node} dropped the app");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// An app that comes back to a node, alone, while that node drops another one stays there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_app_that_comes_back_while_others_are_dropped_is_kept() {
+    let mut f = start_with(Cluster::start_with(4, more_fuel).await).await;
+    let (back, _) = held_between_two_removals(&mut f).await;
+    let _moved = moved_in_the_end(&f, &[back], Some(1)).await;
+    f.until("the app is led where it came back", || {
+        f.c.app_leader(&f.app) == Some(back)
+    })
+    .await;
+    let (id, ..) = f.put(150_000, 60).await;
+    f.node(back).stop_move_at(None, false);
+    stays_on(&f, back, &id).await;
+}
+
+/// The same where the node has yet to apply that the app came back, as one of three: it reads the
+/// record again once it caught up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_record_that_names_the_node_again_once_it_caught_up_keeps_the_app() {
+    let mut f = start_with(Cluster::start_with(4, more_fuel).await).await;
+    let (back, others) = held_between_two_removals(&mut f).await;
+    let tenant = f
+        .node(0)
+        .sys(|s| s.tenant_groups[&s.apps.records[&f.app].org]);
+    let dir = f.node(back).config.data_dir.clone();
+    let behind = [calimero_node::node::SYSTEM_GROUP, tenant];
+    let (id, ..) = f.put(150_000, 61).await;
+    for group in behind {
+        calimero_log::testing::hold_apply(&dir, group);
+    }
+    // Its leader stays: a node leadership was handed to keeps the group whatever the record says.
+    let leader = f.c.app_leader(&f.app).unwrap();
+    let other = others.iter().copied().find(|i| *i != leader).unwrap();
+    let _moved = moved_in_the_end(&f, &[leader, other, back], None).await;
+    f.until("the node that came back follows", || {
+        f.mark(back, &id).is_some()
+    })
+    .await;
+    assert_eq!(placed(&f, back).0, ids(&others));
+    f.node(back).stop_move_at(None, false);
+    // It judges the app meanwhile, on the record it has, and waits up to 2 s for a fresh one.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    for group in behind {
+        calimero_log::testing::release_apply(&dir, group);
+    }
+    stays_on(&f, back, &id).await;
+}
+
+/// A voter change that commits after its move answered `503`: a file written in between, which a
+/// node of the target lacks, is on all of them once the move is sent again.
+async fn a_file_written_before_a_late_change_is_handed_over(raise: bool) {
+    let f = start_with(Cluster::start_with(3, more_fuel).await).await;
+    let (runs, joins, target, count) = if raise {
+        let (first, others) = on_one(&f).await;
+        (first, others.clone(), vec![first, others[0], others[1]], 3)
+    } else {
+        let (on, _) = nodes_of(&f);
+        (on[0], vec![on[1]], vec![on[1]], 1)
+    };
+    let group = f.node(runs).hosted(&f.app).unwrap().id();
+    let dir = |i: &usize| f.node(*i).config.data_dir.clone();
+    f.node(runs).set_move_voters_wait(Duration::from_secs(1));
+    f.node(runs).stop_move_at(Some("voting"), false);
+    let cut = async {
+        until_held(&f, runs, "voting").await;
+        for i in &joins {
+            calimero_log::testing::cut_off(&dir(i), group);
+        }
+        f.node(runs).stop_move_at(None, false);
+    };
+    let (moved, ()) = tokio::join!(moved(&f, runs, &target, Some(count)), cut);
+    assert_eq!(moved.unwrap_err().code(), Some("UNAVAILABLE"));
+    let late = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        for i in &joins {
+            calimero_log::testing::reconnect(&dir(i), group);
+        }
+    };
+    let ((id, ..), ()) = tokio::join!(f.put(150_000, 62), late);
+    f.until("the change commits after all", || {
+        f.c.app_leader(&f.app)
+            .is_some_and(|l| voters(&f, l) == ids(&target))
+    })
+    .await;
+    assert!(moving(&f, runs).await);
+    for h in f.segments_of(&id) {
+        f.node(joins[0]).engine.delete_segment(&h).unwrap();
+    }
+    let _moved = moved_in_the_end(&f, &target, Some(count)).await;
+    for i in &target {
+        assert!(holds_all(&f, *i, &id), "node {i}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_file_written_before_a_late_raise_is_handed_over() {
+    a_file_written_before_a_late_change_is_handed_over(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_file_written_before_a_late_lowering_is_handed_over() {
+    a_file_written_before_a_late_change_is_handed_over(false).await;
+}
+
+/// The check that the move is still the app's ends with the hold too, with the voters unchanged.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_record_check_that_hangs_ends_with_the_hold() {
+    let f = start_with(Cluster::start_with(3, more_fuel).await).await;
+    let (on, _) = nodes_of(&f);
+    let leader = on[0];
+    let (org, tenant) = f.node(leader).sys(|s| {
+        let org = s.apps.records[&f.app].org.clone();
+        let tenant = s.tenant_groups[&org];
+        (org, tenant)
+    });
+    let dir = f.node(leader).config.data_dir.clone();
+    f.node(leader)
+        .set_move_hold_limit(Duration::from_millis(1500));
+    f.node(leader).stop_move_at(Some("voting"), false);
+    let lags = async {
+        until_held(&f, leader, "voting").await;
+        calimero_log::testing::hold_apply(&dir, tenant);
+        // An entry of the organization's group this node does not get to apply.
+        let on_leader = (on.iter().copied())
+            .find(|i| f.node(*i).leads_org(&org))
+            .unwrap();
+        let proof = move_proof(&f, &on[..1], Some(1));
+        let write = write_step(&f, on_leader, &on, Some(1), MoveStep::Begin, &proof);
+        let _waits = tokio::time::timeout(Duration::from_millis(500), write).await;
+        f.node(leader).stop_move_at(None, false);
+    };
+    let (moved, ()) = tokio::join!(moved(&f, leader, &on[1..2], Some(1)), lags);
+    calimero_log::testing::release_apply(&dir, tenant);
+    let e = moved.unwrap_err();
+    assert!(e.to_string().contains("as long as it may"), "{e}");
+    assert_eq!(voters(&f, leader), ids(&on));
+    let (id, ..) = f.put(150_000, 63).await;
+    assert!(holds_all(&f, leader, &id));
+}
+
+/// So does the wait for a leader that leaves to step down, which takes longer than is left here:
+/// the move answers `503`, writes go on, and it ends when it is sent again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_step_down_that_outlasts_the_hold_ends_the_move() {
+    let f = start_with(Cluster::start_with(3, more_fuel).await).await;
+    let (on, _) = nodes_of(&f);
+    let (leader, target) = (on[0], &on[1..2]);
+    let limit = Duration::from_secs(2);
+    f.node(leader).set_move_hold_limit(limit);
+    f.node(leader).stop_move_at(Some("voting"), false);
+    let late = async {
+        until_held(&f, leader, "voting").await;
+        // Openraft lets a removed leader lead for 150 ms more.
+        tokio::time::sleep(limit - Duration::from_millis(120)).await;
+        f.node(leader).stop_move_at(None, false);
+    };
+    let (moved, ()) = tokio::join!(moved(&f, leader, target, Some(1)), late);
+    assert_eq!(moved.unwrap_err().code(), Some("UNAVAILABLE"));
+    let (id, ..) = f.put(150_000, 64).await;
+    let _moved = moved_in_the_end(&f, target, Some(1)).await;
+    assert_eq!(placed(&f, target[0]), (ids(target), Some(1)));
+    assert!(holds_all(&f, target[0], &id));
+}
+
+/// A move a restore onto the same nodes took the place of is refused, not answered as done with
+/// the group the restore left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_move_a_restore_replaced_is_refused_on_the_same_nodes_too() {
+    let f = start_with(Cluster::start_with(4, more_fuel).await).await;
+    let (on, off) = nodes_of(&f);
+    let target = [on[0], on[1], off[0]];
+    f.node(on[0]).stop_move_at(Some("voted"), false);
+    let restore = async {
+        until_held(&f, on[0], "voted").await;
+        let source = calimero_node::types::RestoreSource {
+            name: "none.snap".into(),
+            sha256: "00".repeat(32),
+            index: 1,
+        };
+        let (bundle, compute_bundle, args, cluster) = f.node(on[0]).sys(|s| {
+            let a = &s.apps.records[&f.app];
+            let (bundle, compute) = (a.bundle.clone(), a.compute_bundle.clone());
+            let args = s.restore_args(&f.app, &source, &bundle, compute.as_deref());
+            let cluster = s.fleet.operator_key.as_ref().unwrap().cluster.clone();
+            (bundle, compute, args, cluster)
+        });
+        let statement = Statement::new(&f.app, "__restore_app", &args);
+        let signature = hex::encode(common::operator_sign(&statement.operator_message(&cluster)));
+        let cmd = SystemCmd::RestoreApp {
+            app_id: f.app.clone(),
+            replicas: ids(&target).into_iter().collect(),
+            bundle,
+            compute_bundle,
+            source,
+            proof: json!(OperatorProof {
+                statement,
+                signature
+            }),
+        };
+        let _written = f.node(on[0]).sys_write(&cmd).await.unwrap();
+        f.node(on[0]).stop_move_at(None, false);
+    };
+    let (moved, ()) = tokio::join!(moved(&f, on[0], &target, None), restore);
+    assert_eq!(moved.unwrap_err().code(), Some("REJECTED"));
+}

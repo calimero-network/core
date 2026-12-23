@@ -930,7 +930,7 @@ impl Node {
         *(self.probes.move_held.lock()).unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Stops a replica move at `step` when a test asked for it.
+    /// Stops a replica move, or a pass that removes app groups, at `step` when a test asked for it.
     #[cfg(feature = "testing")]
     pub(crate) async fn move_step(&self, step: &'static str) -> Result<(), ApiError> {
         let stop =
@@ -2267,10 +2267,6 @@ impl Node {
                 .await
                 .map_err(LocalError::Refused)?;
         }
-        let refs_held = match &app {
-            Some(app) => self.hold_refs(app, &req.refs).await,
-            None => true,
-        };
         // A visitor's link is judged again here, on the state the round covers: revoked,
         // expired or turned off since the gate, it admits nobody.
         let visitor_out = match &req.caller {
@@ -2334,6 +2330,13 @@ impl Node {
                 return Err(LocalError::Refused(ApiError::forbidden(why)));
             }
         }
+        // A delivery refused below brings no bytes here.
+        let refs_held = match &app {
+            Some(app) if self.refs_refusal(&prepared, req).is_none() => {
+                self.hold_refs(app, &req.refs).await
+            }
+            _ => false,
+        };
         let kind = if source.is_some() {
             InvocationKind::XcallDeliver
         } else {
