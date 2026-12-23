@@ -38,6 +38,7 @@ use calimero_sdk::prelude::*;
 | `#[app::compute(fuel = .., result = "..")]` | method | A compute method: runs on a job node over files, outside the log. |
 | `#[app::compute_result]` | method | The logged call the node runs with a compute run's outcome. |
 | `#[app::job_delivery]` | method | The logged call the node runs with each file a job delivers to the app; at most one per app. |
+| `#[app::at_build]` | plain `fn` | Run once by `meroctl app build`, which ships the memory it left ([Setup at build time](/build/packaging-signing/#setup-at-build-time)). |
 | `#[app::error]` | enum | The app's errors: variant name = error code. |
 | `#[app::event]` | enum | The app's events: variant name = event name. |
 | `#[derive(Record)]` + `#[table(..)]` | struct | A table row: key, unique constraints, indexes, counts. |

@@ -1,0 +1,14 @@
+[package]
+name = "sqlite-guest"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+calimero-sdk = { path = "../../../sdk" }
+rusqlite = { version = "=0.43.0", default-features = false, features = ["bundled"] }
+
+[workspace]
