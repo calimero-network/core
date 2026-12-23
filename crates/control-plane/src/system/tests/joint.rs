@@ -1229,3 +1229,31 @@ fn members_approve_the_release_and_its_compute_component_not_the_bundle_alone() 
     assert_eq!(r.m.state.apps.records["room"].compute_bundle, None);
     let _ok = r.m.run(upgrade("good", "c-good", joint)).unwrap();
 }
+
+#[test]
+fn a_move_brings_no_joint_account_along() {
+    use crate::types::{Access, Grant};
+    let mut r = Room::owning();
+    let id = r.id.clone();
+    let mut hers = r.m.state.apps.records["room"].clone();
+    hers.app_id = "hers".into();
+    hers.owner = "alice".into();
+    hers.access = Access(vec![Grant::Org]);
+    let _prev = r.m.state.apps.records.insert("hers".into(), hers);
+    let moved = SystemCmd::MoveApp {
+        app_id: "hers".into(),
+        to_org: p("alice"),
+        actor: "alice".into(),
+        bring_members: true,
+        nonce: "n".into(),
+        consent: Value::Null,
+        app: None,
+        source: None,
+        accounts: vec![],
+        payer: None,
+    };
+    let _ok = r.m.run_unproven(moved).unwrap();
+    let org = &r.m.state.orgs.records[&p("alice")];
+    assert_eq!(org.role("bob"), Some(OrgRole::Member));
+    assert_eq!(org.role(&id), None);
+}

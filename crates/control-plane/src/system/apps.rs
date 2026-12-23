@@ -2439,6 +2439,8 @@ impl SystemState {
             Some(o) if bring_members => o
                 .members
                 .iter()
+                // A joint account joins an organization only as its owner.
+                .filter(|(m, _)| !self.is_joint(m))
                 .filter(|(m, _)| {
                     self.may_reach(app, Some(m.as_str()), self.orgs.records.get(&app.org))
                 })
