@@ -3268,6 +3268,7 @@ impl Node {
         // The ABI is checked by `call_local_component`, after the replay.
         let g = self
             .app_group(app.group)
+            .filter(|g| has_copy(g))
             .ok_or_else(|| ApiError::unavailable("app not hosted here"))?;
         match self
             .call_local_component(&g, req, &AtomicBool::new(false))

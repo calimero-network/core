@@ -355,7 +355,9 @@ impl Node {
             } else if let Some(addr) = self.next_replica(app, &mut tried) {
                 addr
             } else {
-                return Err(last);
+                // Its only replica, just started again, may not have opened the group yet.
+                tokio::time::sleep(UPLOAD_RETRY).await;
+                continue;
             };
             match (self.forward_upload_op(&peer, &app.app_id, account, &op)).await {
                 Err(e) if e.code == super::files::NOT_LEADER => {

@@ -241,7 +241,7 @@ then the voters.
 A replica that is still getting its copy refuses what a peer sent it with a `503`, and the peer tries
 the next one, so no request goes back and forth.
 Backups, recovery files, exports and restore points are taken only from a replica that has its copy
-(`Node::app_snapshot`).
+(`restore::holds_app`).
 System-log forwards keep the long timeout: some system commands are not idempotent yet.
 
 ### Forwarded system writes are read where they were asked

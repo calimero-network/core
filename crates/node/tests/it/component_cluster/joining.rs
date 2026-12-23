@@ -412,8 +412,25 @@ async fn a_body_sent_through_an_empty_replica_is_stored() {
         .upload_bytes(&m.app, vec![8; 100_000])
         .await
         .unwrap();
-    assert!(sent.elapsed() < FORWARD_TIMEOUT, "{:?}", sent.elapsed());
+    assert!(sent.elapsed() < FORWARD_TIMEOUT * 2, "{:?}", sent.elapsed());
     m.still_empty();
+}
+
+/// A body sent to an app's only replica just after its node started again, before the app's group
+/// is open there, is stored once it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_body_waits_for_the_only_replica_to_open_the_app() {
+    let mut c = Cluster::start_with(3, |cfg| cfg.replicas = 1).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let app = create(&alice, json!({})).await;
+    let account = alice.auth().me().await.unwrap().account_id;
+    let record = node(&c, 0).sys(|s| s.apps.records[&app].clone());
+    let only = record.replicas[0] as usize - 1;
+    c.restart(only, |_| {}).await;
+    let asked = node(&c, only);
+    let stored = asked.store_body(&record, vec![7; 100_000].into(), &account, None);
+    let (mark, _hold) = stored.await.unwrap();
+    assert_eq!(mark.size, 100_000);
 }
 
 /// What a peer on an earlier release answers from its empty copy, that the app's engine is gone,
@@ -497,6 +514,8 @@ async fn an_empty_replica_refuses_what_a_peer_passed_on() {
     };
     let (from, to) = (m.node(m.new[0]), &m.c.urls[m.new[1]]);
     let of_app = json!({ "app": m.app });
+    let args = json!({ "key": "k", "value": "v" });
+    let call = CallRequest::new(m.app.clone(), "set".into(), args, caller.clone());
     for (path, body) in [
         ("internal/storage", of_app.clone()),
         ("internal/last-write", of_app.clone()),
@@ -507,6 +526,7 @@ async fn an_empty_replica_refuses_what_a_peer_passed_on() {
             "internal/call",
             serde_json::to_value(command(&m.app)).unwrap(),
         ),
+        ("internal/call", serde_json::to_value(call).unwrap()),
     ] {
         let sent = Instant::now();
         let refused = from.peer_forward(to, path, &body).await.unwrap_err();
@@ -823,6 +843,19 @@ async fn no_pass_over_a_nodes_apps_waits_for_an_install_to_end() {
         let _pass = n.write_recovery().await.unwrap();
     })
     .await;
+    let n = Arc::clone(&node);
+    ends("sampling the usage", async move { n.sample_usage() }).await;
+    let n = Arc::clone(&node);
+    ends(
+        "repairing segments",
+        async move { n.repair_segments().await },
+    )
+    .await;
+    let n = Arc::clone(&node);
+    ends("sweeping compiled components", async move {
+        let _swept = n.sweep_component_cache();
+    })
+    .await;
 }
 
 /// An app moving to a node that gets no copy, on a cluster whose operator holds the recovery key.
@@ -899,7 +932,8 @@ async fn a_restore_point_of_an_empty_copy_is_refused() {
         .await)
         .unwrap_err();
     let e = e.downcast::<ApiError>().unwrap();
-    assert_eq!((e.status, e.code.as_str()), (409, "CONFLICT"));
+    let refused = (409, "RESTORE_POINT_UNAVAILABLE");
+    assert_eq!((e.status, e.code.as_str()), refused);
     assert!(e.message.ends_with("holds no app state"), "{}", e.message);
 }
 
