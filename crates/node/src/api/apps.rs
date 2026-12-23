@@ -2191,6 +2191,7 @@ fn usage_day(day: u64, u: &crate::component::DayUsage) -> UsageDay {
         writes: u.writes.to_string(),
         bytes_written: u.bytes_written.to_string(),
         events: u.events.to_string(),
+        call_units: (u.call_units > 0).then(|| u.call_units.to_string()),
     }
 }
 
@@ -3292,6 +3293,9 @@ pub(super) struct UsageDay {
     writes: String,
     bytes_written: String,
     events: String,
+    /// Left out while there are none, as a node before them leaves it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    call_units: Option<String>,
 }
 
 /// `GET /apps/{app}/usage`: today, and the 30 days before it, oldest first.

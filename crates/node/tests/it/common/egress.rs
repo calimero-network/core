@@ -7,7 +7,7 @@ use std::time::Duration;
 use calimero_client::types::ViewsRequestConsistency;
 use calimero_client::Client;
 use calimero_identity::testing::SoftAuthenticator;
-use calimero_node::system::cluster_version::{check, Feature};
+use calimero_node::system::cluster_version::{check, FEATURES};
 use serde_json::{json, Value};
 
 use super::{self as common, code, sha256_hex, signed_up, typed, wire, Cluster};
@@ -76,15 +76,7 @@ pub fn logged_on(c: &Cluster, i: usize) -> bool {
         .unwrap()
         .node
         .sys(|s| s.cluster_version.clone());
-    check(
-        logged.as_deref(),
-        &[
-            Feature::CallEgressRows,
-            Feature::PageKeyRetention,
-            Feature::DeclaredXcalls,
-        ],
-    )
-    .is_ok()
+    check(logged.as_deref(), FEATURES).is_ok()
 }
 
 /// Has the cluster version logged on every node, as the system leader's background pass does

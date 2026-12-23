@@ -39,6 +39,7 @@ use crate::node::{ViewAnswer, ViewRequest};
 use crate::report::{cursor_of, key_of, MAX_REPORT_PAGE};
 use crate::system::{RunSlot, SystemCmd};
 use crate::types::AppRecord;
+use crate::usage::Kind as RunKind;
 
 /// How often the leader polls a job node for a run's status.
 pub const JOB_POLL: Duration = Duration::from_secs(2);
@@ -1709,6 +1710,7 @@ impl Drive<'_> {
         let (mut superseded, mut unfit, mut moved) = (false, false, false);
         let mut persisted = Stored::default();
         let mut pins = Vec::new();
+        let mut built_id = None;
         let egress_fenced = node.egress_fenced(app_id, &bundle).await;
         let proposed = self
             .g
@@ -1742,7 +1744,7 @@ impl Drive<'_> {
                                     .is_some_and(|x| x.compute_result)
                             });
                             let mut ran = if let Some(prepared) = result_prepared {
-                                node.run_logged(
+                                let mut ran = node.run_logged(
                                     &meter,
                                     prepared,
                                     app_id,
@@ -1768,7 +1770,12 @@ impl Drive<'_> {
                                         egress_fenced,
                                         ..RunExtras::default()
                                     },
-                                )
+                                );
+                                // One the node could not serve never ran.
+                                if !ran.outcome.is_retryable() || ran.outcome.timed_out() {
+                                    node.price(&mut ran.outcome.usage);
+                                }
+                                ran
                             } else if result_method.is_empty() {
                                 Ran {
                                     outcome: Outcome::default(),
@@ -1794,9 +1801,10 @@ impl Drive<'_> {
                             if ran.outcome.status == Status::Ok
                                 && files_overflow(&blobs, &ran.outcome.files, &origins.sources)
                             {
-                                ran.outcome = Outcome::trap(TrapKind::HostDenied, TOO_MANY_ORIGINS);
+                                ran.outcome = ran.outcome.denied(TOO_MANY_ORIGINS);
                                 ran.blobs = Vec::new();
                             }
+                            built_id = Some((id_term, id_seq));
                             let entry = FinalEntry {
                                 run: rec.run.clone(),
                                 attempt: plan.attempt,
@@ -1825,9 +1833,8 @@ impl Drive<'_> {
                             // the effects of its result method.
                             let built = match built {
                                 Err(e) if e.code != super::FINAL_TOO_LARGE => {
-                                    let denied = Outcome::trap(TrapKind::HostDenied, &e.message);
                                     let bare = FinalEntry {
-                                        result: denied,
+                                        result: entry.result.denied(&e.message),
                                         ..entry
                                     };
                                     node.logged_entry(
@@ -1889,6 +1896,7 @@ impl Drive<'_> {
                             secrets: m.instance_secrets(),
                             egress_epoch: m.state.component.blobs.egress_epoch(),
                             unreferenced: 0,
+                            event_budget: None,
                         },
                         current.result_method.clone(),
                     ))
@@ -1923,13 +1931,15 @@ impl Drive<'_> {
             node.discard(app_id, persisted);
             return Landed::Conflict;
         }
-        let ended = self
-            .g
-            .read_local(|m, _| m.run_record(&rec.run))
-            .is_some_and(|r| !r.state.is_active());
-        if !ended {
+        let record = self.g.read_local(|m, _| m.run_record(&rec.run));
+        let Some(record) = record.filter(|r| !r.state.is_active()) else {
             node.discard(app_id, persisted);
             return Landed::Refused;
+        };
+        // Another leader's final may have ended the run first.
+        if record.final_.map(|f| (f.id_term, f.id_seq)) == built_id {
+            node.usage
+                .add_call_units(&meter, RunKind::FollowUp, persisted.call_units);
         }
         Landed::Committed
     }

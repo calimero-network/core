@@ -18,6 +18,7 @@ fn wait_for(timeout: f64) -> PyResult<Duration> {
 impl PyCloudClient {
     /// Committed events from index `start`: up to `limit` of them, or as many
     /// as arrive within `timeout` seconds. Each is `{"id", "kind", "data"}`.
+    /// An `events-reset` first (no id: read the state again) is not counted.
     #[pyo3(signature = (app, start = 0, limit = 100, timeout = 5.0))]
     fn events(
         &self,
@@ -31,7 +32,7 @@ impl PyCloudClient {
         let wait = wait_for(timeout)?;
         let out = self.run(py, async |c| {
             let stream = c.events(&app, start).await?;
-            let mut stream = Box::pin(stream.take(limit));
+            let mut stream = Box::pin(calimero_client::take_events(stream, limit));
             let mut out = Vec::new();
             let _elapsed = tokio::time::timeout(wait, async {
                 while let Some((id, kind, data)) = stream.next().await {

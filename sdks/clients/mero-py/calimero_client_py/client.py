@@ -605,7 +605,8 @@ class Client:
         self, app: str, start: int = 0, limit: int = 100, timeout: float = 5.0
     ) -> Any:
         """Committed events from index `start`: up to `limit` of them, or as many
-        as arrive within `timeout` seconds. Each is `{"id", "kind", "data"}`."""
+        as arrive within `timeout` seconds. Each is `{"id", "kind", "data"}`.
+        An `events-reset` first (no id: read the state again) is not counted."""
         return self._native.events(app, start, limit, timeout)
 
     def presence_stream(self, app: str, limit: int = 100, timeout: float = 5.0) -> Any:

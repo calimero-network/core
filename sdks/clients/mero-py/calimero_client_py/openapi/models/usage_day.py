@@ -6,13 +6,16 @@ from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
 
+from typing import Union
+
 T = TypeVar("T", bound="UsageDay")
 
 
 @_attrs_define
 class UsageDay:
     """What an app's runs used on one UTC day (`date`, `YYYY-MM-DD`), each figure a decimal string; `wallMs` is information
-    only.
+    only, and `callUnits` weighs the logged runs (one each, more for a heavy one; views are not in it; left out while
+    there are none, as an older node leaves it).
 
         Attributes:
             date (str):
@@ -22,6 +25,7 @@ class UsageDay:
             writes (str): an unsigned 64-bit integer as a decimal string, exact past 2^53
             bytes_written (str): an unsigned 64-bit integer as a decimal string, exact past 2^53
             events (str): an unsigned 64-bit integer as a decimal string, exact past 2^53
+            call_units (Union[Unset, str]): an unsigned 64-bit integer as a decimal string, exact past 2^53
     """
 
     date: str
@@ -31,6 +35,7 @@ class UsageDay:
     writes: str
     bytes_written: str
     events: str
+    call_units: Union[Unset, str] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -48,6 +53,8 @@ class UsageDay:
 
         events = self.events
 
+        call_units = self.call_units
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -61,6 +68,8 @@ class UsageDay:
                 "events": events,
             }
         )
+        if call_units is not UNSET:
+            field_dict["callUnits"] = call_units
 
         return field_dict
 
@@ -81,6 +90,8 @@ class UsageDay:
 
         events = d.pop("events")
 
+        call_units = d.pop("callUnits", UNSET)
+
         usage_day = cls(
             date=date,
             runs=runs,
@@ -89,6 +100,7 @@ class UsageDay:
             writes=writes,
             bytes_written=bytes_written,
             events=events,
+            call_units=call_units,
         )
 
         usage_day.additional_properties = d
