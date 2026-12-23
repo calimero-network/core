@@ -1125,3 +1125,29 @@ fn a_copy_of_the_organization_in_an_entry_gives_nobody_a_joint_owners_powers() {
     assert!(r.m.run(back).is_err(), "takes it back");
     assert_eq!(r.m.state.apps.records["room"].owner, id);
 }
+
+#[test]
+fn no_invite_adds_anyone_to_an_organization_a_joint_account_owns() {
+    let mut r = on_its_tenant();
+    let key = crate::proof::invite_key("tok");
+    let invite = json!({
+        "org": "org", "role": "admin", "expiresAt": 9_000_000, "usesLeft": 5, "createdBy": r.id
+    });
+    let restored = SystemCmd::RestoreTenant {
+        org: "org".into(),
+        invites: [(key.clone(), serde_json::from_value(invite).unwrap())].into(),
+        used_proofs: Default::default(),
+    };
+    let _ok = r.m.run(restored).unwrap();
+    let redeemed = r.m.run(SystemCmd::RedeemInvite {
+        invite_key: key,
+        account: "alice".into(),
+        now: NOW,
+        signature: crate::proof::sign_invite_redeem("tok", "alice", NOW),
+        org: Some("org".into()),
+        redeemer: None,
+    });
+    assert!(redeemed.is_err());
+    let role = r.m.state.orgs.records["org"].role("alice");
+    assert_eq!(role, Some(OrgRole::Member));
+}

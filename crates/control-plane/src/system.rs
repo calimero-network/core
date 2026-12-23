@@ -4478,6 +4478,10 @@ impl SystemState {
             .records
             .get(&inv.org)
             .ok_or("no such organization")?;
+        // The handover left no invite, so one here came from elsewhere, and nobody alone adds people.
+        if self.joint_owns(Some(o)) {
+            return Err(INVITE_CREATOR_LACKS);
+        }
         // A creator removed (or unknown), demoted below the invite's role, or no
         // longer seeing a team it names gives nothing, so a removed admin's
         // invite does not bring them back as one.
