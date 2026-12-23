@@ -762,6 +762,34 @@ pub fn stream(len: usize, seed: u64) -> Vec<u8> {
     out
 }
 
+/// The call units in `app`'s usage book, as its `owner` reads them, and the nodes' counters
+/// summed by kind.
+pub async fn call_units(c: &Cluster, owner: &Client, app: &str) -> (u64, BTreeMap<String, u64>) {
+    let usage = owner.apps().usage(app).await.map(wire).unwrap();
+    let days = usage["days"].as_array().unwrap().iter();
+    let units = days
+        .chain([&usage["today"]])
+        .filter_map(|d| d["callUnits"].as_str())
+        .map(|n| n.parse::<u64>().unwrap())
+        .sum();
+    let mut kinds = BTreeMap::new();
+    for i in (0..c.nodes.len()).filter(|i| c.nodes[*i].is_some()) {
+        let ops = c.client(i);
+        ops.use_api_key("ops-secret").await;
+        let text = ops.ops().metrics().await.unwrap();
+        let ours = text.lines().filter(|l| {
+            l.starts_with("calimero_app_call_units_total{") && l.contains(&format!("app=\"{app}\""))
+        });
+        for line in ours {
+            let kind = line.split("kind=\"").nth(1).unwrap();
+            let kind = kind.split('"').next().unwrap().to_owned();
+            let n: u64 = line.rsplit(' ').next().unwrap().parse().unwrap();
+            *kinds.entry(kind).or_default() += n;
+        }
+    }
+    (units, kinds)
+}
+
 /// Reads the rest of `resp`: its bytes and whether the body ended without an error.
 pub async fn drain(mut resp: reqwest::Response) -> (usize, bool) {
     let mut bytes = 0;

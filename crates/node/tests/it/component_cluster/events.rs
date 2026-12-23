@@ -583,8 +583,8 @@ const WRITES_TO_TRIM: usize = 160;
 async fn the_event_ring_is_trimmed_by_bytes_once_every_node_can_and_subscribers_are_told() {
     let c = Cluster::start_with(3, |cfg| {
         if cfg.node_id == 3 {
-            // The newest cluster version a node of the release before supports.
-            calimero_node::testing::advertise_cluster_version(&cfg.public_url, Some("1.0.2"));
+            // The newest cluster version a build without the byte limit supports.
+            calimero_node::testing::advertise_cluster_version(&cfg.public_url, Some("1.0.3"));
         }
     })
     .await;

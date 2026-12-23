@@ -6950,7 +6950,7 @@ export interface components {
             next: string | null;
             partial: boolean;
         };
-        /** @description What an app's runs used on one UTC day (`date`, `YYYY-MM-DD`), each figure a decimal string; `wallMs` is information only. */
+        /** @description What an app's runs used on one UTC day (`date`, `YYYY-MM-DD`), each figure a decimal string; `wallMs` is information only, and `callUnits` weighs the logged runs (one each, more for a heavy one; views are not in it; left out while there are none, as an older node leaves it). */
         UsageDay: {
             date: string;
             /** @description an unsigned 64-bit integer as a decimal string, exact past 2^53 */
@@ -6965,6 +6965,8 @@ export interface components {
             bytesWritten: string;
             /** @description an unsigned 64-bit integer as a decimal string, exact past 2^53 */
             events: string;
+            /** @description an unsigned 64-bit integer as a decimal string, exact past 2^53 */
+            callUnits?: string;
         };
         /** @description A file a run reads or wrote: its id, and its plaintext size and SHA-256 (hex) only for a caller who may list the app's files. */
         RunFile: {

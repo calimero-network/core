@@ -95,6 +95,10 @@ pub enum Feature {
     /// event ring drops the oldest events past that many bytes. An older node would keep them.
     /// ([Events](https://calimero-network.github.io/core/protocol/reads/#events))
     EventByteBudget,
+    /// The call units a leader puts on a run's usage (`RunUsage::call_units`), which apply adds
+    /// to the app's usage book: an older node would keep a book without them
+    /// ([The usage book](https://calimero-network.github.io/core/protocol/execution/#the-usage-book)).
+    CallUnits,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -120,6 +124,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::UnitJoin,
     Feature::RingReplayEvents,
     Feature::EventByteBudget,
+    Feature::CallUnits,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -151,6 +156,7 @@ impl Feature {
             Self::UnitJoin => "unitJoin",
             Self::RingReplayEvents => "ringReplayEvents",
             Self::EventByteBudget => "eventByteBudget",
+            Self::CallUnits => "callUnits",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -179,7 +185,9 @@ impl Feature {
             Self::DeploymentSignUp => "1.0.2",
             Self::UnitJoin => "1.0.2",
             // Above 1.0.2, which rc.47 already advertises.
-            Self::RingReplayEvents | Self::EventByteBudget => "1.0.3",
+            Self::RingReplayEvents => "1.0.3",
+            // Above 1.0.3, which builds with `RingReplayEvents` alone advertise.
+            Self::EventByteBudget | Self::CallUnits => "1.0.4",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }

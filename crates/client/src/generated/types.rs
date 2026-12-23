@@ -5447,7 +5447,7 @@ pub struct OutboundLog {
     pub extra: Map<String, Value>,
 }
 
-/// What an app's runs used on one UTC day (`date`, `YYYY-MM-DD`), each figure a decimal string; `wallMs` is information only.
+/// What an app's runs used on one UTC day (`date`, `YYYY-MM-DD`), each figure a decimal string; `wallMs` is information only, and `callUnits` weighs the logged runs (one each, more for a heavy one; views are not in it; left out while there are none, as an older node leaves it).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UsageDay {
     pub date: String,
@@ -5465,6 +5465,10 @@ pub struct UsageDay {
     pub bytes_written: String,
     /// an unsigned 64-bit integer as a decimal string, exact past 2^53
     pub events: String,
+    /// an unsigned 64-bit integer as a decimal string, exact past 2^53
+    #[serde(rename = "callUnits")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call_units: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
