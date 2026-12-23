@@ -13,13 +13,12 @@
 )]
 use super::*;
 use crate::proof::Statement;
-use crate::report::{release_of_bundle, Reader};
 use crate::system::cluster_version::Feature;
 use crate::system::joint::{
     accept_args, approve_args, create_args, withdraw_args, JOINT_ACTION_TTL_SECS,
     NOTHING_TO_WITHDRAW,
 };
-use crate::types::{JointAction, JointConsent, JointRule};
+use crate::types::{JointAction, JointConsent, JointRule, OrgRole};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -99,8 +98,7 @@ pub(super) struct JointActionView {
     subject: String,
     method: String,
     args: Value,
-    /// The release an upgrade moves the app to, when the reader may see it and no other
-    /// release ships the same bundle ([`crate::report::release_of_bundle`]).
+    /// The release an upgrade moves the app to, which its members approve by name.
     release: Option<crate::system::PackageRef>,
     expires_at: u64,
     approved_by: BTreeSet<String>,
@@ -307,10 +305,27 @@ async fn joint_list(
     }))
 }
 
-/// The joint accounts `me` is a member of.
+/// The joint accounts `me` is a member of, with the actions that wait. Done ones stay on root's
+/// list until the next approval, and are left out.
 pub(super) fn listed(node: &Node, me: &str) -> Vec<JointAccountView> {
     let now = command_time(node);
-    let mut items: Vec<JointAccountView> = node.sys(|s| {
+    let waiting: BTreeSet<String> = node
+        .sys(|s| {
+            let mine = |id: &String| {
+                let rule = s.accounts.records.get(id).and_then(|a| a.joint);
+                rule.is_some_and(|r| r.members.contains_key(me))
+            };
+            let books = s.accounts.joint.iter().filter(|(id, _)| mine(id));
+            let actions = books.flat_map(|(_, book)| &book.actions);
+            let live = actions.filter(|a| a.expires_at > now).cloned();
+            live.collect::<Vec<_>>()
+        })
+        .into_iter()
+        .filter_map(|a| Some((a.used().ok()?, a.statement.subject)))
+        .filter(|(used, app)| !done(node, app, used))
+        .map(|(used, _)| used)
+        .collect();
+    node.sys(|s| {
         s.accounts
             .joint
             .iter()
@@ -320,18 +335,11 @@ pub(super) fn listed(node: &Node, me: &str) -> Vec<JointAccountView> {
                 let actions = book
                     .actions
                     .iter()
-                    .filter(|a| a.expires_at > now)
+                    .filter(|a| a.used().is_ok_and(|used| waiting.contains(&used)))
                     .map(|a| JointActionView {
                         id: a.statement.nonce.clone(),
-                        release: a.statement.args()["bundle"].as_str().and_then(|b| {
-                            let r = release_of_bundle(s, b, Reader::Account(me))?;
-                            Some(crate::system::PackageRef {
-                                package: r.package,
-                                version: r.version,
-                                service: r.service,
-                                compute: false,
-                            })
-                        }),
+                        release: serde_json::from_value(a.statement.args()["release"].take())
+                            .unwrap_or_default(),
                         subject: a.statement.subject.clone(),
                         method: a.statement.method.clone(),
                         args: a.statement.args(),
@@ -361,18 +369,17 @@ pub(super) fn listed(node: &Node, me: &str) -> Vec<JointAccountView> {
                 })
             })
             .collect()
-    });
-    // Done already, but listed on root until the next approval.
-    for item in &mut items {
-        let Some(rule) = rule_for(node, &item.account_id, me) else {
-            continue;
-        };
-        item.actions.retain(|a| {
-            let asked = Statement::new(&a.subject, &a.method, &a.args);
-            waiting(node, &item.account_id, &rule, &asked).is_some()
-        });
-    }
-    items
+    })
+}
+
+/// Whether the action on `app` that `used` marks was carried out: its organization's group marks
+/// it, root's list does not.
+fn done(node: &Node, app: &str, used: &str) -> bool {
+    let org = node.sys(|s| s.apps.records.get(app).map(|a| a.org.clone()));
+    org.and_then(|o| node.hosted_tenant_copy(&o)).map_or_else(
+        || node.sys(|s| s.used_proofs.contains_key(used)),
+        |g| g.read_local(|m, _| m.state.used_proofs.contains_key(used)),
+    )
 }
 
 /// `p` acting for joint account `account`, which it is a member of; `p` itself when none is
@@ -527,7 +534,10 @@ pub(super) fn shares_management(
     let org = node.org_of(&app.org);
     account.is_some_and(|me| {
         node.sys(|s| {
-            let owners = org.iter().flat_map(|o| o.members.keys());
+            // A joint account is in an organization only as its owner.
+            let owners = org.iter().flat_map(|o| &o.members);
+            let owners = owners.filter(|(_, role)| **role == OrgRole::Owner);
+            let owners = owners.map(|(id, _)| id);
             owners.chain([&app.owner]).any(|owner| {
                 let rule = s.accounts.records.get(owner).and_then(|a| a.joint);
                 rule.is_some_and(|r| r.accepted() && r.members.contains_key(me))
@@ -604,34 +614,22 @@ pub(super) fn needed(threshold: u32, approved_by: &BTreeSet<String>, expires_at:
 }
 
 /// The action `account`'s members are approving that does what `asked` does, unless it expired
-/// or was done already: its organization's group marks it used, root's list does not.
+/// or was done already.
 fn waiting(node: &Node, account: &str, rule: &JointRule, asked: &Statement) -> Option<Waiting> {
     let now = command_time(node);
-    let (found, org) = node.sys(|s| {
-        let action = s
-            .accounts
-            .joint
-            .get(account)?
-            .actions
-            .iter()
-            .find(|a| a.expires_at > now && a.is_for(asked))?
-            .clone();
-        let approved_by = s.joint_approvers(account, rule, &action);
-        let org = s.apps.records.get(&asked.subject).map(|a| a.org.clone());
-        Some((
-            Waiting {
-                action,
-                approved_by,
-            },
-            org,
-        ))
+    let live = |a: &&JointAction| a.expires_at > now && a.is_for(asked);
+    let action = node.sys(|s| {
+        let book = s.accounts.joint.get(account)?;
+        book.actions.iter().find(live).cloned()
     })?;
-    let used = found.action.used().ok()?;
-    let done = org.and_then(|o| node.hosted_tenant_copy(&o)).map_or_else(
-        || node.sys(|s| s.used_proofs.contains_key(&used)),
-        |g| g.read_local(|m, _| m.state.used_proofs.contains_key(&used)),
-    );
-    (!done).then_some(found)
+    if done(node, &asked.subject, &action.used().ok()?) {
+        return None;
+    }
+    let approved_by = node.sys(|s| s.joint_approvers(account, rule, &action));
+    Some(Waiting {
+        action,
+        approved_by,
+    })
 }
 
 /// [`joint_approve`] of `action` for the account page's principal `p`.

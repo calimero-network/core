@@ -636,7 +636,7 @@ async fn finished_actions_leave_room_for_new_ones() {
         let back = owner.post(path, json!({ "to": joint })).await;
         let _ok = back.unwrap_or_else(|e| panic!("round {round}: {e}"));
     }
-    assert_eq!(w.actions(&joint).await.len(), 20, "a full list");
+    assert_eq!(w.actions(&joint).await, Vec::<Value>::new(), "all done");
 }
 
 /// A member who proposes until refused leaves room for the others, and the account acts.
