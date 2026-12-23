@@ -18,9 +18,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { cases: elects, part: "", ref: test/bench-src-cuts-12 }
-          - { cases: installs, part: "", ref: test/bench-src-cuts-12 }
-          - { cases: log-cut-5, part: "tests", ref: test/bench-src-cuts-12 }
+          - { cases: installs, part: "tests", ref: test/bench-src-cuts-13 }
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

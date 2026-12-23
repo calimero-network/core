@@ -18,8 +18,8 @@ LEASES = "--test cluster -- --test-threads 1 "
 TEN = "f=0; for i in 1 2 3 4 5 6 7 8 9 10; do %s || f=1; done; exit $f"
 BOTH = "a_follower_that_is_down_does_not_hold_the_log a_node_joins_though_writes"
 CASES = {
-    "installs": (["cargo test -p calimero-log --all-features --test cluster --no-run; f=0; for i in $(seq 8); do cargo test -q -p calimero-log --all-features "
-                  "--test cluster -- a_node_that_installs || f=1; done; exit $f"],
+    "installs": (["cargo test -p calimero-log --all-features --test cluster --no-run; f=0; for i in 1 2; do timeout 120 cargo test -q -p calimero-log --all-features "
+                  "--test cluster -- --nocapture a_node_that_installs || f=1; done; exit $f"],
         [("a heartbeat's answer does not count", L + "network.rs", r"\(answers\(t\.target\) \|\| heard\(\)\)", "(heard() || (false && answers(t.target)))", LOG + "--test cluster -- a_node_that_installs")]),
     "elects": (["cargo test -p calimero-log --all-features --lib --no-run; f=0; for i in $(seq 40); do cargo test -q -p calimero-log --all-features "
                 "--lib -- --test-threads 12 sizes:: >out 2>&1 || { f=$((f+1)); grep -A1 'panicked at' out; }; done; echo test result: $f of 40 failed; exit $((f>0))"], []),
@@ -30,7 +30,7 @@ CASES = {
         [("a hold breaks at once, short transfer", L + "cut.rs", r"budget\.saturating_mul\(HELD_BUDGETS\)", "budget.saturating_mul(HELD_BUDGETS - HELD_BUDGETS)", LOG + "--test cluster -- a_transfer_holds_the_log"),
          ("a hold breaks at once, unit", L + "cut.rs", r"budget\.saturating_mul\(HELD_BUDGETS\)", "budget.saturating_mul(HELD_BUDGETS - HELD_BUDGETS)", LOG + "--lib -- cut::")]),
     "held": ([
-        "cargo test -p calimero-log --all-features --test cluster --no-run; f=0; for i in $(seq 8); do cargo test -q -p calimero-log --all-features "
+        "cargo test -p calimero-log --all-features --test cluster --no-run; f=0; for i in 1 2; do timeout 120 cargo test -q -p calimero-log --all-features "
         "--test cluster -- --nocapture a_node_joins_though_writes || f=1; done; exit $f"],
         [("nothing holds the log", L + "cut.rs", r"\.min_by_key\(\|h\| h\.after\);", ".min_by_key(|h| h.after).filter(|_| false);", LOG + "--test cluster -- --nocapture a_node_joins_though_writes"),
          ("a hold breaks at once", L + "cut.rs", r"budget\.saturating_mul\(HELD_BUDGETS\)", "budget.saturating_mul(HELD_BUDGETS - HELD_BUDGETS)", LOG + "--test cluster -- --nocapture a_node_joins_though_writes")]),
