@@ -148,13 +148,13 @@ impl Peers {
         r
     }
 
-    /// Forget every peer's release, as a node that started a moment ago.
+    /// Forget the release of the peer at `addr`, as a node that has not reached it yet. Not for one
+    /// that answers: an open channel does not name it again.
     #[cfg(feature = "testing")]
-    pub(super) fn forget_releases(&self) {
-        for slot in self.releases.lock().iter().flat_map(|r| r.values()) {
-            if let Ok(mut release) = slot.lock() {
-                *release = None;
-            }
+    pub(super) fn forget_release(&self, addr: &str) {
+        let slot = self.releases.lock().ok().and_then(|r| r.get(addr).cloned());
+        if let Some(mut release) = slot.as_ref().and_then(|s| s.lock().ok()) {
+            *release = None;
         }
     }
 

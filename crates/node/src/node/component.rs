@@ -877,10 +877,11 @@ impl Node {
             wait;
     }
 
-    /// Makes this node forget its peers' releases, as one that started a moment ago. Tests only.
+    /// Makes this node forget the release of the peer at `addr`, as if it never reached it. Tests
+    /// only.
     #[cfg(feature = "testing")]
-    pub fn forget_peer_releases(&self) {
-        self.peers.forget_releases();
+    pub fn forget_peer_release(&self, addr: &str) {
+        self.peers.forget_release(addr);
     }
 
     #[cfg(feature = "testing")]
