@@ -464,7 +464,7 @@ A component's `EventRecord` carries its `audience` and caller.
 The stream (`api::local_events`, or a peer's `internal/events`) and a call's answer check `SystemState::receives` when they send it.
 
 - The stream judges on fresh system state, since an event made after a removal committed can reach a replica that has not applied it.
-- A read-index round, applied here (`Node::sys_caught_up`), covers the backlog and then each batch of up to `api::MAX_EVENT_BATCH` live events.
+- A read-index round, applied here (`Node::sys_caught_up`), covers all the events the stream reads from the ring at once.
 - A replica that cannot catch up within `Config::read_wait` ends the stream; the subscriber resumes from its last id.
 - Every stream `gate` lets open also re-judges its principal before each batch (`api::still_admitted`, `Principal::admitted_on`).
   A session token's own expiry does not end a stream, as it is refreshed.
