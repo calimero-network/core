@@ -2011,6 +2011,14 @@ async fn a_room_a_joint_account_owns_is_opened_and_upgraded_by_no_company_alone(
     ci.use_api_key(&key.await.unwrap().key).await;
 
     let both = json!({ "name": "A & B", "members": [host_id, dave_id] });
+    // Off until the operator turns them on, and refused before any passkey is asked for.
+    let early = Request::new(Method::POST, "joint-accounts".to_owned()).json(both.clone());
+    let e = w.alice.transport().json(early).await.unwrap_err();
+    assert_eq!(e.code(), Some("JOINT_ACCOUNTS_OFF"), "{e}");
+    let ops = w.c.client(0);
+    ops.use_api_key("ops-secret").await;
+    let sign = Some(&crate::common::operator_sign as &calimero_client::OperatorSigner);
+    let _ok = ops.ops().joint_accounts_set(true, sign).await.unwrap();
     let joint = post(&w.alice, &mut host_pk, "joint-accounts", both).await;
     let joint = id_of(&joint.unwrap()["accountId"]);
     let members = format!("orgs/{}/members", w.org);

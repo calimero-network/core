@@ -178,8 +178,8 @@ use {
     },
     joint::{JointAccountBody, JointWithdrawBody},
     ops::{
-        BackupQuery, NodeBody, OperatorSecretBody, OperatorSecretChange, PoolsBody, PricesBody,
-        ReplicaBody,
+        BackupQuery, JointSettingBody, NodeBody, OperatorSecretBody, OperatorSecretChange,
+        PoolsBody, PricesBody, ReplicaBody,
     },
     orgs::{
         AllAppsBody, MemberBody, MembersQuery, OrgBody, OrgSettingsBody, RenameOrgBody,

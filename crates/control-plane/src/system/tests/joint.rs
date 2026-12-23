@@ -8,6 +8,7 @@ use crate::system::joint::{
     accept_args, approve_args, create_args, withdraw_args, JOINT_ACTION_TTL_SECS,
     JOINT_NOT_ACCEPTED,
 };
+use crate::system::JOINT_ACCOUNTS_OFF;
 use crate::types::{caps, Account, AccountId, JointAction, JointConsent, JointRule, Org};
 
 const NOW: u64 = 1_000_000;
@@ -40,6 +41,22 @@ fn create(pk: &mut Soft, id: &str, members: &[&str], threshold: u32) -> SystemCm
     }
 }
 
+/// The operator's signed `SetJointAccounts`.
+fn set_allowed(allowed: bool) -> SystemCmd {
+    let args = json!({ "allowed": allowed });
+    SystemCmd::SetJointAccounts {
+        allowed,
+        proof: signed("cluster", "__set_joint_accounts", &args),
+    }
+}
+
+/// [`proven_cluster`] with joint accounts turned on.
+fn allowing_cluster() -> (SystemMachine, Soft, Soft, Soft) {
+    let (mut m, alice, bob, carol) = proven_cluster();
+    let _ok = m.run(set_allowed(true)).unwrap();
+    (m, alice, bob, carol)
+}
+
 fn new_id() -> AccountId {
     calimero_identity::b64url(&calimero_identity::random::<32>())
 }
@@ -47,7 +64,7 @@ fn new_id() -> AccountId {
 impl Room {
     /// The joint account made by alice, not yet accepted by bob.
     fn made() -> Self {
-        let (mut m, mut alice, bob, carol) = proven_cluster();
+        let (mut m, mut alice, bob, carol) = allowing_cluster();
         let id = new_id();
         let _ok = m
             .run(create(&mut alice, &id, &["alice", "bob"], 2))
@@ -653,7 +670,7 @@ fn members_approve_one_action_until_it_expires() {
 
 #[test]
 fn a_joint_account_is_two_to_ten_people_who_each_sign_for_it() {
-    let (mut m, mut alice, _bob, _carol) = proven_cluster();
+    let (mut m, mut alice, _bob, _carol) = allowing_cluster();
     let id = new_id();
     for (members, threshold) in [
         (&["alice"][..], 1),
@@ -711,7 +728,7 @@ fn a_joint_account_is_two_to_ten_people_who_each_sign_for_it() {
 
 #[test]
 fn a_joint_account_is_refused_where_the_operator_upgrades_apps() {
-    let (mut m, mut alice, _bob, _carol) = proven_cluster();
+    let (mut m, mut alice, _bob, _carol) = allowing_cluster();
     *m.state.governance = Some(all(Authority::Operator));
     let refused = m
         .run(create(&mut alice, &new_id(), &["alice", "bob"], 2))
@@ -727,9 +744,11 @@ fn joint_accounts_need_their_cluster_version_and_leave_older_state_as_it_was() {
     let (m, mut alice, _bob, _carol) = proven_cluster();
     let before = serde_json::to_value(&m.state).unwrap();
     assert!(before.get("jointAccounts").is_none());
+    assert!(before.get("jointAccountsAllowed").is_none());
     assert!(before["accounts"]["alice"].get("joint").is_none());
     let cmd = create(&mut alice, &new_id(), &["alice", "bob"], 2);
     assert_eq!(cmd.features(), vec![Feature::JointAccounts]);
+    assert_eq!(set_allowed(true).features(), vec![Feature::JointAccounts]);
     assert!(crate::system::cluster_version::check(Some("1.0.2"), &cmd.features()).is_err());
 }
 
@@ -993,4 +1012,68 @@ fn the_handover_forgets_the_organizations_backup_key() {
     assert_eq!(held(&root).len(), 2, "an ordinary owner keeps it");
     mirror(&mut root, &r.m.state.orgs.records["org"], 1);
     assert_eq!(held(&root), [holder("other").key()]);
+}
+
+#[test]
+fn joint_accounts_are_off_until_the_operator_turns_them_on() {
+    let (mut m, mut alice, _bob, _carol) = proven_cluster();
+    let refused = m.run(create(&mut alice, &new_id(), &["alice", "bob"], 2));
+    assert_eq!(refused, Err(JOINT_ACCOUNTS_OFF));
+    assert!(m.state.accounts.joint.is_empty());
+
+    let _ok = m.run(set_allowed(true)).unwrap();
+    let _ok = m
+        .run(create(&mut alice, &new_id(), &["alice", "bob"], 2))
+        .unwrap();
+}
+
+#[test]
+fn turning_joint_accounts_off_leaves_those_already_made() {
+    let mut r = Room::made();
+    let _ok = r.m.run(set_allowed(false)).unwrap();
+    let refused =
+        r.m.run(create(&mut r.alice, &new_id(), &["alice", "bob"], 2));
+    assert_eq!(refused, Err(JOINT_ACCOUNTS_OFF));
+
+    r.accept().unwrap();
+    let mut app = r.m.state.apps.records["app"].clone();
+    app.app_id = "room".into();
+    app.org = "org".into();
+    let _prev = r.m.state.apps.records.insert("room".into(), app);
+    r.hand_org().unwrap();
+    r.hand_room().unwrap();
+    let action = to_alice();
+    r.approve("alice", &action, NOW).unwrap();
+    r.approve("bob", &action, NOW).unwrap();
+    let joint = listed(&r, &action).unwrap();
+    let act = transfer("alice", &r.id, json!(JointConsent { joint, at: NOW }));
+    let _ok = r.m.run(act).unwrap();
+    assert_eq!(r.m.state.apps.records["room"].owner, "alice");
+}
+
+#[test]
+fn only_the_operator_turns_joint_accounts_on() {
+    let (mut m, mut alice, _bob, _carol) = proven_cluster();
+    let args = json!({ "allowed": true });
+    let off = json!({ "allowed": false });
+    for proof in [
+        Value::Null,
+        consent(&mut alice, "cluster", "__set_joint_accounts", &args),
+        signed("cluster", "__set_joint_accounts", &off),
+        signed("cluster", "__set_pools", &args),
+    ] {
+        let cmd = SystemCmd::SetJointAccounts {
+            allowed: true,
+            proof,
+        };
+        assert!(m.run(cmd).is_err());
+    }
+    assert!(!m.state.joint_accounts_allowed());
+
+    // Each signature turns it once: replaying an old "on" does not undo a later "off".
+    let on = set_allowed(true);
+    let _ok = m.run(on.clone()).unwrap();
+    let _ok = m.run(set_allowed(false)).unwrap();
+    assert!(m.run(on).is_err());
+    assert!(!m.state.joint_accounts_allowed());
 }

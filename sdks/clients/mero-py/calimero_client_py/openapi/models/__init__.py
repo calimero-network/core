@@ -392,6 +392,9 @@ from .joint_action import JointAction
 from .joint_approvals_needed import JointApprovalsNeeded
 from .joint_create_body import JointCreateBody
 from .joint_member import JointMember
+from .joint_setting import JointSetting
+from .joint_withdraw_body import JointWithdrawBody
+from .joint_withdraw_response_200 import JointWithdrawResponse200
 from .kms_evidence import KmsEvidence
 from .kms_keys import KmsKeys
 from .link_row import LinkRow
@@ -443,6 +446,8 @@ from .ops_deployment_owner_kind import OpsDeploymentOwnerKind
 from .ops_groups import OpsGroups
 from .ops_groups_items_item import OpsGroupsItemsItem
 from .ops_instance_cap_set_body import OpsInstanceCapSetBody
+from .ops_joint_accounts_set_body import OpsJointAccountsSetBody
+from .ops_joint_accounts_set_response_200 import OpsJointAccountsSetResponse200
 from .ops_managed_package_set_body import OpsManagedPackageSetBody
 from .ops_orgs import OpsOrgs
 from .ops_orgs_items_item import OpsOrgsItemsItem
@@ -1172,6 +1177,9 @@ __all__ = (
     "JointApprovalsNeeded",
     "JointCreateBody",
     "JointMember",
+    "JointSetting",
+    "JointWithdrawBody",
+    "JointWithdrawResponse200",
     "KmsEvidence",
     "KmsKeys",
     "LinkRow",
@@ -1221,6 +1229,8 @@ __all__ = (
     "OpsGroups",
     "OpsGroupsItemsItem",
     "OpsInstanceCapSetBody",
+    "OpsJointAccountsSetBody",
+    "OpsJointAccountsSetResponse200",
     "OpsManagedPackageSetBody",
     "OpsOrgs",
     "OpsOrgsItemsItem",

@@ -245,6 +245,10 @@ fn create(
     if state.governance().app_upgrades == Authority::Operator {
         return Err(OPERATOR_UPGRADES);
     }
+    // Making one only: those already made are accepted and act whatever the operator says now.
+    if !state.joint_accounts_allowed() {
+        return Err(super::JOINT_ACCOUNTS_OFF);
+    }
     if calimero_identity::from_b64url(&id).map_or(true, |raw| raw.len() != 32) {
         return Err(BAD_JOINT_ID);
     }
@@ -608,6 +612,12 @@ pub(super) fn check_new_owner(
 }
 
 impl SystemState {
+    /// Whether the operator turned the making of joint accounts on.
+    #[must_use]
+    pub fn joint_accounts_allowed(&self) -> bool {
+        *self.fleet.joint_accounts_allowed == Some(true)
+    }
+
     /// Whether `account` is a joint account.
     #[must_use]
     pub fn is_joint(&self, account: &str) -> bool {

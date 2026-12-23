@@ -643,6 +643,11 @@ enough of its members (`threshold`, all of them unless set lower, never below
 2) approve the same action, each with their own passkey. From cluster version
 1.0.3 (the `jointAccounts` feature).
 
+**Turning them on.** A cluster makes none until its operator says so (`POST
+/ops/joint-accounts { allowed }`, signed as `cluster / __set_joint_accounts`):
+`CreateJointAccount` is refused `409 JOINT_ACCOUNTS_OFF` while it is off. Turned
+off again, the accounts already made are still accepted, approve and act.
+
 **Making one.** A member makes it (`POST /joint-accounts { name, members,
 threshold? }`), and every other member accepts it
 (`POST /joint-accounts/{account}/accept`), each signing its name, members and
@@ -856,6 +861,7 @@ Code: `system/joint.rs`, `api/joint.rs`.
 
 - `Account::joint` (`types::JointRule`) names the members and the threshold; a tenant keeps it (`Account::tenant_view`). `Accounts::joint` (`types::JointBook`, on root) keeps the actions waiting.
 - `Proofs::consent_of` sends a joint account's consent to `joint::verify`: a `types::JointConsent`, judged from the members' accounts alone. The command names the members in it, so a tenant is synced with them first (`tenant_sync::named_accounts`).
+- `Fleet::joint_accounts_allowed` (`SetJointAccounts`, the operator's) gates `CreateJointAccount` alone.
 - `joint::JOINT_METHODS` lists what one may do; `joint::refuse_unsigned` refuses a command that acts as one without a consent.
 - `joint::check_org_role` (with `ways_in`) and `check_new_owner` judge what one may own; `SystemState::joint_owns` turns off updates on their own, restores and new recovery files.
 - `recovery::forget_joint_backup_key` drops the organization's backup key when the role changes and when root mirrors the organization.

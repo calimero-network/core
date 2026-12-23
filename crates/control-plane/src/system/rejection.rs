@@ -71,6 +71,8 @@ pub enum RejectionKind {
     OneApproval,
     /// `409 APPROVAL_PENDING`: [`super::APPROVAL_PENDING`].
     ApprovalPending,
+    /// `409 JOINT_ACCOUNTS_OFF`: [`super::JOINT_ACCOUNTS_OFF`].
+    JointAccountsOff,
     /// `409 AUTO_UPDATE_REFUSED`: [`super::AUTO_UPDATE_REFUSED`].
     AutoUpdateRefused,
     /// `409 HOLD_NOT_OVER`: [`super::HOLD_NOT_OVER`].
@@ -142,6 +144,7 @@ impl RejectionKind {
         Self::UpgradeClassMismatch,
         Self::OneApproval,
         Self::ApprovalPending,
+        Self::JointAccountsOff,
         Self::AutoUpdateRefused,
         Self::HoldNotOver,
         Self::RestorePointRequired,
@@ -193,6 +196,7 @@ impl RejectionKind {
             Self::UpgradeClassMismatch => "UPGRADE_CLASS_MISMATCH",
             Self::OneApproval => "ONE_APPROVAL",
             Self::ApprovalPending => "APPROVAL_PENDING",
+            Self::JointAccountsOff => "JOINT_ACCOUNTS_OFF",
             Self::AutoUpdateRefused => "AUTO_UPDATE_REFUSED",
             Self::HoldNotOver => "HOLD_NOT_OVER",
             Self::RestorePointRequired => "RESTORE_POINT_REQUIRED",
@@ -244,6 +248,7 @@ impl RejectionKind {
             | Self::UpgradeClassMismatch
             | Self::OneApproval
             | Self::ApprovalPending
+            | Self::JointAccountsOff
             | Self::AutoUpdateRefused
             | Self::HoldNotOver
             | Self::RestorePointRequired
@@ -456,7 +461,7 @@ mod tests {
     /// `node::rejected` answered for it when it matched the message.
     #[test]
     fn each_named_refusal_keeps_its_status_and_code() {
-        let named: [(&Rejection, u16, &str); 38] = [
+        let named: [(&Rejection, u16, &str); 39] = [
             (&system::NOT_A_DEPLOYER, 403, "DEPLOY_NOT_GRANTED"),
             (&system::GUESTS_NOT_ALLOWED, 409, "GUESTS_NOT_ALLOWED"),
             (&system::CANNOT_GRANT_UNHELD, 403, "CANNOT_GRANT_UNHELD"),
@@ -490,6 +495,7 @@ mod tests {
             ),
             (&system::ONE_APPROVAL, 409, "ONE_APPROVAL"),
             (&system::APPROVAL_PENDING, 409, "APPROVAL_PENDING"),
+            (&system::JOINT_ACCOUNTS_OFF, 409, "JOINT_ACCOUNTS_OFF"),
             (&system::AUTO_UPDATE_REFUSED, 409, "AUTO_UPDATE_REFUSED"),
             (&system::HOLD_NOT_OVER, 409, "HOLD_NOT_OVER"),
             (

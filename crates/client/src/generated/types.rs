@@ -1352,6 +1352,15 @@ pub struct OpsGroups {
     pub extra: Map<String, Value>,
 }
 
+/// `GET /ops/joint-accounts`: whether the operator turned joint accounts on.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct JointSetting {
+    pub allowed: bool,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct OpsPoolsPoolsValue {
     #[serde(rename = "runsPerNode")]
@@ -2955,9 +2964,10 @@ pub struct JointMember {
     pub extra: Map<String, Value>,
 }
 
-/// An action of a joint account its members are approving: `method` on `subject` (an app) with `args`, until `expiresAt`, and the members who approved it.
+/// An action of a joint account its members are approving: `method` on `subject` (an app) with `args`, until `expiresAt`, and the members who approved it. `id` names it in `POST /joint-accounts/{account}/withdraw`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct JointAction {
+    pub id: String,
     pub subject: String,
     pub method: String,
     /// Free-form JSON: its shape is not this API's (see the description around it for whose it is).

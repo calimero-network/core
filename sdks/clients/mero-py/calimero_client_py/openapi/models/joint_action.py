@@ -14,9 +14,10 @@ T = TypeVar("T", bound="JointAction")
 @_attrs_define
 class JointAction:
     """An action of a joint account its members are approving: `method` on `subject` (an app) with `args`, until
-    `expiresAt`, and the members who approved it.
+    `expiresAt`, and the members who approved it. `id` names it in `POST /joint-accounts/{account}/withdraw`.
 
         Attributes:
+            id (str):
             subject (str):
             method (str):
             args (Any): Free-form JSON: its shape is not this API's (see the description around it for whose it is).
@@ -24,6 +25,7 @@ class JointAction:
             approved_by (list[str]):
     """
 
+    id: str
     subject: str
     method: str
     args: Any
@@ -32,6 +34,8 @@ class JointAction:
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
+        id = self.id
+
         subject = self.subject
 
         method = self.method
@@ -46,6 +50,7 @@ class JointAction:
         field_dict.update(self.additional_properties)
         field_dict.update(
             {
+                "id": id,
                 "subject": subject,
                 "method": method,
                 "args": args,
@@ -59,6 +64,8 @@ class JointAction:
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
         d = dict(src_dict)
+        id = d.pop("id")
+
         subject = d.pop("subject")
 
         method = d.pop("method")
@@ -70,6 +77,7 @@ class JointAction:
         approved_by = cast(list[str], d.pop("approvedBy"))
 
         joint_action = cls(
+            id=id,
             subject=subject,
             method=method,
             args=args,

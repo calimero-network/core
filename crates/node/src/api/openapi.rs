@@ -1105,6 +1105,12 @@ fn components() -> Vec<Component> {
         )
         .of::<super::ops::OpsGroups>(),
         component(
+            "JointSetting",
+            "`GET /ops/joint-accounts`: whether the operator turned joint accounts on.",
+            "{ allowed: bool }",
+        )
+        .of::<super::ops::JointSetting>(),
+        component(
             "OpsPools",
             "`GET /ops/pools`: the pools, and the runs each takes at once.",
             "{ pools: { [string]: { runsPerNode: uint, maxMemoryMib: uint } }, capacity: { [string]: uint } }",
@@ -3613,6 +3619,15 @@ fn operations() -> Vec<Op> {
             .ok("{}")
             .operator()
             .errors(&[(400, "BAD_PRICES"), (409, "PRICE_VERSION"), (409, "UPGRADE_PENDING")]),
+        get("/ops/joint-accounts", "ops_joint_accounts_get", Ops, "Whether joint accounts are on")
+            .about("`{ allowed: false }` until the operator turns them on.")
+            .ok("#JointSetting"),
+        post("/ops/joint-accounts", "ops_joint_accounts_set", Ops, "Turn joint accounts on or off")
+            .about("Whether new joint accounts may be made; those already made are unaffected. Signed over `cluster / __set_joint_accounts / { allowed }`; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.3.")
+            .json::<super::JointSettingBody>("{ allowed: bool, operatorProof?: #OperatorProof }")
+            .ok("{}")
+            .operator()
+            .errors(&[(409, "FEATURE_NOT_ACTIVE")]),
         get("/ops/secrets", "ops_secrets", Ops, "The operator's secrets")
             .about("On fresh state: each secret's fingerprint, scope and grants; never a value.")
             .query::<super::PageQuery>(PAGE)

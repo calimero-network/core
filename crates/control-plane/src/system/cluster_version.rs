@@ -459,7 +459,8 @@ impl SystemCmd {
             Self::CreateJointAccount { .. }
             | Self::AcceptJointAccount { .. }
             | Self::ApproveJointAction { .. }
-            | Self::WithdrawJointApproval { .. } => vec![Feature::JointAccounts],
+            | Self::WithdrawJointApproval { .. }
+            | Self::SetJointAccounts { .. } => vec![Feature::JointAccounts],
             _ => Vec::new(),
         }
     }

@@ -29,8 +29,9 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * An action of a joint account its members are approving: `method` on `subject` (an app) with `args`, until `expiresAt`, and the members who approved it.
+ * An action of a joint account its members are approving: `method` on `subject` (an app) with `args`, until `expiresAt`, and the members who approved it. `id` names it in `POST /joint-accounts/{account}/withdraw`.
  *
+ * @param id 
  * @param subject 
  * @param method 
  * @param args Free-form JSON: its shape is not this API's (see the description around it for whose it is).
@@ -40,6 +41,9 @@ import kotlinx.serialization.Contextual
 @Serializable
 
 data class JointAction (
+
+    @SerialName(value = "id")
+    val id: kotlin.String,
 
     @SerialName(value = "subject")
     val subject: kotlin.String,

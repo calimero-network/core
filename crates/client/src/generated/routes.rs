@@ -1460,6 +1460,28 @@ impl Auth<'_> {
         route::json(self.client.transport(), req, None, None, false).await
     }
 
+    /// Take back your approval.
+    ///
+    /// `POST /joint-accounts/{account}/withdraw` (`joint_withdraw`). Who: an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// Step-up: answers `412 CONFIRM_REQUIRED` first; `passkey` answers it (user verification `required`), without one the refusal is returned.
+    pub async fn joint_withdraw(
+        self,
+        account: &str,
+        action: &str,
+        passkey: Option<&mut dyn Passkey>,
+    ) -> Result<Map<String, Value>> {
+        let mut fields = Map::new();
+        route::put(&mut fields, "action", &action)?;
+        let body = Value::Object(fields);
+        let req = Request::new(
+            Method::POST,
+            format!("joint-accounts/{}/withdraw", route::segment(account)),
+        )
+        .json(body);
+        route::json(self.client.transport(), req, passkey, None, false).await
+    }
+
     /// Start a sign-in.
     ///
     /// `POST /auth/passkey/login/begin` (`login_begin`). Who: anyone.
@@ -2418,6 +2440,31 @@ impl Ops<'_> {
             format!("ops/job-nodes/{}/attestation", route::segment(id)),
         );
         route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// Whether joint accounts are on.
+    ///
+    /// `GET /ops/joint-accounts` (`ops_joint_accounts_get`). Who: the ops token.
+    pub async fn joint_accounts_get(self) -> Result<JointSetting> {
+        let req = Request::new(Method::GET, "ops/joint-accounts");
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// Turn joint accounts on or off.
+    ///
+    /// `POST /ops/joint-accounts` (`ops_joint_accounts_set`). Who: the ops token.
+    ///
+    /// Operator: answers `428 OPERATOR_SIGNATURE_REQUIRED` first where governance gives the decision to the operator; `operator` signs the statement it names, without it the refusal is returned.
+    pub async fn joint_accounts_set(
+        self,
+        allowed: bool,
+        operator: Option<&OperatorSigner<'_>>,
+    ) -> Result<Map<String, Value>> {
+        let mut fields = Map::new();
+        route::put(&mut fields, "allowed", &allowed)?;
+        let body = Value::Object(fields);
+        let req = Request::new(Method::POST, "ops/joint-accounts").json(body);
+        route::json(self.client.transport(), req, None, operator, false).await
     }
 
     /// Manage a package.

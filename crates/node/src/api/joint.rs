@@ -97,6 +97,10 @@ async fn joint_create(
     let actor = p.account()?;
     node.require_features(&[Feature::JointAccounts]).await?;
     crate::node::require_caught_up(node.sys_fresh().await)?;
+    // Before the passkey is asked for; `CreateJointAccount` is refused too.
+    if !node.sys(SystemState::joint_accounts_allowed) {
+        return Err(crate::node::rejected(crate::system::JOINT_ACCOUNTS_OFF));
+    }
     let count = u32::try_from(body.members.len()).unwrap_or(u32::MAX);
     let threshold = body.threshold.unwrap_or(count);
     let args = |id: &str| create_args(id, &body.name, &body.members, threshold);
