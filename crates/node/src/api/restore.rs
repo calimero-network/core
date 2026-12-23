@@ -258,7 +258,7 @@ pub(super) async fn recover_holder(
         let index = opened.header.index;
         let done = node
             .seed_with(&app_id, group, index, backup, |g| {
-                g.replace_state_rows(|stage| opened.app(&key, stage).map(|_meta| ()))
+                crate::node::restore::fill_from_file(g, &opened, &key)
             })
             .await?;
         restored.push(done);
@@ -488,7 +488,7 @@ async fn ops_restore_recovery(
             .as_u64()
             .ok_or_else(|| ApiError::internal("the restore recorded no group"))?;
         node.seed_with(&app_id, group, index, backup, |g| {
-            g.replace_state_rows(|stage| opened.app(&key, stage).map(|_meta| ()))
+            crate::node::restore::fill_from_file(g, &opened, &key)
         })
         .await
         .map(|r| Json(json!(r)))

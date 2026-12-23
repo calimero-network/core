@@ -3003,7 +3003,7 @@ impl Node {
             Err(WriteError::NotLeader {
                 leader: Some((id, addr)),
             }) if id != self.config.node_id && !addr.is_empty() => {
-                match self.app_read_index(&addr, &app.app_id).await {
+                match self.app_read_index(&addr, &app.app_id, g.id()).await {
                     Some(index) if g.wait_applied(index, self.config.read_wait).await => {
                         Ok(g.read_local(usage))
                     }

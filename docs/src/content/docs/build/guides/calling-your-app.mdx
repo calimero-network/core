@@ -254,7 +254,9 @@ audience names. Read the state with a view, then follow from the view's
 `index + 1`, so you miss nothing and see nothing twice. For live events only,
 pass an `N` past every entry (`Number.MAX_SAFE_INTEGER`). An event of kind
 `events-reset`, with no id, first or later, says the node no longer has some of
-the events the stream had yet to send: read the state again.
+the events the stream had yet to send: read the state again. After a restore or an
+undone upgrade the app's indexes begin again near 1: read the state again when a
+stream ended, and when an event has a lower index than the last one you saw.
 
 <Tabs>
 <TabItem label="mero-js">

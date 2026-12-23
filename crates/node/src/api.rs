@@ -2489,7 +2489,8 @@ pub const MAX_EVENT_BATCH: u32 = 256;
 /// here ([`Node::sys_caught_up`]), so it holds every system write committed before
 /// the event's entry was, a removal committed on other nodes included, though this
 /// replica's system log lags its app log (the two are different logs). One round
-/// covers what the stream reads at once (at most [`MAX_EVENT_BATCH`]). When this replica cannot catch up in
+/// covers what the stream reads at once (at most [`MAX_EVENT_BATCH`] and
+/// `app::MAX_EVENTS_READ_BYTES`). When this replica cannot catch up in
 /// `Config::read_wait`, the stream ends: the subscriber resumes from the last id it
 /// got, judged afresh. With `principal` (a stream opened here, not one a peer asks for:
 /// that peer judges its own), the same state judges the credential that opened it
@@ -2587,26 +2588,37 @@ fn unsent_events(
     place: EventPlace,
 ) -> impl Stream<Item = (bool, Vec<EventRecord>)> {
     let (node, app, group) = (Arc::clone(node), app_id.to_owned(), group.id());
-    let EventPlace { from, next, ring } = place;
-    futures_util::stream::unfold((ring, next), move |(mut ring, mut next)| {
-        let (node, app) = (Arc::clone(&node), app.clone());
-        async move {
-            loop {
-                if next >= *ring.borrow_and_update() {
-                    ring.changed().await.ok()?;
-                    continue;
+    let EventPlace {
+        from,
+        next,
+        ring,
+        other_log,
+    } = place;
+    futures_util::stream::unfold(
+        (ring, next, other_log),
+        move |(mut ring, mut next, reset)| {
+            let (node, app) = (Arc::clone(&node), app.clone());
+            async move {
+                if reset {
+                    return Some(((true, Vec::new()), (ring, next, false)));
                 }
-                let unsent = {
-                    let g = node.hosted(&app).filter(|g| g.id() == group)?;
-                    g.read_local(|m, _| m.events_since(from, next, MAX_EVENT_BATCH))
-                };
-                next = unsent.next;
-                if unsent.missing || !unsent.events.is_empty() {
-                    return Some(((unsent.missing, unsent.events), (ring, next)));
+                loop {
+                    if next >= *ring.borrow_and_update() {
+                        ring.changed().await.ok()?;
+                        continue;
+                    }
+                    let unsent = {
+                        let g = node.hosted(&app).filter(|g| g.id() == group)?;
+                        g.read_local(|m, _| m.events_since(from, next, MAX_EVENT_BATCH))
+                    };
+                    next = unsent.next;
+                    if unsent.missing || !unsent.events.is_empty() {
+                        return Some(((unsent.missing, unsent.events), (ring, next, false)));
+                    }
                 }
             }
-        }
-    })
+        },
+    )
 }
 
 /// How a refusal names the release an app would run: `{package}@{version}`,
