@@ -188,8 +188,8 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   `a_state_that_does_not_serialize_builds_no_snapshot_and_keeps_the_checkpoint`.
 - Snapshots: files of sealed frames under `<data-dir>/snapshots`, streamed from a
   RocksDB snapshot (never the whole state in memory). openraft hands the network the
-  whole snapshot (`RaftNetworkV2::full_snapshot`, its data a `SnapshotFile`: the path and
-  the id the frames are sealed under); `network::Connection` sends the file in
+  whole snapshot (`RaftNetworkV2::full_snapshot`, its data `SnapshotData::File`: a lease on the
+  file and the id the frames are sealed under); `network::Connection` sends the file in
   `SNAPSHOT_CHUNK_BYTES` pieces (`RpcRequest::Snapshot`, a `SnapshotChunk`), each answered
   before the next, and the receiver writes them in order to `g<group>-recv-*.snap` and
   installs the file whole on the last (`Raft::install_full_snapshot`); a piece out of
@@ -211,6 +211,20 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   record names (a receive or build a crash cut short, a file a crash kept from
   being deleted, a removed group's), before any group starts
   (`machine::clean_snapshot_dir`). Regressions: `tests/snapshot_files.rs`.
+  Whoever reads a snapshot file holds a `SnapshotLease` (`leases.rs`: a transfer, a receive,
+  whoever called `Engine::snapshot_file`). The group's record keeps the file it names, with or
+  without a lease; a file it names no more, or never named, goes with its last lease.
+  A record whose file is gone is answered as `SnapshotData::Pending`, never `None`: openraft
+  stops a leader's core when a follower needs a snapshot and there is none.
+  `Connection::seal_first` then asks the follower with an empty append (one that is down costs no
+  seal), has the file sealed and answers a timeout, so openraft asks again at once and gets the
+  file. One seal runs per group (`GroupFlags::sealing`, which every build openraft starts takes
+  too), and `leases::MAX_SEALS` run for followers on a node; none waits for the group's turn while
+  it holds one of those places, nor the other way round, so a build waits for no other group. After
+  a failed seal the group tries none for a second, doubled with each failure up to a minute
+  (`leases::SealRetry`). openraft does not hear of such a seal, so `Group::snapshot_through` waits
+  for both the record and openraft's metrics, and the size-aware cadence counts from the older.
+  Regressions: `tests/cluster.rs`'s `snapshot_leases`, `machine::seals`, `leases::tests`.
   A group builds a full snapshot every `Config::snapshot_every` (1,000) applied
   entries whatever the state's size (`openraft::SnapshotPolicy::LogsSinceLast`).
   A whole snapshot re-seals the whole state, so a large app re-seals hundreds of
@@ -262,7 +276,7 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   match its applied index or its log's ends (an earlier release ran on it), opens at once and answers `None` until `count_sizes` has scanned it
   in the background, one group of the node at a time, over a pinned view while entries go on
   applying. A size that falls below zero is given up and counted again the same way
-  (`GroupState::recount`), and each snapshot build, which reads every state row, corrects a state
+  (`GroupFlags::recount`), and each snapshot build, which reads every state row, corrects a state
   size that drifted; both log a warning. Tests: `sizes::tests`,
   and `tests/sim.rs` compares both with a scan each time a node stops.
 - Node rows: `Engine::put_node_meta`/`get_node_meta` keep rows of the node's own in

@@ -18,7 +18,7 @@
 )]
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock, Weak};
 use std::time::Duration;
@@ -30,6 +30,7 @@ use tokio::sync::{watch, Mutex, Semaphore};
 
 pub mod digest;
 pub mod format;
+mod leases;
 pub mod machine;
 pub mod network;
 pub mod quiet;
@@ -43,6 +44,7 @@ pub mod types;
 
 pub use digest::{Comparison, DigestAt, Digests, StateDigest, DIGEST_VERSION};
 pub use format::{OtherStore, STORE_FORMAT};
+pub use leases::SnapshotLease;
 pub use machine::{
     filter_snapshot_file, read_snapshot_file, read_snapshot_rows, Applied, Machine, PortableRow,
     Shared, SNAPSHOT_FORMAT,
@@ -576,23 +578,14 @@ pub struct Group<M: Machine> {
     receiving: Arc<Mutex<Option<Receiving>>>,
 }
 
-/// A snapshot file being received: the pieces so far, written to `path`.
+/// A snapshot file being received: the pieces so far, written to `path`, which goes with this
+/// unless it is installed.
 struct Receiving {
     vote: types::Vote,
     id: String,
-    path: PathBuf,
+    path: SnapshotLease,
     /// Where the next piece starts.
     next: u64,
-}
-
-impl Drop for Receiving {
-    /// A file never installed (a newer send began, the group stopped) is deleted; an
-    /// installed one is the group's served snapshot and is taken out first (`path` empty).
-    fn drop(&mut self) {
-        if !self.path.as_os_str().is_empty() {
-            let _removed = std::fs::remove_file(&self.path);
-        }
-    }
 }
 
 /// Whether `node` is one of the voters `m` names and knows no voter that leads them.
@@ -1827,12 +1820,15 @@ impl<M: Machine> Group<M> {
     }
 
     /// Build a snapshot and wait, up to `timeout`, until the one this node
-    /// serves covers `index`.
+    /// recorded covers `index` and openraft knows of it, so it may cut the log there.
     pub async fn snapshot_through(&self, index: u64, timeout: Duration) -> eyre::Result<()> {
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
-            let served = machine::current_snapshot_file(&self.state.db, self.id)?;
-            if served.is_some_and(|(at, _, _)| at >= index) {
+            let recorded = machine::last_snapshot(&self.state.db, self.id)?;
+            let known = self.raft().metrics().borrow_watched().snapshot;
+            if recorded.is_some_and(|(at, _)| at >= index)
+                && known.is_some_and(|l| l.index >= index)
+            {
                 return Ok(());
             }
             if tokio::time::Instant::now() >= deadline {
@@ -1989,10 +1985,14 @@ impl<M: Machine> RpcTarget for Group<M> {
             return Box::pin(std::future::ready(()));
         };
         let (at, bytes) = last.unwrap_or_default();
+        let raft = self.raft();
+        // openraft cuts the log only up to a snapshot it knows of, and a seal for a follower
+        // moves the record alone.
+        let known = raft.metrics().borrow_watched().snapshot;
+        let at = cadence_from(at, known.map(|l| l.index));
         if !snapshot_due(status.applied, at, bytes, every, scale) {
             return Box::pin(std::future::ready(()));
         }
-        let raft = self.raft();
         Box::pin(async move {
             // openraft serializes builds and ignores a trigger while one runs,
             // so a few extra triggers before a build records its file are no-ops.
@@ -2010,7 +2010,7 @@ impl<M: Machine> RpcTarget for Group<M> {
             .shared
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.state.removed.store(true, Ordering::Release);
+        self.state.flags.removed.store(true, Ordering::Release);
         // A count of the log still running writes nothing after this.
         let _log = self.reopen.log.lock_size();
         self.state.db.drop_group(self.id)
@@ -2041,7 +2041,7 @@ async fn receive_snapshot<M: Machine>(
         *slot = Some(Receiving {
             vote: chunk.vote,
             id: chunk.id.clone(),
-            path: machine::receiving_path(db, group),
+            path: machine::receiving_file(db, group),
             next: 0,
         });
     }
@@ -2071,15 +2071,15 @@ async fn receive_snapshot<M: Machine>(
             vote: chunk.vote,
         }));
     }
-    let mut done = slot
+    let done = slot
         .take()
         .ok_or_else(|| eyre::eyre!("no snapshot is being received"))?;
     let snapshot = machine::Snapshot {
         meta: chunk.meta,
-        snapshot: machine::SnapshotFile {
-            id: std::mem::take(&mut done.id),
-            path: std::mem::take(&mut done.path),
-        },
+        snapshot: machine::SnapshotData::File(machine::SnapshotFile {
+            id: done.id,
+            path: done.path,
+        }),
     };
     drop(slot);
     let answer = raft.install_full_snapshot(chunk.vote, snapshot).await?;
@@ -2100,8 +2100,8 @@ async fn supervise<M: Machine>(group: Weak<Group<M>>) {
     loop {
         let watched = group
             .upgrade()
-            .map(|g| (g.raft().metrics(), Arc::clone(&g.state.recount)));
-        let Some((mut metrics, recount)) = watched else {
+            .map(|g| (g.raft().metrics(), Arc::clone(&g.state.flags)));
+        let Some((mut metrics, flags)) = watched else {
             return;
         };
         while metrics.borrow_and_update().running_state.is_ok() {
@@ -2109,7 +2109,7 @@ async fn supervise<M: Machine>(group: Weak<Group<M>>) {
                 changed = metrics.changed() => if changed.is_err() {
                     break;
                 },
-                () = recount.notified() => {
+                () = flags.recount.notified() => {
                     drop(tokio::spawn(count_sizes(Weak::clone(&group))));
                 }
             }
@@ -2144,7 +2144,7 @@ async fn supervise<M: Machine>(group: Weak<Group<M>>) {
         match g.restart().await {
             Ok(()) => {
                 tracing::warn!(group = g.id, "the group's Raft core restarted");
-                g.state.recount.notify_one();
+                g.state.flags.recount.notify_one();
             }
             Err(e) => tracing::error!(group = g.id, error = %e,
                 "the group's Raft core could not restart; it tries again"),
@@ -2345,8 +2345,12 @@ impl Engine {
         self.db.log_bytes(group)
     }
 
-    /// The snapshot `group` serves on this node: its index, id and sealed file.
-    pub fn snapshot_file(&self, group: GroupId) -> eyre::Result<Option<(u64, String, PathBuf)>> {
+    /// The snapshot `group` serves on this node: its index, id and sealed file, which stays
+    /// while the lease on it does.
+    pub fn snapshot_file(
+        &self,
+        group: GroupId,
+    ) -> eyre::Result<Option<(u64, String, SnapshotLease)>> {
         machine::current_snapshot_file(&self.db, group)
     }
 
@@ -2563,7 +2567,7 @@ impl Engine {
             group.shutdown().await;
             eyre::bail!("group {id} is being removed from this node");
         }
-        group.state.recount.notify_one();
+        group.state.flags.recount.notify_one();
         drop(tokio::spawn(supervise(Arc::downgrade(&group))));
         Ok(group)
     }
@@ -2837,6 +2841,12 @@ async fn heartbeat_ticker(
     }
 }
 
+/// What the snapshot cadence counts from: the record's index `at`, or openraft's where that is
+/// older. Just after a start openraft has not reported one yet.
+fn cadence_from(at: u64, known: Option<u64>) -> u64 {
+    known.map_or(at, |k| at.min(k))
+}
+
 /// Whether a group that has applied up to `applied`, whose last snapshot
 /// covered `snapshot_at` and whose state then took `bytes`, should snapshot
 /// now: the base cadence `every` widened in proportion to the state's size over
@@ -2886,7 +2896,9 @@ async fn snapshot_supervisor(
 
 #[cfg(test)]
 mod snapshot_cadence {
-    use super::{snapshot_due, Config, DEFAULT_SNAPSHOT_SCALE_BYTES, MAX_SNAPSHOT_SCALE};
+    use super::{
+        cadence_from, snapshot_due, Config, DEFAULT_SNAPSHOT_SCALE_BYTES, MAX_SNAPSHOT_SCALE,
+    };
 
     // A node that sets nothing snapshots in proportion to its state's size.
     #[test]
@@ -2900,6 +2912,12 @@ mod snapshot_cadence {
         assert!(snapshot_due(1000, 0, scale, every, scale));
         assert!(!snapshot_due(63_999, 0, 1 << 30, every, scale));
         assert!(snapshot_due(64_000, 0, 1 << 30, every, scale));
+    }
+
+    #[test]
+    fn a_start_makes_no_snapshot_due_before_openraft_reports_its_own() {
+        assert_eq!(cadence_from(500, None), 500);
+        assert_eq!(cadence_from(500, Some(480)), 480);
     }
 
     // Before the first snapshot (bytes and snapshot_at both 0) the cadence is

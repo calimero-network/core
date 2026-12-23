@@ -6,12 +6,15 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use openraft::async_runtime::WatchReceiver;
 use openraft::storage::{IOFlushed, RaftLogStorage, RaftStateMachine};
 use openraft::{EntryPayload, RaftSnapshotBuilder};
 use tokio::sync::watch;
 
 use super::*;
-use crate::machine::{replace_state, replace_state_rows, PortableRow, StateMachine};
+use crate::machine::{
+    replace_state, replace_state_rows, PortableRow, SnapshotData, SnapshotFile, StateMachine,
+};
 use crate::store::{log_key, LogStore, CUT_READ_BYTES};
 use crate::types::{Bytes, Entry, LogId};
 use crate::{BoxFuture, Config, Engine, Machine, NodeId, Proposal, RpcRequest, RpcResponse};
@@ -213,15 +216,14 @@ async fn an_installed_or_restored_state_is_counted_as_written() {
         .await
         .unwrap();
 
+    let file = snapshot.snapshot.file();
+
     let db = Db::open(to.path(), &KEY).unwrap();
     let mut follower = open_state(&db, Rows);
     apply(&mut follower, 1, &["gone=with the install"]).await;
-    let (id, path) = (
-        snapshot.snapshot.id.clone(),
-        to.path().join("snapshots/g7-recv-1.snap"),
-    );
-    std::fs::copy(&snapshot.snapshot.path, &path).unwrap();
-    let received = crate::machine::SnapshotFile { id, path };
+    let (id, path) = (file.id.clone(), crate::machine::receiving_file(&db, GROUP));
+    std::fs::copy(&file.path, &path).unwrap();
+    let received = SnapshotData::File(SnapshotFile { id, path });
     follower
         .install_snapshot(&snapshot.meta, received)
         .await
@@ -232,7 +234,6 @@ async fn an_installed_or_restored_state_is_counted_as_written() {
     assert_state_counted(&db);
 
     let (state, shared) = (follower.state(), follower.shared());
-    let file = &snapshot.snapshot;
     let _rows = replace_state(&state, &shared, GROUP, &file.id, &file.path).unwrap();
     assert_eq!(assert_state_counted(&db), installed);
     apply(&mut follower, 6, &["e=five"]).await;
@@ -395,8 +396,8 @@ async fn a_cut_of_much_log_leaves_its_size_to_a_count() {
         log.append(entries(1, 18), IOFlushed::noop()).await.unwrap();
         cut(log.clone()).await;
         assert_eq!(db.log_bytes(GROUP).unwrap(), None, "{what}");
-        let asked = log.state().recount.notified();
-        tokio::time::timeout(Duration::from_secs(5), asked)
+        let state = log.state();
+        tokio::time::timeout(Duration::from_secs(5), state.flags.recount.notified())
             .await
             .expect(what);
 
@@ -454,7 +455,7 @@ async fn the_cadence_judges_by_the_state_at_the_last_snapshot() {
     apply(&mut sm, 1, &["a=one", "b=two"]).await;
     assert_eq!(judged_by(), None);
     let mut builder = sm.get_snapshot_builder().await;
-    let built = builder.build_snapshot().await.unwrap();
+    let built = builder.build_snapshot().await.unwrap().snapshot.file();
     let then = assert_state_counted(&db);
     assert_eq!(judged_by(), Some((2, then)));
     apply(&mut sm, 3, &["c=much more than before"]).await;
@@ -467,6 +468,11 @@ async fn the_cadence_judges_by_the_state_at_the_last_snapshot() {
 
     db.put_meta(GROUP, STATE_BYTES_META, &"no size").unwrap();
     assert_eq!(judged_by(), Some((2, then)));
+    // The record says all of it: the file need not be there.
+    let aside = dir.path().join("aside");
+    std::fs::rename(&built.path, &aside).unwrap();
+    assert_eq!(judged_by(), Some((2, then)));
+    std::fs::rename(&aside, &built.path).unwrap();
 
     // The record as a release without the size reads it, and writes it.
     #[derive(Serialize, Deserialize)]
@@ -476,10 +482,10 @@ async fn the_cadence_judges_by_the_state_at_the_last_snapshot() {
         file: String,
     }
     let record: Before = db.get_meta(GROUP, "snapshot").unwrap().unwrap();
-    assert_eq!(record.id, built.snapshot.id);
+    assert_eq!(record.id, built.id);
     db.put_meta(GROUP, "snapshot", &record).unwrap();
     forget_sizes(&db);
-    let file = std::fs::metadata(&built.snapshot.path).unwrap().len();
+    let file = std::fs::metadata(&built.path).unwrap().len();
     assert_eq!(judged_by(), Some((2, file)));
 }
 
@@ -528,7 +534,7 @@ async fn a_build_corrects_the_size_the_state_has_by_then() {
         if removed {
             // As `RpcTarget::drop_data` does.
             let _applied = shared.write().unwrap();
-            state.removed.store(true, Ordering::Release);
+            state.flags.removed.store(true, Ordering::Release);
             db.drop_group(GROUP).unwrap();
         } else {
             apply(&mut sm, 3, &["c=in between", "a"]).await;
@@ -879,4 +885,43 @@ async fn an_unreadable_snapshot_record_makes_no_snapshot_due() {
     crate::testing::release_build(dir.path(), GROUP);
     engine.shutdown().await;
     assert!(!built);
+}
+
+/// A seal for a follower moves the record and not openraft's view, which the log is cut by: the
+/// cadence counts from the older of the two.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_seal_for_a_follower_does_not_put_off_the_next_log_cut() {
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, group) = engine(dir.path()).await;
+    propose(&group, "a=one").await;
+    group
+        .snapshot_through(group.applied(), Duration::from_secs(5))
+        .await
+        .unwrap();
+    let file = engine.snapshot_file(GROUP).unwrap().unwrap().2;
+    std::fs::remove_file(&file).unwrap();
+    for i in 0..120 {
+        propose(&group, &format!("a={i}")).await;
+    }
+    let mut sm = StateMachine::reopened(
+        GROUP,
+        Arc::clone(&engine.db),
+        group.state().clone(),
+        Arc::clone(&group.shared),
+        Arc::new(watch::channel(0).0),
+    );
+    let snapshot = sm.get_current_snapshot().await.unwrap().unwrap();
+    let SnapshotData::Pending(pending) = snapshot.snapshot else {
+        panic!("the file is gone");
+    };
+    pending.seal().await.unwrap();
+    let sealed = engine.snapshot_file(GROUP).unwrap().unwrap().0;
+    assert_eq!(sealed, group.applied());
+
+    crate::RpcTarget::snapshot_if_due(&*group, 100, u64::MAX).await;
+    until("the log is cut", || {
+        group.raft().metrics().borrow_watched().purged.is_some()
+    })
+    .await;
+    engine.shutdown().await;
 }
