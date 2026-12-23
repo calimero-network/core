@@ -899,7 +899,7 @@ async fn a_slow_stream_gets_every_event_of_a_burst() {
 }
 
 /// A stream asks a replica that has none of the app yet for the events from an entry on: once a
-/// snapshot brings them, it gets those, and none from before the entry.
+/// snapshot brings them, it gets each of those once, and none from before the entry.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_stream_on_a_replica_without_the_app_keeps_to_its_first_entry() {
     let c = Cluster::start(4).await;
@@ -938,8 +938,9 @@ async fn a_stream_on_a_replica_without_the_app_keeps_to_its_first_entry() {
             hosted(joins).is_some()
         })
         .await;
-        let mut open: Events = Box::pin(through.events(&app, first + 1).await.unwrap());
+        // One event the snapshot brings is from before the stream, one from after it opened.
         let _i = tell("two").await;
+        let mut open: Events = Box::pin(through.events(&app, first + 1).await.unwrap());
         let last = tell("three").await;
         for r in &record.replicas {
             let g = hosted(*r as usize - 1).unwrap();
