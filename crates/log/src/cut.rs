@@ -50,22 +50,27 @@ impl LogBudget {
     }
 }
 
-/// A replica's log: the last index cut, the last applied, and the bytes between.
+/// A replica's log: the last index cut, the last applied, the last there is, and the bytes of
+/// all entries after the cut.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Extent {
     pub purged: u64,
     pub applied: u64,
+    pub last: u64,
     pub bytes: u64,
 }
 
 impl Extent {
     /// Where a cut leaves about `keep` bytes, by the average entry: no log is read for it, and
     /// the next checks put a wrong guess right.
+    /// An entry not applied yet stays.
     fn leaving(self, keep: u64) -> u64 {
-        self.applied - scale(self.entries(), keep, self.bytes).min(self.entries())
+        let kept = scale(self.entries(), keep, self.bytes).min(self.entries());
+        (self.last - kept).min(self.applied)
     }
 
-    fn after(self, index: u64) -> u64 {
+    /// The bytes a snapshot taken now would let go, on top of one at `index`.
+    fn applied_after(self, index: u64) -> u64 {
         scale(
             self.bytes,
             self.applied.saturating_sub(index),
@@ -74,7 +79,7 @@ impl Extent {
     }
 
     const fn entries(self) -> u64 {
-        self.applied.saturating_sub(self.purged)
+        self.last.saturating_sub(self.purged)
     }
 }
 
@@ -126,7 +131,7 @@ pub(crate) fn decide(
     let cut = through.min(covered);
     Some(Cut {
         through: cut,
-        snapshot: through > covered && log.after(covered) > budget,
+        snapshot: through > covered && log.applied_after(covered) > budget,
         broken: hold.filter(|h| h.after < cut),
     })
 }
@@ -175,6 +180,7 @@ mod tests {
         Extent {
             purged,
             applied,
+            last: applied,
             bytes: mib * MIB,
         }
     }
@@ -205,6 +211,19 @@ mod tests {
         assert_eq!((old.through, old.snapshot), (400, true));
         let recent = cut(log(0, 1000, 8), 0, 600, &[]).unwrap();
         assert_eq!((recent.through, recent.snapshot), (563, false));
+    }
+
+    /// They are in the log's bytes, but neither a cut nor a snapshot rids the log of them.
+    #[test]
+    fn entries_not_applied_yet_ask_for_no_snapshot() {
+        let tail = |applied| Extent {
+            last: 2000,
+            ..log(0, applied, 16)
+        };
+        let c = cut(tail(500), 0, 100, &[]).unwrap();
+        assert_eq!((c.through, c.snapshot), (100, false));
+        let c = cut(tail(900), 0, 100, &[]).unwrap();
+        assert_eq!((c.through, c.snapshot), (100, true));
     }
 
     #[test]

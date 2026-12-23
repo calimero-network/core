@@ -422,6 +422,30 @@ async fn a_cut_of_much_log_leaves_its_size_to_a_count() {
     }
 }
 
+/// What a cut measured before says the size, also when openraft makes it at an earlier index
+/// first, or only at a later one.
+#[tokio::test]
+async fn a_cut_of_much_log_measured_before_keeps_its_size() {
+    let big = "x".repeat(CUT_READ_BYTES as usize / 4);
+    for cuts in [&[6, 10][..], &[10]] {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(dir.path(), &KEY).unwrap();
+        let mut log = open_log(&db, GROUP);
+        let entries: Vec<Entry> = (1..=24).map(|i| entry(i, &big)).collect();
+        log.append(entries, IOFlushed::noop()).await.unwrap();
+        for through in [6, 10] {
+            log.measure(through).unwrap();
+        }
+        for through in cuts {
+            log.purge(log_id(*through)).await.unwrap();
+            assert_log_counted(&db);
+        }
+        log.measure(17).unwrap();
+        log.purge(log_id(17)).await.unwrap();
+        assert_log_counted(&db);
+    }
+}
+
 /// A size row that does not decode is a missing one: the group opens and counts again.
 #[tokio::test]
 async fn a_size_row_that_does_not_decode_is_counted_again() {
@@ -880,7 +904,6 @@ async fn a_follower_snapshots_by_its_entries_only_while_a_size_is_counted() {
 async fn a_group_removed_during_a_count_leaves_nothing() {
     let dir = tempfile::tempdir().unwrap();
     older_store(dir.path()).await;
-    // The engine's own count waits, so the one below is the only one.
     crate::testing::hold_build(dir.path(), GROUP, crate::testing::BuildPoint::Count);
     let (engine, group) = engine(dir.path()).await;
     until("the count is held", || {
@@ -888,6 +911,8 @@ async fn a_group_removed_during_a_count_leaves_nothing() {
     })
     .await;
     crate::RpcTarget::shutdown(&*group).await;
+    // The engine's own count ends here, as its group is closed: the one below is the only one.
+    crate::testing::release_build(dir.path(), GROUP);
     let entries = engine.db.summary().unwrap().groups[&GROUP].log_entries;
     let (asked, removal) = (Cell::new(0), RefCell::new(None));
     let counting = group.reopen.log.clone();
@@ -909,7 +934,6 @@ async fn a_group_removed_during_a_count_leaves_nothing() {
         .unwrap();
     let run = removal.into_inner().expect("the removal ran");
     run.join().unwrap().unwrap();
-    crate::testing::release_build(dir.path(), GROUP);
     assert_eq!(engine.db.log_bytes(GROUP).unwrap(), None);
     assert!(!engine.db.summary().unwrap().groups.contains_key(&GROUP));
 }
