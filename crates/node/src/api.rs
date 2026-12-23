@@ -3631,10 +3631,10 @@ async fn admit(
         || path.starts_with("/ops")
         || path == "/health"
         || path == "/attestation";
+    if let Some(refusal) = crate::connections::turned_away(&req) {
+        return refusal;
+    }
     if let Some(reserved) = req.extensions().get::<crate::connections::Reserved>() {
-        if !exempt {
-            return crate::connections::turned_away();
-        }
         if internal::peer_only(&node, req.headers()).is_ok()
             || operator(&node, req.headers()).is_ok()
         {

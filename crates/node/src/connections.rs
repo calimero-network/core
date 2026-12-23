@@ -12,10 +12,11 @@
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
-use std::future::pending;
-use std::pin::pin;
+use std::future::{pending, Future as _};
+use std::pin::{pin, Pin};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
@@ -24,29 +25,36 @@ use axum::middleware::Next;
 use axum::response::IntoResponse as _;
 use axum::response::Response;
 use axum::serve::Listener;
-use hyper::body::Incoming;
+use hyper::body::{Bytes, Frame, Incoming, SizeHint};
 use hyper::server::conn::http1;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use rustix::process::{getrlimit, setrlimit, Resource, Rlimit};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{watch, OwnedSemaphorePermit, Semaphore};
+use tokio::time::Sleep;
 use tokio_util::sync::CancellationToken;
 use tower::Service;
-use tower_http::timeout::TimeoutBody;
 use tracing::{info, warn};
 
 use crate::error::ApiError;
 
-/// The most connections clients hold at once, whatever the files allow: four times the event
-/// streams a node serves, and few enough that idle ones take little memory.
-pub const MAX_CLIENT_CONNECTIONS: usize = 16_384;
+/// The most connections clients hold at once, whatever the files allow: twice the event streams a
+/// node serves. With the reserve it is well under the 28,232 source ports a proxy on this machine
+/// has to reach the node from, so neither share can take the other's.
+pub const MAX_CLIENT_CONNECTIONS: usize = 8_192;
 
-/// The most connections of the reserve: two for each of 8,192 apps, whose groups each have at most
-/// one request in flight from either peer.
-pub const MAX_RESERVED_CONNECTIONS: usize = 16_384;
+/// The most connections of the reserve. An app's appends, read confirms and forwarded calls can
+/// each hold one at the same time, from each of its peers.
+pub const MAX_RESERVED_CONNECTIONS: usize = 8_192;
 
-/// Files a node should be allowed: the two shares above and as many again for its own use.
-const WANTED_FILES: u64 = 65_536;
+/// Files a node should be allowed: room for the shares, for as many connections to its peers, and
+/// for the store and the snapshots of thousands of apps.
+const WANTED_FILES: u64 = 131_072;
+
+/// The longest request head sure to be served, ours being a public view's with a query of up to
+/// 16 KiB. hyper checks it between reads of as much again, so none past twice this is.
+const MAX_BUFFERED_BYTES: usize = 32 * 1024;
 
 /// The usual hard limit of a process that names none; macOS refuses to raise to "unlimited".
 const FILES_IF_UNLIMITED: u64 = 1_048_576;
@@ -57,7 +65,8 @@ const REFUSAL: &[u8] = b"HTTP/1.1 503 Service Unavailable\r\nretry-after: 1\r\n\
 /// How often a refused connection is logged at most.
 const LOG_EVERY: Duration = Duration::from_secs(60);
 
-static OPEN: AtomicU64 = AtomicU64::new(0);
+static CLIENTS: Tally = Tally::new("clients");
+static RESERVE: Tally = Tally::new("reserve");
 static REFUSED: AtomicU64 = AtomicU64::new(0);
 
 /// Raise this process's limit on open files to the most it may set itself, and log what it has.
@@ -119,21 +128,24 @@ impl Shares {
 /// How long a connection may go without what is expected of it.
 #[derive(Clone, Copy, Debug)]
 pub struct Waits {
-    /// For its first request's head.
+    /// For its first request's head. Longer than the 30 s the image's proxy keeps an idle
+    /// connection.
     pub first: Duration,
-    /// For the next request's head, or the next piece of a request's body. Longer than the 90 s a client keeps an idle connection, so
-    /// the client closes it and never sends on one the node is closing.
+    /// For the next request's head, the next piece of a request's body, or the caller to take
+    /// more of an answer. Longer than the 90 s a client keeps an idle connection, so the client
+    /// closes it and never sends on one the node is closing.
     pub idle: Duration,
-    /// For the whole of a reserved connection whose caller has not proven itself.
+    /// For the whole of a reserved connection whose caller has not proven itself: as long as a
+    /// sealed request may take to arrive.
     pub unproven: Duration,
 }
 
 impl Default for Waits {
     fn default() -> Self {
         Self {
-            first: Duration::from_secs(30),
+            first: Duration::from_secs(45),
             idle: Duration::from_secs(120),
-            unproven: Duration::from_secs(60),
+            unproven: Duration::from_secs(120),
         }
     }
 }
@@ -149,56 +161,114 @@ impl Reserved {
     }
 }
 
-/// Refuse on a reserved connection every route a client uses in the clear; a sealed request is
-/// judged once it is opened (`api::admit`).
+/// Whether a reserved connection serves `path`: the cluster's own calls, not the streams a node
+/// relays for its clients, which last as long as a client likes.
+fn reserve_serves(path: &str) -> bool {
+    match path {
+        "/internal/events" | "/internal/action-stream" => false,
+        "/health"
+        | "/attestation"
+        | calimero_sealed::HANDSHAKE_PATH
+        | calimero_sealed::SEALED_PATH => true,
+        _ => path.starts_with("/internal/") || path.starts_with("/ops/"),
+    }
+}
+
+/// Refuse on a reserved connection every route it does not serve; a sealed request is judged once
+/// it is opened (`api::admit`).
 pub(crate) async fn keep_reserve(req: Request, next: Next) -> Response {
-    let path = req.uri().path();
-    let serves = matches!(
-        path,
-        "/health" | "/attestation" | calimero_sealed::HANDSHAKE_PATH | calimero_sealed::SEALED_PATH
-    ) || path.starts_with("/internal/")
-        || path.starts_with("/ops/");
-    if serves || req.extensions().get::<Reserved>().is_none() {
-        return next.run(req).await;
+    match turned_away(&req) {
+        Some(refusal) => refusal,
+        None => next.run(req).await,
     }
-    turned_away()
 }
 
-/// The answer to a client on a reserved connection.
-pub(crate) fn turned_away() -> Response {
+/// The answer to a request on a reserved connection that does not serve it.
+pub(crate) fn turned_away(req: &Request) -> Option<Response> {
+    if req.extensions().get::<Reserved>().is_none() || reserve_serves(req.uri().path()) {
+        return None;
+    }
     refused();
-    ApiError::unavailable("this node has as many connections as it takes; retry shortly")
-        .into_response()
+    Some(
+        ApiError::unavailable("this node has as many connections as it takes; retry shortly")
+            .with_retry_after(1)
+            .into_response(),
+    )
 }
 
-/// Count a client turned away because clients hold all the connections they may, and say so in
-/// the log at most once a minute.
 fn refused() {
-    static LOGGED: Mutex<Option<Instant>> = Mutex::new(None);
-    let total = REFUSED.fetch_add(1, Ordering::Relaxed) + 1;
-    let mut logged = LOGGED.lock().unwrap_or_else(PoisonError::into_inner);
-    if logged.is_none_or(|at| at.elapsed() >= LOG_EVERY) {
-        *logged = Some(Instant::now());
-        warn!(
-            refused_since_start = total,
-            open = OPEN.load(Ordering::Relaxed),
-            "refusing connections: clients hold as many as this node takes"
-        );
-    }
+    let _previous = REFUSED.fetch_add(1, Ordering::Relaxed);
 }
 
-/// The connections open now, and those refused since the start.
-#[must_use]
-pub fn counts() -> (u64, u64) {
+/// What the metrics say of the connections.
+pub(crate) struct Counts {
+    pub(crate) share: &'static str,
+    pub(crate) open: u64,
+    pub(crate) evicted: u64,
+    pub(crate) timed_out: u64,
+}
+
+/// Each share's counts, and the connections and requests refused since the start.
+pub(crate) fn counts() -> ([Counts; 2], u64) {
     (
-        OPEN.load(Ordering::Relaxed),
+        [CLIENTS.counts(), RESERVE.counts()],
         REFUSED.load(Ordering::Relaxed),
     )
+}
+
+/// A share's connections, counted.
+struct Tally {
+    share: &'static str,
+    open: AtomicU64,
+    evicted: AtomicU64,
+    timed_out: AtomicU64,
+    logged: Mutex<Option<Instant>>,
+}
+
+impl Tally {
+    const fn new(share: &'static str) -> Self {
+        Self {
+            share,
+            open: AtomicU64::new(0),
+            evicted: AtomicU64::new(0),
+            timed_out: AtomicU64::new(0),
+            logged: Mutex::new(None),
+        }
+    }
+
+    fn counts(&self) -> Counts {
+        Counts {
+            share: self.share,
+            open: self.open.load(Ordering::Relaxed),
+            evicted: self.evicted.load(Ordering::Relaxed),
+            timed_out: self.timed_out.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Say in the log that the share is full, at most once a minute.
+    fn full(&self) {
+        let mut logged = self.logged.lock().unwrap_or_else(PoisonError::into_inner);
+        if logged.is_none_or(|at| at.elapsed() >= LOG_EVERY) {
+            *logged = Some(Instant::now());
+            let Counts {
+                share,
+                open,
+                evicted,
+                timed_out,
+            } = self.counts();
+            let refused = REFUSED.load(Ordering::Relaxed);
+            warn!(
+                share,
+                open, evicted, timed_out, refused, "a share of this node's connections is full"
+            );
+        }
+    }
 }
 
 /// Some of the connections a node takes. A full share gives a newcomer the place held longest
 /// without being earned: a caller that means to earn it does so within milliseconds.
 struct Share {
+    tally: &'static Tally,
     places: Arc<Semaphore>,
     /// The connections that have not earned their place, oldest first.
     unearned: Mutex<BTreeMap<u64, Unearned>>,
@@ -210,8 +280,9 @@ struct Unearned {
 }
 
 impl Share {
-    fn new(places: usize) -> Arc<Self> {
+    fn new(places: usize, tally: &'static Tally) -> Arc<Self> {
         Arc::new(Self {
+            tally,
             places: Arc::new(Semaphore::new(places)),
             unearned: Mutex::default(),
         })
@@ -227,7 +298,9 @@ impl Share {
         let place = match Arc::clone(&self.places).try_acquire_owned() {
             Ok(free) => free,
             Err(_) => {
+                self.tally.full();
                 let (_, oldest) = unearned.pop_first()?;
+                let _previous = self.tally.evicted.fetch_add(1, Ordering::Relaxed);
                 oldest.evicted.cancel();
                 oldest.place
             }
@@ -240,7 +313,7 @@ impl Share {
                 evicted: evicted.clone(),
             },
         );
-        let _previous = OPEN.fetch_add(1, Ordering::Relaxed);
+        let _previous = self.tally.open.fetch_add(1, Ordering::Relaxed);
         Some(Place {
             share: Arc::clone(self),
             id,
@@ -266,6 +339,10 @@ impl Place {
         }
     }
 
+    fn timed_out(&self) {
+        let _previous = self.share.tally.timed_out.fetch_add(1, Ordering::Relaxed);
+    }
+
     fn is_kept(&self) -> bool {
         !self.share.unearned().contains_key(&self.id)
     }
@@ -274,7 +351,7 @@ impl Place {
 impl Drop for Place {
     fn drop(&mut self) {
         drop(self.share.unearned().remove(&self.id));
-        let _previous = OPEN.fetch_sub(1, Ordering::Relaxed);
+        let _previous = self.share.tally.open.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -289,8 +366,8 @@ pub async fn serve<S>(
     S: Service<Request, Response = Response, Error = Infallible> + Clone + Send + 'static,
     S::Future: Send,
 {
-    let clients = Share::new(shares.clients);
-    let reserve = Share::new(shares.reserved);
+    let clients = Share::new(shares.clients, &CLIENTS);
+    let reserve = Share::new(shares.reserved, &RESERVE);
     let (open, _) = watch::channel(());
     for id in 0.. {
         let (io, _from) = tokio::select! {
@@ -331,7 +408,7 @@ async fn connection<S>(
     let service = hyper::service::service_fn({
         let place = Arc::clone(&place);
         move |req: hyper::Request<Incoming>| {
-            let mut req = req.map(|body| Body::new(TimeoutBody::new(waits.idle, body)));
+            let mut req = req.map(|body| Body::new(Arriving::new(body, waits.idle)));
             if reserved {
                 let _previous = req.extensions_mut().insert(Reserved(Arc::clone(&place)));
             } else {
@@ -344,8 +421,12 @@ async fn connection<S>(
     let mut conn = pin!(http1::Builder::new()
         .timer(TokioTimer::new())
         .header_read_timeout(waits.idle)
+        .max_buf_size(MAX_BUFFERED_BYTES)
         .keep_alive(!reserved)
-        .serve_connection(TokioIo::new(io), service));
+        .serve_connection(
+            TokioIo::new(Taken::new(io, waits.idle, Arc::clone(&place))),
+            service
+        ));
 
     let too_long = async {
         tokio::time::sleep(if reserved {
@@ -364,12 +445,139 @@ async fn connection<S>(
         tokio::select! {
             _served = conn.as_mut() => return,
             () = place.evicted.cancelled() => return,
-            () = &mut too_long => return,
+            () = &mut too_long => return place.timed_out(),
             () = stop.cancelled(), if !stopping => {
                 stopping = true;
                 conn.as_mut().graceful_shutdown();
             }
         }
+    }
+}
+
+/// A request's body, each piece of which arrives within `wait` or ends it.
+struct Arriving {
+    body: Incoming,
+    wait: Duration,
+    late: Option<Pin<Box<Sleep>>>,
+}
+
+impl Arriving {
+    const fn new(body: Incoming, wait: Duration) -> Self {
+        Self {
+            body,
+            wait,
+            late: None,
+        }
+    }
+}
+
+impl hyper::body::Body for Arriving {
+    type Data = Bytes;
+    type Error = axum::BoxError;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
+        if let Poll::Ready(piece) = Pin::new(&mut self.body).poll_frame(cx) {
+            self.late = None;
+            return Poll::Ready(piece.map(|p| p.map_err(Into::into)));
+        }
+        let wait = self.wait;
+        let late = self
+            .late
+            .get_or_insert_with(|| Box::pin(tokio::time::sleep(wait)));
+        late.as_mut()
+            .poll(cx)
+            .map(|()| Some(Err("the request's body stopped arriving".into())))
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.body.size_hint()
+    }
+}
+
+/// A connection whose caller takes some of what is written within `wait`, or it ends.
+struct Taken {
+    io: TcpStream,
+    wait: Duration,
+    late: Option<Pin<Box<Sleep>>>,
+    place: Arc<Place>,
+}
+
+impl Taken {
+    const fn new(io: TcpStream, wait: Duration, place: Arc<Place>) -> Self {
+        Self {
+            io,
+            wait,
+            late: None,
+            place,
+        }
+    }
+
+    fn within<T>(
+        &mut self,
+        cx: &mut Context<'_>,
+        written: Poll<std::io::Result<T>>,
+    ) -> Poll<std::io::Result<T>> {
+        if written.is_ready() {
+            self.late = None;
+            return written;
+        }
+        let wait = self.wait;
+        let late = self
+            .late
+            .get_or_insert_with(|| Box::pin(tokio::time::sleep(wait)));
+        late.as_mut().poll(cx).map(|()| {
+            self.place.timed_out();
+            Err(std::io::ErrorKind::TimedOut.into())
+        })
+    }
+}
+
+impl AsyncRead for Taken {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.io).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for Taken {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        let written = Pin::new(&mut self.io).poll_write(cx, buf);
+        self.within(cx, written)
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[std::io::IoSlice<'_>],
+    ) -> Poll<std::io::Result<usize>> {
+        let written = Pin::new(&mut self.io).poll_write_vectored(cx, bufs);
+        self.within(cx, written)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.io.is_write_vectored()
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.io).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.io).poll_shutdown(cx)
     }
 }
 
@@ -387,6 +595,8 @@ mod tests {
 
     const SHORT: Duration = Duration::from_millis(200);
     const LONG: Duration = Duration::from_secs(20);
+    /// More than the sockets of both ends hold.
+    const LARGE: usize = 32 * 1024 * 1024;
     /// Every wait far longer than a test.
     const PATIENT: Waits = Waits {
         first: LONG,
@@ -401,6 +611,15 @@ mod tests {
             Ok::<_, Infallible>("end")
         });
         Body::from_stream(futures_util::stream::iter([Ok("start")]).chain(late))
+    }
+
+    const ROOM: Shares = Shares {
+        clients: 9,
+        reserved: 1,
+    };
+
+    async fn panics() -> &'static str {
+        panic!("a handler's own")
     }
 
     async fn start(shares: Shares, waits: Waits) -> (SocketAddr, CancellationToken) {
@@ -418,6 +637,16 @@ mod tests {
                     }
                 }),
             )
+            .route(
+                "/size",
+                axum::routing::post(|body: Body| async move {
+                    format!("{:?}", hyper::body::Body::size_hint(&body).exact())
+                }),
+            )
+            .route("/large", get(|| async { vec![b'x'; LARGE] }))
+            .route("/panic", get(panics))
+            .route("/internal/events", get(|| async { quiet_stream() }))
+            .route("/internal/action-stream", get(|| async { quiet_stream() }))
             .route("/internal/peer", get(|| async { "peer" }))
             .route("/internal/unproven", get(|| async { quiet_stream() }))
             .route(
@@ -458,6 +687,13 @@ mod tests {
     async fn ask(at: SocketAddr, path: &str) -> String {
         let mut io = TcpStream::connect(at).await.unwrap();
         send(&mut io, path).await;
+        rest(&mut io).await
+    }
+
+    async fn ask_and_close(at: SocketAddr, path: &str) -> String {
+        let mut io = TcpStream::connect(at).await.unwrap();
+        let head = format!("GET {path} HTTP/1.1\r\nhost: n\r\nconnection: close\r\n\r\n");
+        io.write_all(head.as_bytes()).await.unwrap();
         rest(&mut io).await
     }
 
@@ -620,6 +856,106 @@ mod tests {
         let mut refused = TcpStream::connect(at).await.unwrap();
         assert_eq!(rest(&mut refused).await.as_bytes(), REFUSAL);
         assert!(rest(&mut proven).await.contains("end"));
+    }
+
+    #[tokio::test]
+    async fn the_reserve_serves_no_stream_relayed_for_a_client() {
+        let shares = Shares {
+            clients: 1,
+            reserved: 1,
+        };
+        let (at, _stop) = start(shares, PATIENT).await;
+        assert!(ask_and_close(at, "/internal/events").await.contains("end"));
+        let _client = client(at).await;
+        for path in ["/internal/events?app=a", "/internal/action-stream"] {
+            let refused = ask(at, path).await;
+            assert!(refused.starts_with("HTTP/1.1 503"), "{path}: {refused}");
+            assert!(refused.contains("retry-after: 1"), "{path}: {refused}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_request_head_of_32_kib_is_served_and_none_past_64_is() {
+        let (at, _stop) = start(ROOM, PATIENT).await;
+        for (bytes, status) in [(32 * 1024 - 99, "200"), (64 * 1024, "431")] {
+            let mut io = TcpStream::connect(at).await.unwrap();
+            let head = format!(
+                "GET /client HTTP/1.1\r\nhost: n\r\nconnection: close\r\nx-long: {}\r\n\r\n",
+                "a".repeat(bytes)
+            );
+            let _cut_short = io.write_all(head.as_bytes()).await;
+            let mut got = [0; 12];
+            let _n = io.read_exact(&mut got).await.unwrap();
+            assert_eq!(&got[9..], status.as_bytes(), "{bytes} bytes");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_body_keeps_the_length_it_declared() {
+        let (at, _stop) = start(ROOM, PATIENT).await;
+        let mut io = TcpStream::connect(at).await.unwrap();
+        let sent = b"POST /size HTTP/1.1\r\nhost: n\r\nconnection: close\r\n\
+            content-length: 4\r\n\r\nbody";
+        io.write_all(sent).await.unwrap();
+        assert!(rest(&mut io).await.ends_with("Some(4)"));
+    }
+
+    #[tokio::test]
+    async fn a_caller_that_stops_reading_is_cut_and_a_slow_one_is_not() {
+        let waits = Waits {
+            idle: SHORT * 4,
+            ..PATIENT
+        };
+        let (at, _stop) = start(ROOM, waits).await;
+        let mut stalled = TcpStream::connect(at).await.unwrap();
+        send(&mut stalled, "/large").await;
+        let mut slow = TcpStream::connect(at).await.unwrap();
+        send(&mut slow, "/large").await;
+
+        // The slow one takes longer than the wait in all, never as long between two reads.
+        let (mut got, mut piece) = (0, vec![0; LARGE / 16]);
+        while got < LARGE {
+            sleep(SHORT / 2).await;
+            let read = slow.read_exact(&mut piece).await;
+            got += read.unwrap_or_else(|e| panic!("cut after {got} bytes: {e}"));
+        }
+        let mut late = Vec::new();
+        let _cut = timeout(LONG / 4, stalled.read_to_end(&mut late))
+            .await
+            .expect("the node closes the connection");
+        assert!(late.len() < LARGE, "the whole answer was sent");
+    }
+
+    #[tokio::test]
+    async fn a_handler_that_panics_gives_its_place_back() {
+        let shares = Shares {
+            clients: 1,
+            reserved: 1,
+        };
+        let (at, _stop) = start(shares, PATIENT).await;
+        assert_eq!(ask(at, "/panic").await, "");
+        sleep(SHORT).await;
+        let _served = client(at).await;
+    }
+
+    #[test]
+    fn a_share_counts_what_it_holds_and_what_it_took_back() {
+        static TALLY: Tally = Tally::new("test");
+        let share = Share::new(2, &TALLY);
+        let first = share.take(0).unwrap();
+        let kept = share.take(1).unwrap();
+        kept.keep();
+        let third = share.take(2).unwrap();
+        assert!(first.evicted.is_cancelled() && !third.evicted.is_cancelled());
+        third.keep();
+        assert!(share.take(3).is_none(), "both places are kept");
+        drop(first);
+        third.timed_out();
+        let c = TALLY.counts();
+        assert_eq!((c.share, c.open, c.evicted, c.timed_out), ("test", 2, 1, 1));
+        drop((kept, third));
+        assert_eq!(TALLY.counts().open, 0);
+        assert!(share.take(4).is_some(), "the places are free again");
     }
 
     #[tokio::test]

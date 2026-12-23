@@ -735,11 +735,31 @@ pub fn render(out: &mut String) {
         "# HELP calimero_http_requests_shed_total Client requests answered 503 at once because the node already served as many as --max-inflight-requests allows; clients retry them. Steady growth means the node is past what it can serve.\n# TYPE calimero_http_requests_shed_total counter\ncalimero_http_requests_shed_total {}",
         r.requests_shed
     );
-    let (open, refused) = crate::connections::counts();
+    let (shares, refused) = crate::connections::counts();
     let _w = writeln!(
         out,
-        "# HELP calimero_connections_open Connections clients and peers hold open to this node.\n# TYPE calimero_connections_open gauge\ncalimero_connections_open {open}"
+        "# HELP calimero_connections_open Connections open to this node, by the share they are held in.\n# TYPE calimero_connections_open gauge"
     );
+    for c in &shares {
+        let _w = writeln!(
+            out,
+            "calimero_connections_open{{share=\"{}\"}} {}",
+            c.share, c.open
+        );
+    }
+    let _w = writeln!(
+        out,
+        "# HELP calimero_connections_closed_total Connections this node closed on their caller: evicted for a newcomer in a full share, or timeout.\n# TYPE calimero_connections_closed_total counter"
+    );
+    for c in &shares {
+        for (reason, n) in [("evicted", c.evicted), ("timeout", c.timed_out)] {
+            let _w = writeln!(
+                out,
+                "calimero_connections_closed_total{{share=\"{}\",reason=\"{reason}\"}} {n}",
+                c.share
+            );
+        }
+    }
     let _w = writeln!(
         out,
         "# HELP calimero_connections_refused_total Connections and requests refused at once because clients hold as many connections as this node takes. Steady growth means more clients than the node can hold, or callers that keep connections open.\n# TYPE calimero_connections_refused_total counter\ncalimero_connections_refused_total {refused}"

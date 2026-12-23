@@ -996,10 +996,7 @@ pub(super) async fn watch_events(
     if let Some(last) = last {
         path.push_str(&format!("&last={last}"));
     }
-    let resp = node
-        .peer_stream(&addr, &path)
-        .await
-        .map_err(|e| ApiError::unavailable(&e.to_string()))?;
+    let resp = super::calls::relayed_events(node, &addr, &path).await?;
     let body = axum::body::Body::from_stream(resp.bytes_stream().map(move |b| {
         let _held = &slot;
         b

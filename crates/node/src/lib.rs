@@ -215,11 +215,17 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
     );
     // Outermost: on a connection past the clients' share, before anything is served to one.
     let app = tower::Layer::layer(&axum::middleware::from_fn(connections::keep_reserve), app);
+    let shares = connections::Shares::of_this_process();
+    // A test may give this node smaller ones (`testing::connection_shares`).
+    #[cfg(feature = "testing")]
+    let shares = crate::testing::CONNECTION_SHARES
+        .get(&node.config.data_dir)
+        .unwrap_or(shares);
     crate::metrics::mark_started();
     let server = tokio::spawn(connections::serve(
         listener,
         app,
-        connections::Shares::of_this_process(),
+        shares,
         connections::Waits::default(),
         shutdown.clone(),
     ));
