@@ -14798,7 +14798,7 @@ public enum Components {
                 case partial
             }
         }
-        /// What an app's runs used on one UTC day (`date`, `YYYY-MM-DD`), each figure a decimal string; `wallMs` is information only.
+        /// What an app's runs used on one UTC day (`date`, `YYYY-MM-DD`), each figure a decimal string; `wallMs` is information only, and `callUnits` weighs the logged runs (one each, more for a heavy one; views are not in it; left out while there are none, as an older node leaves it).
         ///
         /// - Remark: Generated from `#/components/schemas/UsageDay`.
         public struct UsageDay: Codable, Hashable, Sendable {
@@ -14828,6 +14828,10 @@ public enum Components {
             ///
             /// - Remark: Generated from `#/components/schemas/UsageDay/events`.
             public var events: Swift.String
+            /// an unsigned 64-bit integer as a decimal string, exact past 2^53
+            ///
+            /// - Remark: Generated from `#/components/schemas/UsageDay/callUnits`.
+            public var callUnits: Swift.String?
             /// Creates a new `UsageDay`.
             ///
             /// - Parameters:
@@ -14838,6 +14842,7 @@ public enum Components {
             ///   - writes: an unsigned 64-bit integer as a decimal string, exact past 2^53
             ///   - bytesWritten: an unsigned 64-bit integer as a decimal string, exact past 2^53
             ///   - events: an unsigned 64-bit integer as a decimal string, exact past 2^53
+            ///   - callUnits: an unsigned 64-bit integer as a decimal string, exact past 2^53
             public init(
                 date: Swift.String,
                 runs: Swift.String,
@@ -14845,7 +14850,8 @@ public enum Components {
                 wallMs: Swift.String,
                 writes: Swift.String,
                 bytesWritten: Swift.String,
-                events: Swift.String
+                events: Swift.String,
+                callUnits: Swift.String? = nil
             ) {
                 self.date = date
                 self.runs = runs
@@ -14854,6 +14860,7 @@ public enum Components {
                 self.writes = writes
                 self.bytesWritten = bytesWritten
                 self.events = events
+                self.callUnits = callUnits
             }
             public enum CodingKeys: String, CodingKey {
                 case date
@@ -14863,6 +14870,7 @@ public enum Components {
                 case writes
                 case bytesWritten
                 case events
+                case callUnits
             }
         }
         /// A file a run reads or wrote: its id, and its plaintext size and SHA-256 (hex) only for a caller who may list the app's files.
