@@ -224,6 +224,24 @@ impl ProxiedCluster {
         .await;
         found.expect("a node that leads neither")
     }
+
+    /// Hold node `i` while `acting` makes a change through another node, its session in a group
+    /// that node `i` does not lead: the check of the session would wait 10 s on it.
+    async fn hold_beside(&self, i: usize, acting: &Client, pk: &mut SoftAuthenticator) {
+        while self.leads_session(i, &acting.session().await.unwrap().refresh_token) {
+            let _s = acting.sign_in(pk).await.unwrap();
+        }
+        self.hold[i].send_replace(true);
+    }
+
+    fn leads_session(&self, i: usize, refresh_token: &str) -> bool {
+        let shard = calimero_node::system::shard::refresh_shard(refresh_token)
+            .expect("a session token names its shard");
+        self.nodes[i]
+            .node
+            .session_status(shard)
+            .is_some_and(|s| s.is_leader)
+    }
 }
 
 async fn signed_up(c: &ProxiedCluster, i: usize, name: &str) -> (Client, SoftAuthenticator) {
@@ -371,7 +389,7 @@ async fn a_grant_is_honoured_by_a_follower_that_has_not_applied_it_yet() {
 
     // Hold the leader's appends to the follower, then grant Bob through the
     // leader: the other follower's ack commits it.
-    c.hold[follower].send_replace(true);
+    c.hold_beside(follower, &alice, &mut a).await;
     let _ok = alice
         .apps()
         .access(
@@ -480,7 +498,7 @@ async fn a_revocation_holds_on_a_follower_that_has_not_applied_it_yet() {
     assert!(read.is_ok(), "granted: {:?}", read.err());
 
     // Hold the follower, revoke Bob through the leader, call through the follower.
-    c.hold[follower].send_replace(true);
+    c.hold_beside(follower, &alice, &mut a).await;
     let _ok = alice.apps().access(&app, vec![]).await.unwrap();
     assert!(
         follower_node.sys(|s| s
@@ -712,7 +730,7 @@ async fn a_former_owner_does_not_manage_the_app_on_a_follower_behind_the_transfe
     let applied =
         |n: &calimero_node::Node| n.sys(|s| s.apps.records.get(&app).map(|r| r.owner.clone()));
     assert_eq!(applied(follower_node), Some(bob_account.clone()));
-    c.hold[follower].send_replace(true);
+    c.hold_beside(follower, &bob_on_leader, &mut b).await;
     bob_on_leader
         .apps()
         .transfer(&app, &alice_id, Some(&mut b))
@@ -949,7 +967,7 @@ async fn a_deployment_deleted_through_the_leader_is_gone_on_a_follower_behind() 
 
     // Hold the follower, delete through the leader, then read anonymously
     // on the follower.
-    c.hold[follower].send_replace(true);
+    c.hold_beside(follower, &alice, &mut alice_pk).await;
     let _deleted = alice
         .deployments()
         .delete(&id, Some(&mut alice_pk))
@@ -1148,7 +1166,7 @@ async fn a_revocation_committed_before_the_round_holds_on_a_leader_behind() {
 
     // Hold the app's leader, revoke Bob through the system leader, then make
     // the round a request would make now.
-    c.hold[app_leader].send_replace(true);
+    c.hold_beside(app_leader, &alice, &mut a).await;
     let _ok = alice.apps().access(&app, vec![]).await.unwrap();
     let (index, _caught_up) = c.nodes[sys_leader].node.sys_fresh_index().await;
     let index = index.expect("the system leader names its index");
@@ -1329,7 +1347,7 @@ async fn an_undo_counts_lost_writes_from_a_majority_where_the_restore_points_nod
     tokio::time::sleep(Duration::from_millis(500)).await;
 
     // Held, the holder misses a write the other two commit.
-    c.hold[holder].send_replace(true);
+    c.hold_beside(holder, &at_leader, &mut pk).await;
     let _r = at_leader
         .apps()
         .call(
@@ -1539,7 +1557,7 @@ async fn under_a_lease_a_grant_committed_elsewhere_is_honoured_at_once() {
     // Hold the leader's appends to the follower; Bob's view of the app through
     // it now, refused before the grant, confirms root's and the organization's
     // rounds, which the lease lets the next checks reuse.
-    c.hold[follower].send_replace(true);
+    c.hold_beside(follower, &alice, &mut a).await;
     let refused = bob
         .apps()
         .view(
@@ -1627,7 +1645,7 @@ async fn under_a_lease_an_app_granted_elsewhere_is_readable_at_once() {
     // Hold the leader's appends to the follower; Bob's view of the app through
     // it now, refused before the grant, confirms root's and the organization's
     // rounds, which the lease lets the next checks reuse.
-    c.hold[follower].send_replace(true);
+    c.hold_beside(follower, &alice, &mut a).await;
     let refused = bob
         .apps()
         .view(
@@ -1703,7 +1721,7 @@ async fn under_a_lease_a_key_made_elsewhere_is_accepted_at_once() {
     let warm = c.client(follower);
     let _s = warm.sign_in(&mut pk).await.unwrap();
 
-    c.hold[follower].send_replace(true);
+    c.hold_beside(follower, &alice, &mut pk).await;
     warm.auth().me().await.unwrap();
     let key = alice
         .auth()
