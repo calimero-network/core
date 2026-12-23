@@ -3099,13 +3099,14 @@ impl Node {
         // (a forward's `FORWARD_TIMEOUT`) held the request for minutes: the tries stop at
         // `APP_WRITE_TIMEOUT`.
         let until = tokio::time::Instant::now() + APP_WRITE_TIMEOUT;
+        let mut tried = Vec::new();
         for _attempt in 0..30 {
             if tokio::time::Instant::now() >= until {
                 break;
             }
             // A conflict (the diff was built on state a leader change replaced)
             // applied nothing and recorded no idempotency key: run it again.
-            let target = if let Some(g) = self.replica_group(&app) {
+            let target = if let Some(g) = self.ready_group(&app) {
                 match self.call_local_component(&g, req, &charged).await {
                     Ok((a, _)) if a.conflict => None,
                     Ok(ran) => return Ok(ran),
@@ -3130,7 +3131,7 @@ impl Node {
                     }
                 }
             } else {
-                self.other_replica(&app)
+                self.next_replica(&app, &mut tried)
             };
             if let Some(addr) = target {
                 match self.peer_forward(&addr, "internal/call", &body).await {

@@ -1144,6 +1144,23 @@ fn forwarded_view_error(e: eyre::Report) -> ApiError {
     }
 }
 
+/// Whether `g`'s copy can answer: it holds the app's state, or it is the leader's.
+fn has_copy(g: &Group<AppMachine>) -> bool {
+    g.status().is_leader || g.read_local(|m, _| m.component_bundle().is_some())
+}
+
+/// `replicas` but `me`: the leader first, then the voters, each in the order listed.
+fn pass_on_order(
+    replicas: &[NodeId],
+    me: NodeId,
+    leader: Option<NodeId>,
+    voters: &[NodeId],
+) -> Vec<NodeId> {
+    let mut order: Vec<NodeId> = replicas.iter().copied().filter(|r| *r != me).collect();
+    order.sort_by_key(|r| (Some(*r) != leader, !voters.contains(r)));
+    order
+}
+
 /// How long a forwarded call or read waits for the leader before retrying.
 pub const FORWARD_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -3336,6 +3353,12 @@ impl Node {
         self.app_group(app.group).filter(|g| g.stopped().is_none())
     }
 
+    /// [`Self::replica_group`], unless this node is still getting its copy of the app: then its
+    /// requests go to another replica ([`Self::next_replica`]).
+    pub(crate) fn ready_group(&self, app: &AppRecord) -> Option<Arc<Group<AppMachine>>> {
+        self.replica_group(app).filter(|g| has_copy(g))
+    }
+
     /// Where `app`'s calls may be sent: its leader's address, when this node is a replica that
     /// does not lead the group and knows which node does. `None` when
     /// this node leads, holds no replica, or knows no leader. The API answers it as
@@ -3360,6 +3383,26 @@ impl Node {
                 .filter(|r| **r != self.config.node_id)
                 .find_map(|r| s.fleet.nodes.get(r).map(|n| n.addr.clone()))
         })
+    }
+
+    /// The address of the replica to pass a request on to: none of `tried`, until all of them
+    /// were. The leader this node knows comes first, then the group's voters.
+    pub(crate) fn next_replica(&self, app: &AppRecord, tried: &mut Vec<NodeId>) -> Option<String> {
+        let (leader, voters) = self
+            .replica_group(app)
+            .map(|g| g.status())
+            .map_or((None, Vec::new()), |s| (s.leader, s.voters));
+        let replicas: Vec<(NodeId, String)> =
+            pass_on_order(&app.replicas, self.config.node_id, leader, &voters)
+                .into_iter()
+                .filter_map(|r| Some((r, self.addr_of(r)?)))
+                .collect();
+        if replicas.iter().all(|(r, _)| tried.contains(r)) {
+            tried.clear();
+        }
+        let (id, addr) = replicas.into_iter().find(|(r, _)| !tried.contains(r))?;
+        tried.push(id);
+        Some(addr)
     }
 
     /// Bring this node's system replica up to what the cluster has committed,
@@ -6625,13 +6668,14 @@ impl Node {
         // (a forward's `FORWARD_TIMEOUT`) held the request for minutes: the tries stop at
         // `APP_WRITE_TIMEOUT`.
         let until = tokio::time::Instant::now() + APP_WRITE_TIMEOUT;
+        let mut tried = Vec::new();
         for _attempt in 0..30 {
             if tokio::time::Instant::now() >= until {
                 break;
             }
             // A conflict (the diff was built on state a leader change replaced)
             // applied nothing and recorded no idempotency key: run it again.
-            let target = if let Some(g) = self.replica_group(&app) {
+            let target = if let Some(g) = self.ready_group(&app) {
                 match self.call_local(&g, req).await {
                     Ok(a) if a.conflict => None,
                     Ok(a) => return Ok(a),
@@ -6650,7 +6694,7 @@ impl Node {
                     }
                 }
             } else {
-                self.other_replica(&app)
+                self.next_replica(&app, &mut tried)
             };
             if let Some(addr) = target {
                 match self.peer_forward(&addr, "internal/call", &body).await {
@@ -6697,6 +6741,7 @@ impl Node {
         let app = self.app(&req.app_id).await?;
         let g = self
             .app_group(app.group)
+            .filter(|g| has_copy(g))
             .ok_or_else(|| ApiError::unavailable("app not hosted here"))?;
         match self.call_local(&g, req).await {
             Ok(a) => Ok(a),
@@ -6838,7 +6883,7 @@ impl Node {
     /// Run a read-only method. Its writes, if any, are discarded. A view that answers a stream
     /// is refused: only the routes that serve one ask for it (`Node::view_streamed`).
     pub async fn view(&self, req: &ViewRequest) -> Result<ViewAnswer, ApiError> {
-        let answer = self.view_answering(req).await?;
+        let answer = self.view_answering(req, false).await?;
         if answer.stream.is_empty() {
             return Ok(answer);
         }
@@ -6851,10 +6896,16 @@ impl Node {
 
     /// [`Node::view`] that passes a stream answer on, for the routes that serve it.
     pub(crate) async fn view_streamed(&self, req: &ViewRequest) -> Result<ViewAnswer, ApiError> {
-        self.view_answering(req).await
+        self.view_answering(req, false).await
     }
 
-    pub(crate) async fn view_answering(&self, req: &ViewRequest) -> Result<ViewAnswer, ApiError> {
+    /// Runs a view here or on another replica. One a peer passed on (`passed_on`) goes no
+    /// further from a node without a copy: the peer tries the next replica.
+    pub(crate) async fn view_answering(
+        &self,
+        req: &ViewRequest,
+        passed_on: bool,
+    ) -> Result<ViewAnswer, ApiError> {
         // Every view (`/views`, `/intents` and `/methods` naming one, a forwarded
         // one, a synchronous xcall's) comes through here: refuse oversize
         // arguments before any lookup, forward or run.
@@ -6876,9 +6927,16 @@ impl Node {
             self.abi_gate_view(&app, req).await?;
         }
         // Like calls, ride out an election (e.g. right after the leader moved off).
-        let mut last = None;
+        let until = tokio::time::Instant::now() + APP_WRITE_TIMEOUT;
+        let (mut last, mut tried) = (None, Vec::new());
         for _attempt in 0..30 {
-            match self.view_once(req).await {
+            if tokio::time::Instant::now() >= until {
+                break;
+            }
+            if passed_on && self.ready_group(&app).is_none() {
+                return Err(ApiError::unavailable("app not hosted here"));
+            }
+            match self.view_once(req, &mut tried).await {
                 Err(e) if e.code == "UNAVAILABLE" => last = Some(e),
                 other => return other,
             }
@@ -6887,9 +6945,13 @@ impl Node {
         Err(last.unwrap_or_else(|| ApiError::unavailable("the app has no leader")))
     }
 
-    async fn view_once(&self, req: &ViewRequest) -> Result<ViewAnswer, ApiError> {
+    async fn view_once(
+        &self,
+        req: &ViewRequest,
+        tried: &mut Vec<NodeId>,
+    ) -> Result<ViewAnswer, ApiError> {
         let app = self.app(&req.app_id).await?;
-        if let Some(g) = self.replica_group(&app) {
+        if let Some(g) = self.ready_group(&app) {
             if req.strong {
                 // Strong views arriving together share one read index (`Node::app_read_round`).
                 let round = Box::pin(self.app_read_round(&g, &req.app_id)).await;
@@ -6955,7 +7017,7 @@ impl Node {
             return self.view_local(&g, req).await;
         }
         let addr = self
-            .other_replica(&app)
+            .next_replica(&app, tried)
             .ok_or_else(|| ApiError::unavailable("no replica known"))?;
         let v = self
             .peer_forward(
@@ -7514,6 +7576,20 @@ mod old_search_indexes_tests {
         assert!(!old.exists());
         assert!(dir.path().join("kept").exists());
         remove_old_search_indexes(dir.path());
+    }
+}
+
+#[cfg(test)]
+mod pass_on_order_tests {
+    use super::pass_on_order;
+
+    #[test]
+    fn the_leader_comes_first_then_the_voters_then_the_rest() {
+        assert_eq!(
+            pass_on_order(&[1, 2, 3, 4, 5], 4, Some(3), &[2, 3, 5]),
+            [3, 2, 5, 1]
+        );
+        assert_eq!(pass_on_order(&[1, 2, 3], 1, None, &[]), [2, 3]);
     }
 }
 

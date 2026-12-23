@@ -19,6 +19,7 @@ mod access;
 mod calls;
 mod events;
 mod fuel_cap;
+mod joining;
 mod limits;
 mod orgs;
 mod outbound;

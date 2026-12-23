@@ -1176,7 +1176,7 @@ async fn internal_view(
     let req: ViewRequest = serde_json::from_value(body)
         .map_err(|e| ApiError::bad_request("BAD_REQUEST", &format!("malformed view: {e}")))?;
     caller_may_hold_app(&node, &caller, &req.app_id).await?;
-    let a = node.view_answering(&req).await?;
+    let a = node.view_answering(&req, true).await?;
     Ok(Json(serde_json::to_value(a).unwrap_or_default()))
 }
 
