@@ -185,10 +185,13 @@ async fn joint_withdraw(
     let action = node
         .sys(|s| {
             let book = s.accounts.joint.get(&account)?;
-            let mut listed = book.actions.iter();
-            let action = listed.find(|a| a.statement.nonce == body.action)?;
-            let given = action.approvals.contains_key(&actor);
-            given.then(|| action.statement.clone())
+            // Its proposer picks the nonce, so two may share one: only those the caller approved.
+            let mut given = book
+                .actions
+                .iter()
+                .filter(|a| a.approvals.contains_key(&actor));
+            let action = given.find(|a| a.statement.nonce == body.action)?;
+            Some(action.statement.clone())
         })
         .ok_or_else(|| crate::node::rejected(NOTHING_TO_WITHDRAW))?;
     let consent = consent(
