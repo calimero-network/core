@@ -1,0 +1,61 @@
+# The event stream tests on the change, without it, and with parts of it taken out. Never merged.
+name: event streams
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches: ["test/bench-event-streams"]
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_TARGET_DIR: ${{ github.workspace }}/target
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+jobs:
+  run:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: whole, sed: "" }
+          - { name: before, sed: "" }
+          - { name: clippy, sed: "" }
+          - { name: without A, sed: "s/missing: unread || (next < oldest \&\& self.events_dropped_since(from)),/missing: unread,/" }
+          - { name: without B, sed: "s/events.retain(|e| e.index >= from);//; s/missing: unread || /missing: /" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/setup-rust-ci
+        with:
+          shared-key: ci-checks
+          save-if: false
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-nextest@0.9.146
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            target/tmp
+            target/app-components
+            target/tests/trybuild
+          key: test-apps-v4-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'crates/sdk/**', 'crates/sdk-macros/**', 'crates/app-wit/**', 'crates/app-build/**', 'crates/*/tests/guests/**', 'sdks/plugins/**', 'apps/**') }}
+          restore-keys: test-apps-v4-
+      - name: Run the tests
+        if: matrix.name != 'clippy'
+        env:
+          SED: ${{ matrix.sed }}
+          PART: ${{ matrix.name }}
+        run: |
+          [ "$PART" != before ] || { git fetch -q origin storage-perf; git checkout 7aa457392d -- crates/node/src; }
+          [ -z "$SED" ] || { sed -i "$SED" crates/node/src/app.rs; git diff --stat; }
+          cargo nextest run --workspace --profile ci --no-fail-fast -E "test(/component_cluster::events::|component::tests::.*(event|stream|subscriber)|openapi::/)"
+      - name: Clippy
+        if: matrix.name == 'clippy'
+        run: cargo clippy --workspace --all-targets -- -D warnings

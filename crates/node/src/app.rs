@@ -298,6 +298,15 @@ impl AppState {
     }
 }
 
+/// What an event stream has not sent yet ([`AppMachine::events_since`]).
+pub struct Unsent {
+    pub events: Vec<EventRecord>,
+    /// The ring position to go on from.
+    pub next: u64,
+    /// Some of them are gone.
+    pub missing: bool,
+}
+
 /// Changes a slow watcher may fall behind by before it treats every watch as changed.
 pub const CHANGES_BUFFER: usize = 1024;
 
@@ -316,7 +325,6 @@ pub struct Changed {
 pub struct AppMachine {
     pub app_id: AppId,
     pub state: AppState,
-    pub events_tx: broadcast::Sender<EventRecord>,
     /// Every applied change to a component's storage, while anyone watches.
     pub changes_tx: broadcast::Sender<Arc<Changed>>,
     /// The stored keys the entry being applied wrote, for its [`Changed`].
@@ -333,12 +341,10 @@ pub struct AppMachine {
 impl AppMachine {
     #[must_use]
     pub fn new(app_id: AppId) -> Self {
-        let (events_tx, _) = broadcast::channel(1024);
         let (changes_tx, _) = broadcast::channel(CHANGES_BUFFER);
         Self {
             app_id,
             state: AppState::default(),
-            events_tx,
             changes_tx,
             changed_keys: Vec::new(),
             #[cfg(feature = "testing")]
@@ -347,8 +353,7 @@ impl AppMachine {
         }
     }
 
-    /// Append `rec` to the event ring, dropping the oldest past [`EVENT_RING`],
-    /// and hand it to live subscribers.
+    /// Append `rec` to the event ring, dropping the oldest past [`EVENT_RING`].
     pub(crate) fn push_event(&mut self, tx: &mut StateTx<'_>, rec: EventRecord) {
         match crate::stored::row(&rec) {
             Ok(v) => {
@@ -363,7 +368,6 @@ impl AppMachine {
         while self.state.events_next - self.state.events_first > EVENT_RING as u64 {
             let _bytes = self.drop_oldest_event(tx);
         }
-        let _receivers = self.events_tx.send(rec);
     }
 
     /// Drop the oldest event and answer its stored bytes (0 while the ring has no byte limit).
@@ -465,29 +469,28 @@ impl AppMachine {
             .is_none_or(|last| from <= last)
     }
 
-    /// The events kept for resuming subscriptions, from entry `from` on.
+    /// The next events of a stream that starts at entry `from` and has passed the ring's positions
+    /// before `next` (`0`: none yet).
     #[must_use]
-    pub fn events_from(&self, from: u64) -> Vec<EventRecord> {
-        let mut out = Vec::new();
-        let Some(state) = &self.state.kv.state else {
-            return out;
-        };
-        let res = state.scan(&rows::event(self.state.events_first), |k, v| {
-            if k.first() != Some(&rows::EVENT) {
-                return Ok(false);
-            }
-            let rec: EventRecord = crate::stored::read(v)?;
-            if rec.index >= from {
-                out.push(rec);
-            }
-            Ok(true)
-        });
-        if let Err(e) = res {
-            // An event row's decode error quotes the app's event.
-            let named = crate::log_safe::kind(e.as_ref());
-            tracing::error!(app = %self.app_id, error_kind = %named, "reading events failed");
+    pub fn events_since(&self, from: u64, next: u64) -> Unsent {
+        let (oldest, end) = (self.state.events_first, self.state.events_next);
+        let first = next.max(oldest);
+        let held = end.saturating_sub(first);
+        let mut events = self.ring_events(first, u32::try_from(held).unwrap_or(u32::MAX));
+        // An event that does not read back is missing as a dropped one is.
+        let unread = (events.len() as u64) < held;
+        events.retain(|e| e.index >= from);
+        Unsent {
+            events,
+            next: end.max(next),
+            missing: unread || (next < oldest && self.events_dropped_since(from)),
         }
-        out
+    }
+
+    /// The events kept, from entry `from` on.
+    #[cfg(test)]
+    pub(crate) fn events_from(&self, from: u64) -> Vec<EventRecord> {
+        self.events_since(from, 0).events
     }
 
     /// Where the last `count` events pushed sit in the ring, `(first, count)`, if it still holds
@@ -522,7 +525,7 @@ impl AppMachine {
         if let Err(e) = res {
             // An event row's decode error quotes the app's event.
             let named = crate::log_safe::kind(e.as_ref());
-            tracing::error!(app = %self.app_id, error_kind = %named, "reading a replay's events failed");
+            tracing::error!(app = %self.app_id, error_kind = %named, "reading events failed");
         }
         out
     }
@@ -779,12 +782,10 @@ impl Machine for AppMachine {
     /// until written (persistent maps, `Arc::make_mut`); its events and changes reach no
     /// subscriber.
     fn fork(&self, state: GroupState) -> Option<Self> {
-        let (events_tx, _) = broadcast::channel(1);
         let (changes_tx, _) = broadcast::channel(1);
         let mut copy = Self {
             app_id: self.app_id.clone(),
             state: self.state.clone(),
-            events_tx,
             changes_tx,
             changed_keys: Vec::new(),
             #[cfg(feature = "testing")]

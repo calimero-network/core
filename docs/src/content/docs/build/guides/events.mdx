@@ -103,7 +103,7 @@ A client that renders state from a view and then follows the stream passes
 `from` = the view's `index + 1`, so it misses nothing and sees nothing twice.
 A node keeps an app's last 10 000 events, or 8 MiB of them if that is less. A
 client that was away longer gets `events-reset` (no id, data `{}`) as its first
-event: it reads the view again, then goes on with the stream
+event, and one whose stream fell further behind gets it at that point: it reads the view again, then goes on with the stream
 ([Events](/protocol/reads/#events)).
 That event has no id, so a client that saves the last id to resume from keeps
 the one it has.

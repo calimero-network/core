@@ -5212,6 +5212,53 @@ mod tests {
         }
     }
 
+    /// An open stream reads each event once and in order, and is told only of dropped events it
+    /// had yet to send.
+    #[test]
+    fn a_stream_reads_on_from_its_place_in_the_event_ring() {
+        let mut r = Rig::new();
+        let read = |r: &Rig, next: &mut u64| {
+            let unsent = r.machine.events_since(3, *next);
+            *next = unsent.next;
+            let entries: Vec<u64> = unsent.events.iter().map(|e| e.index).collect();
+            (unsent.missing, entries)
+        };
+        let mut next = 0;
+        assert_eq!(read(&r, &mut next), (false, vec![]), "nothing applied");
+        let _i = r.apply(1, &init(0));
+        let _a = r.apply(2, &emitting(1, (None, 1), &[1_000], None));
+        assert_eq!(
+            read(&r, &mut next),
+            (false, vec![]),
+            "before its first entry"
+        );
+        let _b = r.apply(3, &emitting(2, (None, 1), &[1_000; 2], None));
+        assert_eq!(read(&r, &mut next), (false, vec![3, 3]));
+        assert_eq!(read(&r, &mut next), (false, vec![]), "sent once");
+        let _c = r.apply(4, &emitting(3, (None, 1), &[10], Some(1_500)));
+        assert!(r.machine.events_dropped_since(3), "a sent one is gone");
+        assert_eq!(read(&r, &mut next), (false, vec![4]));
+        let _d = r.apply(5, &emitting(4, (None, 1), &[1_000], None));
+        let _e = r.apply(6, &emitting(5, (None, 1), &[1_450], None));
+        let _f = r.apply(7, &emitting(6, (None, 1), &[], None));
+        let (told, entries) = read(&r, &mut next);
+        assert!(told && !entries.contains(&5), "{entries:?}");
+        assert_eq!(read(&r, &mut next), (false, vec![]), "told once");
+
+        let _g = r.apply(8, &emitting(7, (None, 1), &[10], None));
+        let state = r.engine.group_state(5);
+        let mut tx = StateTx::new(&state);
+        let last = r.machine.state.events_next - 1;
+        tx.put(rows::event(last), b"not an event".to_vec());
+        tx.commit_unsynced().unwrap();
+        assert_eq!(
+            read(&r, &mut next),
+            (true, vec![]),
+            "one does not read back"
+        );
+        assert_eq!(read(&r, &mut next), (false, vec![]));
+    }
+
     /// An entry's `ActionFailed` event goes ahead of its own events: a subscriber is told when
     /// only that one was dropped, or its client never learns that the action failed.
     #[test]
