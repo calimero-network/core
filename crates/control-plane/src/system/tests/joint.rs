@@ -1199,7 +1199,8 @@ fn members_approve_the_release_and_its_compute_component_not_the_bundle_alone() 
             "name": package, "owner": "carol", "signerId": format!("did:key:{package}"),
             "versions": { "1.0.0": {
                 "version": "1.0.0", "mpk": package, "mpkSize": 1, "source": "upload",
-                "services": { "": "b2" }, "compute": { "": compute }, "installedBy": "carol",
+                "services": { "": "b2", "other": "b2" },
+                "compute": { "": compute, "other": "c-other" }, "installedBy": "carol",
                 "installedAt": 0, "visibility": "public"
             } }
         });
@@ -1234,8 +1235,8 @@ fn members_approve_the_release_and_its_compute_component_not_the_bundle_alone() 
         at: NOW
     });
     assert!(r.m.run(upgrade("evil", "c-evil", joint.clone())).is_err());
-    // Nor is the other's component approved under this release's name.
-    for compute in [Some("c-evil"), None] {
+    // Nor is another package's or service's component approved under this release's name.
+    for compute in [Some("c-evil"), Some("c-other"), None] {
         let args = json!({ "bundle": "b2", "migrate": null, "release": good, "compute": compute });
         let mixed = Statement::new("room", "__upgrade", &args);
         r.approve("alice", &mixed, NOW).unwrap();

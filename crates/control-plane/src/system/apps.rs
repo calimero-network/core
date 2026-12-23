@@ -2280,16 +2280,17 @@ impl SystemState {
             })
     }
 
-    /// Whether `bundle` and `compute` are what release `to` itself ships for one service, a
-    /// compute component it has not left out.
+    /// Whether `bundle` and `compute` are what the service release `to` names ships, a compute
+    /// component it has not left out.
     fn is_whole_release(&self, to: &PackageRef, bundle: &str, compute: Option<&str>) -> bool {
         let package = self.packages.records.get(&to.package);
         let release = package.as_ref().and_then(|p| p.versions.get(&to.version));
-        release.is_some_and(|v| {
-            v.app_parts().iter().any(|(service, main)| {
-                main == bundle && v.compute.get(service).map(String::as_str) == compute
-            })
-        })
+        let service = to.service.as_deref().unwrap_or_default();
+        self.release_ships(to, bundle)
+            && release
+                .and_then(|v| v.compute.get(service))
+                .map(String::as_str)
+                == compute
     }
 
     /// Note an app's upgrade on the organization-wide run it belongs to.
