@@ -1150,7 +1150,7 @@ pub fn write(
     manifest.snapshot_id = stored_id(&manifest.app, &live_id);
     let name = file_name(manifest.index, manifest.group, &manifest.snapshot_id);
     let out = path.join(&name);
-    if find(dir, cluster_key, &manifest.app, Some(&name)).is_ok_and(|f| f.manifest.is_some()) {
+    if find(dir, cluster_key, &manifest.app, &name).is_ok_and(|f| f.manifest.is_some()) {
         return Ok(false);
     }
     // The manifest first, the file it names last: a backup is listed only

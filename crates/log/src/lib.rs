@@ -3235,6 +3235,12 @@ mod heartbeat_ticks {
         fn drop_data(&self) -> eyre::Result<()> {
             unreachable!()
         }
+        fn follow_leader(&self) -> BoxFuture<()> {
+            unreachable!()
+        }
+        fn cut_log(&self, _: LogBudget) -> BoxFuture<()> {
+            unreachable!()
+        }
         fn snapshot_if_due(&self, _: u64, _: u64) -> BoxFuture<()> {
             unreachable!()
         }
