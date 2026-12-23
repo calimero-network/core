@@ -382,7 +382,7 @@ async fn internal_raft_batch(
             calimero_log::RpcRequest::Quiet(_) | calimero_log::RpcRequest::Wake(_)
         );
         #[cfg(feature = "testing")]
-        if crate::testing::raft_held(&node.config.public_url, item.group) {
+        if crate::testing::heartbeats_held(&node.config.public_url, item.group) {
             answers.push(Some(calimero_log::RpcResponse::Error("held".to_owned())));
             continue;
         }

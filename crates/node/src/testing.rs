@@ -771,6 +771,27 @@ pub(crate) fn raft_held(public_url: &str, group: u64) -> bool {
         .is_ok_and(|h| h.iter().any(|(u, g)| u == public_url && *g == group))
 }
 
+/// Raft groups a node refuses every batched heartbeat for, by its public URL.
+static HELD_HEARTBEATS: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::new());
+
+/// Make the node at `public_url` refuse the heartbeats for `group` that come in a batch, which
+/// [`hold_raft`] lets through, until `hold` is `false`: with both it learns of no leader.
+pub fn hold_heartbeats(public_url: &str, group: u64, hold: bool) {
+    if let Ok(mut h) = HELD_HEARTBEATS.lock() {
+        h.retain(|(u, g)| !(u == public_url && *g == group));
+        if hold {
+            h.push((public_url.to_owned(), group));
+        }
+    }
+}
+
+/// Whether [`hold_heartbeats`] holds `group` on the node at `public_url`.
+pub(crate) fn heartbeats_held(public_url: &str, group: u64) -> bool {
+    HELD_HEARTBEATS
+        .lock()
+        .is_ok_and(|h| h.iter().any(|(u, g)| u == public_url && *g == group))
+}
+
 /// Nodes that bring no tenant's records to root's mirror, by their public URL.
 static HELD_MIRRORS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 

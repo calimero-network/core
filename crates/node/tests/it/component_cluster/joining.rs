@@ -95,6 +95,7 @@ impl Moving {
             match held {
                 Held::Messages => {
                     calimero_node::testing::hold_raft(&c.urls[*i], record.group, true);
+                    calimero_node::testing::hold_heartbeats(&c.urls[*i], record.group, true);
                 }
                 Held::Applies => {
                     calimero_log::testing::hold_apply(&c.configs[*i].data_dir, record.group);
@@ -156,6 +157,7 @@ impl Drop for Moving {
             match self.held {
                 Held::Messages => {
                     calimero_node::testing::hold_raft(&self.c.urls[*i], self.group, false);
+                    calimero_node::testing::hold_heartbeats(&self.c.urls[*i], self.group, false);
                 }
                 Held::Applies => {
                     calimero_log::testing::release_apply(&self.c.configs[*i].data_dir, self.group);
