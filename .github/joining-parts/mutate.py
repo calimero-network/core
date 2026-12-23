@@ -11,6 +11,7 @@ LOG = "crates/log/src/machine.rs"
 PARTS = {
     "install": [(NODE, "g.applied() > 0 && g.read_local", "g.read_local")],
     "release-wait": [(SRC + "node/component/files.rs", "const RELEASE_WAIT: Duration = Duration::from_secs(2);", "const RELEASE_WAIT: Duration = Duration::from_secs(200);")],
+    "late": [(SRC + "node/component/files.rs", "const LATE_WAIT: Duration = Duration::from_secs(1);", "const LATE_WAIT: Duration = Duration::from_secs(200);")],
     "group-progress": [(NODE, "let g = self.hosted(&app.app_id)?;\n                    return Some(g.read_local(|m, _| ReplicaProgress", "let g = self.hosted_even_empty(&app.app_id)?;\n                    return Some(g.read_local(|m, _| ReplicaProgress"), (INTERNAL, "        .hosted(&body.app)\n", "        .hosted_even_empty(&body.app)\n")],
     "export": [(EXPORT, "node.hosted(&app.app_id)", "node.hosted_even_empty(&app.app_id)"), (EXPORT, ".app_snapshot(group)", ".fresh_snapshot(group)")],
     "restore-point": [(POINTS, "        let g = self\n            .hosted(app_id)", "        let g = self\n            .hosted_even_empty(app_id)"), (POINTS, "if self.hosted(&app.app_id)", "if self.hosted_even_empty(&app.app_id)"), (POINTS, "app_snapshot(&g)", "fresh_snapshot(&g)")],

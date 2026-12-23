@@ -6,7 +6,7 @@ permissions:
 
 on:
   push:
-    branches: ["test/bench-joining-parts-7"]
+    branches: ["test/bench-joining-parts-8"]
 
 env:
   CARGO_TERM_COLOR: always
@@ -22,9 +22,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: whole, out: "" }
+          - { name: whole 1, out: "", part: "hash:1/2" }
+          - { name: whole 2, out: "", part: "hash:2/2" }
           - { name: clippy, out: "" }
-          - { name: without install, out: "install" }
+          - { name: without late, out: "late" }
           - { name: without release, out: "release-wait" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -49,11 +50,12 @@ jobs:
         if: matrix.name != 'clippy'
         env:
           OUT: ${{ matrix.out }}
+          PART: ${{ matrix.part || 'hash:1/1' }}
         run: |
           python3 .github/joining-parts/mutate.py $OUT
           filter='test(/component_cluster::joining::/) + test(/the_fuel_cap_counts_an_app/) + test(/recovery_disk::/) + test(/a_backup_seeds_another_group/)'
           [ -n "$OUT" ] || filter="$filter + test(/action_streams|strong_reads|read_indexes|leader_hints|component_files|public_views|restore|backup|app_export|fuel_cap|watches|undo|replace|upgrades/)"
-          cargo nextest run --workspace --profile ci --no-fail-fast -E "$filter"
+          cargo nextest run --workspace --profile ci --no-fail-fast --partition "$PART" -E "$filter"
       - name: Clippy
         if: matrix.name == 'clippy'
         run: cargo clippy --workspace --all-targets -- -D warnings
