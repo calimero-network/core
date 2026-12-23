@@ -511,7 +511,8 @@ pub async fn run(cmd: ContextCmd, env: &Env) -> eyre::Result<Value> {
             limit,
         } => {
             let stream = client.events(&env.app(&context).await?, from).await?;
-            let mut stream = Box::pin(stream.take(limit.unwrap_or(usize::MAX)));
+            let limit = limit.unwrap_or(usize::MAX);
+            let mut stream = Box::pin(calimero_client::take_events(stream, limit));
             while let Some((id, kind, data)) = stream.next().await {
                 println!("{}", json!({ "id": id, "kind": kind, "data": data }));
             }

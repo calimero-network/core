@@ -179,15 +179,22 @@ pub const BLOCK_CACHE_BYTES: usize = 128 * 1024 * 1024;
 /// default of [`MemoryBudget::write_buffer_bytes`].
 pub const WRITE_BUFFER_BYTES: usize = 256 * 1024 * 1024;
 
-/// The memory the node's database may use for its own caches: one block cache and
-/// one write-buffer budget, shared by every group the node holds (they all live in
-/// one database). Set from `merod` (`--block-cache-mib`, `--write-buffer-mib`).
+/// The write-ahead log's cap (`max_total_wal_size`): past it RocksDB flushes the
+/// memtables its oldest file covers and deletes that file. The default of
+/// [`MemoryBudget::max_wal_bytes`].
+pub const MAX_WAL_BYTES: u64 = 256 * 1024 * 1024;
+
+/// What the node's database may use for its own caches and its write-ahead log, shared
+/// by every group the node holds (they all live in one database). Set from `merod`
+/// (`--block-cache-mib`, `--write-buffer-mib`, `--max-wal-mib`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MemoryBudget {
     /// The block cache's capacity ([`BLOCK_CACHE_BYTES`] by default).
     pub block_cache_bytes: usize,
     /// The memtables' cap ([`WRITE_BUFFER_BYTES`] by default).
     pub write_buffer_bytes: usize,
+    /// The write-ahead log's cap on disk ([`MAX_WAL_BYTES`] by default).
+    pub max_wal_bytes: u64,
 }
 
 impl Default for MemoryBudget {
@@ -195,6 +202,7 @@ impl Default for MemoryBudget {
         Self {
             block_cache_bytes: BLOCK_CACHE_BYTES,
             write_buffer_bytes: WRITE_BUFFER_BYTES,
+            max_wal_bytes: MAX_WAL_BYTES,
         }
     }
 }
@@ -504,7 +512,7 @@ impl Db {
         options.create_if_missing(true);
         options.create_missing_column_families(true);
         options.set_max_open_files(256);
-        options.set_max_total_wal_size(256 * 1024 * 1024);
+        options.set_max_total_wal_size(budget.max_wal_bytes);
         options.set_db_write_buffer_size(budget.write_buffer_bytes);
         let descriptors = Column::ALL
             .iter()
@@ -1614,9 +1622,15 @@ impl<'a> StateTx<'a> {
     }
 
     pub fn delete(&mut self, key: Vec<u8>) {
+        let _old = self.take(key);
+    }
+
+    /// Delete a row and answer what it held, which a delete reads anyway for the digest.
+    pub fn take(&mut self, key: Vec<u8>) -> Option<Vec<u8>> {
         let old = self.replaced(&key);
         self.delta = self.delta.replace(&key, old.as_deref(), None);
         let _prev = self.staged.insert(key, None);
+        old
     }
 
     fn hidden(&self, tag: u8, key: &[u8]) -> Vec<u8> {
@@ -2192,5 +2206,30 @@ mod disk_gauges {
         write(&db, 5, 1000);
         let after = db.memory().wal_bytes;
         assert!(after >= before + 256 * 1000, "{before} -> {after}");
+    }
+
+    #[test]
+    fn the_wal_is_retired_past_its_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let budget = MemoryBudget {
+            max_wal_bytes: 1024 * 1024,
+            ..MemoryBudget::default()
+        };
+        let db = Db::open_with(dir.path(), &[1; 32], budget).unwrap();
+        let mut written = 0;
+        for group in 0..20 {
+            write(&db, group, 1000);
+            written += 256 * 1000;
+        }
+        // The flush that retires a file runs in the background.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while db.memory().wal_bytes > written / 2 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the WAL kept {} of {written} bytes written",
+                db.memory().wal_bytes
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 }

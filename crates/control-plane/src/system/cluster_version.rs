@@ -91,6 +91,14 @@ pub enum Feature {
     /// events sit in the app's event ring instead of a copy of them, and a replay reads them
     /// back from the ring. An older node would keep the copy, so the replicas' rows differ.
     RingReplayEvents,
+    /// A call or tick entry with `event_budget`: the app keeps the number in its state and its
+    /// event ring drops the oldest events past that many bytes. An older node would keep them.
+    /// ([Events](https://calimero-network.github.io/core/protocol/reads/#events))
+    EventByteBudget,
+    /// The call units a leader puts on a run's usage (`RunUsage::call_units`), which apply adds
+    /// to the app's usage book: an older node would keep a book without them
+    /// ([The usage book](https://calimero-network.github.io/core/protocol/execution/#the-usage-book)).
+    CallUnits,
     /// An organization's tenant group is backed up by the node that leads it; below it the system
     /// group's leader backs up every one it holds. Nothing is refused for it: it keeps an old and
     /// a new node from both backing a group up, or neither.
@@ -119,6 +127,8 @@ pub const FEATURES: &[Feature] = &[
     Feature::DeploymentSignUp,
     Feature::UnitJoin,
     Feature::RingReplayEvents,
+    Feature::EventByteBudget,
+    Feature::CallUnits,
     Feature::TenantLeaderBackups,
 ];
 
@@ -150,6 +160,8 @@ impl Feature {
             Self::DeploymentSignUp => "deploymentSignUp",
             Self::UnitJoin => "unitJoin",
             Self::RingReplayEvents => "ringReplayEvents",
+            Self::EventByteBudget => "eventByteBudget",
+            Self::CallUnits => "callUnits",
             Self::TenantLeaderBackups => "tenantLeaderBackups",
             #[cfg(test)]
             Self::Later => "later",
@@ -180,8 +192,8 @@ impl Feature {
             Self::UnitJoin => "1.0.2",
             // Above 1.0.2, which rc.47 already advertises.
             Self::RingReplayEvents => "1.0.3",
-            // Above 1.0.3, which builds between releases already advertise.
-            Self::TenantLeaderBackups => "1.0.4",
+            // Above 1.0.3, which builds with `RingReplayEvents` alone advertise.
+            Self::EventByteBudget | Self::CallUnits | Self::TenantLeaderBackups => "1.0.4",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }

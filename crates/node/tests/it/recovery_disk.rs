@@ -436,3 +436,23 @@ async fn an_accounts_apps_come_back_with_its_own_key_on_a_new_cluster() {
     let key = cl.orgs().backup_key(&mine).await.map(wire).unwrap();
     assert_eq!(key["key"]["publicKey"], hex::encode(public));
 }
+
+/// An import waits until every node runs this release, before any file is looked at: a file of a
+/// newer cluster can hold state an older replica would not keep.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_import_waits_until_every_node_runs_this_release() {
+    let recovery = tempfile::tempdir().unwrap();
+    let dir = recovery.path().to_owned();
+    let c = Cluster::start_with(3, move |cfg| {
+        cfg.release = if cfg.node_id == 3 { "0.9.0" } else { "1.0.0" }.into();
+        cfg.recovery_dir = Some(dir.clone());
+    })
+    .await;
+    let file = json!({ "file": "holder.1", "key": "00".repeat(32) });
+    let body = json!({ "holder": "org:gone", "slice": file, "apps": [], "code": [] });
+    let e = recover_holder(&c.client(0), &body, false)
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("UPGRADE_PENDING"), "{e}");
+    assert_eq!(e.details().unwrap()["nodes"][0]["release"], "0.9.0", "{e}");
+}

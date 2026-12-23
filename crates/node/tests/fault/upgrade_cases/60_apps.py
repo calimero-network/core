@@ -4,6 +4,7 @@ visitors, xcall, presence, transfer and move, usage and storage figures."""
 from __future__ import annotations
 
 import hashlib
+import json
 import time
 import uuid
 
@@ -168,6 +169,91 @@ class RingReplay(NodeKeyReplay):
     def populate(self, w):
         until("the cluster version brings ringReplayEvents", lambda: check(_ring_gate_on(w), "not yet"), timeout=120)
         return super().populate(w)
+
+
+EVENT_BYTES = "1.0.4"  # the cluster version that brings `Feature::EventByteBudget`
+EVENT_LIMIT = 8 * 1024 * 1024
+
+
+@case
+class EventRingBytes(DeepCase):
+    name = "event-ring-bytes"
+    since = "1.0.0-rc.42"
+    group = "event-ring-bytes"
+    area = "Apps"
+    seeds = "10 MB of events in one app, which a release without the byte limit keeps whole"
+    verifies = ("every event is still served while a node of a release without the limit is in the cluster; the "
+                "writes after the cluster version brings `eventByteBudget` leave the newest 8 MiB on every node alike, "
+                "and a subscriber asking for the rest is told `events-reset` first")
+    FILLS, EACH = 22, 30
+    WRITES_TO_TRIM = 180  # a write counts or drops 64 KiB of an old ring
+
+    def populate(self, w):
+        yuri = person(w, "yuri")
+        s = {"app": yuri.deploy(kv_wasm(w), "event-ring-bytes")}
+        for n in range(self.FILLS):
+            # A key of the caller's own: a `node:` key's receipt would hold the events past the limit.
+            self.write(yuri, s, "fill", {"n": self.EACH, "size": 15_000}, f"fill-{n}")
+        self.tell(yuri, s, "seeded")
+        s["whole"] = not self.limited(w)
+        return s
+
+    def limited(self, w):
+        version = ops(w, "GET", "ops/placement")["clusterVersion"] or "0.0.0"
+        return release_key(version) >= release_key(EVENT_BYTES)
+
+    def write(self, yuri, s, method, args, key):
+        for attempt in range(OLD_RUN_TRIES):
+            try:
+                return yuri.http("POST", f"apps/{s['app']}/intents", {"method": method, "args": args, "idempotencyKey": key})
+            except HttpError as e:
+                if not _timed_out(e) or attempt == OLD_RUN_TRIES - 1:
+                    raise
+                time.sleep(_retry_after(e))
+
+    def tell(self, yuri, s, text):
+        s["newest"] = self.write(yuri, s, "tell", {"to": "all", "text": text}, f"tell-{text}")["index"]
+        s["told"] = s.get("told", 0) + 1
+
+    def check(self, w, s):
+        yuri = person(w, "yuri")
+        for n in w.members():
+            newest = until(f"node {n} has the newest event", lambda n=n: self.newest(yuri, s, n), timeout=30)
+            check("text" in newest[0], f"the newest event through node {n}: {newest}")
+            if s["whole"]:
+                want = self.FILLS * self.EACH + s["told"]
+                got = events(yuri, s["app"], 0, want, node=n)
+                check(len(got) == want and {} not in got, f"every event through node {n}: {len(got)}, want {want}")
+
+    def newest(self, yuri, s, n):
+        got = events(yuri, s["app"], s["newest"], 1, node=n, timeout=5)
+        check(got, "not yet")
+        return got
+
+    def during_mix(self, w, s):
+        self.tell(person(w, "yuri"), s, "mixed")
+        s["whole"] = s["whole"] and not self.limited(w)
+        self.check(w, s)
+
+    def exercise(self, w, s):
+        until("the cluster version brings eventByteBudget", lambda: check(self.limited(w), "not yet"), timeout=120)
+        yuri = person(w, "yuri")
+        s["whole"] = False
+        for n in range(self.WRITES_TO_TRIM):
+            self.tell(yuri, s, f"more-{n}")
+        self.tell(yuri, s, "limited")
+        self.check(w, s)
+        first = None
+        for n in w.members():
+            # Only the first read waits out the idle stream: the others stop at as many events.
+            count = len(first) if first else self.FILLS * self.EACH + s["told"]
+            got = events(yuri, s["app"], 0, count, node=n, timeout=5)
+            eq(got[-1], {"text": "limited"}, f"the last event through node {n}")
+            eq(got[0], {}, f"the first frame through node {n} is events-reset")
+            size = sum(len(json.dumps(e)) for e in got)
+            check(EVENT_LIMIT * 0.9 < size <= EVENT_LIMIT, f"{size} bytes of events through node {n}")
+            first = first or got
+            check(got == first, f"node {n} serves the same events as the others")
 
 
 @case
@@ -675,6 +761,69 @@ class Usage(DeepCase):
         same_read(una, "auth/usage", s["me"], "the account's usage", USAGE_VOLATILE)
         same_read(una, f"orgs/{s['org']}/usage", s["org_usage"], "the organization's usage", USAGE_VOLATILE | {"apps"})
         subset(una.result(s["app"], "len"), 10, "the metered app")
+
+
+CALL_UNITS = "1.0.4"  # the cluster version that brings `Feature::CallUnits`
+
+
+@case
+class CallUnits(DeepCase):
+    name = "call-units"
+    since = "1.0.0-rc.42"
+    area = "Metering"
+    seeds = "an app with writes, whose usage book a release without call units keeps"
+    verifies = ("the book holds no `callUnits` while a node of a release without them is in the cluster; once the "
+                "cluster version brings `callUnits`, a small write adds one and a 20 KB write several, the same "
+                "through every node, and the runs counted before stay")
+
+    def populate(self, w):
+        umi = person(w, "umi")
+        s = {"app": umi.deploy(kv_wasm(w), "call-units")}
+        for i in range(3):
+            umi.call(s["app"], "set", {"key": f"k{i}", "value": "v"})
+        s["runs"], s["units"] = self.total(umi, s, w.members()[0])
+        return s
+
+    def total(self, umi, s, node):
+        book = umi.http("GET", f"apps/{s['app']}/usage", node=node)
+        days = [*book["days"], book["today"]]
+        return tuple(sum(int(d.get(f, "0")) for d in days) for f in ("runs", "callUnits"))
+
+    def on_every_node(self, w, s):
+        totals = {n: self.total(person(w, "umi"), s, n) for n in w.members()}
+        check(len(set(totals.values())) == 1, f"every node answers the same runs and call units: {totals}")
+        return next(iter(totals.values()))
+
+    def counted(self, w):
+        version = ops(w, "GET", "ops/placement")["clusterVersion"] or "0.0.0"
+        return release_key(version) >= release_key(CALL_UNITS)
+
+    def check(self, w, s):
+        runs, units = self.on_every_node(w, s)
+        check(runs >= s["runs"], f"runs shrank: {runs} < {s['runs']}")
+        check(units >= s["units"], f"call units shrank: {units} < {s['units']}")
+
+    def during_mix(self, w, s):
+        person(w, "umi").call(s["app"], "set", {"key": "mixed", "value": "v"})
+        runs, units = self.on_every_node(w, s)
+        check(runs > s["runs"], f"the write is a run: {runs} after {s['runs']}")
+        if not self.counted(w):
+            eq(units, 0, "call units while an old node is in the cluster")
+        s["runs"], s["units"] = runs, units
+
+    def exercise(self, w, s):
+        until("the cluster version brings callUnits", lambda: check(self.counted(w), "not yet"), timeout=120)
+        umi = person(w, "umi")
+        self.check(w, s)
+        before = self.on_every_node(w, s)
+        umi.call(s["app"], "set", {"key": "small", "value": "v"})
+        small = self.on_every_node(w, s)
+        eq(small, (before[0] + 1, before[1] + 1), "runs and call units after a small write")
+        umi.call(s["app"], "put", {"key": "large", "value": "v" * 20_000})
+        runs, units = self.on_every_node(w, s)
+        eq(runs, small[0] + 1, "runs after a large write")
+        check(units >= small[1] + 5, f"a 20 KB write is at least 5 units: {units - small[1]}")
+        s["runs"], s["units"] = runs, units
 
 
 # What no case in this file seeds yet, and why (the matrix lists it as not covered).

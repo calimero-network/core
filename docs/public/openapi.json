@@ -2442,7 +2442,7 @@
         ],
         "x-calimero-group": "apps",
         "summary": "An app's events as server-sent events",
-        "description": "Committed events from index `from`, then live ones, each to its audience. With `watch=true`, a watch stream instead: its first frame is `event: stream` with `{ stream }`, then `event: view-result` (`id: <index>:<seq>`, `{ sub, index, answer }`, or `{ sub, index, error }` for an app error) when a watched view's answer changed (the first change at once, then at most one per the watch's interval), `event: view-changed` (`{ sub, index }`) when the new answer is over 64 KiB (read it), and `event: watch-ended` (`{ sub, reason }`: `access-lost`, `view-refused` or `read-set-unbounded`) when a watch is dropped. `stream` with `last` (or `Last-Event-ID`) resumes a stream within 30 s: each watch touched after `last` is sent its current answer again; a stream that is gone comes back as a new one followed by `event: watch-reset` (`{}`), and its watches must be added again.\n\n**Who:** whoever the app's grants admit (`anyone`: any signed-in account).",
+        "description": "Committed events from index `from`, then live ones, each to its audience. When the node may no longer have every event from `from` on, the first frame is `event: events-reset` (`{}`, no id): read the state again. With `watch=true`, a watch stream instead: its first frame is `event: stream` with `{ stream }`, then `event: view-result` (`id: <index>:<seq>`, `{ sub, index, answer }`, or `{ sub, index, error }` for an app error) when a watched view's answer changed (the first change at once, then at most one per the watch's interval), `event: view-changed` (`{ sub, index }`) when the new answer is over 64 KiB (read it), and `event: watch-ended` (`{ sub, reason }`: `access-lost`, `view-refused` or `read-set-unbounded`) when a watch is dropped. `stream` with `last` (or `Last-Event-ID`) resumes a stream within 30 s: each watch touched after `last` is sent its current answer again; a stream that is gone comes back as a new one followed by `event: watch-reset` (`{}`), and its watches must be added again.\n\n**Who:** whoever the app's grants admit (`anyone`: any signed-in account).",
         "security": [
           {
             "session": []
@@ -35226,7 +35226,7 @@
             ]
           },
           "409": {
-            "description": "`FEATURE_NOT_ACTIVE`; `NO_BACKUP_DIR`; `OUTSIDE_LINEAGE`; `RECOVERY_SEGMENTS_MISSING`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`.",
+            "description": "`FEATURE_NOT_ACTIVE`; `NO_BACKUP_DIR`; `OUTSIDE_LINEAGE`; `RECOVERY_SEGMENTS_MISSING`; `UPGRADE_PENDING`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`, `UPGRADE_PENDING`: a `UpgradePending`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -35238,11 +35238,15 @@
               "FEATURE_NOT_ACTIVE",
               "NO_BACKUP_DIR",
               "OUTSIDE_LINEAGE",
-              "RECOVERY_SEGMENTS_MISSING"
+              "RECOVERY_SEGMENTS_MISSING",
+              "UPGRADE_PENDING"
             ],
             "x-calimero-details": {
               "FEATURE_NOT_ACTIVE": {
                 "$ref": "#/components/schemas/FeatureNotActive"
+              },
+              "UPGRADE_PENDING": {
+                "$ref": "#/components/schemas/UpgradePending"
               }
             }
           },
@@ -44676,6 +44680,11 @@
             "type": "string",
             "pattern": "^(0|[1-9][0-9]*)$",
             "description": "an unsigned 64-bit integer as a decimal string, exact past 2^53"
+          },
+          "callUnits": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]*)$",
+            "description": "an unsigned 64-bit integer as a decimal string, exact past 2^53"
           }
         },
         "required": [
@@ -44687,7 +44696,7 @@
           "bytesWritten",
           "events"
         ],
-        "description": "What an app's runs used on one UTC day (`date`, `YYYY-MM-DD`), each figure a decimal string; `wallMs` is information only."
+        "description": "What an app's runs used on one UTC day (`date`, `YYYY-MM-DD`), each figure a decimal string; `wallMs` is information only, and `callUnits` weighs the logged runs (one each, more for a heavy one; views are not in it; left out while there are none, as an older node leaves it)."
       },
       "RunFile": {
         "type": "object",

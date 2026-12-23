@@ -83,8 +83,8 @@ something about the app:
 | `c` + the app's key | yes | The component's storage: what its runs write (`storage.put`, `add`, `delete`) |
 | `j` + `caller\|key` | yes | Idempotency records: the answer replayed for a repeated key, and its expiry |
 | `q ‖ class ‖ n` | no | The idempotency keys in the order they were recorded, per class (client keys, node keys) |
-| `h` | no | The `Head`: bundle, executor, initialized and init error, last applied index, event-ring bounds, and the component's host records (timers, id terms, compute component, active and finished runs, open jobs and the jobs' active runs, `lastWriteMs`, the time of its last write, left out until the first) |
-| `e ‖ n (u64 BE)` | no | Event `n` of the event ring (the last 10 000), with its audience |
+| `h` | no | The `Head`: bundle, executor, initialized and init error, last applied index, event-ring bounds, its byte limit, total and last dropped entry (`ringBytes`, left out until the log sets the limit), and the component's host records (timers, id terms, compute component, active and finished runs, open jobs and the jobs' active runs, `lastWriteMs`, the time of its last write, left out until the first) |
+| `e ‖ n (u64 BE)` | no | Event `n` of the event ring (the last 10 000 and 8 MiB), with its audience |
 | `b` + blob id | yes | The app's record of each blob and file (size, mime, idle time, a file's size, SHA-256 and segment hashes) |
 | `t` + a table's tuple key | yes | The node's own records in the group, as tables ([An app group's tables](#an-app-groups-tables)): actions, the xcall outbox and dead letters, compute runs and job reports |
 
@@ -318,7 +318,7 @@ Code: `app.rs`, `component.rs`.
 `AppMachine` holds no state in memory but its small `Head` (bundle, executor, the component's host
 records).
 The app's keys are hidden rows of its group (`rows::CKV`), idempotency records too (`rows::CIDEM`),
-events a ring of `EVENT_RING` (`rows::EVENT`).
+events a ring of `EVENT_RING` and `EVENT_RING_BYTES` (`rows::EVENT`, `RingBytes`).
 The system groups keep their state as tables too (`system/rows.rs`, [The system group's tables](#the-system-groups-tables)).
 Backups (`Node::backup`) copy the group's sealed snapshot file, with a sealed manifest beside it
 (`backup::Manifest`: app, group, index, SHA-256, `backup::FORMAT`, the `merod` and release that
@@ -410,7 +410,8 @@ Operator recovery: `merod --bootstrap --recover-from DIR` forms the system group
 genesis; `POST /ops/recover` (`Node::recover_system`: the `system` and `code` files' keys, the same
 checks as `refound`) seeds it; `POST /ops/apps/{app}/restore { recovery }` restores each app
 (`Group::replace_state_rows` in `Node::seed_with`).
-An org or account: `POST /recover/holder` from the holder's device (its keys), admitted by the
+An org or account: `POST /recover/holder` from the holder's device (its keys), refused
+`409 UPGRADE_PENDING` first while a node runs an older release (`require_current_release`), admitted by the
 operator's signature over `cluster / __recover_holder / system::import_holder_args`;
 `SystemCmd::ImportHolder` adds the org, accounts (and `credentials`), apps (each in a new group
 seeded by the receiving node), bundles, releases and the key, refused where any is here.

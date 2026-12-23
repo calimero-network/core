@@ -217,6 +217,14 @@ def test_sign_up_deploy_call_view_confirm(cluster, wasm):
     events = alice.events(app, limit=1, timeout=5)
     assert len(events) == 1 and events[0]["kind"]
 
+    # Past the 10 000 events a node keeps: the reset takes no place of the limit, so a reader
+    # that asks for one event at a time from behind the ring still gets one.
+    for _ in range(10):
+        alice.json.apps.call(app=app, method="fill", args={"n": 1000, "size": 1})
+    reset, event = alice.events(app, limit=1, timeout=5)
+    assert reset == {"id": "", "kind": "events-reset", "data": {}}
+    assert event["id"] and event["kind"] == "Inserted"
+
     # A confirm method needs a fresh passkey assertion over the exact call.
     with pytest.raises(CloudError) as e:
         alice.json.apps.call(app=app, method="clear", args={})

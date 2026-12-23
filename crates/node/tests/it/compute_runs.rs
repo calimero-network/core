@@ -381,13 +381,24 @@ fn expected_output(plain: &[u8], seed: [u8; 32]) -> Vec<u8> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_run_ends_with_its_output_usage_and_one_result() {
     let rig = Rig::start(&[JOB_A, JOB_B]).await;
+    common::egress::activate(&rig.c).await;
     let plain = input();
     let file = rig.upload(&plain).await;
+    let (units, _) = common::call_units(&rig.c, &rig.alice, &rig.app).await;
     let run = rig.begin("startDigest", json!({ "inputs": [file] })).await;
 
     let outcome = rig.outcome(&run).await;
     assert_eq!(outcome["status"], "done", "{outcome}");
     assert_eq!(outcome["attempt"], 1);
+    // The call that started it and its result method, a unit each.
+    crate::harness::poll::eventually(WAIT, "the result method's call units", || async {
+        let (book, kinds) = common::call_units(&rig.c, &rig.alice, &rig.app).await;
+        let counted = kinds.get("followup") == Some(&1);
+        (book == units + 2 && counted)
+            .then_some(())
+            .ok_or((units, book, kinds))
+    })
+    .await;
     let seed = *noise_seed(&rig.leader().app_file_key(&rig.app), &run);
     let expected = sha256_hex(&expected_output(&plain, seed));
     assert_eq!(outcome["sha256"], json!(expected));
@@ -1643,6 +1654,7 @@ async fn a_run_whose_compute_component_is_missing_is_refused_promptly_without_a_
             opened: None,
             page_key: false,
             ring_events: false,
+            event_budget: None,
             judged: false,
             via: None,
             max_usage: None,

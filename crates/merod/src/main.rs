@@ -692,7 +692,11 @@ async fn start(home: Option<PathBuf>, args: NodeArgs, accept_rollback: bool) -> 
         recover_from: args.recover_from.clone(),
         restore_from: args.restore_from.clone(),
         raft: calimero_log::Config {
-            memory: node_config::memory_budget(args.block_cache_mib, args.write_buffer_mib),
+            memory: node_config::memory_budget(
+                args.block_cache_mib,
+                args.write_buffer_mib,
+                args.max_wal_mib,
+            ),
             ..node_config::raft_config(args.snapshot_every, args.snapshot_scale_bytes)
         },
         read_wait: std::time::Duration::from_secs(2),

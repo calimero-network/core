@@ -143,7 +143,7 @@ fn app_answers_answer_as_before() {
     writes_as_before::<super::apps::AppAbi>(&json!({ "bundle": "b", "abi": null }));
     writes_as_before::<super::apps::AppOpenApi>(&json!({ "openapi": "3.1.0", "info": {} }));
     let day = json!({ "date": "2026-11-25", "runs": "1", "fuel": "2", "wallMs": "3",
-        "writes": "4", "bytesWritten": "5", "events": "6" });
+        "writes": "4", "bytesWritten": "5", "events": "6", "callUnits": "7" });
     writes_as_before::<super::apps::AppUsage>(&json!({ "today": day, "days": [day] }));
     writes_as_before::<super::apps::DelegationMade>(
         &json!({ "source": "a1", "target": "a2", "methods": ["m"] }),

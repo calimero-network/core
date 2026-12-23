@@ -42,6 +42,7 @@ calimero-node.workspace = true
 calimero-sealed = { workspace = true, features = ["testing"] }
 # A verified-quote result without TDX, for the measurement checks' tests.
 calimero-tee-attestation = { workspace = true, features = ["mock-attestation"] }
+proptest.workspace = true
 tempfile.workspace = true
 
 [features]
