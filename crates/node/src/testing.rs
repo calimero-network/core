@@ -1,5 +1,6 @@
 //! Test hooks (feature `testing`, never in a release build).
 
+pub use crate::node::recovery_disk::{open_segment, segments_of_row};
 use std::cell::Cell;
 use std::sync::Mutex;
 use std::time::Duration;

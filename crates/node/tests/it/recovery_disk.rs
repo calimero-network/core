@@ -450,6 +450,41 @@ async fn an_accounts_apps_come_back_with_its_own_key_on_a_new_cluster() {
     // The organization's files keep going to the key they were sealed to.
     let key = cl.orgs().backup_key(&mine).await.map(wire).unwrap();
     assert_eq!(key["key"]["publicKey"], hex::encode(public));
+
+    // On the disk the old cluster left, the app's newest file opens its segment: the old
+    // cluster's file of that name was sealed under a key the new one does not have.
+    let node = new.nodes[0].as_ref().unwrap().node.clone();
+    let own = || {
+        let files = disk::files_of(&at, &format!("app-{kv}.")).unwrap();
+        files
+            .iter()
+            .map(|p| disk::read(p).unwrap())
+            .find(|o| o.header.signing_key == hex::encode(node.receipt_public()))
+    };
+    let mut file = own();
+    for _ in 0..100 {
+        let _pass = node.write_recovery().await.unwrap();
+        file = own();
+        if file.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let file = file.expect("the new cluster wrote no file of the app");
+    let mut segments = Vec::new();
+    let key = disk::open_key(&file.header, &secret).unwrap();
+    let meta = file
+        .app(&key, |row| {
+            segments.extend(calimero_node::testing::segments_of_row(&row)?);
+            Ok(())
+        })
+        .unwrap();
+    let file_key: [u8; 32] = hex::decode(&meta.file_key).unwrap().try_into().unwrap();
+    assert_eq!(segments.len(), 1);
+    for hash in segments {
+        let sealed = std::fs::read(at.join(format!("seg-{kv}.{hash}"))).unwrap();
+        assert!(calimero_node::testing::open_segment(&file_key, &hash, &sealed).is_some());
+    }
 }
 
 /// A restored app is in a new group, whose log starts again: it is written to the recovery disk
@@ -505,8 +540,9 @@ async fn a_restored_app_is_written_to_the_recovery_disk_beside_its_older_files()
     assert!(new != old && groups().contains(&new), "{:?}", groups());
 }
 
-/// A recovery file at the app's index stands for it only when this node wrote it, for this
-/// cluster, to the holder's present key: an old cluster's disk may be attached here.
+/// A recovery file at the app's index stands for it only when this node wrote it, to the holder's
+/// present key: the disk of an old cluster of the same name may be attached here. The app's code
+/// is sealed again to a new key too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn only_this_nodes_own_recovery_file_stands_for_an_app() {
     let c = Cluster::start_with(3, operator_upgrades).await;
@@ -536,11 +572,11 @@ async fn only_this_nodes_own_recovery_file_stands_for_an_app() {
         key: &signer,
         attestation: &Value::Null,
     };
-    let foreign = |cluster: &str, id: u64, written_at: u64| {
+    let foreign = |id: u64, written_at: u64| {
         let subject = disk::Subject {
             kind: Kind::App,
             holder: BackupHolder::Operator,
-            cluster: cluster.to_owned(),
+            cluster: config.cluster.clone(),
             app: Some(kv.clone()),
             org: None,
             hash: None,
@@ -558,7 +594,7 @@ async fn only_this_nodes_own_recovery_file_stands_for_an_app() {
         let files = disk::files_of(&at, &format!("app-{kv}.")).unwrap();
         files.iter().any(|p| {
             let h = disk::read(p).unwrap().header;
-            let ours = h.cluster == config.cluster && h.node == config.node_id;
+            let ours = h.signing_key == hex::encode(node.receipt_public());
             ours && h.recipient == hex::encode(public)
         })
     };
@@ -573,19 +609,23 @@ async fn only_this_nodes_own_recovery_file_stands_for_an_app() {
         false
     };
 
-    let _another_cluster = foreign("another", config.node_id, 1);
+    let _old_cluster = foreign(config.node_id, 1);
     set_key(&keys[0]).await;
-    assert!(written(&keys[0]).await, "beside another cluster's file");
+    assert!(written(&keys[0]).await, "beside the old cluster's file");
 
     // The same app, still idle, for the holder's new key.
     set_key(&keys[1]).await;
     assert!(written(&keys[1]).await, "for the new key");
+    let code = disk::files_of(&at, "code-").unwrap();
+    assert_eq!(code.len(), 1);
+    let sealed_to = disk::read(&code[0]).unwrap().header.recipient;
+    assert_eq!(sealed_to, hex::encode(keys[1]), "its code, for the new key");
 
     put(&alice, &kv, "a", "2").await;
     for old in disk::files_of(&at, &format!("app-{kv}.")).unwrap() {
         std::fs::remove_file(old).unwrap();
     }
     set_key(&keys[0]).await;
-    let _another_node = foreign(&config.cluster, config.node_id + 10, 2);
+    let _another_node = foreign(config.node_id + 10, 2);
     assert!(written(&keys[0]).await, "beside another node's file");
 }

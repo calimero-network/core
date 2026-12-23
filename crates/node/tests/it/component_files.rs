@@ -2003,10 +2003,12 @@ async fn a_stop_ends_a_pass_that_waits_on_a_slow_replica() {
     );
 }
 
-/// An idle app's segments stay on the recovery disk however old they are, when another app of
-/// its holder is written and the holder's directory is pruned.
+/// An idle app's segment reaches the recovery disk even when it comes after the app's file, and
+/// stays there however old it is, when another app of its holder is written and the holder's
+/// directory is pruned: also while the app is placed here but not open.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_idle_apps_old_segments_stay_on_the_recovery_disk() {
+    use calimero_node::recovery_disk;
     use calimero_node::system::{Authority, BackupHolder};
 
     let c = Cluster::start_with(3, |cfg| {
@@ -2026,7 +2028,7 @@ async fn an_idle_apps_old_segments_stay_on_the_recovery_disk() {
         .unwrap();
     let ops = f.c.client(0);
     ops.use_api_key("ops-secret").await;
-    let (_secret, public) = calimero_node::recovery_disk::new_keypair();
+    let (_secret, public) = recovery_disk::new_keypair();
     let _set = ops
         .ops()
         .set_backup_key(&hex::encode(public), Some(&common::operator_sign))
@@ -2035,24 +2037,34 @@ async fn an_idle_apps_old_segments_stay_on_the_recovery_disk() {
 
     let node = f.node(0);
     let dir = node.config.recovery_dir.clone().unwrap();
-    let at = calimero_node::recovery_disk::holder_dir(&dir, &BackupHolder::Operator);
+    let at = recovery_disk::holder_dir(&dir, &BackupHolder::Operator);
     let hash = f.segments_of(&id)[0].clone();
     let segment = at.join(format!("seg-{}.{hash}", f.app));
     f.until("node 0 did not get the segment", || {
         node.engine.get_segment(&hash).unwrap().is_some()
     })
     .await;
+    let bytes = node.engine.get_segment(&hash).unwrap().unwrap();
+    node.engine.delete_segment(&hash).unwrap();
+    let app_files = format!("app-{}.", f.app);
     for _ in 0..100 {
         let _pass = node.write_recovery().await.unwrap();
-        if segment.exists() {
+        if at.exists() && !recovery_disk::files_of(&at, &app_files).unwrap().is_empty() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    assert!(!segment.exists(), "this node does not hold it yet");
+    node.engine.put_segment(&hash, &bytes).unwrap();
+    let _pass = node.write_recovery().await.unwrap();
+    assert!(segment.exists(), "the app did not move since its file");
     let days = |n: u64| Duration::from_secs(n * 24 * 3600);
-    let old = std::time::SystemTime::now() - days(30);
-    let file = std::fs::File::options().write(true).open(&segment).unwrap();
-    file.set_modified(old).unwrap();
+    let age = || {
+        let old = std::time::SystemTime::now() - days(30);
+        let file = std::fs::File::options().write(true).open(&segment).unwrap();
+        file.set_modified(old).unwrap();
+    };
+    age();
 
     let args = json!({ "len": "10", "seed": "2" });
     let call = f.clients[0]
@@ -2065,4 +2077,9 @@ async fn an_idle_apps_old_segments_stay_on_the_recovery_disk() {
     .await;
     assert!(node.write_recovery().await.unwrap().written > 0);
     assert!(segment.exists(), "the idle app still lists it");
+
+    age();
+    let _held = node.take_app(&f.app).unwrap();
+    let _pass = node.write_recovery().await.unwrap();
+    assert!(segment.exists(), "the app is still placed here");
 }

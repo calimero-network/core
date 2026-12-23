@@ -2500,6 +2500,14 @@ impl Node {
         self.app_group(group).is_some()
     }
 
+    /// Test hook: take app `app`'s group out of those this node has open, as before it opened.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn take_app(&self, app: &str) -> Option<Arc<Group<AppMachine>>> {
+        let group = self.hosted(app)?.id();
+        self.apps.write().ok()?.remove(&group)
+    }
+
     /// Test hook: whether this node hosts organization `org`'s tenant group.
     #[cfg(feature = "testing")]
     #[must_use]

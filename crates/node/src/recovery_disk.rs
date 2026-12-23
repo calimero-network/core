@@ -129,7 +129,8 @@ fn hex_sha256(ctx: Context) -> String {
 
 /// Write a recovery file for `subject` in `dir`, its body what `body`
 /// writes, sealed to `recipient` and signed by `signer`. Answers its path,
-/// or `None` when that file is there already.
+/// or `None` when that file is there already; a code file is replaced, as its name says nothing of
+/// the key it is sealed to.
 pub fn write(
     dir: &Path,
     subject: Subject,
@@ -140,7 +141,7 @@ pub fn write(
     std::fs::create_dir_all(dir)?;
     let name = file_name(&subject);
     let out = dir.join(&name);
-    if out.exists() {
+    if subject.kind != Kind::Code && out.exists() {
         return Ok(None);
     }
     let body_tmp = dir.join(format!(".{name}.body"));
