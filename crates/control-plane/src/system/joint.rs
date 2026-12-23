@@ -12,7 +12,7 @@
 #[allow(clippy::wildcard_imports, reason = "judges with `system.rs`'s items")]
 use super::*;
 use crate::proof::Statement;
-use crate::types::{JointAction, JointBook, JointConsent, JointRule};
+use crate::types::{caps, JointAction, JointBook, JointConsent, JointRule};
 
 /// The methods a joint account may act with; any other consent of one is refused.
 pub const JOINT_METHODS: &[&str] = &["__upgrade", "__transfer"];
@@ -68,6 +68,14 @@ const SAME_ACTION_PENDING: Rejection = Rejection::new(
     RejectionKind::ApprovalPending,
     "the members are approving this action already: ask again to approve it too",
 );
+const OPEN_TO_STRANGERS: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "an app a joint account owns is not open to strangers: first revoke its public links and its grant to anyone",
+);
+const IN_ANOTHERS_UNIT: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "the guests of this app are those of the app it is part of: transfer that one to the joint account first",
+);
 const APPROVAL_TOO_LARGE: Rejection =
     Rejection::new(RejectionKind::Rejected, "the approval is too large");
 const NOT_ITS_APP: Rejection = Rejection::new(
@@ -83,12 +91,17 @@ const OWNS_ORG_ONLY: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "a joint account joins an organization only as its owner",
 );
-const OWNS_ALONE: Rejection = Rejection::new(
-    RejectionKind::Rejected,
-    "an organization a joint account owns has no other way in: first remove its other admins, \
-     its recovery key, its invites for admins, and every MANAGE_PACKAGE its members, teams or \
-     invites hold for the organization",
-);
+/// The capabilities ([`crate::types::caps`]) with which one member changes who reaches an
+/// organization's apps, or comes to lead a team and changes it then.
+const REACH_CAPS: &[(u32, &str)] = &[
+    (caps::MANAGE_PACKAGE, "MANAGE_PACKAGE"),
+    (caps::MANAGE_MEMBERS, "MANAGE_MEMBERS"),
+    (caps::INVITE_MEMBERS, "INVITE_MEMBERS"),
+    (caps::MANAGE_VISIBILITY, "MANAGE_VISIBILITY"),
+    (caps::CREATE_TEAM, "CREATE_TEAM"),
+    (caps::CREATE_CHILD_TEAM, "CREATE_CHILD_TEAM"),
+    (caps::DELETE_TEAM, "DELETE_TEAM"),
+];
 const TRANSFER_NEEDS_OWN_ORG: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "a joint account owns apps only in an organization it owns",
@@ -495,8 +508,8 @@ pub(super) fn refuse_unsigned(s: &SystemState, cmd: &SystemCmd) -> Result<(), Re
 }
 
 /// Whether a joint account may take `role` in `org`: only its ownership, once every member
-/// accepted, and only when nobody else can then act as the owner would. `actor`, the owner
-/// handing it over, becomes a plain member.
+/// accepted, and only when nobody else can then act as the owner would or change who reaches its
+/// apps. `actor`, the owner handing it over, becomes a plain member.
 pub(super) fn check_org_role(
     state: &SystemState,
     org: &Org,
@@ -512,32 +525,84 @@ pub(super) fn check_org_role(
     if !rule.accepted() {
         return Err(JOINT_NOT_ACCEPTED.into());
     }
-    let manages = |bits: u32| bits & crate::types::caps::MANAGE_PACKAGE != 0;
+    let others = ways_in(state, org, account, actor);
+    if others.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "an organization a joint account owns has no other way in: first remove {}",
+        others.join(", ")
+    )
+    .into())
+}
+
+/// Every way one person could still act as `org`'s owner, or change who reaches its apps, once
+/// `account` owns it and `actor` is a plain member: what the owner removes first.
+fn ways_in(state: &SystemState, org: &Org, account: &str, actor: &str) -> Vec<String> {
+    let mut found = Vec::new();
     let admins = org
         .members
         .iter()
         .any(|(who, r)| *r >= OrgRole::Admin && who != actor && who != account);
-    // A plain member acts org-wide by these bits alone; a team's reach only its own apps' access.
-    let managers =
-        manages(org.default_capabilities) || org.capabilities.values().any(|bits| manages(*bits));
-    let invites = state.orgs.invites.values().any(|i| {
-        i.org == org.org_id && (i.role >= OrgRole::Admin || i.capabilities.is_some_and(manages))
-    });
-    if admins || managers || invites || org.recovery.is_some() {
-        return Err(OWNS_ALONE);
+    if admins {
+        found.push("its other admins".to_owned());
     }
-    Ok(())
+    if org.recovery.is_some() {
+        found.push("its recovery key".to_owned());
+    }
+    // An invite made by an admin adds people whoever its creator is by then.
+    if state.orgs.invites.values().any(|i| i.org == org.org_id) {
+        found.push("its pending invites".to_owned());
+    }
+    let led = |t: &&crate::types::Team| t.members.values().any(|lead| *lead);
+    if let Some(t) = org.teams.values().find(led) {
+        found.push(format!("the leads of its teams (team {})", t.team_id));
+    }
+    let members = org.capabilities.values().copied();
+    let teams = org.teams.values().flat_map(|t| {
+        let rows = t.capabilities.values().copied();
+        rows.chain(t.default_capabilities)
+    });
+    let held = members
+        .chain([org.default_capabilities])
+        .chain(teams)
+        .fold(0, |all, bits| all | bits);
+    let held: Vec<&str> = REACH_CAPS
+        .iter()
+        .filter(|(bit, _)| held & bit != 0)
+        .map(|(_, name)| *name)
+        .collect();
+    if !held.is_empty() {
+        found.push(format!(
+            "{} from its members, its teams and the defaults of both",
+            held.join(", ")
+        ));
+    }
+    found
 }
 
-/// Whether an app of `org` may go to `to`: a joint account takes one only in an organization it
-/// owns, where no admin could upgrade it alone.
+/// Whether `app` of `org` may go to `to`: a joint account takes one only in an organization it
+/// owns, where no admin could upgrade it alone, and only with a list of who reaches it that
+/// nobody else keeps: no public link its holder passes on, nor every account that signs up, nor
+/// the guests of a unit someone else owns.
 pub(super) fn check_new_owner(
     s: &SystemState,
     org: Option<&Org>,
+    app: &crate::types::AppRecord,
     to: &str,
 ) -> Result<(), Rejection> {
-    if s.is_joint(to) && org.and_then(|o| o.role(to)) != Some(OrgRole::Owner) {
+    if !s.is_joint(to) {
+        return Ok(());
+    }
+    if org.and_then(|o| o.role(to)) != Some(OrgRole::Owner) {
         return Err(TRANSFER_NEEDS_OWN_ORG);
+    }
+    if app.access.anyone() || !app.access.links().is_empty() {
+        return Err(OPEN_TO_STRANGERS);
+    }
+    let holder = s.guest_holder(app);
+    if holder.app_id != app.app_id && holder.owner != to {
+        return Err(IN_ANOTHERS_UNIT);
     }
     Ok(())
 }

@@ -343,6 +343,10 @@ fn a_joint_account_takes_an_organization_only_when_nobody_else_holds_the_owners_
             .to_string()
             .contains("no other way in"));
     };
+    let names = |r: &mut Room, what: &str| {
+        let refused = r.hand_org().unwrap_err().to_string();
+        assert!(refused.contains(what), "{what}: {refused}");
+    };
     let mut r = Room::made();
     assert_eq!(r.hand_org().unwrap_err(), JOINT_NOT_ACCEPTED);
     r.accept().unwrap();
@@ -373,15 +377,223 @@ fn a_joint_account_takes_an_organization_only_when_nobody_else_holds_the_owners_
     });
     alone(&mut r);
     org(&mut r, &|o| o.recovery = None);
-    let invite = json!({ "org": "org", "role": "admin", "expiresAt": 9, "usesLeft": 1 });
-    let _prev =
-        r.m.state
-            .orgs
-            .invites
-            .insert("inv".into(), serde_json::from_value(invite).unwrap());
-    alone(&mut r);
-    let _gone = r.m.state.orgs.invites.remove("inv");
+    // Whoever holds an invite can still add people once its maker is a plain member.
+    for role in ["admin", "member"] {
+        let invite = json!({ "org": "org", "role": role, "expiresAt": 9, "usesLeft": 1 });
+        let invite = serde_json::from_value(invite).unwrap();
+        let _prev = r.m.state.orgs.invites.insert("inv".into(), invite);
+        names(&mut r, "its pending invites");
+        let _gone = r.m.state.orgs.invites.remove("inv");
+    }
+
+    let team = |r: &mut Room, f: &dyn Fn(&mut crate::types::Team)| {
+        let org = r.m.state.orgs.records.get_mut("org").unwrap();
+        f(org.teams.get_mut("t").unwrap());
+    };
+    for who in ["alice", "bob"] {
+        team(&mut r, &|t| {
+            let _prev = t.members.insert(who.into(), true);
+        });
+        names(&mut r, "the leads of its teams (team t)");
+        team(&mut r, &|t| t.members.clear());
+    }
+    for (bit, name) in [
+        (caps::MANAGE_PACKAGE, "MANAGE_PACKAGE"),
+        (caps::MANAGE_MEMBERS, "MANAGE_MEMBERS"),
+        (caps::INVITE_MEMBERS, "INVITE_MEMBERS"),
+        (caps::MANAGE_VISIBILITY, "MANAGE_VISIBILITY"),
+        (caps::CREATE_TEAM, "CREATE_TEAM"),
+        (caps::CREATE_CHILD_TEAM, "CREATE_CHILD_TEAM"),
+        (caps::DELETE_TEAM, "DELETE_TEAM"),
+    ] {
+        org(&mut r, &|o| {
+            let _prev = o.capabilities.insert("bob".into(), bit);
+        });
+        names(&mut r, name);
+        org(&mut r, &|o| {
+            o.capabilities.clear();
+            o.default_capabilities = caps::DEFAULT | bit;
+        });
+        names(&mut r, name);
+        org(&mut r, &|o| o.default_capabilities = caps::DEFAULT);
+        team(&mut r, &|t| {
+            let _prev = t.capabilities.insert("bob".into(), bit);
+        });
+        names(&mut r, name);
+        team(&mut r, &|t| {
+            t.capabilities.clear();
+            t.default_capabilities = Some(bit);
+        });
+        names(&mut r, name);
+        team(&mut r, &|t| t.default_capabilities = None);
+    }
     r.hand_org().unwrap();
+}
+
+#[test]
+fn nobody_alone_changes_who_reaches_an_app_after_the_handover() {
+    use crate::types::{Access, Grant, TeamJoin};
+    let mut r = Room::made();
+    r.accept().unwrap();
+    let id = r.id.clone();
+    let run = |r: &mut Room, cmd| r.m.run_unproven(cmd);
+    let row = |who: &str, account: &str, lead: bool, capabilities| SystemCmd::SetTeamMember {
+        org: "org".into(),
+        team: "b".into(),
+        account: account.into(),
+        lead,
+        role: None,
+        capabilities,
+        actor: who.into(),
+        consent: Value::Null,
+    };
+    let add_team = |who: &str, id: &str, parent: Option<&str>, join| SystemCmd::CreateTeam {
+        org: "org".into(),
+        team_id: id.into(),
+        name: id.into(),
+        parent: parent.map(Into::into),
+        join,
+        actor: who.into(),
+    };
+    let invite = |who: &str, key: &str, teams: Value| SystemCmd::CreateInvite {
+        invite_key: key.into(),
+        invite: serde_json::from_value(json!({
+            "org": "org", "role": "member", "teams": teams, "expiresAt": 9, "usesLeft": 1
+        }))
+        .unwrap(),
+        actor: who.into(),
+        consent: Value::Null,
+    };
+    account_in_org(&mut r, "carol");
+    account_in_org(&mut r, "dave");
+    let mut app = r.m.state.apps.records["app"].clone();
+    app.app_id = "room".into();
+    app.org = "org".into();
+    app.access = Access(vec![Grant::Team { team: "b".into() }]);
+    let _prev = r.m.state.apps.records.insert("room".into(), app);
+
+    // The owner sets the team up, then gives up leading it.
+    let _ok = run(&mut r, add_team("alice", "b", None, TeamJoin::Invite)).unwrap();
+    let _ok = run(&mut r, row("alice", "bob", false, Some(0))).unwrap();
+    assert!(r.hand_org().is_err(), "she leads the team");
+    let _ok = run(&mut r, row("alice", "alice", false, Some(0))).unwrap();
+    let _ok = run(&mut r, row("alice", "carol", false, Some(0))).unwrap();
+    r.hand_org().unwrap();
+    r.hand_room().unwrap();
+    assert_eq!(r.m.state.apps.records["room"].owner, id);
+
+    let grants: Access = serde_json::from_value(json!([
+        { "kind": "team", "team": "b" }, { "kind": "account", "account": "dave" }
+    ]))
+    .unwrap();
+    let reach = |r: &Room| {
+        let org = json!(r.m.state.orgs.records["org"]);
+        (org, json!(r.m.state.apps.records["room"].access))
+    };
+    let before = reach(&r);
+    // The former owner, a member of the team, one outside it.
+    for who in ["alice", "bob", "dave"] {
+        for cmd in [
+            row(who, "dave", false, None),
+            row(who, who, true, None),
+            add_team(who, "c", None, TeamJoin::Everyone),
+            add_team(who, "c", Some("b"), TeamJoin::Everyone),
+            invite(who, "i1", json!([])),
+            invite(who, "i2", json!(["b"])),
+            SystemCmd::SetAccess {
+                app_id: "room".into(),
+                access: grants.clone(),
+                actor: who.into(),
+                org: None,
+            },
+            SystemCmd::UpdateTeam {
+                org: "org".into(),
+                team: "b".into(),
+                name: None,
+                join: Some(TeamJoin::Everyone),
+                parent: None,
+                metadata: None,
+                actor: who.into(),
+            },
+            SystemCmd::DeleteTeam {
+                org: "org".into(),
+                team: "b".into(),
+                actor: who.into(),
+                consent: Value::Null,
+                keep_apps: false,
+            },
+            SystemCmd::SetCapabilities {
+                org: "org".into(),
+                team: Some("b".into()),
+                account: who.into(),
+                capabilities: caps::MANAGE_PACKAGE,
+                actor: who.into(),
+                consent: Value::Null,
+            },
+            SystemCmd::SetDefaultCapabilities {
+                org: "org".into(),
+                team: None,
+                capabilities: caps::MANAGE_MEMBERS,
+                actor: who.into(),
+                consent: Value::Null,
+            },
+            SystemCmd::SetAllApps {
+                org: "org".into(),
+                account: who.into(),
+                all_apps: true,
+                actor: who.into(),
+                consent: Value::Null,
+            },
+        ] {
+            let what = format!("{who}: {cmd:?}");
+            assert!(run(&mut r, cmd).is_err(), "{what}");
+        }
+    }
+    assert_eq!(before, reach(&r));
+}
+
+#[test]
+fn an_app_goes_to_a_joint_account_only_with_a_list_nobody_else_keeps() {
+    use crate::types::{Access, Grant, LinkGrant};
+    let mut r = Room::owning();
+    let id = r.id.clone();
+    let room = |r: &mut Room, f: &dyn Fn(&mut crate::types::AppRecord)| {
+        f(r.m.state.apps.records.get_mut("room").unwrap());
+    };
+    room(&mut r, &|a| a.owner = "alice".into());
+    let closed = r.m.state.apps.records["room"].access.clone();
+    let link = json!({ "app": "room", "ratePerMinute": 1 });
+    let link = LinkGrant::of("k", serde_json::from_value(link).unwrap());
+    for open in [closed.with_link(link), Access(vec![Grant::Anyone])] {
+        room(&mut r, &|a| a.access = open.clone());
+        let refused = r.hand_room().unwrap_err();
+        assert!(refused.to_string().contains("strangers"), "{refused}");
+    }
+    room(&mut r, &|a| a.access = closed.clone());
+
+    // Part of alice's `suite`, whose guests are its own.
+    let mut suite = r.m.state.apps.records["room"].clone();
+    suite.app_id = "suite".into();
+    let _prev = suite.links.insert("room".into(), "room".into());
+    let _prev = r.m.state.apps.records.insert("suite".into(), suite);
+    let refused = r.hand_room().unwrap_err();
+    assert!(refused.to_string().contains("part of"), "{refused}");
+    r.m.state.apps.records.get_mut("suite").unwrap().owner = id.clone();
+
+    let epoch = r.m.state.apps.records["room"].egress_epoch;
+    r.hand_room().unwrap();
+    let app = &r.m.state.apps.records["room"];
+    assert_eq!(app.owner, id);
+    assert!(app.egress_epoch > epoch, "public file links go off");
+}
+
+/// `who`, an account of the cluster, made a plain member of `org`.
+fn account_in_org(r: &mut Room, who: &str) {
+    if !r.m.state.accounts.records.contains_key(who) {
+        let _ok = r.m.run_unproven(account(who)).unwrap();
+    }
+    let org = r.m.state.orgs.records.get_mut("org").unwrap();
+    let _prev = org.members.insert(who.into(), OrgRole::Member);
 }
 
 #[test]

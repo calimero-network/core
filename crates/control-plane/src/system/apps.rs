@@ -1605,13 +1605,16 @@ fn transfer_app(
     if !role.is_some_and(|r| r >= OrgRole::Member) {
         return Err(super::NEW_OWNER_NOT_A_MEMBER.into());
     }
-    joint::check_new_owner(state, organization, &to)?;
     let app = state.apps.records.get(&app_id).ok_or(NO_SUCH_APP)?;
+    joint::check_new_owner(state, organization, app, &to)?;
     if !state.manages_app(app, &actor, organization) {
         return Err(ONLY_MANAGERS_TRANSFER.into());
     }
+    let joint = state.is_joint(&to);
     if let Some(app) = state.apps.records.get_mut(&app_id) {
         app.owner = to;
+        // Public file links go off: a joint account has no way to switch them off later.
+        app.egress_epoch += u64::from(joint);
     }
     state.forget_app_origins(&app_id);
     state.forget_operator_grants(&Grantee::App(app_id.clone()));
