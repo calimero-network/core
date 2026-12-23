@@ -1080,7 +1080,8 @@ impl SystemState {
     /// ([`Self::check_class`]; a raw upload carries none), and, where the app's policy
     /// asks for a second approver and the update is not green, another owner's or admin's
     /// live first approval of exactly this move ([`Self::approval_for`]; for a unit, of
-    /// the same targets), whose approver it answers.
+    /// the same targets), whose approver it answers. A joint account needs none: it acts only
+    /// with the approvals of two members or more, of this very update (`joint::verify`).
     ///
     /// # Errors
     /// [`UPGRADE_CLASS_MISMATCH`], [`SECOND_APPROVAL_REQUIRED`].
@@ -1096,6 +1097,7 @@ impl SystemState {
         self.class_agrees(app, release, class, targets)?;
         if !self.upgrade_policy_of(app).0.second_approver
             || class.is_some_and(UpgradeClass::is_green)
+            || self.is_joint(actor)
         {
             return Ok(None);
         }

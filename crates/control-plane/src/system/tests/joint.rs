@@ -705,3 +705,45 @@ fn an_approval_is_no_larger_than_a_passkeys() {
     let action = Statement::new("room", "__transfer", &longest);
     r.approve("alice", &action, NOW).unwrap();
 }
+
+#[test]
+fn the_members_of_a_joint_account_are_each_others_second_approver() {
+    use crate::types::{AutoApply, UpgradePolicy};
+    let mut m = auto_fixture();
+    let policy = SystemCmd::SetUpgradePolicy {
+        org: "cust".into(),
+        app: None,
+        policy: Some(UpgradePolicy {
+            auto_apply: AutoApply::Never,
+            hold_hours: 24,
+            second_approver: true,
+        }),
+        actor: "eve".into(),
+        consent: Value::Null,
+        standing: None,
+    };
+    let _ok = m.run_unproven(policy).unwrap();
+    let upgrade = |actor: &str, m: &mut SystemMachine| {
+        let mut cmd = upgrade_to("inst", actor, "b2", Some(("p", "1.1.0")));
+        if let SystemCmd::UpgradeApp { at, .. } = &mut cmd {
+            *at = 1000 + 24 * 3600;
+        }
+        m.run_unproven(cmd)
+    };
+    assert_eq!(upgrade("eve", &mut m), Err(SECOND_APPROVAL_REQUIRED));
+
+    let rule = JointRule {
+        members: [("eve".to_owned(), true), ("pam".to_owned(), true)].into(),
+        threshold: 2,
+    };
+    let record = Account::joint("both".into(), "Eve & Pam".into(), NOW, rule);
+    let _prev = m.state.accounts.records.insert("both".into(), record);
+    let org = m.state.orgs.records.get_mut("cust").unwrap();
+    let _prev = org.members.insert("both".into(), OrgRole::Owner);
+    assert_eq!(
+        upgrade("eve", &mut m),
+        Err(SECOND_APPROVAL_REQUIRED),
+        "an ordinary account beside it"
+    );
+    let _ok = upgrade("both", &mut m).unwrap();
+}
