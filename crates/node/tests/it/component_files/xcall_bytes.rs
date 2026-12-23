@@ -8,6 +8,7 @@ use super::*;
 use crate::common::egress::{hold_mirrors, join, on_page_of, BIG_LEN, BIG_PARTS};
 use crate::component_cluster::{mpk_bound, mpk_bound_for};
 use crate::harness::poll::{eventually, found, until, EVENTUALLY};
+use calimero_client::types::TeamJoin;
 use calimero_node::component::xcall::{XcallFrom, UNRESOLVED_REF};
 use calimero_node::component::CallBody;
 
@@ -1861,4 +1862,109 @@ async fn an_app_whose_egress_is_off_sends_nothing_to_an_app_that_may_send_it_out
     assert!(!w.holds(0, &w.peer, &w.id));
     off(w.peer.clone()).await;
     w.hand_over(&w.peer, &w.id).await;
+}
+
+/// Two companies that share an organization hosted by a third account cannot export each other's
+/// files while each uploads to an instance only its team reaches and hands them to a room neither
+/// reaches ([Exports](https://calimero-network.github.io/core/protocol/blobs/#exports)). The host
+/// exports the room whole, and a room both reach protects neither.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn companies_export_only_what_their_own_team_reaches_and_the_host_the_whole_room() {
+    let w = world(false, false).await;
+    let (dave, mut dave_pk) = signed_up(&w.c, 2, "dave").await;
+    let mut alice_pk = w.alice_pk.lock().await;
+    join(&w.alice, &mut alice_pk, &w.org, "member", &dave).await;
+    let _s = dave.sign_in(&mut dave_pk).await;
+    let make = |name: &'static str, package: &'static str| {
+        let body = typed(json!({
+            "name": name, "org": w.org, "package": package, "version": "0.1.0",
+        }));
+        async { id_of(&wire(w.alice.apps().create(body).await.unwrap())["appId"]) }
+    };
+    let host = &w.alice;
+    let grant = |app: String, grants: Value| async move {
+        let _ok = host.apps().access(&app, typed(grants)).await.unwrap();
+    };
+    let room = make("room", PEER_PACKAGE).await;
+    grant(room.clone(), json!([])).await;
+
+    // Company A is dave and company B is bob, each a plain member in a team of their own.
+    let mut held = Vec::new();
+    for (name, who, seed) in [("company-a", &dave, 21), ("company-b", &w.bob, 22)] {
+        let account = id_of(&wire(who.auth().me().await.unwrap())["accountId"]);
+        let team = (w.alice.orgs())
+            .team_create(&w.org, name, TeamJoin::Invite, None)
+            .await
+            .unwrap();
+        let team = id_of(&wire(team)["teamId"]);
+        let member = typed(json!({ "account": account }));
+        let _ok = (w.alice.orgs())
+            .team_set_member(&w.org, &team, member, Some(&mut *alice_pk))
+            .await
+            .unwrap();
+        let own = make(name, SENDER_PACKAGE).await;
+        let to_room = typed(json!({ "app": room }));
+        let _linked = (w.alice.apps())
+            .link(&own, "solo", to_room, Some(&mut *alice_pk))
+            .await
+            .unwrap();
+        grant(own.clone(), json!([{ "kind": "team", "team": team }])).await;
+
+        let put = who
+            .call_with_body(&own, "putBody", &json!({}), None, stream(LEN, seed))
+            .await
+            .unwrap();
+        let id = id_of(&put.result);
+        w.until_held(&own, &id).await;
+        let args = json!({ "app": room, "method": "takeBytes", "ids": [id] });
+        let _sent = (who.apps())
+            .call(&own, "sendBytes", Some(args), None, None, None)
+            .await
+            .unwrap();
+        w.until_held(&room, &id).await;
+        held.push((own, id));
+    }
+    let [(a, a_file), (b, b_file)] = &held[..] else {
+        unreachable!("two companies")
+    };
+
+    for (what, who, app, id) in [
+        ("A its own file", &dave, a, a_file),
+        ("B its own file", &w.bob, b, b_file),
+    ] {
+        let mut out = Vec::new();
+        who.export_ref(app, id, &mut out).await.expect(what);
+        assert_eq!(out.len(), LEN, "{what}");
+    }
+    for (what, who, app, id) in [
+        ("A, B's file from B's instance", &dave, b, b_file),
+        ("A, B's file from the room", &dave, &room, b_file),
+        ("B, A's file from A's instance", &w.bob, a, a_file),
+        ("B, A's file from the room", &w.bob, &room, a_file),
+    ] {
+        let e = who.export_ref(app, id, &mut Vec::new()).await;
+        assert_eq!(e.expect_err(what).code(), Some("NOT_FOUND"), "{what}");
+    }
+    for (what, app) in [("B's instance", b), ("the room", &room)] {
+        let dir = tempfile::tempdir().unwrap();
+        let pk = &mut dave_pk as &mut dyn calimero_client::Passkey;
+        let e = dave.export_app(app, dir.path(), Some(pk)).await;
+        assert!(e.is_err(), "A exported {what} whole");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "{what}");
+    }
+    let opened = typed(json!([{ "kind": "org" }]));
+    let e = dave.apps().access(&room, opened).await;
+    assert!(e.is_err(), "a plain member opened the room");
+
+    let dir = tempfile::tempdir().unwrap();
+    let pk = &mut *alice_pk as &mut dyn calimero_client::Passkey;
+    let whole = (w.alice.export_app(&room, dir.path(), Some(pk)).await).unwrap();
+    for id in [a_file, b_file] {
+        assert!(whole.refs.iter().any(|r| r.id == *id), "{whole:?}");
+    }
+
+    grant(room.clone(), json!([{ "kind": "org" }])).await;
+    let mut out = Vec::new();
+    w.bob.export_ref(&room, a_file, &mut out).await.unwrap();
+    assert_eq!(out.len(), LEN, "a room both reach gives B A's file");
 }
