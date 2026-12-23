@@ -1362,6 +1362,47 @@ impl Db {
     }
 }
 
+/// What the storage benches read off a store they write to directly.
+#[cfg(feature = "testing")]
+impl Db {
+    /// `group`'s state at generation 0, for a store no engine runs on.
+    #[must_use]
+    pub fn bench_state(self: &Arc<Self>, group: GroupId) -> GroupState {
+        GroupState::new(Arc::clone(self), group, 0)
+    }
+
+    /// Flush the memtables and wait for the background compactions the flush set off.
+    pub fn bench_settle(&self) -> eyre::Result<()> {
+        let mut wait = rocksdb::WaitForCompactOptions::default();
+        wait.set_flush(true);
+        Ok(self.db.wait_for_compact(&wait)?)
+    }
+
+    /// Rewrite every level of the `state` column into the bottommost one.
+    pub fn bench_compact_state(&self) -> eyre::Result<()> {
+        let mut opts = rocksdb::CompactOptions::default();
+        opts.set_bottommost_level_compaction(rocksdb::BottommostLevelCompaction::Force);
+        self.db.compact_range_cf_opt(
+            &self.cf(Column::State)?,
+            None::<&[u8]>,
+            None::<&[u8]>,
+            &opts,
+        );
+        Ok(())
+    }
+
+    /// The `state` column's SST bytes by LSM level.
+    pub fn bench_state_levels(&self) -> eyre::Result<BTreeMap<i32, u64>> {
+        let mut levels = BTreeMap::new();
+        for f in self.db.live_files()? {
+            if f.column_family_name == Column::State.name() {
+                *levels.entry(f.level).or_default() += f.size as u64;
+            }
+        }
+        Ok(levels)
+    }
+}
+
 /// A group's state, read through the database.
 ///
 /// Cheap to clone; every clone reads the generation the group is on now, so a

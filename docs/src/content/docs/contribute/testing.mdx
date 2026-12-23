@@ -1105,7 +1105,9 @@ A property test beside a known-answer vector stays: whoever changes the derivati
 
 Scaling guards and criterion benches are described in
 [`docs/benchmarking.md`](https://github.com/calimero-network/core/blob/master/docs/benchmarking.md);
-none of them fails a PR (the storage cost gate went with SDK 0.12's storage crate).
+none of them fails a PR except the storage cost gate: the `Storage cost` job of `ci-checks.yml`
+fails when a kind of app state takes more than 5% more disk per billed byte than
+`crates/node/benches/storage-cost-baseline.json` records (`scripts/check-storage-cost.py --update` rewrites it).
 `.github/workflows/benchmarks.yml` runs them nightly on master and on a PR
 labelled `run-benchmarks`: the criterion benches per
 crate (`calimero-log`'s append and commit, `calimero-sealed`'s request round
