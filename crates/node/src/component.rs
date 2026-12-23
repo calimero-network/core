@@ -727,6 +727,7 @@ pub struct TickEntry {
 pub const ENTRY_FORMAT: u32 = 2;
 // The marker is one byte: a CBOR unsigned integer below 24.
 const _: () = assert!(ENTRY_FORMAT < 24);
+const CHECKED_BUILT_BYTES: usize = 64 * 1024; // a debug build checks kept calls up to this long
 
 /// The format of a component entry, read from its first byte without decoding the entry: an
 /// entry starts with its format, a CBOR unsigned integer below 24. `None` for anything else (a
@@ -763,24 +764,33 @@ fn entry_body(command: &[u8]) -> Option<&[u8]> {
 }
 
 thread_local! {
-    /// The call entry this thread's leader just encoded, as it decodes: applying it ahead of
-    /// the log ([`calimero_log::Group::propose_pipelined`]) takes it instead of decoding the
-    /// bytes it was encoded to. The build and that apply run on one thread with no await
-    /// between them; anything else finds the slot empty or holding other bytes.
-    /// ([Write path](https://calimero-network.github.io/core/protocol/write-path/))
+    /// The call this thread's leader just built and its entry's bytes, until the apply ahead of
+    /// the log that follows with no await between them ([Write path](https://calimero-network.github.io/core/protocol/write-path/)).
     static BUILT: std::cell::RefCell<Option<(Vec<u8>, ComponentCmd)>> =
         const { std::cell::RefCell::new(None) };
 }
 
-/// Keep `cmd`, the call just encoded to `bytes`, for the apply ahead of the log that follows.
-/// What its encoding leaves out is cleared, so it is what every replica decodes.
-pub(crate) fn remember_built(bytes: &[u8], mut cmd: ComponentCmd) {
-    let ComponentCmd::Call(call) = &mut cmd else {
+/// Keep `cmd`, the call just encoded to `bytes`, as every replica decodes it: without what its
+/// encoding leaves out. An entry over the log's limit is never applied, so it is not kept.
+pub(crate) fn remember_built(bytes: &[u8], cmd: ComponentCmd) {
+    let ComponentCmd::Call(mut call) = cmd else {
         return;
     };
     call.outcome.stream = Vec::new();
     call.outcome.peak_memory = None;
-    BUILT.with(|b| *b.borrow_mut() = Some((bytes.to_vec(), cmd)));
+    let cmd = ComponentCmd::Call(call);
+    debug_assert!(
+        bytes.len() > CHECKED_BUILT_BYTES || decodes_to(bytes, &cmd),
+        "a call built is not what its entry decodes to"
+    );
+    let kept = (bytes.len() <= calimero_log::MAX_ENTRY_BYTES).then(|| (bytes.to_vec(), cmd));
+    BUILT.with(|b| *b.borrow_mut() = kept);
+}
+
+/// Whether `bytes` decode to `cmd`, by their `Debug` forms: map order counts too, which rows
+/// keep and `Value`'s equality ignores.
+fn decodes_to(bytes: &[u8], cmd: &ComponentCmd) -> bool {
+    decode_entry(bytes).is_ok_and(|decoded| format!("{decoded:?}") == format!("{cmd:?}"))
 }
 
 /// The entry kept for `command` by [`remember_built`], if those are its bytes; the slot is
@@ -3531,7 +3541,7 @@ mod tests {
 
         let mut r = Rig::new();
         let _i = r.apply(1, &init(0));
-        remember_built(&bytes, other.clone());
+        keep(&bytes, other.clone());
         assert!(
             !r.apply(2, &bytes).conflict,
             "the group's machine decodes the bytes"
@@ -3540,11 +3550,149 @@ mod tests {
         let mut r = Rig::new();
         let _i = r.apply(1, &init(0));
         r.machine.ahead = true;
-        remember_built(&bytes, other);
+        keep(&bytes, other);
         assert!(
             r.apply(2, &bytes).conflict,
             "a copy applying ahead takes the kept entry"
         );
+    }
+
+    /// Fills the slot as it is, without [`remember_built`]'s care that `cmd` is what `bytes` say.
+    fn keep(bytes: &[u8], cmd: ComponentCmd) {
+        BUILT.with(|b| *b.borrow_mut() = Some((bytes.to_vec(), cmd)));
+    }
+
+    /// Values an encoding could change on the way (number kinds, a map's order, empty and null
+    /// members) and the fields a plain call leaves unset are kept as they decode.
+    #[test]
+    fn a_kept_call_with_every_field_set_is_what_its_bytes_decode_to() {
+        let value = json!({
+            "z": 1, "a": [1.0, -0.0, 0.1, 1e300, 5e-324, 100_000.0, u64::MAX, i64::MIN, null],
+            "": {}, "m": { "y": [], "b": "\u{0}\u{e9}\u{1f600}" },
+        });
+        let mark = FileMark::fixture(3, 5);
+        let mut entry = call_entry("page:node:k", None, true);
+        entry.args = value.clone();
+        entry.caller = Caller::Visitor {
+            link: "l".into(),
+            key: "k".into(),
+        };
+        entry.consent = Some(value.clone());
+        entry.xcall = Some(XcallFrom {
+            source: "s".into(),
+            seq: u64::MAX,
+            budget: Some(0),
+        });
+        entry.body = Some(CallBody {
+            mark: mark.clone(),
+            uploader: "u".into(),
+            sources: vec!["s".into()],
+            known: true,
+        });
+        entry.opened = Some(Vec::new());
+        entry.event_budget = Some(0);
+        entry.outcome = Outcome {
+            result: value.clone(),
+            error: value.clone(),
+            diff: vec![
+                Write {
+                    key: Bytes(vec![0, 255]),
+                    value: None,
+                },
+                Write {
+                    key: Bytes(Vec::new()),
+                    value: Some(Bytes(Vec::new())),
+                },
+            ],
+            events: vec![EventOut {
+                kind: "e".into(),
+                data: value.clone(),
+                audience: Audience::Caller,
+            }],
+            xcalls: vec![XcallOut {
+                app: "t".into(),
+                method: "m".into(),
+                args: value.clone(),
+                on_behalf_of: Some(Caller::System),
+                declared: Some(false),
+                budget: Some(0),
+                refs: vec!["r".into()],
+            }],
+            actions: vec![ActionOut {
+                id: "i".into(),
+                method: "m".into(),
+                args: value,
+            }],
+            http: vec![HttpRecord {
+                status: Some(200),
+                error: Some(String::new()),
+                headers: vec![(String::new(), "v".into())],
+                ..HttpRecord::default()
+            }],
+            files: vec![mark],
+            keep_queue: true,
+            stream: vec![("f".into(), Some((0, 1)))],
+            peak_memory: Some(1),
+            ..Outcome::default()
+        };
+        let cmd = ComponentCmd::Call(Box::new(entry));
+        let bytes = encode_entry(&cmd);
+        assert!(!decodes_to(&bytes, &cmd), "the entry has no stream");
+        remember_built(&bytes, cmd);
+        assert!(decodes_to(&bytes, &take_built(&bytes).expect("kept")));
+    }
+
+    /// An entry a later term put at the index a kept call was built for is applied from its own
+    /// bytes, ahead of the log as on the group's machine, and the kept call is gone.
+    #[test]
+    fn a_later_terms_entry_at_a_kept_calls_index_is_applied_from_its_bytes() {
+        let write = |v: &[u8]| {
+            vec![Write {
+                key: Bytes(b"k".to_vec()),
+                value: Some(Bytes(v.to_vec())),
+            }]
+        };
+        let old = call(1, Some("k"), write(b"old"));
+        let Ok(ComponentCmd::Call(mut later)) = decode_entry(&call(1, Some("k"), write(b"new")))
+        else {
+            panic!("a call entry");
+        };
+        later.id_term = 2;
+        let later = enc(&ComponentCmd::Call(later)).unwrap();
+        let applied = |ahead: bool| {
+            let mut r = Rig::new();
+            let _i = r.apply(1, &init(0));
+            r.machine.ahead = ahead;
+            remember_built(&old, decode_entry(&old).unwrap());
+            let state = r.engine.group_state(5);
+            let mut tx = StateTx::new(&state);
+            let out = calimero_log::Machine::apply(&mut r.machine, 2, &later, &mut tx);
+            (out, tx.digest())
+        };
+        let ahead = applied(true);
+        assert!(take_built(&old).is_none(), "the kept call was dropped");
+        assert_eq!(ahead, applied(false));
+    }
+
+    /// The log refuses an entry over its limit, so nothing would take one out of the slot.
+    #[test]
+    fn a_call_over_the_logs_limit_is_not_kept() {
+        let long = |n: usize| {
+            call(
+                1,
+                None,
+                vec![Write {
+                    key: Bytes(b"k".to_vec()),
+                    value: Some(Bytes(vec![0; n])),
+                }],
+            )
+        };
+        let over = long(calimero_log::MAX_ENTRY_BYTES);
+        remember_built(&over, decode_entry(&over).unwrap());
+        assert!(take_built(&over).is_none());
+        let under = long(calimero_log::MAX_ENTRY_BYTES / 2);
+        remember_built(&under, decode_entry(&under).unwrap());
+        assert!(take_built(&under).is_some());
     }
 
     /// A machine on a real, empty group state (the log's store, in a temp dir).
