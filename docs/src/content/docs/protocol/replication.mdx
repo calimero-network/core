@@ -305,10 +305,11 @@ A seal that fails (a full disk) is tried again after a second, then ever less of
 
 **Cutting the log.** Each replica checks its own log once a second, by its size in bytes.
 A log over its budget loses its oldest entries until it is an eighth of the budget under it, after a new snapshot if the last one is too old for that.
-The leader keeps entries longer for two reasons: a snapshot is being sent, whose receiver needs every entry after it next, and a follower that answered within the last four election timeouts still needs entries.
+The leader keeps entries longer for two reasons: a snapshot is being sent, whose receiver needs every entry after it next, and a follower still needs entries.
+Either counts only while the node in question answers: a heartbeat, or a piece of the snapshot, within the last four election timeouts.
 Both hold the log only until it takes twice its budget.
 Then the leader cuts it all the same, logs that once with the group and the reason, counts it in `calimero_group_log_holds_broken_total`, and the follower gets a new snapshot.
-A follower that is down holds nothing: back soon, it gets the entries it missed; back after a cut, one snapshot and the entries since.
+A follower that is down, or hangs, holds nothing: back soon, it gets the entries it missed; back after a cut, one snapshot and the entries since.
 A log whose size is still being counted (after an upgrade from a release that did not keep it) is cut up to 100 entries behind its last snapshot, as those releases cut it, until the size is known.
 Where a cut lands is worked out from the average entry, so a log of very uneven entries is cut a little early or late.
 A follower cuts by its own budget without knowing what others need, so after a change of leader a follower that lags may need a snapshot the old leader would have spared it.
