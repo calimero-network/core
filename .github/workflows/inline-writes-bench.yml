@@ -18,8 +18,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { cases: merge-log, part: "tests", ref: test/bench-src-on-need-3 }
-          - { cases: merge-clippy, part: "tests", ref: test/bench-src-on-need-3 }
+          - { cases: merge-log, part: "tests", ref: test/bench-src-on-need-4 }
+          - { cases: merge-clippy, part: "tests", ref: test/bench-src-on-need-4 }
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
