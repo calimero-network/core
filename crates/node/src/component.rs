@@ -727,6 +727,7 @@ pub struct TickEntry {
 pub const ENTRY_FORMAT: u32 = 2;
 // The marker is one byte: a CBOR unsigned integer below 24.
 const _: () = assert!(ENTRY_FORMAT < 24);
+const CHECKED_BUILT_BYTES: usize = 64 * 1024; // a debug build checks built calls up to this long
 
 /// The format of a component entry, read from its first byte without decoding the entry: an
 /// entry starts with its format, a CBOR unsigned integer below 24. `None` for anything else (a
@@ -770,7 +771,22 @@ pub(crate) fn proposal_of(bytes: Vec<u8>, cmd: ComponentCmd) -> Proposal {
     };
     call.outcome.stream = Vec::new();
     call.outcome.peak_memory = None;
+    debug_assert!(
+        bytes.len() > CHECKED_BUILT_BYTES || decodes_to(&bytes, &call),
+        "a call built is not what its entry decodes to"
+    );
     Proposal::Built(bytes, call)
+}
+
+/// Whether `bytes` decode to `call`, by their `Debug` forms (which show the fields the encoding
+/// leaves out, and map order) and by their encodings (which show what `Bytes` hold).
+fn decodes_to(bytes: &[u8], call: &CallEntry) -> bool {
+    let built = ComponentCmd::Call(Box::new(call.clone()));
+    decode_entry(bytes).is_ok_and(|decoded| {
+        format!("{decoded:?}") == format!("{built:?}")
+            && encode_entry(&decoded) == bytes
+            && encode_entry(&built) == bytes
+    })
 }
 
 /// The command a component log entry holds.
@@ -3503,6 +3519,29 @@ mod tests {
         });
         entry.opened = Some(Vec::new());
         entry.event_budget = Some(0);
+        entry.delivery = Some(crate::component::job_deliveries::DeliveryFrom {
+            job: "j".into(),
+            index: u32::MAX,
+        });
+        entry.received = vec![CallBody {
+            mark: mark.clone(),
+            uploader: String::new(),
+            sources: Vec::new(),
+            known: false,
+        }];
+        entry.base_digest = Some("00ff".into());
+        entry.body_hash = Some(String::new());
+        entry.egressed = Some(Egressed {
+            refs: vec!["r".into()],
+            ref_count: 1,
+            bytes: u64::MAX,
+        });
+        entry.via = Some("a".into());
+        let units = budget::Units {
+            fuel: u64::MAX,
+            wall_ms: 0,
+        };
+        entry.max_usage = Some(units);
         entry.outcome = Outcome {
             result: value.clone(),
             error: value.clone(),
@@ -3542,10 +3581,48 @@ mod tests {
                 ..HttpRecord::default()
             }],
             files: vec![mark],
+            joins: vec![JoinMark {
+                id: "i".into(),
+                parts: vec!["p".into()],
+            }],
+            usage: RunUsage {
+                fuel: u64::MAX,
+                wall_ms: 1,
+                writes: 2,
+                bytes_written: 3,
+                events: 4,
+                call_units: 5,
+            },
+            compute_starts: vec![ComputeStart {
+                run: "r".into(),
+                method: "m".into(),
+                args: Bytes(vec![0, 255]),
+                inputs: vec![crate::component::runs::RunInputRef {
+                    id: "i".into(),
+                    size: 0,
+                    sha256: "s".into(),
+                }],
+                caps: crate::component::runs::RunCaps {
+                    fuel: 1,
+                    memory_mib: 2,
+                    wall_secs: 3,
+                },
+                result_method: "m".into(),
+                owner: String::new(),
+            }],
+            compute_cancels: vec!["r".into()],
+            job_changes: vec![crate::component::jobs::JobChange::Resume {
+                job: "j".into(),
+                of: "o".into(),
+                max_usage: Some(units),
+                by_owner: true,
+                release: String::new(),
+                owner: "w".into(),
+            }],
             keep_queue: true,
             stream: vec![("f".into(), Some((0, 1)))],
             peak_memory: Some(1),
-            ..Outcome::default()
+            status: Status::Ok,
         };
         let cmd = ComponentCmd::Call(Box::new(entry));
         let bytes = encode_entry(&cmd);

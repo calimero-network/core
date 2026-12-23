@@ -1409,8 +1409,10 @@ impl<M: Machine> Group<M> {
     {
         let (proposal, built_at) = self.build(&mut build)?;
         let output = match proposal {
-            Proposal::Append(cmd) | Proposal::Built(cmd, _) => {
-                return self.append(cmd, deadline).await
+            Proposal::Append(cmd) => return self.append(cmd, deadline).await,
+            Proposal::Built(cmd, built) => {
+                drop(built);
+                return self.append(cmd, deadline).await;
             }
             Proposal::Reply(output) => output,
         };
@@ -1426,7 +1428,11 @@ impl<M: Machine> Group<M> {
         // reply was built: build again on the state the confirmation waited for.
         let (proposal, applied) = self.build(&mut build)?;
         match proposal {
-            Proposal::Append(cmd) | Proposal::Built(cmd, _) => self.append(cmd, deadline).await,
+            Proposal::Append(cmd) => self.append(cmd, deadline).await,
+            Proposal::Built(cmd, built) => {
+                drop(built);
+                self.append(cmd, deadline).await
+            }
             Proposal::Reply(output) => Ok(Proposed {
                 index: applied,
                 output,

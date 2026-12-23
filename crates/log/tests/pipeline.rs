@@ -361,12 +361,14 @@ async fn only_the_copy_ahead_applies_a_command_as_built() {
     let c = cluster(3).await;
     let g = leader(&c).await;
     let wrong = |command: String| Proposal::Built(command.into_bytes(), Box::new(99_u64));
+    let replied = &AtomicU64::new(0);
     let pipelined = |key: &'static str, reply_ahead: bool| {
         let g = Arc::clone(&g);
         async move {
             g.propose_pipelined(
                 |stage: Stage<'_, Counters, ()>, basis| match stage {
                     Stage::Read(..) if reply_ahead && basis.ahead => {
+                        let _n = replied.fetch_add(1, Ordering::Relaxed);
                         Staged::Done(Proposal::Reply(Vec::new()))
                     }
                     Stage::Read(..) => {
@@ -382,15 +384,20 @@ async fn only_the_copy_ahead_applies_a_command_as_built() {
     };
     assert_eq!(pipelined("a", false).await.output, b"ok");
     assert_eq!(BUILT_APPLIED.load(Ordering::Relaxed), 1);
-    // In flight together: the second to build finds the first ahead, and replies.
-    let (_first, second) = tokio::join!(pipelined("b", false), pipelined("c", true));
-    assert_eq!(second.output, b"ok");
-    assert_eq!(BUILT_APPLIED.load(Ordering::Relaxed), 3);
+    // In flight together: the second to build replies when it finds the first ahead of it.
+    let mut made = 1;
+    while replied.load(Ordering::Relaxed) == 0 {
+        assert!(made < 200, "no build found another ahead of it");
+        let (_first, second) = tokio::join!(pipelined("b", false), pipelined("c", true));
+        assert_eq!(second.output, b"ok");
+        made += 2;
+        assert_eq!(BUILT_APPLIED.load(Ordering::Relaxed), made);
+    }
     let last = g
         .propose(|_, _| wrong("-:d:+1".into()), calimero_log::testing::soon())
         .await
         .unwrap();
-    assert_eq!(BUILT_APPLIED.load(Ordering::Relaxed), 3);
+    assert_eq!(BUILT_APPLIED.load(Ordering::Relaxed), made);
     for r in c.groups.values() {
         assert!(r.wait_applied(last.index, Duration::from_secs(10)).await);
         let held = r.read_local(|m, _| ["a", "b", "c", "d"].map(|key| m.get(key)));

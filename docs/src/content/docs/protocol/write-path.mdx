@@ -362,6 +362,8 @@ the group applies them).
 The leader applies its own call to that copy as it built it, handed over beside the entry's bytes
 (`Proposal::Built`, `Machine::apply_built`), not decoded from them again; the group's own apply, on the
 leader as on every replica, decodes the bytes the log holds.
+Two kinds of call are still decoded ahead of the log: one replaced because its entry was too large, and
+one built again after a confirmed reply.
 So a call's run overlaps the commits before it, and their entries reach the followers and the disk
 together.
 

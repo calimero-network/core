@@ -106,14 +106,14 @@ async fn increments_attempted_together_lose_none() {
         "no attempt was built ahead of the log: {attempts} attempts, {cut} cut"
     );
     assert_eq!(node.segment_deletes(), 0, "a run with no file deletes none");
-    let built = |n: &Node| {
-        let g = n.hosted(&app).unwrap();
-        g.read_local(|m, _| m.built_applied.load(std::sync::atomic::Ordering::Relaxed))
-    };
+    // Each on the node that led when it was made.
+    let built: u64 = (c.nodes.iter().flatten())
+        .filter_map(|n| n.node.hosted(&app))
+        .map(|g| g.read_local(|m, _| m.built_applied.load(std::sync::atomic::Ordering::Relaxed)))
+        .sum();
     assert!(
-        built(&node) >= CALLERS * EACH,
-        "the leader decoded its own calls again: {} of {} applied as built",
-        built(&node),
+        built >= CALLERS * EACH,
+        "leaders decoded their own calls again: {built} of {} applied as built",
         CALLERS * EACH
     );
 }
