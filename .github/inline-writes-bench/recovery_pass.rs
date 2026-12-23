@@ -70,7 +70,7 @@ async fn bench_recovery_pass() {
         if start == "first" {
             f.c.stop(0).await;
             f.c.nodes[0] = Some(calimero_node::run(config.clone()).await.unwrap());
-            crate::harness::poll::until(Duration::from_secs(300), "the apps did not open", || apps.iter().all(|(app, index)| f.c.applied_on(0, app) >= *index)).await;
+            crate::harness::poll::until(Duration::from_secs(300), "the apps did not open", || apps.iter().all(|(app, index)| f.node(0).hosted(app).is_some_and(|g| g.applied() >= *index))).await;
             tokio::time::sleep(Duration::from_secs(20)).await;
         }
     }
