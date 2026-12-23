@@ -22,7 +22,6 @@ crates/log/src/store.rs | "state read failed" | RocksDB errors: paths and errno
 crates/log/src/store.rs | "this batch fails" | StateTx::fail: every caller passes a node-named reason (serialize errors, RocksDB errors, log_safe::serde for decodes); test an_entry_that_does_not_decode_is_logged_without_its_contents
 
 # --- calimero-node: background loops on the node's own disk --------------------
-crates/node/src/lib.rs | "server stopped" | the API listener's bind/accept error
 crates/node/src/lib.rs | "metrics listener stopped" | the metrics listener's bind/accept error
 crates/node/src/lib.rs | "usage sample failed" | reading the node's own disk usage
 crates/node/src/lib.rs | "segment sweep failed" | RocksDB/io errors of the segment store

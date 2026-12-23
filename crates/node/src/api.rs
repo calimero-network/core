@@ -3672,12 +3672,22 @@ async fn admit(
         || path.starts_with("/ops")
         || path == "/health"
         || path == "/attestation";
+    if let Some(refusal) = crate::connections::turned_away(&req) {
+        return refusal;
+    }
+    if let Some(reserved) = req.extensions().get::<crate::connections::Reserved>() {
+        if internal::peer_only(&node, req.headers()).is_ok()
+            || operator(&node, req.headers()).is_ok()
+        {
+            reserved.proven();
+        }
+    }
     let Some(limit) = node.inflight.as_ref().filter(|_| !exempt) else {
         return next.run(req).await;
     };
     let Ok(_permit) = Arc::clone(limit).try_acquire_owned() else {
         crate::metrics::request_shed();
-        return ApiError::unavailable(
+        return ApiError::unavailable_now(
             "this node is serving as many requests as it takes; retry shortly",
         )
         .into_response();

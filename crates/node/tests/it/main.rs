@@ -49,6 +49,7 @@ mod component_compute;
 mod component_files;
 mod component_packages;
 mod compute_runs;
+mod connections;
 mod consent_page;
 mod deployers;
 mod deployments;

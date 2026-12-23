@@ -776,6 +776,9 @@ async fn main() -> eyre::Result<()> {
     } else {
         tracing_subscriber::fmt().with_env_filter(filter).init();
     }
+    if matches!(cli.cmd, Cmd::Run { .. } | Cmd::Local(_)) {
+        calimero_node::connections::raise_open_files();
+    }
     let home = cli.node.as_ref().map(|n| cli.home.join(n));
     let name = cli.node.clone().unwrap_or_default();
     match cli.cmd {

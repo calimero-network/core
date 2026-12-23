@@ -624,7 +624,7 @@ const COMMON_CODES: &[(u16, &str, &str)] = &[
     (
         429,
         "RATE_LIMITED",
-        "a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`)",
+        "a node's limit on open streams, ceremonies, sign-ups or stream starts (all but a ceremony with `Retry-After` and its `details`)",
     ),
     (503, "UNAVAILABLE", "the cluster cannot answer now"),
 ];
@@ -665,8 +665,8 @@ one that is not base64url or not UTF-8, or one over 512 characters is `400 BAD_C
 `503` or a lost answer (`x-calimero-retry-requires` names the body field that makes it so, \
 an idempotency key). The sealed channel's own `503` (an `Error` with `error: \"busy\"`, \
 outside the envelope: too many sealed requests or sessions at once) carries `Retry-After: 1` on any sealed route, and so does \
-`GET /attestation`'s `503 BUSY` (too many quotes at once); the node's `503 UNAVAILABLE` \
-answers carry none. While the node is under load a handshake's `503` also carries \
+`GET /attestation`'s `503 BUSY` (too many quotes at once); a `503 UNAVAILABLE` of the node \
+may carry it, without `details`. While the node is under load a handshake's `503` also carries \
 `x-calimero-handshake-cookie`: send the same handshake again once with that header before \
 waiting out the `Retry-After`. \
 `x-calimero-step-up` (with `x-calimero-user-verification`, and `x-calimero-step-up-when` \

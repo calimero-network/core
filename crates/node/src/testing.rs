@@ -283,6 +283,15 @@ pub fn view_stream_limits(data_dir: &std::path::Path, idle: Duration, deadline: 
     VIEW_STREAM_LIMITS.set(data_dir, (idle, deadline));
 }
 
+/// The connections of nodes that take fewer than their files allow.
+pub(crate) static CONNECTION_SHARES: PerNode<crate::connections::Shares> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` take as many connections as `shares` says.
+/// Set it in `Cluster::start_with`'s `configure`.
+pub fn connection_shares(data_dir: &std::path::Path, shares: crate::connections::Shares) {
+    CONNECTION_SHARES.set(data_dir, shares);
+}
+
 /// The MiB of excess segment loads an app's streams may cost per minute.
 pub(crate) static VIEW_STREAM_LOAD_BUDGET: PerNode<u64> = PerNode::new();
 
