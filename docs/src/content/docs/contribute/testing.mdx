@@ -1256,8 +1256,8 @@ the log (its single snapshot covers every entry). The precise interval math is
 unit-tested in `snapshot_cadence`; the engine-driven path (openraft's policy is
 `Never` when the cadence is size-aware) in
 `the_engine_drives_snapshots_when_the_cadence_is_size_aware`, and that every
-replica, not only the leader, builds its own in
-`every_replica_snapshots_when_the_cadence_is_size_aware`. End-to-end
+replica then cuts its own log, with a snapshot only when a cut needs one, in
+`every_replica_cuts_its_log_when_the_cadence_is_size_aware`. End-to-end
 large-state throughput and leader RSS as a single app grows into the hundreds of
 MB are validated separately with the store-growth harness, not here.
 
