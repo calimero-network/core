@@ -382,7 +382,7 @@ async fn an_accounts_apps_come_back_with_its_own_key_on_a_new_cluster() {
         }
     })
     .await;
-    egress::activate(&new).await;
+    egress::activate_nodes(&new.urls, &new.nodes).await;
     let at = disk::holder_dir(disk_copy.path(), &holder);
     let code: Vec<Value> = disk::files_of(&at, "code-")
         .unwrap()

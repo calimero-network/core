@@ -519,7 +519,7 @@ impl AppMachine {
             .send_if_modified(|told| std::mem::replace(told, end) != end);
     }
 
-    /// The next events, of at most `most` ring positions and [`MAX_EVENTS_READ_BYTES`], of a stream
+    /// The next events, of at most `most` ring positions and `MAX_EVENTS_READ_BYTES`, of a stream
     /// that starts at entry `from` and has passed the ring's positions before `next`.
     #[must_use]
     pub fn events_since(&self, from: u64, next: u64, most: u32) -> Unsent {

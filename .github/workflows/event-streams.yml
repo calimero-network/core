@@ -6,7 +6,7 @@ permissions:
 
 on:
   push:
-    branches: ["test/bench-event-streams-8"]
+    branches: ["test/bench-event-streams-9"]
 
 env:
   CARGO_TERM_COLOR: always
@@ -62,21 +62,3 @@ jobs:
         if: matrix.name == 'clippy'
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-  kotlin:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        client: [new, old]
-    defaults:
-      run:
-        working-directory: sdks/clients/mero-kotlin
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - if: matrix.client == 'old'
-        run: git checkout 8cab845ed -- mero-core/src/main
-      - run: ./gradlew :mero-core:testDebugUnitTest --tests '*CalimeroClientTest*' --stacktrace 2>&1 | tail -60; exit ${PIPESTATUS[0]}
