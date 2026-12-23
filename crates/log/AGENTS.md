@@ -269,8 +269,9 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   snapshot's record, or now if they shrank since (Sizes, below; the file's size for a record an
   earlier release wrote), so a growing state does not put its next snapshot off: a small state keeps the base cadence, a `k`-unit
   state re-seals every `k` intervals (so `k` times less often, capped), at the
-  cost of a longer log between snapshots. `snapshot_due` decides it, on
-  the leader only (a follower keeps no file; replicas may differ in this setting),
+  cost of a longer log between snapshots. `snapshot_due` decides it, only while the group's
+  sizes are still being counted (with both known, `Group::cut_log` takes a snapshot when a cut
+  needs one, on the leader too; replicas may differ in this setting),
   and openraft serializes builds, so an extra trigger while one runs is a no-op.
   The 16 MiB default keeps a small state at the base cadence and bounds the
   re-seal to about 16 KiB per applied entry above it (the measurement behind it:

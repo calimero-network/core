@@ -326,7 +326,7 @@ deletes its file (`machine::build_races` in `crates/log`).
 Only a group's leader keeps the file at rest.
 On every other replica a snapshot is a **point**: the index, the membership and the size of the state in the group's record, and no file, which is all openraft needs to cut the log.
 A replica that learns another node leads drops the file it kept, an earlier release's too; while no leader is known the file stays.
-A new leader writes a file at its next regular snapshot, or earlier when a follower, a backup or the recovery disk needs one.
+A new leader writes a file when it needs a snapshot to cut its log, or earlier when a follower, a backup or the recovery disk needs one.
 The leader's file stays until a newer one replaces it or another node leads; no timer deletes it.
 A backup, an export, a restore point or the recovery disk gets a file of everything the node has applied, on any replica: the one there is, or one sealed for it, never an older one.
 On a replica that does not lead, that file goes with its last reader.
