@@ -103,25 +103,39 @@ async fn joint_create(
     }
     let count = u32::try_from(body.members.len()).unwrap_or(u32::MAX);
     let threshold = body.threshold.unwrap_or(count);
-    let args = |id: &str| create_args(id, &body.name, &body.members, threshold);
+    let args = |salt: &str| create_args(salt, &body.name, &body.members, threshold);
+    let rule = |salt: String| JointRule {
+        members: body.members.iter().map(|m| (m.clone(), false)).collect(),
+        threshold,
+        salt,
+    };
+    // An id that starts with `-` reads as a flag on a command line, as `typed_id` says.
+    let salt = || loop {
+        let salt = b64url(&random::<32>());
+        if !rule(salt.clone()).id().starts_with('-') {
+            return salt;
+        }
+    };
     let c = consent_minted(
         &node,
         &p,
         &format!("account:{actor}"),
         "__create_joint_account",
-        &args(&typed_id::<32>()),
+        &args(&salt()),
         None,
         body.confirm,
     )
     .await?;
-    let account = c.args["accountId"]
+    let salt = c.args["salt"]
         .as_str()
-        .filter(|id| args(id) == c.args)
+        .filter(|salt| args(salt) == c.args)
         .ok_or_else(another_call)?
         .to_owned();
+    let account = rule(salt.clone()).id();
     let _ok = node
         .sys_write(&SystemCmd::CreateJointAccount {
             account: account.clone(),
+            salt,
             name: body.name,
             members: body.members,
             threshold,

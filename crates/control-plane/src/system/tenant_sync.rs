@@ -425,7 +425,7 @@ pub fn apply_sync(
                 }
             }
             // A joint account's rule is fixed: a copy that says otherwise is not root's.
-            RootRecord::Account { id, record } if changes_joint_rule(s, &id, record.as_deref()) => {
+            RootRecord::Account { id, record } if hides_joint_rule(s, &id, record.as_deref()) => {
                 tracing::warn!("a root sync changed the rule of a joint account; kept it");
             }
             RootRecord::Account { id, record } => match record {
@@ -446,14 +446,12 @@ pub fn apply_sync(
     Ok(())
 }
 
-/// Whether `record` would change who the members of the joint account held as `id` are, how many
-/// of them must approve, or whether it is one.
-fn changes_joint_rule(s: &SystemState, id: &str, record: Option<&crate::types::Account>) -> bool {
-    let held = s.accounts.records.get(id).and_then(|a| a.joint);
-    held.is_some_and(|held| {
-        let new = record.and_then(|a| a.joint.as_ref());
-        !new.is_some_and(|new| new.same_as(&held))
-    })
+/// Whether `record` carries another rule than the id `id` commits to, or passes the joint
+/// account held as `id` off as none.
+fn hides_joint_rule(s: &SystemState, id: &str, record: Option<&crate::types::Account>) -> bool {
+    let joint = record.is_some_and(|a| a.joint.is_some());
+    let forged = joint && !record.is_some_and(|a| a.account_id == id && a.rule_fits());
+    forged || (!joint && s.is_joint(id))
 }
 
 /// Why root refuses a `MirrorTenant` for an organization it no longer binds:

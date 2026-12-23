@@ -902,19 +902,26 @@ pub struct JointRule {
     /// Each member, and whether they accepted; fixed for the account's life.
     pub members: BTreeMap<AccountId, bool>,
     pub threshold: u32,
+    /// 32 random bytes (base64url), so the same people may hold several.
+    pub salt: String,
 }
 
 impl JointRule {
+    /// The id of the account with this rule. It commits to the members and the threshold, so an
+    /// owner who signs a handover to it signs those too, whatever rule a copy of it carries.
+    #[must_use]
+    pub fn id(&self) -> AccountId {
+        let members: Vec<_> = self.members.keys().collect();
+        let rule = serde_json::json!([members, self.threshold, self.salt]).to_string();
+        let mut buf = b"calimero.joint-account.v1".to_vec();
+        buf.extend_from_slice(rule.as_bytes());
+        calimero_identity::b64url(&calimero_identity::sha256(&buf))
+    }
+
     /// Whether every member accepted: before that the account holds and does nothing.
     #[must_use]
     pub fn accepted(&self) -> bool {
         self.members.values().all(|accepted| *accepted)
-    }
-
-    /// Whether `other` has the same members and threshold, whoever accepted by now.
-    #[must_use]
-    pub fn same_as(&self, other: &Self) -> bool {
-        self.threshold == other.threshold && self.members.keys().eq(other.members.keys())
     }
 }
 
@@ -972,6 +979,13 @@ pub struct JointConsent {
 }
 
 impl Account {
+    /// Whether the rule it carries is the one its id commits to ([`JointRule::id`]); a person's
+    /// account carries none.
+    #[must_use]
+    pub fn rule_fits(&self) -> bool {
+        (self.joint.as_ref()).is_none_or(|rule| rule.id() == self.account_id)
+    }
+
     /// What a tenant group keeps of a member's account: what its rules read (the passkeys,
     /// which judge a member's consent, the name and when it was made) and what its backup
     /// carries (`passkey_sites`), and who holds a joint account (`joint`), without what only

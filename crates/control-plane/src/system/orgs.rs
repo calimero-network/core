@@ -910,11 +910,7 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             // itself is authorized by the actor's consent
             // (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
             if let Some(member) = member.filter(|m| m.account_id == account) {
-                let _kept = state
-                    .accounts
-                    .records
-                    .entry(account.clone())
-                    .or_insert_with(|| member.tenant_view());
+                state.hold_account(member.tenant_view());
             }
             set_org_role(state, &org, account, role, &actor)
         }
@@ -1004,11 +1000,7 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             // (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
             if let Some(redeemer) = redeemer {
                 if redeemer.account_id == account {
-                    let _kept = state
-                        .accounts
-                        .records
-                        .entry(account.clone())
-                        .or_insert_with(|| redeemer.tenant_view());
+                    state.hold_account(redeemer.tenant_view());
                 }
             }
             check_known_account(state, &account)?;
@@ -1156,11 +1148,7 @@ fn seed_tenant(
 ) -> Result<Value, Rejection> {
     let _kept = state.orgs.records.entry(org.org_id.clone()).or_insert(org);
     for account in members {
-        let _kept = state
-            .accounts
-            .records
-            .entry(account.account_id.clone())
-            .or_insert_with(|| account.tenant_view());
+        state.hold_account(account.tenant_view());
     }
     Ok(Value::Null)
 }

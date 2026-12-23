@@ -723,11 +723,7 @@ fn moved_in(
         id
     });
     for account in accounts {
-        let _kept = state
-            .accounts
-            .records
-            .entry(account.account_id.clone())
-            .or_insert(account);
+        state.hold_account(account);
     }
     Some((app_loaded, source_loaded))
 }

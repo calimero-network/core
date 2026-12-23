@@ -652,7 +652,8 @@ off again, the accounts already made are still accepted, approve and act.
 threshold? }`), and every other member accepts it
 (`POST /joint-accounts/{account}/accept`), each signing its name, members and
 threshold. Until all have accepted it can own and do nothing. Members and
-threshold never change. It has no passkey, API key or recovery code, so nobody
+threshold never change: the account's id is a hash of them, so no node can pass
+another set of members off under it. It has no passkey, API key or recovery code, so nobody
 signs in to it. Where the operator upgrades apps, one is refused: it would hold
 nothing back.
 
