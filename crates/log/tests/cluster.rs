@@ -2929,11 +2929,13 @@ mod snapshot_leases {
         let first_piece = || !c.net.snapshots.lock().unwrap().is_empty();
         wait_for("the transfer", first_piece).await;
 
+        let held = std::time::Instant::now();
         let engine = c.engine(leader);
         let small = &value[..5 * 1024];
         let mut served = BTreeSet::new();
         for i in 0..writes {
             let _index = c.put("n", &format!("{i}{small}")).await;
+            tokio::time::sleep(Duration::from_millis(8)).await;
             let _new = served.insert(engine.snapshot_file(1).unwrap().unwrap().1);
         }
         assert!(served.len() > 3, "replaced several times over");
@@ -2941,6 +2943,11 @@ mod snapshot_leases {
         tokio::time::sleep(Duration::from_millis(2500)).await;
         let broken = || c.groups[&leader].status().holds_broken;
         let before = broken();
+        eprintln!(
+            "HELD {:.1} s, sent by then {:?}",
+            held.elapsed().as_secs_f32(),
+            c.net.snapshots.lock().unwrap()
+        );
         let _go = c.net.paused.lock().unwrap().remove(&4);
         caught_up(adding).await;
         assert_eq!(broken(), before, "it is there");
