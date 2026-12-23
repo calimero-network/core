@@ -491,7 +491,8 @@ A call unit weighs a run, so a price per unit bills a heavy call as several. Cod
 - They follow the book's runs: a call that ends in an app error or a trap has units, a timed-out one too (by its fuel), a conflicted entry and a replayed idempotency key none, a call between apps its own on each app.
 - An entry replaced for its size (`HostDenied`) is priced on its fuel alone. A component the engine refused never ran, so its `init` has none.
 - A view's units are in `calimero_app_call_units_total{kind="view"}` alone, on the node that ran it: no log entry is written for a read. The same counter holds each logged run's units on the leader that ran it, so its other kinds summed over the nodes follow the book.
-- A compute run has none: its own counters meter it.
+- A compute run has none for the work on the job node: its own counters meter that. Its result method runs in the app like any call, so it has units: `computeFinal` carries them in its result's `usage`, apply adds them to the book, and the counter has them under `followup`. Only the units: the method is still no run of the book, and its fuel is not in it.
+- A known gap: a run refused after it ran (over the file quota, an answer egress refuses, a read-only member's run that wrote) logs no entry, so it has no units, though it used fuel. Close it before anything bills from call units.
 
 ### What a component sees
 

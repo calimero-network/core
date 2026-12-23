@@ -346,6 +346,8 @@ async fn call_units_are_in_the_book_and_the_counters_once_every_node_counts_them
     );
     let (_, received) = book_units(&c, &mut pk, other).await;
     assert_eq!(received, 1, "the delivered call, on the app it called");
+    assert_eq!(metered_units(&c, other, "mutation").await, 1);
+    assert_eq!(metered_units(&c, other, "followup").await, 0);
 
     let made = alice
         .apps()
@@ -364,6 +366,50 @@ async fn call_units_are_in_the_book_and_the_counters_once_every_node_counts_them
     let _v = strong_view(&alice, app, "get", json!({ "key": "k" })).await;
     assert_eq!(metered_units(&c, app, "view").await, views + 1);
     assert_eq!(book_units(&c, &mut pk, app).await, (runs + 1, units + 1));
+}
+
+/// A timer's tick has its units under `followup`, in the book and in the counters: one for a
+/// tick that ends well, and by its fuel for each run of one that timed out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_ticks_call_units_are_followups_and_so_are_a_timed_out_ones() {
+    let c = Cluster::start_with(3, |cfg| {
+        cfg.metrics_listen = Some("127.0.0.1:0".parse().unwrap());
+        cfg.budget = Some(calimero_app_host::Budget {
+            fuel: SPIN_FUEL,
+            wall_clock: Duration::from_millis(300),
+            ..calimero_app_host::Budget::call()
+        });
+    })
+    .await;
+    common::egress::activate(&c).await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let bundle = alice.packages().bundle_put(kv_wasm()).await.unwrap().hash;
+    let body = json!({ "name": "kv", "bundle": bundle });
+    let app = alice.apps().create(typed(body)).await.unwrap().app_id;
+    c.advance_all(HOUR);
+    let _rows = beats_reach(&alice, &app, 1, 10).await;
+    assert_eq!(
+        book_units(&c, &mut pk, &app).await,
+        (2, 2),
+        "`init`, a tick"
+    );
+    assert_eq!(metered_units(&c, &app, "followup").await, 1);
+
+    // Ticks spin past their deadline until the stall ends, then the slot runs well.
+    let stall = json!({ "ms": (HOUR + 1500).to_string() });
+    let _until = (alice.apps())
+        .call(&app, "stallBeats", Some(stall), None, None, None)
+        .await
+        .unwrap();
+    c.advance_all(HOUR);
+    let _rows = beats_reach(&alice, &app, 2, 10).await;
+    let (runs, units) = book_units(&c, &mut pk, &app).await;
+    let timed_out = runs - 4; // beside `init`, two ticks and the stall
+    assert!(timed_out > 0, "no tick timed out");
+    let spun = timed_out * (SPIN_FUEL / 10_000_000);
+    assert_eq!(units, 4 + spun);
+    assert_eq!(metered_units(&c, &app, "followup").await, 2 + spun);
+    assert_eq!(metered_units(&c, &app, "mutation").await, 2);
 }
 
 /// A call that times out on a state an entry committed past while it ran is built again on

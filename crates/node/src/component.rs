@@ -1288,13 +1288,27 @@ impl UsageBook {
     /// gap, the next entry finishes pruning. Every replica does this from the
     /// entries alone, so their books are the same.
     pub fn note(&mut self, ts_ms: u64, usage: &RunUsage) {
+        self.add_on(ts_ms, |day| day.add_run(usage));
+    }
+
+    /// Adds the call units of a compute run's result method, which is no run of the book:
+    /// nothing for an entry that carries none, so one logged before replays as it did.
+    pub fn note_units(&mut self, ts_ms: u64, units: u64) {
+        if units > 0 {
+            self.add_on(ts_ms, |day| {
+                day.call_units = day.call_units.saturating_add(units);
+            });
+        }
+    }
+
+    fn add_on(&mut self, ts_ms: u64, add: impl FnOnce(&mut DayUsage)) {
         let day = utc_day(ts_ms);
         let anchor = self
             .0
             .keys()
             .next_back()
             .map_or(day, |newest| day.min(newest.saturating_add(1)));
-        self.0.entry(day).or_default().add_run(usage);
+        add(self.0.entry(day).or_default());
         let oldest = anchor.saturating_sub(USAGE_DAYS - 1);
         self.0.retain(|d, _| *d >= oldest);
     }

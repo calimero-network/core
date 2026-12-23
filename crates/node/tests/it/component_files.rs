@@ -1560,8 +1560,11 @@ async fn an_upload_past_the_quota_is_refused_and_leaves_nothing() {
 async fn a_call_creating_a_file_past_the_quota_fails_and_logs_nothing() {
     let f = start().await;
     f.set_file_quota(10_000).await;
+    common::egress::activate(&f.c).await;
     let (_id, _sha, _index) = f.put(6_000, 1).await;
     assert_eq!(f.charged().await, 6_000);
+    let units = common::call_units(&f.c, &f.clients[0], &f.app).await;
+    assert!(units.0 > 0, "the first call's: {units:?}");
     let (before, applied) = (f.blob_counts(), f.applied());
     let pushes = f.node(f.leader()).file_pushes();
     let e = f.clients[0]
@@ -1584,6 +1587,11 @@ async fn a_call_creating_a_file_past_the_quota_fails_and_logs_nothing() {
     );
     assert_eq!(f.blob_counts(), before, "nothing was stored");
     assert_eq!(f.applied(), applied, "nothing was logged");
+    assert_eq!(
+        common::call_units(&f.c, &f.clients[0], &f.app).await,
+        units,
+        "a run refused after it ran has no call units"
+    );
     f.until("the mark reaches every replica", || f.marks() == 3)
         .await;
     assert_eq!(f.charged().await, 6_000);
