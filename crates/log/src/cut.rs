@@ -20,6 +20,13 @@ const CUTS_PER_BUDGET: u64 = 8;
 /// A follower that answered within this many election timeouts holds the log; one that is down
 /// does not.
 const REACHABLE_ELECTIONS: u32 = 4;
+/// A log whose size, or its state's, is still being counted goes by its entries, as every
+/// release before the budget did: a snapshot after this many, times the state's size over
+/// [`UNCOUNTED_STATE`], at most [`UNCOUNTED_SCALE_MAX`] times; and [`UNCOUNTED_KEPT`] kept behind it.
+const UNCOUNTED_ENTRIES: u64 = 1000;
+const UNCOUNTED_STATE: u64 = 16 * 1024 * 1024;
+const UNCOUNTED_SCALE_MAX: u64 = 64;
+const UNCOUNTED_KEPT: u64 = 100;
 
 pub(crate) fn reachable_within(config: &openraft::Config) -> Duration {
     Duration::from_millis(config.election_timeout_max) * REACHABLE_ELECTIONS
@@ -128,6 +135,22 @@ pub(crate) fn decide(
     })
 }
 
+/// [`decide`] while a size is not known: `on_disk` is about what the group takes there.
+pub(crate) fn decide_uncounted(
+    purged: u64,
+    applied: u64,
+    covered: u64,
+    on_disk: u64,
+) -> Option<Cut> {
+    let scale = (on_disk / UNCOUNTED_STATE).clamp(1, UNCOUNTED_SCALE_MAX);
+    let cut = Cut {
+        through: covered.saturating_sub(UNCOUNTED_KEPT),
+        snapshot: applied.saturating_sub(covered) >= UNCOUNTED_ENTRIES * scale,
+        broken: None,
+    };
+    (cut.snapshot || cut.through > purged).then_some(cut)
+}
+
 /// The holds a group's cuts went past.
 #[derive(Default)]
 pub(crate) struct BrokenHolds {
@@ -183,6 +206,21 @@ mod tests {
         assert_eq!(cut(log(0, 1000, 4), 0, 1000, &[]), None);
         let c = cut(log(1000, 2000, 8), 0, 2000, &[]).unwrap();
         assert_eq!((c.through, c.snapshot, c.broken), (1563, false, None));
+    }
+
+    #[test]
+    fn a_log_not_counted_yet_is_cut_by_its_entries() {
+        let cut = |purged, applied, covered, gib: u64| {
+            decide_uncounted(purged, applied, covered, gib * 1024 * MIB)
+                .map(|c| (c.through, c.snapshot))
+        };
+        assert_eq!(cut(0, 999, 0, 0), None);
+        assert_eq!(cut(0, 1000, 0, 0), Some((0, true)));
+        assert_eq!(cut(0, 1001, 1000, 0), Some((900, false)));
+        assert_eq!(cut(900, 1999, 1000, 0), None);
+        // A large state is sealed less often, but the log is bounded whatever its size.
+        assert_eq!(cut(0, 63_999, 0, 1), None);
+        assert_eq!(cut(0, 64_000, 0, 200), Some((0, true)));
     }
 
     // The leader writes a file for every snapshot: one more a budget's worth of log, not a cut.

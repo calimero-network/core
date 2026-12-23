@@ -310,7 +310,7 @@ A follower behind the leader's snapshot but not behind its log gets the entries,
 Both hold the log only until it takes twice its budget.
 Then the leader cuts it all the same, logs that once with the group and the reason, counts it in `calimero_group_log_holds_broken_total`, and the follower gets a new snapshot.
 A follower that is down holds nothing: back soon, it gets the entries it missed; back after a cut, one snapshot and the entries since.
-A log whose size is still being counted (after an upgrade from a release that did not keep it) is not cut until it is known.
+While the size of a log or its state is still being counted (after an upgrade from a release that did not keep it), the log is cut by its entries: a snapshot after every 1,000, more for a state over 16 MiB in proportion to its size on disk, up to 64,000, and 100 entries kept behind it.
 Where a cut lands is worked out from the average entry, so a log of very uneven entries is cut a little early or late.
 A follower cuts by its own budget without knowing what others need, so after a change of leader a follower that lags may need a snapshot the old leader would have spared it.
 

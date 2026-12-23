@@ -766,6 +766,40 @@ async fn a_size_that_falls_below_zero_is_counted_again() {
     assert_log_counted(&engine.db);
 }
 
+/// A count can take hours, and starts over with the node: the log is cut meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_group_whose_count_never_ends_still_cuts_its_log() {
+    let dir = tempfile::tempdir().unwrap();
+    older_store(dir.path()).await;
+    crate::testing::hold_build(dir.path(), GROUP, crate::testing::BuildPoint::Count);
+    let (engine, group) = engine(dir.path()).await;
+    let entries = || engine.db.summary().unwrap().groups[&GROUP].log_entries;
+    let mut most = 0;
+    for n in 0..25 {
+        for i in 0..100 {
+            propose(&group, &format!("a={n}-{i}")).await;
+        }
+        most = most.max(entries());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let counted = engine.state_bytes(GROUP).unwrap();
+    let mut left = entries();
+    for _ in 0..50 {
+        if left <= 1100 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        left = entries();
+    }
+    crate::testing::release_build(dir.path(), GROUP);
+    engine.shutdown().await;
+    assert_eq!(counted, None, "the count was held all along");
+    assert!(
+        left <= 1100 && most < 2500,
+        "{left} entries left, {most} at most"
+    );
+}
+
 /// A group removed as a count of its log is about to write: no row of it is left.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_group_removed_during_a_count_leaves_nothing() {

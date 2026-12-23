@@ -604,14 +604,13 @@ impl<M: Machine> Group<M> {
         self.metrics().last_quorum_acked.map(|at| at.elapsed())
     }
 
-    /// The log's last purged index and the cut it needs now, if any. A size that is not known
-    /// (it is being counted) cuts nothing.
+    /// The log's last purged index and the cut it needs now, if any.
     fn next_cut(&self, raft: &Raft<M>, budget: LogBudget) -> Option<(u64, cut::Cut)> {
-        let bytes = self.reopen.db.log_bytes(self.id).ok()??;
-        if bytes <= budget.min {
+        let bytes = self.reopen.db.log_bytes(self.id).ok()?;
+        if bytes.is_some_and(|b| b <= budget.min) {
             return None;
         }
-        let state_bytes = self.reopen.db.state_bytes(self.id).ok()??;
+        let state_bytes = self.reopen.db.state_bytes(self.id).ok()?;
         let recorded = machine::last_snapshot(&self.reopen.db, self.id).ok()?;
         let watched = raft.metrics();
         let m = watched.borrow_watched();
@@ -620,10 +619,17 @@ impl<M: Machine> Group<M> {
         }
         let purged = m.purged.map_or(0, |l| l.index);
         // Just after a start openraft has not reported the snapshot it holds.
-        let covered = m.snapshot.map(|l| l.index).or(recorded);
+        let covered = m.snapshot.map(|l| l.index).or(recorded).unwrap_or(0);
+        let applied = self.applied();
+        let (Some(bytes), Some(state_bytes)) = (bytes, state_bytes) else {
+            // Being counted, which takes hours for a large state and starts over with the node.
+            let on_disk = self.reopen.db.group_disk_bytes(self.id);
+            let cut = cut::decide_uncounted(purged, applied, covered, on_disk)?;
+            return Some((purged, cut));
+        };
         let log = cut::Extent {
             purged,
-            applied: self.applied(),
+            applied,
             bytes,
         };
         let sent = self.reopen.batcher.oldest_sent(self.id);
@@ -637,7 +643,7 @@ impl<M: Machine> Group<M> {
             self.node,
             cut::reachable_within(&self.reopen.config),
         ));
-        let cut = cut::decide(log, state_bytes, covered.unwrap_or(0), budget, holds)?;
+        let cut = cut::decide(log, state_bytes, covered, budget, holds)?;
         Some((purged, cut))
     }
 
