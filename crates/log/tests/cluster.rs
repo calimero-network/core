@@ -2954,6 +2954,7 @@ mod snapshot_leases {
         let mut held = 0;
         for i in 0..writes {
             let _index = c.put("n", &format!("{i}{small}")).await;
+            tokio::time::sleep(Duration::from_millis(8)).await;
             let log = engine.log_bytes(1).unwrap().unwrap();
             if broken() == 0 {
                 held = held.max(log);
