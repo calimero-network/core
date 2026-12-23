@@ -38,7 +38,8 @@ pub enum PrepareError {
 pub struct Prepared {
     /// The bundle hash it was prepared from.
     pub hash: String,
-    pub abi: Abi,
+    /// Shared, not copied: every run of the component reads the one ABI.
+    pub abi: Arc<Abi>,
     /// Engine-specific compiled form; only the engine that made it downcasts it.
     pub inner: Arc<dyn Any + Send + Sync>,
 }
