@@ -103,7 +103,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
-use tracing::debug;
+use tracing::{debug, warn};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::cookie::{CookieKey, COOKIE_WINDOW_SECS, HANDSHAKE_COOKIE_HEADER};
@@ -669,6 +669,8 @@ pub struct SealedMetrics {
     pub refusals: AtomicU64,
     /// Handshakes answered with a cookie to send again, not counted as refusals.
     pub cookie_replies: AtomicU64,
+    /// Identified handshakes answered without a valid peer proof, where the node checks one.
+    pub unproven: AtomicU64,
     pub sessions: AtomicU64,
 }
 
@@ -677,6 +679,7 @@ pub struct SealedMetrics {
 /// Holds the transport weakly: it ends when the server does.
 pub async fn expire_sessions(transport: Weak<SealedTransport>, shutdown: CancellationToken) {
     let mut ticker = tokio::time::interval(EXPIRY_SWEEP);
+    let mut told = 0;
     loop {
         tokio::select! {
             () = shutdown.cancelled() => return,
@@ -685,6 +688,15 @@ pub async fn expire_sessions(transport: Weak<SealedTransport>, shutdown: Cancell
         let Some(transport) = transport.upgrade() else {
             return;
         };
+        let unproven = transport.metrics.unproven.load(Ordering::Relaxed);
+        if unproven > told {
+            warn!(
+                count = unproven - told,
+                "sessions opened by callers that name a key without a valid peer proof; \
+                 if they are nodes of this cluster, compare the clocks"
+            );
+            told = unproven;
+        }
         let mut sessions = transport.sessions();
         sessions.expire(Instant::now());
         transport.record_session_count(&sessions);
@@ -791,6 +803,9 @@ async fn handshake(transport: &SealedTransport, request: Request) -> Result<Resp
         }
     }
     let sealed = answer_handshake(transport, &body, proven)?;
+    if identified && !proven && transport.peer_proof.is_some() {
+        let _previous = transport.metrics.unproven.fetch_add(1, Ordering::Relaxed);
+    }
     let _previous = transport.metrics.handshakes.fetch_add(1, Ordering::Relaxed);
     Ok(sealed_response(Body::from(sealed)))
 }
