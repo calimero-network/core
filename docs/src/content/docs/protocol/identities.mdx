@@ -720,8 +720,13 @@ always at least two; an ordinary owner or admin still needs another person.
 A member approves with a statement of its own (`account:<joint> /
 __approve_joint_action / { action, expiresAt }`), so it is never a consent to
 act for themselves. The command carries every approval, and each replica checks
-them where it applies: a node cannot make one up, and approvals for one app or
-release do not fit another.
+them where it applies against the passkeys the members' account records hold:
+approvals for one app, release or receiver do not fit another. An upgrade's
+approvals name the release and its compute component, not only the bundle. Two
+things rest on the attested nodes: the time an action is judged to expire at is
+the clock of the node that logs it, and an organization's group takes the
+members' account records from the nodes that copy them there
+([The system group](/protocol/system-group/)).
 
 A proposal names an app the joint account manages, and an approval has a size
 limit. The list holds 20 actions. Members have equal shares of it for the
@@ -732,8 +737,10 @@ at worst one that has its approvals but is not yet carried out needs new ones.
 **Withdrawing.** A member takes back their own approval with
 `POST /joint-accounts/{account}/withdraw { action, confirm? }`, `action` being
 its `id` in `GET /joint-accounts`. An action with no approvals left disappears.
-This may not stop an action that already has enough approvals: a node checks the
-approvals a request carries, not the list.
+This is no guarantee: a node checks the approvals a request carries, not the
+list. An action that already had enough approvals may still go through, and
+whoever kept a copy of an approval given earlier can use it, with enough others,
+until the action expires.
 
 **What stops working under a joint owner.** Everything else an owner does,
 until joint accounts can approve it:
