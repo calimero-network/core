@@ -17,7 +17,7 @@ use crate::types::{caps, JointAction, JointBook, JointConsent, JointRule};
 /// The methods a joint account may act with; any other consent of one is refused.
 pub const JOINT_METHODS: &[&str] = &["__upgrade", "__transfer"];
 /// Fewest and most members of a joint account; the fewest is also the lowest threshold.
-const MEMBERS: std::ops::RangeInclusive<usize> = 2..=10;
+pub(crate) const MEMBERS: std::ops::RangeInclusive<usize> = 2..=10;
 /// How long members have to approve an action, from the first approval.
 pub const JOINT_ACTION_TTL_SECS: u64 = 7 * 24 * 3600;
 /// Most actions of one joint account listed at once; its members have equal shares of them.
@@ -280,8 +280,7 @@ fn create(
     if !threshold_fits {
         return Err(BAD_JOINT_THRESHOLD);
     }
-    let salted = calimero_identity::from_b64url(&rule.salt).is_ok_and(|raw| raw.len() == 32);
-    if !salted || rule.id() != id {
+    if !rule.well_formed() || rule.id() != id {
         return Err(BAD_JOINT_ID);
     }
     for member in members.keys() {

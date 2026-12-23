@@ -918,6 +918,16 @@ impl JointRule {
         calimero_identity::b64url(&calimero_identity::sha256(&buf))
     }
 
+    /// Whether it has 2 to 10 members, at least two of whom must approve, and a salt.
+    #[must_use]
+    pub fn well_formed(&self) -> bool {
+        use crate::system::joint::MEMBERS;
+        let salted = calimero_identity::from_b64url(&self.salt).is_ok_and(|raw| raw.len() == 32);
+        let threshold = usize::try_from(self.threshold).unwrap_or(usize::MAX);
+        let most = self.members.len();
+        salted && MEMBERS.contains(&most) && (*MEMBERS.start()..=most).contains(&threshold)
+    }
+
     /// Whether every member accepted: before that the account holds and does nothing.
     #[must_use]
     pub fn accepted(&self) -> bool {
@@ -979,11 +989,11 @@ pub struct JointConsent {
 }
 
 impl Account {
-    /// Whether the rule it carries is the one its id commits to ([`JointRule::id`]); a person's
-    /// account carries none.
+    /// Whether the rule it carries is one `CreateJointAccount` takes and the one its id commits
+    /// to ([`JointRule::id`]); a person's account carries none.
     #[must_use]
     pub fn rule_fits(&self) -> bool {
-        (self.joint.as_ref()).is_none_or(|rule| rule.id() == self.account_id)
+        (self.joint.as_ref()).is_none_or(|rule| rule.well_formed() && rule.id() == self.account_id)
     }
 
     /// What a tenant group keeps of a member's account: what its rules read (the passkeys,

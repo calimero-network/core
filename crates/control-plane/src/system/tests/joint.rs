@@ -1320,14 +1320,8 @@ fn an_owner_hands_over_to_a_joint_account_knowing_it_is_one() {
     r.moved_to_its_tenant();
     // A tenant that does not hold the account yet, told it is an ordinary one or another's.
     let real = r.m.state.accounts.records.remove(&id).unwrap();
-    let copies = [
-        None,
-        Some(rule(
-            &["alice", "carol"],
-            2,
-            &real.joint.clone().unwrap().salt,
-        )),
-    ];
+    let salt = real.joint.clone().unwrap().salt;
+    let copies = [None, Some(rule(&["alice", "carol"], 2, &salt))];
     for joint in copies {
         let args = role_args(&id, OrgRole::Owner, true);
         let hand = SystemCmd::SetOrgRole {
@@ -1343,6 +1337,20 @@ fn an_owner_hands_over_to_a_joint_account_knowing_it_is_one() {
         };
         assert!(r.m.run(hand).is_err(), "{joint:?}");
     }
+    // Nor one of a rule that lets one member act, which nobody can make.
+    let mut weak = real.clone();
+    weak.joint = Some(rule(&["alice", "bob"], 1, &salt));
+    weak.account_id = weak.joint.as_ref().unwrap().id();
+    let args = role_args(&weak.account_id, OrgRole::Owner, true);
+    let hand = SystemCmd::SetOrgRole {
+        org: "org".into(),
+        account: weak.account_id.clone(),
+        role: OrgRole::Owner,
+        actor: "alice".into(),
+        consent: consent(&mut r.alice, "org:org", "__set_org_role", &args),
+        member: Some(Box::new(weak)),
+    };
+    assert!(r.m.run(hand).is_err());
     // Root's own copy still replaces what the refused ones left.
     let _ok =
         r.m.run(root_copy(&r, Some(Box::new(real.clone()))))
