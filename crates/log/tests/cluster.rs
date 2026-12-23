@@ -3172,6 +3172,30 @@ mod snapshot_leases {
         let _going = c.net.paused.lock().unwrap().remove(&4);
         wait_for("the install", || build_waiting(&c.dir(4), 1)).await;
         let (at, _, _file) = c.engine(leader).snapshot_file(1).unwrap().unwrap();
+        let g = Arc::clone(&c.groups[&leader]);
+        let (engine, net) = (c.engine(leader), Arc::clone(&c.net));
+        let began = std::time::Instant::now();
+        let _watch = tokio::spawn(async move {
+            loop {
+                let m = g.metrics();
+                let beats: Vec<_> = m
+                    .heartbeat
+                    .iter()
+                    .flatten()
+                    .map(|(id, t)| {
+                        (
+                            *id,
+                            t.as_ref()
+                                .map(|t| openraft::Instant::elapsed(&**t).as_millis()),
+                        )
+                    })
+                    .collect();
+                println!("CUT {:?} at {at} purged {:?} last {:?} snapshot {:?} log {:?} beats {beats:?} matched {:?} broken {} sent {}",
+                    began.elapsed(), m.purged.map(|l| l.index), m.last_log_index, m.snapshot.map(|l| l.index), engine.log_bytes(1).unwrap(),
+                    m.replication.iter().flatten().map(|(id, l)| (*id, l.map(|l| l.index))).collect::<Vec<_>>(), g.status().holds_broken, net.snapshots.lock().unwrap().len());
+                tokio::time::sleep(Duration::from_millis(400)).await;
+            }
+        });
         // Past the time the last piece's answer counts, so only heartbeats hold the log.
         tokio::time::sleep(Duration::from_secs(3)).await;
         // More than the log's budget of about 1.2 MiB after the snapshot, less than twice that.
