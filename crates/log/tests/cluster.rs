@@ -2931,8 +2931,9 @@ mod snapshot_leases {
     }
 
     /// Write `writes` entries of 10 KiB (as the log stores them) to a state of 3 MiB while a new node is sent it, slower
-    /// than they come; the files it was sent until it had all, and the holds broken for it.
-    async fn joins_during(writes: usize) -> (usize, u64) {
+    /// than they come; the files it was sent until it had all, the holds broken for it, and the most
+    /// the log held before the first of them, in the state's budgets.
+    async fn joins_during(writes: usize) -> (usize, u64, f64) {
         let mut c = DiskCluster::new(3).await;
         let value = "v".repeat(256 * 1024);
         for i in 0..12 {
@@ -2948,15 +2949,20 @@ mod snapshot_leases {
 
         let engine = c.engine(leader);
         let small = &value[..5 * 1024];
+        let broken = || c.groups[&leader].status().holds_broken;
         let mut served = BTreeSet::new();
+        let mut held = 0;
         for i in 0..writes {
             let _index = c.put("n", &format!("{i}{small}")).await;
+            let log = engine.log_bytes(1).unwrap().unwrap();
+            if broken() == 0 {
+                held = held.max(log);
+            }
             let _new = served.insert(engine.snapshot_file(1).unwrap().unwrap().1);
         }
         assert!(served.len() > 3, "replaced several times over");
         // The log is checked once a second.
         tokio::time::sleep(Duration::from_millis(2500)).await;
-        let broken = || c.groups[&leader].status().holds_broken;
         let before = broken();
         let _go = c.net.paused.lock().unwrap().remove(&4);
         caught_up(adding).await;
@@ -2964,23 +2970,29 @@ mod snapshot_leases {
         let last = c.put("n", "last").await;
         let joined = &c.groups[&4];
         assert!(joined.wait_applied(last, Duration::from_secs(10)).await);
-        let held = joined.read_local(|m, _| m.get("k11"));
-        assert!(held.is_some_and(|v| v == format!("11{value}")));
+        let kept = joined.read_local(|m, _| m.get("k11"));
+        assert!(kept.is_some_and(|v| v == format!("11{value}")));
         let sent = c.net.snapshots.lock().unwrap().clone();
         let files: BTreeSet<_> = sent.into_iter().map(|(_, id)| id).collect();
-        (files.len(), before)
+        let budget = engine.state_bytes(1).unwrap().unwrap() / 5;
+        (files.len(), before, held as f64 / budget as f64)
     }
 
     /// The state's budget is about 610 KiB: the log grows to 900 KiB for the transfer.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_transfer_holds_the_log_past_its_budget() {
-        assert_eq!(joins_during(90).await, (1, 0));
+        let (files, broken, _held) = joins_during(90).await;
+        assert_eq!((files, broken), (1, 0));
     }
 
-    /// Past twice the budget the hold is broken, once: the node gets a newer file.
+    /// Past twice the budget the hold is broken, and the node gets a newer file: once or more, by
+    /// when the once-a-second checks fall between the writes, and never for less than a budget.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_node_joins_though_writes_outrun_its_first_transfer() {
-        assert_eq!(joins_during(180).await, (2, 1));
+        let (files, broken, held) = joins_during(300).await;
+        assert!((1..=3).contains(&broken), "{broken}");
+        assert_eq!(files as u64, broken + 1);
+        assert!(held > 1.9, "broken at {held} budgets");
     }
 
     impl DiskCluster {
