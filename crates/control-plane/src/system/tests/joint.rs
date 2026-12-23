@@ -1176,3 +1176,56 @@ fn a_finished_action_is_asked_again_whatever_becomes_of_its_approvals() {
         r.approve("alice", &to_alice(), NOW + 60).unwrap();
     }
 }
+
+#[test]
+fn members_approve_the_release_and_its_compute_component_not_the_bundle_alone() {
+    let mut r = Room::owning();
+    let id = r.id.clone();
+    for hash in ["b1", "b2"] {
+        let bundle = json!({ "hash": hash, "size": 1, "uploadedBy": "alice" });
+        let bundle = serde_json::from_value(bundle).unwrap();
+        let _prev = r.m.state.packages.bundles.insert(hash.into(), bundle);
+    }
+    for (package, compute) in [("good", "c-good"), ("evil", "c-evil")] {
+        let record = json!({
+            "name": package, "owner": "carol", "signerId": format!("did:key:{package}"),
+            "versions": { "1.0.0": {
+                "version": "1.0.0", "mpk": package, "mpkSize": 1, "source": "upload",
+                "services": { "": "b2" }, "compute": { "": compute }, "installedBy": "carol",
+                "installedAt": 0, "visibility": "public"
+            } }
+        });
+        let record = serde_json::from_value(record).unwrap();
+        let _prev = r.m.state.packages.records.insert(package.into(), record);
+    }
+    let upgrade = |package: &str, compute: &str, consent: Value| {
+        let mut cmd = upgrade_to("room", &id, "b2", Some((package, "1.0.0")));
+        if let SystemCmd::UpgradeApp {
+            compute_bundle,
+            consent: c,
+            ..
+        } = &mut cmd
+        {
+            *compute_bundle = Some(compute.into());
+            *c = consent;
+        }
+        cmd
+    };
+    let good = PackageRef {
+        package: "good".into(),
+        version: "1.0.0".into(),
+        service: None,
+        compute: false,
+    };
+    let args = json!({ "bundle": "b2", "migrate": null, "release": good, "compute": "c-good" });
+    let action = Statement::new("room", "__upgrade", &args);
+    r.approve("alice", &action, NOW).unwrap();
+    r.approve("bob", &action, NOW).unwrap();
+    let joint = json!(JointConsent {
+        joint: listed(&r, &action).unwrap(),
+        at: NOW
+    });
+    assert!(r.m.run(upgrade("evil", "c-evil", joint.clone())).is_err());
+    assert_eq!(r.m.state.apps.records["room"].compute_bundle, None);
+    let _ok = r.m.run(upgrade("good", "c-good", joint)).unwrap();
+}

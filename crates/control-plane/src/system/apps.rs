@@ -317,10 +317,11 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             run: None,
             consent,
             release,
+            compute_bundle,
             ..
         } => authorize_upgrade(
             proofs,
-            (app_id, bundle, release.as_ref()),
+            (app_id, bundle, compute_bundle.as_deref(), release.as_ref()),
             *by_operator,
             actor,
             *at,
@@ -485,7 +486,7 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
 /// or the actor's consent, each over this bundle.
 fn authorize_upgrade(
     proofs: &Proofs<'_>,
-    (app_id, bundle, release): (&str, &str, Option<&PackageRef>),
+    (app_id, bundle, compute, release): (&str, &str, Option<&str>, Option<&PackageRef>),
     by_operator: bool,
     actor: &str,
     at: u64,
@@ -522,8 +523,13 @@ fn authorize_upgrade(
     } else {
         proofs.fresh(proofs.consent_of(actor, consent)?)?
     };
+    // Its members approve the release and its compute component by name: another package may ship
+    // the same bundle with other code beside it.
+    let whole = by_operator || !state.is_joint(actor);
+    let says_release =
+        |a: &Value| whole || (a["release"] == json!(release) && a["compute"] == json!(compute));
     proofs.states(&statement, app_id, "__upgrade", &|a| {
-        a["bundle"] == json!(bundle) && says_move(a)
+        a["bundle"] == json!(bundle) && says_move(a) && says_release(a)
     })?;
     Ok(Some(used))
 }

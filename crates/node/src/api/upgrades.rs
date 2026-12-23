@@ -384,6 +384,10 @@ pub(crate) async fn upgrade_app(
         let _created = super::apps::judge_adds(node, &app, to, &adds).await?;
     }
     let mut args = json!({ "bundle": bundle, "migrate": body.migrate, "manifest": manifest });
+    if p.joint_member.is_some() {
+        args["release"] = json!(release);
+        args["compute"] = json!(compute_bundle);
+    }
     if !adds.is_empty() {
         args["adds"] = adds_json(&adds);
     }
