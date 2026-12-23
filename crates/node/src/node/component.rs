@@ -878,6 +878,25 @@ impl Node {
             wait;
     }
 
+    /// Make a replica move give up on a node that got no further for `stall`, instead of
+    /// `JOIN_WAIT`. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn set_move_join_stall(&self, stall: Duration) {
+        *(self.probes.move_join_stall.lock()).unwrap_or_else(std::sync::PoisonError::into_inner) =
+            stall;
+    }
+
+    #[cfg(feature = "testing")]
+    pub(crate) fn move_join_stall(&self) -> Duration {
+        *(self.probes.move_join_stall.lock()).unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    #[cfg(not(feature = "testing"))]
+    #[allow(clippy::unused_self)]
+    pub(crate) fn move_join_stall(&self) -> Duration {
+        crate::node::restore::JOIN_WAIT
+    }
+
     /// Hold a replica move this node runs at the step named, or fail it there; `None` lets it
     /// go on. Tests only.
     #[cfg(feature = "testing")]
@@ -900,14 +919,14 @@ impl Node {
         let held = |at| {
             *(self.probes.move_held.lock()).unwrap_or_else(std::sync::PoisonError::into_inner) = at;
         };
-        if stop() == Some((step, true)) {
-            return Err(ApiError::unavailable("the test fails the move here"));
-        }
         while stop() == Some((step, false)) {
             held(Some(step));
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         held(None);
+        if stop() == Some((step, true)) {
+            return Err(ApiError::unavailable("the test fails the move here"));
+        }
         Ok(())
     }
 

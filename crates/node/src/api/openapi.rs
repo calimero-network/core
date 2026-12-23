@@ -1159,8 +1159,8 @@ fn components() -> Vec<Component> {
         .of::<super::jobs::JobCancelled>(),
         component(
                     "PlacedApp",
-            "An app's group and replica nodes; `replicaCount` is how many the operator wants it on (absent: the cluster's own count).",
-            "{ app: string, group: uint, replicas: uint[], replicaCount?: uint }",
+            "An app's group and replica nodes; `replicaCount` is how many the operator wants it on (absent: the cluster's own count); `moving` says a move of it began and has not ended, so `replicas` names the old nodes and the new ones.",
+            "{ app: string, group: uint, replicas: uint[], replicaCount?: uint, moving?: bool }",
         )
         .of::<super::ops::PlacedApp>(),
         component(

@@ -1248,14 +1248,13 @@ async fn a_move_to_one_replica_keeps_the_old_ones_until_every_file_is_handed_ove
     let e = set(leader).await.unwrap_err();
     assert_eq!(e.code(), Some("UNAVAILABLE"), "{e}");
     assert_eq!(replicas(), 3, "the old nodes are still the app's");
+    let voters = f.node(leader).hosted(&f.app).unwrap().status().voters;
+    assert_eq!(voters.len(), 3, "and still vote");
     for h in f.segments_of(&id) {
         f.node(kept).engine.delete_segment(&h).unwrap();
     }
-    f.until("the node that stays leads", || {
-        f.c.app_leader(&f.app) == Some(kept)
-    })
-    .await;
-    let _moved = set(kept).await.unwrap();
+    f.node(leader).stop_move_at(None, false);
+    let _moved = set(leader).await.unwrap();
     assert_eq!(replicas(), 1);
     for h in f.segments_of(&id) {
         assert!(f.node(kept).engine.get_segment(&h).unwrap().is_some());

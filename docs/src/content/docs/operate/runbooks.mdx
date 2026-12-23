@@ -124,7 +124,13 @@ and grow:
 
 3. The leader hands the new nodes the app's bundle and blobs, adds them as
    learners, waits, switches the voters to the new set, and records it. The
-   answer is the group's new status.
+   answer is the group's new status. A large app takes minutes: meroctl may stop
+   waiting while the move goes on.
+
+4. Check that it ended: `meroctl ops placement` shows the app without `moving`.
+   While it shows `moving: true`, send the same move again: `409
+   MOVE_IN_PROGRESS` means it still runs; otherwise it was cut short, and this
+   finishes it. An unfinished move does not go on by itself.
 
 </Steps>
 

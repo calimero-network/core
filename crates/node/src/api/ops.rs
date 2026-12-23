@@ -6,10 +6,10 @@
 )]
 use super::*;
 
-/// How long a replica move retries the second hand-over of files, and how long it pauses.
-const HAND_OVER_AGAIN_WITHIN: Duration = Duration::from_secs(10);
+/// How long a replica move retries its last hand-over of files, and how long it pauses.
+const LAST_HAND_OVER_WITHIN: Duration = Duration::from_secs(5);
 
-const HAND_OVER_AGAIN_PAUSE: Duration = Duration::from_millis(500);
+const LAST_HAND_OVER_PAUSE: Duration = Duration::from_millis(500);
 
 /// Prometheus metrics, behind the operator token: counts,
 /// this node's groups and its streams. Never names, state or credentials.
@@ -154,6 +154,7 @@ async fn ops_placement(
                 group: a.group,
                 replicas: a.replicas.clone(),
                 replica_count: a.replica_count,
+                moving: a.moving.is_some(),
             })
             .collect();
         let nodes: Vec<(u64, String, NodeRole, usize)> = s
@@ -724,6 +725,30 @@ async fn ops_set_replicas(
         .map_err(|e| ApiError::internal(&e.to_string()))?
 }
 
+/// Add each of `nodes` to `g` and wait until all of them follow it: a voter change onto one that
+/// lags stops the app's writes. A voter is added again for the entry it makes, which a node that
+/// is down does not take; without it that node looks caught up on an idle app.
+async fn all_follow(
+    node: &Node,
+    g: &calimero_log::Group<crate::app::AppMachine>,
+    nodes: &[(u64, String)],
+) -> Result<(), ApiError> {
+    let mut added = Vec::new();
+    for (id, addr) in nodes.iter().filter(|(id, _)| *id != node.config.node_id) {
+        let index = g
+            .add_learner_unwaited(*id, addr.clone(), crate::node::app_write_deadline())
+            .await
+            .map_err(|e| membership_err(&e))?;
+        added.push((*id, index));
+    }
+    let follow = (added.iter())
+        .map(|(id, index)| g.wait_following(*id, Some(*index), node.move_join_stall()));
+    let _all = futures_util::future::try_join_all(follow)
+        .await
+        .map_err(|e| membership_err(&e))?;
+    Ok(())
+}
+
 /// The body of [`ops_set_replicas`], on the app group's leader, under `_moving`.
 async fn move_replicas(
     node: Arc<Node>,
@@ -813,17 +838,21 @@ async fn move_replicas(
     let handed = node
         .hand_over_bytes(&app, &g, &joining, &std::collections::HashSet::new())
         .await?;
-    // Bounded: a joining node that is down, or still catching up past `JOIN_WAIT`,
-    // answers `503` and leaves it a learner, so a retry finds it further along; the voter
-    // change is made only once every new voter has caught up.
-    let joined_by = tokio::time::Instant::now() + crate::node::restore::JOIN_WAIT;
-    for (id, addr) in addrs {
-        if !g.status().voters.contains(&id) {
-            g.add_learner(id, addr, joined_by)
-                .await
-                .map_err(|e| membership_err(&e))?;
-        }
-    }
+    node.move_step("joining").await?;
+    all_follow(&node, &g, &addrs).await?;
+    // Files reach a majority of the voters as they are now: from here to the voter change this
+    // leader commits nothing, so the nodes that vote after it hold every file there is.
+    let held = crate::node::retry_within(LAST_HAND_OVER_WITHIN, LAST_HAND_OVER_PAUSE, || async {
+        node.move_step("handing over").await?;
+        let most = node.hand_over_bytes(&app, &g, &joining, &handed).await?;
+        let held = (g.hold_proposals(crate::node::app_write_deadline()).await)
+            .map_err(|e| membership_err(&e))?;
+        let since = tokio::time::Instant::now();
+        let _all = node.hand_over_bytes(&app, &g, &joining, &most).await?;
+        Ok::<_, ApiError>((held, since))
+    });
+    let (held, since) = held.await?;
+    node.move_step("voting").await?;
     if steps && node.app_caught_up(&app_id).await?.moving.as_deref() != began["move"].as_str() {
         return Err(crate::node::rejected(crate::system::MOVE_REPLACED));
     }
@@ -833,21 +862,12 @@ async fn move_replicas(
     )
     .await
     .map_err(|e| membership_err(&e))?;
-    // Files made while the move ran may have reached a majority that left the joining nodes
-    // out: hand those over before the old nodes go. Only a move onto one node stops for it.
-    let again =
-        crate::node::retry_within(HAND_OVER_AGAIN_WITHIN, HAND_OVER_AGAIN_PAUSE, || async {
-            node.move_step("handing over").await?;
-            node.hand_over_bytes(&app, &g, &joining, &handed).await
-        })
-        .await;
-    if let Err(e) = again {
-        // Nothing else would hold them: the old nodes stay in the app's set until a retry.
-        if target.len() == 1 {
-            return Err(e);
-        }
-        warn!(app = %app_id, status = e.status, code = %e.code, "files made during the move were not handed over");
+    if !target.contains(&node.config.node_id) {
+        (g.wait_stepped_down(crate::node::app_write_deadline()).await)
+            .map_err(|e| membership_err(&e))?;
     }
+    drop(held);
+    info!(app = %app_id, held_ms = since.elapsed().as_millis() as u64, "replica move changed the voters");
     node.move_step("voted").await?;
     if steps || !grows {
         let _ok = node
@@ -1621,6 +1641,9 @@ pub(super) struct PlacedApp {
     replicas: Vec<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     replica_count: Option<u32>,
+    /// A move of it began and has not ended: one cut short goes on when it is sent again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    moving: bool,
 }
 
 /// A node's zone, role, attested release (`null`: unknown) and how many apps it holds.

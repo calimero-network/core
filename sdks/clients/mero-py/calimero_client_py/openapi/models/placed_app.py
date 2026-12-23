@@ -15,19 +15,21 @@ T = TypeVar("T", bound="PlacedApp")
 @_attrs_define
 class PlacedApp:
     """An app's group and replica nodes; `replicaCount` is how many the operator wants it on (absent: the cluster's own
-    count).
+    count); `moving` says a move of it began and has not ended, so `replicas` names the old nodes and the new ones.
 
         Attributes:
             app (str):
             group (int):
             replicas (list[int]):
             replica_count (Union[Unset, int]):
+            moving (Union[Unset, bool]):
     """
 
     app: str
     group: int
     replicas: list[int]
     replica_count: Union[Unset, int] = UNSET
+    moving: Union[Unset, bool] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -38,6 +40,8 @@ class PlacedApp:
         replicas = self.replicas
 
         replica_count = self.replica_count
+
+        moving = self.moving
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
@@ -50,6 +54,8 @@ class PlacedApp:
         )
         if replica_count is not UNSET:
             field_dict["replicaCount"] = replica_count
+        if moving is not UNSET:
+            field_dict["moving"] = moving
 
         return field_dict
 
@@ -64,11 +70,14 @@ class PlacedApp:
 
         replica_count = d.pop("replicaCount", UNSET)
 
+        moving = d.pop("moving", UNSET)
+
         placed_app = cls(
             app=app,
             group=group,
             replicas=replicas,
             replica_count=replica_count,
+            moving=moving,
         )
 
         placed_app.additional_properties = d

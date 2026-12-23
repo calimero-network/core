@@ -5277,7 +5277,7 @@ export interface components {
         JobCancelled: {
             job: string;
         };
-        /** @description An app's group and replica nodes; `replicaCount` is how many the operator wants it on (absent: the cluster's own count). */
+        /** @description An app's group and replica nodes; `replicaCount` is how many the operator wants it on (absent: the cluster's own count); `moving` says a move of it began and has not ended, so `replicas` names the old nodes and the new ones. */
         PlacedApp: {
             app: string;
             /** Format: int64 */
@@ -5285,6 +5285,7 @@ export interface components {
             replicas: number[];
             /** Format: int64 */
             replicaCount?: number;
+            moving?: boolean;
         };
         /** @description A node's zone, role, attested release (`null`: unknown) and how many apps it holds. */
         PlacedNode: {

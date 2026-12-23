@@ -9,6 +9,9 @@
 use std::collections::BTreeSet;
 use std::future::Future;
 
+use calimero_node::proof::{OperatorProof, Statement};
+use calimero_node::system::{MoveStep, SystemCmd};
+
 use super::*;
 
 /// The app's record as node `on` has it: its nodes, its replica count.
@@ -95,4 +98,284 @@ async fn a_move_overtaken_by_another_never_ends() {
     }
     assert!(holds_all(&f, last, &id));
     assert!(f.mark(last, &id).is_some(), "the write it acknowledged");
+}
+
+/// A file whose bytes were on their way while the app was lowered onto a node that did not get
+/// them is on that node, or its call failed: the leader that leaves commits nothing after the
+/// last hand-over.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_file_committed_while_the_app_is_lowered_reaches_the_node_that_stays() {
+    let f = start_with(Cluster::start_with(3, more_fuel).await).await;
+    let (on, _) = nodes_of(&f);
+    let (leader, kept) = (on[0], on[1]);
+    f.node(kept).set_peer_blobs(PeerBlobs::Refuse);
+    f.node(leader).stop_move_at(Some("voted"), false);
+    let (reached, release) = f.node(leader).hold_next_file_push();
+    let written = f.put(150_000, 42);
+    let lowered = async {
+        reached.notified().await;
+        f.node(kept).set_peer_blobs(PeerBlobs::Accept);
+        let ends = async {
+            // A move that changes the voters without waiting for the write gets there meanwhile,
+            // and its leader goes on leading for a moment.
+            let mut looks = 0;
+            while voters(&f, leader) != ids(&[kept]) && looks < 1000 {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+                looks += 1;
+            }
+            release.notify_one();
+            // Long enough for the entry to commit through the node that leaves.
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            f.node(leader).stop_move_at(None, false);
+        };
+        tokio::join!(moved(&f, leader, &[kept], Some(1)), ends).0
+    };
+    let ((id, ..), lowered) = tokio::join!(written, lowered);
+    let _moved = lowered.unwrap();
+    assert!(
+        holds_all(&f, kept, &id),
+        "the app's only replica lacks a file it acknowledged"
+    );
+}
+
+/// Sends the move to whichever node leads, again while it is refused as one under way or cut
+/// short, as an operator would.
+async fn moved_in_the_end(f: &Fixture, target: &[usize], count: Option<u64>) -> Value {
+    crate::harness::poll::eventually(
+        Duration::from_secs(20),
+        "the move sent again ends",
+        || async {
+            let on = f.c.app_leader(&f.app).ok_or("no leader")?;
+            (moved(f, on, target, count).await).map_err(|e| {
+                assert_ne!(e.code(), Some("REJECTED"), "{e}");
+                "refused"
+            })
+        },
+    )
+    .await
+}
+
+/// Whether `GET /ops/placement` says a move of the app is under way.
+async fn moving(f: &Fixture, on: usize) -> bool {
+    let ops = f.c.client(on);
+    ops.use_api_key("ops-secret").await;
+    let placement = ops.ops().placement().await.map(wire).unwrap();
+    let apps = placement["apps"].as_array().unwrap();
+    let app = apps.iter().find(|a| a["app"] == json!(f.app)).unwrap();
+    app["moving"] == json!(true)
+}
+
+fn voters(f: &Fixture, on: usize) -> BTreeSet<u64> {
+    (f.node(on)
+        .hosted(&f.app)
+        .unwrap()
+        .status()
+        .voters
+        .into_iter())
+    .collect()
+}
+
+fn ids(nodes: &[usize]) -> BTreeSet<u64> {
+    nodes.iter().map(|i| *i as u64 + 1).collect()
+}
+
+/// Lowers a new app onto one node; answers it and the others.
+async fn on_one(f: &Fixture) -> (usize, Vec<usize>) {
+    let (on, _) = nodes_of(f);
+    let _moved = moved_in_the_end(f, &on[..1], Some(1)).await;
+    (on[0], on[1..].to_vec())
+}
+
+/// A raise a new replica does not follow gives up without a voter change, keeps the app
+/// writing, and says it did not end; sent again, it ends with every file on every node.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_raise_cut_short_shows_until_the_same_move_ends_it() {
+    let f = start_with(Cluster::start_with(3, more_fuel).await).await;
+    let (first, others) = on_one(&f).await;
+    let all = [first, others[0], others[1]];
+    let group = f.node(first).hosted(&f.app).unwrap().id();
+    let lagging = &f.node(others[0]).config.data_dir;
+    calimero_log::testing::cut_off(lagging, group);
+    f.node(first)
+        .set_move_join_stall(Duration::from_millis(1500));
+    let e = moved(&f, first, &all, Some(3)).await.unwrap_err();
+    assert_eq!(e.code(), Some("UNAVAILABLE"), "{e}");
+    assert_eq!(voters(&f, first), ids(&[first]));
+    assert!(
+        moving(&f, first).await,
+        "nothing says the raise did not end"
+    );
+    assert_eq!(
+        placed(&f, first),
+        (ids(&all), Some(1)),
+        "kept on one until the raise ends"
+    );
+    let (id, ..) = f.put(150_000, 43).await;
+
+    calimero_log::testing::reconnect(lagging, group);
+    let _moved = moved_in_the_end(&f, &all, Some(3)).await;
+    assert!(!moving(&f, first).await);
+    assert_eq!(voters(&f, first), ids(&all));
+    assert_eq!(placed(&f, first), (ids(&all), Some(3)));
+    assert_eq!(f.holders(&id).len(), 3);
+}
+
+/// A raise whose last hand-over fails is not done, and is not `unchanged` when sent again: the
+/// files made meanwhile were on one node only.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_raise_whose_files_were_not_handed_over_is_not_done() {
+    let f = start_with(Cluster::start_with(3, more_fuel).await).await;
+    let (first, others) = on_one(&f).await;
+    let all = [first, others[0], others[1]];
+    let (id, ..) = f.put(150_000, 44).await;
+    f.node(first).stop_move_at(Some("handing over"), true);
+    let e = moved(&f, first, &all, Some(3)).await.unwrap_err();
+    assert_eq!(e.code(), Some("UNAVAILABLE"), "{e}");
+    assert!(moving(&f, first).await);
+    for h in f.segments_of(&id) {
+        f.node(others[0]).engine.delete_segment(&h).unwrap();
+    }
+    f.node(first).stop_move_at(None, false);
+    let again = moved(&f, first, &all, Some(3)).await.unwrap();
+    assert_eq!(again["unchanged"], json!(false), "{again}");
+    assert_eq!(f.holders(&id).len(), 3);
+    let done = moved(&f, f.leader(), &all, Some(3)).await.unwrap();
+    assert_eq!(done["unchanged"], json!(true), "{done}");
+}
+
+/// Lowering onto a replica that lags leaves the voters as they are and the app writing: made
+/// the only voter, it would hold every write until it caught up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_app_is_not_lowered_onto_a_replica_that_lags() {
+    let f = start_with(Cluster::start_with(3, more_fuel).await).await;
+    let (on, _) = nodes_of(&f);
+    let (leader, lagging) = (on[0], on[1]);
+    let group = f.node(leader).hosted(&f.app).unwrap().id();
+    calimero_log::testing::cut_off(&f.node(lagging).config.data_dir, group);
+    f.node(leader)
+        .set_move_join_stall(Duration::from_millis(1500));
+    let e = moved(&f, leader, &[lagging], Some(1)).await.unwrap_err();
+    assert_eq!(e.code(), Some("UNAVAILABLE"), "{e}");
+    assert_eq!(voters(&f, leader), ids(&on));
+    let (id, ..) = f.put(150_000, 45).await;
+
+    calimero_log::testing::reconnect(&f.node(lagging).config.data_dir, group);
+    let _moved = moved_in_the_end(&f, &[lagging], Some(1)).await;
+    assert_eq!(placed(&f, lagging), (ids(&[lagging]), Some(1)));
+    assert!(holds_all(&f, lagging, &id));
+}
+
+/// The app moves from one node to another and back to none in between: what it holds goes along.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_app_on_one_replica_moves_to_another_node_with_its_files() {
+    let f = start_with(Cluster::start_with(3, more_fuel).await).await;
+    let (first, others) = on_one(&f).await;
+    let (id, ..) = f.put(150_000, 46).await;
+    let _moved = moved(&f, first, &others[..1], None).await.unwrap();
+    f.until("the node it moved to leads", || {
+        f.c.app_leader(&f.app) == Some(others[0])
+    })
+    .await;
+    f.until("the node it left drops it", || {
+        f.node(first).hosted(&f.app).is_none()
+    })
+    .await;
+    assert!(f.mark(others[0], &id).is_some());
+    assert!(holds_all(&f, others[0], &id));
+    let (later, ..) = f.put(150_000, 47).await;
+    assert!(holds_all(&f, others[0], &later));
+    assert_eq!(placed(&f, others[0]), (ids(&others[..1]), Some(1)));
+}
+
+/// The node that runs a move stops at `step` and starts again; the move, sent again, ends on
+/// `target` with every file the app acknowledged.
+async fn a_move_goes_on_after_a_restart(step: &'static str, raise: bool) {
+    let mut f = start_with(Cluster::start_with(3, more_fuel).await).await;
+    let (runs, target, count) = if raise {
+        let (first, others) = on_one(&f).await;
+        (first, vec![first, others[0], others[1]], 3)
+    } else {
+        let (on, _) = nodes_of(&f);
+        (on[0], vec![on[1]], 1)
+    };
+    let (id, ..) = f.put(150_000, 48).await;
+    f.node(runs).stop_move_at(Some(step), false);
+    {
+        let cut = moved(&f, runs, &target, Some(count));
+        tokio::select! {
+            ended = cut => panic!("the move ended: {ended:?}"),
+            () = until_held(&f, runs, step) => {}
+        }
+    }
+    assert!(moving(&f, runs).await, "at {step}");
+    // The task that runs the move ends with its node: nothing after the step is done.
+    f.node(runs).stop_move_at(Some(step), true);
+    f.c.restart(runs, more_fuel).await;
+    let _moved = moved_in_the_end(&f, &target, Some(count)).await;
+    let on = target[0];
+    assert_eq!(placed(&f, on), (ids(&target), Some(count as u32)));
+    assert_eq!(voters(&f, on), ids(&target));
+    assert!(!moving(&f, on).await);
+    for i in &target {
+        assert!(holds_all(&f, *i, &id), "node {i}");
+    }
+    let (later, ..) = f.put(150_000, 49).await;
+    assert!(holds_all(&f, on, &later));
+}
+
+macro_rules! restarted_at {
+    ($($name:ident: $step:literal, $raise:literal;)*) => {$(
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn $name() {
+            a_move_goes_on_after_a_restart($step, $raise).await;
+        }
+    )*};
+}
+
+restarted_at! {
+    a_lowering_goes_on_after_a_restart_as_it_joins: "joining", false;
+    a_lowering_goes_on_after_a_restart_before_its_voters_change: "voting", false;
+    a_lowering_goes_on_after_a_restart_once_its_voters_changed: "voted", false;
+    a_raise_goes_on_after_a_restart_as_it_joins: "joining", true;
+    a_raise_goes_on_after_a_restart_before_its_voters_change: "voting", true;
+    a_raise_goes_on_after_a_restart_once_its_voters_changed: "voted", true;
+}
+
+/// A record that leaves out the voter that leads the group, as a move could write it below the
+/// cluster version that names moves, deletes nothing there: it may be the only copy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_keeps_the_group_it_leads_whatever_the_record_says() {
+    let f = start_with(Cluster::start_with(3, more_fuel).await).await;
+    let (first, others) = on_one(&f).await;
+    let (id, ..) = f.put(150_000, 50).await;
+    let node = f.node(first);
+    let elsewhere = others[0] as u64 + 1;
+    let statement = Statement::new(
+        &f.app,
+        "__set_replicas",
+        &json!({ "replicas": [elsewhere] }),
+    );
+    let cluster = node.sys(|s| s.fleet.operator_key.as_ref().unwrap().cluster.clone());
+    let signature = hex::encode(common::operator_sign(&statement.operator_message(&cluster)));
+    let write = |replicas: Vec<u64>, step: MoveStep| {
+        let proof = json!(OperatorProof {
+            statement: statement.clone(),
+            signature: signature.clone(),
+        });
+        let cmd = SystemCmd::SetReplicas {
+            app_id: f.app.clone(),
+            replicas,
+            count: None,
+            step: Some(step),
+            proof,
+        };
+        async move { node.sys_write(&cmd).await.unwrap() }
+    };
+    let _began = write(vec![first as u64 + 1, elsewhere], MoveStep::Begin).await;
+    let _ended = write(vec![elsewhere], MoveStep::Finish).await;
+    assert_eq!(placed(&f, first).0, ids(&others[..1]));
+    for _ in 0..30 {
+        assert!(f.mark(first, &id).is_some(), "the only copy is gone");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }

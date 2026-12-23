@@ -5879,7 +5879,7 @@ impl Node {
     }
 
     /// Hand `to` (nodes about to become replicas of `app`) the bytes the app
-    /// needs that live outside its log: its bundle and every blob its state
+    /// needs that live outside its log: its bundles and every blob its state
     /// marks. They would otherwise be fetched from a peer on first use, and a
     /// cluster grown from one node holds them only on that node: once it is
     /// gone, nobody could run the app. `held` names what `to` already hold; answers
@@ -5893,12 +5893,16 @@ impl Node {
         held: &HashSet<String>,
     ) -> Result<HashSet<String>, ApiError> {
         let mut now = held.clone();
-        let bundle = g
-            .read_local(|m, _| m.state.bundle.clone())
-            .unwrap_or_else(|| app.bundle.clone());
-        if now.insert(bundle.clone()) {
-            let wasm = self.bundle_wasm(&bundle).await?;
-            self.hand_to(&bundle, wasm, to).await?;
+        let (bundle, compute) = g.read_local(|m, _| {
+            let compute = m.state.component.head.compute_bundle.clone();
+            (m.state.bundle.clone(), compute)
+        });
+        let bundle = bundle.unwrap_or_else(|| app.bundle.clone());
+        for bundle in [Some(bundle), compute].into_iter().flatten() {
+            if now.insert(bundle.clone()) {
+                let wasm = self.bundle_wasm(&bundle).await?;
+                self.hand_to(&bundle, wasm, to).await?;
+            }
         }
         // One segment in memory at a time: an app may hold many large ones.
         let segments: Vec<String> = g.read_local(|m, _| {

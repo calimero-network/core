@@ -581,8 +581,9 @@ REPLICA_COUNT = "1.0.4"  # the cluster version that brings `Feature::AppReplicaC
 
 
 def _placed(w, app):
-    """How many nodes `app` is on, and how many the operator wants it on."""
+    """How many nodes `app` is on, and how many the operator wants it on; no move of it is under way."""
     row = next(a for a in ops(w, "GET", "ops/placement")["apps"] if a["app"] == app)
+    check("moving" not in row, f"a move of {app} never ended: {row}")
     return len(row["replicas"]), row.get("replicaCount")
 
 
@@ -594,7 +595,7 @@ class ReplicaCounts(DeepCase):
     seeds = ("an organization whose apps the operator wants on one replica (`replicasPerApp`), an app of it with "
              "data, and an app of an organization with no such setting")
     verifies = ("the first is on one node and says so, the second on three and says nothing; a move of the first "
-                "naming three nodes is refused, one that names its new count too raises it with its data")
+                "naming three nodes is refused, one that names its new count too raises it with its data, and one more lowers it again")
 
     def populate(self, w):
         ona = person(w, "ona")
@@ -623,9 +624,11 @@ class ReplicaCounts(DeepCase):
             path = f"ops/apps/{s['one']}/replicas"
             refused("WRONG_REPLICA_COUNT", lambda: signed_ops(w, "POST", path, {"replicas": three}),
                     "three nodes for an app kept on one")
-            w.fleet.operate("move", s["one"], "--replicas", ",".join(map(str, three)), "--count", "3")
-            s["count"] = 3
-        self.check(w, s)
+            for count in (3, 1):
+                w.fleet.operate("move", s["one"], "--replicas", ",".join(map(str, three[-count:])), "--count",
+                                str(count))
+                s["count"] = count
+                self.check(w, s)
 
 
 INVITE_DAYS = 30

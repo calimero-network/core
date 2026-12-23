@@ -896,3 +896,51 @@ async fn a_cluster_founded_again_keeps_invites_and_ends_a_reused_session() {
         .expect_err("the reused token's session ended");
     assert!(ended.to_string().starts_with("401"), "{ended}");
 }
+
+/// An app the operator keeps on one replica is restored onto one, and a restore takes the
+/// place of a raise cut short: the app is on one node again, with no move under way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_kept_on_one_replica_is_restored_onto_one() {
+    let c = Cluster::start_dense(3).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let first = deploy(&alice, "first").await;
+    let org = alice.apps().get(&first).await.map(wire).unwrap()["org"].clone();
+    let _ok = ops_at(&c, 0)
+        .await
+        .ops()
+        .quotas_set(
+            typed(json!({ "org": org, "replicasPerApp": 1 })),
+            Some(&harness::operator_sign),
+        )
+        .await
+        .unwrap();
+    let kv = deploy(&alice, "kept on one").await;
+    let _i = set(&alice, &kv, "a", "1").await;
+    let (at, name) = back_up(&c, &kv).await;
+    let _i = set(&alice, &kv, "a", "changed").await;
+    let node = &c.nodes[at].as_ref().unwrap().node;
+    let record = || node.sys(|s| s.apps.records[&kv].clone());
+
+    node.stop_move_at(Some("joining"), true);
+    let cut = ops_at(&c, at)
+        .await
+        .ops()
+        .set_replicas(&kv, vec![1, 2, 3], Some(3), Some(&harness::operator_sign))
+        .await;
+    assert!(cut.is_err());
+    assert_eq!(
+        (record().replicas.len(), record().moving.is_some()),
+        (3, true)
+    );
+
+    let out = restore(&c, at, &kv, json!({ "backup": name }))
+        .await
+        .unwrap();
+    assert_eq!(out["status"]["voters"], json!([at + 1]), "{out}");
+    let now = record();
+    assert_eq!(now.replicas, [at as u64 + 1]);
+    assert_eq!((now.replica_count, now.moving), (Some(1), None));
+    let index = set(&alice, &kv, "b", "2").await;
+    let restored = on_replica(&c, at, &alice, &kv, "a", index).await;
+    assert_eq!(restored, json!("1"));
+}
