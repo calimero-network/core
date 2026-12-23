@@ -129,6 +129,39 @@ pub fn release_build(dir: &Path, group: GroupId) {
     }
 }
 
+/// Cut the write-ahead log of the closed store at `dir` back to what its syncs covered, as a
+/// machine that loses power does: a write that returned but was not synced is gone.
+pub fn lose_unsynced_log(dir: &Path) -> std::io::Result<()> {
+    let Some((newest, _)) = newest_wal(dir) else {
+        return Ok(());
+    };
+    let synced = crate::store::SYNCED_TO
+        .lock()
+        .ok()
+        .and_then(|s| s.iter().find(|(d, _, _)| d == dir).cloned());
+    // Files before the newest were synced as RocksDB left them.
+    let bytes = match synced {
+        Some((_, file, bytes)) if file == newest => bytes,
+        _ => 0,
+    };
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(newest)?
+        .set_len(bytes)
+}
+
+/// The newest file of the store's write-ahead log at `dir`, and its length.
+pub(crate) fn newest_wal(dir: &Path) -> Option<(std::path::PathBuf, u64)> {
+    let files = std::fs::read_dir(crate::store::store_path(dir)).ok()?;
+    let newest = files
+        .flatten()
+        .map(|f| f.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "log"))
+        .max()?;
+    let bytes = newest.metadata().ok()?.len();
+    Some((newest, bytes))
+}
+
 /// Make every synced write of `group` on the node at `dir` (a log append, a
 /// vote, a purge) take `delay` longer, as a slow or contended disk's fsync
 /// would, until [`heal_synced_writes`]. The write blocks the thread it runs on

@@ -664,6 +664,112 @@ async fn a_group_being_removed_does_not_start_again_until_its_data_is_gone() {
     assert_eq!(again.read_local(|m, applied| (m.0, applied)), (0, 0));
 }
 
+/// A node that stops while an append waits for its sync keeps the store open until the disk
+/// has answered, and finds the entry when it starts again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_store_stays_open_while_an_append_waits_for_its_sync() {
+    const GROUP: GroupId = 6;
+    let dir = tempfile::tempdir().unwrap();
+    let (net, engine, group) = one_node(dir.path(), GROUP).await;
+    let last = group.status().last_log;
+    testing::slow_synced_writes(dir.path(), GROUP, HOLD);
+    let write = tokio::spawn(async move {
+        group
+            .propose(
+                |_m, _applied| Proposal::Append(b"held".to_vec()),
+                calimero_log::testing::soon(),
+            )
+            .await
+    });
+    let at = Instant::now();
+    while testing::synced_write_waiting(dir.path(), GROUP).is_none() {
+        assert!(at.elapsed() < HOLD, "the append's sync never waited");
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+
+    let store = engine.store_watch();
+    net.engines.write().unwrap().clear();
+    engine.shutdown().await;
+    drop(engine);
+    let _unanswered = write.await.unwrap().unwrap_err();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(store.is_open(), "the store closed under a waiting append");
+
+    testing::heal_synced_writes(dir.path(), GROUP);
+    let at = Instant::now();
+    while store.is_open() {
+        assert!(at.elapsed() < HOLD, "the store never closed");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let engine = Engine::open(1, dir.path(), &KEY, Arc::new(Wire(net)), Config::default()).unwrap();
+    let group = engine.start_group(GROUP, OnDisk::default()).await.unwrap();
+    let at = Instant::now();
+    while group.status().last_log <= last {
+        assert!(at.elapsed() < HOLD, "the entry is gone");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// A follower whose disk takes [`SYNC_DELAY`] a sync keeps up in all its groups at once:
+/// their appends share its syncs, where a sync each took them in turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_follower_on_a_slow_disk_catches_up_in_every_group_at_once() {
+    const GROUPS: u32 = 8;
+    let net = Arc::new(Net::default());
+    let mut dirs = Vec::new();
+    let mut groups = vec![Groups::new(); GROUPS as usize];
+    for id in 1..=3 {
+        let dir = tempfile::tempdir().unwrap();
+        let wire = Arc::new(Wire(Arc::clone(&net)));
+        let engine = Engine::open(id, dir.path(), &KEY, wire, Config::default()).unwrap();
+        for (g, nodes) in (1..).zip(&mut groups) {
+            let group = engine.start_group(g, Kv::default()).await.unwrap();
+            let _new = nodes.insert(id, group);
+        }
+        let _prev = net.engines.write().unwrap().insert(id, engine);
+        dirs.push(dir);
+    }
+    let voters: BTreeMap<NodeId, String> = (1..=3).map(|i| (i, format!("node-{i}"))).collect();
+    for group in &groups {
+        group[&1].initialize(voters.clone()).await.unwrap();
+        let warm = put(group, "warm").await;
+        assert_ne!(leader(group).await, 3, "the slow node only follows");
+        assert!(group[&3].wait_applied(warm, HOLD).await);
+    }
+
+    for (g, _) in (1..).zip(&groups) {
+        testing::slow_synced_writes(dirs[2].path(), g, SYNC_DELAY);
+    }
+    let from = Instant::now();
+    let mut last = Vec::new();
+    for group in &groups {
+        for n in 0..20 {
+            let index = put(group, &format!("k{n}")).await;
+            if n == 19 {
+                last.push(index);
+            }
+        }
+    }
+    // What a leader counts as synced on the follower; it applies an entry before that.
+    for (group, last) in groups.iter().zip(last) {
+        let lead = &group[&leader(group).await];
+        let synced = || {
+            let by_node = lead.metrics().replication?;
+            by_node.get(&3)?.as_ref().map(|id| id.index)
+        };
+        while synced() < Some(last) {
+            assert!(from.elapsed() < SYNC_DELAY * GROUPS * 8, "{:?}", synced());
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+    let took = from.elapsed();
+    eprintln!("caught up in {took:?}");
+    assert!(
+        took < SYNC_DELAY * GROUPS * 3 / 2,
+        "{took:?}: a sync for each group's append"
+    );
+}
+
 /// An append returns once its entries are written and readable, before they are synced:
 /// a leader replicates them while its own fsync runs. The node counts them as its own (a
 /// follower's answer, the leader's share of the commit) only once they are synced. With
