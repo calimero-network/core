@@ -11,36 +11,8 @@ on:
     branches: ["test/bench-install-wait"]
 
 jobs:
-  build:
-    name: Build this branch's merod
-    runs-on: ubuntu-24.04
-    timeout-minutes: 150
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup-rust-ci
-        with:
-          shared-key: bench
-          save-if: false
-          rust-cache: false
-          targets: wasm32-wasip2
-      - run: |
-          set -euo pipefail
-          mkdir "$RUNNER_TEMP/bin"
-          CARGO_PROFILE_RELEASE_STRIP=none cargo build --release -p merod -p meroctl
-          cp target/release/meroctl "$RUNNER_TEMP/bin/"
-          cp target/release/merod "$RUNNER_TEMP/bin/merod-head"
-          sha256sum "$RUNNER_TEMP"/bin/*
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: merod-bench-bin-head
-          path: ${{ runner.temp }}/bin/
-          retention-days: 7
-
   receivers:
     name: slow and killed receivers, rc.47 and this branch
-    needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -51,6 +23,8 @@ jobs:
         with:
           name: merod-bench-bin-head
           path: ${{ runner.temp }}/bin
+          run-id: 51288584908
+          github-token: ${{ github.token }}
       - run: |
           set -euo pipefail
           chmod +x "$RUNNER_TEMP"/bin/*
@@ -65,14 +39,14 @@ jobs:
 
   measure:
     name: merod ${{ matrix.kind }}, machine ${{ matrix.machine }}
-    needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix:
-        machine: [1, 2, 3]
-        kind: [base, head]
+        include:
+          - { machine: 3, kind: base }
+          - { machine: 2, kind: head }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -94,6 +68,8 @@ jobs:
         with:
           name: merod-bench-bin-head
           path: ${{ runner.temp }}/bin
+          run-id: 51288584908
+          github-token: ${{ github.token }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: merod-bench-bin-base
@@ -119,13 +95,6 @@ jobs:
           case "${{ matrix.kind }}" in
             base) side=base ;;
           esac
-          sudo apt-get install -yq bpftrace > /dev/null
-          # Every open of a snapshot file that is not there; the probe shows that the trace sees one.
-          sudo BPFTRACE_STRLEN=200 bpftrace -B line -e 'tracepoint:syscalls:sys_enter_openat { @f[tid] = args->filename; }
-            tracepoint:syscalls:sys_exit_openat /@f[tid]/ { if (args->ret == -2) { time("%H:%M:%S "); printf("missing pid %d %s\n", pid, str(@f[tid])); } delete(@f[tid]); }' \
-            2>&1 | grep --line-buffered -E '\.snap$|rror' | tee "$out/missing.txt" &
-          for _ in $(seq 60); do cat /tmp/probe.snap 2> /dev/null || true; sleep 1; ! grep -q probe.snap "$out/missing.txt" || break; done
-          grep -q probe.snap "$out/missing.txt"
           python3 .github/merod-bench/watch.py "merod-$side" | tee "$out/watch.txt" &
           trap 'sudo pkill -P $$ || true' EXIT
           log=(--env "RUST_LOG=info,openraft=warn,openraft::replication::snapshot_transmitter=info")

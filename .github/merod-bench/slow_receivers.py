@@ -27,7 +27,7 @@ import upgrade_snapshots as us  # noqa: E402
 from rollout import wait  # noqa: E402
 
 LOG = "info,openraft=warn,openraft::replication::snapshot_transmitter=info,openraft::core::sm::worker=info"
-KEYS = 4000  # of 12 KiB each
+KEYS = 10000  # of 12 KiB each
 SLOW = 60  # s, past the 30 s after which the leader's request ends
 
 
