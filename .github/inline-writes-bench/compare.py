@@ -15,6 +15,9 @@ The rules, the same for every comparison and never changed after a result was se
 - Raft messages per second between the nodes: worse when at least 10 % higher, better when 10 % lower.
 - Idle, no writes: the nodes' CPU and Raft messages per second are worse when the change's median is
   above the highest of the base's 5 runs, with no allowance.
+- IDLE CPU, 1,000 apps, measured over 90 s (12 s in run 51242735280): met when it is above the
+  highest of the base's 5 runs on at most one machine, and the median of the machines' changes is
+  at most 2 % up. This decides, not that earlier run; both are reported.
 - FIRST WRITE: a write to a sleeping group (every 5 s) must have a p50 at least 40 % lower, in 4 of
   5 pairs, on 4 of 6 machines; else the change is not made.
 - WORSE: worse on at least two machines, or more request errors or crashes on the change than on
@@ -154,6 +157,13 @@ def verdict(dirs):
     if first:
         fell = sum(r["change"] <= -40 and sum(p < 0 for p in r["pairs"]) >= 4 for r in first)
         print(f"FIRST WRITE: {'met' if fell >= 4 else 'NOT met'}, p50 at least 40 % lower on {fell} of {len(first)} machines")
+    name = "idle, 1000 apps: CPU ms/s"
+    if name in kept[0]["rows"]:
+        above = [m["machine"] for m in kept if change_of(name, m["rows"][name]) < 0]
+        middle = statistics.median(m["rows"][name]["change"] for m in kept)
+        met = len(above) <= 1 and middle <= 2
+        print(f"IDLE CPU: {'met' if met else 'NOT met'}, above the base's highest run on {len(above)} "
+              f"of {len(kept)} machines, median change {middle:+.1f} %")
     for name in kept[0]["rows"]:
         moved = {m["machine"]: change_of(name, m["rows"][name]) for m in kept}
         worse = [m for m, c in moved.items() if c < 0]

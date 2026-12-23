@@ -362,7 +362,7 @@ pub async fn trickle(
     }
     tokio::time::sleep(Duration::from_secs(6)).await;
     let from = rig.mark().await;
-    tokio::time::sleep(Duration::from_secs(12)).await;
+    tokio::time::sleep(Duration::from_secs(if many { 90 } else { 12 })).await;
     let to = rig.mark().await;
     let idle = (to.cpu_ms - from.cpu_ms) / (to.at - from.at).as_secs_f64();
     let sent = to.counts["raftMessages"] - from.counts["raftMessages"];

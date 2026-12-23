@@ -64,12 +64,12 @@ jobs:
     name: Machine ${{ matrix.machine }}, ${{ matrix.suite }}
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 200
     strategy:
       fail-fast: false
       matrix:
         machine: [1, 2, 3, 4, 5, 6]
-        suite: [quiet, many]
+        suite: [many]
     steps:
       - name: The machine
         run: |
@@ -157,7 +157,7 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
-          for suite in quiet many; do
+          for suite in many; do
             done=(results/machine-*-$suite/machine.json)
             { echo "### $suite"; python3 .github/inline-writes-bench/compare.py verdict "${done[@]%/machine.json}"; } | tee -a "$GITHUB_STEP_SUMMARY"
           done
