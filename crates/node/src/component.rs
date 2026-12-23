@@ -745,6 +745,7 @@ thread_local! {
     /// the log ([`calimero_log::Group::propose_pipelined`]) takes it instead of decoding the
     /// bytes it was encoded to. The build and that apply run on one thread with no await
     /// between them; anything else finds the slot empty or holding other bytes.
+    /// ([Write path](https://calimero-network.github.io/core/protocol/write-path/))
     static BUILT: std::cell::RefCell<Option<(Vec<u8>, ComponentCmd)>> =
         const { std::cell::RefCell::new(None) };
 }
