@@ -81,6 +81,23 @@ fn health(port: u16) -> Option<String> {
 
 /// Stop a node the way a terminal does (SIGINT), and wait for it.
 fn interrupt(mut child: Child) {
+    let of = |f: &str| std::fs::read(format!("/proc/{}/{f}", child.id())).unwrap_or_default();
+    let env = String::from_utf8_lossy(&of("environ")).replace('\0', "\n");
+    let set: Vec<&str> = env
+        .lines()
+        .filter(|l| l.starts_with("RUST_MIN_STACK"))
+        .collect();
+    let maps = String::from_utf8_lossy(&of("smaps")).into_owned();
+    let stacks = |kb: u32| {
+        maps.lines()
+            .filter(|l| l.starts_with("Size:") && l.contains(&format!(" {kb} kB")))
+            .count()
+    };
+    println!(
+        "CHILD env {set:?} maps of 8192 kB {} of 2048 kB {}",
+        stacks(8192),
+        stacks(2048)
+    );
     let _ = Command::new("kill")
         .args(["-INT", &child.id().to_string()])
         .status()

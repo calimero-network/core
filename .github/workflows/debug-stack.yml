@@ -1,0 +1,58 @@
+# The consent page's upgrade tests with and without .cargo/config.toml. Never merged.
+name: debug stack
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches: ["test/bench-debug-stack"]
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_TARGET_DIR: ${{ github.workspace }}/target
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+jobs:
+  measure:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: with }
+          - { name: without }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Take the file out
+        if: matrix.name == 'without'
+        run: rm .cargo/config.toml
+      - uses: ./.github/actions/setup-rust-ci
+        with:
+          shared-key: ci-checks
+          save-if: false
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-nextest@0.9.146
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            target/tmp
+            target/app-components
+            target/tests/trybuild
+          key: test-apps-v4-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'crates/sdk/**', 'crates/sdk-macros/**', 'crates/app-wit/**', 'crates/app-build/**', 'crates/*/tests/guests/**', 'sdks/plugins/**', 'apps/**') }}
+          restore-keys: test-apps-v4-
+      - name: Through nextest
+        if: ${{ !cancelled() }}
+        run: cargo nextest run --workspace --no-fail-fast -E 'test(an_upgrades_page_names_the_apps_it_creates) + test(a_units_page_names_the_apps_its_upgrade_creates)'
+      - name: Through cargo test
+        if: ${{ !cancelled() }}
+        run: cargo test --workspace --test it -- an_upgrades_page_names_the_apps_it_creates a_units_page_names_the_apps_its_upgrade_creates
+      - name: A merod a test starts
+        if: ${{ !cancelled() }}
+        run: cargo nextest run --workspace --no-capture -E 'package(merod) & binary(cli)'
