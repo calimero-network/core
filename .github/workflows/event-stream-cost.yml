@@ -1,0 +1,53 @@
+# What open event streams cost a node, before the change and after, on one runner each. Never merged.
+name: event stream cost
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches: ["test/bench-event-stream-cost"]
+
+jobs:
+  measure:
+    name: machine ${{ matrix.machine }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2]
+    env:
+      CARGO_PROFILE_BENCH_LTO: "false"
+      CARGO_PROFILE_BENCH_CODEGEN_UNITS: "16"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/setup-rust-ci
+        with:
+          shared-key: bench
+          save-if: false
+          rust-cache: false
+          targets: wasm32-wasip2
+      - name: Build both
+        run: |
+          set -euo pipefail
+          build() {
+            cargo bench -p calimero-node --bench live_views --features testing --no-run --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.json"
+            cp "$(jq -r 'select(.executable and .target.name == "live_views") | .executable' "$RUNNER_TEMP/build.json")" "$RUNNER_TEMP/$1"
+          }
+          build after
+          git checkout 7aa457392d -- crates/node/src
+          build before
+      - name: Measure, turn about
+        working-directory: crates/node
+        run: |
+          set -euo pipefail
+          ulimit -n 65536
+          for round in 1 2 3; do
+            for build in before after; do
+              "$RUNNER_TEMP/$build" --rows events --secs 10 --label "$build $round" | grep EVENTS
+            done
+          done

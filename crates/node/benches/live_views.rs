@@ -64,6 +64,10 @@ use harness::{kv_wasm, signed_up, typed, Cluster};
 /// Watches one stream holds at most (`watch::MAX_WATCHES_PER_STREAM`).
 const PER_STREAM: usize = calimero_node::watch::MAX_WATCHES_PER_STREAM;
 
+/// Open event streams per row, up to the most one app has on a node, and who holds them.
+const STREAMS: [usize; 4] = [0, 64, 256, 1_024];
+const READERS: usize = 17;
+
 fn pct(sorted: &[Duration], p: f64) -> f64 {
     if sorted.is_empty() {
         return 0.0;
@@ -954,6 +958,160 @@ async fn signed_in(
     Arc::new(client)
 }
 
+struct Told {
+    streams: usize,
+    writes: usize,
+    p50_ms: f64,
+    p99_ms: f64,
+    received: u64,
+    expected: u64,
+    cpu_ms_per_write: f64,
+    rss_mib: f64,
+}
+
+/// `per_client` event streams open on each of `clients`; `rate` calls of `method` a second for
+/// `secs`. What each call costs the process, and call sent -> event read on every stream.
+#[allow(clippy::too_many_arguments, reason = "a bench row's knobs")]
+async fn event_streams(
+    clients: &[Arc<Client>],
+    writer: &Arc<Client>,
+    app: &str,
+    streams: usize,
+    method: &'static str,
+    rate: f64,
+    secs: Duration,
+) -> Told {
+    let per_client = streams.div_ceil(clients.len().max(1)).max(1);
+    let from = tell(writer, app, "tell", "open").await + 1;
+    let sent: Arc<Mutex<HashMap<String, Instant>>> = Arc::default();
+    let (tx, mut rx) = mpsc::unbounded_channel::<Vec<Duration>>();
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let mut open = Vec::new();
+    for i in 0..streams {
+        let mut frames = Box::pin(
+            clients[i / per_client]
+                .events(app, from)
+                .await
+                .expect("opens"),
+        );
+        let (sent, tx, mut stopped) = (Arc::clone(&sent), tx.clone(), stopped.clone());
+        open.push(tokio::spawn(async move {
+            let mut lat = Vec::new();
+            loop {
+                tokio::select! {
+                    _ = stopped.changed() => break,
+                    frame = frames.next() => {
+                        let Some((_, _, data)) = frame else { break };
+                        let at = data["text"].as_str().and_then(|t| sent.lock().unwrap().get(t).copied());
+                        lat.extend(at.map(|at| at.elapsed()));
+                    }
+                }
+            }
+            let _ = tx.send(lat);
+        }));
+    }
+    drop(tx);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let rss = rss_mib();
+    let cpu0 = cpu_secs();
+    let start = Instant::now();
+    let mut ticks = tokio::time::interval(Duration::from_secs_f64(1.0 / rate));
+    let mut writes = Vec::new();
+    while start.elapsed() < secs {
+        let _at = ticks.tick().await;
+        let text = format!("{method}-{streams}-{}", writes.len());
+        let _ = sent.lock().unwrap().insert(text.clone(), Instant::now());
+        let (writer, app) = (Arc::clone(writer), app.to_owned());
+        writes.push(tokio::spawn(async move {
+            let _ = tell(&writer, &app, method, &text).await;
+        }));
+    }
+    let writes_n = writes.len();
+    for w in writes {
+        w.await.expect("the write lands");
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let cpu = cpu_secs() - cpu0;
+    let _ = stop.send(true);
+    let mut lat = Vec::new();
+    while let Some(l) = rx.recv().await {
+        lat.extend(l);
+    }
+    for t in open {
+        let _ = t.await;
+    }
+    let received = lat.len() as u64;
+    let (p50_ms, p99_ms) = p50_p99(lat);
+    Told {
+        streams,
+        writes: writes_n,
+        p50_ms,
+        p99_ms,
+        received,
+        expected: if method == "tell" {
+            (writes_n * streams) as u64
+        } else {
+            0
+        },
+        cpu_ms_per_write: cpu * 1e3 / writes_n as f64,
+        rss_mib: rss,
+    }
+}
+
+/// `tell` emits one event to everyone; `fillQuiet` writes one row and emits none.
+async fn tell(writer: &Client, app: &str, method: &str, text: &str) -> u64 {
+    let args = if method == "tell" {
+        json!({ "to": "all", "text": text })
+    } else {
+        json!({ "n": 1, "size": 16 })
+    };
+    let done = writer
+        .apps()
+        .call(app, method, Some(args), None, None, None);
+    done.await.expect("the write lands").index
+}
+
+/// Every count of open streams, with writes that emit an event and writes that emit none.
+async fn event_stream_rows(secs: Duration, label: &str) {
+    let c = Cluster::start_with(3, |cfg| {
+        cfg.raft = calimero_log::Config::default();
+        cfg.sign_ups_per_minute = 100_000;
+    })
+    .await;
+    let (owner, mut pk) = signed_up(&c, 0, "bench").await;
+    let bundle = owner
+        .packages()
+        .bundle_put(kv_wasm())
+        .await
+        .expect("uploads")
+        .hash;
+    let app = json!({ "name": "told", "bundle": &bundle, "grants": [{ "kind": "anyone" }] });
+    let app = owner
+        .apps()
+        .create(typed(app))
+        .await
+        .expect("the app")
+        .app_id;
+    let leader = c.app_leader(&app).expect("a leader");
+    let on = (leader + 1) % 3;
+    let writer = signed_in(&c, &mut pk, leader).await;
+    let mut readers = Vec::new();
+    for i in 0..READERS {
+        let (reader, _pk) = signed_up(&c, on, &format!("reader{i}")).await;
+        readers.push(Arc::new(reader));
+    }
+    println!("EVENTS | build | writes | streams | events p50 | p99 | received | CPU per write | memory |");
+    for (method, rate) in [("tell", 20.0), ("fillQuiet", 50.0)] {
+        for streams in STREAMS {
+            let t = event_streams(&readers, &writer, &app, streams, method, rate, secs).await;
+            println!(
+                "EVENTS | {label} | {} {method} | {} | {:.1} ms | {:.1} ms | {} of {} | {:.2} ms | {:.0} MiB |",
+                t.writes, t.streams, t.p50_ms, t.p99_ms, t.received, t.expected, t.cpu_ms_per_write, t.rss_mib
+            );
+        }
+    }
+}
+
 #[tokio::main(flavor = "multi_thread")]
 async fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -977,6 +1135,9 @@ async fn main() {
     let want = |row: &str| only.as_ref().is_none_or(|o| o.split(',').any(|r| r == row));
     let short = secs.mul_f64(0.5);
 
+    if only.as_deref() == Some("events") {
+        return event_stream_rows(secs, &label).await;
+    }
     println!("## view run in the engine (median µs)");
     let costs = if want("view") || want("stages") {
         view_costs()
