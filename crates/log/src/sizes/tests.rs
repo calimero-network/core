@@ -808,6 +808,73 @@ async fn a_size_that_falls_below_zero_is_counted_again() {
     assert_log_counted(&engine.db);
 }
 
+/// Holds the counts of the group's rows; a test that fails lets go too, or its runtime never ends.
+struct HeldCount<'a>(&'a Path);
+
+impl<'a> HeldCount<'a> {
+    fn at(dir: &'a Path) -> Self {
+        crate::testing::hold_build(dir, GROUP, crate::testing::BuildPoint::Count);
+        Self(dir)
+    }
+}
+
+impl Drop for HeldCount<'_> {
+    fn drop(&mut self) {
+        crate::testing::release_build(self.0, GROUP);
+    }
+}
+
+/// A count can take hours, and starts over with the node: the log is cut meanwhile. The
+/// snapshot and that cut settle both sizes, so the budget holds from there on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_group_whose_count_never_ends_still_cuts_its_log() {
+    let dir = tempfile::tempdir().unwrap();
+    older_store(dir.path()).await;
+    let held = HeldCount::at(dir.path());
+    let (engine, group) = engine(dir.path()).await;
+    assert_eq!(engine.log_bytes(GROUP).unwrap(), None);
+    for i in 0..1100 {
+        propose(&group, &format!("a={i}")).await;
+    }
+    let entries = || engine.db.summary().unwrap().groups[&GROUP].log_entries;
+    until("the log is cut", || entries() < 300).await;
+    until("both sizes are known", || both_known(&engine)).await;
+    drop(held);
+    engine.shutdown().await;
+}
+
+/// A follower snapshots when its log's size asks for it, and by its entries while that is
+/// being counted: no log grows without a bound.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_follower_snapshots_by_its_entries_only_while_a_size_is_counted() {
+    for counting in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        older_store(dir.path()).await;
+        let held = counting.then(|| HeldCount::at(dir.path()));
+        let (engine, group) = engine(dir.path()).await;
+        if !counting {
+            until("the sizes are counted", || both_known(&engine)).await;
+        }
+        propose(&group, "b=two").await;
+        let snapshot = || group.metrics().snapshot;
+        assert_eq!(snapshot(), None);
+        group
+            .state
+            .flags
+            .led_elsewhere
+            .store(true, Ordering::Release);
+        crate::RpcTarget::snapshot_if_due(&*group, 1, u64::MAX).await;
+        if counting {
+            until("the snapshot", || snapshot().is_some()).await;
+        } else {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert_eq!(snapshot(), None);
+        }
+        drop(held);
+        engine.shutdown().await;
+    }
+}
+
 /// A group removed as a count of its log is about to write: no row of it is left.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_group_removed_during_a_count_leaves_nothing() {
