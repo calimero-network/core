@@ -699,6 +699,16 @@ pub(crate) fn access_lease() -> Duration {
         .unwrap_or(Duration::ZERO)
 }
 
+/// Where an event stream starts ([`Node::event_place`]).
+pub(crate) struct EventPlace {
+    /// Its first entry.
+    pub from: u64,
+    /// The ring position it reads next.
+    pub next: u64,
+    /// Where the ring ends.
+    pub ring: tokio::sync::watch::Receiver<u64>,
+}
+
 /// Shared node state.
 pub struct Node {
     pub config: Config,
@@ -6785,6 +6795,39 @@ impl Node {
                 }),
             )
             .await
+    }
+
+    /// Where a stream of `app_id`'s events from entry `from` on starts in `g`'s ring. A `from`
+    /// past every entry (`Number.MAX_SAFE_INTEGER`, or an index of before an undo) is only the
+    /// events after what the group's leader confirms now, or none would ever reach it.
+    pub(crate) async fn event_place(
+        &self,
+        g: &Group<AppMachine>,
+        app_id: &str,
+        from: u64,
+    ) -> Result<EventPlace, ApiError> {
+        let (ring, applied) = g.read_local(|m, applied| (m.subscribe_events(), applied));
+        let all = |from| EventPlace {
+            from,
+            next: 0,
+            ring: ring.clone(),
+        };
+        if from <= applied + 1 {
+            return Ok(all(from));
+        }
+        let end = *ring.borrow();
+        let newest = self
+            .app_read_round(g, app_id)
+            .await
+            .ok_or_else(|| ApiError::unavailable("the app's leader did not answer"))?;
+        if from <= newest + 1 {
+            return Ok(all(from));
+        }
+        Ok(EventPlace {
+            from: newest + 1,
+            next: end,
+            ring,
+        })
     }
 
     /// What `key` of `caller` was spent on, read at the app's read index; none when this node

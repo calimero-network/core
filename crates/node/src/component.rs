@@ -5218,7 +5218,7 @@ mod tests {
     fn a_stream_reads_on_from_its_place_in_the_event_ring() {
         let mut r = Rig::new();
         let read = |r: &Rig, next: &mut u64| {
-            let unsent = r.machine.events_since(3, *next);
+            let unsent = r.machine.events_since(3, *next, u32::MAX);
             *next = unsent.next;
             let entries: Vec<u64> = unsent.events.iter().map(|e| e.index).collect();
             (unsent.missing, entries)
@@ -5244,15 +5244,15 @@ mod tests {
         assert_eq!(read(&r, &mut next), (true, vec![6, 7]), "without entry 5's");
         assert_eq!(read(&r, &mut next), (false, vec![]), "told once");
 
-        let _g = r.apply(8, &emitting(7, (None, 1), &[10], None));
+        let _g = r.apply(8, &emitting(7, (None, 1), &[10; 3], None));
         let state = r.engine.group_state(5);
         let mut tx = StateTx::new(&state);
-        let last = r.machine.state.events_next - 1;
-        tx.put(rows::event(last), b"not an event".to_vec());
+        let middle = r.machine.state.events_next - 2;
+        tx.put(rows::event(middle), b"not an event".to_vec());
         tx.commit_unsynced().unwrap();
         assert_eq!(
             read(&r, &mut next),
-            (true, vec![]),
+            (true, vec![8, 8]),
             "one does not read back"
         );
         assert_eq!(read(&r, &mut next), (false, vec![]));

@@ -38,7 +38,7 @@ use tracing::{info, warn};
 use crate::app::{AppMachine, Status};
 use crate::attest::{kms_report_data, report_data, AttestationDoc};
 use crate::error::ApiError;
-use crate::node::{CallRequest, Issuer, JobAttestError, Node, ViewRequest};
+use crate::node::{CallRequest, EventPlace, Issuer, JobAttestError, Node, ViewRequest};
 use crate::packages::Via;
 use crate::report::{self, Reader, MAX_REPORT_PAGE};
 use crate::system::{
@@ -2476,12 +2476,12 @@ pub(crate) async fn session_live(node: &Node, p: &Principal) -> bool {
         && !node.sys(revoked)
 }
 
-/// How many presence updates that arrived together one freshness round
+/// How many events, or presence updates that arrived together, one freshness round
 /// ([`Node::sys_caught_up`]) covers.
-pub const MAX_EVENT_BATCH: usize = 256;
+pub const MAX_EVENT_BATCH: u32 = 256;
 
 /// The app's events from `from`, then live, all read from the event ring: a stream keeps its
-/// place in it and reads on when the replica's state changes, by an entry or a snapshot.
+/// place in it and reads on when the ring grows, by an entry or a snapshot.
 /// A component's event carries its audience and goes to `subscriber` (`None`: anonymous) only
 /// if the system state says it still reaches the app and is in the audience, so a member removed
 /// from the org or the team stops receiving at once. That state is fresh for each
@@ -2489,7 +2489,7 @@ pub const MAX_EVENT_BATCH: usize = 256;
 /// here ([`Node::sys_caught_up`]), so it holds every system write committed before
 /// the event's entry was, a removal committed on other nodes included, though this
 /// replica's system log lags its app log (the two are different logs). One round
-/// covers all the stream reads at once. When this replica cannot catch up in
+/// covers what the stream reads at once (at most [`MAX_EVENT_BATCH`]). When this replica cannot catch up in
 /// `Config::read_wait`, the stream ends: the subscriber resumes from the last id it
 /// got, judged afresh. With `principal` (a stream opened here, not one a peer asks for:
 /// that peer judges its own), the same state judges the credential that opened it
@@ -2499,16 +2499,19 @@ pub const MAX_EVENT_BATCH: usize = 256;
 /// Regressions: `an_open_stream_gets_the_events_a_snapshot_brought`,
 /// `an_event_after_a_removal_never_reaches_the_removed_member_on_a_lagging_replica`,
 /// `a_revoked_key_or_session_stops_its_event_and_presence_streams`.
-fn local_events(
+async fn local_events(
     node: &Arc<Node>,
     app_id: &str,
     from: u64,
     subscriber: Option<String>,
     principal: Option<Principal>,
     peer_judged: bool,
-) -> Option<impl Stream<Item = Result<Event, Infallible>>> {
-    let g = node.hosted(app_id)?;
-    let batches = unsent_events(node, app_id, g.id(), from, g.subscribe_applied());
+) -> Result<Option<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
+    let Some(g) = node.hosted(app_id) else {
+        return Ok(None);
+    };
+    let place = node.event_place(&g, app_id, from).await?;
+    let batches = unsent_events(node, app_id, &g, place);
     let (node, app) = (Arc::clone(node), app_id.to_owned());
     let judged = batches.then(move |(missing, batch)| {
         let (node, app, subscriber) = (Arc::clone(&node), app.clone(), subscriber.clone());
@@ -2572,34 +2575,35 @@ fn local_events(
             });
             futures_util::stream::iter(reset.into_iter().chain(events).map(Ok))
         });
-    Some(stream)
+    Ok(Some(stream))
 }
 
-/// The events of `app_id` from entry `from` on as this replica's ring comes to hold them, each
-/// batch with whether some before it are gone. Ends when the app leaves `group` here.
+/// The events of `app_id` after `place` as this replica's ring comes to hold them, each batch
+/// with whether some before it are gone. Ends when the app leaves `group` here.
 fn unsent_events(
     node: &Arc<Node>,
     app_id: &str,
-    group: calimero_log::GroupId,
-    from: u64,
-    applied: tokio::sync::watch::Receiver<u64>,
+    group: &calimero_log::Group<AppMachine>,
+    place: EventPlace,
 ) -> impl Stream<Item = (bool, Vec<EventRecord>)> {
-    let (node, app) = (Arc::clone(node), app_id.to_owned());
-    futures_util::stream::unfold((applied, 0), move |(mut applied, mut next)| {
+    let (node, app, group) = (Arc::clone(node), app_id.to_owned(), group.id());
+    let EventPlace { from, next, ring } = place;
+    futures_util::stream::unfold((ring, next), move |(mut ring, mut next)| {
         let (node, app) = (Arc::clone(&node), app.clone());
         async move {
             loop {
-                // Before the read: what applies during it wakes the stream again.
-                applied.mark_unchanged();
+                if next >= *ring.borrow_and_update() {
+                    ring.changed().await.ok()?;
+                    continue;
+                }
                 let unsent = {
                     let g = node.hosted(&app).filter(|g| g.id() == group)?;
-                    g.read_local(|m, _| m.events_since(from, next))
+                    g.read_local(|m, _| m.events_since(from, next, MAX_EVENT_BATCH))
                 };
                 next = unsent.next;
                 if unsent.missing || !unsent.events.is_empty() {
-                    return Some(((unsent.missing, unsent.events), (applied, next)));
+                    return Some(((unsent.missing, unsent.events), (ring, next)));
                 }
-                applied.changed().await.ok()?;
             }
         }
     })
