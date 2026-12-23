@@ -849,7 +849,13 @@ impl Node {
                 .collect()
         });
         let _held = self
-            .hand_over_bytes(app, g, &others, &std::collections::HashSet::new())
+            .hand_over_bytes(
+                app,
+                g,
+                &others,
+                &std::collections::HashSet::new(),
+                Duration::ZERO,
+            )
             .await?;
         for (id, addr) in others {
             match g
