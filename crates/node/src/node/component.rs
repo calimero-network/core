@@ -129,7 +129,7 @@ pub const TIMER_POLL: Duration = Duration::from_millis(100);
 /// What caps a run attempted on an async worker.
 #[derive(Clone, Copy, Debug)]
 pub struct AttemptLimits {
-    /// About 1 ms of guest code.
+    /// 0.7 to 1.5 ms of plain guest code on a server's processor.
     pub fuel: u64,
     /// How long it may go on making host calls.
     pub host_calls: Duration,
