@@ -5,7 +5,8 @@ use super::*;
 use crate::proof::Statement;
 use crate::system::cluster_version::Feature;
 use crate::system::joint::{
-    accept_args, approve_args, create_args, JOINT_ACTION_TTL_SECS, JOINT_NOT_ACCEPTED,
+    accept_args, approve_args, create_args, withdraw_args, JOINT_ACTION_TTL_SECS,
+    JOINT_NOT_ACCEPTED,
 };
 use crate::types::{caps, Account, AccountId, JointAction, JointConsent, JointRule, Org};
 
@@ -129,20 +130,37 @@ impl Room {
         })
     }
 
-    fn approval(&mut self, who: &str, action: &Statement) -> Value {
+    fn withdraw(&mut self, who: &str, action: &Statement) -> Result<Value, Rejection> {
         let subject = format!("account:{}", self.id);
-        let args = approve_args(action, EXPIRES);
-        let pk = match who {
+        let args = withdraw_args(action);
+        let method = "__withdraw_joint_approval";
+        let consent = consent(self.passkey(who), &subject, method, &args);
+        self.m.run(SystemCmd::WithdrawJointApproval {
+            account: self.id.clone(),
+            action: action.clone(),
+            actor: who.into(),
+            consent,
+        })
+    }
+
+    fn passkey(&mut self, who: &str) -> &mut Soft {
+        match who {
             "alice" => &mut self.alice,
             "bob" => &mut self.bob,
             _ => &mut self.carol,
-        };
-        consent(pk, &subject, "__approve_joint_action", &args)
+        }
+    }
+
+    fn approval(&mut self, who: &str, action: &Statement) -> Value {
+        let subject = format!("account:{}", self.id);
+        let args = approve_args(action, EXPIRES);
+        consent(self.passkey(who), &subject, "__approve_joint_action", &args)
     }
 
     /// The consent the joint account acts with, over `action` with these approvals.
     fn joint_consent(action: &Statement, approvals: &[(&str, Value)], at: u64) -> Value {
         let joint = JointAction {
+            proposed_by: approvals[0].0.to_owned(),
             statement: action.clone(),
             expires_at: EXPIRES,
             approvals: approvals
@@ -554,6 +572,121 @@ fn no_policy_or_operator_moves_an_app_of_a_joint_account() {
     assert_eq!(fixture(true).run(update()), Err(AUTO_UPDATE_REFUSED));
     let e = fixture(true).run_unproven(restore());
     assert_eq!(e, Err(JOINT_NOT_RESTORED));
+}
+
+/// `room{n}` made like `room`, and the approval of its transfer to alice.
+fn another_room(r: &mut Room, n: usize) -> (String, Statement) {
+    let app_id = format!("room{n}");
+    let mut app = r.m.state.apps.records["room"].clone();
+    app.app_id.clone_from(&app_id);
+    let _prev = r.m.state.apps.records.insert(app_id.clone(), app);
+    let action = Statement::new(&app_id, "__transfer", &json!({ "to": "alice" }));
+    (app_id, action)
+}
+
+/// The action of `r` waiting or done that states `action`.
+fn listed(r: &Room, action: &Statement) -> Option<JointAction> {
+    let book = &r.m.state.accounts.joint[&r.id];
+    book.actions
+        .iter()
+        .find(|a| a.statement == *action)
+        .cloned()
+}
+
+#[test]
+fn finished_actions_leave_room_for_new_ones() {
+    let mut r = Room::owning();
+    let id = r.id.clone();
+    for n in 0..25 {
+        let (app_id, action) = another_room(&mut r, n);
+        r.approve("alice", &action, NOW).unwrap();
+        r.approve("bob", &action, NOW).unwrap();
+        let joint = listed(&r, &action).unwrap();
+        let mut cmd = transfer("alice", &id, json!(JointConsent { joint, at: NOW }));
+        if let SystemCmd::TransferApp { app_id: a, .. } = &mut cmd {
+            a.clone_from(&app_id);
+        }
+        let _ok = r.m.run(cmd).unwrap();
+        assert_eq!(r.m.state.apps.records[&app_id].owner, "alice");
+    }
+    assert!(r.m.state.accounts.joint[&id].actions.len() <= 20);
+}
+
+#[test]
+fn no_member_fills_the_list_of_a_joint_account() {
+    let mut r = Room::owning();
+    let id = r.id.clone();
+    let mut proposed = Vec::new();
+    let full = loop {
+        let (_, action) = another_room(&mut r, proposed.len());
+        match r.approve("alice", &action, NOW) {
+            Ok(_) => proposed.push(action),
+            Err(e) => break e,
+        }
+    };
+    assert_eq!(full.kind(), crate::system::RejectionKind::QuotaExceeded);
+    assert_eq!(proposed.len(), 10, "her share of 20 between two members");
+    r.approve("bob", &to_alice(), NOW).unwrap();
+
+    // Nor by approving in full and taking it back: what she no longer asks for makes room.
+    for action in &proposed {
+        r.approve("bob", action, NOW).unwrap();
+    }
+    for n in 100..109 {
+        let (_, action) = another_room(&mut r, n);
+        r.approve("alice", &action, NOW).unwrap();
+        r.approve("bob", &action, NOW).unwrap();
+        proposed.push(action);
+    }
+    for action in &proposed {
+        r.withdraw("alice", action).unwrap();
+    }
+    for n in 200..209 {
+        for who in ["alice", "bob"] {
+            let (_, action) = another_room(&mut r, n);
+            let action = Statement::new(&action.subject, "__transfer", &json!({ "to": who }));
+            r.approve(who, &action, NOW).unwrap();
+        }
+    }
+    assert!(r.m.state.accounts.joint[&id].actions.len() <= 20);
+}
+
+#[test]
+fn a_member_takes_back_their_own_approval_only() {
+    let mut r = Room::owning();
+    let action = to_alice();
+    r.approve("alice", &action, NOW).unwrap();
+    assert!(r.withdraw("bob", &action).is_err(), "gave none");
+    assert!(r.withdraw("carol", &action).is_err(), "not a member");
+    let id = r.id.clone();
+    let args = withdraw_args(&action);
+    let subject = format!("account:{id}");
+    let hers = consent(&mut r.bob, &subject, "__withdraw_joint_approval", &args);
+    let forged = r.m.run(SystemCmd::WithdrawJointApproval {
+        account: id,
+        action: action.clone(),
+        actor: "alice".into(),
+        consent: hers,
+    });
+    assert!(forged.is_err(), "bob signs for alice");
+
+    r.approve("bob", &action, NOW).unwrap();
+    r.withdraw("alice", &action).unwrap();
+    let left = listed(&r, &action).unwrap();
+    assert_eq!(left.approvals.keys().collect::<Vec<_>>(), ["bob"]);
+    r.withdraw("bob", &action).unwrap();
+    assert!(listed(&r, &action).is_none(), "nobody asks for it");
+    r.approve("alice", &action, NOW).unwrap();
+}
+
+#[test]
+fn a_joint_account_is_asked_only_about_apps_it_manages() {
+    let mut r = Room::owning();
+    for app in ["no-such-app", "app"] {
+        let action = Statement::new(app, "__transfer", &json!({ "to": "alice" }));
+        let refused = r.approve("alice", &action, NOW).unwrap_err();
+        assert!(refused.to_string().contains("its own apps"), "{refused}");
+    }
 }
 
 #[test]

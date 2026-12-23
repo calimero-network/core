@@ -268,7 +268,8 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
         } => authorize_counter(proofs, credential_id, *count, assertion),
         SystemCmd::CreateJointAccount { .. }
         | SystemCmd::AcceptJointAccount { .. }
-        | SystemCmd::ApproveJointAction { .. } => joint::authorize(proofs, cmd),
+        | SystemCmd::ApproveJointAction { .. }
+        | SystemCmd::WithdrawJointApproval { .. } => joint::authorize(proofs, cmd),
         _ => Ok(None),
     }
 }
@@ -429,7 +430,8 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
         } => set_passkey_label(state, &account, credential, label),
         cmd @ (SystemCmd::CreateJointAccount { .. }
         | SystemCmd::AcceptJointAccount { .. }
-        | SystemCmd::ApproveJointAction { .. }) => joint::apply(state, cmd),
+        | SystemCmd::ApproveJointAction { .. }
+        | SystemCmd::WithdrawJointApproval { .. }) => joint::apply(state, cmd),
         // SAFETY: `SystemCmd::area` sends a command only to the module of
         // its area, and this match has an arm for each command of it.
         _ => unreachable!("a command of another area reached accounts::apply"),

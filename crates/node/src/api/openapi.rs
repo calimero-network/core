@@ -1502,8 +1502,8 @@ fn components() -> Vec<Component> {
         .of::<super::joint::JointMember>(),
         component(
             "JointAction",
-            "An action of a joint account its members are approving: `method` on `subject` (an app) with `args`, until `expiresAt`, and the members who approved it.",
-            "{ subject: string, method: string, args: any, expiresAt: uint, approvedBy: string[] }",
+            "An action of a joint account its members are approving: `method` on `subject` (an app) with `args`, until `expiresAt`, and the members who approved it. `id` names it in `POST /joint-accounts/{account}/withdraw`.",
+            "{ id: string, subject: string, method: string, args: any, expiresAt: uint, approvedBy: string[] }",
         )
         .of::<super::joint::JointActionView>(),
         component(
@@ -2639,6 +2639,12 @@ fn operations() -> Vec<Op> {
         post("/joint-accounts/{account}/accept", "joint_accept", AccountHolder, "Accept a joint account")
             .about("As one of its members, with a passkey over its name, members and threshold (`412` first).")
             .opt_json::<super::ConfirmOnlyBody>("#ConfirmOnly")
+            .ok("{}")
+            .step_up()
+            .errors(&[(404, "NOT_FOUND")]),
+        post("/joint-accounts/{account}/withdraw", "joint_withdraw", AccountHolder, "Take back your approval")
+            .about("Of the action `GET /joint-accounts` lists with this `id`, with your passkey (`412` first); an action nobody approves any more disappears. It may not stop one that already has enough approvals. `404` when you have no approval of it.")
+            .json::<super::JointWithdrawBody>("{ action: string, confirm?: #Confirm }")
             .ok("{}")
             .step_up()
             .errors(&[(404, "NOT_FOUND")]),

@@ -161,6 +161,7 @@ pub fn effect_of(cmd: &SystemCmd) -> SysEffect {
         | C::CreateJointAccount { .. }
         | C::AcceptJointAccount { .. }
         | C::ApproveJointAction { .. }
+        | C::WithdrawJointApproval { .. }
         | C::PutSession { .. }
         | C::NoteSignIn { .. }
         // Routing and group topology: where records live, not what they say.

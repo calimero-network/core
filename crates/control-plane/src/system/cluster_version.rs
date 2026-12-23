@@ -91,8 +91,8 @@ pub enum Feature {
     /// events sit in the app's event ring instead of a copy of them, and a replay reads them
     /// back from the ring. An older node would keep the copy, so the replicas' rows differ.
     RingReplayEvents,
-    /// Joint accounts (`CreateJointAccount`, `AcceptJointAccount`, `ApproveJointAction`): an
-    /// older node knows neither the commands nor the consent such an account acts with
+    /// Joint accounts (`CreateJointAccount`, `AcceptJointAccount`, `ApproveJointAction`,
+    /// `WithdrawJointApproval`): an older node knows neither the commands nor the consent such an account acts with
     /// ([Joint accounts](https://calimero-network.github.io/core/protocol/identities/#joint-accounts)).
     JointAccounts,
     /// A feature of a later release, for the gate's own tests.
@@ -458,7 +458,8 @@ impl SystemCmd {
             Self::CreateApp { join: Some(_), .. } => vec![Feature::UnitJoin],
             Self::CreateJointAccount { .. }
             | Self::AcceptJointAccount { .. }
-            | Self::ApproveJointAction { .. } => vec![Feature::JointAccounts],
+            | Self::ApproveJointAction { .. }
+            | Self::WithdrawJointApproval { .. } => vec![Feature::JointAccounts],
             _ => Vec::new(),
         }
     }

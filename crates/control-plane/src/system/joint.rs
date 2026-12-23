@@ -1,7 +1,7 @@
 //! Joint accounts: an account several accounts hold together, which acts only when enough of
 //! them signed the same action with their own passkeys.
 //!
-//! Its three commands belong to the accounts area (`super::accounts` sends them here). What a
+//! Its commands belong to the accounts area (`super::accounts` sends them here). What a
 //! joint account does is an ordinary command (`UpgradeApp`, `TransferApp`) with the joint account
 //! as its actor and, as its consent, a [`JointConsent`]: the action and every member's own
 //! consent to it. `Proofs::consent_of` sends it to `verify`, which judges it from the
@@ -20,7 +20,7 @@ pub const JOINT_METHODS: &[&str] = &["__upgrade", "__transfer"];
 const MEMBERS: std::ops::RangeInclusive<usize> = 2..=10;
 /// How long members have to approve an action, from the first approval.
 pub const JOINT_ACTION_TTL_SECS: u64 = 7 * 24 * 3600;
-/// Most actions of one joint account waiting at once.
+/// Most actions of one joint account listed at once; its members have equal shares of them.
 const MAX_ACTIONS: usize = 20;
 /// Most joint accounts one account creates.
 const MAX_CREATED: usize = 10;
@@ -70,6 +70,15 @@ const SAME_ACTION_PENDING: Rejection = Rejection::new(
 );
 const APPROVAL_TOO_LARGE: Rejection =
     Rejection::new(RejectionKind::Rejected, "the approval is too large");
+const NOT_ITS_APP: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "a joint account acts only on its own apps and those of an organization it owns",
+);
+/// A refusal: the member asks to take back an approval they did not give, or that is gone.
+pub const NOTHING_TO_WITHDRAW: Rejection = Rejection::new(
+    RejectionKind::NotFound,
+    "you have no approval of that action to withdraw",
+);
 const OWNS_ORG_ONLY: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "a joint account joins an organization only as its owner",
@@ -108,6 +117,13 @@ pub fn accept_args(name: &str, rule: &JointRule) -> Value {
 #[must_use]
 pub fn approve_args(action: &Statement, expires_at: u64) -> Value {
     json!({ "action": action, "expiresAt": expires_at })
+}
+
+/// What a member signs to take back their approval of `action` (`account:<joint> /
+/// __withdraw_joint_approval`).
+#[must_use]
+pub fn withdraw_args(action: &Statement) -> Value {
+    json!({ "action": action })
 }
 
 /// Judge the proof of a joint account's own commands.
@@ -152,7 +168,16 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             let stated = approve_args(action, *expires_at);
             signed(actor, consent, account, "__approve_joint_action", stated)
         }
-        // SAFETY: `accounts::authorize` sends only the three commands above.
+        SystemCmd::WithdrawJointApproval {
+            account,
+            action,
+            actor,
+            consent,
+        } => {
+            let stated = withdraw_args(action);
+            signed(actor, consent, account, "__withdraw_joint_approval", stated)
+        }
+        // SAFETY: `accounts::authorize` sends only the commands above.
         _ => unreachable!("not a joint account's command"),
     }
 }
@@ -178,7 +203,13 @@ pub(super) fn apply(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Re
             at,
             consent,
         } => approve(state, &account, (action, expires_at), (actor, at), &consent),
-        // SAFETY: `accounts::apply` sends only the three commands above.
+        SystemCmd::WithdrawJointApproval {
+            account,
+            action,
+            actor,
+            ..
+        } => withdraw(state, &account, &action, &actor),
+        // SAFETY: `accounts::apply` sends only the commands above.
         _ => unreachable!("not a joint account's command"),
     }
 }
@@ -307,18 +338,93 @@ fn approve(
         }
         let _prev = waiting.approvals.insert(actor, consent);
     } else {
-        if actions.len() >= MAX_ACTIONS {
-            return Err(Rejection::quota("actions waiting on a joint account"));
+        let manages =
+            state.apps.records.get(&action.subject).is_some_and(|app| {
+                state.manages_app(app, account, state.orgs.records.get(&app.org))
+            });
+        if !manages {
+            return Err(NOT_ITS_APP);
         }
+        make_room(state, account, &rule, &mut actions, &actor)?;
         actions.push(JointAction {
             statement: action,
             expires_at,
+            proposed_by: actor.clone(),
             approvals: BTreeMap::from([(actor, consent)]),
         });
     }
     if let Some(book) = state.accounts.joint.get_mut(account) {
         book.actions = actions;
     }
+    Ok(Value::Null)
+}
+
+/// Room in `actions` for one more that `actor` proposes, within their share. A full list drops
+/// the oldest action enough members approved, which at worst asks them again; else one its own
+/// proposer took back, or one of a member past their share.
+fn make_room(
+    state: &SystemState,
+    account: &str,
+    rule: &JointRule,
+    actions: &mut Vec<JointAction>,
+    actor: &str,
+) -> Result<(), Rejection> {
+    let enough = rule.threshold as usize;
+    let waits: Vec<bool> = actions
+        .iter()
+        .map(|a| {
+            a.approvals.len() < enough || state.joint_approvers(account, rule, a).len() < enough
+        })
+        .collect();
+    let asks = |a: &JointAction| a.approvals.contains_key(&a.proposed_by);
+    let share = MAX_ACTIONS / rule.members.len().max(1);
+    let waiting_of = |who: &str| {
+        let listed = actions.iter().zip(&waits);
+        listed
+            .filter(|(a, waits)| **waits && a.proposed_by == who && asks(a))
+            .count()
+    };
+    if waiting_of(actor) >= share {
+        return Err(Rejection::quota(
+            "waiting actions you proposed for this joint account",
+        ));
+    }
+    if actions.len() < MAX_ACTIONS {
+        return Ok(());
+    }
+    // The members' shares together are no more than the list, so there is always one to drop.
+    let drop = waits
+        .iter()
+        .position(|waits| !waits)
+        .or_else(|| actions.iter().position(|a| !asks(a)))
+        .or_else(|| {
+            actions
+                .iter()
+                .position(|a| waiting_of(&a.proposed_by) > share)
+        });
+    if let Some(i) = drop {
+        let _dropped = actions.remove(i);
+    }
+    Ok(())
+}
+
+/// A member takes back their own approval of `action`, which goes with its last one.
+fn withdraw(
+    state: &mut SystemState,
+    account: &str,
+    action: &Statement,
+    actor: &str,
+) -> Result<Value, Rejection> {
+    let (_, rule) = joint_of(state, account)?;
+    if !rule.members.contains_key(actor) {
+        return Err(NOT_JOINT);
+    }
+    let book = state.accounts.joint.get_mut(account).ok_or(NOT_JOINT)?;
+    let listed = book.actions.iter_mut().find(|a| a.statement == *action);
+    let _taken = listed
+        .and_then(|a| a.approvals.remove(actor))
+        .ok_or(NOTHING_TO_WITHDRAW)?;
+    book.actions.retain(|a| !a.approvals.is_empty());
     Ok(Value::Null)
 }
 

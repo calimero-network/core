@@ -930,6 +930,8 @@ pub struct JointAction {
     pub statement: crate::proof::Statement,
     /// When the approvals stop counting (Unix seconds); every member signs it.
     pub expires_at: u64,
+    /// The member who asked first, whose share of the list it takes; read in root's list only.
+    pub proposed_by: AccountId,
     pub approvals: BTreeMap<AccountId, crate::proof::Consent>,
 }
 

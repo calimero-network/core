@@ -176,7 +176,7 @@ use {
         ClusterOwnerBody, DeployerBody, DeploymentBody, DeploymentGateBody, DeploymentSecretBody,
         DeploymentSignUpBody, DeploymentTransferBody, OfferBody,
     },
-    joint::JointAccountBody,
+    joint::{JointAccountBody, JointWithdrawBody},
     ops::{
         BackupQuery, NodeBody, OperatorSecretBody, OperatorSecretChange, PoolsBody, PricesBody,
         ReplicaBody,

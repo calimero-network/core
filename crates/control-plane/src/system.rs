@@ -6592,7 +6592,8 @@ impl SystemCmd {
             Self::CancelAccountChange { .. } | Self::FinishAccountChange { .. } => Area::Accounts,
             Self::CreateJointAccount { .. }
             | Self::AcceptJointAccount { .. }
-            | Self::ApproveJointAction { .. } => Area::Accounts,
+            | Self::ApproveJointAction { .. }
+            | Self::WithdrawJointApproval { .. } => Area::Accounts,
             Self::SetBackupKey { .. } => Area::Recovery,
             Self::ImportHolder { .. } => Area::Recovery,
             Self::CreateRefresh { .. } => Area::Sessions,
@@ -7828,6 +7829,15 @@ pub enum SystemCmd {
         expires_at: u64,
         actor: AccountId,
         at: u64,
+        consent: Value,
+    },
+    /// Member `actor` takes back their approval of `action` (`account:<joint> /
+    /// __withdraw_joint_approval /` [`joint::withdraw_args`]); without any left it is forgotten.
+    /// Approvals a node already copied into a command still count there.
+    WithdrawJointApproval {
+        account: AccountId,
+        action: crate::proof::Statement,
+        actor: AccountId,
         consent: Value,
     },
     /// Finish a recovery once its delay passed, judged at `at`: add the
