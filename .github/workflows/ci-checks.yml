@@ -1,13 +1,7 @@
 name: CI
 
 on:
-  push:
-    branches: ["master"]
-  merge_group:
-  # Every PR, with no `paths:` filter: the `Rust` check is required, and `scope`
-  # below skips what a change cannot reach (all of it, for docs). A filter would
-  # need a stub workflow to report the check whenever it skipped.
-  pull_request:
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always

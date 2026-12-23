@@ -1,0 +1,26 @@
+name: Measure the upgrade path cache
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust-ci
+        with:
+          targets: wasm32-wasip2
+          shared-key: upgrade-path
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      - env:
+          CARGO_PROFILE_RELEASE_LTO: "false"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+        run: |
+          cargo build --release -p merod -p meroctl 2>&1 | tee build.log
+          grep Finished build.log
+          echo "compiled $(grep -c Compiling build.log) crates"

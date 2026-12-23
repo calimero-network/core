@@ -6,7 +6,7 @@ name: Upgrade path cache
 
 on:
   push:
-    branches: [storage-perf]
+    branches: [test/upgrade-cache-base]
     paths:
       - "**/Cargo.toml"
       - Cargo.lock
