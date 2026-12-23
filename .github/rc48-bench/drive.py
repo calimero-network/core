@@ -46,6 +46,7 @@ class Side:
         shutil.rmtree(WORK, ignore_errors=True)
         WORK.mkdir(parents=True)
         self.binary = str(binaries / f"merod-{BINARY[side]}")
+        self.reader = str(binaries / "merod-new")  # rc.47's `inspect` does not tell the kinds apart
         self.cl = Cluster(WORK, binary=self.binary, n=n)
         self.cl.node_env = {i: {"MEROD_OPERATOR_KEY": OPERATOR_PUBLIC, "RUST_LOG": "warn"} for i in self.cl.ids}
         self.cl.start()
@@ -108,7 +109,7 @@ class Side:
 
     def split(self, copy):
         """Its logical bytes by kind, as `merod inspect` reads them."""
-        out = subprocess.run([self.binary, "inspect", "--data-dir", str(copy)], capture_output=True, text=True)
+        out = subprocess.run([self.reader, "inspect", "--data-dir", str(copy)], capture_output=True, text=True)
         shutil.rmtree(copy)
         assert out.returncode == 0, out.stderr[-600:]
         groups = json.loads(out.stdout)["groups"].values()

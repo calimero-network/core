@@ -1,4 +1,4 @@
-# Tries the bench's driver on the published rc.47 as both sides, before the candidate is built. Never merged.
+# Tries the bench's driver on the published rc.47 and the candidate, before the full run. Never merged.
 name: Rc48 bench trial
 
 permissions:
@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        what: [small, large, burst, idle, speed, move]
+        what: [small, large, burst, idle, move]
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -37,7 +37,7 @@ jobs:
           tar -xzf "$RUNNER_TEMP/merod_x86_64-unknown-linux-gnu.tar.gz" -C "$RUNNER_TEMP"
           merod="$(find "$RUNNER_TEMP" -type f -name merod | head -1)"
           cp "$merod" "$bin/merod-old"
-          cp "$merod" "$bin/merod-new"
+          gh run download 51420923197 -n bin-NEW -D "$bin"
           chmod +x "$bin"/*
           sudo prlimit --pid $$ --nofile=524288:524288
           QUICK=1 python3 .github/rc48-bench/drive.py "$WHAT" "$bin" "results/$WHAT-1" 1
