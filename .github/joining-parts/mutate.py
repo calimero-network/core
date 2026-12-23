@@ -22,7 +22,7 @@ PARTS = {
     "group-progress": [(NODE, "let g = self.hosted(&app.app_id)?;\n                    return Some(g.read_local(|m, _| ReplicaProgress", "let g = self.hosted_even_empty(&app.app_id)?;\n                    return Some(g.read_local(|m, _| ReplicaProgress"), (INTERNAL, "        .hosted(&body.app)\n", "        .hosted_even_empty(&body.app)\n")],
     "export": [(EXPORT, "node.hosted(&app.app_id)", "node.hosted_even_empty(&app.app_id)"), (EXPORT, ".app_snapshot(group)", ".fresh_snapshot(group)")],
     "restore-point": [(POINTS, "        let g = self\n            .hosted(app_id)", "        let g = self\n            .hosted_even_empty(app_id)"), (POINTS, "if self.hosted(&app.app_id)", "if self.hosted_even_empty(&app.app_id)"), (POINTS, "if !holds {", "if !holds && index == u64::MAX {")],
-    "backups": [(SRC + "node/recovery_disk.rs", "if !super::off_workers(|| {", "if false && !super::off_workers(|| {")],
+    "backups": [(SRC + "node/recovery_disk.rs", "if g.read_local(|m, _| m.state.bundle.is_none()) {", "if false {")],
     "fuel": [(SRC + "node/component.rs", ".map(|app| match self.replica_group(app) {", ".map(|app| match self.replica_group_even_empty(app) {")],
     "action-walk": [(SRC + "api/actions.rs", "node.next_replica(app, &mut tried)", "({ tried = Vec::<u64>::new(); let _ = &tried; node.other_replica(app) })")],
     "begin-wait": [(UPLOADS, "Self::BeginBody { .. } => FORWARD_TIMEOUT,", "Self::BeginBody { .. } => { let _ = FORWARD_TIMEOUT; PART_FORWARD_TIMEOUT }")],
