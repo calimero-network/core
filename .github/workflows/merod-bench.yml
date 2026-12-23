@@ -8,7 +8,7 @@ permissions:
 
 on:
   push:
-    branches: ["test/bench-two-entries-4"]
+    branches: ["test/bench-two-entries-5"]
 
 jobs:
   build:
@@ -45,7 +45,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: 78f16bf0f222050a1f1c391eabaa671ce51ac1f1
+          ref: 55cc79436ebd466f36e252b28545e049e5ee3e0c
       - uses: ./.github/actions/setup-rust-ci
         with:
           shared-key: bench
