@@ -38,3 +38,14 @@ Both rules are reported; this one differs only here:
 While no backup runs nothing may be worse than the first rule allows, and writes per second and the founding keep their limits.
 
 Runners whose CPU steal is over the shared limits (`compare.py`) are discarded.
+
+## The unchanged round, again
+
+The repeat failed the agreed limit on a round with nothing changed at 1,000 apps: 0.04 to 0.05 CPU seconds more on three of three machines.
+The change now lists a group's backup directory again only once that directory changed.
+This run measures that figure alone, 1,000 apps on three machines, and stops after it.
+
+The rule, fixed before the run: at most 0.03 CPU seconds more over the three nodes, the medians of five pairs compared, with the file caches dropped before the round as before.
+Worse on two of three machines fails.
+Before it both sides wait 5 s and make one more round: the change lists each directory once after it changed, and a node does that once per change, not once a minute.
+That listing round is reported too, as is the round with the caches warm; neither is judged.

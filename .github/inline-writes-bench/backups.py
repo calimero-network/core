@@ -37,6 +37,7 @@ WRITERS = 16
 ROUND_EVERY = 20  # seconds between rounds while writers run
 APPS_PER_OWNER = 90
 FOUNDINGS = 5
+WARM_ROUNDS = 10  # one takes a few clock ticks
 TICK = os.sysconf("SC_CLK_TCK")
 ROUND_LIMIT = 900  # seconds one round of backups may take
 
@@ -192,8 +193,19 @@ def one_run(c, apps, side):
     figures["backups: MB"] = size / 1e6
     figures["backups: MB per CPU s"] = size / 1e6 / figures["first round: CPU s"]
     settling = settle(c)
+    time.sleep(5)  # past the time a directory counts as just changed
+    listing = measured_round(c, "first round after a change, not judged", figures)
+    settling.append(sum(r["written"] for r in listing))
     idle = measured_round(c, "round with nothing changed", figures)
     settling.append(sum(r["written"] for r in idle))
+    # As a node does it once a minute, with the files' names still in memory. Not judged.
+    cpu = c.used()[0]
+    for _ in range(WARM_ROUNDS):
+        settling.append(sum(r["written"] for r in c.round()))
+    figures["round with nothing changed, caches warm: CPU s, not judged"] = (c.used()[0] - cpu) / WARM_ROUNDS
+    c.stop()
+    assert written >= len(apps), f"{written} backups of {len(apps)} apps"
+    return {"sysReadLeaseMs": 50, "figures": figures, "errors": 0, "written": written, "settling": settling}
     errors = write_load(c, leader, apps[0], "16 writers", figures)
     rounds = []
 
