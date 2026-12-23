@@ -102,6 +102,11 @@ async fn nodes_on_the_next_release_keep_the_data_of_the_ones_before() {
     // A timed-out test prints nothing but what it logged: each step says when it was reached.
     let started = std::time::Instant::now();
     let at = |step: &str| eprintln!("[{:>5.1}s] {step}", started.elapsed().as_secs_f32());
+    let _set = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .with_ansi(false)
+        .with_writer(std::io::stderr)
+        .try_init();
     let mut c = Cluster::start(3).await;
     at("three founders are up");
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
@@ -154,6 +159,30 @@ async fn nodes_on_the_next_release_keep_the_data_of_the_ones_before() {
     .await;
 
     at("the next release's nodes caught up");
+    for running in c.nodes.iter().flatten() {
+        let (id, engine) = (
+            running.node.config.node_id,
+            std::sync::Arc::downgrade(&running.node.engine),
+        );
+        let system = std::sync::Arc::downgrade(&running.node.system);
+        drop(tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                let (Some(group), Some(engine)) = (system.upgrade(), engine.upgrade()) else {
+                    return;
+                };
+                let file = engine
+                    .snapshot_file(group.id())
+                    .map(|f| f.map(|(at, _, _)| at));
+                let m = group.metrics();
+                eprintln!(
+                    "[{:>5.1}s] VIEW node {id} applied {} file {file:?} {m}",
+                    started.elapsed().as_secs_f32(),
+                    group.applied(),
+                );
+            }
+        }));
+    }
     // Every app moves onto the next release's nodes.
     for app in [&kv] {
         let mut moved = None;
