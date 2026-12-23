@@ -3163,8 +3163,9 @@ mod snapshot_leases {
         let _mute = c.net.mute.lock().unwrap().insert(4);
         let (at, _, _file) = c.engine(leader).snapshot_file(1).unwrap().unwrap();
         let small = &value[..16 * 1024];
-        // More than the budget of about 1.2 MiB after the snapshot, less than twice that.
-        for _ in 0..96 {
+        // The log stores 32 KiB for each: more than its budget of about 1.2 MiB after the snapshot,
+        // less than twice that.
+        for _ in 0..56 {
             let _index = c.put("n", small).await;
         }
         let sending = |c: &DiskCluster| c.groups[&4].applied() < at;
