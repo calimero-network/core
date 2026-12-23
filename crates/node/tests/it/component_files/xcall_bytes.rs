@@ -2074,6 +2074,7 @@ async fn a_room_a_joint_account_owns_is_opened_and_upgraded_by_no_company_alone(
     let listed = dave.transport().json(listed).await.unwrap();
     let action = &listed["items"][0]["actions"][0];
     assert_eq!(action["method"], json!("__upgrade"), "{listed}");
+    assert_eq!(action["release"]["version"], json!("0.1.1"), "{listed}");
     assert_eq!(action["approvedBy"], json!([host_id]), "{listed}");
     let done = post(&dave, &mut dave_pk, &upgrade, together).await.unwrap();
     assert_eq!(done["status"], json!("ok"), "{done}");

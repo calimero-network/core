@@ -1503,7 +1503,7 @@ fn components() -> Vec<Component> {
         .of::<super::joint::JointMember>(),
         component(
             "JointAction",
-            "An action of a joint account its members are approving: `method` on `subject` (an app) with `args`, until `expiresAt`, and the members who approved it. `id` names it in `POST /joint-accounts/{account}/approve`; `release` is the one an upgrade moves the app to, `null` for a raw bundle and for any other action.",
+            "An action of a joint account its members are approving: `method` on `subject` (an app) with `args`, until `expiresAt`, and the members who approved it. `id` names it in `POST /joint-accounts/{account}/approve`; `release` is the one an upgrade moves the app to, `null` for any other action, a raw bundle, a release you may not see, and a bundle several releases ship.",
             "{ id: string, subject: string, method: string, args: any, release: { package: string, version: string, service?: string | null, compute?: bool } | null, expiresAt: uint, approvedBy: string[] }",
         )
         .of::<super::joint::JointActionView>(),

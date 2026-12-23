@@ -13,6 +13,7 @@
 )]
 use super::*;
 use crate::proof::{KeyConsent, Statement};
+use crate::report::{release_of_bundle, Reader};
 use crate::system::cluster_version::Feature;
 use crate::system::joint::{accept_args, approve_args, create_args, JOINT_ACTION_TTL_SECS};
 use crate::types::{JointAction, JointConsent, JointRule, NewJointKey};
@@ -112,7 +113,8 @@ pub(super) struct JointActionView {
     subject: String,
     method: String,
     args: Value,
-    /// The release an upgrade moves the app to, when its bundle came in one.
+    /// The release an upgrade moves the app to, when the reader may see it and no other
+    /// release ships the same bundle ([`crate::report::release_of_bundle`]).
     release: Option<crate::system::PackageRef>,
     expires_at: u64,
     approved_by: BTreeSet<String>,
@@ -312,9 +314,15 @@ pub(super) fn listed(node: &Node, me: &str) -> Vec<JointAccountView> {
                     .filter(|a| a.expires_at > now)
                     .map(|a| JointActionView {
                         id: a.statement.nonce.clone(),
-                        release: a.statement.args()["bundle"]
-                            .as_str()
-                            .and_then(|b| s.packages.bundles.get(b)?.package.clone()),
+                        release: a.statement.args()["bundle"].as_str().and_then(|b| {
+                            let r = release_of_bundle(s, b, Reader::Account(me))?;
+                            Some(crate::system::PackageRef {
+                                package: r.package,
+                                version: r.version,
+                                service: r.service,
+                                compute: false,
+                            })
+                        }),
                         subject: a.statement.subject.clone(),
                         method: a.statement.method.clone(),
                         args: a.statement.args(),

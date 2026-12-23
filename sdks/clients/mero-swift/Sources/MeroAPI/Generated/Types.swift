@@ -10447,7 +10447,7 @@ public enum Components {
                 case key
             }
         }
-        /// An action of a joint account its members are approving: `method` on `subject` (an app) with `args`, until `expiresAt`, and the members who approved it. `id` names it in `POST /joint-accounts/{account}/approve`; `release` is the one an upgrade moves the app to, `null` for a raw bundle and for any other action.
+        /// An action of a joint account its members are approving: `method` on `subject` (an app) with `args`, until `expiresAt`, and the members who approved it. `id` names it in `POST /joint-accounts/{account}/approve`; `release` is the one an upgrade moves the app to, `null` for any other action, a raw bundle, a release you may not see, and a bundle several releases ship.
         ///
         /// - Remark: Generated from `#/components/schemas/JointAction`.
         public struct JointAction: Codable, Hashable, Sendable {
