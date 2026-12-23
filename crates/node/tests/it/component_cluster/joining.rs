@@ -6,7 +6,7 @@ use std::time::Instant;
 use calimero_node::app::Status;
 use calimero_node::backup;
 use calimero_node::error::ApiError;
-use calimero_node::node::{CallRequest, Node, ViewRequest, FORWARD_TIMEOUT};
+use calimero_node::node::{CallRequest, Node, ViewRequest, FORWARD_TIMEOUT, SEGMENT_GRACE};
 use calimero_node::recovery_disk;
 use calimero_node::system::{Authority, BackupHolder};
 use calimero_node::types::Caller;
@@ -776,9 +776,57 @@ async fn an_upgrade_through_an_empty_replica_is_undone_to_the_apps_state() {
     assert_eq!(read.unwrap(), json!("before"));
 }
 
-/// A replica with an empty copy writes no backup and no recovery file of the app.
+/// What a node does for all its apps in the background goes on while one of them is installed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn an_empty_replica_backs_up_nothing_of_the_app() {
+async fn no_pass_over_a_nodes_apps_waits_for_an_install_to_end() {
+    async fn ends(what: &str, pass: impl std::future::Future<Output = ()> + Send + 'static) {
+        // On a task of its own: a pass that waits for the install blocks its thread.
+        let done = tokio::time::timeout(FORWARD_TIMEOUT * 2, tokio::spawn(pass)).await;
+        done.unwrap_or_else(|_| panic!("{what} waited for the install"))
+            .unwrap();
+    }
+    let m = moving_with_recovery_key().await;
+    let node = Arc::clone(&m.c.nodes[m.new[0]].as_ref().unwrap().node);
+    let stored = b"a segment of no app";
+    let hash = common::sha256_hex(stored);
+    #[expect(clippy::disallowed_methods, reason = "off any runtime path")]
+    node.engine.put_segment(&hash, stored).unwrap();
+    let g = node.hosted_even_empty(&m.app).unwrap();
+    let _installing = g.hold_state();
+
+    let n = Arc::clone(&node);
+    ends("tending the apps", async move { n.reconcile().await }).await;
+    let (n, group) = (Arc::clone(&node), m.group);
+    ends("comparing digests", async move {
+        let _compared = n.compare_digests().await;
+        let _answer = n.digests_for(1, &[group]);
+    })
+    .await;
+    let n = Arc::clone(&node);
+    let swept = Instant::now() + SEGMENT_GRACE * 2;
+    ends("sweeping segments", async move {
+        n.sweep_segments();
+        n.sweep_segments_at(swept);
+    })
+    .await;
+    assert!(
+        node.engine.list_segments().unwrap().contains(&hash),
+        "deleted though the app that arrives may list it"
+    );
+    let n = Arc::clone(&node);
+    ends("the backups", async move {
+        let _report = n.backup_everything().await.unwrap();
+    })
+    .await;
+    let n = Arc::clone(&node);
+    ends("the recovery disk", async move {
+        let _pass = n.write_recovery().await.unwrap();
+    })
+    .await;
+}
+
+/// An app moving to a node that gets no copy, on a cluster whose operator holds the recovery key.
+async fn moving_with_recovery_key() -> Moving {
     let operator = |cfg: &mut calimero_node::Config| {
         cfg.governance.app_upgrades = Authority::Operator;
     };
@@ -797,6 +845,13 @@ async fn an_empty_replica_backs_up_nothing_of_the_app() {
         (0..4).all(|i| known(&i))
     })
     .await;
+    m
+}
+
+/// A replica with an empty copy writes no backup and no recovery file of the app.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_empty_replica_backs_up_nothing_of_the_app() {
+    let m = moving_with_recovery_key().await;
     let full = m.node(0).sys(|s| s.apps.records[&m.app].replicas[0]) as usize - 1;
     for (i, holds) in [(full, true), (m.new[0], false)] {
         let node = m.node(i);

@@ -7218,8 +7218,6 @@ impl Node {
                 Listed::App(_, g) if !self.serves_app(g) => {
                     Err(eyre::eyre!("the app moved to another group"))
                 }
-                // A replica still getting its copy has nothing of the app to back up.
-                Listed::App(_, g) if !has_copy(g) => continue,
                 Listed::App(_, g) => self.back_up_group(&dir, &subject, g).await,
             };
             match done {
@@ -7308,7 +7306,8 @@ impl Node {
             .map(|a| a.values().cloned().collect())
             .unwrap_or_default();
         for g in groups {
-            if (!everything && !g.status().is_leader) || !self.serves_app(&g) {
+            // A replica still getting its copy has nothing of the app to back up.
+            if (!everything && !g.status().is_leader) || !self.serves_app(&g) || !has_copy(&g) {
                 continue;
             }
             let app_id = g.read_local(|m, _| m.app_id.clone());

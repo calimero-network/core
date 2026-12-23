@@ -6,7 +6,7 @@ permissions:
 
 on:
   push:
-    branches: ["test/bench-joining-parts-10"]
+    branches: ["test/bench-joining-parts-11"]
 
 env:
   CARGO_TERM_COLOR: always
@@ -25,9 +25,11 @@ jobs:
           - { name: whole 1, out: "", part: "hash:1/2" }
           - { name: whole 2, out: "", part: "hash:2/2" }
           - { name: clippy, out: "" }
-          - { name: without bundle, out: "bundle" }
-          - { name: without install, out: "install" }
-          - { name: without prepare, out: "prepare" }
+          - { name: without tending, out: "tending", only: "no_pass_over_a_nodes_apps" }
+          - { name: without digests, out: "digests", only: "no_pass_over_a_nodes_apps" }
+          - { name: without sweep, out: "sweep", only: "no_pass_over_a_nodes_apps" }
+          - { name: without backup-list, out: "backup-list", only: "no_pass_over_a_nodes_apps" }
+          - { name: without recovery-list, out: "recovery-list", only: "no_pass_over_a_nodes_apps" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -51,11 +53,13 @@ jobs:
         if: matrix.name != 'clippy'
         env:
           OUT: ${{ matrix.out }}
+          ONLY: ${{ matrix.only }}
           PART: ${{ matrix.part || 'hash:1/1' }}
         run: |
           python3 .github/joining-parts/mutate.py $OUT
           filter='test(/component_cluster::joining::/) + test(/the_fuel_cap_counts_an_app/) + test(/recovery_disk::/) + test(/a_backup_seeds_another_group/)'
-          [ -n "$OUT" ] || filter="$filter + test(/action_streams|strong_reads|read_indexes|leader_hints|component_files|public_views|restore|backup|app_export|fuel_cap|watches|undo|replace|upgrades/)"
+          [ -n "$OUT" ] || filter="$filter + test(/action_streams|strong_reads|read_indexes|leader_hints|component_files|public_views|restore|backup|app_export|fuel_cap|watches|undo|replace|upgrades|digest|segment/)"
+          [ -z "$ONLY" ] || filter="test(/$ONLY/)"
           cargo nextest run --workspace --profile ci --no-fail-fast --partition "$PART" -E "$filter"
       - name: Clippy
         if: matrix.name == 'clippy'

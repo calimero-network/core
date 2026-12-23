@@ -1184,12 +1184,13 @@ impl Node {
     }
 
     /// Whether a component app hosted here lists `hash` as a segment of one of its files; true
-    /// when the apps cannot be read, so nothing is deleted on a guess.
+    /// when the apps cannot be read, or one still gets its copy, so nothing is deleted on a guess.
     pub(crate) fn holds_segment(&self, hash: &str) -> bool {
-        self.apps.read().map_or(true, |apps| {
-            apps.values()
-                .any(|g| g.read_local(|m, _| m.holds_segment(hash)))
-        })
+        let Ok(apps) = (self.apps.read()).map(|a| a.values().cloned().collect::<Vec<_>>()) else {
+            return true;
+        };
+        apps.iter()
+            .any(|g| g.applied() == 0 || g.read_local(|m, _| m.holds_segment(hash)))
     }
 
     /// Removes the segments of `stored` here and on the app's other replicas, in
