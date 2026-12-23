@@ -38,7 +38,7 @@ use std::ops::{Bound, RangeBounds};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use openraft::storage::{IOFlushed, RaftLogStorage};
 use openraft::{LogState, OptionalSend, RaftLogReader};
@@ -58,8 +58,6 @@ use crate::types::{Entry, GroupId, LogId, StorageError, TypeConfig, Vote};
 /// The most log bytes a purge or a truncation reads to know the log's size after it: openraft
 /// waits for both in the group's core, where votes and heartbeats wait behind them.
 pub(crate) const CUT_READ_BYTES: u64 = 4 << 20;
-/// What [`Db::scan_resting`] reads between two rests.
-pub(crate) const REST_AFTER_BYTES: usize = 4 << 20;
 
 /// Seals and opens values with one key.
 pub struct Sealer {
@@ -1169,28 +1167,16 @@ impl Db {
     }
 
     /// [`Self::scan_pinned`] of a whole group beside its calls: the rows push none out of the
-    /// block cache, and the scan rests as long as it read. Answers how long it rested.
-    pub(crate) fn scan_resting(
+    /// block cache.
+    pub(crate) fn scan_uncached(
         &self,
         col: Column,
         from: &[u8],
-        mut f: impl FnMut(&[u8], &[u8]) -> eyre::Result<bool>,
-    ) -> eyre::Result<Duration> {
+        f: impl FnMut(&[u8], &[u8]) -> eyre::Result<bool>,
+    ) -> eyre::Result<()> {
         let mut opts = ReadOptions::default();
         opts.fill_cache(false);
-        let (mut read, mut began, mut rested) = (0, Instant::now(), Duration::ZERO);
-        self.scan_pinned_opt(col, from, opts, |k, v| {
-            let more = f(k, v)?;
-            read += k.len() + v.len();
-            if more && read >= REST_AFTER_BYTES {
-                let rest = began.elapsed();
-                std::thread::sleep(rest);
-                rested += rest;
-                (read, began) = (0, Instant::now());
-            }
-            Ok(more)
-        })?;
-        Ok(rested)
+        self.scan_pinned_opt(col, from, opts, f)
     }
 
     fn scan_pinned_opt(
@@ -1976,7 +1962,7 @@ impl LogStore {
         let mut counted = 0_u64;
         let began = Instant::now();
         tracing::info!(group = self.group, "counting the log's size");
-        let rested = self.db.scan_resting(Column::Log, &prefix, |k, v| {
+        self.db.scan_uncached(Column::Log, &prefix, |k, v| {
             // The view is pinned: let appends continue.
             drop(guard.take());
             if stop() || !k.starts_with(&prefix) {
@@ -2000,7 +1986,6 @@ impl LogStore {
             group = self.group,
             bytes = tally.known(),
             seconds = began.elapsed().as_secs_f32(),
-            resting_seconds = rested.as_secs_f32(),
             "the log's size was counted from its entries"
         );
         Ok(())

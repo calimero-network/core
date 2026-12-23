@@ -209,7 +209,7 @@ pub(crate) fn count_state<M>(
     let mut counted = 0_u64;
     let began = Instant::now();
     tracing::info!(group = state.group, "counting the state's size");
-    let rested = state.db.scan_resting(Column::State, &prefix, |k, v| {
+    state.db.scan_uncached(Column::State, &prefix, |k, v| {
         // The view is pinned: let applies continue.
         drop(guard.take());
         #[cfg(feature = "testing")]
@@ -229,7 +229,6 @@ pub(crate) fn count_state<M>(
             group = state.group,
             bytes = counted,
             seconds = began.elapsed().as_secs_f32(),
-            resting_seconds = rested.as_secs_f32(),
             "the state's rows were counted"
         );
     }

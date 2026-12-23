@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use openraft::storage::{IOFlushed, RaftLogStorage, RaftStateMachine};
 use openraft::{EntryPayload, RaftSnapshotBuilder};
@@ -12,7 +12,7 @@ use tokio::sync::watch;
 
 use super::*;
 use crate::machine::{replace_state, replace_state_rows, PortableRow, StateMachine};
-use crate::store::{log_key, LogStore, CUT_READ_BYTES, REST_AFTER_BYTES};
+use crate::store::{log_key, LogStore, CUT_READ_BYTES};
 use crate::types::{Bytes, Entry, LogId};
 use crate::{BoxFuture, Config, Engine, Machine, NodeId, Proposal, RpcRequest, RpcResponse};
 use crate::{StateTx, Transport};
@@ -615,44 +615,25 @@ async fn an_older_releases_state_is_counted_while_entries_apply() {
     assert_state_counted(&db);
 }
 
-/// A count of a large state leaves the disk to the calls half of the time, and the block cache
-/// to the rows they read.
+/// A count of a large state leaves the block cache to the rows the calls read.
 #[tokio::test]
-async fn a_count_rests_as_long_as_it_reads_and_caches_no_rows() {
-    const PASSES: u32 = 3;
-    const READ_MS: u64 = 40;
+async fn a_count_caches_no_rows() {
     let dir = tempfile::tempdir().unwrap();
     let db = Db::open(dir.path(), &KEY).unwrap();
     let mut sm = open_state(&db, Rows);
-    let value = "v".repeat(REST_AFTER_BYTES / 1024);
-    for i in 0..u64::from(PASSES) * 8 {
+    let value = "v".repeat(4096);
+    for i in 0..8 {
         let rows: Vec<_> = (0..128).map(|n| format!("k{i}-{n}={value}")).collect();
         let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
         apply(&mut sm, i * 128 + 1, &rows).await;
     }
     db.flush();
-    forget_sizes(&db);
-    drop(sm);
-    let sm = open_state(&db, Rows);
-
-    let (began, seen) = (Instant::now(), Cell::new(0));
-    let slow = || {
-        seen.set(seen.get() + 1);
-        if seen.get() % 1024 == 1 {
-            std::thread::sleep(Duration::from_millis(READ_MS));
-        }
-        false
-    };
-    count_state(&sm.state(), &sm.shared(), &slow).unwrap();
-    let (took, read) = (began.elapsed(), u64::from(PASSES) * READ_MS);
-    assert_state_counted(&db);
-    assert!(took >= Duration::from_millis(2 * read), "{took:?}");
 
     drop((sm, db));
     let db = Db::open(dir.path(), &KEY).unwrap();
     let opened = db.memory().block_cache_bytes;
     let grown = || db.memory().block_cache_bytes.saturating_sub(opened);
-    db.scan_resting(Column::State, &[], |_, _| Ok(true))
+    db.scan_uncached(Column::State, &[], |_, _| Ok(true))
         .unwrap();
     assert!(grown() < 1 << 20, "{} bytes of rows cached", grown());
     db.scan_pinned(Column::State, &[], |_, _| Ok(true)).unwrap();
