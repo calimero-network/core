@@ -275,3 +275,94 @@ async fn a_backup_takes_only_the_group_an_app_was_restored_into() {
         );
     }
 }
+
+/// On more than three nodes the system group's leader may not hold an organization's tenant group:
+/// the group's own leader backs it up, and no other node does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_organization_the_system_leader_does_not_hold_is_backed_up_by_its_own_leader() {
+    let c = Cluster::start_dense(5).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let nodes: Vec<_> = c
+        .nodes
+        .iter()
+        .flatten()
+        .map(|r| Arc::clone(&r.node))
+        .collect();
+    let system = nodes
+        .iter()
+        .find(|n| n.system.status().is_leader)
+        .map(|n| n.config.node_id)
+        .unwrap();
+    let org = {
+        testing::never_place(&c.name, &[system, system % 5 + 1]);
+        let made = alice.orgs().create("Acme", None, None).await.unwrap();
+        made.org_id
+    };
+    let at = |id: u64| &nodes[usize::try_from(id).unwrap() - 1];
+    // Its copy, if it opened one, is kept a while after it knows that the group votes elsewhere.
+    harness::poll::until(FOUNDED, "the organization is placed elsewhere", || {
+        at(system).sys(|s| {
+            let group = s.tenant_groups.get(&org);
+            let voters = group.and_then(|g| s.group_voters.get(g).or_else(|| s.founding.get(g)));
+            voters.is_some_and(|v| !v.contains(&system))
+        }) && at(system).tenant_status(&org).is_none()
+    })
+    .await;
+    let leader = harness::poll::found(FOUNDED, "the organization's group has a leader", || {
+        nodes
+            .iter()
+            .find(|n| n.tenant_status(&org).is_some_and(|s| s.is_leader))
+            .map(|n| n.config.node_id)
+    })
+    .await;
+    assert!(
+        at(system).system.status().is_leader,
+        "the system leader moved"
+    );
+
+    let subject = calimero_node::backup::tenant_subject(&org);
+    let mut by = Vec::new();
+    for n in &nodes {
+        let report = n.backup().await.unwrap();
+        if report.backed_up.contains(&subject) {
+            by.push(n.config.node_id);
+        }
+    }
+    assert_eq!(by, [leader]);
+}
+
+/// Where the system group's leader holds an organization's group another node leads, only that
+/// node backs it up: two at once could leave no clear newest backup.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_organization_led_elsewhere_is_not_backed_up_by_the_system_leader_too() {
+    let c = Cluster::start_dense(3).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let nodes: Vec<_> = c
+        .nodes
+        .iter()
+        .flatten()
+        .map(|r| Arc::clone(&r.node))
+        .collect();
+    let system = nodes.iter().find(|n| n.system.status().is_leader).unwrap();
+    let mut led_elsewhere = None;
+    for i in 0..12 {
+        let org = alice
+            .orgs()
+            .create(&format!("Org {i}"), None, None)
+            .await
+            .unwrap()
+            .org_id;
+        let leader = harness::poll::found(FOUNDED, "the organization's group has a leader", || {
+            system.tenant_status(&org).and_then(|s| s.leader)
+        })
+        .await;
+        if leader != system.config.node_id {
+            led_elsewhere = Some(org);
+            break;
+        }
+    }
+    let org = led_elsewhere.expect("an organization another node leads");
+    let subject = calimero_node::backup::tenant_subject(&org);
+    let report = system.backup().await.unwrap();
+    assert!(!report.backed_up.contains(&subject), "{report:?}");
+}

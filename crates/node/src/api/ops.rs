@@ -1147,11 +1147,16 @@ async fn ops_backup(
     Query(q): Query<BackupQuery>,
 ) -> ApiResult {
     operator(&node, &headers)?;
-    let report = if q.all {
-        node.backup_everything().await
-    } else {
-        node.backup().await
-    }
+    // In a task of its own: a caller that disconnects, or waits no longer, does not end it.
+    let report = tokio::spawn(async move {
+        if q.all {
+            node.backup_everything().await
+        } else {
+            node.backup().await
+        }
+    })
+    .await
+    .map_err(|e| ApiError::internal(&e.to_string()))?
     // The whole chain: the group it failed on and why.
     .map_err(|e| ApiError::internal(&format!("{e:#}")))?;
     Ok(Json(json!(BackupWritten {

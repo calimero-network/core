@@ -2,7 +2,11 @@
 //! for this node's release, and each group's newest backup, good only while that copy is
 //! ([operator](https://github.com/calimero-network/core/blob/master/docs/src/content/docs/protocol/operator.mdx#backups)).
 
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
 use calimero_client::Client;
+use calimero_node::testing;
 use serde_json::{json, Value};
 
 use crate::harness;
@@ -175,12 +179,12 @@ async fn a_stopped_group_s_backup_is_not_good() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_backup_of_a_group_no_leader_confirms_is_not_good() {
     let mut c = Cluster::start_with(3, |config| {
-        config.read_wait = std::time::Duration::from_millis(500);
+        config.read_wait = Duration::from_millis(500);
     })
     .await;
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
     let _org = home_org(&alice).await;
-    let node = std::sync::Arc::clone(&c.nodes[2].as_ref().unwrap().node);
+    let node = Arc::clone(&c.nodes[2].as_ref().unwrap().node);
     let ops = c.client(2);
     ops.use_api_key("ops-secret").await;
     let mut groups = Vec::new();
@@ -190,7 +194,7 @@ async fn a_backup_of_a_group_no_leader_confirms_is_not_good() {
         if groups.len() > 5 && groups.iter().all(|g| g["backup"]["good"] == true) {
             break;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
     }
     assert!(groups.len() > 5, "{groups:?}");
     for g in &groups {
@@ -199,12 +203,80 @@ async fn a_backup_of_a_group_no_leader_confirms_is_not_good() {
 
     c.stop(0).await;
     c.stop(1).await;
-    let _report = node.backup_everything().await.unwrap();
-    for g in control_groups(&ops).await {
+    let report = node.backup_everything().await.unwrap();
+    let groups = control_groups(&ops).await;
+    for g in &groups {
         assert_eq!(
             (&g["backup"]["good"], &g["backup"]["reason"]),
             (&json!(false), &json!("behind")),
             "{g}"
         );
+    }
+    assert_eq!(report.behind.len(), groups.len(), "{report:?}");
+    assert!(
+        report.behind.iter().all(|b| b.index.is_some()),
+        "{report:?}"
+    );
+}
+
+/// A survivor asks every group's leader at once: a backup waits for the silent ones together, not
+/// one after another, or it outlasts its caller.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_survivor_waits_once_for_every_silent_leader() {
+    let wait = Duration::from_secs(5);
+    let mut c = Cluster::start_with(3, |config| config.read_wait = wait).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let mut orgs = Vec::new();
+    for name in ["One", "Two", "Three"] {
+        orgs.push(alice.orgs().create(name, None, None).await.unwrap().org_id);
+    }
+    let node = Arc::clone(&c.nodes[2].as_ref().unwrap().node);
+    harness::poll::until(harness::poll::EVENTUALLY, "node 3 holds them", || {
+        orgs.iter().all(|org| node.hosts_tenant(org))
+    })
+    .await;
+    c.stop(0).await;
+    c.stop(1).await;
+    let started = Instant::now();
+    let report = node.backup_everything().await.unwrap();
+    let took = started.elapsed();
+    assert!(report.behind.len() > 7, "{report:?}");
+    assert!(took >= wait, "it waited for a leader: {took:?}");
+    assert!(took < wait * 3, "one after another: {took:?}");
+}
+
+/// A caller of `POST /ops/backup` that disconnects does not end the backup.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_backup_goes_on_when_its_caller_leaves() {
+    let c = Cluster::start_dense(1).await;
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let dir = node.config.backup_dir.clone().unwrap();
+    let ops = c.client(0);
+    ops.use_api_key("ops-secret").await;
+    testing::hold_backups(&dir);
+    let caller = {
+        let ops = c.client(0);
+        ops.use_api_key("ops-secret").await;
+        tokio::spawn(async move { ops.ops().backup(Some(true)).await })
+    };
+    let held = || testing::backup_held(&dir);
+    harness::poll::until(
+        harness::poll::EVENTUALLY,
+        "the backup listed its groups",
+        held,
+    )
+    .await;
+    caller.abort();
+    let _aborted = caller.await.unwrap_err();
+    // Long enough for the node to see the connection close.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    testing::release_backups(&dir);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while status(&ops).await["backups"]["checkedAt"].is_null() {
+        assert!(
+            Instant::now() < deadline,
+            "the backup ended with its caller"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }

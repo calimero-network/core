@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use calimero_log::store::Sealer;
 use ring::hmac;
 use serde::{Deserialize, Serialize};
+use tracing::warn;
 
 /// The app's TEE key: what values sealed to the app's TEE (`TeeSecret`, an
 /// `#[app::tee]` run's own state) open with. The cluster is the app's TEE, so
@@ -87,8 +88,8 @@ pub struct BackupReport {
     /// The subjects of the groups the node stopped holding while the backup ran, so it
     /// backed up none of them.
     pub skipped: Vec<String>,
-    /// The groups whose backup is behind what the node applied: the snapshot asked for did
-    /// not come in time, so the one before it was taken (or none was there).
+    /// The groups whose backup is behind: the fresh snapshot asked for did not come in time, so
+    /// the one before it was taken (or none was there), or no leader confirmed what was applied.
     pub behind: Vec<BehindGroup>,
 }
 
@@ -385,28 +386,47 @@ fn sync_dir(dir: &Path) -> eyre::Result<()> {
 /// opens under this cluster's key and whose bytes hash to its name.
 pub fn code(dir: &Path, cluster_key: &[u8; 32]) -> eyre::Result<Vec<(String, Vec<u8>)>> {
     let path = dir.join(CODE);
-    let Ok(entries) = std::fs::read_dir(&path) else {
-        return Ok(Vec::new());
+    let entries = match std::fs::read_dir(&path) {
+        Ok(entries) => entries,
+        Err(e) => {
+            warn!(error_kind = ?e.kind(), "the backups' code directory does not list; the apps' code is left out");
+            return Ok(Vec::new());
+        }
     };
     let sealer = code_sealer(cluster_key);
     let mut out = Vec::new();
+    let mut damaged = 0_usize;
     for entry in entries {
         let entry = entry?;
         let hash = entry.file_name().to_string_lossy().into_owned();
         if !plain_name(&hash) {
             continue;
         }
-        let Some(sealed) = read_at_most(&entry.path(), MAX_CODE_FILE_BYTES)? else {
-            continue;
-        };
-        let Ok(bytes) = sealer.open(hash.as_bytes(), &sealed) else {
-            continue;
-        };
-        if hex::encode(ring::digest::digest(&ring::digest::SHA256, &bytes)) == hash {
-            out.push((hash, bytes));
+        let bytes = read_at_most(&entry.path(), MAX_CODE_FILE_BYTES)?
+            .and_then(|sealed| sealer.open(hash.as_bytes(), &sealed).ok())
+            .filter(|b| hex::encode(ring::digest::digest(&ring::digest::SHA256, b)) == hash);
+        match bytes {
+            Some(bytes) => out.push((hash, bytes)),
+            None => damaged += 1,
         }
     }
+    if damaged > 0 {
+        warn!(
+            files = damaged,
+            "code files of the backups do not open; they are left out"
+        );
+    }
     Ok(out)
+}
+
+/// How many organizations have a directory of tenant backups in `dir` and are not `known`.
+pub(crate) fn tenants_beside(dir: &Path, known: impl Fn(&str) -> bool) -> usize {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|n| n.strip_prefix("tenant-").is_some_and(|org| !known(org)))
+        .count()
 }
 
 /// One row of an app's state: `(key, value)`.
@@ -808,6 +828,19 @@ pub fn find_newest(
     group: Option<u64>,
 ) -> Result<Found, BackupError> {
     let (_seen, newest) = newest(dir, cluster_key, subject, group, &Seen::new());
+    let misnamed = backup_names(&dir.join(subject))
+        .unwrap_or_default()
+        .iter()
+        .filter(|n| !n.starts_with('.') && n.contains(".snap") && parse_name(n).is_none())
+        .count();
+    if misnamed > 0 {
+        warn!(
+            subject,
+            files = misnamed,
+            "files that look like backups but are not named as one were passed over; if one was \
+             renamed, give it back its name"
+        );
+    }
     let name = newest?.name;
     find(dir, cluster_key, subject, &name).map_err(|e| match e {
         BackupError::NotFound(_) => bad(
@@ -1065,6 +1098,7 @@ pub fn write(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::log_safe::tests::logged;
 
     #[test]
     fn the_app_mac_key_is_fixed_and_differs_per_app_and_cluster() {
@@ -1337,7 +1371,28 @@ mod tests {
         put(&bytes, written);
         std::fs::remove_file(&manifest_file).unwrap();
         assert_eq!(check(None).found, expect(None, Some("unreadable")));
-        std::fs::write(&manifest_file, sealed).unwrap();
+        std::fs::write(&manifest_file, &sealed).unwrap();
+
+        // A manifest that did not open is read again, though it looks the same.
+        let stamped = std::fs::metadata(&manifest_file)
+            .unwrap()
+            .modified()
+            .unwrap();
+        let put_manifest = |bytes: &[u8]| {
+            std::fs::write(&manifest_file, bytes).unwrap();
+            let f = std::fs::File::options()
+                .write(true)
+                .open(&manifest_file)
+                .unwrap();
+            f.set_modified(stamped).unwrap();
+        };
+        let mut torn = sealed.clone();
+        *torn.last_mut().unwrap() ^= 1;
+        put_manifest(&torn);
+        let unread = check(None);
+        assert_eq!(unread.found, expect(None, Some("unreadable")));
+        put_manifest(&sealed);
+        assert_eq!(check(Some(&unread)).found, good.found);
 
         // Written later than this pass's, at a lower index.
         let _behind = add_backup(dir.path(), "app", 7, 3, 6);
@@ -1406,7 +1461,38 @@ mod tests {
         );
         // Bytes kept under another hash are not taken.
         assert!(keep_code(dir.path(), &[7; 32], "00ff", b"other").unwrap());
-        assert_eq!(code(dir.path(), &[7; 32]).unwrap().len(), 1);
+        let (kept, log) = logged(|| code(dir.path(), &[7; 32]).unwrap());
+        assert_eq!(kept.len(), 1);
+        assert!(
+            log.contains("do not open") && log.contains("files=1"),
+            "{log}"
+        );
+
+        std::fs::remove_dir_all(dir.path().join(CODE)).unwrap();
+        std::fs::write(dir.path().join(CODE), b"no directory").unwrap();
+        let (kept, log) = logged(|| code(dir.path(), &[7; 32]).unwrap());
+        assert!(kept.is_empty() && log.contains("does not list"), "{log}");
+    }
+
+    #[test]
+    fn a_renamed_backup_and_an_unknown_organization_s_are_told() {
+        let dir = tempfile::tempdir().unwrap();
+        let kept = add_backup(dir.path(), "tenant-acme", 1, 3, 1);
+        let newest = add_backup(dir.path(), "tenant-acme", 2, 3, 2);
+        let find = || find_newest(dir.path(), &[7; 32], "tenant-acme", None).unwrap();
+        let (found, log) = logged(find);
+        assert!(found.name == newest && log.is_empty(), "{log}");
+
+        let at = dir.path().join("tenant-acme");
+        for name in [newest.clone(), format!("{newest}{MANIFEST_SUFFIX}")] {
+            std::fs::rename(at.join(&name), at.join(format!("old-{name}"))).unwrap();
+        }
+        let (found, log) = logged(find);
+        assert_eq!(found.name, kept);
+        assert!(log.contains("passed over"), "{log}");
+
+        assert_eq!(tenants_beside(dir.path(), |org| org == "acme"), 0);
+        assert_eq!(tenants_beside(dir.path(), |_| false), 1);
     }
 
     #[test]

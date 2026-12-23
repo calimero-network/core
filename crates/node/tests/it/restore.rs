@@ -976,8 +976,7 @@ async fn a_cluster_is_not_founded_again_while_a_session_backup_is_not_good() {
     }
 
     let data = tempfile::tempdir().unwrap();
-    let mut config = founder_config(&old.name, store.path(), data.path());
-    config.backup_dir = None;
+    let config = founder_config(&old.name, store.path(), data.path());
     old.stop(0).await;
     let founder = calimero_node::run(config).await.unwrap();
     crate::harness::poll::until(
@@ -992,6 +991,12 @@ async fn a_cluster_is_not_founded_again_while_a_session_backup_is_not_good() {
         Vec::<String>::new(),
         "nothing was founded"
     );
+    // It backs up into the directory it waits to found the cluster from: its empty state would be
+    // the backup written last there.
+    let held = backup_files(store.path()).len();
+    let e = founder.node.backup().await.unwrap_err();
+    assert!(e.to_string().contains("waits to found"), "{e:#}");
+    assert_eq!(backup_files(store.path()).len(), held);
 
     std::fs::remove_file(&unsealed).unwrap();
     founder.node.reconcile().await;
@@ -1008,6 +1013,8 @@ async fn a_cluster_is_not_founded_again_while_a_session_backup_is_not_good() {
         ["alice", "bob"],
         "founded from the newest backup"
     );
+    let report = founder.node.backup().await.unwrap();
+    assert!(report.written > 0, "founded, it backs up again: {report:?}");
     assert_eq!(
         founder.node.sys(|s| s.sessions.rotated_refresh.len()),
         1,

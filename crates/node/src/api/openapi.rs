@@ -979,13 +979,13 @@ fn components() -> Vec<Component> {
         .of::<super::AppsReport>(),
         component(
             "BackupWritten",
-            "What `POST /ops/backup` answers: how many backups were written (`written`), the subjects (an app id, `system`, a session or tenant group's subject) whose backup the directory now holds (`backedUp`), the groups the node stopped holding while the backup ran and so skipped (`skipped`), and the groups backed up from a snapshot behind what the node applied, or with none (`behind`). Each list is left out when empty, as a node before 1.0.0-rc.43 leaves all three.",
+            "What `POST /ops/backup` answers: how many backups were written (`written`), the subjects (an app id, `system`, a session or tenant group's subject) whose backup the directory now holds (`backedUp`), the groups the node stopped holding while the backup ran and so skipped (`skipped`), and the groups backed up from a snapshot behind what the node applied, or with none, or that no leader confirmed as current (`behind`). Each list is left out when empty, as a node before 1.0.0-rc.43 leaves all three.",
             "{ written: uint, backedUp?: string[], skipped?: string[], behind?: #BackupBehind[] }",
         )
         .of::<super::ops::BackupWritten>(),
         component(
             "BackupBehind",
-            "A group `POST /ops/backup` backed up behind what the node applied: the fresh snapshot it asked for did not come in time, so it took the one before (`index`; `null`: the group had none) of what the node had applied (`applied`).",
+            "A group `POST /ops/backup` backed up behind what the node applied: the fresh snapshot it asked for did not come in time, so it took the one before (`index`; `null`: the group had none) of what the node had applied (`applied`). Where no leader confirmed that the node was current, `applied` is `index`.",
             "{ subject: string, index: uint | null, applied: uint }",
         )
         .of::<crate::backup::BehindGroup>(),

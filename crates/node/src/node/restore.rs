@@ -319,6 +319,16 @@ impl Node {
             .iter()
             .map(|(o, g)| (o.clone(), *g))
             .collect();
+        let unknown = super::off_workers(|| {
+            crate::backup::tenants_beside(&dir, |org| state.tenant_groups.contains_key(org))
+        });
+        if unknown > 0 {
+            warn!(
+                organizations = unknown,
+                "the directory holds backups of organizations the system backup does not name; \
+                 they are left out"
+            );
+        }
         for (org, group) in tenants {
             let subject = crate::backup::tenant_subject(&org);
             let Some(tenant) = super::off_workers(|| founding_state(&dir, &key, &subject, group))?
@@ -435,7 +445,7 @@ impl Node {
                 "this node was not started with --bootstrap --recover-from",
             ));
         };
-        if !self.sys(|s| s.governance.is_none() && s.accounts.records.is_empty()) {
+        if !self.holds_no_cluster() {
             return Err(ApiError::new(
                 409,
                 "NOT_RECOVERING",

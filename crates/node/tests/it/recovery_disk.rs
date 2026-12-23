@@ -179,8 +179,12 @@ async fn a_cluster_comes_back_from_its_recovery_disk_after_every_kms_is_gone() {
     };
     let mut founder_config = config(1);
     founder_config.recover_from = Some(disk_copy.path().to_owned());
+    let backups = tempfile::tempdir().unwrap();
+    founder_config.backup_dir = Some(backups.path().to_owned());
     let founder = calimero_node::run(founder_config).await.unwrap();
     let op = ops(&peers[&1]).await;
+    let e = founder.node.backup().await.unwrap_err();
+    assert!(e.to_string().contains("waits to found"), "{e:#}");
 
     let disk_at = disk::holder_dir(disk_copy.path(), &BackupHolder::Operator);
     let system = newest(&disk_at, "system.");

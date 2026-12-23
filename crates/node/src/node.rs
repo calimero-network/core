@@ -4189,7 +4189,7 @@ impl Node {
         // the operator's signed `/ops/nodes` (`RegisterNode` carries the
         // operator's signature, checked where it applies).
         if self.system.status().is_leader {
-            let empty = self.sys(|s| s.governance.is_none() && s.accounts.records.is_empty());
+            let empty = self.holds_no_cluster();
             if empty && self.config.restore_from.is_some() {
                 if let Err(e) = self.refound().await {
                     warn!(error = %format!("{e:#}"), "the cluster was not founded again from its backups");
@@ -7061,6 +7061,11 @@ impl Node {
         let Some(dir) = self.config.backup_dir.clone() else {
             return Ok(report);
         };
+        // Its empty state, written last at a low index, would leave unclear which backup to found
+        // the cluster from, where it backs up into the directory it founds it from.
+        if self.awaits_founding() {
+            eyre::bail!("this node waits to found the cluster again: it holds nothing to back up");
+        }
         // One backup at a time on this node: two of one snapshot share its temporary file.
         let _one = self.backing_up.lock().await;
         let release = self.own_release();
@@ -7092,28 +7097,18 @@ impl Node {
             failed.push((crate::backup::KEYS.to_owned(), e));
         }
         // Asked together: a pass on a node cut off from every leader waits once, not once each.
-        let behind: BTreeSet<&str> =
-            futures_util::future::join_all(
-                listed.iter().filter_map(|item| match item {
-                    Listed::Tenant(org, _) => Some(async move {
-                        (!self.tenant_group_fresh(org).await).then_some(org.as_str())
-                    }),
-                    _ => None,
-                }),
-            )
-            .await
-            .into_iter()
-            .flatten()
-            .collect();
-        let mut covered: Vec<Covered> = Vec::new();
-        for item in &listed {
-            let subject = item.subject();
-            let caught_up = match item {
+        let fresh = futures_util::future::join_all(listed.iter().map(|item| async move {
+            match item {
                 Listed::Root => self.sys_fresh().await,
                 Listed::Session(k, _) => self.session_group_fresh(*k).await,
-                Listed::Tenant(org, _) => !behind.contains(org.as_str()),
+                Listed::Tenant(org, _) => self.tenant_group_fresh(org).await,
                 Listed::App(..) => true,
-            };
+            }
+        }))
+        .await;
+        let mut covered: Vec<Covered> = Vec::new();
+        for (item, caught_up) in listed.iter().zip(fresh) {
+            let subject = item.subject();
             let mut fault = (!caught_up).then_some(reason::BEHIND);
             if !caught_up {
                 warn!(
@@ -7160,13 +7155,21 @@ impl Node {
                     }
                     // A group with no snapshot at all has no backup to name.
                     let has_backup = b.behind.as_ref().is_none_or(|x| x.index.is_some());
-                    if let Some(behind) = b.behind {
+                    if let Some(behind) = &b.behind {
                         warn!(
                             group = item.group(),
                             index = ?behind.index,
                             applied = behind.applied,
                             "backed up a snapshot behind what this node applied"
                         );
+                    }
+                    let no_leader = fault == Some(reason::BEHIND);
+                    let unconfirmed = no_leader.then(|| crate::backup::BehindGroup {
+                        subject: String::new(),
+                        index: b.index,
+                        applied: b.index.unwrap_or_default(),
+                    });
+                    if let Some(behind) = b.behind.or(unconfirmed) {
                         report.behind.push(crate::backup::BehindGroup {
                             subject: subject.clone(),
                             ..behind
@@ -7248,9 +7251,9 @@ impl Node {
     }
 
     /// The groups a backup takes, in the order it takes them: with `everything`
-    /// or as the system group's leader, the system group, each session group and
-    /// each tenant group (its pending invites and used proofs are in no other
-    /// backup: root mirrors its records, not those); then the app groups this
+    /// or as the system group's leader, the system group and each session group; each
+    /// tenant group as [`Self::backs_up_tenant`] says (its pending invites and used proofs are
+    /// in no other backup: root mirrors its records, not those); then the app groups this
     /// node leads (every one with `everything`), each only while it is the group its
     /// app is in here ([`Self::serves_app`]). A group a restore or an undo moved its
     /// app out of is held until the next reconcile drops it, beside the app's new
@@ -7264,14 +7267,19 @@ impl Node {
                     .into_iter()
                     .map(|(k, g)| Listed::Session(k, g)),
             );
-            listed.extend(
-                self.tenants
-                    .read()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .iter()
-                    .map(|(o, g)| Listed::Tenant(o.clone(), Arc::clone(g))),
-            );
         }
+        // Judged with the lock released: `backs_up_tenant` takes it again.
+        let tenants = self
+            .tenants
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        listed.extend(
+            tenants
+                .into_iter()
+                .filter(|(o, g)| everything || self.backs_up_tenant(o, g))
+                .map(|(o, g)| Listed::Tenant(o, g)),
+        );
         let groups: Vec<Arc<Group<AppMachine>>> = self
             .apps
             .read()
@@ -7285,6 +7293,26 @@ impl Node {
             listed.push(Listed::App(app_id, g));
         }
         listed
+    }
+
+    /// Whether this node backs up organization `org`'s tenant group `g`: its leader, or the
+    /// system group's while no leader of `g` is known and its copy is one it is meant to hold
+    /// ([`Self::meant_to_hold`]). A second one could leave the last written at a lower index.
+    fn backs_up_tenant(&self, org: &str, g: &Group<SystemMachine>) -> bool {
+        let status = g.status();
+        let stands_in = || self.system.status().is_leader && self.meant_to_hold(org);
+        status.is_leader || (status.leader.is_none() && stands_in())
+    }
+
+    /// Whether this node was started to found the cluster again and holds nothing yet.
+    fn awaits_founding(&self) -> bool {
+        (self.config.restore_from.is_some() || self.config.recover_from.is_some())
+            && self.holds_no_cluster()
+    }
+
+    /// Whether the system state is as empty as before a genesis or a founding.
+    pub(crate) fn holds_no_cluster(&self) -> bool {
+        self.sys(|s| s.governance.is_none() && s.accounts.records.is_empty())
     }
 
     /// Whether app group `g` is the group its app is in, with this node one of its

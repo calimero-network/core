@@ -258,8 +258,8 @@ while a majority of its replicas run.
 ## Backups
 
 With `--backup-dir`, every node writes, every 60 seconds (and on
-`POST /ops/backup`), a copy of the current snapshot file of each app group it
-leads, first asking for a fresh snapshot if the last one is older than what it
+`POST /ops/backup`), a copy of the current snapshot file of each app group and
+each organization's tenant group it leads, first asking for a fresh snapshot if the last one is older than what it
 has applied. A backup is the log's own snapshot file, sealed frame by frame
 under the cluster key K_c, stored as
 `{dir}/{app}/{index:020}.{group}.{snapshot}.snap`, with a manifest beside it
@@ -274,7 +274,8 @@ what it did with each (`backup::BackupReport`): `backedUp`, the groups whose
 backup the directory now holds; `skipped`, the groups the node stopped holding
 while the backup ran; `behind`, the groups whose fresh snapshot did not come
 within 5 seconds, backed up from the one before (`index`, or `null` when there
-was none) of what the node had applied (`applied`). A group leaves a node
+was none) of what the node had applied (`applied`), and the control-plane groups
+no leader confirmed as current. A group leaves a node
 while a backup runs when an app is deleted or moves off it, and, on more than
 three nodes, when the node is no longer meant to hold an organization's tenant
 group and drops it: that group's snapshot fails, the group is skipped and
@@ -289,7 +290,7 @@ snapshot; asked again, the backup takes the fresh one once it is there. A node
 runs one backup at a time: one the operator asks for while the 60-second one
 runs waits for it, rather than both copying a snapshot into the same file. A
 backup that fails answers `500` naming the groups that failed and the first
-failure.
+failure. A caller that disconnects does not end it.
 
 Each pass also opens the copy of the cluster key it keeps for its release: one
 that does not open to K_c fails the pass, once the groups are backed up, and is
@@ -326,7 +327,8 @@ disagree nothing is chosen: a founding stops, a restore asks for a name, and the
 status answers `unclear`. A file at a higher index whose manifest does not open
 stops them too, and so do a directory that does not list, a file that does not read
 and a manifest left without its file. Only a group whose directory is missing, or
-lists no backup of it, has none. A file not named as a backup is ignored.
+lists no backup of it, has none. A file not named as a backup is ignored, with a
+warning when it looks like a renamed one.
 
 ### Restore
 
@@ -342,13 +344,17 @@ again at 1, so `componentRestored` moves the base of run ids past every term
 the restored state carries (D52). The old group is dropped everywhere.
 
 The system group's leader backs up the system group the same way
-(`{dir}/system/`), with the code it names and K_c wrapped for its release;
+(`{dir}/system/`), and the session groups, with the code it names and K_c wrapped
+for its release. An organization's tenant group is backed up by its own leader, which
+on more than three nodes may be a node beside the system leader; the system group's
+leader stands in while that group has no known leader, only with a copy it is meant to hold.
 `merod run --bootstrap --restore-from DIR` founds the cluster again from them,
 and every app then waits for its own restore. A founder takes a backup of the
 system group, a session group or a tenant group only with its manifest, which
 seals the index it is at and when it was written. One of them that is not good, or
 no clear newest one, stops the founding before anything is seeded; a group with no
-backup at all is warned about and left out. A node of a cluster that lost
+backup at all is warned about and left out. Until the cluster is founded the founder
+writes no backup: its empty state would be the one written last. A node of a cluster that lost
 its system majority backs up every group it holds with `POST
 /ops/backup?all=true`.
 

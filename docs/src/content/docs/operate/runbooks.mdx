@@ -140,7 +140,8 @@ set the app already has answers `unchanged: true`.
 With `--backup-dir` set, every node writes, every 60 seconds, a snapshot of
 each app group it leads that has moved since its last one:
 `{backup-dir}/{app-id}/{index:020}.{group}.{snapshot-id}.snap`, with its
-manifest beside it (`….snap.manifest`). The system group's leader writes the
+manifest beside it (`….snap.manifest`). Each organization's group is written the same
+way by the node that leads it, under `tenant-{org}/`. The system group's leader writes the
 system group's the same way, under `{backup-dir}/system/` (accounts and
 passkeys, organizations and teams, packages, the app directory, governance,
 the operator key), with the code the directory names (`code/{hash}`, sealed).
@@ -173,7 +174,9 @@ backup --all` backs up every group the node holds, leader or not.
   as on the survivors of a lost majority), `unreadable` for moving the damaged file away, and
   `unclear` for moving older backups away. It reads the node's own directory, not
   where you copied it, and does not cover the contents of apps' files (no backup
-  holds them) or code damaged in `code/`. A key copy that
+  holds them) or code damaged in `code/`. It tells of the last pass only: after `ops backup
+  --all` on a survivor, read that command's answer, or the status within a minute, before the
+  next pass, which covers only the groups the node leads, replaces it. A key copy that
   is not good is never overwritten: move `cluster-key/{release}` away and the
   next backup writes a new one.
 - Copy them off the machine; the directory stands in for object storage.

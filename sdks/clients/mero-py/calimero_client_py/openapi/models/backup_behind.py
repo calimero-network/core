@@ -15,6 +15,7 @@ T = TypeVar("T", bound="BackupBehind")
 class BackupBehind:
     """A group `POST /ops/backup` backed up behind what the node applied: the fresh snapshot it asked for did not come in
     time, so it took the one before (`index`; `null`: the group had none) of what the node had applied (`applied`).
+    Where no leader confirmed that the node was current, `applied` is `index`.
 
         Attributes:
             subject (str):
