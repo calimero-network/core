@@ -1,0 +1,54 @@
+# Builds both sides' merod of .github/rc48-bench/sides.env as a release is built. Never merged.
+name: Rc48 bench build
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches: ["test/bench-rc48"]
+    paths: [".github/rc48-bench/sides.env", ".github/workflows/rc48-build.yml"]
+
+jobs:
+  build:
+    name: Build ${{ matrix.side }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [OLD, NEW]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Setup Rust CI
+        uses: ./.github/actions/setup-rust-ci
+        with:
+          shared-key: bench
+          save-if: false
+          rust-cache: false
+          targets: wasm32-wasip2
+
+      - name: Build
+        env:
+          SIDE: ${{ matrix.side }}
+        run: |
+          set -euo pipefail
+          . .github/rc48-bench/sides.env
+          mkdir "$RUNNER_TEMP/bin"
+          git worktree add --detach "$RUNNER_TEMP/tree" "${!SIDE}"
+          cd "$RUNNER_TEMP/tree"
+          cargo build --release -p merod --bin merod
+          cp target/release/merod "$RUNNER_TEMP/bin/merod-${SIDE,,}"
+          "$RUNNER_TEMP/bin/merod-${SIDE,,}" --version
+
+      - name: Upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bin-${{ matrix.side }}
+          path: ${{ runner.temp }}/bin/
+          retention-days: 14
