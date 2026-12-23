@@ -44,7 +44,7 @@ jobs:
       - name: Build the tests
         run: |
           set -euo pipefail
-          sudo apt-get -qq install -y gdb > /dev/null
+          sudo apt-get -qq update; sudo apt-get -qq install -y gdb > /dev/null
           cargo test --workspace --no-run --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.json"
           jq -r 'select(.executable and .target.name == "it" and (.package_id | contains("crates/node#"))) | .executable' "$RUNNER_TEMP/build.json" | tee "$RUNNER_TEMP/bin"
       - name: Measure
