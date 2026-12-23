@@ -634,7 +634,6 @@ async fn a_count_rests_as_long_as_it_reads_and_caches_no_rows() {
     forget_sizes(&db);
     drop(sm);
     let sm = open_state(&db, Rows);
-    let cached = db.memory().block_cache_bytes;
 
     let (began, seen) = (Instant::now(), Cell::new(0));
     let slow = || {
@@ -646,10 +645,18 @@ async fn a_count_rests_as_long_as_it_reads_and_caches_no_rows() {
     };
     count_state(&sm.state(), &sm.shared(), &slow).unwrap();
     let (took, read) = (began.elapsed(), u64::from(PASSES) * READ_MS);
-    let grown = db.memory().block_cache_bytes.saturating_sub(cached);
     assert_state_counted(&db);
     assert!(took >= Duration::from_millis(2 * read), "{took:?}");
-    assert!(grown < 1 << 20, "{grown} bytes of rows in the block cache");
+
+    drop((sm, db));
+    let db = Db::open(dir.path(), &KEY).unwrap();
+    let opened = db.memory().block_cache_bytes;
+    let grown = || db.memory().block_cache_bytes.saturating_sub(opened);
+    db.scan_resting(Column::State, &[], |_, _| Ok(true))
+        .unwrap();
+    assert!(grown() < 1 << 20, "{} bytes of rows cached", grown());
+    db.scan_pinned(Column::State, &[], |_, _| Ok(true)).unwrap();
+    assert!(grown() > 1 << 20, "a plain read caches these rows");
 }
 
 /// A size left at another index is from before a release that does not keep it.
