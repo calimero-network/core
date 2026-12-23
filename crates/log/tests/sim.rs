@@ -38,8 +38,8 @@ use std::time::Duration;
 use calimero_log::store::{Db, LogStore};
 use calimero_log::types::{LogId, Vote};
 use calimero_log::{
-    testing, BoxFuture, Comparison, Config, Digests, Engine, Group, GroupId, GroupState, Machine,
-    NodeId, Proposal, RpcRequest, RpcResponse, StateTx, Transport,
+    testing, BoxFuture, Comparison, Config, Digests, Engine, Group, GroupId, GroupState, LogBudget,
+    Machine, NodeId, Proposal, RpcRequest, RpcResponse, StateTx, Transport,
 };
 use openraft::storage::RaftLogStorage as _;
 
@@ -196,6 +196,12 @@ impl Transport for Wire {
     }
 }
 
+/// About twenty small entries.
+const SMALL_LOG: LogBudget = LogBudget {
+    min: 4096,
+    max: 1 << 20,
+};
+
 fn config() -> Config {
     Config {
         heartbeat_ms: 50,
@@ -203,6 +209,7 @@ fn config() -> Config {
         election_max_ms: 600,
         snapshot_every: 15,
         snapshot_scale_bytes: None,
+        log_budget: SMALL_LOG,
         memory: Default::default(),
     }
 }

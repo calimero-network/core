@@ -250,8 +250,9 @@ alike: their state is rows too ([The system group's tables](/protocol/storage/#t
 | --- | --- |
 | Heartbeat | 200 ms |
 | Election timeout | 1.2–2.4 s |
-| Snapshot after | 1000 applied entries |
-| Log entries kept behind a snapshot | 100 |
+| Snapshot after | 1000 applied entries, more for a state over 16 MiB (on the leader) |
+| Log kept (its budget) | a fifth of the state, from 4 to 256 MiB (`cut::STATE_PER_LOG`, `LOG_BUDGET_MIN`, `LOG_BUDGET_MAX`) |
+| Log kept for a follower that needs it | at most twice the budget, so 8 to 512 MiB (`cut::HELD_BUDGETS`) |
 | Snapshot chunk on the wire | 1 MiB (`SNAPSHOT_CHUNK_BYTES`) |
 | Snapshot install timeout | 10 s per chunk RPC |
 
@@ -334,6 +335,19 @@ Whoever reads the file (a transfer to a follower, a backup, an export, a restore
 If the leader has no file when a follower needs one, it asks the follower whether it answers, seals a new file and sends that one.
 Followers that wait together share one seal, a node seals at most two files at once for followers, and the group goes on taking writes meanwhile.
 A seal that fails (a full disk) is tried again after a second, then ever less often, up to once a minute.
+
+**Cutting the log.** Each replica checks its own log once a second, by its size in bytes.
+A log over its budget loses its oldest entries until it is an eighth of the budget under it, after a new snapshot if the last one is too old for that.
+The leader keeps entries longer for two reasons: a snapshot is being sent, whose receiver needs every entry after it next, and a follower still needs entries.
+Either counts only while the node in question answers: a heartbeat, or a piece of the snapshot, within the last four election timeouts.
+A node answers neither while it installs a snapshot, so an install that takes longer than that no longer holds the log, and may need a second snapshot.
+Both hold the log only until it takes twice its budget.
+Then the leader cuts it all the same, logs that once with the group and the reason, counts it in `calimero_group_log_holds_broken_total`, and the follower gets a new snapshot.
+A follower that is down, or hangs, holds nothing: back soon, it gets the entries it missed; back after a cut, one snapshot and the entries since.
+A log whose size is still being counted (after an upgrade from a release that did not keep it) is cut up to 100 entries behind its last snapshot, as those releases cut it, until the size is known.
+Where a cut lands is worked out from the average entry, so a log of very uneven entries is cut a little early or late.
+A follower cuts by its own budget without knowing what others need, so after a change of leader a follower that lags may need a snapshot the old leader would have spared it.
+
 A file no group's record names, left by a crash during a seal, a transfer or a receive, is deleted when the node opens its store.
 
 ## Groups come and go with the directory

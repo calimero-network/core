@@ -25,9 +25,10 @@ use std::time::Duration;
 
 use futures_util::{FutureExt, StreamExt as _};
 use openraft::error::{ClientWriteError, InitializeError, LinearizableReadError, RaftError};
-use openraft::{BasicNode, ReadPolicy, ServerState};
+use openraft::{BasicNode, Instant as _, ReadPolicy, ServerState};
 use tokio::sync::{watch, Mutex, Semaphore};
 
+mod cut;
 pub mod digest;
 mod flush;
 pub mod format;
@@ -43,6 +44,7 @@ pub mod timings;
 pub mod tuning;
 pub mod types;
 
+pub use cut::LogBudget;
 pub use digest::{Comparison, DigestAt, Digests, StateDigest, DIGEST_VERSION};
 pub use format::{OtherStore, STORE_FORMAT};
 pub use leases::SnapshotLease;
@@ -87,10 +89,11 @@ pub struct Config {
     /// cadence, a `k`-unit state snapshots every `k` intervals (capped at
     /// [`MAX_SNAPSHOT_SCALE`]), so the re-seal stays a bounded fraction of the
     /// bytes written. The engine drives these builds itself, since openraft's
-    /// policies are only `LogsSinceLast(n)` and `Never`; each replica builds
-    /// its own, as under `LogsSinceLast`. The trade is a longer log between
-    /// snapshots (more to replay for a catch-up, more log on disk).
+    /// policies are only `LogsSinceLast(n)` and `Never`, on the leader alone:
+    /// a follower snapshots when it needs one to cut its log ([`LogBudget`]).
     pub snapshot_scale_bytes: Option<u64>,
+    /// The bytes a group's log may take before a replica cuts it.
+    pub log_budget: LogBudget,
     /// The memory the node's database may use for its block cache and memtables,
     /// shared by every group ([`store::MemoryBudget`]).
     pub memory: store::MemoryBudget,
@@ -104,6 +107,7 @@ impl Default for Config {
             election_max_ms: 2400,
             snapshot_every: 1000,
             snapshot_scale_bytes: Some(DEFAULT_SNAPSHOT_SCALE_BYTES),
+            log_budget: LogBudget::default(),
             memory: store::MemoryBudget::default(),
         }
     }
@@ -486,6 +490,10 @@ pub struct Status {
     /// group started here (a try that re-applies the failing batch fails too).
     #[serde(skip)]
     pub restarts: u64,
+    /// How many times this node, leading, cut the log past what a follower still needed since
+    /// it outgrew its cap.
+    #[serde(skip)]
+    pub holds_broken: u64,
 }
 
 /// How long a group whose Raft core stopped (a write the disk refused, a
@@ -508,6 +516,7 @@ struct Reopen {
     /// Set once the engine stops or removes the group: no restart after that.
     closed: AtomicBool,
     restarts: AtomicU64,
+    broken_holds: cut::BrokenHolds,
     /// Whether this group's leader serves strong reads from a lease
     /// ([`Group::set_read_lease`]).
     read_lease: AtomicBool,
@@ -548,16 +557,19 @@ trait RpcTarget: Send + Sync {
     /// (`enable_heartbeat: false`), so every group's go out together and
     /// those to one peer join one batch.
     fn tick(&self) -> BoxFuture<()>;
-    /// The size-aware snapshot check ([`snapshot_supervisor`]): if this node's
-    /// replica of the group has applied enough entries past its last snapshot
+    /// The size-aware snapshot check ([`snapshot_supervisor`]): if this node
+    /// has applied enough entries past the group's last snapshot
     /// for the state's size (`snapshot_every * clamp(state_bytes / scale, 1,
-    /// MAX_SNAPSHOT_SCALE)`), trigger a build. Every replica builds its own,
-    /// leader or follower, so each purges its own log. A stopped core or a
+    /// MAX_SNAPSHOT_SCALE)`), trigger a build. A follower keeps no file and records a
+    /// snapshot only to cut its log ([`RpcTarget::cut_log`]). A stopped core or a
     /// group without the entries does nothing.
     fn snapshot_if_due(&self, every: u64, scale: u64) -> BoxFuture<()>;
     /// Keep the snapshot file at rest only where the group is led ([`snapshot_supervisor`]).
     /// While no leader is known, whatever was kept stays.
     fn follow_leader(&self) -> BoxFuture<()>;
+    /// Cut this replica's log if it outgrew its budget ([`cut::decide`]), after a snapshot when
+    /// the last one is too old to cut to.
+    fn cut_log(&self, budget: LogBudget) -> BoxFuture<()>;
     /// What quieting reads of the group on a tick ([`quiet::View`]); its members and their
     /// matched indexes only when `full` (a group about to be quieted), so the per-tick check
     /// of every group copies no membership.
@@ -643,8 +655,50 @@ impl<M: Machine> Group<M> {
     /// not lead or has heard from none yet.
     #[must_use]
     pub fn quorum_ack_age(&self) -> Option<Duration> {
-        use openraft::Instant as _;
         self.metrics().last_quorum_acked.map(|at| at.elapsed())
+    }
+
+    /// The log's last purged index and the cut it needs now, if any.
+    fn next_cut(&self, raft: &Raft<M>, budget: LogBudget) -> Option<(u64, cut::Cut)> {
+        let bytes = self.reopen.db.log_bytes(self.id).ok()?;
+        if bytes.is_some_and(|b| b <= budget.min) {
+            return None;
+        }
+        let state_bytes = self.reopen.db.state_bytes(self.id).ok()?;
+        let recorded = machine::last_snapshot(&self.reopen.db, self.id).ok()?;
+        let watched = raft.metrics();
+        let m = watched.borrow_watched();
+        if m.running_state.is_err() {
+            return None;
+        }
+        let purged = m.purged.map_or(0, |l| l.index);
+        // Just after a start openraft has not reported the snapshot it holds.
+        let covered = m.snapshot.map(|l| l.index).or(recorded.map(|(at, _)| at));
+        let covered = covered.unwrap_or(0);
+        let (Some(bytes), Some(state_bytes)) = (bytes, state_bytes) else {
+            // Being counted, which takes hours for a large state and starts over with the node.
+            return Some((purged, cut::decide_uncounted(purged, covered)?));
+        };
+        let applied = self.applied();
+        let log = cut::Extent {
+            purged,
+            applied,
+            last: m.last_log_index.unwrap_or(0).max(applied),
+            bytes,
+        };
+        let within = cut::reachable_within(&self.reopen.config);
+        let answers = |id: NodeId| answers_heartbeats(&m, id, within);
+        let sent = self.reopen.batcher.oldest_sent(self.id, within, answers);
+        let sent = sent.map(|after| cut::Hold {
+            after,
+            why: "it is being sent a snapshot",
+        });
+        // Every reason to keep the log longer is one more of these.
+        let holds = sent
+            .into_iter()
+            .chain(entries_needed(&m, self.node, within));
+        let cut = cut::decide(log, state_bytes, covered, budget, holds)?;
+        Some((purged, cut))
     }
 
     /// Why this node's Raft core of the group stopped, while it is stopped.
@@ -1631,6 +1685,7 @@ impl<M: Machine> Group<M> {
             learners,
             stopped: self.stopped(),
             restarts: self.reopen.restarts.load(Ordering::Acquire),
+            holds_broken: self.reopen.broken_holds.count(),
         }
     }
 
@@ -2107,9 +2162,15 @@ impl<M: Machine> RpcTarget for Group<M> {
 
     fn snapshot_if_due(&self, every: u64, scale: u64) -> BoxFuture<()> {
         let status = self.status();
-        // Every replica builds its own snapshot, as under openraft's
-        // `LogsSinceLast`; a stopped core would answer an error.
-        if status.stopped.is_some() {
+        // A follower takes one when its log's size asks for it ([`Self::cut_log`]).
+        let by_size = || {
+            let db = &self.reopen.db;
+            let known = |size: eyre::Result<Option<u64>>| size.is_ok_and(|s| s.is_some());
+            known(db.log_bytes(self.id)) && known(db.state_bytes(self.id))
+        };
+        let follows = self.state.flags.led_elsewhere.load(Ordering::Acquire);
+        // A stopped core would answer an error.
+        if status.stopped.is_some() || (follows && by_size()) {
             return Box::pin(std::future::ready(()));
         }
         // No snapshot yet: both 0, so the first build lands at the base cadence, as
@@ -2149,6 +2210,38 @@ impl<M: Machine> RpcTarget for Group<M> {
             });
             if let Err(e) = done.await {
                 tracing::warn!(group, error = %e, "the snapshot file was not let go; tried again");
+            }
+        })
+    }
+
+    fn cut_log(&self, budget: LogBudget) -> BoxFuture<()> {
+        let raft = self.raft();
+        let Some((purged, cut)) = self.next_cut(&raft, budget) else {
+            return Box::pin(std::future::ready(()));
+        };
+        if let Some(hold) = cut.broken {
+            if self.reopen.broken_holds.note(purged, cut.through) {
+                tracing::warn!(
+                    group = self.id,
+                    held_after = hold.after,
+                    cut_through = cut.through,
+                    reason = hold.why,
+                    "the log outgrew its cap: it is cut past what a follower still needs, which gets a new snapshot"
+                );
+            }
+        }
+        let (group, log) = (self.id, self.reopen.log.clone());
+        Box::pin(async move {
+            if cut.snapshot {
+                let _ = raft.trigger().snapshot().await;
+            }
+            if cut.through > purged {
+                let measured =
+                    store::off_workers(move || log.measure(cut.through).map_err(store::io));
+                if let Err(e) = measured.await {
+                    tracing::warn!(group, error = %e, "the entries to cut could not be measured");
+                }
+                let _ = raft.trigger().purge_log(cut.through).await;
             }
         })
     }
@@ -2626,7 +2719,8 @@ impl Engine {
             } else {
                 openraft::SnapshotPolicy::LogsSinceLast(self.config.snapshot_every)
             },
-            max_in_snapshot_log_to_keep: 100,
+            // The engine cuts the log itself, by its size ([`cut`]).
+            max_in_snapshot_log_to_keep: u64::MAX,
             // Snapshot chunks travel as JSON RPC bodies: keep each well under
             // the node's body limit and give it time to arrive.
             snapshot_max_chunk_size: SNAPSHOT_CHUNK_BYTES,
@@ -2676,6 +2770,7 @@ impl Engine {
                 Arc::downgrade(&self.groups),
                 self.config.snapshot_every,
                 self.config.snapshot_scale_bytes,
+                self.config.log_budget,
             )));
         }
         let group = Arc::new(Group {
@@ -2689,6 +2784,7 @@ impl Engine {
                 applied_tx,
                 closed: AtomicBool::new(false),
                 restarts: AtomicU64::new(0),
+                broken_holds: cut::BrokenHolds::default(),
                 read_lease: AtomicBool::new(false),
                 log,
                 counting: Arc::clone(&self.counting),
@@ -3005,6 +3101,29 @@ async fn heartbeat_ticker(
     }
 }
 
+/// On the leader: whether `follower` answered a heartbeat `within` this time.
+fn answers_heartbeats(m: &types::Metrics, follower: NodeId, within: Duration) -> bool {
+    let last = || m.heartbeat.as_ref()?.get(&follower)?.as_ref();
+    last().is_some_and(|last| last.elapsed() < within)
+}
+
+/// On the leader, `node`: how far each follower that still answers has the log.
+fn entries_needed(
+    m: &types::Metrics,
+    node: NodeId,
+    within: Duration,
+) -> impl Iterator<Item = cut::Hold> + '_ {
+    let followers = m.replication.iter().flatten();
+    followers
+        .filter(move |(id, _)| **id != node && answers_heartbeats(m, **id, within))
+        .filter_map(|(_, matched)| {
+            Some(cut::Hold {
+                after: matched.as_ref()?.index,
+                why: "it still needs entries",
+            })
+        })
+}
+
 /// What the snapshot cadence counts from: the record's index `at`, or openraft's where that is
 /// older. Just after a start openraft has not reported one yet.
 fn cadence_from(at: u64, known: Option<u64>) -> u64 {
@@ -3032,11 +3151,13 @@ const CHECKS_AT_ONCE: usize = 8; // groups
 /// ([`RpcTarget::follow_leader`]) and, under a size-aware cadence
 /// ([`Config::snapshot_scale_bytes`]; openraft's own policy is then `Never`), build a snapshot if
 /// it has applied enough entries here past its last one for the state's size
-/// ([`RpcTarget::snapshot_if_due`]). Spawned once; ends when the engine drops.
+/// ([`RpcTarget::snapshot_if_due`]); then have it cut its log if that outgrew its budget
+/// ([`RpcTarget::cut_log`]). Spawned once; ends when the engine drops.
 async fn snapshot_supervisor(
     groups: Weak<RwLock<HashMap<GroupId, Arc<dyn RpcTarget>>>>,
     every: u64,
     scale: Option<u64>,
+    budget: LogBudget,
 ) {
     let mut tick = tokio::time::interval(SNAPSHOT_CHECK_EVERY);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -3060,6 +3181,7 @@ async fn snapshot_supervisor(
             if let Some(scale) = scale {
                 t.snapshot_if_due(every, scale).await;
             }
+            t.cut_log(budget).await;
         };
         checks.for_each_concurrent(CHECKS_AT_ONCE, check).await;
     }
