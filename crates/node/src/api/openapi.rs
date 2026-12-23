@@ -1159,8 +1159,8 @@ fn components() -> Vec<Component> {
         .of::<super::jobs::JobCancelled>(),
         component(
                     "PlacedApp",
-            "An app's group and replica nodes.",
-            "{ app: string, group: uint, replicas: uint[] }",
+            "An app's group and replica nodes; `replicaCount` is how many the operator wants it on (absent: the cluster's own count); `moving` says a move of it began and has not ended, so `replicas` names the old nodes and the new ones.",
+            "{ app: string, group: uint, replicas: uint[], replicaCount?: uint, moving?: bool }",
         )
         .of::<super::ops::PlacedApp>(),
         component(
@@ -2098,8 +2098,8 @@ fn components() -> Vec<Component> {
         .of::<ApiQuotas>(),
         component(
             "OrgQuotas",
-            "One payer's limits in place of the cluster's; a limit left out is the cluster's. `maxOrgs`, read for an `account:{id}` payer, is the organizations that account owns, in place of `maxOrgsPerAccount`.",
-            "{ maxConcurrentRuns?: uint, computeFuel?: u64, maxFileBytes?: uint, maxOrgs?: uint }",
+            "One payer's limits in place of the cluster's; a limit left out is the cluster's. `maxOrgs`, read for an `account:{id}` payer, is the organizations that account owns, in place of `maxOrgsPerAccount`; `replicasPerApp` is the replicas each app made for the payer from here on is kept on.",
+            "{ maxConcurrentRuns?: uint, computeFuel?: u64, maxFileBytes?: uint, maxOrgs?: uint, replicasPerApp?: uint }",
         )
         .of::<crate::system::OrgQuotas>(),
         component(
@@ -2267,7 +2267,7 @@ fn components() -> Vec<Component> {
         component(
             "App",
             "An app instance as the directory records it. `initArgs` and the grants that name another person are its managers' to see: a member who does not manage its grants is answered neither (`grants` holds the others and their own). `executor` is absent for an SDK 0.12 app (wasmer), which this node lists but does not run; `release` is the package release it runs, absent for a record from before or a raw upload; `restore` is a restore from a backup under way; `restorePoint` the restore point of its last upgrade, which an owner or admin may undo for a week (`POST /apps/{app}/undo`); `egressEpoch` counts what ends the owner's bytes egress switch (a move, a release that does not declare it, an undo, a restore), absent at zero; `egressOff`: the instance's own egress switch is off (`POST /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned` pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to releases of that package, never one older than `floor`.",
-            r#"{ appId: string, name: string, group: uint, bundle: string, owner: string, org: string | null, grants: #Grant[], confirmMethods: string[], executor?: "component" | "wasmer", replicas: uint[], createdAt: uint, initArgs?: any, computeBundle?: string, components?: "computeOnly", metadata: any, lastUpgrade?: #Upgrade, ownerSeenAt?: uint, deployment?: string, release?: #PackageRef, restore?: { seed?: uint, source?: { name: string, sha256: string, index: uint } }, links?: { [string]: string }, attached?: { [string]: string }, restorePoint?: #RestorePoint, egressEpoch?: uint, egressOff?: bool, lineage?: { package: string, signerId: string, floor: string } }"#,
+            r#"{ appId: string, name: string, group: uint, bundle: string, owner: string, org: string | null, grants: #Grant[], confirmMethods: string[], executor?: "component" | "wasmer", replicas: uint[], createdAt: uint, initArgs?: any, computeBundle?: string, components?: "computeOnly", metadata: any, lastUpgrade?: #Upgrade, ownerSeenAt?: uint, deployment?: string, release?: #PackageRef, restore?: { seed?: uint, source?: { name: string, sha256: string, index: uint } }, links?: { [string]: string }, attached?: { [string]: string }, restorePoint?: #RestorePoint, egressEpoch?: uint, egressOff?: bool, lineage?: { package: string, signerId: string, floor: string }, replicaCount?: uint, moving?: string }"#,
         )
         .of::<crate::types::AppRecord>(),
         component(
@@ -2423,8 +2423,8 @@ fn components() -> Vec<Component> {
         ),
         component(
             "QuotaChanges",
-            "The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.",
-            "{ org?: string, operatorProof?: #OperatorProof, orgs?: any, maxAppsPerAccount?: uint, maxBundleBytesPerAccount?: uint, maxApiKeysPerAccount?: uint, maxOrgsPerAccount?: uint, maxAccounts?: uint, maxFileBytesPerOrg?: uint, maxConcurrentRunsPerOrg?: uint, computeFuelPerOrg?: uint, maxFuelPerDeveloperPerDay?: u64, maxTeamsPerOrg?: uint, maxMetadataBytesPerOrg?: uint, maxMetadataBytesPerAccount?: uint, maxBodiesPerAccount?: uint, maxViewStreamsPerNode?: uint, maxViewStreamsPerAccount?: uint, maxViewStreamsPerApp?: uint, maxAnonymousViewStreamsPerApp?: uint, maxAnonymousViewStreamsPerNode?: uint, maxEgressStartsPerMinute?: uint, maxExportStreamsPerNode?: uint, maxRefExportStreamsPerNode?: uint, maxConcurrentRuns?: uint | null, computeFuel?: u64 | null, maxFileBytes?: uint | null, maxOrgs?: uint | null }",
+            "The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`, `replicasPerApp`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.",
+            "{ org?: string, operatorProof?: #OperatorProof, orgs?: any, maxAppsPerAccount?: uint, maxBundleBytesPerAccount?: uint, maxApiKeysPerAccount?: uint, maxOrgsPerAccount?: uint, maxAccounts?: uint, maxFileBytesPerOrg?: uint, maxConcurrentRunsPerOrg?: uint, computeFuelPerOrg?: uint, maxFuelPerDeveloperPerDay?: u64, maxTeamsPerOrg?: uint, maxMetadataBytesPerOrg?: uint, maxMetadataBytesPerAccount?: uint, maxBodiesPerAccount?: uint, maxViewStreamsPerNode?: uint, maxViewStreamsPerAccount?: uint, maxViewStreamsPerApp?: uint, maxAnonymousViewStreamsPerApp?: uint, maxAnonymousViewStreamsPerNode?: uint, maxEgressStartsPerMinute?: uint, maxExportStreamsPerNode?: uint, maxRefExportStreamsPerNode?: uint, maxConcurrentRuns?: uint | null, computeFuel?: u64 | null, maxFileBytes?: uint | null, maxOrgs?: uint | null, replicasPerApp?: uint | null }",
         )
         .closed_body(),
     ]
@@ -3361,11 +3361,11 @@ fn operations() -> Vec<Op> {
             .ok("#ReceiptKey")
             .errors(&[(404, "NOT_FOUND")]),
         post("/ops/apps/{app}/replicas", "ops_set_replicas", Ops, "Move an app's replicas")
-            .about("Signed over `<app> / __set_replicas / { replicas }` (sorted); at least `min(3, nodes)` registered nodes, each on a release the app's owner approved. The set it already has answers `unchanged: true`. `status` is the app group's Raft status when the move finished (as the leader saw it).")
-            .json::<super::ReplicaBody>("{ replicas: uint[], operatorProof?: #OperatorProof }")
+            .about("Signed over `<app> / __set_replicas / { replicas }` (sorted), with `count` where the body gives it; registered nodes, each on a release the app's owner approved. `count` (1, or 3 to 16) is how many replicas the app is kept on from here on, by restores too; without it an app that has one (`GET /ops/placement`, `replicaCount`) is moved only onto that many nodes (`400 WRONG_REPLICA_COUNT`), and any other onto at least `min(3, nodes)`. An app on one replica is unavailable while its node is down, and a lost disk loses what it wrote since its last backup. The set it already has answers `unchanged: true`. `status` is the app group's Raft status when the move finished (as the leader saw it).")
+            .json::<super::ReplicaBody>("{ replicas: uint[], count?: uint, operatorProof?: #OperatorProof }")
             .ok("#ReplicasSet")
             .operator()
-            .errors(&[(400, "DUPLICATE_REPLICA"), (400, "JOB_NODE"), (400, "TOO_FEW"), (400, "UNKNOWN_NODE"), (409, "MOVE_IN_PROGRESS"), (409, "RUNTIME_TOO_OLD"), (421, "NOT_LEADER")]),
+            .errors(&[(400, "DUPLICATE_REPLICA"), (400, "JOB_NODE"), (400, "TOO_FEW"), (400, "UNKNOWN_NODE"), (400, "WRONG_REPLICA_COUNT"), (409, "FEATURE_NOT_ACTIVE"), (409, "MOVE_IN_PROGRESS"), (409, "RUNTIME_TOO_OLD"), (421, "NOT_LEADER")]),
         post("/ops/apps/{app}/restore", "restore::ops_restore", Ops, "Restore an app from its sealed backup")
             .about("Signed over `<app> / __restore_app / { backup, sha256 }`, and for a pinned instance (its record's `lineage`) `bundle` and `computeBundle` too, what the restore runs. The receiving node holds the backup (`backup`, else the newest, in `{backup-dir}/{app}/`) and seeds the restore; answers once every replica holds the restored state: the rows restored, the backup (`format` 0, with `merod` and `release` `null`, for one written before manifests) and the app group's Raft status. `recovery` restores from a recovery-disk file instead (in the app's holder's directory under `--recover-from`, else `--recovery-dir`), opened with the data key its holder opened from it (hex); `backup` is then the file's name and `sha256` its body's. A pinned instance (its record's `lineage`) is restored only from a backup whose bundle a release of its own package and publisher ships (`409 OUTSIDE_LINEAGE`), never one older than its `floor` (`409 LINEAGE_OLDER_RELEASE`), whoever signs it, each before the signature is asked for.")
             .json::<super::restore::RestoreBody>("{ backup?: string, recovery?: { file: string, key: string }, operatorProof?: #OperatorProof }")
@@ -3523,11 +3523,11 @@ fn operations() -> Vec<Op> {
             .about("The per-account quotas, and the per-payer overrides under `orgs`, at most `MAX_ORG_QUOTAS` (10 000), so the answer is not paged.")
             .ok("#QuotaSettings"),
         post("/ops/quotas", "ops_quotas_set", Ops, "Change quotas")
-            .about("Changes the limits the body names, the others keep their value; signed over `cluster / __set_quotas / { quotas }` with every limit after the change. Without `org`, the cluster's limits (`GET /ops/quotas` names them); `orgs`, which that answer carries, is ignored, so its answer may be sent back changed. With `org`: one payer's `maxConcurrentRuns`, `computeFuel` (decimal string), `maxFileBytes` and `maxOrgs` (the organizations an `account:{id}` payer owns, in place of `maxOrgsPerAccount`) (`null` clears one, back to the cluster's), and no other limit. A deployment owner's payer id holds one pool for its instances, and each customer organization's own limits cap its share of it. A property that is no limit (of the cluster's, or with `org` of a payer's) is refused `400 UNKNOWN_QUOTA`.")
+            .about("Changes the limits the body names, the others keep their value; signed over `cluster / __set_quotas / { quotas }` with every limit after the change. Without `org`, the cluster's limits (`GET /ops/quotas` names them); `orgs`, which that answer carries, is ignored, so its answer may be sent back changed. With `org`: one payer's `maxConcurrentRuns`, `computeFuel` (decimal string), `maxFileBytes` and `maxOrgs` (the organizations an `account:{id}` payer owns, in place of `maxOrgsPerAccount`) (`null` clears one, back to the cluster's), `replicasPerApp` (1, or 3 to 16: the replicas each app made for that payer from here on is kept on; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.4), and no other limit. A deployment owner's payer id holds one pool for its instances, and each customer organization's own limits cap its share of it. A property that is no limit (of the cluster's, or with `org` of a payer's) is refused `400 UNKNOWN_QUOTA`.")
             .value("#QuotaChanges")
             .ok("{}")
             .operator()
-            .errors(&[(400, "BAD_REQUEST"), (400, "UNKNOWN_QUOTA"), (409, "UPGRADE_PENDING")]),
+            .errors(&[(400, "BAD_REQUEST"), (400, "UNKNOWN_QUOTA"), (409, "FEATURE_NOT_ACTIVE"), (409, "UPGRADE_PENDING")]),
         get("/ops/pools", "ops_pools_get", Ops, "Compute pools")
             .about("The pools by name (absent: none set, one legacy pool), and each pool's capacity: how many runs its job nodes take at once.")
             .ok("#OpsPools"),

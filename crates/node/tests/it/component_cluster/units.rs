@@ -1662,7 +1662,7 @@ async fn an_instance_reads_its_member_through_a_node_without_it_after_the_member
     ops.use_api_key("ops-secret").await;
     let _moved = ops
         .ops()
-        .set_replicas(&captcha, target.clone(), Some(&common::operator_sign))
+        .set_replicas(&captcha, target.clone(), None, Some(&common::operator_sign))
         .await
         .unwrap();
     crate::harness::poll::until(

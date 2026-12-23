@@ -4,10 +4,14 @@
 // A test below names `super::apps::RELEASE_NOT_USABLE`, as it did in `system/tests.rs`; from here
 // `super::apps` is this module, which imports it.
 use super::super::apps::{
-    JOIN_NAME_TAKEN, JOIN_OTHER_OWNER, JOIN_TOO_DEEP, NOT_A_REFERENCE_NAME, RELEASE_NOT_USABLE,
+    JOIN_NAME_TAKEN, JOIN_OTHER_OWNER, JOIN_TOO_DEEP, MOVE_NAMES_NO_STEP, NOT_A_REFERENCE_NAME,
+    RELEASE_NOT_USABLE,
 };
 use super::*;
 use crate::limits::MAX_UNIT_DEPTH;
+use crate::system::{
+    cluster_version, MoveStep, BAD_REPLICA_COUNT, MAX_REPLICAS_PER_APP, MOVE_REPLACED,
+};
 use crate::types::UnitJoin;
 
 /// An organization-wide run is consented to once; each app's upgrade
@@ -1225,6 +1229,7 @@ fn a_move_is_judged_by_the_targets_own_quota() {
             compute_fuel: None,
             max_file_bytes: Some(1_000),
             max_orgs: None,
+            replicas_per_app: None,
         },
     );
     m.state.set_app_file_bytes("na", 0);
@@ -1243,6 +1248,7 @@ fn a_move_is_judged_by_the_targets_own_quota() {
             compute_fuel: None,
             max_file_bytes: Some(50),
             max_orgs: None,
+            replicas_per_app: None,
         },
     );
     let e = m.run_unproven(cmd).unwrap_err();
@@ -1727,6 +1733,8 @@ fn a_replica_move_is_signed_once_over_its_target() {
     let set = |replicas: &[u64], proof: &serde_json::Value| SystemCmd::SetReplicas {
         app_id: "app".into(),
         replicas: replicas.to_vec(),
+        count: None,
+        step: None,
         proof: proof.clone(),
     };
     let proof = signed("app", "__set_replicas", &json!({ "replicas": [2, 3, 4] }));
@@ -1754,6 +1762,192 @@ fn a_replica_move_is_signed_once_over_its_target() {
         "the final step replayed"
     );
     assert_eq!(m.state.apps.records["app"].replicas, [4, 3, 2]);
+}
+
+/// A machine on the cluster version that brings a move's steps.
+fn cluster_with_move_steps() -> SystemMachine {
+    let (mut m, ..) = proven_cluster();
+    *m.state.cluster_version = Some(cluster_version::supported().to_owned());
+    m
+}
+
+/// A step of a move of "app" under `proof`.
+fn step(replicas: &[u64], count: Option<u32>, step: MoveStep, proof: &Value) -> SystemCmd {
+    SystemCmd::SetReplicas {
+        app_id: "app".into(),
+        replicas: replicas.to_vec(),
+        count,
+        step: Some(step),
+        proof: proof.clone(),
+    }
+}
+
+/// The operator signs a move's replica count with its target: another count, or none, is refused,
+/// as is one no app is kept on. It holds from the move's end, and a later move without one
+/// leaves it.
+#[test]
+fn a_move_records_the_replica_count_its_signature_names() {
+    let mut m = cluster_with_move_steps();
+    let all = [1, 2, 3];
+    let one = |count: u32| {
+        let args = json!({ "replicas": [1], "count": count });
+        signed("app", "__set_replicas", &args)
+    };
+    for other in [None, Some(3)] {
+        let begin = step(&all, other, MoveStep::Begin, &one(1));
+        assert!(m.run(begin).is_err(), "{other:?}");
+    }
+    for bad in [0, 2, MAX_REPLICAS_PER_APP + 1] {
+        let begin = step(&all, Some(bad), MoveStep::Begin, &one(bad));
+        assert_eq!(m.run(begin).unwrap_err(), BAD_REPLICA_COUNT, "{bad}");
+    }
+    let count = |m: &SystemMachine| m.state.apps.records["app"].replica_count;
+
+    let proof = one(1);
+    let _ok = m.run(step(&all, Some(1), MoveStep::Begin, &proof)).unwrap();
+    assert_eq!(count(&m), None, "until the move ends");
+    let _ok = m
+        .run(step(&[1], Some(1), MoveStep::Finish, &proof))
+        .unwrap();
+    assert_eq!(m.state.apps.records["app"].replicas, [1]);
+    assert_eq!(count(&m), Some(1));
+    let elsewhere = signed("app", "__set_replicas", &json!({ "replicas": [2] }));
+    let _ok = m
+        .run(step(&[1, 2], None, MoveStep::Begin, &elsewhere))
+        .unwrap();
+    let _ok = m
+        .run(step(&[2], None, MoveStep::Finish, &elsewhere))
+        .unwrap();
+    assert_eq!(count(&m), Some(1));
+}
+
+/// Only the move the record names may end. One that a newer move, or a restore into a new
+/// group, took the place of is refused, and cannot begin again; the one under way may begin
+/// again (a caller's retry) and ends once.
+#[test]
+fn a_move_another_took_the_place_of_never_ends() {
+    let mut m = cluster_with_move_steps();
+    let _ok = m.run_unproven(raw_bundle("alice", "b1", 5)).unwrap();
+    let to = |n: u64| signed("app", "__set_replicas", &json!({ "replicas": [n] }));
+    let (old, new) = (to(2), to(4));
+    let app = |m: &SystemMachine| m.state.apps.records["app"].clone();
+
+    let began = m
+        .run(step(&[1, 2, 3], None, MoveStep::Begin, &old))
+        .unwrap();
+    assert_eq!(began["move"], json!(app(&m).moving));
+    let _again = m
+        .run(step(&[1, 2, 3], None, MoveStep::Begin, &old))
+        .unwrap();
+    let _ok = m
+        .run(step(&[1, 2, 3, 4], None, MoveStep::Begin, &new))
+        .unwrap();
+    let late = m.run(step(&[2], None, MoveStep::Finish, &old)).unwrap_err();
+    assert_eq!(late, MOVE_REPLACED);
+    let again = m.run(step(&[1, 2, 3, 4], None, MoveStep::Begin, &old));
+    assert_eq!(again.unwrap_err(), "that consent was used already");
+    let _ok = m.run(step(&[4], None, MoveStep::Finish, &new)).unwrap();
+    assert_eq!((app(&m).replicas, app(&m).moving), (vec![4], None));
+    assert!(m.run(step(&[4], None, MoveStep::Finish, &new)).is_err());
+
+    // Nor may a move end in the group a restore put the app in.
+    let back = to(1);
+    let _ok = m.run(step(&[4, 1], None, MoveStep::Begin, &back)).unwrap();
+    let source = crate::types::RestoreSource {
+        name: "b".into(),
+        sha256: String::new(),
+        index: 1,
+    };
+    let _ok = m
+        .run_unproven(SystemCmd::RestoreApp {
+            app_id: "app".into(),
+            replicas: vec![4],
+            bundle: "b1".into(),
+            compute_bundle: None,
+            source,
+            proof: Value::Null,
+        })
+        .unwrap();
+    let late = m.run(step(&[1], None, MoveStep::Finish, &back));
+    assert_eq!(late.unwrap_err(), MOVE_REPLACED);
+    assert_eq!(app(&m).replicas, [4]);
+}
+
+/// A leader on a release before the steps writes none: refused once the cluster has them, or
+/// the end of its move could undo a newer one.
+#[test]
+fn a_move_without_its_step_is_refused_once_the_cluster_has_them() {
+    let mut m = cluster_with_move_steps();
+    let proof = signed("app", "__set_replicas", &json!({ "replicas": [2] }));
+    let end = SystemCmd::SetReplicas {
+        app_id: "app".into(),
+        replicas: vec![2],
+        count: None,
+        step: None,
+        proof,
+    };
+    assert_eq!(m.run(end).unwrap_err(), MOVE_NAMES_NO_STEP);
+}
+
+/// A new app takes the replica count the operator set for its payer, whatever its entry says,
+/// and none where the operator set none.
+#[test]
+fn a_new_app_takes_its_payers_replica_count_never_its_entrys() {
+    let mut m = proven_cluster().0;
+    let _ok = m.run_unproven(raw_bundle("alice", "raw", 5)).unwrap();
+    let quotas = |replicas_per_app| super::OrgQuotas {
+        replicas_per_app,
+        ..super::OrgQuotas::default()
+    };
+    let set = |count| SystemCmd::SetOrgQuotas {
+        payer: p("alice"),
+        quotas: quotas(Some(count)),
+        proof: Value::Null,
+    };
+    assert_eq!(m.run_unproven(set(2)).unwrap_err(), BAD_REPLICA_COUNT);
+    let _ok = m.run_unproven(set(1)).unwrap();
+    let asking = |id: &str, owner: &str| {
+        let mut create = instance(id, owner, "raw", None);
+        if let SystemCmd::CreateApp { app, .. } = &mut create {
+            app.replicas = vec![2, 1, 3];
+            app.replica_count = Some(3);
+        }
+        create
+    };
+    let _ok = m.run_unproven(asking("hers", "alice")).unwrap();
+    let _ok = m.run_unproven(asking("his", "bob")).unwrap();
+    let apps = &m.state.apps.records;
+    assert_eq!(
+        (&apps["hers"].replicas[..], apps["hers"].replica_count),
+        (&[2][..], Some(1))
+    );
+    assert_eq!(
+        (&apps["his"].replicas[..], apps["his"].replica_count),
+        (&[2, 1, 3][..], None)
+    );
+}
+
+/// An instance made from a deployment is kept on the count its payer, the deployment's owner,
+/// has; any other app on its own organization's.
+#[test]
+fn a_deployments_instances_take_its_owners_replica_count() {
+    let mut m = proven_cluster().0;
+    let count = |n| super::OrgQuotas {
+        replicas_per_app: Some(n),
+        ..super::OrgQuotas::default()
+    };
+    let _prev = m.state.fleet.org_quotas.insert("dev".into(), count(1));
+    let _prev = m.state.fleet.org_quotas.insert("cust".into(), count(3));
+    let deployment = serde_json::from_value(json!({
+        "id": "d", "name": "d", "owner": { "org": "dev" }, "apps": {},
+        "createdBy": "alice", "createdAt": 0
+    }))
+    .unwrap();
+    let _prev = m.state.deployments.records.insert("d".into(), deployment);
+    *m.state.cluster_version = Some("1.0.4".into());
+    assert_eq!(m.state.replicas_for_new_app("cust", Some("d")), Some(1));
+    assert_eq!(m.state.replicas_for_new_app("cust", None), Some(3));
+    assert_eq!(m.state.replicas_for_new_app("other", None), None);
 }
 
 /// A restore is the operator's decision over one backup (`<app> /

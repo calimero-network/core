@@ -74,6 +74,8 @@ struct Net {
     deaf: Mutex<BTreeSet<NodeId>>,
     /// Nodes whose answers arrive `LATE`, past a heartbeat's timeout.
     late: Mutex<BTreeSet<NodeId>>,
+    /// Every piece of a snapshot arrives this much later.
+    slow_pieces: Mutex<Duration>,
     /// How many leader transfers were sent.
     transfers: std::sync::atomic::AtomicUsize,
     /// The snapshots sent, as the first piece of each: the target and the file's id.
@@ -122,6 +124,10 @@ impl Transport for Wire {
             let down = net.down.lock().unwrap().clone();
             if down.contains(&target) || down.contains(&me) {
                 return Err("down".into());
+            }
+            if matches!(request, RpcRequest::Snapshot(_)) {
+                let late = *net.slow_pieces.lock().unwrap();
+                tokio::time::sleep(late).await;
             }
             let engine = net.engines.read().unwrap().get(&target).cloned();
             let answer = match engine {
@@ -2101,6 +2107,79 @@ async fn a_snapshot_of_several_pieces_reaches_a_new_node_whole() {
             "row k{i}"
         );
     }
+}
+
+/// A learner is waited for as long as it gets further: a snapshot that takes several times
+/// the stall to send, piece by piece, is waited out, and one that is down is given up after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_learner_is_waited_for_while_it_gets_further() {
+    const STALL: Duration = Duration::from_millis(1_500);
+    let mut c = DiskCluster::new(3).await;
+    let value = "v".repeat(256 * 1024);
+    let mut last = 0;
+    for i in 0..20 {
+        last = c.put(&format!("k{i}"), &format!("{i}{value}")).await;
+    }
+    for g in c.groups.values() {
+        assert!(g.wait_applied(last, Duration::from_secs(10)).await);
+        let whole = Duration::from_secs(10);
+        g.snapshot_through(last, whole).await.unwrap();
+        g.purge_log_through(last, whole).await.unwrap();
+    }
+    let lid = c.leader().await;
+    let index = c.groups[&lid]
+        .add_learner_unwaited(4, "node-4".into(), calimero_log::testing::soon())
+        .await
+        .unwrap();
+    let brief = Duration::from_millis(300);
+    let gone = c.groups[&lid].wait_following(4, Some(index), brief).await;
+    assert!(matches!(gone, Err(WriteError::TimedOut { .. })), "{gone:?}");
+
+    *c.net.slow_pieces.lock().unwrap() = Duration::from_millis(700);
+    let started = tokio::time::Instant::now();
+    let _g4 = c.start_node(4, tempfile::tempdir().unwrap()).await;
+    (c.groups[&lid].wait_following(4, Some(index), STALL).await).unwrap();
+    assert!(
+        started.elapsed() > 2 * STALL,
+        "the snapshot took {:?}: a fixed wait would have done",
+        started.elapsed()
+    );
+}
+
+/// While proposals are held, everything proposed before is applied and nothing more is
+/// proposed; a held one goes on once the hold drops.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn held_proposals_wait_and_the_ones_before_are_applied() {
+    let c = cluster(3).await;
+    let lid = leader(&c).await;
+    let g = Arc::clone(&c.groups[&lid]);
+    let set = |cmd: &'static str| {
+        let g = Arc::clone(&g);
+        tokio::spawn(async move {
+            let entry = |_: &Kv, _: u64| Proposal::Append(cmd.as_bytes().to_vec());
+            g.propose(entry, calimero_log::testing::soon()).await
+        })
+    };
+    // The entry reaches the log and its caller gives up before it commits.
+    let others: Vec<NodeId> = c.groups.keys().copied().filter(|id| *id != lid).collect();
+    c.net.down.lock().unwrap().extend(&others);
+    let entry = |_: &Kv, _: u64| Proposal::Append(b"a=1".to_vec());
+    let soon = tokio::time::Instant::now() + Duration::from_millis(100);
+    let gave_up = g.propose(entry, soon).await;
+    assert!(matches!(gave_up, Err(WriteError::TimedOut { .. })));
+    c.net.down.lock().unwrap().clear();
+
+    let held = g
+        .hold_proposals(calimero_log::testing::soon())
+        .await
+        .unwrap();
+    assert_eq!(get(&g, "a"), Some("1".into()), "an entry in the log before");
+    let later = set("b=1");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(get(&g, "b"), None, "proposed while held");
+    drop(held);
+    let _applied = later.await.unwrap().unwrap();
+    assert_eq!(get(&g, "b"), Some("1".into()));
 }
 
 /// Three nodes whose elections take seconds (`election_min_ms` 4 s), with leader transfer on

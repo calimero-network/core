@@ -62,6 +62,8 @@ import kotlinx.serialization.Contextual
  * @param egressEpoch 
  * @param egressOff 
  * @param lineage 
+ * @param replicaCount 
+ * @param moving 
  */
 @Serializable
 
@@ -145,7 +147,13 @@ data class App (
     val egressOff: kotlin.Boolean? = null,
 
     @SerialName(value = "lineage")
-    val lineage: AppLineage? = null
+    val lineage: AppLineage? = null,
+
+    @SerialName(value = "replicaCount")
+    val replicaCount: kotlin.Long? = null,
+
+    @SerialName(value = "moving")
+    val moving: kotlin.String? = null
 
 ) {
 

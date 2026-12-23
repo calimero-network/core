@@ -71,7 +71,8 @@ use crate::types::{AppRecord, NodeRecord, NodeRole};
 /// for the purge.
 pub const SEED_WAIT: Duration = Duration::from_secs(30);
 
-/// How long the seed waits for each other replica to catch up as a learner.
+/// How long the seed waits for each other replica to catch up as a learner, and a replica move
+/// for a node that gets no further.
 pub const JOIN_WAIT: Duration = Duration::from_secs(120);
 
 /// What a call or view of an app under restore answers.
@@ -848,9 +849,11 @@ impl Node {
                 .filter_map(|id| s.fleet.nodes.get(id).map(|n| (*id, n.addr.clone())))
                 .collect()
         });
-        let _held = self
-            .hand_over_bytes(app, g, &others, &std::collections::HashSet::new())
-            .await?;
+        if !others.is_empty() {
+            let _held = self
+                .hand_over_bytes(app, g, &others, &std::collections::HashSet::new())
+                .await?;
+        }
         for (id, addr) in others {
             match g
                 .add_learner(id, addr, tokio::time::Instant::now() + JOIN_WAIT)

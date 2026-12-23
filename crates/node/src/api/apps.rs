@@ -665,7 +665,8 @@ async fn create_instance(
     }
     // The organization's approvals, as of now: a replica without them reads as unrestricted.
     node.require_fresh(Some(&org)).await?;
-    let mut replicas = place_for(node, &org, release.as_ref(), &bundle, now).await?;
+    let deployment = body.deployment.as_deref();
+    let mut replicas = place_for(node, &org, deployment, release.as_ref(), &bundle, now).await?;
     // The apps its release creates with it, made first in the same organization, so its
     // `init` can be told their ids.
     let mut init_args = body.init_args;
@@ -789,6 +790,8 @@ async fn create_instance(
                 restore_point: None,
                 egress_off: false,
                 lineage: None,
+                replica_count: None,
+                moving: None,
             }),
             org: baked_org,
             unit_offer: body.unit_offer,
@@ -896,6 +899,7 @@ impl Drop for HeldPlace {
 async fn place_for(
     node: &Node,
     org: &str,
+    deployment: Option<&str>,
     release: Option<&PackageRef>,
     bundle: &str,
     now: u64,
@@ -913,8 +917,11 @@ async fn place_for(
         s.approved_for_release(governing, org).cloned()
     });
     let min_runtime = node.min_runtime_of(release, bundle).await;
+    let count = node
+        .sys(|s| s.replicas_for_new_app(org, deployment))
+        .map_or(node.config.replicas, |n| n as usize);
     let replicas = node
-        .place(org, approved.as_ref(), now, min_runtime.as_ref())
+        .place(org, count, approved.as_ref(), now, min_runtime.as_ref())
         .await;
     if replicas.is_empty() {
         if let Some(min) = &min_runtime {
@@ -1060,8 +1067,15 @@ pub(crate) async fn judge_adds(
             )
         })
         .map_err(crate::node::rejected)?;
-        let _replicas =
-            place_for(node, &instance.org, Some(&release), &candidate.bundle, now).await?;
+        let _replicas = place_for(
+            node,
+            &instance.org,
+            candidate.deployment.as_deref(),
+            Some(&release),
+            &candidate.bundle,
+            now,
+        )
+        .await?;
     }
     let room = node.sys(|s| {
         let owned = s

@@ -118,9 +118,12 @@ A new passkey is approved by one the account already has: the consent is
 checked against the passkeys as they stand, without the new one. An API key's
 consent binds its record and the hash of the key, so the log cannot record
 another key under it. A replica move writes `SetReplicas` twice under one
-signature over its target: first the union of the current and the target set
-(which needs the signature unspent and leaves it so), then the target (which
-spends it); the union replayed after the move is refused.
+signature over its target: first the union of the current and the target set,
+which spends the signature and records the move, then the target, which applies
+only while the app's record still names that move
+([Replica moves](/protocol/replication/#replica-moves)). Below cluster version
+1.0.4 the union needs the signature unspent and leaves it so, and the target
+spends it.
 
 Sessions carry their proofs too:
 

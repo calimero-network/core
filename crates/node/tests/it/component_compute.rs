@@ -73,6 +73,46 @@ fn leader_record(c: &Cluster, app: &str, run: &str) -> (RunRecord, Vec<String>) 
     g.read_local(|m, _| (m.run_record(run).unwrap(), m.active_runs()))
 }
 
+/// A move hands the joining node the app's compute bundle as well as its own: the node that
+/// leaves may hold the only copy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_replica_move_brings_the_compute_bundle_along() {
+    let r = releases();
+    let (c, alice, _pk) = cluster_with_releases(&r).await;
+    let app = create(&alice, "1.0.0").await;
+    let leader = c.app_leader(&app).unwrap();
+    let joins = (leader + 1) % 3;
+    let ops = c.client(leader);
+    ops.use_api_key("ops-secret").await;
+    let to = |node: usize, count| {
+        let (ops, app) = (&ops, &app);
+        async move {
+            let to = vec![node as u64 + 1];
+            let sign = Some(&crate::common::operator_sign as &(dyn Fn(&[u8]) -> Vec<u8> + Sync));
+            ops.ops().set_replicas(app, to, count, sign).await.unwrap()
+        }
+    };
+    let _one = to(leader, Some(1)).await;
+    let engine = &c.nodes[joins].as_ref().unwrap().node.engine;
+    let bundles: Vec<String> = c.nodes[leader].as_ref().unwrap().node.sys(|s| {
+        let a = &s.apps.records[&app];
+        [Some(a.bundle.clone()), a.compute_bundle.clone()]
+            .into_iter()
+            .flatten()
+            .collect()
+    });
+    assert_eq!(bundles.len(), 2);
+    for b in &bundles {
+        // The test drops a node's stored bytes directly, off any runtime path.
+        #[allow(clippy::disallowed_methods)]
+        engine.delete_blob(b).unwrap();
+    }
+    let _moved = to(joins, None).await;
+    for b in &bundles {
+        assert!(engine.get_blob(b).unwrap().is_some(), "bundle {b}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_call_starts_a_queued_run_and_an_identical_call_answers_the_same_one() {
     let r = releases();

@@ -3911,6 +3911,67 @@ impl Node {
         }
     }
 
+    /// The app groups hosted here that the app has left, as records read fresh say: an older one
+    /// may name where the app was before it came back here, and this copy may be the only one.
+    /// Of all of them, or of `only`.
+    async fn app_groups_left(&self, only: Option<GroupId>) -> Vec<GroupId> {
+        #[cfg(feature = "testing")]
+        if crate::testing::app_groups_kept(&self.config.data_dir) {
+            return Vec::new();
+        }
+        if self.app_groups_not_here(only).is_empty() || !self.sys_caught_up().await {
+            return Vec::new();
+        }
+        // Root only mirrors an app's record: its organization's own group says where it is.
+        let orgs: BTreeSet<crate::types::OrgId> = (self.app_groups_not_here(only).into_iter())
+            .filter_map(|(_, org)| org)
+            .collect();
+        let behind = futures_util::future::join_all(orgs.into_iter().map(|org| async move {
+            let caught_up = !self.meant_to_hold(&org) || self.org_fresh(&org).await;
+            (!caught_up).then_some(org)
+        }))
+        .await;
+        let behind: BTreeSet<_> = behind.into_iter().flatten().collect();
+        (self.app_groups_not_here(only).into_iter())
+            .filter(|(_, org)| org.as_ref().is_none_or(|org| !behind.contains(org)))
+            .map(|(group, _)| group)
+            .collect()
+    }
+
+    /// The app groups hosted here whose app's record, as applied here, names other nodes only,
+    /// with its organization, or is gone. One this node must not lose is left out
+    /// ([`crate::membership::may_be_the_only_copy`]), whatever the record says.
+    fn app_groups_not_here(
+        &self,
+        only: Option<GroupId>,
+    ) -> Vec<(GroupId, Option<crate::types::OrgId>)> {
+        let me = self.config.node_id;
+        let hosted: Vec<Arc<Group<AppMachine>>> = self
+            .apps
+            .read()
+            .map(|a| a.values().cloned().collect())
+            .unwrap_or_default();
+        (hosted.into_iter())
+            .filter(|g| only.is_none_or(|id| g.id() == id))
+            .filter_map(|g| {
+                // One index probe per hosted group, not a scan of every app.
+                let Some(root) = self.sys_machine(|m| m.app_of_group(g.id()).cloned()) else {
+                    return Some((g.id(), None));
+                };
+                let own = self.hosted_tenant(&root.org).is_some_and(|t| {
+                    t.read_local(|m, _| {
+                        (m.state.apps.records.get(&root.app_id))
+                            .is_some_and(|a| a.replicas.contains(&me))
+                    })
+                });
+                let here = own
+                    || root.replicas.contains(&me)
+                    || crate::membership::may_be_the_only_copy(&g.status(), me);
+                (!here).then_some((g.id(), Some(root.org)))
+            })
+            .collect()
+    }
+
     /// Claim `app` for a replica move: `None` while another move of it runs
     /// here. The claim ends when the guard drops.
     #[must_use]
@@ -4287,36 +4348,25 @@ impl Node {
             }
         }
         // Stop groups this node no longer replicates.
-        let hosted: Vec<GroupId> = self
-            .apps
-            .read()
-            .map(|a| a.keys().copied().collect())
-            .unwrap_or_default();
-        for group in hosted {
-            // One index probe per hosted group, not a scan of every app.
-            let keep = self.sys_machine(|m| {
-                m.app_of_group(group)
-                    .is_some_and(|a| a.replicas.contains(&self.config.node_id))
-            });
-            #[cfg(feature = "testing")]
-            if !keep && crate::testing::app_groups_kept(&self.config.data_dir) {
-                continue;
+        for group in self.app_groups_left(None).await {
+            // Asked again for each: the app may have come back while the ones before it went.
+            if self.app_groups_left(Some(group)).await.is_empty() {
+                // It came back, or the records cannot be read now: the next pass judges the rest.
+                break;
             }
-            if !keep {
-                let stopped = self.apps.write().ok().and_then(|mut a| a.remove(&group));
-                // A deleted app's files go with it; an app restored into a new
-                // group keeps them, as the restored state names them.
-                let app_id = stopped
-                    .as_ref()
-                    .map(|g| g.read_local(|m, _| m.app_id.clone()));
-                let deleted =
-                    app_id.is_some_and(|id| self.sys(|s| !s.apps.records.contains_key(&id)));
-                if let Some(g) = stopped.filter(|_| deleted) {
-                    self.drop_deleted_files(&g);
-                }
-                let _r = self.engine.remove_group(group).await;
-                info!(group, "stopped hosting app group");
+            let stopped = self.apps.write().ok().and_then(|mut a| a.remove(&group));
+            // A deleted app's files go with it; an app restored into a new
+            // group keeps them, as the restored state names them.
+            let app_id = stopped
+                .as_ref()
+                .map(|g| g.read_local(|m, _| m.app_id.clone()));
+            let deleted = app_id.is_some_and(|id| self.sys(|s| !s.apps.records.contains_key(&id)));
+            if let Some(g) = stopped.filter(|_| deleted) {
+                self.drop_deleted_files(&g);
             }
+            let _held = self.move_step("removing").await;
+            let _r = self.engine.remove_group(group).await;
+            info!(group, "stopped hosting app group");
         }
         self.engines.keep_cuts_of(|app| self.hosted(app).is_some());
         // Host the tenant system groups this node is a voter of: an
@@ -5880,11 +5930,12 @@ impl Node {
     }
 
     /// Hand `to` (nodes about to become replicas of `app`) the bytes the app
-    /// needs that live outside its log: its bundle and every blob its state
+    /// needs that live outside its log: its bundles and every blob its state
     /// marks. They would otherwise be fetched from a peer on first use, and a
     /// cluster grown from one node holds them only on that node: once it is
     /// gone, nobody could run the app. `held` names what `to` already hold; answers
-    /// everything they hold now.
+    /// everything they hold now. This node keeps a copy of each too, with nobody in `to` as well:
+    /// it may stay on as the app's only replica.
     pub async fn hand_over_bytes(
         &self,
         app: &AppRecord,
@@ -5893,15 +5944,16 @@ impl Node {
         held: &HashSet<String>,
     ) -> Result<HashSet<String>, ApiError> {
         let mut now = held.clone();
-        if to.is_empty() {
-            return Ok(now);
-        }
-        let bundle = g
-            .read_local(|m, _| m.state.bundle.clone())
-            .unwrap_or_else(|| app.bundle.clone());
-        if now.insert(bundle.clone()) {
-            let wasm = self.bundle_wasm(&bundle).await?;
-            self.hand_to(&bundle, wasm, to).await?;
+        let (bundle, compute) = g.read_local(|m, _| {
+            let compute = m.state.component.head.compute_bundle.clone();
+            (m.state.bundle.clone(), compute)
+        });
+        let bundle = bundle.unwrap_or_else(|| app.bundle.clone());
+        for bundle in [Some(bundle), compute].into_iter().flatten() {
+            if now.insert(bundle.clone()) {
+                let wasm = self.bundle_wasm(&bundle).await?;
+                self.hand_to(&bundle, wasm, to).await?;
+            }
         }
         // One segment in memory at a time: an app may hold many large ones.
         let segments: Vec<String> = g.read_local(|m, _| {
@@ -6993,7 +7045,7 @@ impl Node {
     }
 
     #[must_use]
-    /// Pick replicas for a new app among the nodes whose release is in
+    /// Pick `count` replicas for a new app among the nodes whose release is in
     /// `approved` (when the app's owner restricted releases) and not
     /// [retired](crate::system::SystemState::retired) at `now`, and whose
     /// runtime is not known to be older than `min_runtime` (its release's
@@ -7004,6 +7056,7 @@ impl Node {
     pub async fn place(
         &self,
         org: &str,
+        count: usize,
         approved: Option<&std::collections::BTreeSet<String>>,
         now: u64,
         min_runtime: Option<&semver::Version>,
@@ -7037,7 +7090,7 @@ impl Node {
                 .cloned()
                 .unwrap_or_default()
         });
-        self.sys(|s| crate::placement::replicas(s, &allowed, &voters, self.config.replicas))
+        self.sys(|s| crate::placement::replicas(s, &allowed, &voters, count))
     }
 
     /// Write encrypted snapshots of the app groups this node leads, and of

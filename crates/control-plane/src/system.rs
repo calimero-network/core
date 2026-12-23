@@ -51,7 +51,7 @@ pub use approvals::{
     egress_args, managed_package_args, ApprovedReleases, Deadlines, EgressSet, ManagedPackages,
     OutboundApproved, VersionDeadline,
 };
-pub use apps::Apps;
+pub use apps::{Apps, MOVE_REPLACED};
 pub use byte_caps::ByteCaps;
 pub use compute::Compute;
 pub use deployments::DeploymentTables;
@@ -254,6 +254,29 @@ pub struct OrgQuotas {
     pub max_file_bytes: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_orgs: Option<u32>,
+    /// The replicas each app made from here on for this payer is kept on
+    /// ([`AppRecord::replica_count`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replicas_per_app: Option<u32>,
+}
+
+/// Which write of a replica move a `SetReplicas` is ([How many replicas an app
+/// has](https://calimero-network.github.io/core/protocol/replication/#how-many-replicas-an-app-has)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MoveStep {
+    /// Records the old and new nodes together and the move ([`AppRecord::moving`]), in place of
+    /// any other; spends the signature, which only this move can use from then on.
+    Begin,
+    /// Records the target; refused once another move or a restore took this one's place.
+    Finish,
+}
+
+/// Whether an app may be kept on `count` replicas: one, or enough to outlive a lost one. Two are
+/// down with either of them, so they cost more than one and stay up less.
+#[must_use]
+pub const fn is_replica_count(count: u32) -> bool {
+    count == 1 || (count >= 3 && count <= MAX_REPLICAS_PER_APP)
 }
 
 /// The runs, fuel and file bytes `payer` may hold: its override, else the cluster's.
@@ -398,11 +421,17 @@ pub const POOL_IN_USE: &str = "POOL_IN_USE: the pool still has job nodes or runs
 /// The pool a job node with no pool, and a run on a cluster with no pools, belongs to.
 pub const DEFAULT_POOL: &str = "standard";
 pub const MAX_ORG_QUOTAS: usize = 10_000; // payers with their own quota override
+pub const MAX_REPLICAS_PER_APP: u32 = 16; // replicas the operator may ask for an app
 pub const MAX_PAYER_BYTES: usize = 128; // a payer id an override names
 pub const MAX_POOLS: usize = 32; // pools one cluster defines
 pub const MAX_POOL_NAME_BYTES: usize = 64; // a pool's name, also on a job node's record
 /// The apply error for a pool set past `MAX_POOLS` or with an empty or too long name.
 pub const BAD_POOLS: &str = "BAD_POOLS: at most 32 pools, each named with 1 to 64 bytes";
+/// A replica count that is not one [`is_replica_count`] takes.
+pub const BAD_REPLICA_COUNT: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "an app is kept on 1 replica, or on 3 to 16",
+);
 /// The apply error for an update policy whose hold is outside
 /// `MIN_HOLD_HOURS..=MAX_HOLD_HOURS` ([`crate::types::UpgradePolicy`]).
 pub const BAD_UPGRADE_POLICY: Rejection = Rejection::new(
@@ -935,7 +964,8 @@ pub fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
 /// founders are the replica nodes now and every other replica node of the
 /// cluster backed up is removed (job nodes, which hold nothing, stay), each
 /// app keeps the founders among its replicas and is filled up to `replicas`
-/// from them, and every app waits for its own backup
+/// from them (an app with a count of its own is on that many), and every app
+/// waits for its own backup
 /// ([`crate::types::PendingRestore::AWAITING_BACKUP`]): its group is hosted
 /// nowhere until the operator restores it. Accounts, organizations, teams,
 /// packages, governance and the operator key are kept as they were.
@@ -961,9 +991,12 @@ pub fn refound(s: &mut SystemState, founders: &[NodeRecord], replicas: usize) {
     // fleet formed them would keep it from founding any.
     s.formed_groups.clear();
     let fleet: Vec<u64> = s.replica_nodes().map(|n| n.id).collect();
-    let want = replicas.min(fleet.len()).max(1);
     for app in s.apps.records.values_mut() {
         app.replicas.retain(|id| fleet.contains(id));
+        if app.replica_count.is_some() {
+            app.replicas.truncate(app.replicas_wanted());
+        }
+        let want = app.replicas_or(replicas).min(fleet.len()).max(1);
         for id in &fleet {
             if app.replicas.len() >= want {
                 break;
@@ -972,6 +1005,7 @@ pub fn refound(s: &mut SystemState, founders: &[NodeRecord], replicas: usize) {
                 app.replicas.push(*id);
             }
         }
+        app.moving = None;
         app.restore = Some(crate::types::PendingRestore::AWAITING_BACKUP);
     }
 }
@@ -2580,10 +2614,25 @@ impl SystemState {
             .filter(|n| n.role == NodeRole::Job)
     }
 
+    /// The replicas the operator wants a new app in `org` on, made from `deployment` if it is:
+    /// its payer's setting, `None` where the cluster's own count holds.
+    #[must_use]
+    pub fn replicas_for_new_app(&self, org: &str, deployment: Option<&str>) -> Option<u32> {
+        let payer = self
+            .owner_paying_for(deployment)
+            .map_or_else(|| org.to_owned(), crate::usage::deployer_payer);
+        self.fleet.org_quotas.get(&payer)?.replicas_per_app
+    }
+
     /// The owner of the deployment `app` was created from, once the feature is logged: who
     /// pays its per-payer quotas.
     fn paying_owner(&self, app: &AppRecord) -> Option<&Deployer> {
-        let d = app.deployment.as_ref()?;
+        self.owner_paying_for(app.deployment.as_deref())
+    }
+
+    /// [`Self::paying_owner`] of an app made from `deployment`.
+    fn owner_paying_for(&self, deployment: Option<&str>) -> Option<&Deployer> {
+        let d = deployment?;
         self.cluster_brings(cluster_version::Feature::DeploymentQuotaPayer)
             .then(|| self.deployments.records.get(d).map(|d| &d.owner))
             .flatten()
@@ -7546,11 +7595,17 @@ pub enum SystemCmd {
         run: String,
     },
     /// The operator moves an app (`<app> / __set_replicas / { replicas }`,
-    /// the sorted target): one signature covers the move's two writes
-    /// ([`authorize`]).
+    /// the sorted target, with `count` where the move changes how many replicas the app is
+    /// kept on): one signature covers the move's two writes ([`MoveStep`], [`authorize`]).
     SetReplicas {
         app_id: AppId,
         replicas: Vec<u64>,
+        /// The app's replica count from here on ([`AppRecord::replica_count`]); `None` leaves it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        count: Option<u32>,
+        /// Which of the move's writes this is; `None` below [`cluster_version::Feature::AppReplicaCount`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        step: Option<MoveStep>,
         /// The operator's signature over it ([`crate::proof`]).
         #[serde(default)]
         proof: Value,

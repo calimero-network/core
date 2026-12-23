@@ -224,6 +224,14 @@ pub(crate) struct Probes {
     pub app_start_wait: std::sync::Mutex<Duration>,
     /// How long a replica move waits for its voter change to commit.
     pub move_voters_wait: std::sync::Mutex<Duration>,
+    /// How long a replica move may hold the app's writes.
+    pub move_hold_limit: std::sync::Mutex<Duration>,
+    /// How long a replica move waits for a node that gets no further.
+    pub move_join_stall: std::sync::Mutex<Duration>,
+    /// The step a replica move stops at (`Node::stop_move_at`), and whether it fails there.
+    pub move_stop: std::sync::Mutex<Option<(&'static str, bool)>>,
+    /// The step a replica move is held at now.
+    pub move_held: std::sync::Mutex<Option<&'static str>>,
     /// Fails the next segment a body session stores.
     pub segment_store_fault: std::sync::atomic::AtomicBool,
     /// Fails the next barrier a failed mark commit asks for, leaving its outcome unknown.
@@ -310,6 +318,10 @@ impl Default for Probes {
             upload_op_wait: std::sync::Mutex::new(super::uploads::PART_FORWARD_TIMEOUT),
             app_start_wait: std::sync::Mutex::new(crate::api::apps::APP_START_WAIT),
             move_voters_wait: std::sync::Mutex::new(crate::node::APP_WRITE_TIMEOUT),
+            move_hold_limit: std::sync::Mutex::new(crate::api::ops::HOLD_WRITES_WITHIN),
+            move_join_stall: std::sync::Mutex::new(crate::node::restore::JOIN_WAIT),
+            move_stop: std::sync::Mutex::new(None),
+            move_held: std::sync::Mutex::new(None),
             segment_store_fault: std::sync::atomic::AtomicBool::new(false),
             barrier_fault: std::sync::atomic::AtomicBool::new(false),
             push_hold: std::sync::Mutex::new(None),
@@ -1033,6 +1045,36 @@ impl Node {
             Ok(Err(e)) => Err(e),
             Err(_) => Err(files_unavailable()),
         }
+    }
+
+    /// Whether this node holds every segment of the files `refs` a delivery to `app` carries, those
+    /// it lacked fetched once from the app's other replicas or a source's: their sender put them on
+    /// the nodes its record named, which the app may have left since.
+    pub(super) async fn hold_refs(&self, app: &crate::types::AppRecord, refs: &[CallBody]) -> bool {
+        let lacks = |h: &&String| !self.engine.has_segment(h).unwrap_or(false);
+        let missing: Vec<(&CallBody, &String)> = (refs.iter())
+            .flat_map(|r| r.mark.segments.iter().map(move |h| (r, h)))
+            .filter(|(_, h)| lacks(h))
+            .collect();
+        let fetch = async {
+            for (r, hash) in missing {
+                let sources = self.sys(|s| {
+                    (r.sources.iter())
+                        .filter_map(|id| s.apps.records.get(id).cloned())
+                        .collect::<Vec<_>>()
+                });
+                let peers: Vec<String> = (std::iter::once(app).chain(&sources))
+                    .flat_map(|a| self.other_replicas(a))
+                    .collect();
+                if self.segment_from(hash, &peers).await.is_err() {
+                    return false;
+                }
+            }
+            true
+        };
+        tokio::time::timeout(PUSH_WAIT, fetch)
+            .await
+            .unwrap_or(false)
     }
 
     /// Puts the segments of `marks`, files of `source`, on a majority of `target`'s replicas, from

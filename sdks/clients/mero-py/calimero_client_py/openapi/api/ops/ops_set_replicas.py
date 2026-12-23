@@ -108,9 +108,14 @@ def sync_detailed(
 ) -> Response[Union[Error, ReplicasSet]]:
     """Move an app's replicas
 
-     Signed over `<app> / __set_replicas / { replicas }` (sorted); at least `min(3, nodes)` registered
-    nodes, each on a release the app's owner approved. The set it already has answers `unchanged: true`.
-    `status` is the app group's Raft status when the move finished (as the leader saw it).
+     Signed over `<app> / __set_replicas / { replicas }` (sorted), with `count` where the body gives it;
+    registered nodes, each on a release the app's owner approved. `count` (1, or 3 to 16) is how many
+    replicas the app is kept on from here on, by restores too; without it an app that has one (`GET
+    /ops/placement`, `replicaCount`) is moved only onto that many nodes (`400 WRONG_REPLICA_COUNT`), and
+    any other onto at least `min(3, nodes)`. An app on one replica is unavailable while its node is
+    down, and a lost disk loses what it wrote since its last backup. The set it already has answers
+    `unchanged: true`. `status` is the app group's Raft status when the move finished (as the leader saw
+    it).
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
@@ -148,9 +153,14 @@ def sync(
 ) -> Optional[Union[Error, ReplicasSet]]:
     """Move an app's replicas
 
-     Signed over `<app> / __set_replicas / { replicas }` (sorted); at least `min(3, nodes)` registered
-    nodes, each on a release the app's owner approved. The set it already has answers `unchanged: true`.
-    `status` is the app group's Raft status when the move finished (as the leader saw it).
+     Signed over `<app> / __set_replicas / { replicas }` (sorted), with `count` where the body gives it;
+    registered nodes, each on a release the app's owner approved. `count` (1, or 3 to 16) is how many
+    replicas the app is kept on from here on, by restores too; without it an app that has one (`GET
+    /ops/placement`, `replicaCount`) is moved only onto that many nodes (`400 WRONG_REPLICA_COUNT`), and
+    any other onto at least `min(3, nodes)`. An app on one replica is unavailable while its node is
+    down, and a lost disk loses what it wrote since its last backup. The set it already has answers
+    `unchanged: true`. `status` is the app group's Raft status when the move finished (as the leader saw
+    it).
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
@@ -183,9 +193,14 @@ async def asyncio_detailed(
 ) -> Response[Union[Error, ReplicasSet]]:
     """Move an app's replicas
 
-     Signed over `<app> / __set_replicas / { replicas }` (sorted); at least `min(3, nodes)` registered
-    nodes, each on a release the app's owner approved. The set it already has answers `unchanged: true`.
-    `status` is the app group's Raft status when the move finished (as the leader saw it).
+     Signed over `<app> / __set_replicas / { replicas }` (sorted), with `count` where the body gives it;
+    registered nodes, each on a release the app's owner approved. `count` (1, or 3 to 16) is how many
+    replicas the app is kept on from here on, by restores too; without it an app that has one (`GET
+    /ops/placement`, `replicaCount`) is moved only onto that many nodes (`400 WRONG_REPLICA_COUNT`), and
+    any other onto at least `min(3, nodes)`. An app on one replica is unavailable while its node is
+    down, and a lost disk loses what it wrote since its last backup. The set it already has answers
+    `unchanged: true`. `status` is the app group's Raft status when the move finished (as the leader saw
+    it).
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
@@ -221,9 +236,14 @@ async def asyncio(
 ) -> Optional[Union[Error, ReplicasSet]]:
     """Move an app's replicas
 
-     Signed over `<app> / __set_replicas / { replicas }` (sorted); at least `min(3, nodes)` registered
-    nodes, each on a release the app's owner approved. The set it already has answers `unchanged: true`.
-    `status` is the app group's Raft status when the move finished (as the leader saw it).
+     Signed over `<app> / __set_replicas / { replicas }` (sorted), with `count` where the body gives it;
+    registered nodes, each on a release the app's owner approved. `count` (1, or 3 to 16) is how many
+    replicas the app is kept on from here on, by restores too; without it an app that has one (`GET
+    /ops/placement`, `replicaCount`) is moved only onto that many nodes (`400 WRONG_REPLICA_COUNT`), and
+    any other onto at least `min(3, nodes)`. An app on one replica is unavailable while its node is
+    down, and a lost disk loses what it wrote since its last backup. The set it already has answers
+    `unchanged: true`. `status` is the app group's Raft status when the move finished (as the leader saw
+    it).
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its

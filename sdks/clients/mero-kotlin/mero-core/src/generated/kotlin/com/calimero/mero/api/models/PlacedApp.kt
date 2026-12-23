@@ -29,11 +29,13 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * An app's group and replica nodes.
+ * An app's group and replica nodes; `replicaCount` is how many the operator wants it on (absent: the cluster's own count); `moving` says a move of it began and has not ended, so `replicas` names the old nodes and the new ones.
  *
  * @param app 
  * @param group 
  * @param replicas 
+ * @param replicaCount 
+ * @param moving 
  */
 @Serializable
 
@@ -46,7 +48,13 @@ data class PlacedApp (
     val group: kotlin.Long,
 
     @SerialName(value = "replicas")
-    val replicas: kotlin.collections.List<kotlin.Long>
+    val replicas: kotlin.collections.List<kotlin.Long>,
+
+    @SerialName(value = "replicaCount")
+    val replicaCount: kotlin.Long? = null,
+
+    @SerialName(value = "moving")
+    val moving: kotlin.Boolean? = null
 
 ) {
 

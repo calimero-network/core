@@ -5,7 +5,7 @@
     reason = "openraft's trait signatures fix these error types"
 )]
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -374,7 +374,11 @@ pub struct Network {
     pub(crate) node: NodeId,
     pub(crate) group: GroupId,
     pub(crate) batcher: Arc<Batcher>,
+    pub(crate) sent: SnapshotsSent,
 }
+
+/// How many bytes of the group's snapshot each peer has taken of the send it is on.
+pub(crate) type SnapshotsSent = Arc<Mutex<BTreeMap<NodeId, u64>>>;
 
 /// One group's RPCs to one peer. Each RPC is given the time openraft names for it
 /// (`RPCOption::hard_ttl`: one heartbeat interval for an append, `install_snapshot_timeout`
@@ -386,6 +390,7 @@ pub struct Connection {
     target: NodeId,
     addr: String,
     batcher: Arc<Batcher>,
+    sent: SnapshotsSent,
 }
 
 impl RaftNetworkFactory<TypeConfig> for Network {
@@ -398,6 +403,7 @@ impl RaftNetworkFactory<TypeConfig> for Network {
             target,
             addr: node.addr.clone(),
             batcher: Arc::clone(&self.batcher),
+            sent: Arc::clone(&self.sent),
         }
     }
 }
@@ -470,6 +476,9 @@ impl Connection {
                 return Ok(r);
             }
             offset += piece;
+            let _was = (self.sent.lock())
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(self.target, offset);
         }
     }
 }

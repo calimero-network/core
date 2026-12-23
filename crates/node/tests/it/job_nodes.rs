@@ -79,7 +79,7 @@ async fn a_job_node_is_listed_but_never_a_member_a_replica_or_a_key_holder() {
     let ops = ops(&c).await;
     let e = ops
         .ops()
-        .set_replicas(&first, vec![1, 2, JOB], None)
+        .set_replicas(&first, vec![1, 2, JOB], None, None)
         .await
         .unwrap_err();
     assert_eq!(e.code(), Some("JOB_NODE"), "{e}");
