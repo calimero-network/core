@@ -6,7 +6,7 @@ permissions:
 
 on:
   push:
-    branches: ["test/bench-joining-parts-6"]
+    branches: ["test/bench-joining-parts-7"]
 
 env:
   CARGO_TERM_COLOR: always
@@ -23,7 +23,9 @@ jobs:
       matrix:
         include:
           - { name: whole, out: "" }
-          - { name: without fuel, out: "fuel" }
+          - { name: clippy, out: "" }
+          - { name: without install, out: "install" }
+          - { name: without release, out: "release-wait" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -49,7 +51,8 @@ jobs:
           OUT: ${{ matrix.out }}
         run: |
           python3 .github/joining-parts/mutate.py $OUT
-          filter='test(/the_fuel_cap_counts_an_app/)'
+          filter='test(/component_cluster::joining::/) + test(/the_fuel_cap_counts_an_app/) + test(/recovery_disk::/) + test(/a_backup_seeds_another_group/)'
+          [ -n "$OUT" ] || filter="$filter + test(/action_streams|strong_reads|read_indexes|leader_hints|component_files|public_views|restore|backup|app_export|fuel_cap|watches|undo|replace|upgrades/)"
           cargo nextest run --workspace --profile ci --no-fail-fast -E "$filter"
       - name: Clippy
         if: matrix.name == 'clippy'
