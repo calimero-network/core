@@ -7,6 +7,8 @@
 //!
 //! - **no acknowledged write is lost**: every write a leader answered as
 //!   committed is on every replica, with its value;
+//! - **an answered append is on disk**: a node that crashes still holds every entry it
+//!   told a leader it had;
 //! - **strong reads see acknowledged writes**: right after a write is
 //!   acknowledged, a strong read on its leader sees it;
 //! - **replicas agree**: once every replica has applied the same index, their
@@ -33,14 +35,18 @@ use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-use calimero_log::store::Db;
+use calimero_log::store::{Db, LogStore};
+use calimero_log::types::{LogId, Vote};
 use calimero_log::{
-    BoxFuture, Comparison, Config, Digests, Engine, Group, GroupId, GroupState, Machine, NodeId,
-    Proposal, RpcRequest, RpcResponse, StateTx, Transport,
+    testing, BoxFuture, Comparison, Config, Digests, Engine, Group, GroupId, GroupState, Machine,
+    NodeId, Proposal, RpcRequest, RpcResponse, StateTx, Transport,
 };
+use openraft::storage::RaftLogStorage as _;
 
 /// Steps per seed: each seed runs in a few seconds, within CI's 15 s a test.
 const STEPS: usize = 30;
+/// How long a sync takes, so that crashes fall into one.
+const SYNC: Duration = Duration::from_millis(10);
 /// Nodes in the group.
 const NODES: u64 = 3;
 const KEY: [u8; 32] = [9; 32];
@@ -117,6 +123,8 @@ struct Faults {
 struct Net {
     engines: RwLock<HashMap<NodeId, Arc<Engine>>>,
     faults: Mutex<Faults>,
+    /// The leader's term and the last entry of each node's latest answer to an append.
+    answered: Mutex<HashMap<NodeId, (u64, LogId)>>,
     /// Every fault decision, drawn in the order messages are sent.
     rng: Mutex<Rng>,
 }
@@ -125,6 +133,14 @@ impl Net {
     fn cut(&self, a: NodeId, b: NodeId) -> bool {
         let f = self.faults.lock().unwrap();
         f.cut.contains(&(a.min(b), a.max(b))) || f.down.contains(&a) || f.down.contains(&b)
+    }
+
+    /// Keep what `target` told `leader` it has, unless it crashed before it could.
+    fn note_answer(&self, target: NodeId, term: u64, answer: &RpcResponse) {
+        let f = self.faults.lock().unwrap();
+        if let (RpcResponse::Append(Ok(Some(last))), false) = (answer, f.down.contains(&target)) {
+            let _before = self.answered.lock().unwrap().insert(target, (term, *last));
+        }
     }
 
     /// Draw a message's fate: (lose the request, lose the answer, delay).
@@ -166,7 +182,12 @@ impl Transport for Wire {
             let Some(engine) = engine else {
                 return Err("no such node".into());
             };
+            let term = match &request {
+                RpcRequest::Append(a) => a.vote.leader_id.term,
+                _ => 0,
+            };
             let answer = engine.handle_rpc(group, request).await;
+            net.note_answer(target, term, &answer);
             if lose_answer || net.cut(me, target) {
                 return Err("answer lost".into());
             }
@@ -205,6 +226,7 @@ impl Sim {
         let net = Arc::new(Net {
             engines: RwLock::new(HashMap::new()),
             faults: Mutex::new(Faults::default()),
+            answered: Mutex::default(),
             rng: Mutex::new(Rng(seed ^ 0x5EED)),
         });
         let mut s = Self {
@@ -232,6 +254,7 @@ impl Sim {
     }
 
     async fn run_node(&mut self, id: NodeId, dir: tempfile::TempDir) {
+        testing::slow_synced_writes(dir.path(), GROUP, SYNC);
         let engine = Engine::open(
             id,
             dir.path(),
@@ -260,36 +283,66 @@ impl Sim {
         if lose {
             engine.lose_unsynced_writes(GROUP);
         }
+        let store = engine.store_watch();
         engine.shutdown().await;
         drop(engine);
         let _ = self.groups.remove(&id);
         let dir = self.dirs.remove(&id).unwrap();
-        // Its store is free once RocksDB lets go of the lock.
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        let db = loop {
-            if let Ok(db) = Db::open(dir.path(), &KEY) {
-                break db;
-            }
+        while store.is_open() {
             assert!(
                 std::time::Instant::now() < deadline,
                 "node {id}'s store stays held"
             );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        };
-        self.check_sizes(id, &db);
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        testing::heal_synced_writes(dir.path(), GROUP);
+        if lose {
+            testing::lose_unsynced_log(dir.path()).unwrap();
+        }
+        let db = Db::open(dir.path(), &KEY).unwrap();
+        self.check_answered(id, &db).await;
+        self.check_sizes(id, &db, lose);
         drop(db);
         let _prev = self.stopped.insert(id, dir);
     }
 
-    /// The sizes node `id` kept are what a scan of its rows finds.
-    fn check_sizes(&self, id: NodeId, db: &Db) {
-        let scanned = db.summary().unwrap().groups.remove(&GROUP).unwrap();
+    /// Node `id` holds the entries it told its last leader it had. A later leader may have cut
+    /// them off, which the node's vote says.
+    async fn check_answered(&self, id: NodeId, db: &Arc<Db>) {
+        let answered = self.net.answered.lock().unwrap().remove(&id);
+        let vote: Option<Vote> = db.get_meta(GROUP, "vote").unwrap();
+        let (Some((term, last)), Some(vote)) = (answered, vote) else {
+            assert!(answered.is_none(), "node {id} answered and lost its vote");
+            return;
+        };
+        let mut log = LogStore::open(&db.bench_state(GROUP)).unwrap();
+        let held = log.get_log_state().await.unwrap().last_log_id;
+        assert!(
+            vote.leader_id.term > term || held >= Some(last),
+            "seed {}: node {id} answered {last} and holds {held:?}\n{}",
+            self.seed,
+            self.trace
+        );
+    }
+
+    /// The sizes node `id` kept are what a scan of its rows finds. One that crashed within a
+    /// purge knows its log's no more, and counts it again as it starts.
+    fn check_sizes(&self, id: NodeId, db: &Db, crashed: bool) {
+        // A node that crashed before its first sync kept nothing.
+        let Some(scanned) = db.summary().unwrap().groups.remove(&GROUP) else {
+            return;
+        };
         for (what, kept, scanned) in [
             ("state", db.state_bytes(GROUP), scanned.state_bytes),
             ("log", db.log_bytes(GROUP), scanned.log_bytes),
         ] {
+            let kept = kept.unwrap();
+            if crashed && what == "log" && kept.is_none() {
+                continue;
+            }
             assert_eq!(
-                kept.unwrap(),
+                kept,
                 Some(scanned),
                 "seed {}: node {id}'s {what} size is not its rows'\n{}",
                 self.seed,
@@ -588,7 +641,8 @@ ci_seeds!(
     seed_2 = 2,
     seed_3 = 3,
     seed_4 = 4,
-    seed_8609365135234708664 = 8609365135234708664
+    seed_8609365135234708664 = 8609365135234708664,
+    seed_12810576645287064778 = 12810576645287064778
 );
 
 /// `SIM_SEED=<n>` replays one seed; `SIM_RUNS=<n>` runs `n` more, drawn from the

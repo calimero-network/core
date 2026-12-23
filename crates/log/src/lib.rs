@@ -29,6 +29,7 @@ use openraft::{BasicNode, ReadPolicy, ServerState};
 use tokio::sync::{watch, Mutex, Semaphore};
 
 pub mod digest;
+mod flush;
 pub mod format;
 mod leases;
 pub mod machine;

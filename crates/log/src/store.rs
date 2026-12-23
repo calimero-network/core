@@ -25,7 +25,8 @@
 //! HMAC of the key, and the key itself travels inside the value.
 //!
 //! RocksDB takes concurrent writers (one write batch per apply, per group), so
-//! groups never queue behind one another; synced writes share one WAL sync.
+//! groups never queue behind one another; synced writes share one WAL sync, and so do the
+//! appends that wait for one (`flush`).
 
 #![allow(
     clippy::result_large_err,
@@ -404,6 +405,8 @@ pub struct Db {
     pub(crate) leases: crate::leases::Leases,
     /// A place for each snapshot file being sealed for a follower ([`crate::leases::MAX_SEALS`]).
     pub(crate) seals: Arc<tokio::sync::Semaphore>,
+    /// The appends that wait for a sync ([`crate::flush`]).
+    flushes: Arc<crate::flush::Flushes>,
     /// Groups whose unsynced writes (the commit index, applied batches) are
     /// dropped, as a crash before they reached the disk would (feature `testing`).
     #[cfg(feature = "testing")]
@@ -489,6 +492,12 @@ pub(crate) static SYNCS_WAITING: std::sync::Mutex<Vec<(PathBuf, GroupId, u64)>> 
 #[cfg(feature = "testing")]
 pub(crate) static WRITES_QUEUED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
+/// How far each open store's write-ahead log is synced: its directory, the log's newest file
+/// and the bytes of it (feature `testing`; see [`crate::testing::lose_unsynced_log`]).
+#[cfg(feature = "testing")]
+pub(crate) static SYNCED_TO: std::sync::Mutex<Vec<(PathBuf, PathBuf, u64)>> =
+    std::sync::Mutex::new(Vec::new());
+
 /// The number the next slowed synced write takes (feature `testing`).
 #[cfg(feature = "testing")]
 static NEXT_SLOWED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -548,6 +557,10 @@ impl Db {
             })
             .collect::<eyre::Result<Vec<_>>>()?;
         let db = Rocks::open_cf_descriptors(&options, store_path(dir), descriptors)?;
+        #[cfg(feature = "testing")]
+        if let Ok(mut synced) = SYNCED_TO.lock() {
+            synced.retain(|(d, _, _)| d != dir);
+        }
         Ok(Arc::new(Self {
             db,
             sealer: Sealer::new(key),
@@ -559,6 +572,7 @@ impl Db {
             snapshot_dir,
             leases: crate::leases::Leases::default(),
             seals: Arc::new(tokio::sync::Semaphore::new(crate::leases::MAX_SEALS)),
+            flushes: Arc::default(),
             #[cfg(feature = "testing")]
             losing: std::sync::RwLock::default(),
             #[cfg(feature = "testing")]
@@ -650,7 +664,7 @@ impl Db {
     fn synced_write(&self, group: GroupId, tx: &Transaction) -> eyre::Result<()> {
         let started = std::time::Instant::now();
         let written = self.syncing(
-            group,
+            &[group],
             || self.write_batch(tx, true),
             || self.write(tx, true),
         );
@@ -658,15 +672,19 @@ impl Db {
         written
     }
 
-    /// Make every write before it durable: one fsync of the write-ahead log, which every
-    /// group's rows share. What an append's callback waits for ([`LogStore`]'s `append`
-    /// writes its entries unsynced first). Slowed as [`Db::synced_write`] is. Blocks the
-    /// calling thread.
-    pub(crate) fn sync(&self, group: GroupId) -> eyre::Result<()> {
+    /// Make every write before it durable: one fsync of the write-ahead log, for appends of
+    /// `groups` ([`crate::flush`]). Slowed as [`Db::synced_write`] is. Blocks the calling thread.
+    fn sync(&self, groups: &[GroupId]) -> eyre::Result<()> {
         let started = std::time::Instant::now();
+        #[cfg(feature = "testing")]
+        let covers = crate::testing::newest_wal(&self.dir);
         let flush = || Ok(self.db.flush_wal(true)?);
-        let synced = self.syncing(group, flush, flush);
+        let synced = self.syncing(groups, flush, flush);
         crate::timings::WAL_SYNC.observe(started.elapsed());
+        #[cfg(feature = "testing")]
+        if synced.is_ok() {
+            self.note_synced(covers);
+        }
         synced
     }
 
@@ -678,12 +696,28 @@ impl Db {
             .is_ok_and(|c| c.iter().any(|(d, g)| *g == group && *d == self.dir))
     }
 
+    /// Note that a sync covered the write-ahead log's newest file this far (feature `testing`).
+    #[cfg(feature = "testing")]
+    fn note_synced(&self, covers: Option<(PathBuf, u64)>) {
+        // After a crash (`Engine::lose_unsynced_writes`) nothing reaches the disk any more.
+        let crashed = self.losing.read().map(|l| !l.is_empty()).unwrap_or(false);
+        let (Some((file, bytes)), Ok(mut synced), false) = (covers, SYNCED_TO.lock(), crashed)
+        else {
+            return;
+        };
+        match synced.iter_mut().find(|(d, _, _)| *d == self.dir) {
+            Some(s) if (&s.1, s.2) < (&file, bytes) => (s.1, s.2) = (file, bytes),
+            Some(_) => {}
+            None => synced.push((self.dir.clone(), file, bytes)),
+        }
+    }
+
     /// Run `sync`, a write that waits for the disk, as [`crate::testing::slow_synced_writes`]
-    /// (feature `testing`) has it: on the node's write path after the delay when `group` is
+    /// (feature `testing`) has it: on the node's write path after the delay when one of `groups` is
     /// slowed (`slowed`, which takes no turn on the path it holds), else `sync` itself.
     fn syncing(
         &self,
-        group: GroupId,
+        groups: &[GroupId],
         slowed_sync: impl FnOnce() -> eyre::Result<()>,
         sync: impl FnOnce() -> eyre::Result<()>,
     ) -> eyre::Result<()> {
@@ -692,11 +726,11 @@ impl Db {
             let slowed = || {
                 SLOW_SYNCS.lock().ok().and_then(|s| {
                     s.iter()
-                        .find(|(d, g, _)| *g == group && *d == self.dir)
-                        .map(|(_, _, delay)| *delay)
+                        .find(|(d, g, _)| groups.contains(g) && *d == self.dir)
+                        .map(|(_, g, delay)| (*g, *delay))
                 })
             };
-            if let Some(delay) = slowed() {
+            if let Some((group, delay)) = slowed() {
                 let _path = self
                     .write_path
                     .write()
@@ -720,7 +754,7 @@ impl Db {
             }
         }
         #[cfg(not(feature = "testing"))]
-        let _ = (group, slowed_sync);
+        let _ = (groups, slowed_sync);
         sync()
     }
 
@@ -852,6 +886,10 @@ impl Db {
         // RocksDB syncs concurrent writers' batches with one WAL sync.
         opts.set_sync(synced);
         self.db.write_opt(batch, &opts)?;
+        #[cfg(feature = "testing")]
+        if synced {
+            self.note_synced(crate::testing::newest_wal(&self.dir));
+        }
         Ok(())
     }
 
@@ -2206,14 +2244,13 @@ impl RaftLogStorage<TypeConfig> for LogStore {
         }
         // Then synced, and only then the callback: openraft counts the entries as this
         // node's (a leader's own vote toward their commit, a follower's answer) only once
-        // they are on the disk. The fsync covers every write before it, so a callback
-        // that comes after a later append's is already true and openraft ignores it.
+        // they are on the disk. The appends of every group share the fsync (`crate::flush`).
         // Tests: `an_append_is_acknowledged_only_once_synced`,
         // `a_slow_disk_under_one_group_does_not_stall_the_others`.
-        let (db, group) = (Arc::clone(&self.db), self.group);
-        drop(tokio::task::spawn_blocking(move || {
-            callback.io_completed(db.sync(group).map_err(io));
-        }));
+        let db = Arc::clone(&self.db);
+        self.db
+            .flushes
+            .once_synced(self.group, callback, move |groups| db.sync(groups));
         Ok(())
     }
 
