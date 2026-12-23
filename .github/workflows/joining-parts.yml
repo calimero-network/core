@@ -1,0 +1,72 @@
+# The joining-node tests on the change as it is, and with parts of it taken out. Never merged.
+name: joining parts
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches: ["test/bench-joining-parts-12"]
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_TARGET_DIR: ${{ github.workspace }}/target
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+jobs:
+  run:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: whole 1, out: "", part: "hash:1/2" }
+          - { name: whole 2, out: "", part: "hash:2/2" }
+          - { name: clippy, out: "" }
+          - { name: without undo-check, out: "undo-check", only: "a_restore_point_of_an_empty" }
+          - { name: without never-started, out: "never-started", only: "an_app_that_never_started" }
+          - { name: without only-replica, out: "only-replica", only: "a_body_waits_for_the_only" }
+          - { name: without passed-on-call, out: "passed-on-call", only: "an_empty_replica_refuses" }
+          - { name: without usage, out: "usage", only: "no_pass_over" }
+          - { name: without repair, out: "repair", only: "no_pass_over" }
+          - { name: without prepare, out: "prepare", only: "no_pass_over" }
+          - { name: without restore-point, out: "restore-point", only: "an_upgrade_through_an_empty" }
+          - { name: without backups, out: "backups", only: "an_empty_replica_backs_up" }
+          - { name: repeats, out: "", only: "a_body_waits_for_the_only|an_app_that_never_started", more: "--stress-count 15" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust-ci
+        with:
+          shared-key: ci-checks
+          save-if: false
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-nextest@0.9.146
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            target/tmp
+            target/app-components
+            target/tests/trybuild
+          key: test-apps-v4-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'crates/sdk/**', 'crates/sdk-macros/**', 'crates/app-wit/**', 'crates/app-build/**', 'crates/*/tests/guests/**', 'sdks/plugins/**', 'apps/**') }}
+          restore-keys: test-apps-v4-
+      - name: Run the tests
+        if: matrix.name != 'clippy'
+        env:
+          OUT: ${{ matrix.out }}
+          ONLY: ${{ matrix.only }}
+          MORE: ${{ matrix.more }}
+          PART: ${{ matrix.part || 'hash:1/1' }}
+        run: |
+          python3 .github/joining-parts/mutate.py $OUT
+          filter='test(/component_cluster::joining::/) + binary(auto_updates) + test(/the_fuel_cap_counts_an_app/) + test(/recovery_disk::/) + test(/a_backup_seeds_another_group/)'
+          [ -n "$OUT" ] || filter="$filter + test(/action_streams|strong_reads|read_indexes|leader_hints|component_files|public_views|restore|backup|app_export|fuel_cap|watches|undo|replace|upgrades|digest|segment/)"
+          [ -z "$ONLY" ] || filter="test(/$ONLY/)"
+          cargo nextest run --workspace --profile ci --no-fail-fast $MORE --partition "$PART" -E "$filter"
+      - name: Clippy
+        if: matrix.name == 'clippy'
+        run: cargo clippy --workspace --all-targets -- -D warnings
