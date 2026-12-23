@@ -1528,6 +1528,7 @@ fn set_org_role(
         }
     }
     let _prev = organization.members.insert(account, role);
+    super::recovery::forget_joint_backup_key(state, org);
     Ok(Value::Null)
 }
 

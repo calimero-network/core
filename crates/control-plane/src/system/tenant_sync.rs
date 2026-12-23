@@ -598,7 +598,8 @@ pub fn apply_mirror(
     for record in records {
         match record {
             TenantRecord::Org { record } => {
-                put(&mut s.orgs.records, org.clone(), record.map(|o| *o))
+                put(&mut s.orgs.records, org.clone(), record.map(|o| *o));
+                super::recovery::forget_joint_backup_key(s, org);
             }
             TenantRecord::App {
                 id,

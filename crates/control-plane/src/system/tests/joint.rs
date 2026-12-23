@@ -959,3 +959,38 @@ fn the_members_of_a_joint_account_are_each_others_second_approver() {
     );
     let _ok = upgrade("both", &mut m).unwrap();
 }
+
+#[test]
+fn the_handover_forgets_the_organizations_backup_key() {
+    use crate::system::tenant_sync::{apply_mirror, TenantRecord};
+    let holder = |org: &str| BackupHolder::Org(org.into());
+    let mut r = Room::made();
+    r.accept().unwrap();
+    for org in ["org", "other"] {
+        let key = json!({ "holder": holder(org), "publicKey": "ab", "setAt": 1, "setBy": "alice" });
+        let key = serde_json::from_value(key).unwrap();
+        let _prev =
+            r.m.state
+                .recovery
+                .backup_keys
+                .insert(holder(org).key(), key);
+    }
+    let held = |s: &SystemState| s.recovery.backup_keys.keys().cloned().collect::<Vec<_>>();
+    let mut root = r.m.state.clone();
+    r.hand_org().unwrap();
+    assert_eq!(held(&r.m.state), [holder("other").key()]);
+
+    // Root, which holds the keys, learns of it from its mirror of the organization.
+    let _prev = root.tenant_groups.insert("org".into(), 7);
+    let mirror = |root: &mut SystemState, org: &Org, base| {
+        let record = TenantRecord::Org {
+            record: Some(Box::new(org.clone())),
+        };
+        apply_mirror(root, &"org".to_owned(), 7, base, base + 1, vec![record]).unwrap();
+    };
+    let before = root.orgs.records["org"].clone();
+    mirror(&mut root, &before, 0);
+    assert_eq!(held(&root).len(), 2, "an ordinary owner keeps it");
+    mirror(&mut root, &r.m.state.orgs.records["org"], 1);
+    assert_eq!(held(&root), [holder("other").key()]);
+}
