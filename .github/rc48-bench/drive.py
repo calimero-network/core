@@ -17,14 +17,17 @@ WORK = Path(os.environ.get("WORK") or os.environ["RUNNER_TEMP"]) / "cluster"
 KIB = 1024
 MINUTE = 2 if QUICK else 60
 OLD, NEW, AGAIN, ONE = "old", "new", "old-again", "new-one-copy"
-BINARY = {OLD: "old", NEW: "new", AGAIN: "old", ONE: "new"}
+BINARY = {OLD: "old", NEW: "new", AGAIN: "old", ONE: "new", "as-is": "new", "as-is-again": "new", "default": "default", "128k": "128k"}
+BY_ROUND = ("speed", "write-buffer")
 SIDES = {"speed": [OLD, NEW, AGAIN], "small": [OLD, NEW, AGAIN, ONE], "large": [OLD, NEW], "burst": [OLD, NEW],
-         "idle": [OLD, NEW], "move": [OLD, NEW]}
+         "idle": [OLD, NEW], "move": [OLD, NEW],
+         "write-buffer": ["as-is", "default", "128k", "as-is-again", OLD]}
 LOADS = {  # name: mode, clients, value bytes
     "get 1 KB, 1 client": ("get", 1, KIB), "get 1 KB, 16 clients": ("get", 16, KIB), "get 1 KB, 64 clients": ("get", 64, KIB),
     "set 1 KB, 1 client": ("set", 1, KIB), "set 1 KB, 16 clients": ("set", 16, KIB), "set 1 KB, 64 clients": ("set", 64, KIB),
     "get 64 KB, 16 clients": ("get", 16, 64 * KIB), "get 256 KB, 16 clients": ("get", 16, 256 * KIB),
 }
+BUFFER_LOADS = ("get 1 KB, 64 clients", "get 64 KB, 16 clients", "get 256 KB, 16 clients")
 ROUNDS = 1 if QUICK else 5
 SECS = 2 if QUICK else 8
 FILLS = {"small": ("mixed", 40_000), "large": ("mixed", 250_000), "burst": ("iot", 60_000)}
@@ -179,11 +182,15 @@ def storage(s, what, side):
     return out
 
 
-def speed(s):
+def speed(s, only=None):
     app = s.tell(do="apps", count=1)["first"]
     out = {}
     for name, (mode, conns, size) in LOADS.items():
+        if only and name not in only:
+            continue
         out[name] = s.tell(do="load", mode=mode, conns=conns, size=size, secs=SECS, node=s.leader(app) - 1)
+    if only:
+        return {"loads": out}
     s.tell(do="apps", count=60)
     time.sleep(0.5 * MINUTE)
     out["first write after idle"] = s.tell(do="first")
@@ -217,14 +224,14 @@ def main():
     what, binaries, out, machine = sys.argv[1], Path(sys.argv[2]).resolve(), Path(sys.argv[3]).resolve(), int(sys.argv[4])
     out.mkdir(parents=True)
     names = SIDES[what]
-    for turn in range(1, ROUNDS + 1) if what == "speed" else [1]:
+    for turn in range(1, ROUNDS + 1) if what in BY_ROUND else [1]:
         first = (machine + turn) % len(names)  # each machine and round begins with another side
         for side in names[first:] + names[:first]:
             print(f"{side}, round {turn}", flush=True)
             began, got, s = time.monotonic(), {}, None
             try:
                 s = Side(side, binaries, n=4 if what == "move" else 3)
-                got = {"speed": lambda: speed(s), "move": lambda: move(s)}.get(what, lambda: storage(s, what, side))()
+                got = {"speed": lambda: speed(s), "write-buffer": lambda: speed(s, BUFFER_LOADS), "move": lambda: move(s)}.get(what, lambda: storage(s, what, side))()
             except Exception as e:
                 traceback.print_exc()
                 got["failed"] = f"{type(e).__name__}: {e}"[:600]

@@ -126,14 +126,28 @@ fn summary(mut ms: Vec<f64>, errors: &[String]) -> Value {
 }
 
 impl Bench {
-    fn cpu_seconds(&self) -> f64 {
+    /// The CPU seconds the processes `of` used since they began.
+    fn cpu_seconds(of: &[u32]) -> f64 {
         let ticks = |pid: &u32| -> f64 {
             let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
             let fields = stat.rsplit_once(") ").unwrap().1.split(' ');
             let used = fields.skip(11).take(2);
             used.map(|t| t.parse::<f64>().unwrap()).sum()
         };
-        self.pids.iter().map(ticks).sum::<f64>() / TICKS_PER_SECOND
+        of.iter().map(ticks).sum::<f64>() / TICKS_PER_SECOND
+    }
+
+    /// The nodes' CPU seconds, this program's, and those of the whole machine.
+    fn cpu(&self) -> [f64; 3] {
+        let stat = std::fs::read_to_string("/proc/stat").unwrap();
+        let all = stat.lines().next().unwrap().split_whitespace().skip(1);
+        let all: Vec<f64> = all.map(|t| t.parse().unwrap()).collect();
+        let (idle, busy) = (all[3] + all[4], all[..8].iter().sum::<f64>());
+        [
+            Self::cpu_seconds(&self.pids),
+            Self::cpu_seconds(&[std::process::id()]),
+            (busy - idle) / TICKS_PER_SECOND,
+        ]
     }
 
     async fn owner(&mut self) {
@@ -270,9 +284,10 @@ impl Bench {
             }));
         }
         tokio::time::sleep_until((began + WARM_UP).into()).await;
-        let (from, cpu) = (began.elapsed().as_secs_f64(), self.cpu_seconds());
+        let (from, before) = (began.elapsed().as_secs_f64(), self.cpu());
         tokio::time::sleep_until((began + until).into()).await;
-        let (to, cpu) = (began.elapsed().as_secs_f64(), self.cpu_seconds() - cpu);
+        let (to, after) = (began.elapsed().as_secs_f64(), self.cpu());
+        let [cpu, own, machine] = std::array::from_fn(|i| after[i] - before[i]);
         let (mut ms, mut errors) = (Vec::new(), Vec::new());
         for w in workers {
             let (calls, failed) = w.await.unwrap();
@@ -284,6 +299,10 @@ impl Bench {
         let mut out = summary(ms, &errors);
         out["callsPerSecond"] = json!(calls / (to - from));
         out["cpuUsPerCall"] = json!(cpu * 1e6 / calls);
+        out["loadCpuUsPerCall"] = json!(own * 1e6 / calls);
+        out["cores"] = json!({
+            "nodes": cpu / (to - from), "load": own / (to - from), "machine": machine / (to - from),
+        });
         out
     }
 

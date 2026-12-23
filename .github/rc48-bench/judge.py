@@ -58,10 +58,10 @@ def table(*head):
 # ---- speed
 
 
-def pairs(machine, name, figure, side):
+def pairs(machine, name, figure, side, base="old"):
     out = []
     for turn in range(1, ROUNDS + 1):
-        a, b = (load(machine / f"{s}-{turn}.json").get("loads", {}).get(name) for s in (side, "old"))
+        a, b = (load(machine / f"{s}-{turn}.json").get("loads", {}).get(name) for s in (side, base))
         if a and b and all(x["calls"] and x["errors"] <= x["calls"] / 1000 and x.get(figure) for x in (a, b)):
             out.append((a[figure], b[figure]))
     return out
@@ -75,10 +75,10 @@ def moved(ps, limit):
     return (0 if abs(c) <= limit or agree < 4 else 1 if c > 0 else -1), c
 
 
-def verdict(machines, name, figure):
+def verdict(machines, name, figure, side="new", base="old", control="old-again"):
     limit, good, _ = FIGURES[figure]
-    new = [pairs(m, name, figure, "new") for m in machines]
-    again = [pairs(m, name, figure, "old-again") for m in machines]
+    new = [pairs(m, name, figure, side, base) for m in machines]
+    again = [pairs(m, name, figure, control, base) for m in machines]
     counted = [i for i, (n, o) in enumerate(zip(new, again)) if len(n) >= 4 and len(o) >= 4]
     if len(counted) < 3:
         return "NOT VALID", [], []

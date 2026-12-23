@@ -1,0 +1,145 @@
+# Compares write buffer sizes of a connection. The rule is in .github/rc48-bench/write_buffer.py. Never merged.
+name: Write buffer bench
+
+permissions:
+  contents: read
+  actions: read
+
+on:
+  push:
+    branches: ["test/bench-rc48"]
+    paths: [".github/workflows/write-buffer.yml"]
+
+env:
+  # The runs of rc48-build.yml that built rc.47, and the candidate as it is.
+  OLD_RUN: "51419467829"
+  NEW_RUN: "51420923197"
+
+jobs:
+  build:
+    name: Build ${{ matrix.side }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [default, 128k, load]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Setup Rust CI
+        uses: ./.github/actions/setup-rust-ci
+        with:
+          shared-key: bench
+          save-if: false
+          rust-cache: false
+          targets: wasm32-wasip2
+
+      - name: Build
+        env:
+          SIDE: ${{ matrix.side }}
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/bin"
+          mkdir "$bin"
+          if [ "$SIDE" = load ]; then
+            cargo bench --config 'profile.release.lto="off"' --config 'profile.release.codegen-units=16' -p calimero-node --bench rc48_load --no-run --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.json"
+            cp "$(jq -r 'select(.executable and .target.name == "rc48_load") | .executable' "$RUNNER_TEMP/build.json")" "$bin/rc48_load"
+            (cd crates/node && "$bin/rc48_load" --write-wasm "$bin/kv.wasm")
+            exit
+          fi
+          . .github/rc48-bench/sides.env
+          git worktree add --detach "$RUNNER_TEMP/tree" "$NEW"
+          cd "$RUNNER_TEMP/tree"
+          case "$SIDE" in
+            default) to='.max_header_size(MAX_BUFFERED_BYTES)' ;;
+            128k) to='.max_header_size(MAX_BUFFERED_BYTES).max_buf_size(128 * 1024)' ;;
+          esac
+          sed -i "s/\.max_buf_size(MAX_BUFFERED_BYTES)/$to/" crates/node/src/connections.rs
+          git diff
+          [ "$(git diff --numstat)" = "$(printf '1\t1\tcrates/node/src/connections.rs')" ]
+          cargo build --release -p merod --bin merod
+          cp target/release/merod "$bin/merod-$SIDE"
+          "$bin/merod-$SIDE" --version
+
+      - name: Upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bin-${{ matrix.side }}
+          path: ${{ runner.temp }}/bin/
+          retention-days: 14
+
+  measure:
+    name: Machine ${{ matrix.machine }}
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 170
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2, 3, 4]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$OLD_RUN" -n bin-OLD -D "$RUNNER_TEMP/bin"
+          gh run download "$NEW_RUN" -n bin-NEW -D "$RUNNER_TEMP/bin"
+          for side in default 128k load; do gh run download "$GITHUB_RUN_ID" -n "bin-$side" -D "$RUNNER_TEMP/bin"; done
+          chmod +x "$RUNNER_TEMP"/bin/*
+
+      - name: Measure
+        env:
+          WHAT: write-buffer
+          MACHINE: ${{ matrix.machine }}
+          PLACE: write-buffer
+        run: |
+          set -euo pipefail
+          out="results/$PLACE-$MACHINE"
+          mkdir -p results
+          sudo prlimit --pid $$ --nofile=524288:524288
+          { lscpu | grep -E 'Model name|^CPU\(s\)'; free -h; df -h "$RUNNER_TEMP"; uname -r; } | tee "$RUNNER_TEMP/machine.txt"
+          QUICK=1 python3 .github/rc48-bench/drive.py "$WHAT" "$RUNNER_TEMP/bin" "$RUNNER_TEMP/quick" "$MACHINE"
+          python3 .github/rc48-bench/drive.py "$WHAT" "$RUNNER_TEMP/bin" "$out" "$MACHINE"
+          cp "$RUNNER_TEMP/machine.txt" "$out/"
+
+      - name: Upload the figures
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: figures-${{ matrix.machine }}
+          path: results/
+          retention-days: 30
+
+  verdict:
+    name: Verdict
+    needs: measure
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the figures
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: figures-*
+          merge-multiple: true
+          path: results
+
+      - name: Judge them
+        run: |
+          set -euo pipefail
+          python3 .github/rc48-bench/write_buffer.py results | tee -a "$GITHUB_STEP_SUMMARY"
