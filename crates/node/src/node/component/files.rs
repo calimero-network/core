@@ -31,6 +31,9 @@ const FETCH_WAIT: Duration = Duration::from_secs(5);
 /// The longest a call waits for its files to be taken: inside one forward, so the client's
 /// idempotency key makes a retry safe.
 const PUSH_WAIT: Duration = Duration::from_secs(4);
+/// The longest a push waits to learn its targets' releases, once per peer: one that never answers
+/// leaves the rest of the push's wait for the others.
+const RELEASE_WAIT: Duration = Duration::from_secs(2);
 /// The longest a logged entry waits for its new files to be charged to the quota: charge and
 /// push together stay inside one forward.
 const CHARGE_WAIT: Duration = Duration::from_millis(800);
@@ -986,8 +989,7 @@ impl Node {
     ) -> Result<(), ApiError> {
         let deadline = Instant::now() + wait;
         let push = async {
-            let targets =
-                (self.push_targets(app_id, deadline).await).ok_or_else(files_unavailable)?;
+            let targets = (self.push_targets(app_id).await).ok_or_else(files_unavailable)?;
             for batch in blobs.chunks(MAX_PUSHING_BLOBS) {
                 let pushed = futures_util::future::join_all(
                     batch.iter().map(|b| self.push_blob(b, &targets)),
@@ -1036,7 +1038,7 @@ impl Node {
             .ok_or_else(files_unavailable)?;
         let voters: Vec<NodeId> = replicas.iter().map(|(id, _)| *id).collect();
         let push = async {
-            let allowed = allowed_by(replicas, deadline, |addr| async move {
+            let allowed = allowed_by(replicas, Instant::now() + RELEASE_WAIT, |addr| async move {
                 self.may_send(&addr, group).await
             })
             .await;
@@ -1065,8 +1067,8 @@ impl Node {
 
     /// The app group's other voters and learners, as its own Raft membership names them, but
     /// none whose release may not hold the app's data ([`Node::may_send`]); one whose release
-    /// is not learnt by `deadline` is left out.
-    async fn push_targets(&self, app_id: &str, deadline: Instant) -> Option<Targets> {
+    /// is not learnt within [`RELEASE_WAIT`] is left out.
+    async fn push_targets(&self, app_id: &str) -> Option<Targets> {
         let status = self.hosted_even_empty(app_id)?.status();
         let group = self.sys(|s| s.apps.records.get(app_id).map(|a| a.group))?;
         let members: Vec<(NodeId, String)> = self.sys(|s| {
@@ -1074,7 +1076,7 @@ impl Node {
                 .filter_map(|id| s.replica_node(id).map(|n| (*id, n.addr.clone())))
                 .collect()
         });
-        let allowed = allowed_by(members, deadline, |addr| async move {
+        let allowed = allowed_by(members, Instant::now() + RELEASE_WAIT, |addr| async move {
             self.may_send(&addr, group).await
         })
         .await;

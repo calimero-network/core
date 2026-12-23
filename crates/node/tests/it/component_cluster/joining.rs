@@ -708,6 +708,29 @@ async fn a_body_goes_past_a_replica_that_does_not_answer() {
     assert!(sent.elapsed() < FORWARD_TIMEOUT * 2, "{:?}", sent.elapsed());
 }
 
+/// The same when the replicas that take the body started after that one fell silent, so that they
+/// never learnt its release.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_body_goes_past_a_replica_that_never_answered() {
+    let mut c = Cluster::start(3).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let app = create(&alice, json!({})).await;
+    let account = alice.auth().me().await.unwrap().account_id;
+    let _silent = silenced(&mut c, 2).await;
+    for i in 0..2 {
+        c.restart(i, |_| {}).await;
+    }
+    poll::until(EVENTUALLY, "the replicas left have a leader", || {
+        c.app_leader(&app).is_some()
+    })
+    .await;
+    let asked = node(&c, c.app_leader(&app).unwrap());
+    let record = asked.sys(|s| s.apps.records[&app].clone());
+    let stored = asked.store_body(&record, vec![7; 100_000].into(), &account, None);
+    let (mark, _hold) = stored.await.unwrap();
+    assert_eq!(mark.size, 100_000);
+}
+
 /// A whole export is taken only from a replica that has its copy.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_empty_replica_exports_nothing() {
