@@ -6,7 +6,7 @@ permissions:
 
 on:
   push:
-    branches: ["test/bench-event-streams-4"]
+    branches: ["test/bench-event-streams-5"]
 
 env:
   CARGO_TERM_COLOR: always
@@ -22,9 +22,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: whole, sed: "" }
-          - { name: before, sed: "" }
-          - { name: clippy, sed: "" }
+          - { name: base, sed: "" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -51,7 +49,7 @@ jobs:
           SED: ${{ matrix.sed }}
           PART: ${{ matrix.name }}
         run: |
-          [ "$PART" != before ] || { git checkout 6e5b744d3 -- crates/node/src; }
+          git checkout 6e5b744d3~1 -- crates/node/src
           [ -z "$SED" ] || { sed -i "$SED" crates/node/src/node.rs crates/node/src/api.rs; git diff --stat; }
           cargo nextest run --workspace --profile ci --no-fail-fast -E "test(/component_cluster::events::|component::tests::.*(event|stream|subscriber)|openapi::/)"
           [ "$PART" != whole ] || for n in 1 2 3 4 5; do cargo nextest run -p calimero-node --profile ci --no-fail-fast -E "test(a_stream_passed_on_is_told)"; done
