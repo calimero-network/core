@@ -3347,6 +3347,26 @@ mod slow_installs {
         assert!(j.holds_all());
     }
 
+    /// The node restarts during its install, which leaves it the state it had before: it is alive
+    /// again at once, and the leader notices all the same that it holds no snapshot.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_node_that_restarts_during_its_install_is_sent_the_snapshot_again() {
+        let mut j = Joining::installing_with(true).await;
+        // The process that died: nothing reaches it, and its files stay until the test ends.
+        let _dead = (
+            Arc::clone(&j.c.net.engines.read().unwrap()[&4]),
+            j.c.dirs.remove(&4),
+        );
+        let g4 = j.c.start_node(4, tempfile::tempdir().unwrap()).await;
+        let added = tokio::time::timeout(Duration::from_secs(8), &mut j.adding).await;
+        added
+            .expect("the leader still waits for the lost install")
+            .unwrap()
+            .unwrap();
+        assert_eq!(j.sends(), 2);
+        assert_eq!(g4.read_local(|m, _| m.get("k4")).as_deref(), Some("v"));
+    }
+
     /// A leader on an earlier release sends the snapshot again after 10 s: its first piece
     /// waits for the install, and the copy is not installed.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
