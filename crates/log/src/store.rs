@@ -1055,11 +1055,23 @@ impl Db {
             .map(|at| at.bytes))
     }
 
-    fn range(&self, group: GroupId, lo: u64, hi_incl: u64) -> eyre::Result<Vec<Entry>> {
+    /// The entries `lo..=hi_incl` that fit in `max_bytes` as stored, and the first one always.
+    fn range(
+        &self,
+        group: GroupId,
+        lo: u64,
+        hi_incl: u64,
+        max_bytes: usize,
+    ) -> eyre::Result<Vec<Entry>> {
         let mut out = Vec::new();
+        let mut bytes = 0_usize;
         let end = log_key(group, hi_incl);
         self.scan(Column::Log, &log_key(group, lo), |k, v| {
             if k > end.as_slice() {
+                return Ok(false);
+            }
+            bytes = bytes.saturating_add(v.len());
+            if bytes > max_bytes && !out.is_empty() {
                 return Ok(false);
             }
             out.push(calimero_cbor::from_slice(v)?);
@@ -2099,7 +2111,21 @@ impl RaftLogReader<TypeConfig> for LogStore {
         if hi < lo {
             return Ok(Vec::new());
         }
-        self.db.range(self.group, lo, hi).map_err(io)
+        self.db.range(self.group, lo, hi, usize::MAX).map_err(io)
+    }
+
+    /// What one append to a follower carries ([`crate::MAX_APPEND_BYTES`]).
+    async fn limited_get_log_entries(
+        &mut self,
+        start: u64,
+        end: u64,
+    ) -> Result<Vec<Entry>, StorageError> {
+        let Some(last) = end.checked_sub(1) else {
+            return Ok(Vec::new());
+        };
+        self.db
+            .range(self.group, start, last, crate::MAX_APPEND_BYTES)
+            .map_err(io)
     }
 
     async fn read_vote(&mut self) -> Result<Option<Vote>, StorageError> {
@@ -2289,6 +2315,57 @@ mod node_rows {
         drop(db);
         let other = Db::open(dir.path(), &[2; 32]).unwrap();
         assert!(other.get_meta::<u64>(NODE_ROWS, "rollback").is_err());
+    }
+}
+
+#[cfg(test)]
+mod append_size {
+    use openraft::impls::leader_id_adv::LeaderId;
+    use openraft::RaftLogReader;
+
+    use super::*;
+    use crate::types::Bytes;
+    use crate::MAX_APPEND_BYTES;
+
+    fn entry(index: u64, bytes: usize) -> Entry {
+        let leader = LeaderId {
+            term: 1,
+            node_id: 1,
+        };
+        Entry {
+            log_id: LogId::new(leader, index),
+            payload: openraft::EntryPayload::Normal(Bytes(vec![7; bytes])),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_append_carries_what_fits_and_a_larger_entry_goes_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(dir.path(), &[1; 32]).unwrap();
+        let quarter = MAX_APPEND_BYTES / 4;
+        let sizes = [
+            1,
+            MAX_APPEND_BYTES + 1,
+            quarter,
+            quarter,
+            quarter,
+            quarter,
+            1,
+        ];
+        let entries: Vec<_> = (1..).zip(sizes).map(|(i, n)| entry(i, n)).collect();
+        let mut log = LogStore::open(&GroupState::new(db, 1, 0)).unwrap();
+        log.put_entries(&entries).unwrap();
+        let mut carried = Vec::new();
+        let mut next = 1;
+        while next < 8 {
+            let got = log.limited_get_log_entries(next, 8).await.unwrap();
+            assert_eq!(got[0].log_id.index, next);
+            next += got.len() as u64;
+            carried.push(got.len());
+        }
+        assert_eq!(carried, [1, 1, 3, 2]);
+        assert_eq!(log.try_get_log_entries(1..8).await.unwrap().len(), 7);
+        assert!(log.limited_get_log_entries(3, 3).await.unwrap().is_empty());
     }
 }
 
