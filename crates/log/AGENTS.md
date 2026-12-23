@@ -240,29 +240,20 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   next build openraft asks for hands it that file instead of writing another
   (`GroupFlags::reported`), and `Group::sealed_snapshot` (backups) asks for it at once.
   Regressions: `tests/cluster.rs`'s `snapshot_leases`, `machine::seals`, `leases::tests`.
-  A group builds a full snapshot every `Config::snapshot_every` (1,000) applied
-  entries whatever the state's size (`openraft::SnapshotPolicy::LogsSinceLast`).
-  A whole snapshot re-seals the whole state, so a large app re-seals hundreds of
-  MB for a few MB of new log. `Config::snapshot_scale_bytes` (on by default,
-  `DEFAULT_SNAPSHOT_SCALE_BYTES` = 16 MiB; `None` is the fixed cadence, merod's
-  `--snapshot-scale-bytes 0`) makes the cadence size-aware: openraft's policy
-  becomes `Never` and the engine drives builds itself (`snapshot_supervisor`, a
-  per-engine 1 s loop). A group then snapshots every
-  `snapshot_every * clamp(state_bytes / scale, 1, MAX_SNAPSHOT_SCALE)` applied
-  entries, where `state_bytes` is the size of its state rows at its last snapshot, kept in the
-  snapshot's record, or now if they shrank since (Sizes, below; the file's size for a record an
-  earlier release wrote), so a growing state does not put its next snapshot off: a small state keeps the base cadence, a `k`-unit
-  state re-seals every `k` intervals (so `k` times less often, capped), at the
-  cost of a longer log between snapshots. `snapshot_due` decides it, only while the group's
-  sizes are still being counted (with both known, `Group::cut_log` takes a snapshot when a cut
-  needs one, on the leader too; replicas may differ in this setting),
-  and openraft serializes builds, so an extra trigger while one runs is a no-op.
-  The 16 MiB default keeps a small state at the base cadence and bounds the
-  re-seal to about 16 KiB per applied entry above it (the measurement behind it:
-  [docs/design/core-performance.md](../../docs/design/core-performance.md), item 14).
-  Regressions: `snapshot_cadence` (the policy math and the default),
-  `the_engine_drives_snapshots_when_the_cadence_is_size_aware`,
-  `snapshot_amplification` (the re-seal count, fixed vs size-aware).
+  A replica takes a snapshot when it needs one to cut its log (`cut::decide`), with
+  `Config::snapshot_scale_bytes` set, as it is by default: openraft's policy is then `Never` and the
+  engine asks for builds itself (`snapshot_supervisor`, a per-engine 1 s loop). Only while a group's
+  sizes are still being counted, its leader takes one every
+  `snapshot_every * clamp(state_bytes / scale, 1, MAX_SNAPSHOT_SCALE)` applied entries instead
+  (`snapshot_due`; `state_bytes` is the size at its last snapshot, kept in the snapshot's record, or
+  now if it shrank since). `None` (merod's `--snapshot-scale-bytes 0`) is a snapshot every
+  `snapshot_every` entries (`openraft::SnapshotPolicy::LogsSinceLast`).
+  A follower is sent a file at most a quarter of a budget old (`cut::too_old_to_send`): an older one is
+  sealed anew first, once (`GroupFlags::sealed_for_follower`), unless a seal just failed.
+  Regressions: `snapshot_cadence`, `the_engine_drives_snapshots_when_the_cadence_is_size_aware`,
+  `a_node_that_joins_when_the_file_is_old_is_sent_one_new_file`,
+  `an_old_file_is_sealed_anew_for_a_follower_once`,
+  `an_old_file_is_sent_when_no_newer_one_can_be_sealed`.
 - The log is cut by its bytes (`cut.rs`), by each replica for itself, in the same 1 s loop
   (`RpcTarget::cut_log`); openraft's own purge is off (`max_in_snapshot_log_to_keep`). `cut::decide`
   is the whole rule: the budget, the cap, and the `Hold`s, which are the reasons to keep entries

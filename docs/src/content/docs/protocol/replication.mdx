@@ -217,7 +217,8 @@ alike: their state is rows too ([The system group's tables](/protocol/storage/#t
 | --- | --- |
 | Heartbeat | 200 ms |
 | Election timeout | 1.2–2.4 s |
-| Snapshot after | 1000 applied entries, more for a state over 16 MiB (on the leader) |
+| Snapshot taken | when a replica needs one to cut its log |
+| Snapshot file sent to a follower | at most a quarter of a budget old when the send begins (`cut::FILE_AGES_PER_BUDGET`) |
 | Log kept (its budget) | a fifth of the state, from 4 to 256 MiB (`cut::STATE_PER_LOG`, `LOG_BUDGET_MIN`, `LOG_BUDGET_MAX`) |
 | Log kept for a follower that needs it | at most twice the budget, so 8 to 512 MiB (`cut::HELD_BUDGETS`) |
 | Snapshot chunk on the wire | 1 MiB (`SNAPSHOT_CHUNK_BYTES`) |
@@ -299,7 +300,9 @@ A backup, an export, a restore point or the recovery disk gets a file of everyth
 On a replica that does not lead, that file goes with its last reader.
 A file sealed for one of them also serves as the group's next snapshot: openraft takes it without a second file being written, and may cut the log up to it.
 Whoever reads the file (a transfer to a follower, a backup, an export, a restore point, the recovery disk) holds a **lease** on it: a newer snapshot replaces it in the group's record at once, and the file is deleted when its last reader is done.
-If the leader has no file when a follower needs one, it asks the follower whether it answers, seals a new file and sends that one.
+If the leader has no file when a follower needs one, or its file is more than a quarter of a log budget old, it asks the follower whether it answers, seals a new file and sends that one.
+An old file would use up part of what the log may hold for the send, and the follower could be sent the whole state again.
+The new file is sent whatever is written while it is sealed, and the old one is sent if no new one can be sealed.
 Followers that wait together share one seal, a node seals at most two files at once for followers, and the group goes on taking writes meanwhile.
 A seal that fails (a full disk) is tried again after a second, then ever less often, up to once a minute.
 
@@ -311,6 +314,7 @@ A node answers neither while it installs a snapshot, so the leader then asks the
 It waits for the install up to ten minutes, or until the node has not answered for ten seconds, and only then sends the snapshot again; a node that restarted in between says that it does not hold the snapshot, and is sent it again at once.
 Both hold the log only until it takes twice its budget.
 Then the leader cuts it all the same, logs that once with the group and the reason, counts it in `calimero_group_log_holds_broken_total`, and the follower gets a new snapshot.
+So a follower never catches up while more than about two budgets are written during each send: it is sent one snapshot after another until the writes slow down.
 A follower that is down, or hangs, holds nothing: back soon, it gets the entries it missed; back after a cut, one snapshot and the entries since.
 A log whose size is still being counted (after an upgrade from a release that did not keep it) is cut up to 100 entries behind its last snapshot, as those releases cut it, until the size is known.
 Where a cut lands is worked out from the average entry, so a log of very uneven entries is cut a little early or late.

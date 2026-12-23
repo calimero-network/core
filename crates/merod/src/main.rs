@@ -242,11 +242,12 @@ struct LocalArgs {
     /// The domain app frontends are served under, at `{label}.{domain}`.
     #[arg(long, default_value = "localhost")]
     apps_domain: String,
-    /// Applied entries between a group's snapshots [default: 1000]; as `merod run --snapshot-every`.
+    /// Applied entries between a group's snapshots, where they count [default: 1000]; as
+    /// `merod run --snapshot-every`.
     #[arg(long, env = "MEROD_SNAPSHOT_EVERY", value_parser = clap::value_parser!(u64).range(1..))]
     snapshot_every: Option<u64>,
-    /// The state size one snapshot interval covers [default: 16777216, 16 MiB]; 0: off, a
-    /// fixed cadence. As `merod run --snapshot-scale-bytes`.
+    /// Take a snapshot when the log has to be cut [default: 16777216, 16 MiB]; 0: off, every
+    /// `--snapshot-every` entries. As `merod run --snapshot-scale-bytes`.
     #[arg(long, env = "MEROD_SNAPSHOT_SCALE_BYTES")]
     snapshot_scale_bytes: Option<u64>,
 }

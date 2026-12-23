@@ -28,6 +28,7 @@ use openraft::{EntryPayload, OptionalSend, RaftSnapshotBuilder};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
+use crate::cut;
 use crate::digest::{DigestAt, StateDigest, DIGEST_EVERY, DIGEST_KEPT};
 use crate::leases::SnapshotLease;
 use crate::sizes::{
@@ -978,24 +979,61 @@ impl<M: Machine> StateMachine<M> {
                 id: record.id,
                 path,
             }),
-            None => {
-                let mut sm = self.clone();
-                SnapshotData::Pending(Pending {
-                    state: self.state.clone(),
-                    through: record.meta.last_log_id,
-                    build: Box::new(move || {
-                        // Only a leader is asked for one: a new one may not have noted yet
-                        // that it leads, and would throw the file away.
-                        sm.state.flags.led_elsewhere.store(false, Ordering::Release);
-                        sm.build().map(drop)
-                    }),
-                })
-            }
+            None => self.unsealed(record.meta.last_log_id),
         };
         Snapshot {
             meta: record.meta,
             snapshot,
         }
+    }
+
+    /// A file that covers `through`, sealed once a follower needs it.
+    fn unsealed(&self, through: Option<LogId>) -> SnapshotData {
+        let mut sm = self.clone();
+        SnapshotData::Pending(Pending {
+            state: self.state.clone(),
+            through,
+            build: Box::new(move || {
+                // Only a leader is asked for one: a new one may not have noted yet
+                // that it leads, and would throw the file away.
+                sm.state.flags.led_elsewhere.store(false, Ordering::Release);
+                let sealed = sm.build()?.meta.last_log_id.map_or(0, |l| l.index);
+                let flags = &sm.state.flags;
+                flags.sealed_for_follower.store(sealed, Ordering::Release);
+                Ok(())
+            }),
+        })
+    }
+
+    /// What is applied now, if the file at `index` is too old to begin sending it
+    /// ([`cut::too_old_to_send`]). Never after a seal that failed: the old file is there.
+    fn newer_to_send(&self, index: u64) -> eyre::Result<Option<LogId>> {
+        let flags = &self.state.flags;
+        let sealed_for_it = flags.sealed_for_follower.swap(0, Ordering::AcqRel) == index;
+        if sealed_for_it || flags.seal_retry.waits() {
+            return Ok(None);
+        }
+        let sizes = (
+            self.db.log_bytes(self.group)?,
+            self.db.state_bytes(self.group)?,
+        );
+        let (Some(bytes), Some(state_bytes)) = sizes else {
+            return Ok(None);
+        };
+        let purged = self.db.get_meta::<LogId>(self.group, "purged")?;
+        let last = {
+            let st = read_applied(&self.shared).map_err(|e| eyre::eyre!("{e}"))?;
+            st.last_applied
+        };
+        let applied = last.map_or(0, |l| l.index);
+        let log = cut::Extent {
+            purged: purged.map_or(0, |l| l.index),
+            applied,
+            last: applied,
+            bytes,
+        };
+        let old = cut::too_old_to_send(log, state_bytes, index, self.db.log_budget);
+        Ok(last.filter(|_| old))
     }
 
     /// A file of the group's state at `index` or later, sealed now unless there is one: its
@@ -1385,6 +1423,15 @@ impl<M: Machine> RaftStateMachine<TypeConfig> for StateMachine<M> {
         let Some((record, file)) = served(&self.db, self.group).map_err(io)? else {
             return Ok(None);
         };
+        if file.is_some() {
+            let index = record.meta.last_log_id.map_or(0, |l| l.index);
+            if let Some(now) = self.newer_to_send(index).map_err(io)? {
+                return Ok(Some(Snapshot {
+                    meta: record.meta,
+                    snapshot: self.unsealed(Some(now)),
+                }));
+            }
+        }
         Ok(Some(self.as_snapshot(record, file)))
     }
 }

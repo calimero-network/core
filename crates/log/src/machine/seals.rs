@@ -13,8 +13,10 @@ use openraft::raft::StreamAppendError;
 use openraft::RaftNetworkV2;
 
 use super::*;
+use crate::cut::LogBudget;
 use crate::leases::MAX_SEALS;
 use crate::network::{BoxFuture, Connection, RpcRequest, RpcResponse, Transport};
+use crate::sizes::{LogBytesAt, LOG_BYTES_META};
 use crate::testing::{build_waiting, hold_build, release_build, BuildPoint};
 use crate::types::{NodeId, Vote};
 
@@ -287,17 +289,9 @@ async fn openraft_takes_the_file_a_backup_sealed() {
     let db = Db::open(dir.path(), &[3; 32]).unwrap();
     let applied = Arc::new(watch::channel(0).0);
     let mut sm = StateMachine::open(1, Arc::clone(&db), Nothing, applied).unwrap();
-    let id = CommittedLeaderId {
-        term: 1,
-        node_id: 1,
-    };
-    let entry = |index| Entry {
-        log_id: LogId::new(id, index),
-        payload: EntryPayload::Blank,
-    };
-    sm.apply_entries(vec![entry(1)]).await.unwrap();
+    sm.apply_entries(vec![blank(1)]).await.unwrap();
     let (_, sealed, _file) = sm.clone().file_through(1).await.unwrap();
-    sm.apply_entries(vec![entry(2)]).await.unwrap();
+    sm.apply_entries(vec![blank(2)]).await.unwrap();
     let mut told = Vec::new();
     for _ in 0..2 {
         let built = sm.get_snapshot_builder().await.build_snapshot().await;
@@ -323,6 +317,73 @@ async fn a_file_sealed_for_a_follower_is_kept() {
     pending.seal().await.unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(files(dir.path()), 1);
+}
+
+fn blank(index: u64) -> Entry {
+    let id = CommittedLeaderId {
+        term: 1,
+        node_id: 1,
+    };
+    Entry {
+        log_id: LogId::new(id, index),
+        payload: EntryPayload::Blank,
+    }
+}
+
+/// A leader whose file is of entry 1, with more than a quarter of a budget written since.
+async fn with_old_file(dir: &Path) -> StateMachine<Nothing> {
+    let budget = LogBudget {
+        min: 4096,
+        max: 4096,
+    };
+    let db = Db::open_with(dir, &[3; 32], Default::default(), budget).unwrap();
+    let applied = Arc::new(watch::channel(0).0);
+    let mut sm = StateMachine::open(1, Arc::clone(&db), Nothing, applied).unwrap();
+    sm.apply_entries(vec![blank(1)]).await.unwrap();
+    let _file = sm.build().unwrap().snapshot.file();
+    sm.apply_entries(vec![blank(2)]).await.unwrap();
+    let log = LogBytesAt {
+        last: None,
+        purged: None,
+        bytes: 1 << 20,
+    };
+    db.put_meta(1, LOG_BYTES_META, &log).unwrap();
+    sm
+}
+
+async fn file_sent_next(sm: &mut StateMachine<Nothing>) -> Option<u64> {
+    let next = sm.get_current_snapshot().await.unwrap().unwrap();
+    let at = next.meta.last_log_id.unwrap().index;
+    matches!(next.snapshot, SnapshotData::File(_)).then_some(at)
+}
+
+/// The writes that come while the file is sealed must not have it sealed again, for ever.
+#[tokio::test]
+async fn an_old_file_is_sealed_anew_for_a_follower_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut sm = with_old_file(dir.path()).await;
+    assert_eq!(file_sent_next(&mut sm).await, None);
+    let sealed = send(&mut sm, Ok(RpcResponse::Append(Ok(None)))).await;
+    assert!(
+        matches!(sealed, Err(StreamingError::Timeout(_))),
+        "{sealed:?}"
+    );
+    sm.apply_entries(vec![blank(3), blank(4)]).await.unwrap();
+    assert_eq!(file_sent_next(&mut sm).await, Some(2));
+    assert_eq!(file_sent_next(&mut sm).await, None, "for the next follower");
+}
+
+#[tokio::test]
+async fn an_old_file_is_sent_when_no_newer_one_can_be_sealed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut sm = with_old_file(dir.path()).await;
+    sm.state.flags.removed.store(true, Ordering::Release);
+    let failed = send(&mut sm, Ok(RpcResponse::Append(Ok(None)))).await;
+    assert!(
+        matches!(failed, Err(StreamingError::Unreachable(_))),
+        "{failed:?}"
+    );
+    assert_eq!(file_sent_next(&mut sm).await, Some(1));
 }
 
 /// While an install or a build records a snapshot, the check goes on to the other groups.

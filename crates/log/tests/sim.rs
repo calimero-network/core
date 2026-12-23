@@ -181,13 +181,14 @@ const SMALL_LOG: LogBudget = LogBudget {
     max: 1 << 20,
 };
 
-fn config() -> Config {
+/// Every second seed runs with the snapshots every node takes by default.
+fn config(seed: u64) -> Config {
     Config {
         heartbeat_ms: 50,
         election_min_ms: 300,
         election_max_ms: 600,
         snapshot_every: 15,
-        snapshot_scale_bytes: None,
+        snapshot_scale_bytes: seed.is_multiple_of(2).then_some(4096),
         log_budget: SMALL_LOG,
         memory: Default::default(),
     }
@@ -244,7 +245,7 @@ impl Sim {
             dir.path(),
             &KEY,
             Arc::new(Wire(Arc::clone(&self.net), id)),
-            config(),
+            config(self.seed),
         )
         .unwrap();
         let group = engine.start_group(GROUP, Kv { state: None }).await.unwrap();
