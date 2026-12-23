@@ -337,6 +337,7 @@ async fn a_restored_app_streams_the_bytes_of_its_files() {
 /// A backup holds the bytes of the app's files: with every node of the cluster gone, the app
 /// restored on a cluster founded again from the directory streams its file. A backup some of whose
 /// bytes are not there does not count as good.
+#[allow(clippy::disallowed_methods, reason = "a test may block its thread")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn the_files_of_an_app_come_back_with_no_node_of_the_old_cluster() {
     use crate::common::egress::{file_bytes, open, stream};

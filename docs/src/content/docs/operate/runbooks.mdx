@@ -221,6 +221,10 @@ backup --all` backs up every group the node holds, leader or not.
   longer holds. The node drops a segment once no backup left in its directory may
   need it, so delete old backups (`.snap` and `.manifest`) and leave `segments/` to it.
 - Copy them off the machine; the directory stands in for object storage.
+  A file whose name starts with `.` or ends in `.tmp` is unfinished or the node's own
+  note: skip it. Every other file is complete and sealed once it is there, and the node
+  does not change it afterwards. A snapshot appears just before its manifest, so copy
+  the two together.
 
 ### Schedule, RPO and RTO
 

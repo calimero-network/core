@@ -1335,13 +1335,26 @@ pub fn write(
     manifest.snapshot_id = stored_id(&manifest.app, &live_id);
     let name = file_name(manifest.index, manifest.group, &manifest.snapshot_id);
     let out = path.join(&name);
+    let name_it = |mut manifest: Manifest| {
+        manifest.sha256 = file_sha256(&out)?;
+        let sealed = seal_manifest(cluster_key, &name, &manifest)?;
+        put_file(&path, &format!("{name}{MANIFEST_SUFFIX}"), &sealed)
+    };
     if out.exists() {
-        return Ok(false);
+        let (group, id) = (manifest.group, &manifest.snapshot_id);
+        if manifest_path(&path, &name).exists() {
+            // The file itself is not read: this runs for every idle group on every pass.
+            if read_manifest(&path, cluster_key, &manifest.app, &name).is_ok() {
+                return Ok(false);
+            }
+        // A stop between the two: a good file is never changed, only given its manifest.
+        } else if calimero_log::read_snapshot_file(cluster_key, group, id, &out, |_, _| Ok(()))
+            .is_ok()
+        {
+            name_it(manifest)?;
+            return Ok(true);
+        }
     }
-    // The manifest first, the file it names last: a backup is listed only
-    // once both are there.
-    // Each on the disk before the rename names it: a crash then never leaves a
-    // backup listed whose file or manifest is empty or short.
     let tmp = path.join(format!(".{name}.tmp"));
     if manifest.app == SYSTEM {
         let _bytes = std::fs::copy(snapshot, &tmp)?;
@@ -1361,11 +1374,10 @@ pub fn write(
     #[cfg(feature = "testing")]
     crate::testing::backup_file_write(dir);
     std::fs::File::open(&tmp)?.sync_all()?;
-    manifest.sha256 = file_sha256(&tmp)?;
-    let sealed = seal_manifest(cluster_key, &name, &manifest)?;
-    put_file(&path, &format!("{name}{MANIFEST_SUFFIX}"), &sealed)?;
     std::fs::rename(&tmp, &out)?;
     sync_dir(&path)?;
+    // Last: a manifest names a file already there, so neither is ever written again.
+    name_it(manifest)?;
     Ok(true)
 }
 
@@ -1463,6 +1475,46 @@ mod tests {
         }
         let e = find(dir.path(), &key, "app", "00000000000000000001.3.x.snap").unwrap_err();
         assert_eq!(e.code(), "BACKUP_NOT_FOUND", "{e}");
+    }
+
+    #[test]
+    fn a_backup_stopped_before_its_manifest_is_completed_and_never_written_again() {
+        let key = [7; 32];
+        let live = file_name(42, 3, "42-1-abc");
+        let name = stored_name("app", &live);
+        let dir = tempfile::tempdir().unwrap();
+        let snap = dir.path().join("source.snap");
+        let m = manifest("app", &live);
+        calimero_log::write_snapshot_file(&key, m.group, &m.snapshot_id, &snap, &plain_rows())
+            .unwrap();
+        let at = dir.path().join("app");
+        let (file, sealed) = (at.join(&name), manifest_path(&at, &name));
+        // The manifest cannot be written: the pass stops where a crash would.
+        let blocked = at.join(format!(".{name}{MANIFEST_SUFFIX}.tmp"));
+        std::fs::create_dir_all(&blocked).unwrap();
+        let _stopped = write(dir.path(), &key, &snap, &m).unwrap_err();
+        let first = std::fs::read(&file).unwrap();
+        assert!(!sealed.exists());
+
+        std::fs::remove_dir(&blocked).unwrap();
+        assert!(write(dir.path(), &key, &snap, &m).unwrap());
+        assert_eq!(std::fs::read(&file).unwrap(), first);
+        let _found = find_newest(dir.path(), &key, "app", None).unwrap();
+        let named = std::fs::read(&sealed).unwrap();
+        assert!(!write(dir.path(), &key, &snap, &m).unwrap());
+        assert_eq!(std::fs::read(&sealed).unwrap(), named);
+
+        // A damaged manifest: both are written again.
+        std::fs::write(&sealed, b"damaged").unwrap();
+        assert!(write(dir.path(), &key, &snap, &m).unwrap());
+        let _found = find_newest(dir.path(), &key, "app", None).unwrap();
+
+        // One that does not open as that snapshot gets no manifest: it is written afresh.
+        std::fs::remove_file(&sealed).unwrap();
+        std::fs::write(&file, b"swapped").unwrap();
+        assert!(write(dir.path(), &key, &snap, &m).unwrap());
+        assert_ne!(std::fs::read(&file).unwrap(), b"swapped");
+        let _found = find_newest(dir.path(), &key, "app", None).unwrap();
     }
 
     #[test]
