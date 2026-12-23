@@ -71,7 +71,7 @@ pub(crate) fn initial_memory(component: &[u8]) -> EyreResult<u64> {
     for payload in Parser::new(0).parse_all(component) {
         if let Payload::MemorySection(memories) = payload? {
             for memory in memories {
-                most = most.max(memory?.initial * WASM_PAGE);
+                most = most.max(memory?.initial.saturating_mul(WASM_PAGE));
             }
         }
     }
