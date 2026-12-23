@@ -1,4 +1,4 @@
-# Builds both sides' merod of .github/rc48-bench/sides.env as a release is built. Never merged.
+# Builds merod of .github/rc48-bench/sides.env as a release is built (rc.47: run 51419467829), and the load. Never merged.
 name: Rc48 bench build
 
 permissions:
@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        side: [OLD, NEW]
+        side: [NEW, load]
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -38,8 +38,15 @@ jobs:
           SIDE: ${{ matrix.side }}
         run: |
           set -euo pipefail
+          bin="$RUNNER_TEMP/bin"
+          mkdir "$bin"
+          if [ "$SIDE" = load ]; then
+            cargo bench --config 'profile.release.lto="off"' --config 'profile.release.codegen-units=16' -p calimero-node --bench rc48_load --no-run --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.json"
+            cp "$(jq -r 'select(.executable and .target.name == "rc48_load") | .executable' "$RUNNER_TEMP/build.json")" "$bin/rc48_load"
+            (cd crates/node && "$bin/rc48_load" --write-wasm "$bin/kv.wasm")
+            exit
+          fi
           . .github/rc48-bench/sides.env
-          mkdir "$RUNNER_TEMP/bin"
           git worktree add --detach "$RUNNER_TEMP/tree" "${!SIDE}"
           cd "$RUNNER_TEMP/tree"
           cargo build --release -p merod --bin merod

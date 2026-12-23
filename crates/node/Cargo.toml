@@ -134,6 +134,10 @@ harness = false
 name = "state_on_disk"
 harness = false
 
+[[bench]]
+name = "rc48_load"
+harness = false
+
 # Not criterion: the state column's SST bytes per billed byte for each app kind's records.
 [[bench]]
 name = "state_compression"
