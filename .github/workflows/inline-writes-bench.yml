@@ -18,12 +18,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { cases: stall-6171, part: "1", ref: test/bench-src-stall-6171 }
-          - { cases: stall-6171, part: "2", ref: test/bench-src-stall-6171 }
-          - { cases: stall-6176, part: "1", ref: test/bench-src-stall-6176 }
-          - { cases: stall-6176, part: "2", ref: test/bench-src-stall-6176 }
-          - { cases: stall-6183, part: "1", ref: test/bench-src-stall-6183 }
-          - { cases: stall-6183, part: "2", ref: test/bench-src-stall-6183 }
+          - { cases: stall-base, part: "1", ref: test/bench-src-stall-base }
+          - { cases: stall-base, part: "2", ref: test/bench-src-stall-base }
+          - { cases: stall-master, part: "1", ref: test/bench-src-stall-master }
+          - { cases: stall-master, part: "2", ref: test/bench-src-stall-master }
+          - { cases: stall-rc47, part: "1", ref: test/bench-src-stall-rc47 }
+          - { cases: stall-rc47, part: "2", ref: test/bench-src-stall-rc47 }
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
