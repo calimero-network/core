@@ -178,6 +178,7 @@ impl Room {
     fn joint_consent(action: &Statement, approvals: &[(&str, Value)], at: u64) -> Value {
         let joint = JointAction {
             proposed_by: approvals[0].0.to_owned(),
+            settled: false,
             statement: action.clone(),
             expires_at: EXPIRES,
             approvals: approvals
@@ -855,13 +856,15 @@ fn no_member_fills_the_list_of_a_joint_account() {
     let mut r = Room::owning();
     let id = r.id.clone();
     let mut proposed = Vec::new();
-    let full = loop {
+    let mut refused = None;
+    while refused.is_none() && proposed.len() <= 20 {
         let (_, action) = another_room(&mut r, proposed.len());
         match r.approve("alice", &action, NOW) {
             Ok(_) => proposed.push(action),
-            Err(e) => break e,
+            Err(e) => refused = Some(e),
         }
-    };
+    }
+    let full = refused.expect("a share of the list");
     assert_eq!(full.kind(), crate::system::RejectionKind::QuotaExceeded);
     assert_eq!(proposed.len(), 10, "her share of 20 between two members");
     r.approve("bob", &to_alice(), NOW).unwrap();
@@ -1150,4 +1153,26 @@ fn no_invite_adds_anyone_to_an_organization_a_joint_account_owns() {
     assert!(redeemed.is_err());
     let role = r.m.state.orgs.records["org"].role("alice");
     assert_eq!(role, Some(OrgRole::Member));
+}
+
+#[test]
+fn a_finished_action_is_asked_again_whatever_becomes_of_its_approvals() {
+    for replace_passkey in [false, true] {
+        let mut r = Room::owning();
+        let id = r.id.clone();
+        let action = to_alice();
+        r.approve("alice", &action, NOW).unwrap();
+        r.approve("bob", &action, NOW).unwrap();
+        let joint = listed(&r, &action).unwrap();
+        let done = transfer("alice", &id, json!(JointConsent { joint, at: NOW }));
+        let _ok = r.m.run(done).unwrap();
+        r.hand_room().unwrap();
+        if replace_passkey {
+            let mut bob = r.m.state.accounts.records.get_mut("bob").unwrap();
+            bob.passkeys.clear();
+        } else {
+            r.withdraw("bob", &action).unwrap();
+        }
+        r.approve("alice", &to_alice(), NOW + 60).unwrap();
+    }
 }

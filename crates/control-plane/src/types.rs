@@ -932,6 +932,9 @@ pub struct JointAction {
     pub expires_at: u64,
     /// The member who asked first, whose share of the list it takes; read in root's list only.
     pub proposed_by: AccountId,
+    /// Once enough members approved it: the list keeps no place for it, whatever is taken back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub settled: bool,
     pub approvals: BTreeMap<AccountId, crate::proof::Consent>,
 }
 

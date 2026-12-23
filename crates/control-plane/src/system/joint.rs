@@ -343,12 +343,8 @@ fn approve(
         .map(|b| b.actions.clone())
         .unwrap_or_default();
     actions.retain(|a| a.expires_at > at);
-    // One whose members all signed is done or about to be: the same action may be asked again.
-    actions.retain(|a| {
-        a.statement == action
-            || !a.is_for(&action)
-            || state.joint_approvers(account, &rule, a).len() < rule.threshold as usize
-    });
+    // One enough members signed is done or about to be: the same action may be asked again.
+    actions.retain(|a| a.statement == action || !a.is_for(&action) || !a.settled);
     if let Some(waiting) = actions.iter_mut().find(|a| a.is_for(&action)) {
         if waiting.statement != action || waiting.expires_at != expires_at {
             return Err(SAME_ACTION_PENDING);
@@ -362,13 +358,17 @@ fn approve(
         if !manages {
             return Err(NOT_ITS_APP);
         }
-        make_room(state, account, &rule, &mut actions, &actor)?;
+        make_room(&rule, &mut actions, &actor)?;
         actions.push(JointAction {
-            statement: action,
+            statement: action.clone(),
             expires_at,
             proposed_by: actor.clone(),
+            settled: false,
             approvals: BTreeMap::from([(actor, consent)]),
         });
+    }
+    if let Some(a) = actions.iter_mut().find(|a| a.statement == action) {
+        a.settled |= state.joint_approvers(account, &rule, a).len() >= rule.threshold as usize;
     }
     if let Some(book) = state.accounts.joint.get_mut(account) {
         book.actions = actions;
@@ -380,26 +380,15 @@ fn approve(
 /// the oldest action enough members approved, which at worst asks them again; else one its own
 /// proposer took back, or one of a member past their share.
 fn make_room(
-    state: &SystemState,
-    account: &str,
     rule: &JointRule,
     actions: &mut Vec<JointAction>,
     actor: &str,
 ) -> Result<(), Rejection> {
-    let enough = rule.threshold as usize;
-    let waits: Vec<bool> = actions
-        .iter()
-        .map(|a| {
-            a.approvals.len() < enough || state.joint_approvers(account, rule, a).len() < enough
-        })
-        .collect();
     let asks = |a: &JointAction| a.approvals.contains_key(&a.proposed_by);
     let share = MAX_ACTIONS / rule.members.len().max(1);
     let waiting_of = |who: &str| {
-        let listed = actions.iter().zip(&waits);
-        listed
-            .filter(|(a, waits)| **waits && a.proposed_by == who && asks(a))
-            .count()
+        let waiting = actions.iter().filter(|a| !a.settled && asks(a));
+        waiting.filter(|a| a.proposed_by == who).count()
     };
     if waiting_of(actor) >= share {
         return Err(Rejection::quota(
@@ -410,9 +399,9 @@ fn make_room(
         return Ok(());
     }
     // The members' shares together are no more than the list, so there is always one to drop.
-    let drop = waits
+    let drop = actions
         .iter()
-        .position(|waits| !waits)
+        .position(|a| a.settled)
         .or_else(|| actions.iter().position(|a| !asks(a)))
         .or_else(|| {
             actions
