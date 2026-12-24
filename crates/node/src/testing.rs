@@ -634,6 +634,44 @@ pub(crate) async fn backup_listed(dir: &std::path::Path) {
     }
 }
 
+/// Nodes that hold the actions they start, by public URL, each with whether one waits there.
+static HELD_ACTIONS: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
+
+/// Make the actions the node at `url` starts wait before they read their app's secrets, until
+/// [`release_actions`]. [`action_held`] says whether one waits there.
+pub fn hold_actions(url: &str) {
+    if let Ok(mut h) = HELD_ACTIONS.lock() {
+        h.push((url.to_owned(), false));
+    }
+}
+
+/// Let the actions of the node at `url` go on, those held now included.
+pub fn release_actions(url: &str) {
+    if let Ok(mut h) = HELD_ACTIONS.lock() {
+        h.retain(|(u, _)| u != url);
+    }
+}
+
+/// Whether an action waits now where [`hold_actions`] holds it.
+#[must_use]
+pub fn action_held(url: &str) -> bool {
+    HELD_ACTIONS
+        .lock()
+        .is_ok_and(|h| h.iter().any(|(u, waits)| u == url && *waits))
+}
+
+/// Where the node at `url` starts an action: waits while [`hold_actions`] holds it.
+pub(crate) async fn action_starts(url: &str) {
+    let held = || {
+        let mut h = HELD_ACTIONS.lock().ok()?;
+        h.iter_mut().find(|(u, _)| u == url)?.1 = true;
+        Some(())
+    };
+    while held().is_some() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
 /// Whether every node in this process fails to take a restore point ([`fail_restore_points`]).
 static FAIL_RESTORE_POINTS: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);

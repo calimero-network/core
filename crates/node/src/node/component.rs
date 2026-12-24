@@ -3768,6 +3768,8 @@ impl Node {
             .usage
             .units(&meter.app, &meter.billed)
             .tapped(spend.tap());
+        #[cfg(feature = "testing")]
+        crate::testing::action_starts(&self.config.public_url).await;
         // An action runs outside the machine's lock: the instance's own secrets as applied here,
         // after an install that holds them, since without them the deployment's would be used.
         let own_secrets = self
