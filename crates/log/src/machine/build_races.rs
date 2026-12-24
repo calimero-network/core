@@ -202,8 +202,15 @@ async fn a_build_that_ends_after_a_replace_never_serves_the_state_before() {
     let mut sm = machine_with(dir.path(), &["x=old", "x=old", "x=old"]).await;
     let build = held_build(&mut sm, dir.path(), BuildPoint::Record).await;
 
-    let rows =
-        replace_state::<Rows>(&sm.state, &sm.shared, GROUP, &backup.id, &backup.path).unwrap();
+    let rows = replace_state::<Rows>(
+        &sm.state,
+        &sm.shared,
+        GROUP,
+        &backup.id,
+        &backup.path,
+        |_k, v| Ok(Some(v)),
+    )
+    .unwrap();
     assert_eq!(rows, 2);
     release_build(dir.path(), GROUP);
     let snapshot = build.join().unwrap();

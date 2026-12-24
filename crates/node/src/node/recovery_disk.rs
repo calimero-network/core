@@ -4,7 +4,8 @@
 //! Every [`RECOVERY_EVERY`], a node writes, for each app it holds (leader or
 //! not, so any one surviving disk has a whole copy of what it held), the
 //! app's state at its latest snapshot, sealed to the key of whoever upgrades
-//! the app ([`SystemState::backup_holder`]); the bundles those apps run; and
+//! the app ([`SystemState::backup_holder`]); the segments of its files, one this node
+//! lacks tried again on each pass; the bundles those apps run; and
 //! per holder its slice of the system state ([`SystemState::holder_slice`]),
 //! or for the operator the whole system state. Nothing is written for a
 //! holder with no key ([`Recovery::backup_keys`](calimero_control_plane::system::Recovery::backup_keys)); a subject whose state
@@ -208,13 +209,12 @@ impl Node {
             .unwrap_or_default();
         // A failing app (its Raft core stopped on an entry this release cannot decode, a write
         // that fails) is logged and the pass goes on to the next: one such app kept every app
-        // listed after it off the recovery disk. Its holder's directory is not pruned this
-        // pass, so the segments the failed app's earlier files name stay.
+        // listed after it off the recovery disk.
         let mut failed: Vec<(String, eyre::Report)> = Vec::new();
         let mut unpruned: std::collections::HashSet<std::path::PathBuf> =
             std::collections::HashSet::new();
         for g in groups {
-            let mut tried_at = None;
+            let (mut tried_at, mut kept) = (None, false);
             let one = async {
                 let app_id = g.read_local(|m, _| m.app_id.clone());
                 let found = self.sys(|s| {
@@ -225,107 +225,106 @@ impl Node {
                 let Some((app, holder)) = found else {
                     return Ok(());
                 };
+                let at = disk::holder_dir(&dir, &holder);
+                tried_at = Some(at.clone());
                 // A group being restored, or one this node keeps after the app
                 // moved on, is not the app's state.
                 if app.restore.is_some() || app.group != g.id() {
-                    let _kept = unpruned.insert(disk::holder_dir(&dir, &holder));
                     return Ok(());
                 }
                 let Some(to) = recipient(&holder) else {
                     pass.without_key += 1;
                     return Ok(());
                 };
-                let at = disk::holder_dir(&dir, &holder);
-                tried_at = Some(at.clone());
-                // Before anything is skipped: a segment no app lists goes once it is old.
-                let segments = || -> Vec<String> {
-                    g.read_local(|m, _| {
-                        m.state
-                            .component
-                            .blobs
-                            .records
-                            .values()
-                            .flat_map(|r| r.file.segments.clone())
-                            .collect()
-                    })
-                };
-                listed
-                    .entry(at.clone())
-                    .or_default()
-                    .extend(segments().iter().map(|h| segment_name(&app_id, h)));
                 // Before a file is sealed for it: a follower keeps none.
                 let prefix = format!("app-{app_id}.");
                 // A new backup key seals the app again.
                 let written = at.join(&prefix).join(hex::encode(to));
-                if self.recovery.apps.holds(&written, g.id(), g.applied()) {
-                    return Ok(());
+                if !self.recovery.apps.holds(&written, g.id(), g.applied()) {
+                    let (index, snapshot_id, file) = self.fresh_snapshot(&g).await?;
+                    // Written before this process started.
+                    let there = disk::files_of(&at, &format!("{prefix}{index:020}."))?;
+                    let same = |p: &std::path::PathBuf| {
+                        disk::read(p).is_ok_and(|opened| {
+                            let h = opened.header;
+                            h.group == g.id()
+                                && h.cluster == self.config.cluster
+                                && h.node == self.config.node_id
+                                && h.recipient == hex::encode(to)
+                        })
+                    };
+                    if let Some(path) = there.into_iter().find(same) {
+                        self.recovery.apps.note(written, g.id(), index, vec![path]);
+                    } else {
+                        let mut subject = self.recovery_subject(Kind::App, &holder);
+                        subject.app = Some(app_id.clone());
+                        subject.group = g.id();
+                        subject.index = index;
+                        let meta = disk::AppMeta {
+                            record: serde_json::to_value(&app)?,
+                            file_key: hex::encode(Zeroizing::new(crate::backup::file_key(
+                                &self.cluster_key,
+                                &app_id,
+                            ))),
+                        };
+                        let cluster_key = self.cluster_key;
+                        let group = g.id();
+                        let wrote = super::off_workers(|| {
+                            disk::write(&at, subject, &to, &signer, |out| {
+                                disk::write_app_meta(out, &meta)?;
+                                calimero_log::read_snapshot_rows(
+                                    &cluster_key,
+                                    group,
+                                    &snapshot_id,
+                                    &file,
+                                    |r| disk::write_row(out, &r),
+                                )
+                            })
+                        })?;
+                        drop(file);
+                        if let Some(path) = &wrote {
+                            pass.written += 1;
+                            let files = vec![path.clone()];
+                            self.recovery.apps.note(written, g.id(), index, files);
+                        }
+                        let _pruned = disk::prune(&at, &prefix, wrote.as_deref())?;
+                    }
                 }
-                let (index, snapshot_id, file) = self.fresh_snapshot(&g).await?;
-                // Written before this process started.
-                let there = disk::files_of(&at, &format!("{prefix}{index:020}."))?;
-                let same = |p: &std::path::PathBuf| {
-                    disk::read(p).is_ok_and(|opened| {
-                        let h = opened.header;
-                        h.group == g.id()
-                            && h.cluster == self.config.cluster
-                            && h.node == self.config.node_id
-                            && h.recipient == hex::encode(to)
-                    })
-                };
-                if let Some(path) = there.into_iter().find(same) {
-                    self.recovery.apps.note(written, g.id(), index, vec![path]);
-                    return Ok(());
-                }
-                let mut subject = self.recovery_subject(Kind::App, &holder);
-                subject.app = Some(app_id.clone());
-                subject.group = g.id();
-                subject.index = index;
-                let meta = disk::AppMeta {
-                    record: serde_json::to_value(&app)?,
-                    file_key: hex::encode(Zeroizing::new(crate::backup::file_key(
-                        &self.cluster_key,
-                        &app_id,
-                    ))),
-                };
-                let cluster_key = self.cluster_key;
-                let group = g.id();
-                let wrote = super::off_workers(|| {
-                    disk::write(&at, subject, &to, &signer, |out| {
-                        disk::write_app_meta(out, &meta)?;
-                        calimero_log::read_snapshot_rows(
-                            &cluster_key,
-                            group,
-                            &snapshot_id,
-                            &file,
-                            |r| disk::write_row(out, &r),
-                        )
-                    })
-                })?;
-                drop(file);
-                if let Some(path) = &wrote {
-                    pass.written += 1;
-                    let files = vec![path.clone()];
-                    self.recovery.apps.note(written, g.id(), index, files);
-                }
-                let _pruned = disk::prune(&at, &prefix, wrote.as_deref())?;
+                // On every pass: a segment this node lacked at the last one may be here now.
+                let segments: Vec<String> = g.read_local(|m, _| {
+                    m.state
+                        .component
+                        .blobs
+                        .records
+                        .values()
+                        .flat_map(|r| r.file.segments.clone())
+                        .collect()
+                });
                 let file_key = crate::backup::file_key(&self.cluster_key, &app_id);
-                for hash in &segments() {
+                for hash in &segments {
                     pass.written +=
                         usize::from(self.write_recovery_segment(&at, &app_id, &file_key, hash)?);
                 }
+                listed
+                    .entry(at.clone())
+                    .or_default()
+                    .extend(segments.iter().map(|h| segment_name(&app_id, h)));
                 for hash in std::iter::once(&app.bundle).chain(app.compute_bundle.as_ref()) {
                     pass.written +=
                         usize::from(self.write_recovery_code(&at, &holder, &to, &signer, hash)?);
                 }
+                kept = true;
                 Ok::<(), eyre::Report>(())
             };
-            if let Err(e) = one.await {
+            let done = one.await;
+            // What an app that was not looked through needs is not known: its directory stays whole.
+            if let Some(at) = tried_at.filter(|_| !kept) {
+                let _new = unpruned.insert(at);
+            }
+            if let Err(e) = done {
                 let app_id = g.read_local(|m, _| m.app_id.clone());
                 let error_kind = crate::log_safe::kind(e.as_ref());
                 warn!(group = g.id(), error_kind = %error_kind, "an app was not written to the recovery disk; the pass goes on");
-                if let Some(at) = tried_at {
-                    let _new = unpruned.insert(at);
-                }
                 failed.push((app_id, e));
             }
         }
@@ -398,7 +397,7 @@ impl Node {
         hash: &str,
     ) -> EyreResult<bool> {
         let path = at.join(segment_file(app_id, hash));
-        if path.exists() {
+        if super::off_workers(|| path.exists()) {
             return Ok(false);
         }
         let Some(bytes) = self.engine.get_segment(hash)? else {

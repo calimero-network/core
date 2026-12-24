@@ -210,7 +210,7 @@ The event streams are long requests, so they are not generated:
 
 | Method | Returns |
 | --- | --- |
-| `events(app, start=0, limit=100, timeout=5.0)` | Up to `limit` committed events from index `start`, or as many as arrive within `timeout` seconds: `[{"id", "kind", "data"}]`. An `events-reset` first (no id: read the state again) is not counted. |
+| `events(app, start=0, limit=100, timeout=5.0)` | Up to `limit` committed events from index `start`, or as many as arrive within `timeout` seconds: `[{"id", "kind", "data"}]`. An `events-reset` (no id: read the state again) is not counted. |
 | `presence_stream(app, limit=100, timeout=5.0)` | The snapshot (`{"kind": "snapshot", "data": [...]}`), then one `{"kind": "presence", "data": {...}}` per change. |
 
 `client.apps.presence_get` reads the presence snapshot once, and
