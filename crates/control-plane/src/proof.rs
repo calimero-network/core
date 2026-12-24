@@ -201,6 +201,14 @@ pub fn verify_operator(
     Ok((proof.statement, used(b"operator", &message)))
 }
 
+/// What marks a joint account's action done, whichever of its members approved it.
+///
+/// # Errors
+/// When the nonce is not base64url.
+pub fn joint_used(action: &Statement) -> Result<String, &'static str> {
+    Ok(used(b"joint", &action.challenge()?))
+}
+
 /// What marks a proof used: a hash of what it signed.
 fn used(kind: &[u8], signed: &[u8]) -> String {
     hex::encode(sha256(&[kind, b"\0", signed].concat()))

@@ -317,10 +317,11 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             run: None,
             consent,
             release,
+            compute_bundle,
             ..
         } => authorize_upgrade(
             proofs,
-            (app_id, bundle, release.as_ref()),
+            (app_id, bundle, compute_bundle.as_deref(), release.as_ref()),
             *by_operator,
             actor,
             *at,
@@ -485,7 +486,7 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
 /// or the actor's consent, each over this bundle.
 fn authorize_upgrade(
     proofs: &Proofs<'_>,
-    (app_id, bundle, release): (&str, &str, Option<&PackageRef>),
+    (app_id, bundle, compute, release): (&str, &str, Option<&str>, Option<&PackageRef>),
     by_operator: bool,
     actor: &str,
     at: u64,
@@ -503,6 +504,9 @@ fn authorize_upgrade(
     // An upgrade key's signature, judged against the key as the log
     // holds it now: revoked or expired, it proves nothing.
     if let (false, Some(key_id)) = (by_operator, crate::proof::key_proof_id(consent)) {
+        if state.is_joint(actor) {
+            return Err(NO_SUCH_API_KEY);
+        }
         let key = state
             .accounts
             .api_keys
@@ -522,8 +526,16 @@ fn authorize_upgrade(
     } else {
         proofs.fresh(proofs.consent_of(actor, consent)?)?
     };
+    // Its members approve the release and its compute component by name: another package may ship
+    // the same bundle with other code beside it.
+    let whole = by_operator || !state.is_joint(actor);
+    if !whole && release.is_some_and(|r| !state.is_whole_release(r, bundle, compute)) {
+        return Err(COMPUTE_NOT_SHIPPED.into());
+    }
+    let says_release =
+        |a: &Value| whole || (a["release"] == json!(release) && a["compute"] == json!(compute));
     proofs.states(&statement, app_id, "__upgrade", &|a| {
-        a["bundle"] == json!(bundle) && says_move(a)
+        a["bundle"] == json!(bundle) && says_move(a) && says_release(a)
     })?;
     Ok(Some(used))
 }
@@ -550,6 +562,10 @@ fn authorize_run_upgrade(
         .values()
         .find_map(|o| o.upgrade_runs.get(run))
         .ok_or(NO_SUCH_UPGRADE_RUN)?;
+    // A run is one person's consent, never a joint account's members'.
+    if state.is_joint(actor) {
+        return Err(NOT_IN_RUN.into());
+    }
     let by = if by_operator { OPERATOR } else { actor };
     let (package, version) = upgrade_run.target_of(app_id);
     let release = state
@@ -714,11 +730,7 @@ fn moved_in(
         id
     });
     for account in accounts {
-        let _kept = state
-            .accounts
-            .records
-            .entry(account.account_id.clone())
-            .or_insert(account);
+        state.hold_account(account);
     }
     Some((app_loaded, source_loaded))
 }
@@ -955,7 +967,7 @@ impl SystemState {
         // the entry at propose; apply cannot read another shard
         // (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
         // `None` reads the organization from this state.
-        let org = org.or_else(|| self.orgs.records.get(&app.org));
+        let org = self.org_carried(&app.org, org);
         check_bundle(
             self,
             &app.bundle,
@@ -973,11 +985,27 @@ impl SystemState {
         check_new_package_installer(self, org, app)?;
         self.check_grants(&app.org, org, app.access.grants())?;
         check_team_writes(org, app)?;
+        check_unit_owned(self, app)?;
         if let Some(join) = join {
             check_unit_join(self, app, join)?;
         }
         Ok(())
     }
+}
+
+/// A new app names only apps of its own organization and owner: a unit shares its guest list. Older
+/// clusters took any, so what they logged still applies as it did.
+fn check_unit_owned(state: &SystemState, app: &AppRecord) -> Result<(), Rejection> {
+    let owned = |id: &AppId| {
+        let named = state.apps.records.get(id);
+        named.is_some_and(|m| m.org == app.org && m.owner == app.owner)
+    };
+    if state.cluster_brings(super::cluster_version::Feature::JointAccounts)
+        && !app.links.values().chain(app.attached.values()).all(owned)
+    {
+        return Err(JOIN_OTHER_OWNER);
+    }
+    Ok(())
 }
 
 /// A member joins an instance of its own organization and owner, under a reference's name
@@ -1599,18 +1627,22 @@ fn transfer_app(
     // The app's organization comes from its own shard (its tenant group), baked
     // at propose; `apply` cannot read it from root once org membership moved off
     // root (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
-    let organization = baked.as_ref().or_else(|| state.orgs.records.get(&org));
+    let organization = state.org_carried(&org, baked.as_ref());
     // An org's app stays with a member of the org (as `CreateApp`).
     let role = organization.and_then(|o| o.role(&to));
     if !role.is_some_and(|r| r >= OrgRole::Member) {
         return Err(super::NEW_OWNER_NOT_A_MEMBER.into());
     }
     let app = state.apps.records.get(&app_id).ok_or(NO_SUCH_APP)?;
+    joint::check_new_owner(state, organization, app, &to)?;
     if !state.manages_app(app, &actor, organization) {
         return Err(ONLY_MANAGERS_TRANSFER.into());
     }
+    let joint = state.is_joint(&to);
     if let Some(app) = state.apps.records.get_mut(&app_id) {
         app.owner = to;
+        // Public file links go off: a joint account has no way to switch them off later.
+        app.egress_epoch += u64::from(joint);
     }
     state.forget_app_origins(&app_id);
     state.forget_operator_grants(&Grantee::App(app_id.clone()));
@@ -1704,6 +1736,9 @@ fn restore_app(
         return Err(RESTORE_REPLICAS_DISTINCT);
     }
     let app = state.apps.records.get(&app_id).ok_or(NO_SUCH_APP)?;
+    if state.joint_owns(state.orgs.records.get(&app.org)) {
+        return Err(joint::JOINT_NOT_RESTORED);
+    }
     state.ships_on_lineage(app, &bundle, compute_bundle.as_deref())?;
     // A pinned store is not rolled back, whoever signs it: an undo is the owner's way back.
     if state.restores_older(app, &bundle, compute_bundle.as_deref()) {
@@ -1782,7 +1817,7 @@ fn check_access(
     baked: Option<&Org>,
 ) -> Result<Access, Rejection> {
     let app = state.apps.records.get(app_id).ok_or(NO_SUCH_APP)?;
-    let org = baked.or_else(|| state.orgs.records.get(&app.org));
+    let org = state.org_carried(&app.org, baked);
     if !state.owner_acts(app, actor, org) && !state.may_set_access(app, &access, actor, org) {
         return Err(ONLY_MANAGERS_SET_ACCESS);
     }
@@ -2138,7 +2173,7 @@ fn check_app_metadata(
 ) -> Result<(), Rejection> {
     metadata_fits(metadata)?;
     let app = state.apps.records.get(app_id).ok_or(NO_SUCH_APP)?;
-    let org = baked.or_else(|| state.orgs.records.get(&app.org));
+    let org = state.org_carried(&app.org, baked);
     let manages = state.manages_app(app, actor, org);
     // Someone it does not admit learns nothing of it: refused as an id nobody holds.
     if !manages && !state.may_reach(app, Some(actor), org) {
@@ -2255,6 +2290,19 @@ impl SystemState {
                     main == bundle && v.compute.get(service).is_some_and(|c| c == compute)
                 })
             })
+    }
+
+    /// Whether `bundle` and `compute` are what the service release `to` names ships, a compute
+    /// component it has not left out.
+    fn is_whole_release(&self, to: &PackageRef, bundle: &str, compute: Option<&str>) -> bool {
+        let package = self.packages.records.get(&to.package);
+        let release = package.as_ref().and_then(|p| p.versions.get(&to.version));
+        let service = to.service.as_deref().unwrap_or_default();
+        self.release_ships(to, bundle)
+            && release
+                .and_then(|v| v.compute.get(service))
+                .map(String::as_str)
+                == compute
     }
 
     /// Note an app's upgrade on the organization-wide run it belongs to.
@@ -2426,6 +2474,8 @@ impl SystemState {
             Some(o) if bring_members => o
                 .members
                 .iter()
+                // A joint account joins an organization only as its owner.
+                .filter(|(m, _)| !self.is_joint(m))
                 .filter(|(m, _)| {
                     self.may_reach(app, Some(m.as_str()), self.orgs.records.get(&app.org))
                 })

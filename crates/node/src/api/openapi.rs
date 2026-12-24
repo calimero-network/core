@@ -534,6 +534,7 @@ const ERROR_DETAILS: &[(&str, &str)] = &[
     ("FILES_UNAVAILABLE", "RetryAfter"),
     ("INIT_FAILED", "InitFailed"),
     ("ORIGIN_PROOF_UNAVAILABLE", "RetryAfter"),
+    ("JOINT_APPROVALS_NEEDED", "JointApprovalsNeeded"),
     ("NOT_LEADER", "NotLeader"),
     ("OPERATOR_SIGNATURE_REQUIRED", "OperatorSignatureRequired"),
     ("PART_CONFLICT", "UploadPosition"),
@@ -1104,6 +1105,12 @@ fn components() -> Vec<Component> {
         )
         .of::<super::ops::OpsGroups>(),
         component(
+            "JointSetting",
+            "`GET /ops/joint-accounts`: whether the operator turned joint accounts on.",
+            "{ allowed: bool }",
+        )
+        .of::<super::ops::JointSetting>(),
+        component(
             "OpsPools",
             "`GET /ops/pools`: the pools, and the runs each takes at once.",
             "{ pools: { [string]: { runsPerNode: uint, maxMemoryMib: uint } }, capacity: { [string]: uint } }",
@@ -1481,6 +1488,36 @@ fn components() -> Vec<Component> {
             "{ accountId: string, name: string, passkeys: #AccountPasskey[], orgs: #AccountOrg[], via: \"session\" | \"apiKey\", passkeyId: string | null, app: string | null, origin: string | null, recoveryCode: bool, recoveryPending: #AccountRecoveryPending | null, pendingChanges?: #PendingChange[] }",
         )
         .of::<super::auth::AccountView>(),
+        component(
+            "JointAccounts",
+            "`GET /joint-accounts`: the caller's joint accounts, each with its members and the actions waiting on them (`args` is the action's own, free-form; `expiresAt` in Unix seconds).",
+            "{ items: #JointAccount[] }",
+        )
+        .of::<super::joint::JointAccounts>(),
+        component(
+            "JointAccount",
+            "An account its members hold together: what it does needs `threshold` of them.",
+            "{ accountId: string, name: string, threshold: uint, members: #JointMember[], actions: #JointAction[] }",
+        )
+        .of::<super::joint::JointAccountView>(),
+        component(
+            "JointMember",
+            "A member of a joint account, and whether they accepted it.",
+            "{ accountId: string, name: string, accepted: bool }",
+        )
+        .of::<super::joint::JointMember>(),
+        component(
+            "JointAction",
+            "An action of a joint account its members are approving: `method` on `subject` (an app) with `args`, until `expiresAt`, and the members who approved it. `id` names it in `POST /joint-accounts/{account}/withdraw`.",
+            "{ id: string, subject: string, method: string, args: any, expiresAt: uint, approvedBy: string[] }",
+        )
+        .of::<super::joint::JointActionView>(),
+        component(
+            "JointAccountMade",
+            "`POST /joint-accounts`: the account made.",
+            "{ accountId: string }",
+        )
+        .of::<super::joint::JointAccountMade>(),
         component(
             "PendingChange",
             "A change of the account under way, which finishes once `readyAt` passed (`POST /auth/changes/finish`) unless another passkey cancels it (`POST /auth/changes/cancel`): `change` names it (`removePasskey` with `credentialId`, or `recoveryCode`, replaced or removed); `by` is the passkey that started it; times are Unix seconds.",
@@ -1947,6 +1984,11 @@ fn components() -> Vec<Component> {
             "InitFailed",
             "`details` of a `422 INIT_FAILED`: the app made, and the error its `init` ended with (the app log's, free-form).",
             "{ appId: string, error: any }",
+        ),
+        component(
+            "JointApprovalsNeeded",
+            "`details` of a `409 JOINT_APPROVALS_NEEDED`: who approved the action, how many more members must, and until when (Unix seconds).",
+            "{ approvedBy: string[], needed: uint, expiresAt: uint }",
         ),
         component(
             "RecoveryNotReady",
@@ -2591,6 +2633,27 @@ fn operations() -> Vec<Op> {
             .json::<super::ChangeFinishBody>("{ change: #AccountChange }")
             .ok("{}")
             .errors(&[(404, "NOT_FOUND"), (409, "CHANGE_NOT_READY"), (409, "FEATURE_NOT_ACTIVE")]),
+        get("/joint-accounts", "joint_list", AccountHolder, "Your joint accounts")
+            .about("Each joint account you are a member of: its members and whether each accepted, how many must approve (`threshold`), and the actions waiting on them, with who approved each. An action done or expired may stay listed until the next approval.")
+            .ok("#JointAccounts"),
+        post("/joint-accounts", "joint_create", AccountHolder, "Make a joint account")
+            .about("An account 2 to 10 accounts hold together (`members`, you among them), which acts only when `threshold` of them (all when left out, at least 2) approve the same action with their own passkeys. Nobody signs in to it, and its members and threshold never change. It holds and does nothing until every other member accepts it. `412` first. `400 REJECTED` where the operator upgrades the cluster's apps; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.3.")
+            .json::<super::JointAccountBody>("{ name: string, members: string[], threshold?: uint, confirm?: #Confirm }")
+            .ok("#JointAccountMade")
+            .step_up()
+            .errors(&[(400, "REJECTED"), (409, "FEATURE_NOT_ACTIVE"), (429, "QUOTA_EXCEEDED")]),
+        post("/joint-accounts/{account}/accept", "joint_accept", AccountHolder, "Accept a joint account")
+            .about("As one of its members, with a passkey over its name, members and threshold (`412` first).")
+            .opt_json::<super::ConfirmOnlyBody>("#ConfirmOnly")
+            .ok("{}")
+            .step_up()
+            .errors(&[(404, "NOT_FOUND")]),
+        post("/joint-accounts/{account}/withdraw", "joint_withdraw", AccountHolder, "Take back your approval")
+            .about("Of the action `GET /joint-accounts` lists with this `id`, with your passkey (`412` first); an action nobody approves any more disappears. It may not stop one that already has enough approvals. `404` when you have no approval of it.")
+            .json::<super::JointWithdrawBody>("{ action: string, confirm?: #Confirm }")
+            .ok("{}")
+            .step_up()
+            .errors(&[(404, "NOT_FOUND")]),
         post("/auth/recovery/begin", "account_recovery_begin", Anyone, "Start an account recovery")
             .about("Signed out, with the recovery code: creation options for the passkey that will replace the lost ones. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.")
             .json::<super::RecoveryBegin>("{ code: string }")
@@ -2827,11 +2890,11 @@ fn operations() -> Vec<Op> {
             .events("`delta { text }` as the redaction releases it, `reset {}` when a retry starts over, then `end { failed: string | null }`")
             .errors(&[(404, "NOT_FOUND"), (429, "RATE_LIMITED"), (503, "UNAVAILABLE")]),
         post("/apps/{app}/upgrade", "app_upgrade", AccountHolder, "Upgrade an app instance")
-            .about("To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. Where the release uses (`mode = \"create\"`) apps the instance lacks, the statement also names them (`adds`: by name, `{ package, version }`), and each is created and linked first, with organization access only, then the app moves. Every one of them, and what each creates in turn, is judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; `409 USES_NOT_INSTALLED`; placement). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the app stays on its release, and a retry creates only those still missing; an upgrade key creates none (`403 FORBIDDEN`), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`, both before the step-up. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`).")
-            .json::<super::UpgradeBody>("{ bundle?: string, package?: string, version?: string, service?: string, confirm?: #Confirm, migrate?: string, moveLineage?: bool }")
+            .about("To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. Where the release uses (`mode = \"create\"`) apps the instance lacks, the statement also names them (`adds`: by name, `{ package, version }`), and each is created and linked first, with organization access only, then the app moves. Every one of them, and what each creates in turn, is judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; `409 USES_NOT_INSTALLED`; placement). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the app stays on its release, and a retry creates only those still missing; an upgrade key creates none (`403 FORBIDDEN`), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`, both before the step-up. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`). With `jointAccount`, a member acts for that joint account: the step-up is the member's approval of this exact request, and it goes through once enough members made it (`409 JOINT_APPROVALS_NEEDED` until then).")
+            .json::<super::UpgradeBody>("{ bundle?: string, package?: string, version?: string, service?: string, confirm?: #Confirm, migrate?: string, moveLineage?: bool, jointAccount?: string }")
             .ok("#UpgradeApplied")
             .step_up()
-            .errors(&[(404, "NOT_FOUND"), (400, "VERSION_REQUIRED"), (400, "BAD_BUNDLE"), (400, "AMBIGUOUS_COMPUTE"), (403, "FORBIDDEN"), (409, "CONFLICT"), (409, "OUTSIDE_DEPLOYMENT"), (409, "OUTSIDE_LINEAGE"), (409, "LINEAGE_OLDER_RELEASE"), (409, "OUTSIDE_UNIT_RANGE"), (409, "RELEASE_DEADLINE"), (409, "RUNTIME_TOO_OLD"), (409, "FEATURE_NOT_ACTIVE"), (409, "USES_NOT_INSTALLED"), (400, "UNIT_TOO_DEEP"), (422, "INIT_FAILED"), (422, "UPGRADE_FAILED"), (429, "QUOTA_EXCEEDED"), (503, "UNAVAILABLE")]),
+            .errors(&[(404, "NOT_FOUND"), (400, "VERSION_REQUIRED"), (400, "BAD_BUNDLE"), (400, "AMBIGUOUS_COMPUTE"), (403, "FORBIDDEN"), (409, "CONFLICT"), (409, "OUTSIDE_DEPLOYMENT"), (409, "OUTSIDE_LINEAGE"), (409, "LINEAGE_OLDER_RELEASE"), (409, "OUTSIDE_UNIT_RANGE"), (409, "RELEASE_DEADLINE"), (409, "RUNTIME_TOO_OLD"), (409, "FEATURE_NOT_ACTIVE"), (409, "USES_NOT_INSTALLED"), (409, "JOINT_APPROVALS_NEEDED"), (400, "UNIT_TOO_DEEP"), (422, "INIT_FAILED"), (422, "UPGRADE_FAILED"), (429, "QUOTA_EXCEEDED"), (503, "UNAVAILABLE")]),
         get("/apps/{app}/update", "app_update", AppAccess, "Whether an update is available for an app")
             .about("For whoever may read the app (`GET /apps/{app}`'s rule; a session bound to its package's frontend included), so its frontend can offer the update and open the consent page. `available` carries the update classifier's verdict (`calimero_bundle::update::classify`; absent for an instance on a development bundle), over the whole unit when the instance has members and the caller is a member of its organization or may use every release they move to, as `upgrade-unit` would move them, else the app alone: `class` `red` when the signer changes, egress grows, a state version changes, a member with egress joins or leaves, a release newly calls another app as the person, a release declaring `lineage: pinned` pins an instance that was not, or a release newly declares `files.grants = export` (`reasons` lists each), else `green`; `egress`: the unit's destinations `before` and `after` (empty: no data leaves Calimero; an external endpoint, a TEE included, is a destination like any other), with those `added` and `removed`; `newMethods` and `removedMethods` (a member's as `<path>.<method>`). `available`: for an instance from a deployment, the release the deployment offers for its package, only while that offer serves (someone acting for the deployment's owner may use it), when it is not the one running (`source: deployment`); for any other, the newest release of its package the caller sees, newer than the running one, that the upgrade would take (`source: release`, as a report's `latestReachable`); else `null`. `unit`: whether the instance has apps of its own (`links`), which move with it: review it with `upgradeUnit`. `mayApprove`: whether the caller may approve the upgrade. `approvers`: `owner-and-admins` (the owner and admins of the app's organization), `operator` where the cluster gives it app upgrades. `policy`: the update policy the app follows and its `source`. `available.summary`: the update in one plain line for a banner (the new destinations it adds, else \"Nothing changes where your data goes\" when green, else its first reason), the same words the consent page and the node's updates page use; the design's `GET /apps/{app}/updates` is this route. `available.approvalsNeeded`: 2 for a red (or unclassified) update where the policy asks for a second approver, else 1; `available.approvedBy`: who approved it first, while that approval waits. `pendingApprovals`: the first approvals waiting for their second that cover this app (its own, or its unit's). `deployment`: the deployment the instance comes from, which chooses its updates, else `null`.")
             .ok("#UpdateView")
@@ -2928,11 +2991,11 @@ fn operations() -> Vec<Op> {
             .step_up()
             .errors(&[(404, "NOT_FOUND")]),
         post("/apps/{app}/transfer", "app_transfer", AccountHolder, "Hand an app to another account")
-            .about("The owner (for an organization's app, while a member and in the app's team), or an organization admin; only to a member of the app's organization (`400 REJECTED` before the passkey is asked for). Answers `null`.")
-            .json::<super::TransferBody>("{ to: string, confirm?: #Confirm }")
+            .about("The owner (for an organization's app, while a member and in the app's team), or an organization admin; only to a member of the app's organization (`400 REJECTED` before the passkey is asked for). With `jointAccount`, a member acts for that joint account: the step-up is the member's approval of this exact request, and it goes through once enough members made it (`409 JOINT_APPROVALS_NEEDED` until then). A joint account takes an app only in an organization it owns. Answers `null`.")
+            .json::<super::TransferBody>("{ to: string, confirm?: #Confirm, jointAccount?: string }")
             .ok("null")
             .step_up()
-            .errors(&[(404, "NOT_FOUND")]),
+            .errors(&[(404, "NOT_FOUND"), (409, "JOINT_APPROVALS_NEEDED")]),
         get("/apps/{app}/delegations", "app_delegations", SignedIn, "What you let an app do as you")
             .about("The apps you let this app call as you, each with the methods (`SetDelegation`). A session bound to an app's frontend reads its own app's only.")
             .query::<super::PageQuery>(PAGE)
@@ -3556,6 +3619,15 @@ fn operations() -> Vec<Op> {
             .ok("{}")
             .operator()
             .errors(&[(400, "BAD_PRICES"), (409, "PRICE_VERSION"), (409, "UPGRADE_PENDING")]),
+        get("/ops/joint-accounts", "ops_joint_accounts_get", Ops, "Whether joint accounts are on")
+            .about("`{ allowed: false }` until the operator turns them on.")
+            .ok("#JointSetting"),
+        post("/ops/joint-accounts", "ops_joint_accounts_set", Ops, "Turn joint accounts on or off")
+            .about("Whether new joint accounts may be made; those already made are unaffected. Signed over `cluster / __set_joint_accounts / { allowed }`; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.3.")
+            .json::<super::JointSettingBody>("{ allowed: bool, operatorProof?: #OperatorProof }")
+            .ok("{}")
+            .operator()
+            .errors(&[(409, "FEATURE_NOT_ACTIVE")]),
         get("/ops/secrets", "ops_secrets", Ops, "The operator's secrets")
             .about("On fresh state: each secret's fingerprint, scope and grants; never a value.")
             .query::<super::PageQuery>(PAGE)
@@ -3722,7 +3794,7 @@ fn tag(path: &str) -> &'static str {
         .unwrap_or_default();
     match first {
         "health" | "attestation" | "releases" | "publishers" | "recover" => "Public",
-        "auth" => "Accounts",
+        "auth" | "joint-accounts" => "Accounts",
         "bundles" | "packages" | "package-origins" => "Packages",
         "apps" => "Apps",
         "orgs" | "invites" => "Organizations",
@@ -5025,6 +5097,7 @@ mod tests {
         let bundle = |code: &str| ApiError::bad_request(code, "m");
         vec![
             confirm(),
+            super::super::joint::needed(3, &["a".to_owned()].into(), 7),
             super::super::orgs::with_detail(confirm(), "apps", json!(["app"])),
             super::super::orgs::with_detail(
                 confirm(),

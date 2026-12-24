@@ -1515,6 +1515,12 @@ impl<M: Machine> Group<M> {
         f(&st.machine, st.applied_index())
     }
 
+    /// Holds this node's applied state as an install that reads it back does, until dropped.
+    #[cfg(feature = "testing")]
+    pub fn hold_state(&self) -> impl Drop + '_ {
+        (self.shared.write()).unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// The digests of this node's applied state ([`digest`]) to compare with
     /// another replica's: `None` for an in-memory machine, which has none.
     #[must_use]
@@ -1538,6 +1544,19 @@ impl<M: Machine> Group<M> {
     #[must_use]
     pub fn applied(&self) -> u64 {
         *self.applied_rx.borrow()
+    }
+
+    /// Whether this node leads, or has applied the committed membership that names it a voter.
+    /// A learner is made a voter only once its log caught up, so this one holds all there was then.
+    #[must_use]
+    pub fn leads_or_applied_as_voter(&self) -> bool {
+        let raft = self.raft();
+        let metrics = raft.metrics();
+        let m = metrics.borrow_watched();
+        let committed = &m.committed_membership_config;
+        let voter = committed.membership().voter_ids().any(|v| v == self.node);
+        let since = committed.log_id().as_ref().map_or(0, |l| l.index);
+        m.state == ServerState::Leader || (voter && self.applied() >= since)
     }
 
     /// Wait until this node has applied at least `index`. `false` on timeout.

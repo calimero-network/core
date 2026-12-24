@@ -888,13 +888,118 @@ pub struct Account {
     /// named none, and for every account made before it was kept: it works everywhere alike.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deployment: Option<String>,
+    /// Who holds a joint account together ([`JointRule`]); absent for a person's. Such an
+    /// account has no passkey, API key or recovery code of its own, so nobody signs in to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joint: Option<JointRule>,
+}
+
+/// The members of a joint account and how many of them must approve what it does
+/// ([Joint accounts](https://calimero-network.github.io/core/protocol/identities/#joint-accounts)).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JointRule {
+    /// Each member, and whether they accepted; fixed for the account's life.
+    pub members: BTreeMap<AccountId, bool>,
+    pub threshold: u32,
+    /// 32 random bytes (base64url), so the same people may hold several.
+    pub salt: String,
+}
+
+impl JointRule {
+    /// The id of the account with this rule. It commits to the members and the threshold, so an
+    /// owner who signs a handover to it signs those too, whatever rule a copy of it carries.
+    #[must_use]
+    pub fn id(&self) -> AccountId {
+        let members: Vec<_> = self.members.keys().collect();
+        let rule = serde_json::json!([members, self.threshold, self.salt]).to_string();
+        let mut buf = b"calimero.joint-account.v1".to_vec();
+        buf.extend_from_slice(rule.as_bytes());
+        calimero_identity::b64url(&calimero_identity::sha256(&buf))
+    }
+
+    /// Whether it has 2 to 10 members, at least two of whom must approve, and a salt.
+    #[must_use]
+    pub fn well_formed(&self) -> bool {
+        use crate::system::joint::MEMBERS;
+        let salted = calimero_identity::from_b64url(&self.salt).is_ok_and(|raw| raw.len() == 32);
+        let threshold = usize::try_from(self.threshold).unwrap_or(usize::MAX);
+        let most = self.members.len();
+        salted && MEMBERS.contains(&most) && (*MEMBERS.start()..=most).contains(&threshold)
+    }
+
+    /// Whether every member accepted: before that the account holds and does nothing.
+    #[must_use]
+    pub fn accepted(&self) -> bool {
+        self.members.values().all(|accepted| *accepted)
+    }
+}
+
+/// What root keeps beside a joint account.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JointBook {
+    pub created_by: AccountId,
+    /// The actions its members are approving, expired ones dropped at the next approval.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<JointAction>,
+}
+
+/// An action of a joint account, and the consent of each member who approved it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JointAction {
+    /// What the account does, as its command's consent states it.
+    pub statement: crate::proof::Statement,
+    /// When the approvals stop counting (Unix seconds); every member signs it.
+    pub expires_at: u64,
+    /// The member who asked first, whose share of the list it takes; read in root's list only.
+    pub proposed_by: AccountId,
+    /// Once enough members approved it: the list keeps no place for it, whatever is taken back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub settled: bool,
+    pub approvals: BTreeMap<AccountId, crate::proof::Consent>,
+}
+
+impl JointAction {
+    /// Whether it does what `other` does, whatever the nonce.
+    #[must_use]
+    pub fn is_for(&self, other: &crate::proof::Statement) -> bool {
+        self.statement.subject == other.subject
+            && self.statement.method == other.method
+            && self.statement.args == other.args
+    }
+
+    /// What marks it done (`SystemState::used_proofs`).
+    ///
+    /// # Errors
+    /// When the nonce is not base64url.
+    pub fn used(&self) -> Result<String, &'static str> {
+        crate::proof::joint_used(&self.statement)
+    }
+}
+
+/// What a command of a joint account carries as its consent.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct JointConsent {
+    pub joint: JointAction,
+    /// When the command was made (Unix seconds, the proposing node's clock, logged with it),
+    /// where its expiry is judged.
+    pub at: u64,
 }
 
 impl Account {
+    /// Whether the rule it carries is one `CreateJointAccount` takes and the one its id commits
+    /// to ([`JointRule::id`]); a person's account carries none.
+    #[must_use]
+    pub fn rule_fits(&self) -> bool {
+        (self.joint.as_ref()).is_none_or(|rule| rule.well_formed() && rule.id() == self.account_id)
+    }
+
     /// What a tenant group keeps of a member's account: what its rules read (the passkeys,
     /// which judge a member's consent, the name and when it was made) and what its backup
-    /// carries (`passkey_sites`), without what only root serves the account holder (passkey
-    /// labels and times, aliases) or judges (the deployment it signed up through). Every account a tenant holds is this view, so its replica
+    /// carries (`passkey_sites`), and who holds a joint account (`joint`), without what only
+    /// root serves the account holder (passkey labels and times, aliases) or judges (the deployment it signed up through). Every account a tenant holds is this view, so its replica
     /// of root's directory is smaller and a change to those fields costs it no sync
     /// ([`tenant_sync::root_diff`](crate::system::tenant_sync::root_diff)).
     /// Design: [Cross-family flows are recorded, and fewer](https://github.com/calimero-network/core/blob/master/docs/design/control-plane-code.md#4-cross-family-flows-are-recorded-and-fewer).
@@ -910,6 +1015,24 @@ impl Account {
             passkey_times: std::collections::BTreeMap::new(),
             passkey_sites: self.passkey_sites.clone(),
             deployment: None,
+            joint: self.joint.clone(),
+        }
+    }
+
+    /// A joint account made at `at`.
+    #[must_use]
+    pub fn joint(account_id: AccountId, name: String, at: u64, rule: JointRule) -> Self {
+        Self {
+            account_id,
+            name,
+            created_at: at,
+            passkeys: Vec::new(),
+            passkey_labels: BTreeMap::new(),
+            aliases: BTreeMap::new(),
+            passkey_times: BTreeMap::new(),
+            passkey_sites: BTreeMap::new(),
+            deployment: None,
+            joint: Some(rule),
         }
     }
 }

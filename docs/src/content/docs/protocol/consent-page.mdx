@@ -672,7 +672,7 @@ text only.
 | `createInvite` | `org:<org> / __create_invite / system::invite_args` (logged, as the route's) |
 | `acceptInvite` | `account:<a> / __accept_invite / { inviteKey }` (not logged; the log records `RedeemInvite`) |
 | `leaveOrg`, `removeMember` | `org:<org> / __remove_member / { account }` (oneself for `leaveOrg`) |
-| `setMemberRole` | `org:<org> / __set_org_role / { account, role }` |
+| `setMemberRole` | `org:<org> / __set_org_role / { account, role, joint? }` |
 | `setMemberTeams` | `org:<org> / __set_team_members / { account, teams }` |
 | `removeMemberTeams` | `org:<org> / __remove_team_members / { account, teams }` |
 | `revokeInvite` | `org:<org> / __revoke_invite / { inviteKey }` |

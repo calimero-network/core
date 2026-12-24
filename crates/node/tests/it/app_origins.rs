@@ -583,7 +583,7 @@ async fn an_instance_moved_or_transferred_loses_its_origins() {
         .to_owned();
     alice
         .apps()
-        .transfer(&store, &bob_id, Some(&mut alice_pk))
+        .transfer(&store, &bob_id, None, Some(&mut alice_pk))
         .await
         .unwrap();
     assert_site_gone(&alice, &store, &dave).await;

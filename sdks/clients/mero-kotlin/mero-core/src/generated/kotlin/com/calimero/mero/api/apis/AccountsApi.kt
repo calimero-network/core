@@ -48,6 +48,10 @@ import com.calimero.mero.api.models.ChangeFinishRequest
 import com.calimero.mero.api.models.ChangeStarted
 import com.calimero.mero.api.models.ConfirmOnly
 import com.calimero.mero.api.models.Error
+import com.calimero.mero.api.models.JointAccountMade
+import com.calimero.mero.api.models.JointAccounts
+import com.calimero.mero.api.models.JointCreateRequest
+import com.calimero.mero.api.models.JointWithdrawRequest
 import com.calimero.mero.api.models.LoginBeginRequest
 import com.calimero.mero.api.models.LoginFinishRequest
 import com.calimero.mero.api.models.PasskeyAddFinishRequest
@@ -1311,6 +1315,304 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
         return RequestConfig(
             method = RequestMethod.POST,
             path = "/auth/changes/finish",
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * POST /joint-accounts/{account}/accept
+     * Accept a joint account
+     * As one of its members, with a passkey over its name, members and threshold (&#x60;412&#x60; first).  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param account 
+     * @param confirmOnly May be absent. (optional)
+     * @return kotlinx.serialization.json.JsonObject
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun jointAccept(account: kotlin.String, confirmOnly: ConfirmOnly? = null) : kotlinx.serialization.json.JsonObject = withContext(Dispatchers.IO) {
+        val localVarResponse = jointAcceptWithHttpInfo(account = account, confirmOnly = confirmOnly)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as kotlinx.serialization.json.JsonObject
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * POST /joint-accounts/{account}/accept
+     * Accept a joint account
+     * As one of its members, with a passkey over its name, members and threshold (&#x60;412&#x60; first).  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param account 
+     * @param confirmOnly May be absent. (optional)
+     * @return ApiResponse<kotlinx.serialization.json.JsonObject?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun jointAcceptWithHttpInfo(account: kotlin.String, confirmOnly: ConfirmOnly?) : ApiResponse<kotlinx.serialization.json.JsonObject?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = jointAcceptRequestConfig(account = account, confirmOnly = confirmOnly)
+
+        return@withContext request<ConfirmOnly, kotlinx.serialization.json.JsonObject>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation jointAccept
+     *
+     * @param account 
+     * @param confirmOnly May be absent. (optional)
+     * @return RequestConfig
+     */
+    fun jointAcceptRequestConfig(account: kotlin.String, confirmOnly: ConfirmOnly?) : RequestConfig<ConfirmOnly> {
+        val localVariableBody = confirmOnly
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.POST,
+            path = "/joint-accounts/{account}/accept".replace("{"+"account"+"}", encodeURIComponent(account.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * POST /joint-accounts
+     * Make a joint account
+     * An account 2 to 10 accounts hold together (&#x60;members&#x60;, you among them), which acts only when &#x60;threshold&#x60; of them (all when left out, at least 2) approve the same action with their own passkeys. Nobody signs in to it, and its members and threshold never change. It holds and does nothing until every other member accepts it. &#x60;412&#x60; first. &#x60;400 REJECTED&#x60; where the operator upgrades the cluster&#39;s apps; &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.3.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param jointCreateRequest 
+     * @return JointAccountMade
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun jointCreate(jointCreateRequest: JointCreateRequest) : JointAccountMade = withContext(Dispatchers.IO) {
+        val localVarResponse = jointCreateWithHttpInfo(jointCreateRequest = jointCreateRequest)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as JointAccountMade
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * POST /joint-accounts
+     * Make a joint account
+     * An account 2 to 10 accounts hold together (&#x60;members&#x60;, you among them), which acts only when &#x60;threshold&#x60; of them (all when left out, at least 2) approve the same action with their own passkeys. Nobody signs in to it, and its members and threshold never change. It holds and does nothing until every other member accepts it. &#x60;412&#x60; first. &#x60;400 REJECTED&#x60; where the operator upgrades the cluster&#39;s apps; &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.3.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param jointCreateRequest 
+     * @return ApiResponse<JointAccountMade?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun jointCreateWithHttpInfo(jointCreateRequest: JointCreateRequest) : ApiResponse<JointAccountMade?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = jointCreateRequestConfig(jointCreateRequest = jointCreateRequest)
+
+        return@withContext request<JointCreateRequest, JointAccountMade>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation jointCreate
+     *
+     * @param jointCreateRequest 
+     * @return RequestConfig
+     */
+    fun jointCreateRequestConfig(jointCreateRequest: JointCreateRequest) : RequestConfig<JointCreateRequest> {
+        val localVariableBody = jointCreateRequest
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.POST,
+            path = "/joint-accounts",
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * GET /joint-accounts
+     * Your joint accounts
+     * Each joint account you are a member of: its members and whether each accepted, how many must approve (&#x60;threshold&#x60;), and the actions waiting on them, with who approved each. An action done or expired may stay listed until the next approval.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * @return JointAccounts
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun jointList() : JointAccounts = withContext(Dispatchers.IO) {
+        val localVarResponse = jointListWithHttpInfo()
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as JointAccounts
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * GET /joint-accounts
+     * Your joint accounts
+     * Each joint account you are a member of: its members and whether each accepted, how many must approve (&#x60;threshold&#x60;), and the actions waiting on them, with who approved each. An action done or expired may stay listed until the next approval.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * @return ApiResponse<JointAccounts?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun jointListWithHttpInfo() : ApiResponse<JointAccounts?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = jointListRequestConfig()
+
+        return@withContext request<Unit, JointAccounts>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation jointList
+     *
+     * @return RequestConfig
+     */
+    fun jointListRequestConfig() : RequestConfig<Unit> {
+        val localVariableBody = null
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.GET,
+            path = "/joint-accounts",
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * POST /joint-accounts/{account}/withdraw
+     * Take back your approval
+     * Of the action &#x60;GET /joint-accounts&#x60; lists with this &#x60;id&#x60;, with your passkey (&#x60;412&#x60; first); an action nobody approves any more disappears. It may not stop one that already has enough approvals. &#x60;404&#x60; when you have no approval of it.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param account 
+     * @param jointWithdrawRequest 
+     * @return kotlinx.serialization.json.JsonObject
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun jointWithdraw(account: kotlin.String, jointWithdrawRequest: JointWithdrawRequest) : kotlinx.serialization.json.JsonObject = withContext(Dispatchers.IO) {
+        val localVarResponse = jointWithdrawWithHttpInfo(account = account, jointWithdrawRequest = jointWithdrawRequest)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as kotlinx.serialization.json.JsonObject
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * POST /joint-accounts/{account}/withdraw
+     * Take back your approval
+     * Of the action &#x60;GET /joint-accounts&#x60; lists with this &#x60;id&#x60;, with your passkey (&#x60;412&#x60; first); an action nobody approves any more disappears. It may not stop one that already has enough approvals. &#x60;404&#x60; when you have no approval of it.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param account 
+     * @param jointWithdrawRequest 
+     * @return ApiResponse<kotlinx.serialization.json.JsonObject?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun jointWithdrawWithHttpInfo(account: kotlin.String, jointWithdrawRequest: JointWithdrawRequest) : ApiResponse<kotlinx.serialization.json.JsonObject?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = jointWithdrawRequestConfig(account = account, jointWithdrawRequest = jointWithdrawRequest)
+
+        return@withContext request<JointWithdrawRequest, kotlinx.serialization.json.JsonObject>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation jointWithdraw
+     *
+     * @param account 
+     * @param jointWithdrawRequest 
+     * @return RequestConfig
+     */
+    fun jointWithdrawRequestConfig(account: kotlin.String, jointWithdrawRequest: JointWithdrawRequest) : RequestConfig<JointWithdrawRequest> {
+        val localVariableBody = jointWithdrawRequest
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.POST,
+            path = "/joint-accounts/{account}/withdraw".replace("{"+"account"+"}", encodeURIComponent(account.toString())),
             query = localVariableQuery,
             headers = localVariableHeaders,
             requiresAuthentication = true,

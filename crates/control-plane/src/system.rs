@@ -31,6 +31,7 @@ pub mod connection_caps;
 mod deployments;
 pub mod effects;
 mod fleet;
+pub mod joint;
 mod orgs;
 mod packages;
 mod prejudge;
@@ -445,6 +446,12 @@ pub const UPGRADE_CLASS_MISMATCH: Rejection = Rejection::new(
 pub const ONE_APPROVAL: Rejection = Rejection::new(
     RejectionKind::OneApproval,
     "ONE_APPROVAL: this update needs one approval: upgrade the app (POST /apps/{app}/upgrade)",
+);
+/// The apply error for a new joint account while the operator has not turned them on
+/// ([`SystemCmd::SetJointAccounts`]).
+pub const JOINT_ACCOUNTS_OFF: Rejection = Rejection::new(
+    RejectionKind::JointAccountsOff,
+    "JOINT_ACCOUNTS_OFF: joint accounts are off on this cluster: its operator turns them on (POST /ops/joint-accounts)",
 );
 /// The apply error for a first approval of an update another owner or admin approved
 /// first: that one waits for its second, which is an upgrade.
@@ -2917,13 +2924,18 @@ impl SystemState {
         depth
     }
 
-    /// The instance whose unit `app_id` is a member of: the app whose `links` name it.
+    /// The instance whose unit `app_id` is a member of: the app whose `links` name it. For an
+    /// app a joint account owns, only one it owns too in the same organization: a unit shares
+    /// its guest list, and anyone may make an app that names another.
     #[must_use]
     pub fn unit_parent(&self, app_id: &str) -> Option<&str> {
+        let joint = (self.apps.records.get(app_id)).filter(|app| self.is_joint(&app.owner));
+        let theirs =
+            |a: &AppRecord| joint.is_none_or(|app| a.owner == app.owner && a.org == app.org);
         self.apps
             .records
             .values()
-            .find(|a| a.app_id != app_id && a.links.values().any(|l| l == app_id))
+            .find(|a| a.app_id != app_id && a.links.values().any(|l| l == app_id) && theirs(a))
             .map(|a| a.app_id.as_str())
     }
 
@@ -4491,6 +4503,10 @@ impl SystemState {
             .records
             .get(&inv.org)
             .ok_or("no such organization")?;
+        // The handover left no invite, so one here came from elsewhere, and nobody alone adds people.
+        if self.joint_owns(Some(o)) {
+            return Err(INVITE_CREATOR_LACKS);
+        }
         // A creator removed (or unknown), demoted below the invite's role, or no
         // longer seeing a team it names gives nothing, so a removed admin's
         // invite does not bring them back as one.
@@ -5572,6 +5588,18 @@ impl SystemState {
             .or_else(|| self.orgs.records.get(org))
     }
 
+    /// Organization `org` as a command that carries a copy of it (`carried`, read from its tenant
+    /// group at propose) is judged: the copy, except that where this state holds the record and a
+    /// joint account owns it, only that record says who acts there.
+    #[must_use]
+    pub fn org_carried<'a>(&'a self, org: &str, carried: Option<&'a Org>) -> Option<&'a Org> {
+        let own = self.orgs.records.get(org);
+        if self.joint_owns(own) {
+            return own;
+        }
+        carried.or(own)
+    }
+
     /// Whether `actor` manages the apps an instance with `access` is: on each team it admits
     /// (every team grant), else organization-wide
     /// ([`Self::manages_apps`]).
@@ -6413,6 +6441,7 @@ fn scope_subject(scope: &ReleaseScope, _actor: &str) -> String {
 /// another change.
 pub fn authorize(s: &SystemState, cmd: &SystemCmd) -> Result<Option<String>, Rejection> {
     let proofs = Proofs { s };
+    joint::refuse_unsigned(s, cmd)?;
     match cmd.area() {
         Area::Fleet => fleet::authorize(&proofs, cmd),
         Area::Packages => packages::authorize(&proofs, cmd),
@@ -6436,20 +6465,23 @@ struct Proofs<'a> {
 }
 
 impl Proofs<'_> {
-    /// `actor`'s passkey consent, verified under a passkey the account has.
+    /// `actor`'s passkey consent, verified under a passkey the account has; a joint account's
+    /// is its members' ([`joint::verify`]).
     fn consent_of(
         &self,
         actor: &str,
         consent: &Value,
     ) -> Result<(crate::proof::Statement, String), &'static str> {
-        let credentials = self
+        let account = self
             .s
             .accounts
             .records
             .get(actor)
-            .map(|a| a.passkeys)
             .ok_or("unknown account")?;
-        crate::proof::verify_consent(consent, &credentials)
+        if let Some(rule) = &account.joint {
+            return joint::verify(self.s, actor, rule, consent);
+        }
+        crate::proof::verify_consent(consent, &account.passkeys)
     }
 
     /// The operator's signature, under the key recorded at genesis.
@@ -6605,6 +6637,10 @@ impl SystemCmd {
             Self::CancelAccountRecovery { .. } => Area::Recovery,
             Self::FinishAccountRecovery { .. } => Area::Recovery,
             Self::CancelAccountChange { .. } | Self::FinishAccountChange { .. } => Area::Accounts,
+            Self::CreateJointAccount { .. }
+            | Self::AcceptJointAccount { .. }
+            | Self::ApproveJointAction { .. }
+            | Self::WithdrawJointApproval { .. } => Area::Accounts,
             Self::SetBackupKey { .. } => Area::Recovery,
             Self::ImportHolder { .. } => Area::Recovery,
             Self::CreateRefresh { .. } => Area::Sessions,
@@ -6614,6 +6650,7 @@ impl SystemCmd {
             Self::SetOrgQuotas { .. } => Area::Fleet,
             Self::SetPools { .. } => Area::Fleet,
             Self::SetPriceTable { .. } => Area::Fleet,
+            Self::SetJointAccounts { .. } => Area::Fleet,
             Self::CreateOrg { .. } => Area::Orgs,
             Self::RenameOrg { .. } => Area::Orgs,
             Self::Genesis { .. } => Area::Fleet,
@@ -7810,6 +7847,49 @@ pub enum SystemCmd {
         change: AccountChange,
         at: u64,
     },
+    /// Make joint account `account`, held by `members` together, `threshold` of whom approve
+    /// what it does. `actor`, one of them, accepts by making it (`account:<actor> /
+    /// __create_joint_account /` [`joint::create_args`]); it holds and does nothing until the
+    /// others accept too. `account` is made from the rule ([`crate::types::JointRule::id`]).
+    CreateJointAccount {
+        account: AccountId,
+        /// [`crate::types::JointRule::salt`].
+        salt: String,
+        name: String,
+        members: BTreeSet<AccountId>,
+        threshold: u32,
+        actor: AccountId,
+        at: u64,
+        consent: Value,
+    },
+    /// Member `actor` accepts joint account `account` (`account:<joint> /
+    /// __accept_joint_account /` [`joint::accept_args`]).
+    AcceptJointAccount {
+        account: AccountId,
+        actor: AccountId,
+        consent: Value,
+    },
+    /// Member `actor` approves `action` for joint account `account` until `expires_at`, judged
+    /// at `at` (`account:<joint> / __approve_joint_action /` [`joint::approve_args`]). The first
+    /// approval proposes it. The action itself is its own command, carrying the approvals
+    /// ([`crate::types::JointConsent`]).
+    ApproveJointAction {
+        account: AccountId,
+        action: crate::proof::Statement,
+        expires_at: u64,
+        actor: AccountId,
+        at: u64,
+        consent: Value,
+    },
+    /// Member `actor` takes back their approval of `action` (`account:<joint> /
+    /// __withdraw_joint_approval /` [`joint::withdraw_args`]); without any left it is forgotten.
+    /// Approvals a node already copied into a command still count there.
+    WithdrawJointApproval {
+        account: AccountId,
+        action: crate::proof::Statement,
+        actor: AccountId,
+        consent: Value,
+    },
     /// Finish a recovery once its delay passed, judged at `at`: add the
     /// passkey the start logged, end every session the account had, revoke
     /// its API keys (`revoke_api_keys`), and open `refresh`. `consent` is
@@ -7934,6 +8014,14 @@ pub enum SystemCmd {
     /// The operator sets the price table (`cluster / __set_price_table / { table }`).
     SetPriceTable {
         table: PriceTable,
+        /// The operator's signature over it ([`crate::proof`]).
+        #[serde(default)]
+        proof: Value,
+    },
+    /// The operator turns the making of joint accounts on or off (`cluster /
+    /// __set_joint_accounts / { allowed }`); those already made are unaffected.
+    SetJointAccounts {
+        allowed: bool,
         /// The operator's signature over it ([`crate::proof`]).
         #[serde(default)]
         proof: Value,

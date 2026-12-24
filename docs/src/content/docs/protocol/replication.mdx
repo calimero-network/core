@@ -366,6 +366,11 @@ before writing anything. The leader:
 6. records the new replica list (the replicas that stay first, in their
    order), after which reconcile stops the group on nodes that left.
 
+From step 2 until it applies the change that makes it a voter, a new node is still
+getting its copy, as a learner that may hold none or part of it:
+it passes the app's calls and views on to a replica that has the app
+([Forwards are bounded](/protocol/write-path/#forwards-are-bounded)).
+
 A rebalancer may repeat or race a move. A move to the replica set the app
 already has (as a set, in any order) writes nothing and answers
 `unchanged: true`. While a move of an app runs on its leader, a second move of

@@ -37,15 +37,19 @@ async fn an_owner_transfers_an_app_with_their_passkey() {
     let _r = bob.orgs().invite_redeem(&token).await.unwrap();
     let e = alice
         .apps()
-        .transfer(&app, &bob_id, None)
+        .transfer(&app, &bob_id, None, None)
         .await
         .unwrap_err();
     assert_eq!(e.code(), Some("CONFIRM_REQUIRED"), "{e}");
-    let e = bob.apps().transfer(&app, &bob_id, None).await.unwrap_err();
+    let e = bob
+        .apps()
+        .transfer(&app, &bob_id, None, None)
+        .await
+        .unwrap_err();
     assert!(!e.to_string().contains("CONFIRM_REQUIRED"), "{e}");
     alice
         .apps()
-        .transfer(&app, &bob_id, Some(&mut alice_pk))
+        .transfer(&app, &bob_id, None, Some(&mut alice_pk))
         .await
         .unwrap();
     let a = bob.apps().get(&app).await.map(wire).unwrap();

@@ -4049,6 +4049,7 @@ pub(crate) fn page_principal(node: &Node, account: &str, sys_index: Option<u64>)
         issuer_release: Some(node.own_release()),
         consent_page: true,
         sys_index,
+        joint_member: None,
     }
 }
 
