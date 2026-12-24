@@ -64,17 +64,19 @@ pub struct SnapshotChunk {
 }
 
 impl RpcRequest {
-    /// Whether this append carries a membership that leaves its sender out.
+    /// Whether the newest membership this append carries leaves its sender out. An older one also
+    /// does when the sender joined after it.
     #[cfg(feature = "testing")]
     #[must_use]
     pub fn removes_sender(&self) -> bool {
         let (Self::Append(r), Some(sender)) = (self, self.sender()) else {
             return false;
         };
-        r.entries.iter().any(|e| match &e.payload {
-            openraft::EntryPayload::Membership(m) => m.get_node(&sender).is_none(),
-            _ => false,
-        })
+        let newest = r.entries.iter().rev().find_map(|e| match &e.payload {
+            openraft::EntryPayload::Membership(m) => Some(m),
+            _ => None,
+        });
+        newest.is_some_and(|m| m.get_node(&sender).is_none())
     }
 
     /// Whether this append carries a membership with one set of voters, as the last entry of a

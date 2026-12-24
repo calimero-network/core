@@ -558,15 +558,8 @@ async fn a_node_on_its_way_out_is_refused_once_it_is_not_followed() {
     let leaving = at(&c, gone);
     let led_by = leaving.system.metrics().vote;
     let n = stands_for_election(&c, gone, &wrote).await;
-    // It hears from the leaving node alone, and stands for no other election meanwhile.
-    let alone = |alone| {
-        for other in others(&c, gone) {
-            if other.config.node_id != n.config.node_id {
-                testing::hold_raft_from(&n.config.public_url, other.config.node_id, alone);
-            }
-        }
-    };
-    alone(true);
+    hears_only(&c, n, gone, true);
+    // It stands for no other election meanwhile.
     n.system.raft().runtime_config().elect(false);
     testing::silence_raft(&n.config.public_url, SYSTEM_GROUP, false);
     assert!(n.is_raft_sender(gone));
@@ -636,7 +629,7 @@ async fn a_node_on_its_way_out_is_refused_once_it_is_not_followed() {
     let answer = answer.unwrap_err();
     assert!(answer.message.contains("leaving the cluster"), "{answer}");
     assert_eq!(holds(), before);
-    alone(false);
+    hears_only(&c, n, gone, false);
     for n in others(&c, gone) {
         testing::silence_raft(&n.config.public_url, SYSTEM_GROUP, false);
     }
@@ -667,6 +660,15 @@ async fn a_followed_leader_on_its_way_out_moves_the_commit_index() {
     .await;
 }
 
+/// Have `n` refuse the Raft messages of every node but `from` while `only`.
+fn hears_only(c: &Cluster, n: &Node, from: u64, only: bool) {
+    for other in others(c, from) {
+        if other.config.node_id != n.config.node_id {
+            testing::hold_raft_from(&n.config.public_url, other.config.node_id, only);
+        }
+    }
+}
+
 /// Silence the nodes but `gone` until one of `wrote` stands for election; answers that one.
 async fn stands_for_election<'a>(c: &Cluster, gone: u64, wrote: &'a [Arc<Node>]) -> &'a Arc<Node> {
     let term = at(c, gone).system.metrics().current_term;
@@ -693,12 +695,15 @@ async fn stands_for_election<'a>(c: &Cluster, gone: u64, wrote: &'a [Arc<Node>])
 async fn a_leader_on_its_way_out_steps_down_for_a_newer_term() {
     let (c, gone, wrote) = a_leader_on_its_way_out(None).await;
     let n = stands_for_election(&c, gone, &wrote).await;
+    // Its vote would elect another node, and the old leader is told nothing once its removal commits.
+    hears_only(&c, n, gone, true);
     testing::silence_raft(&n.config.public_url, SYSTEM_GROUP, false);
     let old = at(&c, gone);
     harness::poll::until(harness::poll::EVENTUALLY, "it leads no more", || {
         !old.system.status().is_leader
     })
     .await;
+    hears_only(&c, n, gone, false);
     refuses_a_write_at_once(&c, gone).await;
     for n in others(&c, gone) {
         testing::silence_raft(&n.config.public_url, SYSTEM_GROUP, false);

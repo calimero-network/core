@@ -2,8 +2,9 @@
 //! share: `n` nodes on loopback ports, mock attestation, sealed channels, the
 //! kv fixture (`apps/fixture-kv`, a `calimero:app` component).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use calimero_client::{Client, Policy};
@@ -81,12 +82,16 @@ pub fn operator_sign(message: &[u8]) -> Vec<u8> {
 /// A port nothing is bound to, from below the range the OS gives outgoing connections
 /// (Linux starts it at 32768, macOS at 49152). A port handed out here may stay unbound
 /// for seconds, or be freed by a node that restarts on it, and another test's client
-/// socket takes a port from that range in the meantime.
+/// socket takes a port from that range in the meantime. No port is handed out twice in a process.
 pub fn free_port() -> u16 {
+    static HANDED_OUT: Mutex<BTreeSet<u16>> = Mutex::new(BTreeSet::new());
     let start = u16::from_le_bytes(calimero_identity::random::<2>()) % PORTS_SPAN;
     (0..PORTS_SPAN)
         .map(|i| PORTS_FROM + (start + i) % PORTS_SPAN)
-        .find(|port| std::net::TcpListener::bind(("127.0.0.1", *port)).is_ok())
+        .find(|port| {
+            std::net::TcpListener::bind(("127.0.0.1", *port)).is_ok()
+                && HANDED_OUT.lock().unwrap().insert(*port)
+        })
         .expect("a free port below the OS's outgoing range")
 }
 
