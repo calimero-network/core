@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
-import { launch } from '../support/browser.mjs';
+import { extensionInTheWay, launch } from '../support/browser.mjs';
 import { ROOT } from '../support/env.mjs';
 
 // The account page's script against a node answered here: refusals reach the page through the
@@ -95,13 +95,97 @@ test('a gate that did not admit the person says so and offers the way back', asy
   }
 });
 
+/** The browser's own prompts, answered at once; each is reported to `__asked`, where the test exposes it. */
+const browserAnswers = (page, pending = false) =>
+  page.addInitScript((pending) => {
+    const bytes = () => new Uint8Array(4).fill(1).buffer;
+    for (const kind of ['create', 'get'])
+      CredentialsContainer.prototype[kind] = async ({ publicKey }) => {
+        await window.__asked?.({ kind, algs: publicKey.pubKeyCredParams?.map((p) => p.alg) ?? null });
+        if (pending) throw new DOMException('A request is already pending.', 'OperationError');
+        return {
+          rawId: bytes(),
+          response: {
+            authenticatorData: bytes(),
+            attestationObject: bytes(),
+            clientDataJSON: bytes(),
+            signature: bytes(),
+          },
+        };
+      };
+  }, pending);
+
+/** A sign-up whose passkey must then sign the new account: two prompts in a row. */
+const signUpSteps = () => {
+  let finishes = 0;
+  return (step) => {
+    if (step === 'begin')
+      return json({
+        challengeId: 'c',
+        options: {
+          challenge: 'AQ',
+          rp: { id: 'localhost', name: 'test' },
+          user: { id: 'AQ', name: 'n', displayName: 'n' },
+          pubKeyCredParams: [
+            { type: 'public-key', alg: -8 },
+            { type: 'public-key', alg: -7 },
+          ],
+        },
+      });
+    if (step !== 'finish') return null;
+    finishes += 1;
+    return finishes === 1
+      ? json({ details: { challengeId: 'd', challenge: 'AQ', rpId: 'localhost', allowCredentials: [] } }, 412)
+      : json({ redirect: `${NODE}/gate` });
+  };
+};
+
+test('a sign-up asks the browser itself for both prompts, for an ES256 passkey', async () => {
+  const browser = await launch();
+  try {
+    const page = await browser.newPage();
+    await browserAnswers(page);
+    await extensionInTheWay(page);
+    const steps = signUpSteps();
+    const asked = [];
+    await serve(page, 'signUp', (step) => steps(step));
+    await page.exposeFunction('__asked', (a) => void asked.push(a));
+    await page.goto(`${NODE}/account/${ID}`);
+    await page.fill('#name', 'newcomer');
+    await page.click('#go');
+    await page.waitForURL(`${NODE}/gate`);
+    expect(asked).toEqual([
+      { kind: 'create', algs: [-7] },
+      { kind: 'get', algs: null },
+    ]);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('a prompt that is still open says how to go on', async () => {
+  const browser = await launch();
+  try {
+    const page = await browser.newPage();
+    await browserAnswers(page, true);
+    await serve(page, 'signUp', signUpSteps());
+    await page.goto(`${NODE}/account/${ID}`);
+    await page.fill('#name', 'newcomer');
+    await page.click('#go');
+    await expect(page.locator('#status')).toContainText('reload this page');
+    await expect(page.locator('#go')).toBeEnabled();
+  } finally {
+    await browser.close();
+  }
+});
+
 test('a passkey made inside an app points the person back to the app, not to a new account', async () => {
   const browser = await launch();
   try {
     const page = await browser.newPage();
     await page.addInitScript(() => {
       const bytes = () => new Uint8Array(4).fill(1).buffer;
-      navigator.credentials.get = async () => ({
+      CredentialsContainer.prototype.get = async () => ({
         rawId: bytes(),
         response: { authenticatorData: bytes(), clientDataJSON: bytes(), signature: bytes() },
       });
