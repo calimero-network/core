@@ -138,9 +138,10 @@ async fn placed(http: &reqwest::Client, urls: &[String], org: &str) -> (usize, V
 }
 
 /// One write as a plain HTTP caller sends it: no retry. The status and code it was refused with.
-async fn raw(c: &Client, app: &str, key: &str) -> Result<(), String> {
+async fn raw(c: &Client, app: &str, key: &str) -> Result<(), String> { send(c, app, key, "v").await }
+async fn send(c: &Client, app: &str, key: &str, value: &str) -> Result<(), String> {
     let req = calimero_client::Request::new(reqwest::Method::POST, format!("apps/{app}/intents"))
-        .json(json!({"method":"set","args":{"key":key,"value":"v"}}));
+        .json(json!({"method":"set","args":{"key":key,"value":value}}));
     match c.transport().json(req).await {
         Ok(_) => Ok(()),
         Err(calimero_client::Error::Api { status, code, .. }) => Err(format!("{status} {code}")),
@@ -231,13 +232,18 @@ async fn stuck(c: &mut Cluster, secs: f64) -> Value {
     let mut found = None;
     for n in 0..20 {
         let org = c.org(&format!("stuck{n}")).await;
-        let mut v = placed(&c.http, &c.urls, &org).await.1;
+        let held = placed(&c.http, &c.urls, &org).await.1;
+        let mut v = held.clone();
         v.retain(|v| *v != root && *v != 0);
         let mut pairs = v.iter().flat_map(|a| v.iter().filter(move |b| a < b).map(move |b| vec![*a, *b]));
         let free = |d: &Vec<usize>| majority_up(&root_voters, d) && sessions.iter().any(|(_, v)| majority_up(v, d));
-        if let Some(down) = pairs.find(free) { found = Some((org, down)); break; }
+        if let Some(down) = pairs.find(free) {
+            let left = *held.iter().find(|h| !down.contains(h)).unwrap();
+            found = Some((org, down, left));
+            break;
+        }
     }
-    let (stuck, down) = found.expect("two nodes that stop one organization");
+    let (stuck, down, left) = found.expect("two nodes that stop one organization");
     for n in 0.. {
         assert!(n < 64, "no session in a group that keeps a majority");
         let token = c.alice.sign_in(&mut c.pk).await.unwrap().refresh_token;
@@ -264,17 +270,21 @@ async fn stuck(c: &mut Cluster, secs: f64) -> Value {
             for d in &down { c.nodes.signal(*d, "-STOP"); }
             tokio::time::sleep(Duration::from_secs(5)).await;
         }
-        // Someone keeps asking for the stuck organization too.
-        let (asks, app, done) = (c.at(0).await, stuck_app.clone(), stop.clone());
-        let noise = tokio::spawn(async move {
-            let mut seen = Vec::new();
-            while !done.load(Ordering::Relaxed) {
-                let b = Instant::now();
-                let got = raw(&asks, &app, "k").await.map_or_else(|e| e, |()| "200".into());
-                seen.push((got, b.elapsed().as_secs_f64()));
-            }
-            seen
-        });
+        // Others keep asking for the stuck organization too, 16 at a time with 16 KiB each: at the
+        // node left that holds it, and at the node everyone else asks.
+        let mut noise = Vec::new();
+        for (at, name) in [(left, "holder"), (0, "entry")].into_iter().flat_map(|n| [n; 16]) {
+            let (asks, app, done) = (c.at(at).await, stuck_app.clone(), stop.clone());
+            noise.push((name, tokio::spawn(async move {
+                let mut seen = Vec::new();
+                while !done.load(Ordering::Relaxed) {
+                    let b = Instant::now();
+                    let got = send(&asks, &app, "k", &"v".repeat(16 << 10)).await.map_or_else(|e| e, |()| "200".into());
+                    seen.push((got, b.elapsed().as_secs_f64()));
+                }
+                seen
+            })));
+        }
         for (w, app) in healthy.iter().enumerate() {
             let (me, app, stop) = (c.at(0).await, app.clone(), stop.clone());
             ws.push(tokio::spawn(async move {
@@ -296,7 +306,12 @@ async fn stuck(c: &mut Cluster, secs: f64) -> Value {
         stop.store(true, Ordering::Relaxed);
         let (mut t, mut refused) = (Vec::new(), 0);
         for w in ws { let (a, r) = w.await.unwrap(); t.extend(a); refused += r; }
-        let asked = answers(noise.await.unwrap());
+        let mut asked = json!({"entryHoldsIt": left == 0});
+        for name in ["holder", "entry"] {
+            let mut seen = Vec::new();
+            for (_, n) in noise.iter_mut().filter(|n| n.0 == name) { seen.extend(n.await.unwrap()); }
+            asked[name] = answers(seen);
+        }
         t.sort_by(f64::total_cmp);
         acts.sort_by(f64::total_cmp);
         rows.push(json!({"name":phase,"p50":pct(&t,0.5),"p99":pct(&t,0.99),"n":t.len(),"refused":refused,

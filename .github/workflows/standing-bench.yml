@@ -10,7 +10,8 @@ on:
     branches: ["test/bench-organizations-group"]
 
 env:
-  BUILDS: 51651744732 # the run that built bf945eba71 and 6e67c0a839 and measured the calls
+  BUILDS: 51651744732 # the run that built bf945eba71, 6e67c0a839 (a gate wait of 2 s) and the two apps
+  CHANGE: 1938ff17318dabb51b9e54f838ff5ce3220c6919 # the branch
 
 jobs:
   build:
@@ -22,6 +23,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Setup Rust CI
         uses: ./.github/actions/setup-rust-ci
@@ -48,6 +50,16 @@ jobs:
           cargo build --release --manifest-path .github/standing-bench/Cargo.toml --target-dir "$RUNNER_TEMP/client"
           cp "$RUNNER_TEMP/client/release/standing-bench" "$RUNNER_TEMP/bin/"
 
+      - name: Build the branch's merod
+        run: |
+          set -euo pipefail
+          mv "$RUNNER_TEMP/bin/merod-change" "$RUNNER_TEMP/bin/merod-short"
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/target"
+          git worktree add --detach "$RUNNER_TEMP/tree" "$CHANGE"
+          cd "$RUNNER_TEMP/tree"
+          cargo build --release -p merod
+          cp "$CARGO_TARGET_DIR/release/merod" "$RUNNER_TEMP/bin/merod-change"
+
       - name: Upload them
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -56,20 +68,19 @@ jobs:
           retention-days: 7
 
   measure:
-    name: ${{ matrix.case }} ${{ matrix.lease }} ms, ${{ matrix.what }}, machine ${{ matrix.machine }}
+    name: ${{ matrix.run.case }} ${{ matrix.lease }} ms, ${{ matrix.run.what }}, machine ${{ matrix.machine }}
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
-        what: [change]
-        machine: [1]
-        case: [stuck, kill]
+        run: [{ what: change, case: kill }, { what: wait, case: stuck }, { what: change, case: stuck }]
+        machine: [1, 2]
         lease: [50]
     env:
-      WHAT: ${{ matrix.what }}
-      CASE: ${{ matrix.case }}
+      WHAT: ${{ matrix.run.what }}
+      CASE: ${{ matrix.run.case }}
       LEASE: ${{ matrix.lease }}
     steps:
       - name: Checkout code
@@ -87,14 +98,14 @@ jobs:
         run: |
           chmod +x "$RUNNER_TEMP"/bin/*
           ulimit -n 65536
-          case "$CASE" in calls) n=8 ;; kill) n=3 ;; stuck) n=2 ;; *) n=3 ;; esac
+          case "$CASE" in calls) n=8 ;; kill) n=8 ;; stuck) n=8 ;; *) n=3 ;; esac
           python3 .github/standing-bench/pairs.py run "$RUNNER_TEMP/bin" "$WHAT" "$CASE" "$LEASE" "$n" 10 "$RUNNER_TEMP/out"
 
       - name: Upload the figures
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: result-${{ matrix.what }}-${{ matrix.case }}-${{ matrix.lease }}-${{ matrix.machine }}
+          name: result-${{ matrix.run.what }}-${{ matrix.run.case }}-${{ matrix.lease }}-${{ matrix.machine }}
           path: ${{ runner.temp }}/out/report.json
           retention-days: 30
 

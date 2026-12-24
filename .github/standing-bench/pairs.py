@@ -4,7 +4,8 @@
     pairs.py judge RESULTS_DIR
     pairs.py demo
 
-WHAT is `change` (the base's merod against the branch's) or `control` (the base's against itself).
+WHAT is `change` (the base's merod against the branch's), `wait` (the branch's with a gate wait of 2 s
+against that of 5 s) or `control` (the base's against itself).
 A run is a new cluster of its own. The two runs of a pair follow each other, in turned order from
 pair to pair. Both sides run the same load client and app.
 
@@ -45,13 +46,14 @@ def once(bin_dir, merod, case, lease, secs, port):
 
 
 def run(bin_dir, what, case, lease, pairs, secs, out):
-    other = {"change": "merod-change", "control": "merod-base"}[what]
+    base, other = {"change": ("merod-base", "merod-change"), "wait": ("merod-short", "merod-change"),
+                   "control": ("merod-base", "merod-base")}[what]
     out.mkdir(parents=True, exist_ok=True)
     kept, before = [], ticks()
     for i in range(pairs):
         pair = {}
         for side in ("base", "other") if i % 2 == 0 else ("other", "base"):
-            pair[side] = once(bin_dir, "merod-base" if side == "base" else other, case, lease, secs, 7640)
+            pair[side] = once(bin_dir, base if side == "base" else other, case, lease, secs, 7640)
             print(what, case, lease, i, side, json.dumps(pair[side]), flush=True)
         kept.append(pair)
         spent = [b - a for a, b in zip(before, ticks())]
