@@ -3,18 +3,15 @@
 
 use super::*;
 
-/// A package named with `--app-names` is served at `{name}.{apps_domain}` as on its own host:
-/// one site, so a passkey made on either answers on both. A name whose package the
-/// cluster lacks, and any other name under the domain, answer `404`; a node whose own address is
-/// under the domain still answers there.
+/// `PUT /ops/app-names` serves a package at `{name}.{apps_domain}` as on its own host, on every
+/// node with none restarted: one site, so a passkey made on either answers on both. A name whose
+/// package the cluster lacks, one taken back, and any other name under the domain answer `404`; a
+/// node whose own address is under the domain answers there, whatever is named after it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_named_app_is_its_packages_own_site() {
     const PACKAGE: &str = "com.test.named";
     let c = Cluster::start_with(3, |cfg| {
         cfg.apps_domain = Some("localhost".into());
-        cfg.app_names = [("chat", PACKAGE), ("missing", "com.test.missing")]
-            .map(|(name, package)| (name.to_owned(), package.to_owned()))
-            .into();
         cfg.public_url = cfg.public_url.replace("127.0.0.1", "n1.localhost");
     })
     .await;
@@ -33,25 +30,67 @@ async fn a_named_app_is_its_packages_own_site() {
     );
     let _ = alice.packages().upload(bundle, None).await.unwrap();
 
-    let port = url::Url::parse(&c.urls[0]).unwrap().port().unwrap();
+    let ports: Vec<u16> = c
+        .urls
+        .iter()
+        .map(|u| url::Url::parse(u).unwrap().port().unwrap())
+        .collect();
+    let port = ports[0];
     let web = reqwest::Client::new();
-    let get = |host: String, path: &str| {
+    let get = |port: u16, host: &str, path: &str| {
         web.get(format!("http://127.0.0.1:{port}{path}"))
             .header("host", format!("{host}:{port}"))
             .header("accept", "text/html")
             .send()
     };
+    let ops = c.client(0);
+    ops.use_api_key("ops-secret").await;
+    let set = |names: serde_json::Value| {
+        let request = Request::new(Method::PUT, "ops/app-names").json(json!({ "names": names }));
+        let ops = &ops;
+        async move {
+            ops.transport()
+                .approved(request, None, Some(&harness::operator_sign))
+                .await
+        }
+    };
+
+    assert_eq!(
+        get(port, "chat.localhost", "/0.1.0/")
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+    let names = json!({ "chat": PACKAGE, "missing": "com.test.missing", "n1": PACKAGE });
+    assert_eq!(set(names.clone()).await.unwrap(), json!({ "names": names }));
+    assert_eq!(
+        ops.ops().app_names_get().await.map(wire).unwrap(),
+        json!({ "names": names })
+    );
     let label = calimero_node::app_host::label(PACKAGE);
-    for host in ["chat.localhost".to_owned(), format!("{label}.localhost")] {
-        let page = get(host.clone(), "/0.1.0/").await.unwrap();
-        assert_eq!(page.status(), 200, "{host}");
-        assert_eq!(page.bytes().await.unwrap(), html, "{host}");
+    for &port in &ports {
+        // A node behind the leader serves the name once it has applied the entry.
+        let mut page = get(port, "chat.localhost", "/0.1.0/").await.unwrap();
+        for _ in 0..50 {
+            if page.status() == 200 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            page = get(port, "chat.localhost", "/0.1.0/").await.unwrap();
+        }
+        assert_eq!(page.status(), 200, "node at {port}");
+        assert_eq!(page.bytes().await.unwrap(), html, "node at {port}");
     }
+    let page = get(port, &format!("{label}.localhost"), "/0.1.0/")
+        .await
+        .unwrap();
+    assert_eq!(page.bytes().await.unwrap(), html);
     for host in ["missing.localhost", "other.localhost"] {
-        let page = get(host.to_owned(), "/health").await.unwrap();
+        let page = get(port, host, "/health").await.unwrap();
         assert_eq!(page.status(), 404, "{host}");
     }
-    let own = get("n1.localhost".to_owned(), "/health").await.unwrap();
+    let own = get(port, "n1.localhost", "/health").await.unwrap();
     assert_eq!(own.status(), 200, "the node's own address");
 
     let node = &c.nodes[0].as_ref().unwrap().node;
@@ -60,6 +99,17 @@ async fn a_named_app_is_its_packages_own_site() {
     assert_eq!(node.app_origin_package(&named).as_deref(), Some(PACKAGE));
     let site = |origin: &str| node.sys(|s| node.app_origin_site_in(s, origin));
     assert_eq!(site(&named), site(&labelled));
+
+    let refused = set(json!({ "Chat": PACKAGE })).await.unwrap_err();
+    assert_eq!(refused.code(), Some("REJECTED"), "{refused:?}");
+    let _none = set(json!({})).await.unwrap();
+    assert_eq!(
+        get(port, "chat.localhost", "/0.1.0/")
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
 }
 
 /// `GET /packages/{package}/{version}/frontend` answers, to anyone signed out, every file the

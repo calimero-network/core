@@ -897,7 +897,7 @@ public protocol APIProtocol: Sendable {
     func bundlePut(_ input: Operations.BundlePut.Input) async throws -> Operations.BundlePut.Output
     /// Ask the account's owner to approve
     ///
-    /// From an app's frontend: an instance of a release or a deployment's offer (`install`: the install sheet, what gets created, where data can go and that updates wait for an approval; `outcome` names the `appId` and its `links`), an update policy (`updatePolicy`, an owner or admin of the organization), the node's updates page (`updates`, at `/updates/{request}`: the person unlocks it with their passkey, then it lists the updates waiting across the apps they approve and their organizations' policies), a release approval, an upgrade of its instance, outbound prefixes, a new organization, a new invite or joining with one, leaving an organization, a member's removal, role, teams or capabilities, an invite's revocation, an organization's name, its deletion, defaults or all-apps grants, approved on the node's own consent page (`url`), which takes the passkey. What the approval made (`orgId`, an invite's `token`, the `org` joined, a rename's `{ orgId, name }`, a deletion's `apps`) is in `/consent/{request}/result`'s `outcome`. 64 KiB at most. The node's updates page reads root's mirror of each organization on every node, one that holds a copy included, so it can trail a membership change by the mirror's lag.
+    /// From an app's frontend: an instance of a release or a deployment's offer (`install`: the install sheet, what gets created, where data can go and that updates wait for an approval; `outcome` names the `appId` and its `links`), an update policy (`updatePolicy`, an owner or admin of the organization), the node's updates page (`updates`, at `/updates/{request}`: the person unlocks it with their passkey, then it lists the updates waiting across the apps they approve and their organizations' policies), a release approval, an upgrade of its instance, outbound prefixes, a new organization, a new invite or joining with one, leaving an organization, a member's removal, role, teams or capabilities, an invite's revocation, an organization's name, its deletion, apps added to it (`addApps`, an admin's, of any packages the person may use, for an organization that has app teams: one approval gives each package its app team), defaults or all-apps grants, approved on the node's own consent page (`url`), which takes the passkey. What the approval made (`orgId`, an invite's `token`, the `org` joined, a rename's `{ orgId, name }`, a deletion's `apps`) is in `/consent/{request}/result`'s `outcome`. 64 KiB at most. The node's updates page reads root's mirror of each organization on every node, one that holds a copy included, so it can trail a membership change by the mirror's lag.
     ///
     /// **Who:** a passkey session (an API key is refused).
     ///
@@ -906,7 +906,7 @@ public protocol APIProtocol: Sendable {
     func consentPageCreate(_ input: Operations.ConsentPageCreate.Input) async throws -> Operations.ConsentPageCreate.Output
     /// What became of a consent request
     ///
-    /// `decidedAt` (Unix seconds) is `null` while it is pending. `outcome`, once approved, is what the approval made: `{ orgId }` for `createOrg` (with `teamId`, the asking app's own team the organization starts with, when an app's frontend asked on a cluster that makes it), `{ token }` for `createInvite`, `{ org }` for `acceptInvite`, `{ orgId, name }` for `renameOrg`, `{ apps }` (the apps deleted) for `deleteOrg`; absent for the other kinds.
+    /// `decidedAt` (Unix seconds) is `null` while it is pending. `outcome`, once approved, is what the approval made: `{ orgId }` for `createOrg` (with `teamId`, the asking app's own team the organization starts with, when an app's frontend asked on a cluster that makes it), `{ token }` for `createInvite`, `{ org }` for `acceptInvite`, `{ orgId, name }` for `renameOrg`, `{ apps }` (the apps deleted) for `deleteOrg`, `{ mode, teams }` (what `POST /orgs/{org}/app-teams` answers) for `addApps`; absent for the other kinds.
     ///
     /// **Who:** a passkey session (an API key is refused).
     ///
@@ -3490,7 +3490,7 @@ extension APIProtocol {
     }
     /// Ask the account's owner to approve
     ///
-    /// From an app's frontend: an instance of a release or a deployment's offer (`install`: the install sheet, what gets created, where data can go and that updates wait for an approval; `outcome` names the `appId` and its `links`), an update policy (`updatePolicy`, an owner or admin of the organization), the node's updates page (`updates`, at `/updates/{request}`: the person unlocks it with their passkey, then it lists the updates waiting across the apps they approve and their organizations' policies), a release approval, an upgrade of its instance, outbound prefixes, a new organization, a new invite or joining with one, leaving an organization, a member's removal, role, teams or capabilities, an invite's revocation, an organization's name, its deletion, defaults or all-apps grants, approved on the node's own consent page (`url`), which takes the passkey. What the approval made (`orgId`, an invite's `token`, the `org` joined, a rename's `{ orgId, name }`, a deletion's `apps`) is in `/consent/{request}/result`'s `outcome`. 64 KiB at most. The node's updates page reads root's mirror of each organization on every node, one that holds a copy included, so it can trail a membership change by the mirror's lag.
+    /// From an app's frontend: an instance of a release or a deployment's offer (`install`: the install sheet, what gets created, where data can go and that updates wait for an approval; `outcome` names the `appId` and its `links`), an update policy (`updatePolicy`, an owner or admin of the organization), the node's updates page (`updates`, at `/updates/{request}`: the person unlocks it with their passkey, then it lists the updates waiting across the apps they approve and their organizations' policies), a release approval, an upgrade of its instance, outbound prefixes, a new organization, a new invite or joining with one, leaving an organization, a member's removal, role, teams or capabilities, an invite's revocation, an organization's name, its deletion, apps added to it (`addApps`, an admin's, of any packages the person may use, for an organization that has app teams: one approval gives each package its app team), defaults or all-apps grants, approved on the node's own consent page (`url`), which takes the passkey. What the approval made (`orgId`, an invite's `token`, the `org` joined, a rename's `{ orgId, name }`, a deletion's `apps`) is in `/consent/{request}/result`'s `outcome`. 64 KiB at most. The node's updates page reads root's mirror of each organization on every node, one that holds a copy included, so it can trail a membership change by the mirror's lag.
     ///
     /// **Who:** a passkey session (an API key is refused).
     ///
@@ -3507,7 +3507,7 @@ extension APIProtocol {
     }
     /// What became of a consent request
     ///
-    /// `decidedAt` (Unix seconds) is `null` while it is pending. `outcome`, once approved, is what the approval made: `{ orgId }` for `createOrg` (with `teamId`, the asking app's own team the organization starts with, when an app's frontend asked on a cluster that makes it), `{ token }` for `createInvite`, `{ org }` for `acceptInvite`, `{ orgId, name }` for `renameOrg`, `{ apps }` (the apps deleted) for `deleteOrg`; absent for the other kinds.
+    /// `decidedAt` (Unix seconds) is `null` while it is pending. `outcome`, once approved, is what the approval made: `{ orgId }` for `createOrg` (with `teamId`, the asking app's own team the organization starts with, when an app's frontend asked on a cluster that makes it), `{ token }` for `createInvite`, `{ org }` for `acceptInvite`, `{ orgId, name }` for `renameOrg`, `{ apps }` (the apps deleted) for `deleteOrg`, `{ mode, teams }` (what `POST /orgs/{org}/app-teams` answers) for `addApps`; absent for the other kinds.
     ///
     /// **Who:** a passkey session (an API key is refused).
     ///
@@ -9391,6 +9391,7 @@ public enum Components {
                 case revokeInvite = "revokeInvite"
                 case renameOrg = "renameOrg"
                 case deleteOrg = "deleteOrg"
+                case addApps = "addApps"
                 case setCapabilities = "setCapabilities"
                 case setAllApps = "setAllApps"
                 case setEgress = "setEgress"
@@ -9455,6 +9456,35 @@ public enum Components {
                 public var link: Swift.String?
                 /// - Remark: Generated from `#/components/schemas/ConsentResult/outcome/on`.
                 public var on: Swift.Bool?
+                /// - Remark: Generated from `#/components/schemas/ConsentResult/outcome/mode`.
+                public var mode: Swift.String?
+                /// - Remark: Generated from `#/components/schemas/ConsentResult/outcome/TeamsPayload`.
+                public struct TeamsPayloadPayload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from `#/components/schemas/ConsentResult/outcome/TeamsPayload/package`.
+                    public var package: Swift.String
+                    /// - Remark: Generated from `#/components/schemas/ConsentResult/outcome/TeamsPayload/teamId`.
+                    public var teamId: Swift.String
+                    /// Creates a new `TeamsPayloadPayload`.
+                    ///
+                    /// - Parameters:
+                    ///   - package:
+                    ///   - teamId:
+                    public init(
+                        package: Swift.String,
+                        teamId: Swift.String
+                    ) {
+                        self.package = package
+                        self.teamId = teamId
+                    }
+                    public enum CodingKeys: String, CodingKey {
+                        case package
+                        case teamId
+                    }
+                }
+                /// - Remark: Generated from `#/components/schemas/ConsentResult/outcome/teams`.
+                public typealias TeamsPayload = [Components.Schemas.ConsentResult.OutcomePayload.TeamsPayloadPayload]
+                /// - Remark: Generated from `#/components/schemas/ConsentResult/outcome/teams`.
+                public var teams: Components.Schemas.ConsentResult.OutcomePayload.TeamsPayload?
                 /// Creates a new `OutcomePayload`.
                 ///
                 /// - Parameters:
@@ -9469,6 +9499,8 @@ public enum Components {
                 ///   - app:
                 ///   - link:
                 ///   - on:
+                ///   - mode:
+                ///   - teams:
                 public init(
                     orgId: Swift.String? = nil,
                     teamId: Swift.String? = nil,
@@ -9480,7 +9512,9 @@ public enum Components {
                     links: Components.Schemas.ConsentResult.OutcomePayload.LinksPayload? = nil,
                     app: Swift.String? = nil,
                     link: Swift.String? = nil,
-                    on: Swift.Bool? = nil
+                    on: Swift.Bool? = nil,
+                    mode: Swift.String? = nil,
+                    teams: Components.Schemas.ConsentResult.OutcomePayload.TeamsPayload? = nil
                 ) {
                     self.orgId = orgId
                     self.teamId = teamId
@@ -9493,6 +9527,8 @@ public enum Components {
                     self.app = app
                     self.link = link
                     self.on = on
+                    self.mode = mode
+                    self.teams = teams
                 }
                 public enum CodingKeys: String, CodingKey {
                     case orgId
@@ -9506,6 +9542,8 @@ public enum Components {
                     case app
                     case link
                     case on
+                    case mode
+                    case teams
                 }
             }
             /// - Remark: Generated from `#/components/schemas/ConsentResult/outcome`.
@@ -20815,6 +20853,82 @@ public enum Components {
                 )
                 self.subject = try container.decode(
                     Components.Schemas.ConsentPageCreateBodyDeleteOrg.SubjectPayload.self,
+                    forKey: .subject
+                )
+                self.returnTo = try container.decode(
+                    Swift.String.self,
+                    forKey: .returnTo
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "kind",
+                    "subject",
+                    "returnTo"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyAddApps`.
+        public struct ConsentPageCreateBodyAddApps: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyAddApps/kind`.
+            @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case addApps = "addApps"
+            }
+            /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyAddApps/kind`.
+            public var kind: Components.Schemas.ConsentPageCreateBodyAddApps.KindPayload
+            /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyAddApps/subject`.
+            public struct SubjectPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyAddApps/subject/org`.
+                public var org: Swift.String
+                /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyAddApps/subject/packages`.
+                public var packages: [Swift.String]
+                /// Creates a new `SubjectPayload`.
+                ///
+                /// - Parameters:
+                ///   - org:
+                ///   - packages:
+                public init(
+                    org: Swift.String,
+                    packages: [Swift.String]
+                ) {
+                    self.org = org
+                    self.packages = packages
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case org
+                    case packages
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyAddApps/subject`.
+            public var subject: Components.Schemas.ConsentPageCreateBodyAddApps.SubjectPayload
+            /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyAddApps/returnTo`.
+            public var returnTo: Swift.String
+            /// Creates a new `ConsentPageCreateBodyAddApps`.
+            ///
+            /// - Parameters:
+            ///   - kind:
+            ///   - subject:
+            ///   - returnTo:
+            public init(
+                kind: Components.Schemas.ConsentPageCreateBodyAddApps.KindPayload,
+                subject: Components.Schemas.ConsentPageCreateBodyAddApps.SubjectPayload,
+                returnTo: Swift.String
+            ) {
+                self.kind = kind
+                self.subject = subject
+                self.returnTo = returnTo
+            }
+            public enum CodingKeys: String, CodingKey {
+                case kind
+                case subject
+                case returnTo
+            }
+            public init(from decoder: any Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.kind = try container.decode(
+                    Components.Schemas.ConsentPageCreateBodyAddApps.KindPayload.self,
+                    forKey: .kind
+                )
+                self.subject = try container.decode(
+                    Components.Schemas.ConsentPageCreateBodyAddApps.SubjectPayload.self,
                     forKey: .subject
                 )
                 self.returnTo = try container.decode(
@@ -37309,7 +37423,7 @@ public enum Operations {
     }
     /// Ask the account's owner to approve
     ///
-    /// From an app's frontend: an instance of a release or a deployment's offer (`install`: the install sheet, what gets created, where data can go and that updates wait for an approval; `outcome` names the `appId` and its `links`), an update policy (`updatePolicy`, an owner or admin of the organization), the node's updates page (`updates`, at `/updates/{request}`: the person unlocks it with their passkey, then it lists the updates waiting across the apps they approve and their organizations' policies), a release approval, an upgrade of its instance, outbound prefixes, a new organization, a new invite or joining with one, leaving an organization, a member's removal, role, teams or capabilities, an invite's revocation, an organization's name, its deletion, defaults or all-apps grants, approved on the node's own consent page (`url`), which takes the passkey. What the approval made (`orgId`, an invite's `token`, the `org` joined, a rename's `{ orgId, name }`, a deletion's `apps`) is in `/consent/{request}/result`'s `outcome`. 64 KiB at most. The node's updates page reads root's mirror of each organization on every node, one that holds a copy included, so it can trail a membership change by the mirror's lag.
+    /// From an app's frontend: an instance of a release or a deployment's offer (`install`: the install sheet, what gets created, where data can go and that updates wait for an approval; `outcome` names the `appId` and its `links`), an update policy (`updatePolicy`, an owner or admin of the organization), the node's updates page (`updates`, at `/updates/{request}`: the person unlocks it with their passkey, then it lists the updates waiting across the apps they approve and their organizations' policies), a release approval, an upgrade of its instance, outbound prefixes, a new organization, a new invite or joining with one, leaving an organization, a member's removal, role, teams or capabilities, an invite's revocation, an organization's name, its deletion, apps added to it (`addApps`, an admin's, of any packages the person may use, for an organization that has app teams: one approval gives each package its app team), defaults or all-apps grants, approved on the node's own consent page (`url`), which takes the passkey. What the approval made (`orgId`, an invite's `token`, the `org` joined, a rename's `{ orgId, name }`, a deletion's `apps`) is in `/consent/{request}/result`'s `outcome`. 64 KiB at most. The node's updates page reads root's mirror of each organization on every node, one that holds a copy included, so it can trail a membership change by the mirror's lag.
     ///
     /// **Who:** a passkey session (an API key is refused).
     ///
@@ -37336,6 +37450,8 @@ public enum Operations {
                 @frozen public enum JsonPayload: Codable, Hashable, Sendable {
                     /// - Remark: Generated from `#/paths/consent/requests/POST/requestBody/json/ConsentPageCreateBodyAcceptInvite`.
                     case acceptInvite(Components.Schemas.ConsentPageCreateBodyAcceptInvite)
+                    /// - Remark: Generated from `#/paths/consent/requests/POST/requestBody/json/ConsentPageCreateBodyAddApps`.
+                    case addApps(Components.Schemas.ConsentPageCreateBodyAddApps)
                     /// - Remark: Generated from `#/paths/consent/requests/POST/requestBody/json/ConsentPageCreateBodyCreateInvite`.
                     case createInvite(Components.Schemas.ConsentPageCreateBodyCreateInvite)
                     /// - Remark: Generated from `#/paths/consent/requests/POST/requestBody/json/ConsentPageCreateBodyCreateOrg`.
@@ -37396,6 +37512,8 @@ public enum Operations {
                         switch discriminator {
                         case "acceptInvite":
                             self = .acceptInvite(try .init(from: decoder))
+                        case "addApps":
+                            self = .addApps(try .init(from: decoder))
                         case "createInvite":
                             self = .createInvite(try .init(from: decoder))
                         case "createOrg":
@@ -37455,6 +37573,8 @@ public enum Operations {
                     public func encode(to encoder: any Encoder) throws {
                         switch self {
                         case let .acceptInvite(value):
+                            try value.encode(to: encoder)
+                        case let .addApps(value):
                             try value.encode(to: encoder)
                         case let .createInvite(value):
                             try value.encode(to: encoder)
@@ -37609,7 +37729,7 @@ public enum Operations {
     }
     /// What became of a consent request
     ///
-    /// `decidedAt` (Unix seconds) is `null` while it is pending. `outcome`, once approved, is what the approval made: `{ orgId }` for `createOrg` (with `teamId`, the asking app's own team the organization starts with, when an app's frontend asked on a cluster that makes it), `{ token }` for `createInvite`, `{ org }` for `acceptInvite`, `{ orgId, name }` for `renameOrg`, `{ apps }` (the apps deleted) for `deleteOrg`; absent for the other kinds.
+    /// `decidedAt` (Unix seconds) is `null` while it is pending. `outcome`, once approved, is what the approval made: `{ orgId }` for `createOrg` (with `teamId`, the asking app's own team the organization starts with, when an app's frontend asked on a cluster that makes it), `{ token }` for `createInvite`, `{ org }` for `acceptInvite`, `{ orgId, name }` for `renameOrg`, `{ apps }` (the apps deleted) for `deleteOrg`, `{ mode, teams }` (what `POST /orgs/{org}/app-teams` answers) for `addApps`; absent for the other kinds.
     ///
     /// **Who:** a passkey session (an API key is refused).
     ///

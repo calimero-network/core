@@ -429,6 +429,33 @@ class ManagedPackages(DeepCase):
 
 
 @case
+class AppNames(DeepCase):
+    name = "ops-app-names"
+    area = "Ops"
+    since = "1.0.3"
+    seeds = "names the operator gives packages (`PUT /ops/app-names`)"
+    verifies = ("`GET /ops/app-names` answers the names on every node; the operator replaces them whole")
+
+    def populate(self, w):
+        nox = person(w, "nox")
+        package, _ = install(nox, w, "kv-c-1.0.0.mpk")
+        names = {"kv": package, "later": "com.calimero.later"}
+        return {"package": package, "names": self.set(w, names)}
+
+    def set(self, w, names):
+        eq(signed_ops(w, "PUT", "ops/app-names", {"names": names}), {"names": names}, "the names as set")
+        return names
+
+    def check(self, w, s):
+        for n in w.members():
+            eq(ops(w, "GET", "ops/app-names", node=n), {"names": s["names"]}, f"the app names on node {n}")
+
+    def exercise(self, w, s):
+        s["names"] = self.set(w, {"store": s["package"]})
+        self.check(w, s)
+
+
+@case
 class BackupKeys(DeepCase):
     name = "backup-keys"
     area = "Ops"

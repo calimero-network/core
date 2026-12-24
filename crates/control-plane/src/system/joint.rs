@@ -638,6 +638,7 @@ fn unsigned_actor(cmd: &SystemCmd) -> Option<&str> {
         | SystemCmd::SetPools { .. }
         | SystemCmd::SetPriceTable { .. }
         | SystemCmd::SetJointAccounts { .. }
+        | SystemCmd::SetAppNames { .. }
         | SystemCmd::RenameOrg { .. }
         | SystemCmd::Genesis { .. }
         | SystemCmd::SetClusterVersion { .. }

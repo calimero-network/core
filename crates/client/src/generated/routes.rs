@@ -2285,6 +2285,31 @@ impl Client {
 }
 
 impl Ops<'_> {
+    /// The names packages are served at.
+    ///
+    /// `GET /ops/app-names` (`ops_app_names_get`). Who: the ops token.
+    pub async fn app_names_get(self) -> Result<AppNames> {
+        let req = Request::new(Method::GET, "ops/app-names");
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// Set the names packages are served at.
+    ///
+    /// `PUT /ops/app-names` (`ops_app_names_set`). Who: the ops token.
+    ///
+    /// Operator: answers `428 OPERATOR_SIGNATURE_REQUIRED` first where governance gives the decision to the operator; `operator` signs the statement it names, without it the refusal is returned.
+    pub async fn app_names_set(
+        self,
+        names: BTreeMap<String, String>,
+        operator: Option<&OperatorSigner<'_>>,
+    ) -> Result<AppNames> {
+        let mut fields = Map::new();
+        route::put(&mut fields, "names", &names)?;
+        let body = Value::Object(fields);
+        let req = Request::new(Method::PUT, "ops/app-names").json(body);
+        route::json(self.client.transport(), req, None, operator, false).await
+    }
+
     /// What each app runs.
     ///
     /// `GET /ops/apps` (`ops_apps`). Who: the ops token.

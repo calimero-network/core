@@ -1352,6 +1352,15 @@ pub struct OpsGroups {
     pub extra: Map<String, Value>,
 }
 
+/// The names packages are served at under the apps domain, each with its package.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AppNames {
+    pub names: BTreeMap<String, String>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 /// `GET /ops/joint-accounts`: whether the operator turned joint accounts on.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct JointSetting {

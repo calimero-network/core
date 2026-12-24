@@ -6,6 +6,7 @@
 )]
 use super::*;
 use crate::node::{HAND_OVER_AGAIN_PAUSE, HAND_OVER_AGAIN_WITHIN};
+use crate::system::AppNames;
 
 /// Prometheus metrics, behind the operator token: counts,
 /// this node's groups and its streams. Never names, state or credentials.
@@ -929,6 +930,64 @@ async fn ops_joint_accounts_get(State(node): State<Arc<Node>>, headers: HeaderMa
     })))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct AppNamesBody {
+    /// Every name, to the package whose site it is.
+    names: BTreeMap<String, String>,
+    #[serde(default)]
+    operator_proof: Option<OperatorProofBody>,
+}
+
+/// Set every name packages are served at under the apps domain, `{name}.{apps_domain}`; a
+/// name left out is gone. Signed by the operator over `cluster / __app_names / { names }`.
+///
+/// Spec: [Named hosts](https://calimero-network.github.io/core/protocol/packages/#named-hosts)
+async fn ops_app_names_set(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Json(b): Json<AppNamesBody>,
+) -> ApiResult<Json<AppNames>> {
+    operator(&node, &headers)?;
+    if node.config.apps_domain.is_none() {
+        return Err(ApiError::bad_request(
+            "NOT_SERVING",
+            "this cluster serves no frontends (merod --apps-domain)",
+        ));
+    }
+    // Before the operator is asked to sign, so a refused write is never signed.
+    node.require_features(&[crate::system::cluster_version::Feature::AppNames])
+        .await?;
+    let proof = operator_proof(
+        &node,
+        "cluster",
+        "__app_names",
+        &json!({ "names": b.names }),
+        b.operator_proof,
+    )?;
+    let names = b.names;
+    let _ok = node
+        .sys_write(&SystemCmd::SetAppNames {
+            names: names.clone(),
+            proof,
+        })
+        .await?;
+    Ok(Json(AppNames { names }))
+}
+
+/// The names packages are served at under the apps domain.
+async fn ops_app_names_get(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+) -> ApiResult<Json<AppNames>> {
+    operator(&node, &headers)?;
+    // An operator reads back what it just set, through any node.
+    let _caught_up = node.sys_fresh().await;
+    Ok(Json(AppNames {
+        names: node.sys(|s| s.packages.app_names.clone().into_inner()),
+    }))
+}
+
 /// The pools and the runs each takes at once.
 async fn ops_pools_get(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiResult {
     operator(&node, &headers)?;
@@ -1519,6 +1578,10 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route(
             "/ops/joint-accounts",
             get(ops_joint_accounts_get).post(ops_joint_accounts_set),
+        )
+        .route(
+            "/ops/app-names",
+            get(ops_app_names_get).put(ops_app_names_set),
         )
         .route("/ops/secrets", get(ops_secrets))
         .route(

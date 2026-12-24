@@ -58,7 +58,7 @@
 //! (`Node::app_origin_package` answers for both).
 //!
 //! A cluster that is one product may give its packages names a person can read,
-//! `chat.{apps_domain}` (`--app-names`): the same site and the same package
+//! `chat.{apps_domain}` (`PUT /ops/app-names`): the same site and the same package
 //! origin as `{label}`
 //! ([Named hosts](https://calimero-network.github.io/core/protocol/packages/#named-hosts)).
 //!
@@ -86,14 +86,7 @@ use tokio::sync::Semaphore;
 pub use calimero_control_plane::origins::{deployment_package, Site};
 
 use crate::node::Node;
-use crate::system::{compare_versions, SystemState};
-
-/// The most names `--app-names` gives a cluster's packages.
-pub const MAX_APP_NAMES: usize = 64;
-/// The length of every generated label ([`label`], [`cluster_label`], [`deployment_label`]).
-const LABEL_CHARS: usize = 52;
-/// The longest DNS label (RFC 1035).
-const MAX_DNS_LABEL_CHARS: usize = 63;
+use crate::system::{compare_versions, SystemState, HOST_LABEL_CHARS};
 
 /// v1's content security policy; [`page_csp`] completes its `connect-src`.
 const CSP_HEAD: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'; connect-src 'self'";
@@ -188,45 +181,6 @@ pub fn deployment_label(id: &str) -> String {
     base32(&calimero_identity::sha256(
         format!("calimero.app-host.deployment.v1\0{id}").as_bytes(),
     ))
-}
-
-/// `--app-names`: each `NAME=PACKAGE` as name to package, or why they cannot be served.
-/// A name is one lowercase DNS label, given once, and never the length of a generated
-/// label, so it cannot stand for another package's or a deployment's host.
-pub fn parse_app_names(names: &[String]) -> Result<BTreeMap<String, String>, String> {
-    if names.len() > MAX_APP_NAMES {
-        return Err(format!("more than {MAX_APP_NAMES} names"));
-    }
-    let mut out = BTreeMap::new();
-    for entry in names {
-        let Some((name, package)) = entry.split_once('=') else {
-            return Err(format!("{entry:?} is not NAME=PACKAGE"));
-        };
-        let label = !name.is_empty()
-            && name.len() <= MAX_DNS_LABEL_CHARS
-            && name.len() != LABEL_CHARS
-            && !name.starts_with('-')
-            && !name.ends_with('-')
-            && name
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
-        if !label {
-            return Err(format!(
-                "{name:?} is not a name for an app: lowercase letters, digits and inner hyphens, \
-                 at most {MAX_DNS_LABEL_CHARS} characters and not {LABEL_CHARS}"
-            ));
-        }
-        if package.is_empty()
-            || package.len() > calimero_bundle::archive::MAX_PACKAGE_NAME_BYTES
-            || package.contains(char::is_whitespace)
-        {
-            return Err(format!("{package:?} is not a package name"));
-        }
-        if out.insert(name.to_owned(), package.to_owned()).is_some() {
-            return Err(format!("{name:?} is given twice"));
-        }
-    }
-    Ok(out)
 }
 
 /// Unpadded lowercase RFC 4648 base32.
@@ -425,13 +379,17 @@ impl Node {
         let domain = self.config.apps_domain.as_deref()?;
         let (name, _port) = host_parts(host);
         let label = name.strip_suffix(domain)?.strip_suffix('.')?;
-        if let Some(package) = self.config.app_names.get(label) {
+        if let Some(package) = s.packages.app_names.get(label) {
+            // A node's own address may be under the domain, and stays the node's.
+            if self.is_api_host(&name) {
+                return None;
+            }
             return s.packages.records.contains_key(package).then(|| Site {
                 package: package.clone(),
                 deployment: None,
             });
         }
-        if label.len() != LABEL_CHARS || label.contains('.') {
+        if label.len() != HOST_LABEL_CHARS || label.contains('.') {
             return None;
         }
         {
@@ -939,36 +897,6 @@ mod tests {
             .into_iter()
             .collect(),
         )
-    }
-
-    fn names(given: &[&str]) -> Result<BTreeMap<String, String>, String> {
-        parse_app_names(&given.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>())
-    }
-
-    #[test]
-    fn app_names_are_plain_labels_given_once() {
-        let read = names(&["chat=com.calimero.chat", "my-crm2=com.example.crm"]).unwrap();
-        assert_eq!(read["chat"], "com.calimero.chat");
-        assert_eq!(read["my-crm2"], "com.example.crm");
-        // A generated label is another package's or a deployment's host.
-        let generated = format!("{}=com.evil.app", label("com.calimero.chat"));
-        for refused in [
-            "chat",
-            "=com.calimero.chat",
-            "chat=",
-            "Chat=com.calimero.chat",
-            "a.b=com.calimero.chat",
-            "-a=com.calimero.chat",
-            "a-=com.calimero.chat",
-            "a_b=com.calimero.chat",
-            "chat=com calimero",
-            generated.as_str(),
-        ] {
-            assert!(names(&[refused]).is_err(), "{refused}");
-        }
-        assert!(names(&["chat=com.a", "chat=com.b"]).is_err());
-        let many: Vec<String> = (0..=MAX_APP_NAMES).map(|i| format!("a{i}=com.a")).collect();
-        assert!(parse_app_names(&many).is_err());
     }
 
     /// A release that ships no frontend is loaded once, however many requests

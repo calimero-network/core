@@ -115,6 +115,8 @@ from .openapi.api.apps import watch_add as _watch_add
 from .openapi.api.apps import watch_remove as _watch_remove
 from .openapi.api.consent import consent_page_create as _consent_page_create
 from .openapi.api.consent import consent_page_result as _consent_page_result
+from .openapi.api.ops import ops_app_names_get as _ops_app_names_get
+from .openapi.api.ops import ops_app_names_set as _ops_app_names_set
 from .openapi.api.ops import ops_apps as _ops_apps
 from .openapi.api.ops import ops_backup as _ops_backup
 from .openapi.api.ops import ops_backup_key as _ops_backup_key
@@ -353,6 +355,7 @@ from .openapi.models import ConsentPageCreateBodyType21
 from .openapi.models import ConsentPageCreateBodyType22
 from .openapi.models import ConsentPageCreateBodyType23
 from .openapi.models import ConsentPageCreateBodyType24
+from .openapi.models import ConsentPageCreateBodyType25
 from .openapi.models import ConsentPageCreateBodyType3
 from .openapi.models import ConsentPageCreateBodyType4
 from .openapi.models import ConsentPageCreateBodyType5
@@ -379,6 +382,7 @@ from .openapi.models import MemberBody
 from .openapi.models import MetadataBody
 from .openapi.models import OfferBody
 from .openapi.models import OperatorSecretChange
+from .openapi.models import OpsAppNamesSetBody
 from .openapi.models import OpsClusterOwnerBody
 from .openapi.models import OpsInstanceCapSetBody
 from .openapi.models import OpsJointAccountsSetBody
@@ -2957,6 +2961,7 @@ _CONSENT_PAGE_CREATE = Operation(
         ConsentPageCreateBodyType22,
         ConsentPageCreateBodyType23,
         ConsentPageCreateBodyType24,
+        ConsentPageCreateBodyType25,
         ConsentPageCreateBodyType3,
         ConsentPageCreateBodyType4,
         ConsentPageCreateBodyType5,
@@ -2981,12 +2986,12 @@ class Consent(Group):
     def page_create(self, *, body):
         """Ask the account's owner to approve (`POST /consent/requests`, `consent_page_create`).
 
-        From an app's frontend: an instance of a release or a deployment's offer (`install`: the install sheet, what gets created, where data can go and that updates wait for an approval; `outcome` names the `appId` and its `links`), an update policy (`updatePolicy`, an owner or admin of the organization), the node's updates page (`updates`, at `/updates/{request}`: the person unlocks it with their passkey, then it lists the updates waiting across the apps they approve and their organizations' policies), a release approval, an upgrade of its instance, outbound prefixes, a new organization, a new invite or joining with one, leaving an organization, a member's removal, role, teams or capabilities, an invite's revocation, an organization's name, its deletion, defaults or all-apps grants, approved on the node's own consent page (`url`), which takes the passkey. What the approval made (`orgId`, an invite's `token`, the `org` joined, a rename's `{ orgId, name }`, a deletion's `apps`) is in `/consent/{request}/result`'s `outcome`. 64 KiB at most. The node's updates page reads root's mirror of each organization on every node, one that holds a copy included, so it can trail a membership change by the mirror's lag.
+        From an app's frontend: an instance of a release or a deployment's offer (`install`: the install sheet, what gets created, where data can go and that updates wait for an approval; `outcome` names the `appId` and its `links`), an update policy (`updatePolicy`, an owner or admin of the organization), the node's updates page (`updates`, at `/updates/{request}`: the person unlocks it with their passkey, then it lists the updates waiting across the apps they approve and their organizations' policies), a release approval, an upgrade of its instance, outbound prefixes, a new organization, a new invite or joining with one, leaving an organization, a member's removal, role, teams or capabilities, an invite's revocation, an organization's name, its deletion, apps added to it (`addApps`, an admin's, of any packages the person may use, for an organization that has app teams: one approval gives each package its app team), defaults or all-apps grants, approved on the node's own consent page (`url`), which takes the passkey. What the approval made (`orgId`, an invite's `token`, the `org` joined, a rename's `{ orgId, name }`, a deletion's `apps`) is in `/consent/{request}/result`'s `outcome`. 64 KiB at most. The node's updates page reads root's mirror of each organization on every node, one that holds a copy included, so it can trail a membership change by the mirror's lag.
 
         **Who:** a passkey session (an API key is refused).
 
         Args:
-            body: the body, one of ConsentPageCreateBodyType0, ConsentPageCreateBodyType1, ConsentPageCreateBodyType10, ConsentPageCreateBodyType11, ConsentPageCreateBodyType12, ConsentPageCreateBodyType13, ConsentPageCreateBodyType14, ConsentPageCreateBodyType15, ConsentPageCreateBodyType16, ConsentPageCreateBodyType17, ConsentPageCreateBodyType18, ConsentPageCreateBodyType19, ConsentPageCreateBodyType2, ConsentPageCreateBodyType20, ConsentPageCreateBodyType21, ConsentPageCreateBodyType22, ConsentPageCreateBodyType23, ConsentPageCreateBodyType24, ConsentPageCreateBodyType3, ConsentPageCreateBodyType4, ConsentPageCreateBodyType5, ConsentPageCreateBodyType6, ConsentPageCreateBodyType7, ConsentPageCreateBodyType8, ConsentPageCreateBodyType9
+            body: the body, one of ConsentPageCreateBodyType0, ConsentPageCreateBodyType1, ConsentPageCreateBodyType10, ConsentPageCreateBodyType11, ConsentPageCreateBodyType12, ConsentPageCreateBodyType13, ConsentPageCreateBodyType14, ConsentPageCreateBodyType15, ConsentPageCreateBodyType16, ConsentPageCreateBodyType17, ConsentPageCreateBodyType18, ConsentPageCreateBodyType19, ConsentPageCreateBodyType2, ConsentPageCreateBodyType20, ConsentPageCreateBodyType21, ConsentPageCreateBodyType22, ConsentPageCreateBodyType23, ConsentPageCreateBodyType24, ConsentPageCreateBodyType25, ConsentPageCreateBodyType3, ConsentPageCreateBodyType4, ConsentPageCreateBodyType5, ConsentPageCreateBodyType6, ConsentPageCreateBodyType7, ConsentPageCreateBodyType8, ConsentPageCreateBodyType9
 
         Returns: ConsentRequestMade
         """
@@ -2995,7 +3000,7 @@ class Consent(Group):
     def page_result(self, *, request):
         """What became of a consent request (`GET /consent/{request}/result`, `consent_page_result`).
 
-        `decidedAt` (Unix seconds) is `null` while it is pending. `outcome`, once approved, is what the approval made: `{ orgId }` for `createOrg` (with `teamId`, the asking app's own team the organization starts with, when an app's frontend asked on a cluster that makes it), `{ token }` for `createInvite`, `{ org }` for `acceptInvite`, `{ orgId, name }` for `renameOrg`, `{ apps }` (the apps deleted) for `deleteOrg`; absent for the other kinds.
+        `decidedAt` (Unix seconds) is `null` while it is pending. `outcome`, once approved, is what the approval made: `{ orgId }` for `createOrg` (with `teamId`, the asking app's own team the organization starts with, when an app's frontend asked on a cluster that makes it), `{ token }` for `createInvite`, `{ org }` for `acceptInvite`, `{ orgId, name }` for `renameOrg`, `{ apps }` (the apps deleted) for `deleteOrg`, `{ mode, teams }` (what `POST /orgs/{org}/app-teams` answers) for `addApps`; absent for the other kinds.
 
         **Who:** a passkey session (an API key is refused).
 
@@ -3610,6 +3615,19 @@ class Deployments(Group):
         )
 
 
+_OPS_APP_NAMES_GET = Operation(
+    _ops_app_names_get,
+    "ops_app_names_get",
+    body="none",
+    answer="json",
+)
+_OPS_APP_NAMES_SET = Operation(
+    _ops_app_names_set,
+    "ops_app_names_set",
+    body=OpsAppNamesSetBody,
+    answer="json",
+    operator=True,
+)
 _OPS_APPS = Operation(
     _ops_apps,
     "ops_apps",
@@ -4000,6 +4018,34 @@ _OPS_UPGRADE = Operation(
 
 class Ops(Group):
     """`client.ops`: the operations core's document groups as `ops`."""
+
+    def app_names_get(self):
+        """The names packages are served at (`GET /ops/app-names`, `ops_app_names_get`).
+
+        On fresh state. At most 64, so not paged.
+
+        **Who:** the ops token.
+
+        Returns: AppNames
+        """
+        return self._run(_OPS_APP_NAMES_GET, (), {}, None)
+
+    def app_names_set(self, *, names, operator_proof=None):
+        """Set the names packages are served at (`PUT /ops/app-names`, `ops_app_names_set`).
+
+        Every name at once: `{name}.{apps domain}` serves its package's frontend, and a name left out is gone. A name is lowercase letters, digits and inner hyphens, at most 63 characters and not 52; the package need not be installed yet (its name answers `404` until it is). Signed over `cluster / __app_names / { names }`; `400 REJECTED` for a name that is none of these or past 64 names; `400 NOT_SERVING` on a cluster that serves no frontends; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.3.
+
+        **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+
+        Args:
+            names: body `names`
+            operator_proof: an operator seed (hex), a signer, a ready `operatorProof`, or False
+
+        Returns: AppNames
+        """
+        return self._run(
+            _OPS_APP_NAMES_SET, (), {}, {"names": names}, operator_proof=operator_proof
+        )
 
     def apps(self, *, cursor=UNSET, limit=UNSET):
         """What each app runs (`GET /ops/apps`, `ops_apps`).

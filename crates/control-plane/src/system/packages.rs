@@ -52,6 +52,11 @@ pub struct Packages {
     /// until then, as dropping it would let a spent statement be signed again.
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     pub retired_handovers: TrackedMap<String, u64>,
+    /// Names the operator gave packages under the apps domain (`SetAppNames`): name ->
+    /// package, whose site `{name}.{apps_domain}` is. Left out when empty, so state from
+    /// before reads and writes as it did.
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub app_names: TrackedMap<String, String>,
 }
 
 impl Packages {
@@ -63,6 +68,7 @@ impl Packages {
         self.unbound_publishers = TrackedMap::load(store, "unbound_publishers");
         self.package_origins = TrackedMap::load(store, "package_origins");
         self.retired_handovers = TrackedMap::load(store, "retired_handovers");
+        self.app_names = TrackedMap::load(store, "app_names");
     }
 
     /// Hand what changed to `store` ([`SystemState::flush`]).
@@ -73,6 +79,7 @@ impl Packages {
         self.unbound_publishers.flush("unbound_publishers", store);
         self.package_origins.flush("package_origins", store);
         self.retired_handovers.flush("retired_handovers", store);
+        self.app_names.flush("app_names", store);
     }
 
     /// Every row of these fields, into `out` ([`SystemState::to_rows`]).
@@ -83,7 +90,77 @@ impl Packages {
         self.unbound_publishers.write_all("unbound_publishers", out);
         self.package_origins.write_all("package_origins", out);
         self.retired_handovers.write_all("retired_handovers", out);
+        self.app_names.write_all("app_names", out);
     }
+}
+
+/// The most names [`SystemCmd::SetAppNames`] sets.
+pub const MAX_APP_NAMES: usize = 64;
+/// The length of a generated host label (the node's `app_host::label` and its siblings):
+/// no name is as long, so none can stand for another package's or a deployment's host.
+pub const HOST_LABEL_CHARS: usize = 52;
+/// The longest DNS label (RFC 1035).
+const MAX_DNS_LABEL_CHARS: usize = 63;
+
+/// The names the operator gave packages, by name: what `SetAppNames` answers, and
+/// `GET /ops/app-names`.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct AppNames {
+    pub names: BTreeMap<String, String>,
+}
+
+/// More names than [`MAX_APP_NAMES`].
+const TOO_MANY_APP_NAMES: Rejection =
+    Rejection::new(RejectionKind::Rejected, "at most 64 app names");
+/// A name that is no plain DNS label, or as long as a generated one.
+const BAD_APP_NAME: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "an app name is lowercase letters, digits and inner hyphens, at most 63 characters and not 52",
+);
+/// A name given to something no package is called.
+const BAD_NAMED_PACKAGE: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "an app name is given to a package, by its name",
+);
+
+/// Whether every one of `names` can be served: each a plain DNS label for a package's name.
+fn check_app_names(names: &BTreeMap<String, String>) -> Result<(), Rejection> {
+    if names.len() > MAX_APP_NAMES {
+        return Err(TOO_MANY_APP_NAMES);
+    }
+    let label = |name: &str| {
+        !name.is_empty()
+            && name.len() <= MAX_DNS_LABEL_CHARS
+            && name.len() != HOST_LABEL_CHARS
+            && !name.starts_with('-')
+            && !name.ends_with('-')
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    };
+    if !names.keys().all(|name| label(name)) {
+        return Err(BAD_APP_NAME);
+    }
+    let package = |p: &str| {
+        !p.is_empty()
+            && p.len() <= calimero_bundle::archive::MAX_PACKAGE_NAME_BYTES
+            && !p.contains(char::is_whitespace)
+    };
+    if !names.values().all(|p| package(p)) {
+        return Err(BAD_NAMED_PACKAGE);
+    }
+    Ok(())
+}
+
+/// Replace every app name: a package need not be installed yet (its name answers `404`
+/// until it is), so a cluster's names can be set before its apps.
+fn set_app_names(
+    state: &mut SystemState,
+    names: BTreeMap<String, String>,
+) -> Result<Value, Rejection> {
+    check_app_names(&names)?;
+    let _old = state.packages.app_names.replace(names.clone());
+    Ok(json!(AppNames { names }))
 }
 
 /// What `BindPublisher` answers: the key's binding generation now.
@@ -288,6 +365,9 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             proofs.states(&statement, app_id, "__remove_origin", &|a| *a == args)?;
             Ok(Some(used))
         }
+        SystemCmd::SetAppNames { names, proof } => {
+            proofs.operator_signed(proof, "__app_names", &|a| *a == json!({ "names": names }))
+        }
         _ => Ok(None),
     }
 }
@@ -364,6 +444,7 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             actor,
             ..
         } => state.remove_app_origin(&app_id, &origin, &actor),
+        SystemCmd::SetAppNames { names, .. } => set_app_names(state, names),
         // SAFETY: `SystemCmd::area` sends a command only to the module of
         // its area, and this match has an arm for each command of it.
         _ => unreachable!("a command of another area reached packages::apply"),

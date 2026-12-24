@@ -6,6 +6,8 @@ from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
 
+from typing import Union
+
 T = TypeVar("T", bound="ConsentPageCreateBodyType23Subject")
 
 
@@ -14,26 +16,39 @@ class ConsentPageCreateBodyType23Subject:
     """
     Attributes:
         app (str):
-        link (str):
+        label (Union[Unset, str]):
+        expires_at (Union[Unset, int]):
+        rate_per_minute (Union[Unset, int]):
     """
 
     app: str
-    link: str
+    label: Union[Unset, str] = UNSET
+    expires_at: Union[Unset, int] = UNSET
+    rate_per_minute: Union[Unset, int] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         app = self.app
 
-        link = self.link
+        label = self.label
+
+        expires_at = self.expires_at
+
+        rate_per_minute = self.rate_per_minute
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
             {
                 "app": app,
-                "link": link,
             }
         )
+        if label is not UNSET:
+            field_dict["label"] = label
+        if expires_at is not UNSET:
+            field_dict["expiresAt"] = expires_at
+        if rate_per_minute is not UNSET:
+            field_dict["ratePerMinute"] = rate_per_minute
 
         return field_dict
 
@@ -42,11 +57,17 @@ class ConsentPageCreateBodyType23Subject:
         d = dict(src_dict)
         app = d.pop("app")
 
-        link = d.pop("link")
+        label = d.pop("label", UNSET)
+
+        expires_at = d.pop("expiresAt", UNSET)
+
+        rate_per_minute = d.pop("ratePerMinute", UNSET)
 
         consent_page_create_body_type_23_subject = cls(
             app=app,
-            link=link,
+            label=label,
+            expires_at=expires_at,
+            rate_per_minute=rate_per_minute,
         )
 
         consent_page_create_body_type_23_subject.additional_properties = d

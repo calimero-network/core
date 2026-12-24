@@ -1105,6 +1105,12 @@ fn components() -> Vec<Component> {
         )
         .of::<super::ops::OpsGroups>(),
         component(
+            "AppNames",
+            "The names packages are served at under the apps domain, each with its package.",
+            "{ names: { [string]: string } }",
+        )
+        .of::<crate::system::AppNames>(),
+        component(
             "JointSetting",
             "`GET /ops/joint-accounts`: whether the operator turned joint accounts on.",
             "{ allowed: bool }",
@@ -3648,6 +3654,15 @@ fn operations() -> Vec<Op> {
             .ok("{}")
             .operator()
             .errors(&[(409, "FEATURE_NOT_ACTIVE")]),
+        get("/ops/app-names", "ops_app_names_get", Ops, "The names packages are served at")
+            .about("On fresh state. At most 64, so not paged.")
+            .ok("#AppNames"),
+        put("/ops/app-names", "ops_app_names_set", Ops, "Set the names packages are served at")
+            .about("Every name at once: `{name}.{apps domain}` serves its package's frontend, and a name left out is gone. A name is lowercase letters, digits and inner hyphens, at most 63 characters and not 52; the package need not be installed yet (its name answers `404` until it is). Signed over `cluster / __app_names / { names }`; `400 REJECTED` for a name that is none of these or past 64 names; `400 NOT_SERVING` on a cluster that serves no frontends; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.3.")
+            .json::<super::AppNamesBody>("{ names: { [string]: string }, operatorProof?: #OperatorProof }")
+            .ok("#AppNames")
+            .operator()
+            .errors(&[(400, "NOT_SERVING"), (400, "REJECTED"), (409, "FEATURE_NOT_ACTIVE")]),
         get("/ops/secrets", "ops_secrets", Ops, "The operator's secrets")
             .about("On fresh state: each secret's fingerprint, scope and grants; never a value.")
             .query::<super::PageQuery>(PAGE)

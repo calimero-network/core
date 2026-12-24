@@ -95,6 +95,8 @@ pub enum Feature {
     /// `WithdrawJointApproval`, `SpendJointExport`): an older node knows neither the commands nor the consent such an account acts with
     /// ([Joint accounts](https://calimero-network.github.io/core/protocol/identities/#joint-accounts)).
     JointAccounts,
+    /// `SetAppNames`: names the operator gives packages under the apps domain.
+    AppNames,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -120,6 +122,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::UnitJoin,
     Feature::RingReplayEvents,
     Feature::JointAccounts,
+    Feature::AppNames,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -151,6 +154,7 @@ impl Feature {
             Self::UnitJoin => "unitJoin",
             Self::RingReplayEvents => "ringReplayEvents",
             Self::JointAccounts => "jointAccounts",
+            Self::AppNames => "appNames",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -179,7 +183,7 @@ impl Feature {
             Self::DeploymentSignUp => "1.0.2",
             Self::UnitJoin => "1.0.2",
             // Above 1.0.2, which rc.47 already advertises.
-            Self::RingReplayEvents | Self::JointAccounts => "1.0.3",
+            Self::RingReplayEvents | Self::JointAccounts | Self::AppNames => "1.0.3",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
@@ -462,6 +466,7 @@ impl SystemCmd {
             | Self::WithdrawJointApproval { .. }
             | Self::SpendJointExport { .. }
             | Self::SetJointAccounts { .. } => vec![Feature::JointAccounts],
+            Self::SetAppNames { .. } => vec![Feature::AppNames],
             _ => Vec::new(),
         }
     }
