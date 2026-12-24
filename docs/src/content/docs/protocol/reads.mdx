@@ -277,18 +277,33 @@ The ring keeps the last 10 000 events (`EVENT_RING`) and 8 MiB of them
 ring's events from entry `N` on, then live ones as entries apply. Each event
 is an SSE event named by its kind, with its data as JSON and the id
 `index:seq`, so a client that reconnects passes the last index it saw
-and misses nothing the ring still holds. When the ring dropped an event of
-entry `N` or later, the stream starts with `event: events-reset`,
-`data: {}` and no id (an app's own events always have one): the client reads its
+and misses nothing the ring still holds. An open stream reads on in the ring from
+its own place, so it also gets the events its replica received in a snapshot, and
+those of a burst it was too slow for, each once and in order. When the ring dropped an event of
+entry `N` or later that the stream had yet to send, the stream says `event: events-reset`,
+`data: {}` and no id, as its first event or between two (an app's own events always have one): the client reads its
 state again with a view, then goes on with the events that follow. A client that
 starts at `0` gets it on every app whose ring has dropped anything. For events
 dropped before the byte limit was on, the ring does not know their entries, so a
 client that starts at the oldest kept event's entry gets it too. It goes to every
 caller who reaches the app, whatever the dropped events' audience: it shows that
-there were events, and nothing about them. None of this holds across a restore of
-the app or an undone upgrade: the app's new log starts its indexes again near 1,
-so an index a client saved from the old log can skip events with no
-`events-reset`, and the client must read its state again. A node that
+there were events, and nothing about them.
+
+A restore of the app or an undone upgrade starts a new log, whose indexes begin
+again near 1 and whose ring holds none of the backup's events: the node that seeds
+the new group leaves them out. An `N` past every entry gets what the app does after
+the stream opened: the node asks the app's leader for its newest entry, and answers
+`503` when none answers. `2^53 - 1` or more asks for just that, live events only.
+A lower one is an index of another log, so the stream begins with `events-reset`.
+An index a client saved before the restore that the new log has reached since looks
+like one of the new log: no node can tell, and the stream goes on from there with no
+`events-reset`. The node ends every open stream when an app is restored, so a
+client whose stream ended reads its state again with a view when it opens the next
+one, and takes an event with a lower index than the last one it saw as the sign of a
+new log. An app restored by a release before this one keeps the backup's events in
+its ring until newer ones push them out.
+
+A node that
 hosts no replica proxies the stream from one. Inside the sealed channel the stream is sealed frame by
 frame like any other response.
 
@@ -439,17 +454,16 @@ Two things it rests on, and how each is kept:
   the leader's times its lease, each follower's times its refusal to vote. A TDX guest whose clock
   source is the CPU's own counter (`tsc`) runs at a rate its host cannot change; one on a
   paravirtual clock (`kvm-clock`) runs at the host's. So `--app-read-lease auto` (the default) turns
-  leases on only while every registered node reports `tsc`
+  leases on only while every node that can vote in an app group (not a job node) reports `tsc`
   (`/sys/devices/system/clocksource/clocksource0/current_clocksource`, asked through
   `internal/clock` every minute; a node that does not answer counts as not `tsc`); `on` and `off`
-  decide for the operator. With one node on `kvm-clock`, no app group on any node leases, and once
+  decide for the operator. With one of them on `kvm-clock`, no app group on any node leases, and once
   it reports `tsc` every group does within the next ask
   (`strong_reads::one_node_off_tsc_keeps_every_app_group_from_a_read_lease_until_it_reports_tsc`,
-  each node's clock set by `testing::report_clock_source`).
+  each node's clock set by `testing::report_clock_source`). `calimero_read_lease_blocked` and a log
+  line name the nodes that keep it off ([What to watch](/operate/observability/#what-to-watch)).
 
-It turns on once the logged cluster version brings `appReadLease` (every node then answers
-`internal/clock`; `Node::app_read_lease_now`, applied as each app group starts and on every
-reconcile).
+`Node::app_read_lease_now` decides it, applied as each app group starts and on every reconcile.
 Only app groups use it: the system family keeps a round per read (the access check's own
 `--sys-read-lease-ms` is a separate, unbounded trade-off).
 A follower's strong view still asks the leader for a read index, which a leader with a lease

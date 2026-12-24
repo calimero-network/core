@@ -622,5 +622,37 @@ class DrainingRemoval(unittest.TestCase):
         self.assertIn("group 4294967300: 5: HttpError", said)
 
 
+class SeededBackup(unittest.TestCase):
+    """`restore-backup` seeds until the directory holds all the app's leader applied."""
+
+    def seed(self, answers):
+        """What `populate` returns when the one node answers `POST /ops/backup` with `answers`, in turn."""
+        with mock.patch.object(upgrade_path, "CASES", []):
+            cases = upgrade_path.load_cases(upgrade_path.HERE / "upgrade_cases")
+        case = next(c for c in cases if c.name == "restore-backup")()
+        rowan = mock.MagicMock()
+        rowan.deploy.return_value = "app"
+        rowan.result.side_effect = ["before the backup", "after the backup"]
+        w = mock.Mock()
+        w.members.return_value = [1]
+        names = {"person": lambda *a: rowan, "kv_wasm": lambda w: b"", "ops": mock.Mock(side_effect=answers)}
+        with mock.patch.dict(type(case).populate.__globals__, names), \
+                mock.patch.object(type(case), "_newest_backup", lambda *a: "newest"), \
+                mock.patch.object(upgrade_deep.time, "sleep"):
+            return case.populate(w), names["ops"].call_count
+
+    held = {"written": 1, "backedUp": ["system", "app"]}
+
+    def test_a_snapshot_that_comes_late_is_asked_for_again(self):
+        late = {"written": 1, "backedUp": ["system", "app"], "behind": [{"subject": "app", "index": 3, "applied": 5}]}
+        none = {"written": 0, "backedUp": ["system"]}
+        seeded, asked = self.seed([none, late, self.held])
+        self.assertEqual((seeded["backup"], asked), ("newest", 3))
+
+    def test_a_backup_another_case_wrote_first_counts(self):
+        _, asked = self.seed([dict(self.held, written=0)])
+        self.assertEqual(asked, 1)
+
+
 if __name__ == "__main__":
     unittest.main()

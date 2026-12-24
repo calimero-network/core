@@ -1450,7 +1450,8 @@ async fn a_backup_seeds_another_group_that_replicas_then_join() {
         .await
         .unwrap();
     wait_for("the seed to lead", || seed.status().is_leader).await;
-    let rows = seed.replace_state(1, &snapshot_id, &backup).unwrap();
+    let whole = |_key: &[u8], value| Ok(Some(value));
+    let rows = (seed.replace_state(1, &snapshot_id, &backup, whole)).unwrap();
     assert!(rows >= 30, "{rows} rows");
     assert_eq!(seed.read_local(|m, _| m.get("k0")).as_deref(), Some("0"));
     let marker = seed
@@ -1483,7 +1484,7 @@ async fn a_backup_seeds_another_group_that_replicas_then_join() {
     .await
     .unwrap();
     // A replace now would leave the others on the state before.
-    assert!(seed.replace_state(1, &snapshot_id, &backup).is_err());
+    assert!(seed.replace_state(1, &snapshot_id, &backup, whole).is_err());
     let after = seed
         .propose(
             |_m, _applied| Proposal::Append(b"after=1".to_vec()),
