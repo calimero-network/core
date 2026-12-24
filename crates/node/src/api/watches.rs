@@ -62,6 +62,7 @@ fn principal_of(holder: &Holder) -> Principal {
         issuer_release: holder.issuer_release.clone(),
         consent_page: false,
         sys_index: None,
+        joint_member: None,
     }
 }
 

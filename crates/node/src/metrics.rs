@@ -494,7 +494,7 @@ pub fn group(route: &str) -> &'static str {
         {
             "sign_in"
         }
-        _ if route.starts_with("/auth") => "account",
+        _ if route.starts_with("/auth") || route.starts_with("/joint-accounts") => "account",
         _ if in_app("/events") || in_app("/presence") => "streams",
         _ if route.starts_with("/apps") => "apps",
         _ if route.starts_with("/orgs") || route.starts_with("/invites") => "orgs",

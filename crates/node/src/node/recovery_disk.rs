@@ -181,7 +181,13 @@ impl Node {
         let Some(dir) = self.config.recovery_dir.clone() else {
             return Ok(pass);
         };
-        let keys = self.sys(|s| s.recovery.backup_keys.clone());
+        let mut keys = self.sys(|s| s.recovery.backup_keys.clone());
+        // An organization a joint account owns has the key its earlier owner set at most: a
+        // backup would open to that one person every file its members hold together.
+        keys.retain(|_, k| match &k.holder {
+            BackupHolder::Org(org) => !self.sys_with_org(org, |s, o| s.joint_owns(o)),
+            _ => true,
+        });
         if keys.is_empty() {
             pass.without_key = self.apps.read().map(|a| a.len()).unwrap_or_default();
             return Ok(pass);

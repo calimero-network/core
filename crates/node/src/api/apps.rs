@@ -1822,8 +1822,12 @@ pub(crate) fn hidden_from(
 /// Delete an organization, its teams, invites and apps: the owner's, with a
 /// passkey assertion over this exact deletion (a 412 asks for it).
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct TransferBody {
     to: String,
+    /// Transfer as this joint account, of which the caller is a member.
+    #[serde(default)]
+    joint_account: Option<String>,
     #[serde(default)]
     confirm: Option<ConfirmBody>,
 }
@@ -1840,6 +1844,7 @@ async fn app_transfer(
 ) -> ApiResult {
     let app_id = node.canonical_app_id(&app_id);
     let p = holder(&node, &headers).await?;
+    let p = joint::as_joint(&node, p, body.joint_account.as_deref())?;
     let actor = p.account()?;
     // As of a round of its organization's tenant group, the record read after it.
     let app = node.app_caught_up(&app_id).await?;

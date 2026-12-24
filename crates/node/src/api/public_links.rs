@@ -100,6 +100,7 @@ pub(super) async fn visitor(node: &Node, rest: &str) -> Result<Principal, ApiErr
         issuer_release: None,
         consent_page: false,
         sys_index,
+        joint_member: None,
     })
 }
 

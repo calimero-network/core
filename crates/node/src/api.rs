@@ -108,6 +108,7 @@ mod golden;
 mod internal;
 pub(crate) mod job_receipt;
 mod jobs;
+mod joint;
 mod limits;
 #[cfg(test)]
 mod openapi;
@@ -175,9 +176,10 @@ use {
         ClusterOwnerBody, DeployerBody, DeploymentBody, DeploymentGateBody, DeploymentSecretBody,
         DeploymentSignUpBody, DeploymentTransferBody, OfferBody,
     },
+    joint::{JointAccountBody, JointWithdrawBody},
     ops::{
-        BackupQuery, NodeBody, OperatorSecretBody, OperatorSecretChange, PoolsBody, PricesBody,
-        ReplicaBody,
+        BackupQuery, JointSettingBody, NodeBody, OperatorSecretBody, OperatorSecretChange,
+        PoolsBody, PricesBody, ReplicaBody,
     },
     orgs::{
         AllAppsBody, MemberBody, MembersQuery, OrgBody, OrgSettingsBody, RenameOrgBody,
@@ -208,6 +210,7 @@ pub(crate) const AREA_SOURCES: &[(&str, &str)] = &[
     ("calls", include_str!("api/calls.rs")),
     ("deployments", include_str!("api/deployments.rs")),
     ("internal", include_str!("api/internal.rs")),
+    ("joint", include_str!("api/joint.rs")),
     ("ops", include_str!("api/ops.rs")),
     ("orgs", include_str!("api/orgs.rs")),
     ("packages", include_str!("api/packages.rs")),
@@ -848,6 +851,9 @@ pub struct Principal {
     /// (`CallRequest::sys_index`), wait to apply it instead of running a
     /// round of their own (`Node::sys_fresh_from`, which gives the argument).
     pub sys_index: Option<u64>,
+    /// The member asking, when `caller` is a joint account ([`joint::as_joint`]): a consent of
+    /// this principal is its members' approvals.
+    pub(crate) joint_member: Option<String>,
 }
 
 impl Principal {
@@ -1288,6 +1294,7 @@ async fn credential_once(node: &Node, headers: &HeaderMap) -> Result<Option<Prin
         issuer_release,
         consent_page: false,
         sys_index,
+        joint_member: None,
     }))
 }
 
@@ -1389,6 +1396,7 @@ async fn api_key(node: &Node, token: &str) -> Result<Principal, ApiError> {
         issuer_release: None,
         consent_page: false,
         sys_index,
+        joint_member: None,
     })
 }
 
@@ -2238,6 +2246,7 @@ async fn gate_once(
         issuer_release: None,
         consent_page: false,
         sys_index,
+        joint_member: None,
     }))
 }
 
@@ -2259,6 +2268,17 @@ pub(crate) async fn consent(
     args: &Value,
     confirm: Option<ConfirmBody>,
 ) -> Result<Value, ApiError> {
+    if let Some(member) = &p.joint_member {
+        // Boxed: an upgrade awaits this deep in its own future, which every caller's stack holds.
+        return Box::pin(joint::approvals(
+            node,
+            p,
+            member,
+            (app_id, method, args),
+            confirm,
+        ))
+        .await;
+    }
     Ok(step_up(node, p, app_id, method, args, None, confirm, true)
         .await?
         .consent)
@@ -3451,6 +3471,7 @@ pub fn router(node: Arc<Node>) -> Router {
         .merge(public_links::routes())
         .merge(recovery::routes())
         .merge(backup_keys::routes())
+        .merge(joint::routes())
         .merge(packages::routes())
         .merge(apps::routes())
         .merge(calls::routes())

@@ -440,7 +440,9 @@ first approval lapses after a week (`MAX_APPROVAL_AGE_SECS`, judged at the
 upgrade's own time), once its approver is no longer an owner or admin, and once
 every app it covers runs its target. A green update needs one approval whatever
 the policy (`409 ONE_APPROVAL` for a first approval of it), and so does every
-update without the policy. The operator's upgrades (where it holds app upgrades)
+update without the policy. An upgrade by a
+[joint account](/protocol/identities/#joint-accounts) needs no first approval:
+it already carries those of at least two members. The operator's upgrades (where it holds app upgrades)
 are not judged by policies. A raw bundle carries no class, so under a second
 approver it never applies. An update the log cannot classify (the release the app
 runs uninstalled while another ships its WASM) is approved first like any red
@@ -873,6 +875,7 @@ the cluster's system log; the other nodes go on.
 | `changeWaits` | removing a passkey and replacing or removing the recovery code wait 24 hours (`CancelAccountChange`, `FinishAccountChange`; below it those are refused and the changes apply at once); with it a newly added passkey cancels nothing and an older one outranks it, and each account keeps a feed of changes to its security | 1.0.2 |
 | `deploymentQuotaPayer` | the file, run and fuel quotas of a deployment's instances count against the deployment's owner, not the customer's organization, as one pool per developer, each customer capped at its own limit inside it; a developer's pool is the sum of its customers' limits, unless the operator overrides it (an apply rule; nothing refused) | 1.0.2 |
 | `deploymentSignUp` | sign-up through a deployment: the cluster's `deployments` sign-up policy (`SetSignUp`), a deployment's sign-up setting (`SetDeploymentSignUp`) and the deployment a new account came through (`CreateAccount`'s `account.deployment`), judged where it applies against the deployment's policy, allowance and total; each is refused below it | 1.0.2 |
+| `jointAccounts` | joint accounts: `CreateJointAccount`, `AcceptJointAccount`, `ApproveJointAction` and `WithdrawJointApproval`, and the approvals such an account acts with (`types::JointConsent`); below it the commands are refused, so no such account exists ([Joint accounts](/protocol/identities/#joint-accounts)) |
 
 Until every registered node runs a release that brings `callEgressRows`, calls that open a file for a
 non-member or a page session answer `409 FEATURE_NOT_ACTIVE`. The system leader raises the logged

@@ -390,15 +390,17 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             role,
             actor,
             consent,
-            ..
-        } => org_consent(
-            proofs,
-            actor,
-            consent,
-            org,
-            "__set_org_role",
-            &json!({ "account": account, "role": role }),
-        ),
+            member,
+        } => {
+            // Its own tenant may not hold the account yet: `member` says what it is, and the
+            // consent must say the same.
+            let joint = match proofs.s.accounts.records.get(account) {
+                Some(held) => held.joint.is_some(),
+                None => member.as_ref().is_some_and(|m| m.joint.is_some()),
+            };
+            let stated = joint::role_args(account, *role, joint);
+            org_consent(proofs, actor, consent, org, "__set_org_role", &stated)
+        }
         SystemCmd::RemoveOrgMember {
             org,
             account,
@@ -908,11 +910,7 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             // itself is authorized by the actor's consent
             // (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
             if let Some(member) = member.filter(|m| m.account_id == account) {
-                let _kept = state
-                    .accounts
-                    .records
-                    .entry(account.clone())
-                    .or_insert_with(|| member.tenant_view());
+                state.hold_account(member.tenant_view());
             }
             set_org_role(state, &org, account, role, &actor)
         }
@@ -1002,11 +1000,7 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             // (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
             if let Some(redeemer) = redeemer {
                 if redeemer.account_id == account {
-                    let _kept = state
-                        .accounts
-                        .records
-                        .entry(account.clone())
-                        .or_insert_with(|| redeemer.tenant_view());
+                    state.hold_account(redeemer.tenant_view());
                 }
             }
             check_known_account(state, &account)?;
@@ -1154,11 +1148,7 @@ fn seed_tenant(
 ) -> Result<Value, Rejection> {
     let _kept = state.orgs.records.entry(org.org_id.clone()).or_insert(org);
     for account in members {
-        let _kept = state
-            .accounts
-            .records
-            .entry(account.account_id.clone())
-            .or_insert_with(|| account.tenant_view());
+        state.hold_account(account.tenant_view());
     }
     Ok(Value::Null)
 }
@@ -1500,7 +1490,7 @@ fn set_org_role(
     actor: &str,
 ) -> Result<Value, Rejection> {
     let known = state.accounts.records.contains_key(&account);
-    let organization = state.orgs.records.get_mut(org).ok_or(NO_SUCH_ORG)?;
+    let organization = state.orgs.records.get(org).ok_or(NO_SUCH_ORG)?;
     let actor_role = organization.role(actor).ok_or(NOT_A_MEMBER)?;
     let current = organization.role(&account);
     if actor_role < OrgRole::Admin {
@@ -1512,14 +1502,23 @@ fn set_org_role(
     if !known {
         return Err(UNKNOWN_ACCOUNT);
     }
+    joint::check_org_role(state, organization, (&account, role), actor)?;
+    // An admin would upgrade alone what a joint owner upgrades together.
+    let before = if state.is_joint(&account) {
+        OrgRole::Member
+    } else {
+        OrgRole::Admin
+    };
+    let organization = state.orgs.records.get_mut(org).ok_or(NO_SUCH_ORG)?;
     if role == OrgRole::Owner {
         for member_role in organization.members.values_mut() {
             if *member_role == OrgRole::Owner {
-                *member_role = OrgRole::Admin;
+                *member_role = before;
             }
         }
     }
     let _prev = organization.members.insert(account, role);
+    super::recovery::forget_joint_backup_key(state, org);
     Ok(Value::Null)
 }
 

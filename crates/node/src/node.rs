@@ -8022,7 +8022,8 @@ pub(crate) const fn keeps_shards_in_step(cmd: &SystemCmd) -> bool {
 /// is judged: every account it names, but the one it carries whole (a
 /// redemption's redeemer, a new member's account), which the tenant registers
 /// from the entry, so a sign-up through an organization invite costs no sync
-/// write.
+/// write. A joint account is synced all the same: the tenant keeps the copy it has,
+/// which may be from before a member accepted.
 fn tenant_accounts(cmd: &SystemCmd, root: &SystemState) -> std::collections::BTreeSet<String> {
     let mut named = crate::system::tenant_sync::named_accounts(cmd, root);
     match cmd {
@@ -8035,7 +8036,7 @@ fn tenant_accounts(cmd: &SystemCmd, root: &SystemState) -> std::collections::BTr
             account,
             member: Some(_),
             ..
-        } => {
+        } if !root.is_joint(account) => {
             let _carried = named.remove(account);
         }
         _ => {}
