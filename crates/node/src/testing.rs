@@ -206,6 +206,25 @@ pub fn relay_timeout(public_url: &str, timeout: Duration) {
     }
 }
 
+/// Nodes that wait a test's time for a node to leave the system group instead of
+/// [`crate::node::SYSTEM_WRITE_TIMEOUT`], by public URL.
+static LEAVE_WAITS: Mutex<Vec<(String, Duration)>> = Mutex::new(Vec::new());
+
+/// Make the node at `public_url` answer a removal whose change does not commit after `wait`.
+pub fn leave_wait(public_url: &str, wait: Duration) {
+    if let Ok(mut w) = LEAVE_WAITS.lock() {
+        w.retain(|(u, _)| u != public_url);
+        w.push((public_url.to_owned(), wait));
+    }
+}
+
+/// The wait [`leave_wait`] set for the node at `public_url`.
+pub(crate) fn leave_wait_override(public_url: &str) -> Option<Duration> {
+    let waits = LEAVE_WAITS.lock().ok()?;
+    let set = waits.iter().find(|(u, _)| u == public_url);
+    set.map(|(_, w)| *w)
+}
+
 /// The timeout [`relay_timeout`] set for the node at `public_url`.
 pub(crate) fn relay_timeout_override(public_url: &str) -> Option<Duration> {
     RELAY_TIMEOUTS

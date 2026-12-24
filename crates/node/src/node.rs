@@ -4544,7 +4544,7 @@ impl Node {
             let others = st.learners.iter().copied().filter(|l| *l != id);
             others.filter(|l| s.replica_node(l).is_some()).collect()
         });
-        let caught_up_by = system_write_deadline();
+        let caught_up_by = self.leave_deadline();
         // Through the log as it is now, not by its lag alone.
         let through = self.system.metrics().last_log_index;
         let mut behind = Vec::new();
@@ -4592,6 +4592,15 @@ impl Node {
         }
     }
 
+    /// Until when a node's leaving of the system group is waited for, each of its steps.
+    pub(crate) fn leave_deadline(&self) -> calimero_log::Deadline {
+        #[cfg(feature = "testing")]
+        if let Some(wait) = crate::testing::leave_wait_override(&self.config.public_url) {
+            return tokio::time::Instant::now() + wait;
+        }
+        system_write_deadline()
+    }
+
     /// Take `id` out of the system group, leaving `voters` ([`Node::system_voters_without`]).
     /// A voter change keeps every learner, so a learner is removed as one.
     pub(crate) async fn leave_system_group(
@@ -4602,7 +4611,7 @@ impl Node {
         self.can_go_on_with(&voters).await?;
         // Bounded: a joint change needs a majority of the old voters and of the new, so it is
         // waited for until the deadline.
-        let deadline = system_write_deadline();
+        let deadline = self.leave_deadline();
         let left = if self.system.status().learners.contains(&id) {
             self.system.remove_learners([id].into(), deadline).await
         } else {

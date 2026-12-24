@@ -554,7 +554,7 @@ async fn ops_remove_node(
     }
     // Done once the change is committed.
     node.system
-        .wait_left(id, crate::node::system_write_deadline())
+        .wait_left(id, node.leave_deadline())
         .await
         .map_err(|e| left_err(&node, id, crate::node::StillMember::NotChanged(e)))?;
     // Or since.

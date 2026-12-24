@@ -1318,9 +1318,11 @@ async fn a_removal_waits_for_the_learner_that_takes_the_vote() {
     testing::silence_raft(&learner_url, SYSTEM_GROUP, true);
     c.stop(gone as usize - 1).await;
     let leader = system_leader(&c).await as u64 + 1;
+    let lead = at(&c, leader);
+    let lead_url = &c.urls[leader as usize - 1];
+    testing::leave_wait(lead_url, Duration::from_secs(2));
     let refused = remove(&c, leader, gone).await.unwrap_err();
     assert!(refused.contains("have not caught up: 4"), "{refused}");
-    let lead = at(&c, leader);
     assert!(
         lead.sys(|s| s.fleet.nodes.contains_key(&gone)),
         "not struck"
@@ -1331,6 +1333,7 @@ async fn a_removal_waits_for_the_learner_that_takes_the_vote() {
     let refused = remove(&c, leader, gone).await.unwrap_err();
     assert!(refused.contains("have not caught up: 4"), "{refused}");
     assert!(is_member(&lead, gone));
+    testing::leave_wait(lead_url, calimero_node::node::SYSTEM_WRITE_TIMEOUT);
     hold_removals(&c, false);
     drop(lead);
     testing::silence_raft(&learner_url, SYSTEM_GROUP, false);
@@ -1418,10 +1421,14 @@ async fn a_half_done_removal_that_waits_does_not_hold_up_another() {
 /// A follower's removal is done once the change that takes it out is committed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_followers_removal_that_is_not_committed_is_not_done() {
-    // Below it the second ask writes nothing, so only the look at the members can refuse it.
-    for version in [None, Some(BEFORE_REPEATED_REMOVALS)] {
-        removal_waits_for_its_commit(version).await;
-    }
+    removal_waits_for_its_commit(None).await;
+}
+
+/// The same below the version that repeats removals: the second ask writes nothing, so only the
+/// look at the members can refuse it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_followers_removal_that_is_not_committed_is_not_done_before_repeated_removals() {
+    removal_waits_for_its_commit(Some(BEFORE_REPEATED_REMOVALS)).await;
 }
 
 async fn removal_waits_for_its_commit(version: Option<&str>) {
@@ -1435,11 +1442,15 @@ async fn removal_waits_for_its_commit(version: Option<&str>) {
     for url in &c.urls {
         testing::hold_settling(url, SYSTEM_GROUP, true);
     }
+    let lead = at(&c, leader);
+    let lead_url = &lead.config.public_url;
+    testing::leave_wait(lead_url, Duration::from_secs(2));
     for _ in 0..2 {
         let refused = remove(&c, leader, gone).await.unwrap_err();
         assert!(refused.contains("did not commit"), "{refused}");
     }
     assert!(!is_member(&at(&c, leader), gone), "it is written");
+    testing::leave_wait(lead_url, calimero_node::node::SYSTEM_WRITE_TIMEOUT);
     for url in &c.urls {
         testing::hold_settling(url, SYSTEM_GROUP, false);
     }
