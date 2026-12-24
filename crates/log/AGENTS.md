@@ -95,8 +95,8 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   sync, as a power loss does (the simulator's crashes);
   `testing::fail_applies(dir, group, n)` makes the next `n` applied batches of a
   group fail to commit, as a disk answering EIO would;
-  `testing::fail_syncs(dir)` / `heal_syncs` make every sync of the log fail, an append's or a
-  restart's;
+  `testing::fail_syncs(dir)` / `heal_syncs` make the syncs of the log an append or a restart
+  asks for fail, not a write synced as it is made, such as a vote;
   `Engine::lose_unsynced_writes(group)` drops a group's commit index and applied
   batches from then on, as a crash before they reach the disk would;
   `testing::hold_apply(dir, group)` / `release_apply` hold every apply of a group

@@ -646,18 +646,18 @@ impl<M: Machine> Group<M> {
         })
     }
 
-    /// Start the group's Raft core again, on what the disk holds: the stopped
-    /// core's applied state was read again from the disk when it stopped
-    /// ([`machine::reload`]), and the new core takes the log from there.
     /// Tests only (feature `testing`): stop this group's Raft core and start a new one, as
     /// [`supervise`] does after a fault. `true` once the new core runs.
     #[cfg(feature = "testing")]
     pub async fn restart_for_test(&self) -> bool {
         let _stopped = self.raft().shutdown().await;
-        self.restart().await.is_ok()
+        matches!(self.restart().await, Ok(true))
     }
 
-    async fn restart(&self) -> eyre::Result<()> {
+    /// Start the group's Raft core again, on what the disk holds: the applied state is read from
+    /// it again ([`machine::reload`]), and the new core takes the log from there. `false` if the
+    /// group closed meanwhile, so no core runs.
+    async fn restart(&self) -> eyre::Result<bool> {
         let _n = self.reopen.restarts.fetch_add(1, Ordering::AcqRel);
         let old = self.raft();
         let _stopped = old.shutdown().await;
@@ -686,7 +686,7 @@ impl<M: Machine> Group<M> {
         // Closed meanwhile, the group may run again on this log: a core opened now would apply
         // that one's entries to this state.
         if self.reopen.closed.load(Ordering::Acquire) {
-            return Ok(());
+            return Ok(false);
         }
         let sm = machine::StateMachine::reopened(
             self.id,
@@ -718,7 +718,7 @@ impl<M: Machine> Group<M> {
         };
         if let Some(raft) = unused {
             let _stopped = raft.shutdown().await;
-            return Ok(());
+            return Ok(false);
         }
         // A new core holds no lease.
         *self
@@ -727,7 +727,7 @@ impl<M: Machine> Group<M> {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         // A new core is a new leadership: catch up again before proposing.
         self.caught_up.store(0, Ordering::Release);
-        Ok(())
+        Ok(true)
     }
 
     /// The group's durable state on this node.
@@ -2156,9 +2156,16 @@ async fn supervise<M: Machine>(group: Weak<Group<M>>) {
         }
         started = tokio::time::Instant::now();
         match g.restart().await {
-            Ok(()) => {
+            Ok(true) => {
                 tracing::warn!(group = g.id, "the group's Raft core restarted");
                 g.state.flags.recount.notify_one();
+            }
+            Ok(false) => {
+                tracing::info!(
+                    group = g.id,
+                    "the group closed while its Raft core restarted: none runs"
+                );
+                return;
             }
             Err(e) => tracing::error!(group = g.id, error = %e,
                 "the group's Raft core could not restart; it tries again"),

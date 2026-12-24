@@ -129,8 +129,9 @@ pub fn release_build(dir: &Path, group: GroupId) {
     }
 }
 
-/// Make every sync of the write-ahead log of the node at `dir` fail, an append's or a restart's,
-/// as a disk answering EIO would, until [`heal_syncs`]: what was written stays readable.
+/// Make the syncs of the write-ahead log that an append or a restart asks for fail on the node at
+/// `dir`, as a disk answering EIO would, until [`heal_syncs`]: what was written stays readable. A
+/// write synced as it is made, such as a vote, still succeeds.
 pub fn fail_syncs(dir: &Path) {
     if let Ok(mut f) = crate::store::FAILING_SYNCS.lock() {
         f.push(dir.to_owned());

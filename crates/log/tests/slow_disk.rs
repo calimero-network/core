@@ -1100,6 +1100,10 @@ async fn a_group_removed_while_its_core_restarts_leaves_the_log_to_the_next() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     assert!(old.stopped().is_some());
+    assert!(
+        !old.restart_for_test().await,
+        "a removed group says its core runs"
+    );
     let after = used.load(Ordering::Relaxed);
     assert_eq!(after, before, "the removed group used the new one's state");
     let next = write(Arc::clone(&new)).await;

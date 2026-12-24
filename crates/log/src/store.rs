@@ -486,7 +486,7 @@ pub(crate) static SYNCS_WAITING: std::sync::Mutex<Vec<(PathBuf, GroupId, u64)>> 
 #[cfg(feature = "testing")]
 pub(crate) static WRITES_QUEUED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
-/// The stores whose write-ahead log cannot be synced, by directory (feature `testing`; see
+/// The stores whose [`Db::sync`] fails, by directory (feature `testing`; see
 /// [`crate::testing::fail_syncs`]).
 #[cfg(feature = "testing")]
 pub(crate) static FAILING_SYNCS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
