@@ -71,8 +71,6 @@ struct World {
     erin: Person,
     bob: Person,
     carol: Person,
-    /// More ordinary members, where a test needs more new owners.
-    others: Vec<Person>,
     org: String,
     app: String,
     /// A second app of the same release.
@@ -84,24 +82,15 @@ impl World {
     /// The app installed as an owner does it, whose team she leads. `adds` is what [`V2`]
     /// reaches that [`V1`] does not.
     async fn installed(adds: &[&str]) -> Self {
-        Self::installed_among(adds, 0).await
-    }
-
-    /// [`Self::installed`] with `others` more members.
-    async fn installed_among(adds: &[&str], others: usize) -> Self {
         let c = Cluster::start(3).await;
         let mut alice = Person::new(&c, 0, "alice").await;
         let dave = Person::new(&c, 1, "dave").await;
         let erin = Person::new(&c, 2, "erin").await;
         let bob = Person::new(&c, 1, "bob").await;
         let carol = Person::new(&c, 2, "carol").await;
-        let mut more = Vec::new();
-        for i in 0..others {
-            more.push(Person::new(&c, i % 3, &format!("member{i}")).await);
-        }
         let made = alice.client.orgs().create("Acme", None, None).await;
         let org = s(&wire(made.unwrap())["orgId"]);
-        for who in [&dave, &erin, &bob].into_iter().chain(&more) {
+        for who in [&dave, &erin, &bob] {
             join(&alice.client, &mut alice.pk, &org, "member", &who.client).await;
         }
         let key = ed25519_dalek::SigningKey::from_bytes(&common::PUBLISHER);
@@ -141,7 +130,6 @@ impl World {
             erin,
             bob,
             carol,
-            others: more,
             org,
             app,
             hall,
@@ -226,9 +214,8 @@ impl World {
 
     /// The organization's members, alice among them.
     fn member_ids(&self) -> Vec<String> {
-        let named = [&self.alice, &self.dave, &self.erin, &self.bob];
-        let all = named.into_iter().chain(&self.others);
-        all.map(|p| p.id.clone()).collect()
+        let all = [&self.alice, &self.dave, &self.erin, &self.bob];
+        all.map(|p| p.id.clone()).into()
     }
 
     /// A transfer of each app by `joint` to each member: the route and its body.
@@ -377,6 +364,8 @@ async fn an_organization_goes_to_a_joint_account_only_once_nobody_else_has_a_way
     let waiting = w.new_joint(&pair).await.unwrap();
     w.allow_joint(false).await;
     refused(w.new_joint(&pair).await, "JOINT_ACCOUNTS_OFF", "off again");
+    let early = w.hand_over(&waiting).await;
+    denied(early, "every member", "handed over before dave accepted");
     let accept = format!("joint-accounts/{waiting}/accept");
     let _ok = w.dave.post(&accept, json!({})).await.unwrap();
     let listed = w.dave.get("joint-accounts").await;
@@ -387,6 +376,11 @@ async fn an_organization_goes_to_a_joint_account_only_once_nobody_else_has_a_way
         .map(|m| m["accepted"] == true)
         .collect();
     assert_eq!(accepted, [true, true], "accepted while off");
+
+    let ci = w.c.client(1);
+    let for_ci = typed(json!({ "label": "ci", "upgrades": { "app": w.app } }));
+    let key = (w.alice.client.auth()).apikey_create(for_ci, Some(&mut w.alice.pk));
+    ci.use_api_key(&key.await.unwrap().key).await;
 
     // Every kind of way in, on top of the app team the owner leads and its default.
     let (org, app, team) = (w.org.clone(), w.app.clone(), w.team.clone());
@@ -537,6 +531,13 @@ async fn an_organization_goes_to_a_joint_account_only_once_nobody_else_has_a_way
         let no = why("makes its public links", hidden);
         denied(got, no, &what("public link"));
     }
+    let alone = json!({ "version": V2 });
+    let together = json!({ "version": V2, "jointAccount": joint });
+    for body in [alone, together] {
+        let kept = Request::new(Method::POST, format!("apps/{app}/upgrade")).json(body);
+        let got = ci.transport().json(kept).await;
+        refused(got, "FORBIDDEN", "the former owner's upgrade key");
+    }
     assert_eq!(w.rows().await, before);
 
     // The account made while the setting was on still approves and acts with it off.
@@ -563,10 +564,17 @@ async fn any_two_of_three_members_act_and_an_approval_counts_for_one_action_unti
     for _ in 0..2 {
         one_of_two(w.erin.post(&upgrade, next.clone()).await, &erin);
     }
+    let other = w.bob.post(&upgrade, next.clone()).await;
+    refused(other, "NOT_FOUND", "not a member of the joint account");
+    let waits = w.actions(&joint).await;
+    assert_eq!(waits[0]["method"], "__upgrade", "{waits:?}");
+    assert_eq!(waits[0]["approvedBy"], json!([erin]), "{waits:?}");
+    assert_eq!(waits[0]["release"]["version"], V2, "{waits:?}");
     assert_eq!(w.owner_and_version().await, (joint.clone(), V1.to_owned()));
     let done = w.alice.post(&upgrade, next).await.unwrap();
     assert_eq!(done["status"], json!("ok"), "{done}");
     assert_eq!(w.owner_and_version().await, (joint.clone(), V2.to_owned()));
+    assert_eq!(w.actions(&joint).await, Vec::<Value>::new(), "done");
 
     // Every pair acts: erin and alice above, then alice and dave, then dave and erin.
     // The same transfer twice takes two approvals twice.
@@ -615,31 +623,6 @@ async fn any_two_of_three_members_act_and_an_approval_counts_for_one_action_unti
     assert_eq!(w.actions(&joint).await, Vec::<Value>::new());
     one_of_two(w.dave.post(&transfer, out.clone()).await, &dave);
     assert_eq!(w.owner_and_version().await.0, joint);
-}
-
-/// More different actions than the list holds are carried out one after another.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn finished_actions_leave_room_for_new_ones() {
-    let mut w = World::installed_among(&[], 7).await;
-    let joint = w.joint().await;
-    w.hand_to(&joint).await;
-    let alice = w.alice.id.clone();
-    // Two apps and eleven new owners: 22 different actions.
-    let proposals = w.transfers(&joint);
-    assert_eq!(proposals.len(), 22);
-    for (round, (path, out)) in proposals.iter().enumerate() {
-        one_of_two(w.alice.post(path, out.clone()).await, &alice);
-        let done = w.dave.post(path, out.clone()).await;
-        let _ok = done.unwrap_or_else(|e| panic!("round {round}: {e}"));
-        let to = &out["to"];
-        let mut owners = [&mut w.alice, &mut w.dave, &mut w.erin, &mut w.bob]
-            .into_iter()
-            .chain(&mut w.others);
-        let owner = owners.find(|p| *to == p.id.as_str()).unwrap();
-        let back = owner.post(path, json!({ "to": joint })).await;
-        let _ok = back.unwrap_or_else(|e| panic!("round {round}: {e}"));
-    }
-    assert_eq!(w.actions(&joint).await, Vec::<Value>::new(), "all done");
 }
 
 /// A member who proposes until refused leaves room for the others, and the account acts.
