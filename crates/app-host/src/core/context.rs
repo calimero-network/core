@@ -11,7 +11,9 @@ use rand::Rng;
 use super::HostCore;
 use crate::read_set::{ReadSet, SystemRead};
 use crate::time;
-use crate::types::{Caller, Directory, HostDenied, InvalidInvocation, InvocationKind, OrgRole};
+use crate::types::{
+    Caller, Directory, HostDenied, InboundRequest, InvalidInvocation, InvocationKind, OrgRole,
+};
 
 /// Bytes of app log one run keeps; later lines are dropped after one marker line.
 pub const MAX_LOG_BYTES: usize = 64 * 1024;
@@ -57,6 +59,46 @@ impl HostCore {
             return Err(InvalidInvocation::ViaOutsideXcall);
         }
         self.via = Some(via);
+        Ok(self)
+    }
+
+    /// The request the inbound route took (`context.inbound`), when the node runs a route's
+    /// handler or its secret method; none otherwise.
+    #[must_use]
+    pub fn inbound(&self) -> Option<&InboundRequest> {
+        self.note(ReadSet::caller);
+        let request = self.inbound.as_deref()?;
+        // The body and headers cross into the guest on every call.
+        let bytes = request
+            .headers
+            .iter()
+            .fold(request.body.len(), |n, (k, v)| {
+                n.saturating_add(k.len()).saturating_add(v.len())
+            });
+        self.burn(crate::fuel::per_byte(bytes));
+        Some(request)
+    }
+
+    /// Hands the run the request an inbound route took. Only a call or a view whose caller is
+    /// `Public` carries one (the node runs a route's handler as the public caller): anything
+    /// else is the node's mistake, refused here.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidInvocation::InboundOutsideRoute`].
+    pub fn with_inbound(
+        mut self,
+        inbound: Option<std::sync::Arc<InboundRequest>>,
+    ) -> Result<Self, InvalidInvocation> {
+        let Some(inbound) = inbound else {
+            self.inbound = None;
+            return Ok(self);
+        };
+        let run = matches!(self.inv.kind, InvocationKind::Call | InvocationKind::View);
+        if !run || self.inv.caller != Caller::Public {
+            return Err(InvalidInvocation::InboundOutsideRoute);
+        }
+        self.inbound = Some(inbound);
         Ok(self)
     }
 

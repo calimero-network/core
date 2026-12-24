@@ -510,6 +510,15 @@ fn say(r: &Reason) -> String {
             "{} is pinned to {package} and its publisher from now on: only their newer releases follow",
             who(member.as_ref())
         ),
+        Reason::InboundOpened {
+            member,
+            package,
+            routes,
+        } => format!(
+            "{} takes more from the internet on {package}'s inbound routes (new, now writing, another method, or no longer checked): {}",
+            who(member.as_ref()),
+            list(routes)
+        ),
         Reason::MovesLineage {
             member,
             from_package,

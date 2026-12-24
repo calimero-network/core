@@ -624,6 +624,7 @@ fn mpk_build(
         services: None,
         files,
         bytes,
+        inbound: Vec::new(),
         recipes: Vec::new(),
         signature: None,
     };

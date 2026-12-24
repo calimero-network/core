@@ -116,6 +116,15 @@ code, and app code beyond what its owner approved.
 - **Losing every mero-kms** — the recovery disk: backups sealed to a backup
   key only its holder has, signed and attested by the node that wrote them
   ([The recovery disk](/protocol/encryption/#the-recovery-disk)).
+- **Requests from the internet** — an app takes them only on the inbound routes
+  its signed release declares, which its installer saw and its managers can
+  switch off at once. They arrive on a backend host of their own (no page, no
+  session, every answer sandboxed), reach only the method the route names, as
+  `Caller::Inbound` and never an account, and are bounded and checked before
+  any app code runs: size, rate and in-flight caps per node, instance and
+  route, and a signature checked with a secret only the node's check can read
+  from the app. Nothing of a request but its route, status, size and time is
+  logged ([Inbound routes](/protocol/inbound/)).
 - **Proving all this to a user** — `verify_app_cluster`: every replica's quote,
   receipt keys, and the governance they all attest; receipts on every answer.
 

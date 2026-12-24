@@ -91,6 +91,11 @@ pub enum Feature {
     /// events sit in the app's event ring instead of a copy of them, and a replay reads them
     /// back from the ring. An older node would keep the copy, so the replicas' rows differ.
     RingReplayEvents,
+    /// Inbound routes: a call entry whose caller is `Caller::Inbound`, `SetInboundRoute`, and
+    /// an `UpgradeApp` or `ApproveUpgrade` carrying `Reason::InboundOpened`. Until it is
+    /// active a node answers every inbound request `503`
+    /// ([Inbound routes](https://calimero-network.github.io/core/protocol/inbound/)).
+    InboundRoutes,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -115,6 +120,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::DeploymentSignUp,
     Feature::UnitJoin,
     Feature::RingReplayEvents,
+    Feature::InboundRoutes,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -145,6 +151,7 @@ impl Feature {
             Self::DeploymentSignUp => "deploymentSignUp",
             Self::UnitJoin => "unitJoin",
             Self::RingReplayEvents => "ringReplayEvents",
+            Self::InboundRoutes => "inboundRoutes",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -174,6 +181,7 @@ impl Feature {
             Self::UnitJoin => "1.0.2",
             // Above 1.0.2, which rc.47 already advertises.
             Self::RingReplayEvents => "1.0.3",
+            Self::InboundRoutes => "1.0.3",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
@@ -417,8 +425,27 @@ impl SystemCmd {
                     .iter()
                     .any(|r| matches!(r, calimero_bundle::update::Reason::MovesLineage { .. })) =>
             {
-                vec![Feature::LineageMove]
+                let opens = class
+                    .reasons
+                    .iter()
+                    .any(|r| matches!(r, calimero_bundle::update::Reason::InboundOpened { .. }));
+                let mut f = vec![Feature::LineageMove];
+                if opens {
+                    f.push(Feature::InboundRoutes);
+                }
+                f
             }
+            Self::UpgradeApp {
+                class: Some(class), ..
+            }
+            | Self::ApproveUpgrade { class, .. }
+                if class.reasons.iter().any(|r| {
+                    matches!(r, calimero_bundle::update::Reason::InboundOpened { .. })
+                }) =>
+            {
+                vec![Feature::InboundRoutes]
+            }
+            Self::SetInboundRoute { .. } => vec![Feature::InboundRoutes],
             Self::GrantOperatorSecret {
                 grantee: super::Grantee::Deployment(_),
                 ..
@@ -427,6 +454,13 @@ impl SystemCmd {
                 grantee: super::Grantee::Deployment(_),
                 ..
             } => vec![Feature::DeploymentGrants],
+            Self::InstallPackage { release, .. } if !release.inbound.is_empty() => {
+                let mut f = vec![Feature::InboundRoutes];
+                if release.uses.values().any(|u| u.methods.is_some()) {
+                    f.push(Feature::DeclaredXcalls);
+                }
+                f
+            }
             Self::InstallPackage { release, .. }
                 if release.uses.values().any(|u| u.methods.is_some()) =>
             {

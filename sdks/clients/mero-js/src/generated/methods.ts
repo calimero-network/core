@@ -159,6 +159,31 @@ export function createRoutes(api: RouteClient) {
       get: (args: operations['app_get']['parameters']['path'], options?: MethodOptions): Promise<operations['app_get']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"GET","path":"/apps/{app}","pathParams":["app"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['app_get']['responses'][200]['content']['application/json']>,
       /**
+       * An app's inbound deliveries on this node.
+       *
+       * `GET /apps/{app}/inbound/deliveries` (`inbound_deliveries`). **Who:** an account holder (a passkey session not bound to an app's frontend).
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      inboundDeliveries: (args: operations['inbound_deliveries']['parameters']['path'], options?: MethodOptions): Promise<operations['inbound_deliveries']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/apps/{app}/inbound/deliveries","pathParams":["app"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['inbound_deliveries']['responses'][200]['content']['application/json']>,
+      /**
+       * An app's inbound routes.
+       *
+       * `GET /apps/{app}/inbound` (`inbound_routes`). **Who:** an account holder (a passkey session not bound to an app's frontend).
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      inboundRoutes: (args: operations['inbound_routes']['parameters']['path'], options?: MethodOptions): Promise<operations['inbound_routes']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/apps/{app}/inbound","pathParams":["app"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['inbound_routes']['responses'][200]['content']['application/json']>,
+      /**
+       * Switch an app's inbound route off or on.
+       *
+       * `PUT /apps/{app}/inbound/{route}` (`inbound_switch`). **Who:** an account holder (a passkey session not bound to an app's frontend).
+       * Answers `412 CONFIRM_REQUIRED` first: give `confirm` (here or on the client); the passkey must verify the user `required`.
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      inboundSwitch: (args: operations['inbound_switch']['parameters']['path'] & operations['inbound_switch']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['inbound_switch']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"PUT","path":"/apps/{app}/inbound/{route}","pathParams":["app","route"],"query":[],"body":"fields","optionalBody":false,"reply":"json","stepUp":true,"userVerification":"required"}, args as unknown as Record<string, unknown>, options) as Promise<operations['inbound_switch']['responses'][200]['content']['application/json']>,
+      /**
        * Invite someone to an instance.
        *
        * `POST /apps/{app}/invites` (`app_invite_create`). **Who:** an account holder (a passkey session not bound to an app's frontend).

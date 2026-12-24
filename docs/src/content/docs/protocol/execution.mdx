@@ -164,7 +164,7 @@ the run may do. A host call the kind does not allow traps `HostDenied`.
 | Kind | Runs as | Logged | May |
 | --- | --- | --- | --- |
 | `init` | The app's owner | Yes | Read and write state, emit events, `xcall.send`, `unique-id`, create files, start and cancel compute runs |
-| `call` | The caller: an account, an API key, or `public` (not signed in; `context.visitor` names a visitor through a public link) | Yes | All `init` may, plus synchronous xcalls, `start-action` and outbound HTTP |
+| `call` | The caller: an account, an API key, or `public` (not signed in; `context.visitor` names a visitor through a public link, `context.inbound` the request an [inbound route](/protocol/inbound/) took) | Yes | All `init` may, plus synchronous xcalls, `start-action` and outbound HTTP |
 | `timer` | `system` | Yes | All a call may |
 | `xcall-deliver` | `app(source)`, or the person the sending app served, with their grant ([Cross-app calls](/protocol/xcall/)) | Yes | All `init` may, plus outbound HTTP; no synchronous xcall, so a chain of them is one hop |
 | `view` | The caller | No | Read state, `xcall.view`; any write, event or outbound request traps |

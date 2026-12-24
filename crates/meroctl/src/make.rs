@@ -1156,6 +1156,27 @@ pub fn pack(a: &PackArgs) -> eyre::Result<Value> {
             .map_err(|e| eyre!("[package.metadata.calimero.secrets]: {e}"))?;
         let _ = manifest.insert("secrets".into(), serde_json::to_value(&secrets)?);
     }
+    // `[[package.metadata.calimero.inbound]] route, handler, mode, methods, headers, verify,
+    // rate, maxBodyBytes`: the routes the internet may call, checked as a node checks them at
+    // install (`BundleManifest::check_inbound`); whether each handler is marked in the ABI is
+    // the node's check.
+    if let Some(routes) = meta.table.get("inbound") {
+        let routes: Vec<calimero_bundle::BundleInbound> = serde_json::to_value(routes)
+            .and_then(serde_json::from_value)
+            .wrap_err("[[package.metadata.calimero.inbound]]: each route takes route, handler, mode (call or view), methods, headers, verify (\"none\" or { scheme, secrets, .. }), and optionally rate and maxBodyBytes")?;
+        let probe = calimero_bundle::BundleManifest {
+            inbound: routes.clone(),
+            ..serde_json::from_value(json!({
+                "version": "1.0", "package": package, "appVersion": "0.0.0",
+                "minRuntimeVersion": "0.0.0",
+            }))?
+        };
+        probe.check_inbound().map_err(|e| eyre!("{e}"))?;
+        for r in &routes {
+            eprintln!("inbound route: {} ({})", r.route, r.describe());
+        }
+        let _ = manifest.insert("inbound".into(), serde_json::to_value(&routes)?);
+    }
     if let Some(uses) = uses_of(&meta, &package)? {
         let _ = manifest.insert("uses".into(), serde_json::to_value(&uses)?);
     }

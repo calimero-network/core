@@ -127,6 +127,15 @@ pub fn reason_words(r: &Reason) -> String {
             "{}Moves it off {from_package}, signed by {from_signer}, to {to_package}, signed by {to_signer}: from then on it stays on {to_package} and never moves back.",
             of(member)
         ),
+        Reason::InboundOpened {
+            member,
+            package,
+            routes,
+        } => format!(
+            "{}Lets the internet call {package} on more: {}.",
+            of(member),
+            routes.join(", ")
+        ),
         Reason::Unclassified {
             member,
             package,
@@ -426,6 +435,28 @@ pub struct InstallSubject {
 /// The install sheet: judged as `POST /apps` would judge the session (a frontend makes
 /// instances of its own installed package only), the release resolved without installing
 /// anything, and the unit it would make read from the signed manifests.
+/// What the install sheet says of a release's inbound routes: each one and who may call it
+/// ([Inbound routes](https://calimero-network.github.io/core/protocol/inbound/)); none for a
+/// release that declares none.
+fn inbound_words(routes: &[calimero_bundle::BundleInbound]) -> Option<String> {
+    if routes.is_empty() {
+        return None;
+    }
+    let each: Vec<String> = routes
+        .iter()
+        .map(|r| format!("{} ({})", r.route, r.describe()))
+        .collect();
+    Some(format!(
+        "It takes requests from the internet on {}: {}.",
+        if routes.len() == 1 {
+            "one route"
+        } else {
+            "these routes"
+        },
+        each.join("; ")
+    ))
+}
+
 pub(super) async fn install_request(
     node: &Node,
     p: &Principal,
@@ -644,6 +675,9 @@ pub(super) async fn install_request(
         where_words.clone()
     }));
     points.push(json!(update_words[0]));
+    if let Some(words) = inbound_words(&target.inbound) {
+        points.push(json!(words));
+    }
     if let Some(who) = &payer {
         points.push(json!(format!(
             "{who} pays for {app_name}; you have no Calimero bill for it."

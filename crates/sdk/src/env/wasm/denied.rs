@@ -16,6 +16,10 @@ pub fn via() -> Option<String> {
     denied()
 }
 
+pub fn inbound() -> Option<crate::inbound::InboundRequest> {
+    denied()
+}
+
 pub fn app_id() -> String {
     denied()
 }

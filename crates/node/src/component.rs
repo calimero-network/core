@@ -1373,6 +1373,7 @@ pub(crate) fn idem_key(caller: &Caller, key: &str) -> String {
         Caller::ApiKey { key: id, account } => format!("apikey:{account}:{id}|{key}"),
         Caller::Visitor { link, key: visitor } => format!("visitor:{link}:{visitor}|{key}"),
         Caller::Public => format!("public|{key}"),
+        Caller::Inbound { route } => format!("inbound:{route}|{key}"),
     }
 }
 

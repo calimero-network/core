@@ -2855,6 +2855,8 @@ mod tests {
             public_view: false,
             watch_interval: None,
             rate: None,
+            inbound: false,
+            inbound_secret: false,
         }
     }
 

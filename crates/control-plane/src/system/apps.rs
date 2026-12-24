@@ -909,6 +909,13 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             actor,
             org,
         } => set_app_metadata(state, app_id, metadata, actor, org.map(|o| *o)),
+        SystemCmd::SetInboundRoute {
+            app_id,
+            route,
+            on,
+            actor,
+            org,
+        } => set_inbound_route(state, &app_id, route, on, &actor, org.as_deref()),
         // SAFETY: `SystemCmd::area` sends a command only to the module of
         // its area, and this match has an arm for each command of it.
         _ => unreachable!("a command of another area reached apps::apply"),
@@ -2126,6 +2133,68 @@ fn set_app_metadata(
     Ok(Value::Null)
 }
 
+/// Switch an instance's inbound route off or on again ([`AppRecord::inbound_off`]).
+fn set_inbound_route(
+    state: &mut SystemState,
+    app_id: &str,
+    route: String,
+    on: bool,
+    actor: &str,
+    baked: Option<&Org>,
+) -> Result<Value, Rejection> {
+    check_inbound_route(state, app_id, &route, on, actor, baked)?;
+    if let Some(app) = state.apps.records.get_mut(app_id) {
+        if on {
+            let _was = app.inbound_off.remove(&route);
+        } else {
+            let _new = app.inbound_off.insert(route);
+        }
+    }
+    Ok(Value::Null)
+}
+
+/// [`set_inbound_route`]'s rules, read-only: a route name, at most
+/// `calimero_bundle::MAX_INBOUND_ROUTES` switched off, and an actor who manages the instance
+/// (as [`check_app_metadata`] judges it). Whether the release declares the route is the API's
+/// check; a switch for a route it does not declare changes nothing a request reaches.
+fn check_inbound_route(
+    state: &SystemState,
+    app_id: &str,
+    route: &str,
+    on: bool,
+    actor: &str,
+    baked: Option<&Org>,
+) -> Result<(), Rejection> {
+    if !calimero_bundle::inbound::is_route_name(route) {
+        return Err(BAD_INBOUND_ROUTE);
+    }
+    let app = state.apps.records.get(app_id).ok_or(NO_SUCH_APP)?;
+    let org = baked.or_else(|| state.orgs.records.get(&app.org));
+    let manages = state.manages_app(app, actor, org);
+    if !manages && !state.may_reach(app, Some(actor), org) {
+        return Err(NO_SUCH_APP);
+    }
+    if !manages {
+        return Err(ONLY_MANAGERS_SWITCH_ROUTES);
+    }
+    if !on
+        && !app.inbound_off.contains(route)
+        && app.inbound_off.len() >= calimero_bundle::MAX_INBOUND_ROUTES
+    {
+        return Err(BAD_INBOUND_ROUTE);
+    }
+    Ok(())
+}
+
+const BAD_INBOUND_ROUTE: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "an inbound route is 1 to 64 of a-z, 0-9 and -, and a release declares at most 16",
+);
+const ONLY_MANAGERS_SWITCH_ROUTES: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "only the app's owner or an admin of its organization switches its inbound routes",
+);
+
 /// [`set_app_metadata`]'s rules, read-only. The organization is the one baked at
 /// propose from the app's own shard (its tenant group), else this machine's own
 /// state (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
@@ -2176,6 +2245,7 @@ const APP_NOT_FOUND: Rejection = Rejection::new(RejectionKind::NotFound, "no suc
 pub(super) fn named_nowhere(s: &SystemState, cmd: &SystemCmd) -> bool {
     let (app_id, actor) = match cmd {
         SystemCmd::SetAppMetadata { app_id, actor, .. }
+        | SystemCmd::SetInboundRoute { app_id, actor, .. }
         | SystemCmd::SetAccess { app_id, actor, .. }
         | SystemCmd::DeleteApp { app_id, actor, .. } => (app_id, actor),
         _ => return false,
@@ -2211,6 +2281,17 @@ pub(super) fn prejudge(s: &SystemState, cmd: &SystemCmd) -> Result<(), Rejection
             app_id,
             actor,
             check_app_metadata(s, app_id, metadata, actor, org.as_deref()),
+        ),
+        SystemCmd::SetInboundRoute {
+            app_id,
+            route,
+            on,
+            actor,
+            org,
+        } => (
+            app_id,
+            actor,
+            check_inbound_route(s, app_id, route, *on, actor, org.as_deref()),
         ),
         SystemCmd::SetAccess {
             app_id,

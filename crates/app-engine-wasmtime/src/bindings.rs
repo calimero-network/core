@@ -288,6 +288,18 @@ impl context::Host for StoreData {
         })
     }
 
+    fn inbound(&mut self) -> Result<Option<types::InboundRequest>> {
+        Ok(self.host.inbound().map(|r| types::InboundRequest {
+            route: r.route.clone(),
+            method: r.method.clone(),
+            path: r.path.clone(),
+            query: r.query.clone(),
+            headers: r.headers.clone(),
+            body: r.body.clone(),
+            verified: r.verified.clone(),
+        }))
+    }
+
     fn app_owner(&mut self) -> Result<String> {
         Ok(self.host.app_owner())
     }
@@ -716,6 +728,7 @@ pub(crate) fn charge_calls(linker: &mut Linker<StoreData>) -> Result<()> {
         let mut i = calimero(linker, "context")?;
         charged!(i, "caller", |d| context::Host::caller(d));
         charged!(i, "visitor", |d| context::Host::visitor(d));
+        charged!(i, "inbound", |d| context::Host::inbound(d));
         charged!(i, "via", |d| context::Host::via(d));
         charged!(i, "grant-scope", |d| context::Host::grant_scope(d));
         charged!(i, "app-id", |d| context::Host::app_id(d));

@@ -22,6 +22,7 @@ pub mod archive;
 mod frontend;
 #[cfg(feature = "html")]
 mod html;
+pub mod inbound;
 mod manifest;
 mod policy;
 pub mod secrets;
@@ -44,6 +45,10 @@ pub use frontend::{
 };
 #[cfg(feature = "html")]
 pub use html::check_frontend_html;
+pub use inbound::{
+    BundleInbound, InboundError, InboundMode, InboundVerify, VerifyScheme, MAX_INBOUND_BODY_BYTES,
+    MAX_INBOUND_ROUTES,
+};
 pub use manifest::{
     BundleArtifact, BundleBuildInfo, BundleHandlers, BundleInterfaces, BundleLinks, BundleManifest,
     BundleMetadata, BundleService, BundleSignature, RemovedError, WasmArtifact, MAX_MANIFEST_BYTES,

@@ -105,6 +105,7 @@ mod exports;
 mod files;
 #[cfg(test)]
 mod golden;
+mod inbound;
 mod internal;
 pub(crate) mod job_receipt;
 mod jobs;
@@ -207,6 +208,7 @@ pub(crate) const AREA_SOURCES: &[(&str, &str)] = &[
     ("auth", include_str!("api/auth.rs")),
     ("calls", include_str!("api/calls.rs")),
     ("deployments", include_str!("api/deployments.rs")),
+    ("inbound", include_str!("api/inbound.rs")),
     ("internal", include_str!("api/internal.rs")),
     ("ops", include_str!("api/ops.rs")),
     ("orgs", include_str!("api/orgs.rs")),
@@ -3457,6 +3459,7 @@ pub fn router(node: Arc<Node>) -> Router {
         .merge(app_export::routes())
         .merge(bytes_egress::routes())
         .merge(public_views::routes())
+        .merge(inbound::routes())
         .merge(upgrades::routes())
         .merge(update_policies::routes())
         .merge(undo::routes())

@@ -1,0 +1,144 @@
+---
+title: Receive webhooks
+description: Declare an inbound route, let the node check a Stripe signature with a secret your app holds, apply each event once, and test it locally.
+sidebar:
+  order: 6.25
+---
+
+import { Aside, Steps } from '@astrojs/starlight/components';
+
+**Task:** take events a service sends by calling a URL (Stripe, GitHub, Slack,
+Linear, Shopify) straight into your app, with no server outside Calimero.
+
+An app declares an **inbound route**; the node takes the request on the
+package's backend host, checks its signature with a secret the app supplies,
+and only then runs the route's handler. The rules, limits and codes are in
+[Inbound routes](/protocol/inbound/).
+
+## A Stripe route
+
+<Steps>
+
+1. Declare the route in the crate's `Cargo.toml`. `meroctl app pack` signs it
+   into the manifest, and whoever installs the app sees it.
+
+   ```toml
+   [[package.metadata.calimero.inbound]]
+   route = "stripe"
+   handler = "stripe"
+   mode = "call"            # a write, ordered on the leader
+   methods = ["POST"]
+   headers = ["content-type"]
+   verify = { scheme = "stripe", secrets = "webhookSecret" }
+   ```
+
+2. Hold the signing secret in the app, and hand it to the node from a method
+   only the node's check can call:
+
+   ```rust
+   use calimero_sdk::inbound::{first_delivery, InboundRequest, InboundResponse};
+   use calimero_sdk::prelude::*;
+
+   #[app::state(version = 1)]
+   pub struct Billing {
+       secrets: Cell<Vec<String>>,
+       seen: UnorderedMap<String, u64>,
+   }
+
+   #[app::logic]
+   impl Billing {
+       /// The signing secret, and the old one while Stripe rotates it.
+       pub fn set_secrets(&mut self, secrets: Vec<String>) -> app::Result<()> {
+           let _admin = calimero_sdk::guards::require_admin()?;
+           self.secrets.set(&secrets)?;
+           Ok(())
+       }
+
+       #[app::inbound_secret]
+       #[app::view]
+       pub fn webhook_secret(&self) -> app::Result<Vec<String>> {
+           Ok(self.secrets.get()?.unwrap_or_default())
+       }
+   }
+   ```
+
+3. Handle the event. Stripe retries, so apply each event id once:
+
+   ```rust
+   #[derive(serde::Deserialize)]
+   struct Event { id: String, r#type: String }
+
+   #[app::inbound]
+   pub fn stripe(&mut self, req: InboundRequest) -> app::Result<InboundResponse> {
+       let event: Event = req.json()?;
+       if !first_delivery(&mut self.seen, &event.id)? {
+           return Ok(InboundResponse::ok()); // a retry: answered, not applied again
+       }
+       // ... apply event.r#type ...
+       Ok(InboundResponse::ok())
+   }
+   ```
+
+4. Install, set the secret, and point Stripe at the route's URL:
+
+   ```bash
+   meroctl app inbound urls my-billing
+   ```
+
+</Steps>
+
+A request whose signature does not check out is refused `401 BAD_SIGNATURE`,
+and one signed more than five minutes ago `401 STALE_TIMESTAMP`, before your
+code runs and without being billed.
+
+<Aside title="Answer fast">
+A call has two seconds, and senders give up within seconds (Slack after
+three). Store the event, start an action for the slow work
+(`env::start_action`) and answer `InboundResponse::accepted()` (`202`).
+</Aside>
+
+## Other senders
+
+| Sender | `verify` |
+| --- | --- |
+| GitHub | `{ scheme = "hmac", secrets = "s", header = "x-hub-signature-256", algorithm = "sha256", encoding = "hex", prefix = "sha256=" }` (no timestamp: dedupe on `x-github-delivery`) |
+| Shopify | `{ scheme = "hmac", secrets = "s", header = "x-shopify-hmac-sha256", algorithm = "sha256", encoding = "base64" }` |
+| Standard Webhooks (Svix, Clerk, Resend) | `{ scheme = "hmac", secrets = "s", header = "webhook-signature", algorithm = "sha256", encoding = "base64", prefix = "v1,", key = "base64", template = "{id}.{timestamp}.{body}", idHeader = "webhook-id", timestampHeader = "webhook-timestamp" }`, listing both headers in `headers` |
+| Slack | `{ scheme = "slack", secrets = "s" }` |
+| Discord interactions | `{ scheme = "ed25519", secrets = "publicKey", header = "x-signature-ed25519", timestampHeader = "x-signature-timestamp" }` |
+| Telegram | `{ scheme = "token", secrets = "s", header = "x-telegram-bot-api-secret-token" }` |
+| Anyone (an agent tool with its own bearer token) | `"none"`: the install screen says anyone may call it; check `authorization` in the handler (list it in `headers`) |
+
+A sender that signs something else (Twilio's URL and form, a signed JWT) uses
+`verify = "none"` and checks in the handler: `InboundRequest::form()`,
+`calimero_sdk::inbound::verify_hmac`.
+
+## Test it
+
+In a unit test, run the handler as the node would once a request passed its
+checks:
+
+```rust
+let req = calimero_sdk::testing::inbound::stripe_request(
+    "stripe", "whsec_test", 1_700_000_000, br#"{"id":"evt_1","type":"invoice.paid"}"#,
+);
+let answer = t.inbound("stripe", req)?;
+```
+
+On a local cluster (`meroctl local up`), send a signed request to the route,
+or forward Stripe's test events to it:
+
+```bash
+meroctl app inbound send http://<label>.localhost:2501/<app>/stripe \
+  --stripe-secret whsec_test --body '{"id":"evt_1","type":"invoice.paid"}'
+stripe listen --forward-to http://<label>.localhost:2501/<app>/stripe
+meroctl app inbound log my-billing
+```
+
+## Keep senders working across updates
+
+A release that adds a route or loosens one is a red update its installer
+approves. Removing a route is green, but breaks senders still pointed at it:
+keep a route for one release while senders move. A leaked secret: switch the
+route off (`meroctl app inbound off my-billing stripe`), which holds at once,
+set a new secret, then switch it on.

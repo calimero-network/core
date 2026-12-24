@@ -96,6 +96,9 @@ from .openapi.api.apps import bytes_egress_set as _bytes_egress_set
 from .openapi.api.apps import export_app as _export_app
 from .openapi.api.apps import export_log as _export_log
 from .openapi.api.apps import export_ref as _export_ref
+from .openapi.api.apps import inbound_deliveries as _inbound_deliveries
+from .openapi.api.apps import inbound_routes as _inbound_routes
+from .openapi.api.apps import inbound_switch as _inbound_switch
 from .openapi.api.apps import intents as _intents
 from .openapi.api.apps import job_receipt_receipt as _job_receipt_receipt
 from .openapi.api.apps import jobs_cancel as _jobs_cancel
@@ -361,6 +364,7 @@ from .openapi.models import DeploymentTransferAcceptBody
 from .openapi.models import DeploymentTransferOfferBody
 from .openapi.models import ExportAppBody
 from .openapi.models import HandoverBody
+from .openapi.models import InboundSwitchBody
 from .openapi.models import IntentsBody
 from .openapi.models import InviteBody
 from .openapi.models import LoginBeginBody
@@ -526,6 +530,25 @@ _APP_GET = Operation(
     "app_get",
     body="none",
     answer="json",
+)
+_INBOUND_DELIVERIES = Operation(
+    _inbound_deliveries,
+    "inbound_deliveries",
+    body="none",
+    answer="json",
+)
+_INBOUND_ROUTES = Operation(
+    _inbound_routes,
+    "inbound_routes",
+    body="none",
+    answer="json",
+)
+_INBOUND_SWITCH = Operation(
+    _inbound_switch,
+    "inbound_switch",
+    body=InboundSwitchBody,
+    answer="json",
+    confirm=True,
 )
 _APP_INVITE_CREATE = Operation(
     _app_invite_create,
@@ -1130,6 +1153,60 @@ class Apps(Group):
         Returns: App
         """
         return self._run(_APP_GET, (app,), {}, None)
+
+    def inbound_deliveries(self, *, app):
+        """An app's inbound deliveries on this node (`GET /apps/{app}/inbound/deliveries`, `inbound_deliveries`).
+
+        The requests the instance's routes took or refused on the node answering, oldest first, the last 200 it keeps in memory: the route, when, the status answered, the refusal's code (`BAD_SIGNATURE`, `STALE_TIMESTAMP`, `NO_SECRET`, `TOO_LARGE`, `RATE`, ...; none when the handler answered), the body's size and the time taken. Never a path, query, header, body or address. The app's owner or an admin of its organization.
+
+        **Who:** an account holder (a passkey session not bound to an app's frontend).
+
+        Args:
+            app: path
+
+        Returns: InboundDeliveries
+        """
+        return self._run(_INBOUND_DELIVERIES, (app,), {}, None)
+
+    def inbound_routes(self, *, app):
+        """An app's inbound routes (`GET /apps/{app}/inbound`, `inbound_routes`).
+
+        The inbound routes the release the instance runs declares: each route's name, its URL on this cluster (on a node that serves an apps domain), mode (`call` or `view`), HTTP methods, the scheme the node checks a request's signature with (`none`: anyone on the internet may call it), who may call it in words, and whether its managers have it on. The app's owner or an admin of its organization; anyone else is refused as for an app they cannot see.
+
+        **Who:** an account holder (a passkey session not bound to an app's frontend).
+
+        Args:
+            app: path
+
+        Returns: InboundRoutes
+        """
+        return self._run(_INBOUND_ROUTES, (app,), {}, None)
+
+    def inbound_switch(self, *, app, route, on, confirm=None):
+        """Switch an app's inbound route off or on (`PUT /apps/{app}/inbound/{route}`, `inbound_switch`).
+
+        Off (`on: false`), a request on the route answers `404` at once, as for a route the release does not declare, whatever the secret method or the cache say; on again opens only what the release declared. The app's owner or an admin of its organization, with a passkey over `{ route, on }` either way (`412` first; the retry's body adds `confirm`). `404` for a route the release does not declare; `409 FEATURE_NOT_ACTIVE` until every node of the cluster runs inbound routes.
+
+        **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+
+        Args:
+            app: path
+            route: path
+            on: body `on`
+            confirm: a passkey for the step-up, a ready `confirm`, or False
+
+        Returns: InboundSwitchResponse200
+        """
+        return self._run(
+            _INBOUND_SWITCH,
+            (
+                app,
+                route,
+            ),
+            {},
+            {"on": on},
+            confirm=confirm,
+        )
 
     def invite_create(
         self, *, app, ttl_secs=UNSET, uses=UNSET, scope=UNSET, confirm=None

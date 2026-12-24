@@ -5,7 +5,7 @@ is declared in one WIT file, and this crate tells the engine which of those inte
 component may import.
 
 - **Crate**: `calimero-app-wit` (`publish = false`)
-- **WIT**: `wit/calimero-app.wit` (package `calimero:app@1.1.0`); vendored WASI 0.2.12 in `wit/deps/`
+- **WIT**: `wit/calimero-app.wit` (package `calimero:app@1.1.1`); vendored WASI 0.2.12 in `wit/deps/`
 - **Rust**: `src/lib.rs`, the version constants and the import allow-lists
 - **Spec**: [What the host offers a cloud run](https://calimero-network.github.io/core/protocol/execution/#what-the-host-offers-a-cloud-run), [Kinds of run](https://calimero-network.github.io/core/protocol/execution/#kinds-of-run); the WIT is the authority, the docs explain it
 
@@ -56,7 +56,7 @@ flowchart TB
 
 | Interface | In `app` | In `compute` | What it is |
 | --- | :-: | :-: | --- |
-| `types` | ✓ (through `use`) | ✓ | Shared records: caller, audience, event, `app-error`, `blob-info`, `invocation-kind` |
+| `types` | ✓ (through `use`) | ✓ | Shared records: caller, audience, event, `app-error`, `blob-info`, `invocation-kind`, `inbound-request` |
 | `storage` | ✓ | | The replicated state: `get`, `put`, `delete`, commutative `add`, `range`; `*-checked` writes answer a run limit as an error |
 | `rebuild` | ✓ | | A migration's new key space; migrations are refused, so no run gets it |
 | `context` | ✓ | | Who is calling and through what, the app, its org and teams, unique ids, `start-action` |
@@ -80,7 +80,7 @@ A run cannot start runs: `start` and `cancel` are in `runs`.
 ## How the allow-lists are enforced
 
 `src/lib.rs` exports three lists, spelled the way a component names its imports
-(`calimero:app/storage@1.1.0`, `wasi:io/poll@0.2.12`):
+(`calimero:app/storage@1.1.1`, `wasi:io/poll@0.2.12`):
 
 | Function | Holds |
 | --- | --- |
@@ -112,7 +112,7 @@ is built from them, so a version bump touches one line:
 ```rust
 const COMPUTE_ALLOWED_IMPORTS: &[&str] =
     with_guest_wasi![app!("types"), app!("files"), app!("job")];
-// = ["calimero:app/types@1.1.0", …, "wasi:io/error@0.2.12", …]
+// = ["calimero:app/types@1.1.1", …, "wasi:io/error@0.2.12", …]
 ```
 
 `with_guest_wasi!` appends the WASI set both worlds share, so the two lists cannot drift
@@ -135,6 +135,7 @@ Each patch only adds; nothing existing changes.
 | 1.0.7 | `jobs.resume`: a new job from a failed or cancelled one, its done steps inherited, by its submitter or the app's owner |
 | 1.0.8 | `files.join`: one new file of files the app holds, made without reading a byte; the parts are consumed |
 | 1.1.0 | `rebuild.put`, `delete` and `add` answer `result<_, limit-exceeded>`, as `storage`'s `-checked` writes do; a declared hard cutover, but components built on 1.0.z still install and run; only an import of `rebuild@1.0.z` is refused |
+| 1.1.1 | `types.inbound-request` and `context.inbound`: the request an inbound route took, for its handler (the caller stays `public`, as a visitor's does) ([Inbound routes](https://calimero-network.github.io/core/protocol/inbound/)) |
 
 `context.linked`, `unit-of` and `grant-scope` are answered by the host's `Directory`
 (`crates/app-host/src/types.rs`), which answers none by default.

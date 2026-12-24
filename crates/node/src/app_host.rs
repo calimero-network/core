@@ -178,6 +178,20 @@ pub fn deployment_label(id: &str) -> String {
     ))
 }
 
+/// The DNS label of `package`'s backend host on cluster `cluster`: SHA-256 of
+/// `calimero.app-host.backend.v1`, a zero byte, the cluster, a zero byte and the package,
+/// unpadded lowercase base32 (52 characters, shaped like [`cluster_label`]; its own prefix
+/// keeps the two apart). The host serves the package's inbound routes and nothing else: no
+/// page, no session, so a route's answer never runs in the frontend's origin
+/// ([The URL](https://calimero-network.github.io/core/protocol/inbound/#the-url)). mdma
+/// computes the same to route the host to the cluster.
+#[must_use]
+pub fn backend_label(cluster: &str, package: &str) -> String {
+    base32(&calimero_identity::sha256(
+        format!("calimero.app-host.backend.v1\0{cluster}\0{package}").as_bytes(),
+    ))
+}
+
 /// Unpadded lowercase RFC 4648 base32.
 fn base32(digest: &[u8]) -> String {
     let mut out = String::with_capacity(digest.len().div_ceil(5) * 8);
@@ -400,6 +414,36 @@ impl Node {
                 deployment: Some(d.id.clone()),
             })
         }
+    }
+
+    /// The package whose backend host (`{backend_label}.{apps_domain}`, [`backend_label`])
+    /// a `Host` header names, on a node that serves an apps domain.
+    #[must_use]
+    pub fn backend_host_package(&self, host: &str) -> Option<String> {
+        let domain = self.config.apps_domain.as_deref()?;
+        let (name, _port) = host_parts(host);
+        let label = name.strip_suffix(domain)?.strip_suffix('.')?;
+        if label.len() != 52 || label.contains('.') {
+            return None;
+        }
+        let cluster = self.config.cluster.as_str();
+        self.sys(|s| {
+            s.packages
+                .records
+                .keys()
+                .find(|p| backend_label(cluster, p) == label)
+                .cloned()
+        })
+    }
+
+    /// `package`'s backend host on this node's cluster, where it serves an apps domain.
+    #[must_use]
+    pub fn backend_host(&self, package: &str) -> Option<String> {
+        let domain = self.config.apps_domain.as_deref()?;
+        Some(format!(
+            "{}.{domain}",
+            backend_label(&self.config.cluster, package)
+        ))
     }
 
     /// What a `Host` header names when it is a custom domain: the package
@@ -1174,6 +1218,17 @@ mod tests {
     }
 
     /// The value mdma computes too (its resolver routes the host).
+    #[test]
+    fn backend_labels_are_per_cluster_and_apart_from_the_frontends() {
+        let b = backend_label("prod-1", "com.acme.pay");
+        assert_eq!(b.len(), 52);
+        assert!(b.bytes().all(|c| BASE32.contains(&c)));
+        assert_ne!(b, backend_label("prod-2", "com.acme.pay"));
+        assert_ne!(b, backend_label("prod-1", "com.acme.other"));
+        assert_ne!(b, cluster_label("prod-1", "com.acme.pay"));
+        assert_ne!(b, label("com.acme.pay"));
+    }
+
     #[test]
     fn deployment_labels_are_shaped_like_package_labels_and_apart_from_them() {
         let id = "0123456789abcdef0123456789abcdef";

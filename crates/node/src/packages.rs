@@ -114,6 +114,11 @@ pub const COMPUTE_ABI_MISMATCH: &str = "COMPUTE_ABI_MISMATCH";
 /// The refusal when a release marks a view `public_view` without declaring `bytes.egress`.
 pub const PUBLIC_VIEW_NEEDS_EGRESS: &str = "PUBLIC_VIEW_NEEDS_EGRESS";
 
+/// The refusal when a release's inbound routes break a rule
+/// (`BundleManifest::check_inbound`), or name a handler or secret method its ABI does not
+/// mark ([`crate::inbound::check_marked`]).
+pub const BAD_INBOUND: &str = "BAD_INBOUND";
+
 /// `e` naming the release's `service` it refused, and whether it was that service's
 /// compute component.
 #[must_use]
@@ -440,6 +445,9 @@ impl Node {
         manifest
             .check_uses()
             .map_err(|e| ApiError::bad_request(e.code(), &e.to_string()))?;
+        manifest
+            .check_inbound()
+            .map_err(|e| ApiError::bad_request(BAD_INBOUND, &e.to_string()))?;
         let upgrades = manifest.upgrades.unwrap_or_default();
         let in_order = self.sys(|s| {
             s.packages
@@ -519,6 +527,9 @@ impl Node {
                     false,
                 ));
             }
+            crate::inbound::check_marked(&manifest.inbound, &main.abi).map_err(|why| {
+                of_service(ApiError::bad_request(BAD_INBOUND, &why), &service, false)
+            })?;
             if let Some(job) = job {
                 let job_hash = hex::encode(calimero_identity::sha256(&job));
                 let (prepared, job) = self
@@ -630,6 +641,7 @@ impl Node {
                     .map(|f| f.connect.clone())
                     .unwrap_or_default(),
                 bytes_egress: manifest.bytes.is_some_and(|b| b.egress),
+                inbound: manifest.inbound.clone(),
                 components: if only_compute {
                     Components::ComputeOnly
                 } else {

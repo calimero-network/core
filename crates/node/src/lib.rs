@@ -35,6 +35,7 @@ pub mod error;
 pub mod event_streams;
 pub mod files;
 pub mod idempotency;
+pub mod inbound;
 pub mod inspect;
 pub mod job_node;
 pub mod job_wire;
@@ -210,6 +211,12 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
     // App frontends on their own origins, before anything of the node's.
     let app = tower::Layer::layer(
         &axum::middleware::from_fn_with_state(Arc::clone(&node), app_host::layer),
+        app,
+    );
+    // Inbound routes on each package's backend host, outermost: that host serves them and
+    // nothing else ([Inbound routes](https://calimero-network.github.io/core/protocol/inbound/)).
+    let app = tower::Layer::layer(
+        &axum::middleware::from_fn_with_state(Arc::clone(&node), inbound::layer),
         app,
     );
     crate::metrics::mark_started();

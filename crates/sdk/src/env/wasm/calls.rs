@@ -25,13 +25,29 @@ fn from_wit(caller: types::Caller) -> Caller {
 
 pub fn caller() -> Caller {
     match from_wit(context::caller()) {
-        // A public caller may be a visitor through a public link (0.5.6).
-        Caller::Public => context::visitor().map_or(Caller::Public, |v| Caller::Visitor {
-            link: v.link,
-            key: v.key,
-        }),
+        // A public caller may be the node's inbound layer (1.1.1) or a visitor through a
+        // public link (0.5.6).
+        Caller::Public => match context::inbound() {
+            Some(r) => Caller::Inbound { route: r.route },
+            None => context::visitor().map_or(Caller::Public, |v| Caller::Visitor {
+                link: v.link,
+                key: v.key,
+            }),
+        },
         other => other,
     }
+}
+
+pub fn inbound() -> Option<crate::inbound::InboundRequest> {
+    context::inbound().map(|r| crate::inbound::InboundRequest {
+        route: r.route,
+        method: r.method,
+        path: r.path,
+        query: r.query,
+        headers: r.headers,
+        body: r.body,
+        verified: r.verified,
+    })
 }
 
 pub fn via() -> Option<String> {

@@ -56,6 +56,16 @@ pub enum Caller {
         /// The visitor's Ed25519 public key, 64 lowercase hex.
         key: String,
     },
+    /// The node's inbound layer, running the handler of inbound route `route` (or its secret
+    /// method) for a request from the internet it took and checked
+    /// ([Inbound routes](https://calimero-network.github.io/core/protocol/inbound/)). No
+    /// account and no org role: the guards refuse it with `LoginRequired`, and it reaches
+    /// only `#[app::inbound]` and `#[app::inbound_secret]` methods. [`inbound`] has the
+    /// request. WIT 1.1.1 (`context.inbound`).
+    Inbound {
+        /// The route's name in the release's manifest.
+        route: String,
+    },
 }
 
 /// An account's role in an org.
@@ -104,6 +114,12 @@ thread_local! {
 /// The caller of this invocation.
 pub fn caller() -> Caller {
     backend::caller()
+}
+
+/// The request an inbound route took, in its handler's run (and its secret method's, with an
+/// empty body); `None` in every other run.
+pub fn inbound() -> Option<crate::inbound::InboundRequest> {
+    backend::inbound()
 }
 
 /// The app this call came through, when another app called as the person it serves:

@@ -19,9 +19,9 @@ use crate::types::{
 };
 
 /// The world the app component's ABI names.
-const WORLD: &str = "calimero:app@1.1.0";
+const WORLD: &str = "calimero:app@1.1.1";
 /// The world the compute component's ABI names.
-const COMPUTE_WORLD: &str = "calimero:app/compute@1.1.0";
+const COMPUTE_WORLD: &str = "calimero:app/compute@1.1.1";
 /// The ABI version this SDK writes; a field nodes must enforce raises it.
 const ABI_VERSION: u64 = 1;
 /// Most wall time an action may declare, as the host reads it.
@@ -74,6 +74,10 @@ struct Attrs {
     public_view: bool,
     /// `answers_stream`: the view answers with `files::stream`, not a value.
     answers_stream: bool,
+    /// `inbound`: the handler of an inbound route; only the node's inbound layer runs it.
+    inbound: bool,
+    /// `inbound_secret`: answers a route's verification secret; only the node's check runs it.
+    inbound_secret: bool,
 }
 
 struct Method {
@@ -90,6 +94,9 @@ struct Method {
     doc: Option<String>,
     /// An `async fn`: its body runs under the SDK's xcall executor (`xcall::block_on`).
     is_async: bool,
+    /// An `#[app::inbound]` method's one parameter, the request: taken from the run's
+    /// context, never from the arguments.
+    request: Option<syn::Ident>,
 }
 
 /// The `app::<name>` attribute name, if `attr` is one (`app::x`, or `<sdk>::app::x` for the
@@ -282,6 +289,8 @@ fn parse_attrs(f: &mut ImplItemFn) -> syn::Result<Attrs> {
             "accepts_body" => attrs.accepts_body = true,
             "public_view" => attrs.public_view = true,
             "answers_stream" => attrs.answers_stream = true,
+            "inbound" => attrs.inbound = true,
+            "inbound_secret" => attrs.inbound_secret = true,
             "public" => {
                 attrs.public = true;
                 if matches!(attr.meta, syn::Meta::List(_)) {
@@ -361,6 +370,8 @@ fn method(f: &mut ImplItemFn) -> syn::Result<Option<Method>> {
             || attrs.accepts_body
             || attrs.public_view
             || attrs.answers_stream
+            || attrs.inbound
+            || attrs.inbound_secret
             || attrs.compute.is_some();
         if any || attrs.allow_system || !attrs.allow_apps.is_empty() {
             return Err(syn::Error::new_spanned(
@@ -387,8 +398,28 @@ fn method(f: &mut ImplItemFn) -> syn::Result<Option<Method>> {
             _ => return fail("an action takes `ctx: &mut ActionCtx` first and no `self`"),
         }
     }
+    // An inbound handler's one parameter is its request, from the run's context.
+    let mut request = None;
+    if attrs.inbound {
+        let typed: Vec<&syn::PatType> = sig
+            .inputs
+            .iter()
+            .filter_map(|a| match a {
+                FnArg::Typed(pt) => Some(pt),
+                FnArg::Receiver(_) => None,
+            })
+            .collect();
+        match typed.as_slice() {
+            [pt] => match &*pt.pat {
+                Pat::Ident(pi) => request = Some(pi.ident.clone()),
+                _ => return fail("an inbound handler's parameter is a plain name"),
+            },
+            _ => return fail("an inbound handler takes one parameter, its `InboundRequest`"),
+        }
+    }
     for arg in inputs {
         match arg {
+            FnArg::Typed(_) if request.is_some() => {}
             FnArg::Receiver(r) => match &r.kind {
                 ReceiverKind::Reference(_, _, m) => receiver_mut = Some(m.is_some()),
                 _ => return fail("app methods take `&self` or `&mut self`"),
@@ -449,6 +480,33 @@ fn method(f: &mut ImplItemFn) -> syn::Result<Option<Method>> {
     if attrs.answers_stream && (kind != Kind::View || attrs.confirm) {
         return fail("`answers_stream` goes on a view");
     }
+    if attrs.inbound || attrs.inbound_secret {
+        let other = attrs.public
+            || attrs.public_view
+            || attrs.confirm
+            || attrs.allow_system
+            || attrs.action_only
+            || attrs.accepts_body
+            || attrs.answers_stream
+            || attrs.compute_result
+            || attrs.job_delivery
+            || attrs.subscribable
+            || !attrs.allow_apps.is_empty();
+        if attrs.inbound && attrs.inbound_secret {
+            return fail("`inbound` and `inbound_secret` exclude each other");
+        }
+        if other {
+            return fail("an inbound method takes no other caller or access attribute: only the node runs it");
+        }
+        if attrs.inbound && !matches!(kind, Kind::Call | Kind::View) {
+            return fail("`inbound` goes on a call or a view");
+        }
+        if attrs.inbound_secret && (kind != Kind::View || !params.is_empty()) {
+            return fail(
+                "`inbound_secret` goes on a view with no parameters that returns its secrets",
+            );
+        }
+    }
     if attrs.job_delivery && (kind != Kind::Call || attrs.compute_result || attrs.accepts_body) {
         return fail("`job_delivery` goes on a plain call method");
     }
@@ -507,7 +565,7 @@ fn method(f: &mut ImplItemFn) -> syn::Result<Option<Method>> {
         return fail("`answers_stream` goes on a view that returns `()`: the stream is its answer");
     }
 
-    if kind != Kind::Init {
+    if kind != Kind::Init && !attrs.inbound {
         check_wire(&ok).map_err(|e| syn::Error::new(e.span(), format!("result: {e}")))?;
     }
 
@@ -522,6 +580,7 @@ fn method(f: &mut ImplItemFn) -> syn::Result<Option<Method>> {
         returns_result,
         doc: doc_comment(&f.attrs),
         is_async: sig.asyncness.is_some(),
+        request,
     }))
 }
 
@@ -539,7 +598,8 @@ fn abi_entry(m: &Method) -> Value {
         .iter()
         .map(|(name, ty)| json!([camel(&name.to_string()), abi_type(ty)]))
         .collect();
-    let returns = if m.kind == Kind::Init || is_unit(&m.ok) {
+    // An inbound handler answers the node an `InboundResponse`, never a client.
+    let returns = if m.kind == Kind::Init || m.attrs.inbound || is_unit(&m.ok) {
         Value::Null
     } else {
         Value::String(abi_type(&m.ok))
@@ -580,6 +640,12 @@ fn abi_entry(m: &Method) -> Value {
     }
     if m.attrs.answers_stream {
         let _ = entry.insert("answersStream".into(), true.into());
+    }
+    if m.attrs.inbound {
+        let _ = entry.insert("inbound".into(), true.into());
+    }
+    if m.attrs.inbound_secret {
+        let _ = entry.insert("inboundSecret".into(), true.into());
     }
     if let Some(wall_secs) = m.attrs.action_wall_secs {
         let _ = entry.insert("action".into(), json!({ "wallSecs": wall_secs }));
@@ -622,7 +688,10 @@ fn run_arm(index: usize, m: &Method, state: &Type) -> TokenStream {
             None => quote! { #[serde(rename = #rename)] #name: #ty },
         }
     });
-    let names: Vec<_> = m.params.iter().map(|(name, _)| name).collect();
+    let mut names: Vec<_> = m.params.iter().map(|(name, _)| name).collect();
+    if let Some(request) = &m.request {
+        names.push(request);
+    }
     let rust = &m.rust;
     // An `async fn` runs under the xcall executor, which batches the xcalls it awaits.
     let run = |call: TokenStream| {
@@ -678,6 +747,17 @@ fn run_arm(index: usize, m: &Method, state: &Type) -> TokenStream {
             None => quote! { #sdk::__private::encode(&__out) },
         }
     };
+    if let Some(request) = &m.request {
+        // The node's request comes from the run's context; the arguments carry nothing.
+        return quote! {
+            #index => {
+                let _ = args;
+                let #request = #sdk::inbound::InboundRequest::current()?;
+                let __out = #call;
+                #encode
+            }
+        };
+    }
     if m.attrs.compute_result || m.attrs.job_delivery {
         if let [(name, ty)] = m.params.as_slice() {
             // The node's outcome or delivery is one JSON object that the parameter takes whole.
@@ -836,7 +916,7 @@ fn abi_parts(state: &Type, methods: &[&Method], world: &str) -> Vec<TokenStream>
             m.params
                 .iter()
                 .map(|(_, ty)| ty)
-                .chain([&m.ok])
+                .chain((!m.attrs.inbound).then_some(&m.ok))
                 .flat_map(|ty| probes(ty, &[], &[]))
                 .collect::<Vec<_>>()
         })
@@ -883,6 +963,7 @@ fn dispatch(state: &Type, methods: &[&Method]) -> TokenStream {
         let public = m.attrs.public || m.attrs.public_view;
         let allow_system = m.attrs.allow_system;
         let job_delivery = m.attrs.job_delivery;
+        let inbound = m.attrs.inbound || m.attrs.inbound_secret;
         let apps = &m.attrs.allow_apps;
         quote! {
             #sdk::__private::Method {
@@ -892,6 +973,7 @@ fn dispatch(state: &Type, methods: &[&Method]) -> TokenStream {
                 allow_system: #allow_system,
                 allow_apps: &[#(#apps),*],
                 job_delivery: #job_delivery,
+                inbound: #inbound,
             }
         }
     });
@@ -1224,6 +1306,66 @@ mod tests {
     }
 
     #[test]
+    fn inbound_methods_land_in_the_abi_and_take_no_other_caller() {
+        let item: ItemImpl = parse_quote! {
+            impl S {
+                #[app::inbound]
+                pub fn stripe(&mut self, req: InboundRequest) -> Result<InboundResponse> { todo!() }
+                #[app::inbound]
+                #[app::view]
+                pub fn status(&self, req: InboundRequest) -> InboundResponse { todo!() }
+                #[app::inbound_secret]
+                #[app::view]
+                pub fn webhook_secret(&self) -> Result<Vec<String>> { Ok(vec![]) }
+            }
+        };
+        let out = expand(item).unwrap().to_string().replace(r#"\""#, "\"");
+        let stripe = r#""stripe":{"allowSystem":false,"confirm":false,"inbound":true,"kind":"call","params":[],"public":false,"returns":null}"#;
+        assert!(out.contains(stripe), "{out}");
+        assert!(
+            out.contains(
+                r#""status":{"allowSystem":false,"confirm":false,"inbound":true,"kind":"view""#
+            ),
+            "{out}"
+        );
+        assert!(out.contains(r#""webhookSecret":{"allowSystem":false,"confirm":false,"inboundSecret":true,"kind":"view""#), "{out}");
+        assert!(out.contains("InboundRequest :: current"), "{out}");
+        for (item, why) in [
+            (
+                parse_quote! { impl S { #[app::inbound] #[app::public] pub fn m(&mut self, r: R) -> X { todo!() } } },
+                "only the node",
+            ),
+            (
+                parse_quote! { impl S { #[app::inbound] #[app::allow(system)] pub fn m(&mut self, r: R) -> X { todo!() } } },
+                "only the node",
+            ),
+            (
+                parse_quote! { impl S { #[app::inbound] pub fn m(&mut self) -> X { todo!() } } },
+                "one parameter",
+            ),
+            (
+                parse_quote! { impl S { #[app::inbound] pub fn m(&mut self, a: R, b: R) -> X { todo!() } } },
+                "one parameter",
+            ),
+            (
+                parse_quote! { impl S { #[app::inbound] #[app::every("1h")] pub fn m(&mut self, r: R) -> X { todo!() } } },
+                "only the node",
+            ),
+            (
+                parse_quote! { impl S { #[app::inbound_secret] pub fn m(&mut self) -> Vec<String> { todo!() } } },
+                "view with no parameters",
+            ),
+            (
+                parse_quote! { impl S { #[app::inbound] #[app::inbound_secret] #[app::view] pub fn m(&self, r: R) -> X { todo!() } } },
+                "exclude each other",
+            ),
+        ] {
+            let msg = refused(item);
+            assert!(msg.contains(why), "{why}: {msg}");
+        }
+    }
+
+    #[test]
     fn accepts_body_lands_in_the_abi_and_goes_on_plain_calls_only() {
         let item: ItemImpl = parse_quote! {
             impl S {
@@ -1335,12 +1477,12 @@ mod tests {
         assert!(out.contains(&compute_methods), "{out}");
         assert!(
             out.contains(
-                r#",\"world\":\"calimero:app/compute@1.1.0\"}"#.replace(r#"\""#, "\"").as_str()
+                r#",\"world\":\"calimero:app/compute@1.1.1\"}"#.replace(r#"\""#, "\"").as_str()
             ),
             "{out}"
         );
         assert!(
-            out.contains(r#",\"world\":\"calimero:app@1.1.0\"}"#.replace(r#"\""#, "\"").as_str()),
+            out.contains(r#",\"world\":\"calimero:app@1.1.1\"}"#.replace(r#"\""#, "\"").as_str()),
             "{out}"
         );
     }

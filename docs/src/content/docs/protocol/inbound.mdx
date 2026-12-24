@@ -1,0 +1,171 @@
+---
+title: Inbound routes
+description: How an app takes plain HTTPS requests from the internet on routes its manifest declares, what the node checks before the app runs, and what the platform guarantees the installer.
+sidebar:
+  order: 25.5
+---
+
+Outbound requests let an app call out. Inbound routes are the same idea in the
+other direction: a release declares HTTP routes, the installer sees them, and
+the node takes each request on the package's backend host, checks it, and only
+then runs the app's handler. Stripe, GitHub and Slack report events by calling
+a webhook; with a route the app receives them itself, with no server outside
+Calimero. How to write one: [Receive webhooks](/build/guides/webhooks/).
+
+## The URL
+
+```text
+https://{backend-label}.{apps-domain}/{app}/{route}[/{path}][?{query}]
+```
+
+`{backend-label}` is SHA-256 of `calimero.app-host.backend.v1`, a zero byte,
+the cluster, a zero byte and the package, in unpadded lowercase base32 (52
+characters), so a hostname-routing front sends it to the cluster as it does a
+package's [cluster label](/protocol/packages/#frontends). `{app}` is the
+instance id. The backend host serves the package's routes and nothing else: no
+page, no session and none of the node's own routes, so a route's answer never
+runs in the origin of the app's frontend. TLS ends inside the TEE, as it does
+for the frontend.
+
+On `merod local` (an apps domain of `localhost`) the same routes are at
+`http://{backend-label}.localhost:{port}/{app}/{route}`, for development.
+`GET /apps/{app}/inbound` (`meroctl app inbound urls`) prints each route's URL.
+
+## What a release declares
+
+A route is an `inbound` entry of the signed manifest
+(`[[package.metadata.calimero.inbound]]` in the crate's `Cargo.toml`, which
+`meroctl app pack` signs in):
+
+| Field | Meaning |
+| --- | --- |
+| `route` | The path segment after `/{app}/`: 1 to 64 of `a-z`, `0-9` and `-` |
+| `handler` | The `#[app::inbound]` method that handles it |
+| `mode` | `call`: a write, ordered on the app's leader like any call. `view`: a read on the replica that took the request; it writes nothing and calls out to nothing |
+| `methods` | The HTTP methods it takes (`GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`) |
+| `headers` | The request headers that reach the app, lowercase; every other one, cookies and `authorization` included, is dropped |
+| `verify` | `"none"`, or the signature check the node makes ([below](#node-checked-signatures)) |
+| `rate` | Optional: `<n>/s`, `<n>/min` or `<n>/h`, at most the platform's 600 a minute per instance |
+| `maxBodyBytes` | Optional: a body cap below 512 KiB |
+
+At install the node refuses a release whose routes break a rule
+(`400 BAD_INBOUND`): more than 16 routes, a name used twice, a rate above the
+platform's, a template that does not sign the whole body, or a handler or
+secret method its ABI does not mark. A component built before WIT 1.1.1 marks
+none, so it is never offered a route.
+
+## The handler
+
+A route's handler is a method marked `#[app::inbound]`, a call or a view as the
+route's mode says. It takes the request (`InboundRequest`: method, the path
+after the route, the raw query, the listed headers, the raw body, and
+`verified`, the scheme the node checked) and answers an `InboundResponse`: a
+status from 200 to 599, a body of at most 256 KiB, and only `content-type`,
+`location`, `cache-control`, `www-authenticate` and `retry-after` among its
+headers. It never sets a cookie.
+
+The caller is `Caller::Inbound { route }`: the WIT `caller` is `public`, and
+`context.inbound` names the request, so a component that reads only `caller`
+sees an anonymous caller. The access guards treat it as no account. An inbound
+method is reachable only through its route, and no other method is reachable
+through a route: the node's ABI check matches the caller by name both ways.
+
+## Node-checked signatures
+
+With a scheme, the node asks the route's secret method for the secret, checks
+the request, and refuses a forged one `401` before any app code but that
+method runs. A secret method is a view marked `#[app::inbound_secret]` that
+answers one value, or two while the sender rotates; only the node's check runs
+it, never a client, an app or a view. Its answer is kept 30 s in memory per
+instance and route, never on disk and never logged; a failed, empty or
+oversized answer (over 4 KiB a value) is `503 NO_SECRET`, so the sender
+retries, and a request never passes without a secret.
+
+| Scheme | The node checks |
+| --- | --- |
+| `stripe` | `Stripe-Signature: t=…,v1=…`: HMAC-SHA256 of `{t}.{body}`, `t` within 5 minutes |
+| `slack` | `X-Slack-Signature: v0=…` over `v0:{timestamp}:{body}`, `X-Slack-Request-Timestamp` within 5 minutes |
+| `hmac` | An HMAC (`sha1`, `sha256`, `sha512`) in `header`, `hex` or `base64`, after an optional `prefix`, over `template` (default `{body}`; also `{timestamp}` and `{id}` from `timestampHeader` and `idHeader`, which the route must list), the key `raw` or `base64` (after `whsec_`), the timestamp within `toleranceSecs` (at most 300) |
+| `ed25519` | An Ed25519 signature (hex) in `header` over `{timestamp}{body}`, against the public key (hex) the secret method answers |
+| `token` | A shared token in a header, or a query parameter where the sender requires one, compared in constant time |
+
+A header listing several signatures is tried for its first four only. A
+scheme without a timestamp (`hmac` without one, `token`) does not stop a
+captured request from being sent again; senders retry anyway, so a handler
+keeps the event ids it applied (`calimero_sdk::inbound::first_delivery`).
+
+## The request path
+
+The resolver in front never decrypts. On the node, checks run cheapest first,
+and none of them runs app code or is billed:
+
+1. The host names a package whose release the instance runs, the release
+   declares the route, and its managers have it on. Anything else is `404`,
+   the same answer as for a route that does not exist.
+2. The cluster runs inbound routes: until every node does
+   (`Feature::InboundRoutes`), `503`.
+3. The HTTP method: `405`, with `Allow`.
+4. The node's rate (6,000 a minute), the instance's (600 a minute), the
+   route's own, and the in-flight permits (16 per instance, 128 per node):
+   `429 RATE`.
+5. The query (8 KiB, `414`), the headers (64, 16 KiB, `431`), and the body,
+   read within its cap (`413 TOO_LARGE`) and 10 s (`408`).
+6. With a scheme: the route's failed-check bucket (60 a minute, so a flood of
+   forged requests spends that and not the route's rate), the secret, then the
+   signature (`401 BAD_SIGNATURE`, `401 STALE_TIMESTAMP`).
+7. The handler, within 10 s: a call on the app's leader, a view on a replica.
+   A handler that fails answers `500`; one past its time `503`.
+
+A request that runs is billed like any call or view, to whoever pays for the
+instance. The secret method's run is a view the node makes.
+
+## Debugging a route
+
+Every refusal answers a stable code in its JSON body (`BAD_SIGNATURE`,
+`STALE_TIMESTAMP`, `NO_SECRET`, `TOO_LARGE`, `RATE`, `METHOD_NOT_ALLOWED`,
+`INBOUND_NOT_ACTIVE`, `TIMEOUT`); a switched-off route stays a plain `404`.
+Each node keeps the last 200 requests of each instance in memory, refused or
+not: the route, time, status, refusal code, size and duration, never the path,
+query, headers, body or address. The instance's managers read the log of the
+node they reach with `GET /apps/{app}/inbound/deliveries`
+(`meroctl app inbound log`). Metrics count requests by outcome and status only
+(`calimero_inbound_requests_total`).
+
+## The per-instance switch
+
+An instance's owner or an admin of its organization switches a route off or on
+with `PUT /apps/{app}/inbound/{route}` and a passkey
+(`SystemCmd::SetInboundRoute`, recorded on the instance as `inboundOff`). Off is
+immediate and is not cached: it is the answer to a leaked secret, which the
+secret cache may otherwise accept for up to 30 s after the app drops it.
+
+## What the installer sees
+
+A release that adds a route, turns a view into a call, adds an HTTP method or
+drops a route's signature check is a red update (`inboundOpened`): an instance's
+update policy asks for approval. Removing a route, or adding a check, stays
+green.
+
+## Limits
+
+| Limit | Value |
+| --- | --- |
+| Routes per release | 16 |
+| Body | 512 KiB (a route may ask for less) |
+| Answer body | 256 KiB |
+| Rate | 600 a minute per instance per node, 6,000 per node |
+| In flight | 16 per instance, 128 per node |
+| Handler time | 10 s |
+| Body arrival | 10 s |
+| Signature tolerance | 5 minutes |
+| Signatures tried per header | 4 |
+| Secret values | 2, each at most 4 KiB, kept 30 s |
+| Deliveries kept | 200 per instance per node |
+
+## In `calimero-node`
+
+`inbound.rs` (the layer, its checks and the handler's run), `inbound/verify.rs`
+(the schemes), `inbound/state.rs` (rates, permits, the secret cache, the
+delivery log), `api/inbound.rs` (the managers' routes), `app_host.rs`
+(`backend_label`); the manifest's rules are `calimero-bundle`'s `inbound.rs`,
+the switch is the control plane's `SetInboundRoute`.

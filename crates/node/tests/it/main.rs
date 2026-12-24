@@ -56,6 +56,7 @@ mod event_streams;
 mod fixtures;
 mod generated_routes;
 mod guests;
+mod inbound;
 mod instance_orgs;
 mod job_nodes;
 mod job_runs;

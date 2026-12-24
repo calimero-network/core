@@ -327,6 +327,52 @@ impl Apps<'_> {
         route::json(self.client.transport(), req, None, None, false).await
     }
 
+    /// An app's inbound deliveries on this node.
+    ///
+    /// `GET /apps/{app}/inbound/deliveries` (`inbound_deliveries`). Who: an account holder (a passkey session not bound to an app's frontend).
+    pub async fn inbound_deliveries(self, app: &str) -> Result<InboundDeliveries> {
+        let req = Request::new(
+            Method::GET,
+            format!("apps/{}/inbound/deliveries", route::segment(app)),
+        );
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// An app's inbound routes.
+    ///
+    /// `GET /apps/{app}/inbound` (`inbound_routes`). Who: an account holder (a passkey session not bound to an app's frontend).
+    pub async fn inbound_routes(self, app: &str) -> Result<InboundRoutes> {
+        let req = Request::new(Method::GET, format!("apps/{}/inbound", route::segment(app)));
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// Switch an app's inbound route off or on.
+    ///
+    /// `PUT /apps/{app}/inbound/{route}` (`inbound_switch`). Who: an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// Step-up: answers `412 CONFIRM_REQUIRED` first; `passkey` answers it (user verification `required`), without one the refusal is returned.
+    pub async fn inbound_switch(
+        self,
+        app: &str,
+        route: &str,
+        on: bool,
+        passkey: Option<&mut dyn Passkey>,
+    ) -> Result<Map<String, Value>> {
+        let mut fields = Map::new();
+        route::put(&mut fields, "on", &on)?;
+        let body = Value::Object(fields);
+        let req = Request::new(
+            Method::PUT,
+            format!(
+                "apps/{}/inbound/{}",
+                route::segment(app),
+                route::segment(route)
+            ),
+        )
+        .json(body);
+        route::json(self.client.transport(), req, passkey, None, false).await
+    }
+
     /// Invite someone to an instance.
     ///
     /// `POST /apps/{app}/invites` (`app_invite_create`). Who: an account holder (a passkey session not bound to an app's frontend).

@@ -575,3 +575,87 @@ fn a_pinned_instance_leaving_its_lineage_is_red_and_names_both_signers() {
     let along = classify(&from, &on("com.acme.notes", "did:key:old", true));
     assert!(along.reasons.is_empty(), "{along:?}");
 }
+
+fn route(call: bool, methods: &[&str], verify: &str) -> RouteFacts {
+    RouteFacts {
+        call,
+        methods: methods.iter().map(|m| (*m).to_owned()).collect(),
+        verify: verify.to_owned(),
+    }
+}
+
+fn with_route(mut u: Unit, name: &str, facts: RouteFacts) -> Unit {
+    let _ = u.app.inbound.insert(name.to_owned(), facts);
+    u
+}
+
+/// A release that takes requests from the internet it did not is red: a new route, a view
+/// route that now writes, another HTTP method, a dropped signature check. Removing a route
+/// or adding a check is green.
+#[test]
+fn an_inbound_route_opened_wider_is_red() {
+    let stripe = route(true, &["POST"], "stripe");
+    let before = with_route(local_unit("1.0.0"), "stripe", stripe.clone());
+    let red = |after: Unit| {
+        let c = classify(&before, &after);
+        assert_eq!(c.class, Class::Red, "{c:?}");
+        assert_eq!(codes(&c), ["inboundOpened"]);
+        c
+    };
+    let added = with_route(
+        with_route(local_unit("1.1.0"), "stripe", stripe.clone()),
+        "status",
+        route(false, &["GET"], "none"),
+    );
+    let c = classify(&before, &added);
+    assert_eq!(codes(&c), ["inboundOpened"]);
+    assert!(
+        matches!(&c.reasons[0], Reason::InboundOpened { routes, member: None, .. } if routes == &["status"]),
+        "{c:?}"
+    );
+    let _c = red(with_route(
+        local_unit("1.1.0"),
+        "stripe",
+        route(true, &["POST", "PUT"], "stripe"),
+    ));
+    let _c = red(with_route(
+        local_unit("1.1.0"),
+        "stripe",
+        route(true, &["POST"], "none"),
+    ));
+    let view = with_route(local_unit("1.0.0"), "s", route(false, &["GET"], "none"));
+    let c = classify(
+        &view,
+        &with_route(local_unit("1.1.0"), "s", route(true, &["GET"], "none")),
+    );
+    assert_eq!(codes(&c), ["inboundOpened"], "a view that now writes");
+
+    let same = classify(&before, &with_route(local_unit("1.1.0"), "stripe", stripe));
+    assert_eq!(same.class, Class::Green, "{same:?}");
+    let removed = classify(&before, &local_unit("1.1.0"));
+    assert_eq!(removed.class, Class::Green, "{removed:?}");
+    let open = with_route(
+        local_unit("1.0.0"),
+        "hook",
+        route(true, &["POST", "PUT"], "none"),
+    );
+    let checked = with_route(local_unit("1.1.0"), "hook", route(true, &["POST"], "hmac"));
+    assert_eq!(classify(&open, &checked).class, Class::Green);
+}
+
+#[test]
+fn a_release_reads_its_routes_from_its_manifest() {
+    let m: BundleManifest = serde_json::from_value(json!({
+        "version": "1.0", "package": "p", "appVersion": "1.0.0", "minRuntimeVersion": "0.1.0",
+        "inbound": [
+            { "route": "stripe", "handler": "stripe", "mode": "call", "methods": ["POST"],
+              "verify": { "scheme": "stripe", "secrets": "webhookSecret" } },
+            { "route": "status", "handler": "status", "mode": "view", "methods": ["GET"],
+              "verify": "none" },
+        ],
+    }))
+    .unwrap();
+    let r = Release::new(&m, "did:key:dev", None);
+    assert_eq!(r.inbound["stripe"], route(true, &["POST"], "stripe"));
+    assert_eq!(r.inbound["status"], route(false, &["GET"], "none"));
+}
