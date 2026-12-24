@@ -1,0 +1,413 @@
+//! bench BIN KV_WASM WORKDIR PORT SECS OUT.json LEASE_MS CASE : merod processes, one run of a case.
+//! CASE: calls (3 nodes, every kind of call) | stuck (5 nodes, one organization without a majority
+//! beside healthy ones) | kill (3 nodes, the leader of an organization killed under load) |
+//! timers1, timersN (3 nodes, 1,000 apps whose timers are due together, in one organization or in
+//! 1,000; KV_WASM is then the fixture with `every("10s")`).
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use calimero_client::types::ViewsRequestConsistency::Strong;
+use calimero_client::{Client, Policy};
+use calimero_identity::testing::SoftAuthenticator;
+use serde_json::{json, Value};
+
+const OPS: &str = "opsrv2raft0000000000000000000000";
+
+struct Nodes(Vec<Child>);
+impl Drop for Nodes {
+    fn drop(&mut self) {
+        for c in &mut self.0 {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+impl Nodes {
+    fn signal(&self, i: usize, sig: &str) {
+        let pid = self.0[i].id().to_string();
+        assert!(Command::new("kill").args([sig, &pid]).status().unwrap().success());
+    }
+    fn cpu(&self) -> f64 {
+        // User and system time, in hundredths of a second; the fields count from after the name.
+        let spent = |c: &Child| -> f64 {
+            let stat = std::fs::read_to_string(format!("/proc/{}/stat", c.id())).unwrap();
+            let after = stat.rsplit_once(')').unwrap().1;
+            after.split_whitespace().skip(11).take(2).map(|t| t.parse::<f64>().unwrap() / 100.0).sum()
+        };
+        self.0.iter().map(spent).sum()
+    }
+}
+fn load() -> f64 {
+    std::fs::read_to_string("/proc/loadavg").unwrap().split_whitespace().next().unwrap().parse().unwrap()
+}
+fn pct(s: &[f64], p: f64) -> f64 {
+    if s.is_empty() { return f64::NAN; }
+    s[((s.len() - 1) as f64 * p).round() as usize]
+}
+async fn get(http: &reqwest::Client, url: String) -> Option<String> {
+    http.get(url).header("authorization", format!("Bearer {OPS}")).send().await.ok()?.text().await.ok()
+}
+async fn rounds(http: &reqwest::Client, urls: &[String]) -> u64 {
+    let mut n = 0;
+    for u in urls {
+        let t = get(http, format!("{u}ops/metrics")).await.unwrap();
+        n += t.lines().find_map(|l| l.strip_prefix("calimero_system_read_rounds_total ")).unwrap().trim().parse::<u64>().unwrap();
+    }
+    n
+}
+async fn leader(http: &reqwest::Client, urls: &[String], app: &str) -> usize {
+    for _ in 0..100 {
+        for (i, u) in urls.iter().enumerate() {
+            let Some(t) = get(http, format!("{u}ops/status")).await else { continue };
+            let v: Value = serde_json::from_str(&t).unwrap();
+            let gs = v["groups"]["items"].as_array().or(v["groups"].as_array()).or(v["items"].as_array()).cloned().unwrap_or_default();
+            if gs.iter().any(|g| g["app"] == app && g["status"]["is_leader"] == true) { return i; }
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("no leader of {app}");
+}
+#[derive(Clone, Copy, PartialEq)]
+enum Kind { Read, Write, Sync, Action }
+
+async fn one(c: &Client, k: Kind, app: &str, target: &str, key: &str) -> Result<(), String> {
+    let call = |m: &'static str, a: Value| async move {
+        c.apps().call(app, m, Some(a), None, None, None).await.map(|r| r.result).map_err(|e| e.to_string())
+    };
+    match k {
+        Kind::Read => c.apps().view(app, "get", Some(json!({"key":"k"})), Some(Strong), None).await.map(drop).map_err(|e| e.to_string()),
+        Kind::Write => call("set", json!({"key":key,"value":"v"})).await.map(drop),
+        Kind::Sync => call("askRole", json!({"app":target,"account":"none"})).await.map(drop),
+        Kind::Action => {
+            call("startRole", json!({"key":key})).await?;
+            for _ in 0..5000 {
+                let r = c.apps().view(app, "enrichment", Some(json!({"key":key})), Some(Strong), None).await.map_err(|e| e.to_string())?;
+                if !r.result.is_null() { return Ok(()); }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            Err("the action never wrote".into())
+        }
+    }
+}
+
+/// The leader and voters of organization `org`'s group (root's for none), as a node says that holds it.
+async fn placed(http: &reqwest::Client, urls: &[String], org: &str) -> (usize, Vec<usize>) {
+    for _ in 0..200 {
+        for u in urls {
+            let Some(t) = get(http, format!("{u}ops/groups?limit=1000")).await else { continue };
+            let v: Value = serde_json::from_str(&t).unwrap_or_default();
+            let at = |g: &Value| Some((g["leader"].as_u64()? as usize - 1,
+                g["voters"].as_array()?.iter().map(|v| v.as_u64().unwrap() as usize - 1).collect::<Vec<_>>()));
+            let groups = v["groups"].as_array().cloned().unwrap_or_default();
+            if let Some(p) = groups.iter().find(|g| g["key"] == org && g["family"] != "session").and_then(at) {
+                if p.1.len() >= 3 { return p; }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("no group of {org}");
+}
+
+/// One write as a plain HTTP caller sends it: no retry. The status, 0 for no answer.
+async fn raw(c: &Client, app: &str, key: &str) -> u16 {
+    let req = calimero_client::Request::new(reqwest::Method::POST, format!("apps/{app}/intents"))
+        .json(json!({"method":"set","args":{"key":key,"value":"v"}}));
+    match c.transport().json(req).await {
+        Ok(_) => 200,
+        Err(calimero_client::Error::Api { status, .. }) => status,
+        Err(_) => 0,
+    }
+}
+
+struct Cluster { nodes: Nodes, urls: Vec<String>, http: reqwest::Client, alice: Client, pk: SoftAuthenticator, bundle: String }
+
+fn connect(url: &str) -> Client {
+    Client::connect(url, Policy { allow_mock: true, ..Policy::default() }).unwrap()
+}
+
+impl Cluster {
+    async fn org(&self, name: &str) -> String {
+        self.alice.orgs().create(name, None, None).await.unwrap().org_id
+    }
+    async fn app(&self, name: &str, org: &str) -> String {
+        let body = json!({"name":name,"bundle":self.bundle,"org":org});
+        self.alice.apps().create(serde_json::from_value(body).unwrap()).await.unwrap().app_id
+    }
+    async fn at(&self, i: usize) -> Client {
+        let c = connect(&self.urls[i]);
+        c.use_session(self.alice.session().await.unwrap()).await;
+        c
+    }
+}
+
+async fn start(bin: &str, wasm: &str, dir: &str, port: u16, count: u16, lease: &str) -> Cluster {
+    let urls: Vec<String> = (1..=count).map(|i| format!("http://127.0.0.1:{}/", port + i)).collect();
+    let peers: Vec<String> = urls.iter().enumerate().map(|(i, u)| format!("{}={u}", i + 1)).collect();
+    let mut nodes = Nodes(Vec::new());
+    for i in 1..=count {
+        let d = format!("{dir}/node{i}");
+        std::fs::create_dir_all(&d).unwrap();
+        let log = std::fs::File::create(format!("{dir}/node{i}.log")).unwrap();
+        let mut c = Command::new(bin);
+        c.args(["run", "--node-id", &i.to_string(), "--listen", &format!("127.0.0.1:{}", port + i), "--public-url", &urls[i as usize - 1],
+            "--data-dir", &d, "--peers", &peers.join(","), "--cluster", "standing", "--dev", "--origins", "http://localhost:5173",
+            "--ops-token", OPS, "--sys-read-lease-ms", lease]);
+        if i == 1 { c.arg("--bootstrap"); }
+        nodes.0.push(c.stdout(Stdio::null()).stderr(log).spawn().unwrap());
+    }
+    let http = reqwest::Client::new();
+    let began = Instant::now();
+    loop {
+        let mut up = 0;
+        for u in &urls {
+            if let Some(t) = get(&http, format!("{u}health")).await {
+                let v: Value = serde_json::from_str(&t).unwrap_or_default();
+                if !v["systemLeader"].is_null() && v["systemLeader"] != false { up += 1; }
+            }
+        }
+        if up == urls.len() { break; }
+        assert!(began.elapsed() < Duration::from_secs(60), "no cluster");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let alice = connect(&urls[0]);
+    let mut pk = SoftAuthenticator::new("localhost", "http://localhost:5173");
+    alice.sign_up(&mut pk, "alice").await.unwrap();
+    let bundle = alice.packages().bundle_put(std::fs::read(wasm).unwrap()).await.unwrap().hash;
+    Cluster { nodes, urls, http, alice, pk, bundle }
+}
+
+/// One stuck organization beside healthy ones: calls of healthy apps, and the wait before one of
+/// their actions has run, before and while the two nodes are stopped.
+async fn stuck(c: &mut Cluster, secs: f64) -> Value {
+    let stuck = c.org("stuck").await;
+    let (_, voters) = placed(&c.http, &c.urls, &stuck).await;
+    let root = placed(&c.http, &c.urls, "").await.0;
+    let down: Vec<usize> = voters.iter().copied().filter(|v| *v != root && *v != 0).take(2).collect();
+    assert_eq!(down.len(), 2, "a majority of the stuck organization can stop");
+    let stuck_app = c.app("stuck", &stuck).await;
+    let mut healthy = Vec::new();
+    for n in 0..40 {
+        if healthy.len() == 6 { break; }
+        let org = c.org(&format!("healthy{n}")).await;
+        let (_, v) = placed(&c.http, &c.urls, &org).await;
+        if v.iter().filter(|v| down.contains(v)).count() > 1 { continue; }
+        let app = c.app(&format!("healthy{n}"), &org).await;
+        if !down.contains(&leader(&c.http, &c.urls, &app).await) { healthy.push(app); }
+    }
+    assert_eq!(healthy.len(), 6, "six healthy organizations");
+    let me = c.at(0).await;
+    for n in 0..8 { one(&me, Kind::Write, &stuck_app, "", &format!("w{n}")).await.unwrap(); }
+    let mut rows = Vec::new();
+    for phase in ["all up", "one organization stuck"] {
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut ws = Vec::new();
+        if phase != "all up" {
+            for d in &down { c.nodes.signal(*d, "-STOP"); }
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
+        // Someone keeps asking for the stuck organization too.
+        let (asks, app, done) = (c.at(0).await, stuck_app.clone(), stop.clone());
+        let noise = tokio::spawn(async move { while !done.load(Ordering::Relaxed) { raw(&asks, &app, "k").await; } });
+        for (w, app) in healthy.iter().enumerate() {
+            let (me, app, stop) = (c.at(0).await, app.clone(), stop.clone());
+            ws.push(tokio::spawn(async move {
+                let (mut t, mut refused, mut i) = (Vec::new(), 0, 0);
+                while !stop.load(Ordering::Relaxed) {
+                    i += 1;
+                    let b = Instant::now();
+                    if raw(&me, &app, &format!("w{w}-{}", i % 64)).await == 200 { t.push(b.elapsed().as_secs_f64() * 1e3); } else { refused += 1; }
+                }
+                (t, refused)
+            }));
+        }
+        let (b, mut acts) = (Instant::now(), Vec::new());
+        while b.elapsed().as_secs_f64() < secs {
+            let a = Instant::now();
+            one(&me, Kind::Action, &healthy[0], "", &format!("{phase}{}", acts.len())).await.unwrap();
+            acts.push(a.elapsed().as_secs_f64() * 1e3);
+        }
+        stop.store(true, Ordering::Relaxed);
+        let (mut t, mut refused) = (Vec::new(), 0);
+        for w in ws { let (a, r) = w.await.unwrap(); t.extend(a); refused += r; }
+        noise.await.unwrap();
+        t.sort_by(f64::total_cmp);
+        acts.sort_by(f64::total_cmp);
+        rows.push(json!({"name":phase,"p50":pct(&t,0.5),"p99":pct(&t,0.99),"n":t.len(),"refused":refused,
+            "actionP50":pct(&acts,0.5),"actionP99":pct(&acts,0.99),"load":load()}));
+    }
+    for d in &down { c.nodes.signal(*d, "-CONT"); }
+    json!(rows)
+}
+
+/// The leader of an organization's group killed under load: what plain HTTP and the client see.
+async fn kill(c: &mut Cluster) -> Value {
+    let root = placed(&c.http, &c.urls, "").await.0;
+    let mut found = None;
+    for n in 0..30 {
+        let org = c.org(&format!("o{n}")).await;
+        let lead = placed(&c.http, &c.urls, &org).await.0;
+        let app = c.app(&format!("a{n}"), &org).await;
+        // Only the organization's group loses its leader.
+        if lead != 0 && lead != root && leader(&c.http, &c.urls, &app).await != lead { found = Some((lead, app)); break; }
+    }
+    let (lead, app) = found.expect("an organization led apart from its app and root");
+    let (began, stop) = (Instant::now(), Arc::new(AtomicBool::new(false)));
+    let mut ws = Vec::new();
+    for sdk in [false, true] {
+        for w in 0..4 {
+            let (me, app, stop) = (c.at(0).await, app.clone(), stop.clone());
+            ws.push((sdk, tokio::spawn(async move {
+                let mut seen = Vec::new();
+                while !stop.load(Ordering::Relaxed) {
+                    let at = began.elapsed().as_secs_f64();
+                    let key = format!("{sdk}{w}");
+                    let ok = if sdk { one(&me, Kind::Write, &app, "", &key).await.is_ok() } else { raw(&me, &app, &key).await == 200 };
+                    seen.push((at, began.elapsed().as_secs_f64(), ok));
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                seen
+            })));
+        }
+    }
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    c.nodes.signal(lead, "-KILL");
+    let killed = began.elapsed().as_secs_f64();
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    stop.store(true, Ordering::Relaxed);
+    let mut rows = json!({});
+    for (sdk, w) in ws {
+        let seen = w.await.unwrap();
+        let failed: Vec<_> = seen.iter().filter(|s| !s.2).collect();
+        // From the kill to the end of the last call it slowed down or failed.
+        let back = seen.iter().filter(|s| s.1 > killed && (!s.2 || s.1 - s.0 > 0.2)).map(|s| s.1 - killed).fold(0.0, f64::max);
+        let row = json!({"calls":seen.len(),"failed":failed.len(),"secondsUntilNormal":back});
+        let kind = if sdk { "client" } else { "http" };
+        if rows[kind].is_null() { rows[kind] = json!([]); }
+        rows[kind].as_array_mut().unwrap().push(row);
+    }
+    rows
+}
+
+/// 1,000 apps whose timers are due together: how late they ran, and calls beside them.
+async fn timers(c: &mut Cluster, orgs: usize, secs: f64) -> Value {
+    const APPS: usize = 1_000;
+    let (mut apps, mut org) = (Vec::new(), String::new());
+    for n in 0..APPS {
+        if n * orgs / APPS != (n.max(1) - 1) * orgs / APPS || n == 0 { org = c.org(&format!("o{n}")).await; }
+        apps.push(c.app(&format!("a{n}"), &org).await);
+    }
+    let me = c.at(0).await;
+    let (r0, c0, b) = (rounds(&c.http, &c.urls).await, c.nodes.cpu(), Instant::now());
+    let mut t = Vec::new();
+    while b.elapsed().as_secs_f64() < secs {
+        let a = Instant::now();
+        one(&me, Kind::Write, &apps[t.len() % APPS], "", "k").await.unwrap();
+        t.push(a.elapsed().as_secs_f64() * 1e3);
+    }
+    let took = b.elapsed().as_secs_f64();
+    let (cpu, n) = ((c.nodes.cpu() - c0) / took, rounds(&c.http, &c.urls).await - r0);
+    let (mut late, mut ran) = (Vec::new(), 0);
+    for app in apps.iter().step_by(10) {
+        let v = me.apps().view(app, "beats", None, Some(Strong), None).await.unwrap().result;
+        let int = |b: &Value, k: &str| b[k].as_str().unwrap().parse::<f64>().unwrap();
+        for b in v.as_array().unwrap() { ran += 1; late.push(int(b, "at") - int(b, "scheduled")); }
+    }
+    t.sort_by(f64::total_cmp);
+    late.sort_by(f64::total_cmp);
+    json!({"apps":APPS,"orgs":orgs,"p50":pct(&t,0.5),"p99":pct(&t,0.99),"cores":cpu,"roundsPerSecond":n as f64/took,
+        "ticksSampled":ran,"lateP50Ms":pct(&late,0.5),"lateP99Ms":pct(&late,0.99),"load":load()})
+}
+
+#[tokio::main]
+async fn main() {
+    let a: Vec<String> = std::env::args().collect();
+    let (port, secs, out, case) = (a[4].parse::<u16>().unwrap(), a[5].parse::<f64>().unwrap(), &a[6], a[8].as_str());
+    let count = if case == "stuck" { 5 } else { 3 };
+    let mut c = start(&a[1], &a[2], &a[3], port, count, &a[7]).await;
+    let load0 = load();
+    let rows = match case {
+        "calls" => calls(&c, secs).await,
+        "stuck" => stuck(&mut c, secs).await,
+        "kill" => kill(&mut c).await,
+        "timers1" => timers(&mut c, 1, secs).await,
+        "timersN" => timers(&mut c, 1_000, secs).await,
+        other => panic!("no case {other}"),
+    };
+    std::fs::write(out, json!({"case":case,"lease":a[7],"rows":rows,"loadBefore":load0,"loadAfter":load()}).to_string()).unwrap();
+}
+
+/// Every kind of call, at the leader and through a follower.
+async fn calls(c: &Cluster, secs: f64) -> Value {
+    let Cluster { nodes, urls, http, alice, bundle, .. } = c;
+    let mut target = String::new();
+    let mut org = Value::Null;
+    let mut source = String::new();
+    let mut lead = 0;
+    for n in 0..16 {
+        let mut body = json!({"name":format!("kv{n}"),"bundle":bundle});
+        if !org.is_null() { body["org"] = org.clone(); }
+        let app = alice.apps().create(serde_json::from_value(body).unwrap()).await.unwrap().app_id;
+        let l = leader(http, urls, &app).await;
+        if target.is_empty() {
+            org = serde_json::to_value(alice.apps().get(&app).await.unwrap()).unwrap()["org"].clone();
+            (target, lead) = (app, l);
+        } else if l != lead { source = app; break; }
+    }
+    assert!(!source.is_empty(), "every app has one leader");
+    let session = alice.session().await.unwrap();
+    one(&alice, Kind::Write, &target, &source, "k").await.unwrap();
+    one(&alice, Kind::Sync, &source, &target, "k").await.unwrap();
+    let follower = (lead + 1) % 3;
+    let mut plan = Vec::new();
+    for (k, kn) in [(Kind::Read, "read"), (Kind::Write, "write")] {
+        for (at, an) in [(lead, "leader"), (follower, "follower")] {
+            for n in [1, 16] { plan.push((format!("{kn}, {an}, {n}"), k, at, n, target.clone(), source.clone())); }
+        }
+    }
+    plan.push(("synchronous call, 1".into(), Kind::Sync, lead, 1, source.clone(), target.clone()));
+    plan.push(("synchronous call, 16".into(), Kind::Sync, lead, 16, source.clone(), target.clone()));
+    plan.push(("action, 1".into(), Kind::Action, lead, 1, target.clone(), source.clone()));
+    let mut rows = Vec::new();
+    for (name, k, at, n, app, other) in plan {
+        let (go, stop) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let mut ws = Vec::new();
+        for w in 0..n {
+            let c = connect(&urls[at]);
+            c.use_session(session.clone()).await;
+            let (go, stop, app, other, name) = (go.clone(), stop.clone(), app.clone(), other.clone(), name.clone());
+            ws.push(tokio::spawn(async move {
+                let (mut t, mut errs, mut i) = (Vec::new(), Vec::new(), 0_u64);
+                while !stop.load(Ordering::Relaxed) {
+                    i += 1;
+                    let b = Instant::now();
+                    // An action's key is new each time: its result is what ends the wait.
+                    let key = if k == Kind::Action { format!("{name}{w}-{i}") } else { format!("w{w}-{}", i % 64) };
+                    let r = one(&c, k, &app, &other, &key).await;
+                    if go.load(Ordering::Relaxed) {
+                        match r { Ok(()) => t.push(b.elapsed().as_secs_f64() * 1e3), Err(e) => errs.push(e) }
+                    }
+                }
+                (t, errs)
+            }));
+        }
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        let (r0, c0) = (rounds(http, urls).await, nodes.cpu());
+        let b = Instant::now();
+        go.store(true, Ordering::Relaxed);
+        tokio::time::sleep(Duration::from_secs_f64(secs)).await;
+        go.store(false, Ordering::Relaxed);
+        let took = b.elapsed().as_secs_f64();
+        let (c1, r1) = (nodes.cpu(), rounds(http, urls).await);
+        stop.store(true, Ordering::Relaxed);
+        let (mut t, mut errs) = (Vec::new(), Vec::new());
+        for w in ws { let (a, b) = w.await.unwrap(); t.extend(a); errs.extend(b); }
+        t.sort_by(f64::total_cmp);
+        let calls = t.len() as f64;
+        rows.push(json!({"name":name,"rate":calls/took,"p50":pct(&t,0.5),"p99":pct(&t,0.99),"cpuMs":(c1-c0)*1e3/calls,
+            "rounds":(r1-r0) as f64/calls,"n":t.len(),"errors":errs.len(),"error":errs.first(),"load":load()}));
+    }
+    json!(rows)
+}

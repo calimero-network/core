@@ -1,0 +1,138 @@
+# Calls, runs and elections with two builds of merod: .github/standing-bench/pairs.py. Never merged.
+name: Standing bench
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches: ["test/bench-organizations-group"]
+
+env:
+  BASE: bf945eba71c567ac4e05068a9b1857e02db17b51 # storage-perf
+  CHANGE: 6e67c0a839aad2cc7bd97292563416bfa83a9bf7 # the branch on it
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Setup Rust CI
+        uses: ./.github/actions/setup-rust-ci
+        with:
+          shared-key: bench
+          save-if: false
+          rust-cache: false
+          targets: wasm32-wasip2
+
+      # First: a mistake here costs minutes, not the two release builds.
+      - name: Build the load client
+        run: |
+          set -euo pipefail
+          python3 .github/standing-bench/pairs.py demo > /dev/null
+          mkdir -p "$RUNNER_TEMP/bin"
+          cp Cargo.lock .github/standing-bench/Cargo.lock
+          cargo build --release --manifest-path .github/standing-bench/Cargo.toml --target-dir "$RUNNER_TEMP/client"
+          cp "$RUNNER_TEMP/client/release/standing-bench" "$RUNNER_TEMP/bin/"
+
+      - name: Build both merods and the kv app
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/bin"
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/target"
+          git worktree add --detach "$RUNNER_TEMP/tree" "$BASE"
+          cd "$RUNNER_TEMP/tree"
+          cargo build --release -p merod
+          cp "$CARGO_TARGET_DIR/release/merod" "$bin/merod-base"
+          git checkout -q --detach "$CHANGE"
+          cargo build --release -p merod -p meroctl
+          cp "$CARGO_TARGET_DIR/release/merod" "$bin/merod-change"
+          if cmp -s "$bin/merod-base" "$bin/merod-change"; then echo "both sides are the same merod"; exit 1; fi
+          "$CARGO_TARGET_DIR/release/meroctl" app build apps/fixture-kv --out "$bin/kv.wasm"
+          sed -i 's/#\[app::every("1h")\]/#[app::every("10s")]/' apps/fixture-kv/src/lib.rs
+          git diff --stat --exit-code && exit 1
+          "$CARGO_TARGET_DIR/release/meroctl" app build apps/fixture-kv --out "$bin/kv10.wasm"
+
+      - name: Upload them
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bin
+          path: ${{ runner.temp }}/bin/
+          retention-days: 7
+
+  measure:
+    name: ${{ matrix.case }} ${{ matrix.lease }} ms, ${{ matrix.what }}, machine ${{ matrix.machine }}
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [change]
+        machine: [1, 2]
+        case: [calls, stuck, kill, timers1, timersN]
+        lease: [50]
+        include:
+          - { what: change, machine: 1, case: calls, lease: 0 }
+          - { what: change, machine: 2, case: calls, lease: 0 }
+          - { what: control, machine: 1, case: calls, lease: 50 }
+          - { what: control, machine: 1, case: calls, lease: 0 }
+    env:
+      WHAT: ${{ matrix.what }}
+      CASE: ${{ matrix.case }}
+      LEASE: ${{ matrix.lease }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the programs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bin
+          path: ${{ runner.temp }}/bin
+
+      - name: Measure
+        run: |
+          chmod +x "$RUNNER_TEMP"/bin/*
+          ulimit -n 65536
+          case "$CASE" in calls) n=8 ;; kill) n=8 ;; stuck) n=5 ;; *) n=3 ;; esac
+          python3 .github/standing-bench/pairs.py run "$RUNNER_TEMP/bin" "$WHAT" "$CASE" "$LEASE" "$n" 10 "$RUNNER_TEMP/out"
+
+      - name: Upload the figures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: result-${{ matrix.what }}-${{ matrix.case }}-${{ matrix.lease }}-${{ matrix.machine }}
+          path: ${{ runner.temp }}/out/report.json
+          retention-days: 30
+
+  judge:
+    name: Judge
+    needs: measure
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the figures
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: result-*
+          path: results
+
+      - name: Apply the rule
+        run: |
+          set -o pipefail
+          python3 .github/standing-bench/pairs.py judge results | tee -a "$GITHUB_STEP_SUMMARY"

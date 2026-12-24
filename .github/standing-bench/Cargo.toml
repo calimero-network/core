@@ -1,0 +1,12 @@
+[package]
+name = "standing-bench"
+version = "0.0.0"
+edition = "2021"
+publish = false
+[workspace]
+[dependencies]
+calimero-client = { path = "../../crates/client" }
+calimero-identity = { path = "../../crates/identity", features = ["testing"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "*", default-features = false }
