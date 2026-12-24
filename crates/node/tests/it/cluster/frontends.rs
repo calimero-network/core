@@ -3,6 +3,65 @@
 
 use super::*;
 
+/// A package named with `--app-names` is served at `{name}.{apps_domain}` as on its own host:
+/// one site, so a passkey made on either answers on both. A name whose package the
+/// cluster lacks, and any other name under the domain, answer `404`; a node whose own address is
+/// under the domain still answers there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_named_app_is_its_packages_own_site() {
+    const PACKAGE: &str = "com.test.named";
+    let c = Cluster::start_with(3, |cfg| {
+        cfg.apps_domain = Some("localhost".into());
+        cfg.app_names = [("chat", PACKAGE), ("missing", "com.test.missing")]
+            .map(|(name, package)| (name.to_owned(), package.to_owned()))
+            .into();
+        cfg.public_url = cfg.public_url.replace("127.0.0.1", "n1.localhost");
+    })
+    .await;
+    let (alice, _apk) = signed_up(&c, 0, "alice").await;
+    let _org = alice.orgs().create("Alice org", None, None).await.unwrap();
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[9; 32]);
+    let html: &[u8] = b"<!doctype html><html><head></head><body>named</body></html>";
+    let bundle = mpk_full(
+        PACKAGE,
+        "0.1.0",
+        &kv_wasm(),
+        &publisher,
+        &[],
+        &[("frontend/index.html", html)],
+        None,
+    );
+    let _ = alice.packages().upload(bundle, None).await.unwrap();
+
+    let port = url::Url::parse(&c.urls[0]).unwrap().port().unwrap();
+    let web = reqwest::Client::new();
+    let get = |host: String, path: &str| {
+        web.get(format!("http://127.0.0.1:{port}{path}"))
+            .header("host", format!("{host}:{port}"))
+            .header("accept", "text/html")
+            .send()
+    };
+    let label = calimero_node::app_host::label(PACKAGE);
+    for host in ["chat.localhost".to_owned(), format!("{label}.localhost")] {
+        let page = get(host.clone(), "/0.1.0/").await.unwrap();
+        assert_eq!(page.status(), 200, "{host}");
+        assert_eq!(page.bytes().await.unwrap(), html, "{host}");
+    }
+    for host in ["missing.localhost", "other.localhost"] {
+        let page = get(host.to_owned(), "/health").await.unwrap();
+        assert_eq!(page.status(), 404, "{host}");
+    }
+    let own = get("n1.localhost".to_owned(), "/health").await.unwrap();
+    assert_eq!(own.status(), 200, "the node's own address");
+
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let named = format!("http://chat.localhost:{port}");
+    let labelled = format!("http://{label}.localhost:{port}");
+    assert_eq!(node.app_origin_package(&named).as_deref(), Some(PACKAGE));
+    let site = |origin: &str| node.sys(|s| node.app_origin_site_in(s, origin));
+    assert_eq!(site(&named), site(&labelled));
+}
+
 /// `GET /packages/{package}/{version}/frontend` answers, to anyone signed out, every file the
 /// node serves for a release's frontend with the SHA-256 of the bytes it serves at
 /// `/{version}/{path}`: what a client that attested the node checks the page against. A release

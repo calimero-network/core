@@ -5,6 +5,7 @@
 //! ([`NodeArgs::over`]) and a flag left out keeps it. Environment variables
 //! (`MEROD_*`) count as given flags, so a container can run without a file.
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
@@ -342,6 +343,17 @@ pub struct NodeArgs {
     #[arg(long, env = "MEROD_APPS_DOMAIN")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub apps_domain: Option<String>,
+    /// Packages also served at a name of their own under `--apps-domain`, as
+    /// `NAME=PACKAGE`, comma separated (`chat=com.example.chat` at
+    /// `chat.{DOMAIN}`), at most 64. The same on every node of the cluster.
+    #[arg(
+        long,
+        env = "MEROD_APP_NAMES",
+        value_name = "NAME=PACKAGE",
+        value_delimiter = ','
+    )]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub app_names: Vec<String>,
     /// The independent attestation verifier the consent page links to, so a
     /// person can check this node's TDX attestation and release on the
     /// verifier's own origin (`https://verify.calimero.network`): `https`
@@ -392,6 +404,7 @@ impl NodeArgs {
             ("--app-upgrades", self.app_upgrades.is_some()),
             ("--outbound-approvals", self.outbound_approvals.is_some()),
             ("--apps-domain", self.apps_domain.is_some()),
+            ("--app-names", !self.app_names.is_empty()),
             (
                 "--attestation-verifier-url",
                 self.attestation_verifier_url.is_some(),
@@ -504,6 +517,7 @@ impl NodeArgs {
             deployers: self.deployers.or(base.deployers),
             sign_up: self.sign_up.or(base.sign_up),
             apps_domain: self.apps_domain.or(base.apps_domain),
+            app_names: list(self.app_names, base.app_names),
             attestation_verifier_url: self
                 .attestation_verifier_url
                 .or(base.attestation_verifier_url),
@@ -586,6 +600,32 @@ pub fn check_rp_id(
         }
     }
     Ok(())
+}
+
+/// `--app-names` as the node serves them. Refused: a value
+/// [`calimero_node::app_host::parse_app_names`] refuses, any without
+/// `--apps-domain`, and one that is this node's own address.
+pub fn app_names(
+    names: &[String],
+    apps_domain: Option<&str>,
+    public_url: &str,
+) -> Result<BTreeMap<String, String>, String> {
+    let read = calimero_node::app_host::parse_app_names(names)?;
+    let Some(domain) = apps_domain else {
+        return if read.is_empty() {
+            Ok(read)
+        } else {
+            Err("they are served under --apps-domain, which is not set".to_owned())
+        };
+    };
+    let own = origin_host(public_url);
+    match read
+        .keys()
+        .find(|name| own.as_deref() == Some(&*format!("{name}.{domain}")))
+    {
+        Some(name) => Err(format!("{name:?} is this node's own address")),
+        None => Ok(read),
+    }
 }
 
 fn normalize(host: &str) -> String {
@@ -714,6 +754,24 @@ mod tests {
         );
         let e = check_rp_id("localhost", &[], Some("apps.calimero.network")).unwrap_err();
         assert!(e.contains("--apps-domain"), "{e}");
+    }
+
+    #[test]
+    fn app_names_need_an_apps_domain_and_leave_the_node_its_address() {
+        let chat = strings(&["chat=com.example.chat"]);
+        let node = "https://n1.example.com/";
+        assert_eq!(
+            app_names(&chat, Some("example.com"), node).unwrap()["chat"],
+            "com.example.chat"
+        );
+        assert!(app_names(&[], None, node).unwrap().is_empty());
+        assert!(app_names(&chat, None, node)
+            .unwrap_err()
+            .contains("--apps-domain"));
+        let taken = strings(&["n1=com.example.chat"]);
+        assert!(app_names(&taken, Some("example.com"), node)
+            .unwrap_err()
+            .contains("own address"));
     }
 
     #[test]

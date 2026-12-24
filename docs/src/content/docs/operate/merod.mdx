@@ -165,6 +165,7 @@ environment variable. See [Configuration](/operate/config/) for the file.
 | `--deployers operator\|owner` | `MEROD_DEPLOYERS` | `operator` | Who grants deployers where deployments are `granted`: the operator's key, or the cluster's owner once the operator names it. |
 | `--sign-up open\|invite\|closed` | `MEROD_SIGN_UP` | `open` | Who may create an account: anyone; someone with an organization or cluster sign-up invite; or only someone the operator (or owner) pre-authorized with a sign-up invite ([Sign-up policy](/operate/auth/#sign-up-policy)). Config file key: `sign-up`. |
 | `--apps-domain DOMAIN` | `MEROD_APPS_DOMAIN` | none | Serve each package's frontend at `{label}.{DOMAIN}` and `{cluster_label}.{DOMAIN}`, and each deployment's at `{dlabel}.{DOMAIN}` (a wildcard DNS name pointing at the cluster). Must be `--rp-id` or a subdomain of it. |
+| `--app-names NAME=PACKAGE,...` | `MEROD_APP_NAMES` | none | Also serve each `PACKAGE` at `{NAME}.{DOMAIN}` under `--apps-domain`, the same site as its `{label}` ([Named hosts](/protocol/packages/#named-hosts)): `chat=com.example.chat`. A name is one lowercase DNS label, given once, never 52 characters nor this node's own address; at most 64. Give every node of the cluster the same. The node refuses to start otherwise, or without `--apps-domain`. |
 | `--attestation-verifier-url URL` | `MEROD_ATTESTATION_VERIFIER_URL` | none (no link) | The independent attestation verifier the [consent page](/protocol/consent-page/#what-the-page-shows) links to, so a person can check this node's TDX attestation and mero-tee release on the verifier's own origin: `https://verify.calimero.network` for Calimero's. The page links to `{URL}/mero-tee?node_url=<--public-url without its trailing slash>&release_tag=mero-tee-v<release>`. Must be `https` (`http` only for `localhost`), with no credentials, query or fragment, at most 512 bytes; anything else is refused at start, naming the flag. Config file key: `attestation-verifier-url` (not read from a `--settings` file). Refused with `--job-node`. |
 | `--settings FILE` | `MEROD_SETTINGS` | none | A TOML file whose `[outbound]` table replaces the configuration's. |
 
@@ -188,7 +189,8 @@ A boolean flag takes an optional value: `--dev` is `--dev true`, and
 ```bash
 merod local [--nodes N] [--bind ADDR] [--base-port P] [--dir DIR] [--fresh]
             [--ops-token TOKEN] [--registry-url URL] [--origins URL,...]
-            [--rp-id ID] [--apps-domain DOMAIN] [--snapshot-every N] [--snapshot-scale-bytes BYTES]
+            [--rp-id ID] [--apps-domain DOMAIN] [--app-names NAME=PACKAGE,...]
+            [--snapshot-every N] [--snapshot-scale-bytes BYTES]
 ```
 
 A development cluster in this process: `N` nodes on
@@ -213,6 +215,7 @@ prints the node URLs, the state directory, the ops token and the two
 | `--origins URL,...` | | `http://localhost:3000,http://localhost:5173` | Origins allowed to run passkey ceremonies and to call the API from a browser (CORS). |
 | `--rp-id ID` | | `localhost` | The WebAuthn relying-party id passkeys are bound to; each `--origins` host and `--apps-domain` must equal it or be a subdomain of it, or `merod local` refuses to start, naming the host. |
 | `--apps-domain DOMAIN` | | `localhost` | The domain app frontends are served under, at `{label}.{domain}`. |
+| `--app-names NAME=PACKAGE,...` | | none | Packages also served at `{NAME}.{domain}`, as the [node flag](#node-flags). |
 | `--snapshot-every N` | `MEROD_SNAPSHOT_EVERY` | `1000` | Every node's snapshot cadence, as the [node flag](#node-flags). |
 | `--snapshot-scale-bytes BYTES` | `MEROD_SNAPSHOT_SCALE_BYTES` | `16777216` (16 MiB) | Every node's size-aware snapshot scale, as the [node flag](#node-flags); `0` for the fixed cadence. |
 

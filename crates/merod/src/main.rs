@@ -242,6 +242,10 @@ struct LocalArgs {
     /// The domain app frontends are served under, at `{label}.{domain}`.
     #[arg(long, default_value = "localhost")]
     apps_domain: String,
+    /// Packages also served at a name of their own, `NAME=PACKAGE`, comma separated;
+    /// as `merod run --app-names`.
+    #[arg(long, value_name = "NAME=PACKAGE", value_delimiter = ',')]
+    app_names: Vec<String>,
     /// Applied entries between a group's snapshots [default: 1000]; as `merod run --snapshot-every`.
     #[arg(long, env = "MEROD_SNAPSHOT_EVERY", value_parser = clap::value_parser!(u64).range(1..))]
     snapshot_every: Option<u64>,
@@ -280,17 +284,20 @@ fn inspect(data_dir: &Path, args: &InspectArgs) -> eyre::Result<()> {
 }
 
 /// The cluster `merod local`'s flags describe, every node on one snapshot schedule.
-fn local_options(args: &LocalArgs) -> calimero_node::local::Options {
-    calimero_node::local::Options {
+fn local_options(args: &LocalArgs) -> eyre::Result<calimero_node::local::Options> {
+    let app_names = calimero_node::app_host::parse_app_names(&args.app_names)
+        .map_err(|e| eyre::eyre!("--app-names: {e}"))?;
+    Ok(calimero_node::local::Options {
         bind: args.bind,
         nodes: args.nodes,
         base_port: args.base_port,
         origins: args.origins.clone(),
         rp_id: args.rp_id.clone(),
         apps_domain: args.apps_domain.clone(),
+        app_names,
         registry: args.registry_url.clone(),
         raft: node_config::raft_config(args.snapshot_every, args.snapshot_scale_bytes),
-    }
+    })
 }
 
 async fn local(args: LocalArgs) -> eyre::Result<()> {
@@ -326,7 +333,7 @@ async fn local(args: LocalArgs) -> eyre::Result<()> {
         .ops_token
         .clone()
         .unwrap_or_else(|| hex::encode(calimero_identity::random::<16>()));
-    let cluster = calimero_node::local::start_on(&args.dir, &token, local_options(&args)).await?;
+    let cluster = calimero_node::local::start_on(&args.dir, &token, local_options(&args)?).await?;
     println!(
         "Local cluster \"{}\" (development: mock attestation, dev storage key)",
         calimero_node::local::CLUSTER
@@ -666,6 +673,8 @@ async fn start(home: Option<PathBuf>, args: NodeArgs, accept_rollback: bool) -> 
         .map(|d| d.trim_matches('.').to_ascii_lowercase());
     node_config::check_rp_id(&rp_id, &origins, apps_domain.as_deref())
         .map_err(|e| eyre::eyre!("--rp-id {rp_id:?} does not cover a passkey host: {e}"))?;
+    let app_names = node_config::app_names(&args.app_names, apps_domain.as_deref(), &public_url)
+        .map_err(|e| eyre::eyre!("--app-names: {e}"))?;
     let config = Config {
         node_id,
         public_url,
@@ -728,6 +737,7 @@ async fn start(home: Option<PathBuf>, args: NodeArgs, accept_rollback: bool) -> 
             .transpose()?
             .flatten(),
         apps_domain,
+        app_names,
         origin_dns: (!dev)
             .then(calimero_node::origin_proof::OriginDns::system)
             .transpose()
@@ -857,7 +867,7 @@ mod local_tests {
         let Cmd::Local(args) = cli.cmd else {
             panic!("not `local`: {:?}", cli.cmd);
         };
-        local_options(&args)
+        local_options(&args).unwrap()
     }
 
     /// `merod local` takes `merod run`'s snapshot flags: left out, the log's

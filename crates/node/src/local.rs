@@ -81,6 +81,8 @@ pub struct Options {
     pub rp_id: String,
     /// The domain app frontends are served under, at `{label}.{domain}` (`localhost`).
     pub apps_domain: String,
+    /// The packages also served at `{name}.{domain}`, by name (none).
+    pub app_names: BTreeMap<String, String>,
     /// The package registry the cluster installs from.
     pub registry: Option<String>,
     /// Every node's Raft timing and snapshot schedule.
@@ -98,6 +100,7 @@ impl Options {
             origins,
             rp_id: "localhost".into(),
             apps_domain: "localhost".into(),
+            app_names: BTreeMap::new(),
             registry,
             raft: calimero_log::Config::default(),
         }
@@ -193,6 +196,7 @@ fn node_configs(dir: &Path, ops_token: &str, options: &Options) -> eyre::Result<
             outbound: None,
             governance: Default::default(),
             apps_domain: Some(options.apps_domain.clone()),
+            app_names: options.app_names.clone(),
             origin_dns: None,
             attestation_verifier_url: None,
             operator_key: None,
