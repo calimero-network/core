@@ -37,8 +37,9 @@ class AccountUsage:
                 the node's, and a change applies to the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier
                 release and a cap is not its default). `maxClientConnectionsPerNode` (1 to 12288) and
                 `maxReservedConnectionsPerNode` (1024 to 8192, for the cluster's nodes and the operator) are the connections a
-                node takes, each at most a quarter of the files the node may open; a change applies to the next connection and
-                closes none, with the same `409`.
+                node takes, each at most a quarter of the files the node may open; a change applies to the next connection, and
+                a lower one closes only connections that have not asked for anything yet (in the reserve: whose caller has not
+                proven to be a node or the operator), with the same `409`.
             developer_fuel_today (str): an unsigned 64-bit integer as a decimal string, exact past 2^53
             developer_writes_today (str): an unsigned 64-bit integer as a decimal string, exact past 2^53
     """

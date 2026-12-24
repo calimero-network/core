@@ -215,24 +215,11 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
     );
     // Outermost: on a connection past the clients' share, before anything is served to one.
     let app = tower::Layer::layer(&axum::middleware::from_fn(connections::keep_reserve), app);
-    let files = connections::open_files();
-    let shares = {
-        let node = Arc::clone(&node);
-        move || {
-            // A test may give this node smaller ones (`testing::connection_shares`).
-            #[cfg(feature = "testing")]
-            if let Some(shares) = crate::testing::CONNECTION_SHARES.get(&node.config.data_dir) {
-                return shares;
-            }
-            // The defaults until this node has the cluster's quotas.
-            node.sys(|s| connections::Shares::of(files, &s.fleet.quotas))
-        }
-    };
     crate::metrics::mark_started();
     let server = tokio::spawn(connections::serve(
         listener,
         app,
-        shares,
+        connections::live_shares(&node, shutdown.clone()),
         connections::Waits::default(),
         shutdown.clone(),
     ));

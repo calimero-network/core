@@ -11,7 +11,7 @@ pub const DEFAULT_RESERVED_CONNECTIONS_PER_NODE: u32 = 8_192; // past them, for 
 pub const MIN_CLIENT_CONNECTIONS_PER_NODE: u32 = 1; // the operator comes in through the reserve
 pub const MIN_RESERVED_CONNECTIONS_PER_NODE: u32 = 1_024; // the peers' appends, confirms and forwarded calls, and the operator
 
-// Together well under the 28,232 source ports a proxy on the node's machine reaches it from.
+// Together within what a node's proxy can carry.
 pub const MAX_CLIENT_CONNECTIONS_PER_NODE: u32 = 12_288; // the most an operator may allow
 pub const MAX_RESERVED_CONNECTIONS_PER_NODE: u32 = 8_192; // the most an operator may allow
 

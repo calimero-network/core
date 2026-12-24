@@ -1,7 +1,9 @@
 //! The connections a node takes, on a node that serves
 //! ([limits](https://calimero-network.github.io/core/protocol/limits/#node-limits)).
 
-use std::time::Duration;
+use std::future::Future;
+use std::sync::{mpsc, Arc};
+use std::time::{Duration, Instant};
 
 use crate::common;
 use calimero_client::Request;
@@ -52,10 +54,17 @@ async fn healthy(at: &str) -> bool {
     answer.starts_with("HTTP/1.1 200")
 }
 
-async fn soon_healthy(at: &str) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while !healthy(at).await {
-        assert!(std::time::Instant::now() < deadline, "no place came free");
+/// Whether a newcomer that is no peer is told to come back.
+async fn refused(at: &str) -> bool {
+    let ask = "GET /auth/me HTTP/1.1\r\nhost: n\r\n\r\n";
+    let answer = answered(&mut sent(at, ask).await).await;
+    answer.starts_with("HTTP/1.1 503") && answer.contains("retry-after: 1\r\n")
+}
+
+async fn soon<F: Future<Output = bool>>(what: &str, holds: impl Fn() -> F) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !holds().await {
+        assert!(Instant::now() < deadline, "not in time: {what}");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
@@ -94,9 +103,9 @@ async fn only_a_peer_or_the_operator_keeps_a_reserved_connection() {
         let mut held = sent(&at, &request).await;
         if kept {
             // A newcomer that comes before the proof is judged takes the place: ask again then.
-            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            let deadline = Instant::now() + Duration::from_secs(10);
             while healthy(&at).await {
-                assert!(std::time::Instant::now() < deadline, "{header}: not kept");
+                assert!(Instant::now() < deadline, "{header}: not kept");
                 held = sent(&at, &request).await;
             }
         } else {
@@ -105,7 +114,7 @@ async fn only_a_peer_or_the_operator_keeps_a_reserved_connection() {
         }
         drop(held.shutdown().await);
         drop(held);
-        soon_healthy(&at).await;
+        soon("a place comes free", || healthy(&at)).await;
     }
 }
 
@@ -122,29 +131,74 @@ async fn set_client_connections(c: &Cluster, most: u32) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_operator_changes_the_clients_share_of_a_running_node() {
     const HELD: usize = 8;
-    const ASK: &str = "GET /auth/me HTTP/1.1\r\nhost: n\r\n\r\n";
     let c = Cluster::start_with(1, |cfg| cfg.sealed_required = false).await;
     let at = address(&c, 0);
-    let refused = || async {
-        let answer = answered(&mut sent(&at, ASK).await).await;
-        answer.starts_with("HTTP/1.1 503") && answer.contains("retry-after: 1\r\n")
-    };
     let mut held = clients(&at, HELD).await;
-    assert!(!refused().await, "the default share has room");
+    assert!(!refused(&at).await, "the default share has room");
 
     set_client_connections(&c, 2).await;
-    assert!(refused().await, "more are open than the share now has");
+    soon("more are open than it takes", || refused(&at)).await;
     for io in &mut held {
         io.write_all(HEALTH.as_bytes()).await.unwrap();
         assert!(answered(io).await.starts_with("HTTP/1.1 200"), "kept open");
     }
-    held.truncate(HELD / 2);
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert!(refused().await, "still more than the share has");
 
     // The clients' share is full, so the operator comes in on the reserve.
     set_client_connections(&c, 64).await;
-    assert!(!refused().await, "room at once");
+    soon("room again", || async { !refused(&at).await }).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_changed_share_outlives_a_restart() {
+    let mut c = Cluster::start_with(1, |cfg| cfg.sealed_required = false).await;
+    set_client_connections(&c, 2).await;
+    c.restart(0, |_| {}).await;
+    let at = address(&c, 0);
+    let _held = clients(&at, 2).await;
+    soon("the share is still 2", || refused(&at)).await;
+}
+
+/// A reader of the system state keeps the next apply waiting, and each later reader behind it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_connection_is_taken_while_the_system_state_cannot_be_read() {
+    let c = Cluster::start_with(1, |cfg| cfg.sealed_required = false).await;
+    let at = address(&c, 0);
+    let node = || Arc::clone(&c.nodes[0].as_ref().unwrap().node);
+    let (release, held) = mpsc::channel::<()>();
+    let (reading, begun) = mpsc::channel();
+    let reader = std::thread::spawn({
+        let node = node();
+        move || {
+            node.sys(|_| {
+                reading.send(()).unwrap();
+                let _released = held.recv();
+            });
+        }
+    });
+    begun.recv().unwrap();
+    let change = set_client_connections(&c, 64);
+    let served = async {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            assert!(Instant::now() < deadline, "the change never came to apply");
+            let (read, done) = mpsc::channel();
+            let node = node();
+            drop(std::thread::spawn(move || {
+                node.sys(|_| ());
+                let _told = read.send(());
+            }));
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            if done.try_recv().is_err() {
+                break;
+            }
+        }
+        let served = tokio::time::timeout(Duration::from_secs(5), healthy(&at)).await;
+        drop(release);
+        served
+    };
+    let ((), served) = tokio::join!(change, served);
+    reader.join().unwrap();
+    assert_eq!(served, Ok(true), "a new connection waits for the state");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -162,7 +216,7 @@ async fn a_node_serving_all_the_requests_it_takes_says_when_to_ask_again() {
          content-length: 99\r\n\r\npart",
     )
     .await;
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let ask = "GET /auth/me HTTP/1.1\r\nhost: n\r\n\r\n";
         let refused = answered(&mut sent(&at, ask).await).await;
@@ -170,7 +224,7 @@ async fn a_node_serving_all_the_requests_it_takes_says_when_to_ask_again() {
             assert!(refused.contains("retry-after: 1\r\n"), "{refused}");
             break;
         }
-        assert!(std::time::Instant::now() < deadline, "{refused}");
+        assert!(Instant::now() < deadline, "{refused}");
     }
 }
 

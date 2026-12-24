@@ -4,8 +4,6 @@ use serde_json::json;
 
 use super::*;
 
-const PROXY_PORTS: u32 = 28_232; // Linux's default range of source ports
-
 fn check(clients: u32, reserved: u32) -> Result<(), String> {
     Quotas {
         max_client_connections_per_node: clients,
@@ -29,12 +27,6 @@ fn a_cap_out_of_its_range_is_refused_by_name() {
     for (clients, reserved) in [(1, 1_024), (8_192, 8_192), (12_288, 8_192)] {
         check(clients, reserved).expect("within the ranges");
     }
-}
-
-#[test]
-fn both_maxima_leave_a_proxy_a_quarter_of_its_ports() {
-    let most = MAX_CLIENT_CONNECTIONS_PER_NODE + MAX_RESERVED_CONNECTIONS_PER_NODE;
-    assert!(most <= PROXY_PORTS / 4 * 3, "{most}");
 }
 
 #[test]

@@ -21,7 +21,8 @@ class Quotas:
     the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap is not its default).
     `maxClientConnectionsPerNode` (1 to 12288) and `maxReservedConnectionsPerNode` (1024 to 8192, for the cluster's
     nodes and the operator) are the connections a node takes, each at most a quarter of the files the node may open; a
-    change applies to the next connection and closes none, with the same `409`.
+    change applies to the next connection, and a lower one closes only connections that have not asked for anything yet
+    (in the reserve: whose caller has not proven to be a node or the operator), with the same `409`.
 
         Attributes:
             max_apps_per_account (int):

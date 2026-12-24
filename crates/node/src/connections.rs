@@ -38,9 +38,10 @@ use tower::Service;
 use tracing::{info, warn};
 
 use crate::error::ApiError;
+use crate::node::Node;
 use crate::system::connection_caps::{
     MAX_CLIENT_CONNECTIONS_PER_NODE, MAX_RESERVED_CONNECTIONS_PER_NODE,
-    MIN_CLIENT_CONNECTIONS_PER_NODE, MIN_RESERVED_CONNECTIONS_PER_NODE,
+    MIN_RESERVED_CONNECTIONS_PER_NODE,
 };
 use crate::system::Quotas;
 
@@ -113,16 +114,44 @@ impl Shares {
             usize::try_from(places).unwrap_or(usize::MAX)
         };
         Self {
-            clients: within(quotas.max_client_connections_per_node.clamp(
-                MIN_CLIENT_CONNECTIONS_PER_NODE,
-                MAX_CLIENT_CONNECTIONS_PER_NODE,
-            )),
+            clients: within(
+                (quotas.max_client_connections_per_node).min(MAX_CLIENT_CONNECTIONS_PER_NODE),
+            ),
             reserved: within(quotas.max_reserved_connections_per_node.clamp(
                 MIN_RESERVED_CONNECTIONS_PER_NODE,
                 MAX_RESERVED_CONNECTIONS_PER_NODE,
             )),
         }
     }
+}
+
+/// The shares `node`'s quotas give it now, kept current until `stop`. An apply holds the lock its
+/// quotas are read under, so whoever takes connections only looks here.
+pub(crate) fn live_shares(node: &Arc<Node>, stop: CancellationToken) -> watch::Receiver<Shares> {
+    let files = open_files();
+    let read = move |node: &Node| {
+        // A test may give this node smaller ones (`testing::connection_shares`).
+        #[cfg(feature = "testing")]
+        if let Some(shares) = crate::testing::CONNECTION_SHARES.get(&node.config.data_dir) {
+            return shares;
+        }
+        // The defaults until this node has the cluster's quotas.
+        node.sys(|s| Shares::of(files, &s.fleet.quotas))
+    };
+    let mut applied = node.system.subscribe_applied();
+    let (now, shares) = watch::channel(read(node));
+    let weak = Arc::downgrade(node);
+    drop(tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                () = stop.cancelled() => return,
+                changed = applied.changed() => if changed.is_err() { return },
+            }
+            let Some(node) = weak.upgrade() else { return };
+            let _previous = now.send_replace(read(&node));
+        }
+    }));
+    shares
 }
 
 /// How long a connection may go without what is expected of it.
@@ -290,18 +319,20 @@ impl Share {
         self.held.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// A place for connection `id` while the share has `most`, unless as many or more are held,
-    /// each by a connection that earned it.
+    /// A place for connection `id` among at most `most`. Those that have not earned theirs give
+    /// way, oldest first, until there is room; `None` if there is none even so.
     fn take(self: &Arc<Self>, id: u64, most: usize) -> Option<Place> {
         let mut held = self.held();
-        if held.places < most {
-            held.places += 1;
-        } else {
+        if held.places >= most {
             self.tally.full();
+        }
+        while held.places >= most {
             let (_, oldest) = held.unearned.pop_first()?;
             let _previous = self.tally.evicted.fetch_add(1, Ordering::Relaxed);
             oldest.cancel();
+            held.places -= 1;
         }
+        held.places += 1;
         let evicted = CancellationToken::new();
         let _previous = held.unearned.insert(id, evicted.clone());
         let _previous = self.tally.open.fetch_add(1, Ordering::Relaxed);
@@ -317,7 +348,7 @@ impl Share {
 struct Place {
     share: Arc<Share>,
     id: u64,
-    /// Cancelled once a newcomer has this place.
+    /// Cancelled once this place is taken back, and no longer counted.
     evicted: CancellationToken,
 }
 
@@ -348,11 +379,11 @@ impl Drop for Place {
 }
 
 /// Serve `app` on `listener` until `stop`, then let the open requests finish. `shares` is read for
-/// each connection: a smaller one closes none, and takes no more until enough have ended.
+/// each connection: a smaller one closes only those that have not earned their place.
 pub async fn serve<S>(
     mut listener: TcpListener,
     app: S,
-    shares: impl Fn() -> Shares + Send,
+    shares: watch::Receiver<Shares>,
     waits: Waits,
     stop: CancellationToken,
 ) where
@@ -367,7 +398,7 @@ pub async fn serve<S>(
             accepted = Listener::accept(&mut listener) => accepted,
             () = stop.cancelled() => break,
         };
-        let most = shares();
+        let most = *shares.borrow();
         let (place, reserved) = if let Some(place) = clients.take(id, most.clients) {
             (place, false)
         } else if let Some(place) = reserve.take(id, most.reserved) {
@@ -617,11 +648,11 @@ mod tests {
     }
 
     async fn start(shares: Shares, waits: Waits) -> (SocketAddr, CancellationToken) {
-        start_with(move || shares, waits).await
+        start_with(watch::channel(shares).1, waits).await
     }
 
     async fn start_with(
-        shares: impl Fn() -> Shares + Send + 'static,
+        shares: watch::Receiver<Shares>,
         waits: Waits,
     ) -> (SocketAddr, CancellationToken) {
         let app = Router::new()
@@ -742,15 +773,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_smaller_share_closes_nothing_and_takes_no_more_until_enough_have_ended() {
-        let most = Arc::new(Mutex::new(Shares {
+    async fn a_smaller_share_keeps_who_asked_and_takes_no_more_until_enough_have_ended() {
+        let (most, shares) = watch::channel(Shares {
             clients: 3,
             reserved: 1,
-        }));
-        let now = Arc::clone(&most);
-        let (at, _stop) = start_with(move || *now.lock().unwrap(), PATIENT).await;
+        });
+        let (at, _stop) = start_with(shares, PATIENT).await;
         let mut held = vec![client(at).await, client(at).await, client(at).await];
-        most.lock().unwrap().clients = 2;
+        most.send_modify(|s| s.clients = 2);
         for io in &mut held {
             let mut asked = [0; 4096];
             let _rest_of_the_first = io.try_read(&mut asked);
@@ -767,7 +797,7 @@ mod tests {
         held.push(client(at).await);
         assert!(ask(at, "/client").await.starts_with("HTTP/1.1 503"));
 
-        most.lock().unwrap().clients = 3;
+        most.send_modify(|s| s.clients = 3);
         let _room_at_once = client(at).await;
     }
 
@@ -981,6 +1011,26 @@ mod tests {
         assert_eq!(ask(at, "/panic").await, "");
         sleep(SHORT).await;
         let _served = client(at).await;
+    }
+
+    #[test]
+    fn a_smaller_share_takes_back_every_place_past_it_that_was_not_earned() {
+        static TALLY: Tally = Tally::new("smaller");
+        let share = Share::new(&TALLY);
+        let held = [0, 1, 2].map(|id| share.take(id, 3).unwrap());
+        let newcomer = share.take(3, 1).unwrap();
+        assert!(held.iter().all(|p| p.evicted.is_cancelled()));
+        assert_eq!(share.held().places, 1);
+        drop(held);
+        assert_eq!(share.held().places, 1, "each was counted off once");
+
+        newcomer.keep();
+        let _silent = share.take(4, 2).unwrap();
+        assert!(share.take(5, 1).is_none(), "the one place is earned");
+        assert_eq!(share.held().places, 1);
+        drop(newcomer);
+        assert_eq!(share.held().places, 0);
+        assert_eq!(TALLY.counts().evicted, 4);
     }
 
     #[test]

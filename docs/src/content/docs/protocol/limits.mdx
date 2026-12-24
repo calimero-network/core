@@ -275,17 +275,19 @@ The byte caps (bodies, view and export streams and starts of bytes egress) are r
 node admits the next body, stream or start, so a change applies on every node without a restart
 once it has applied there.
 
-The two connection caps are read the same way, when a node takes the next connection.
-A lower cap closes no connection: the node takes no more in that share until fewer than the cap are open.
-The reserve has a minimum, so that no setting shuts out the cluster's nodes or the operator, and the two maxima together stay under the source ports a proxy on the node's machine has to reach it.
-A node that does not have the cluster's quotas yet uses the defaults.
-While a registered node runs an earlier release, a cap that is not its default is refused `409 UPGRADE_PENDING`.
 A lowered cap never cuts a body or stream already admitted.
 A share of streams is at most the node's, the single-file export cap is at most the whole-export one, and the shares of callers without an account are at
 most the whole node's of them; a change that breaks that, or a cap outside its range, is refused
 `400 BAD_REQUEST` naming the field.
 A change from the defaults is written only once every node runs a release that knows it
 (`409 UPGRADE_PENDING`).
+
+The two connection caps follow the system state the same way, for the next connection a node takes.
+A lower cap closes only connections that have not asked for anything yet (in the reserve, those whose caller has not proven to be a peer or the operator).
+The others stay, and the node takes no more in that share until fewer than the cap are open.
+The reserve has a minimum, so that no setting shuts out the cluster's nodes or the operator, and the two maxima together stay within what a node's proxy can carry.
+A node that does not have the cluster's quotas yet uses the defaults.
+Their ranges and their release gate work as those of the byte caps do.
 
 The fuel cap is approximate by at most one refresh interval (5 s). A call never
 asks a peer: the node reads the apps it replicates from its own replicas, and the
