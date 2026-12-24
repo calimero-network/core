@@ -169,6 +169,7 @@ impl ProxiedCluster {
                 .iter()
                 .all(|r| r.node.sys(|s| s.fleet.nodes.len() == 3))
             {
+                harness::session_groups_led(&c.nodes.iter().collect::<Vec<_>>()).await;
                 return c;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
