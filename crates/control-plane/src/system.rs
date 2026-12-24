@@ -27,6 +27,7 @@ mod byte_caps;
 pub mod cluster_version;
 pub mod codes;
 mod compute;
+pub mod connection_caps;
 mod deployments;
 pub mod effects;
 mod fleet;
@@ -175,14 +176,22 @@ pub struct Quotas {
     /// Of them, the single-file exports; the rest stay open for a whole-app export.
     #[serde(skip_serializing_if = "is_default_ref_export_streams")]
     pub max_ref_export_streams_per_node: u32,
+    /// Connections one node takes from any caller (`connection_caps`).
+    #[serde(skip_serializing_if = "is_default_client_connections")]
+    pub max_client_connections_per_node: u32,
+    /// Connections one node takes past them, for its peers and the operator.
+    #[serde(skip_serializing_if = "is_default_reserved_connections")]
+    pub max_reserved_connections_per_node: u32,
 }
 
 impl Quotas {
-    /// Every limit, the export caps at their defaults included, as the API shows them.
+    /// Every limit, those a stored row leaves out at their defaults included, as the API shows them.
     pub fn to_api_json(&self) -> Value {
         let mut v = serde_json::to_value(self).unwrap_or_default();
         v["maxExportStreamsPerNode"] = json!(self.max_export_streams_per_node);
         v["maxRefExportStreamsPerNode"] = json!(self.max_ref_export_streams_per_node);
+        v["maxClientConnectionsPerNode"] = json!(self.max_client_connections_per_node);
+        v["maxReservedConnectionsPerNode"] = json!(self.max_reserved_connections_per_node);
         v
     }
 
@@ -203,6 +212,14 @@ fn is_default_export_streams(n: &u32) -> bool {
 
 fn is_default_ref_export_streams(n: &u32) -> bool {
     *n == byte_caps::DEFAULT_REF_EXPORT_STREAMS_PER_NODE
+}
+
+fn is_default_client_connections(n: &u32) -> bool {
+    *n == connection_caps::DEFAULT_CLIENT_CONNECTIONS_PER_NODE
+}
+
+fn is_default_reserved_connections(n: &u32) -> bool {
+    *n == connection_caps::DEFAULT_RESERVED_CONNECTIONS_PER_NODE
 }
 
 /// A `u64` as a decimal string in JSON: digits only, no sign, no leading zero.
@@ -381,6 +398,9 @@ impl Default for Quotas {
             max_egress_starts_per_minute: byte_caps::DEFAULT_EGRESS_STARTS_PER_MINUTE,
             max_export_streams_per_node: byte_caps::DEFAULT_EXPORT_STREAMS_PER_NODE,
             max_ref_export_streams_per_node: byte_caps::DEFAULT_REF_EXPORT_STREAMS_PER_NODE,
+            max_client_connections_per_node: connection_caps::DEFAULT_CLIENT_CONNECTIONS_PER_NODE,
+            max_reserved_connections_per_node:
+                connection_caps::DEFAULT_RESERVED_CONNECTIONS_PER_NODE,
         }
     }
 }

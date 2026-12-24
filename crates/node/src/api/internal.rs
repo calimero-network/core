@@ -38,7 +38,7 @@ async fn internal_presence(
     Ok(Json(json!({})))
 }
 
-fn peer_only(node: &Node, headers: &HeaderMap) -> Result<(), ApiError> {
+pub(super) fn peer_only(node: &Node, headers: &HeaderMap) -> Result<(), ApiError> {
     let ok = headers
         .get("x-cluster-auth")
         .and_then(|v| v.to_str().ok())

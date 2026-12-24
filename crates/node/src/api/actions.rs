@@ -111,8 +111,7 @@ fn open(node: &Node, app_id: &str, id: &str, account: &str) -> Result<Subscripti
 fn refusal(refused: &Refused) -> ApiError {
     match refused {
         Refused::Absent | Refused::NotStarter => ApiError::not_found(NO_SUCH_ACTION),
-        Refused::Full => ApiError::new(
-            429,
+        Refused::Full => ApiError::at_cap(
             "RATE_LIMITED",
             "this node streams as many actions as it can; try again later",
         ),
@@ -172,13 +171,13 @@ async fn relay(
     let path = format!("internal/action-stream?{query}");
     let resp = tokio::time::timeout(FORWARD_TIMEOUT, node.peer_stream(addr, &path))
         .await
-        .map_err(|_| ApiError::unavailable("the action's node did not answer in time"))?
-        .map_err(|e| ApiError::unavailable(&e.to_string()))?;
+        .map_err(|_| ApiError::unavailable_now("the action's node did not answer in time"))?
+        .map_err(|e| ApiError::unavailable_now(&e.to_string()))?;
     match resp.status().as_u16() {
         200 => Ok(resp.bytes_stream()),
         404 => Err(ApiError::not_found(NO_SUCH_ACTION)),
         429 => Err(refusal(&Refused::Full)),
-        status => Err(ApiError::unavailable(&format!(
+        status => Err(ApiError::unavailable_now(&format!(
             "the action's node answered {status}"
         ))),
     }

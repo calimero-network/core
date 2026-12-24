@@ -169,6 +169,12 @@ impl From<StatsWire> for crate::app::StorageStats {
 /// fetches. Transfers that may take longer (job transfers) bound themselves.
 pub const SHARED_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long a replica move sends the app's bytes again to a node that does not take them, and
+/// how long it pauses between tries.
+pub(crate) const HAND_OVER_AGAIN_WITHIN: Duration = Duration::from_secs(10);
+
+pub(crate) const HAND_OVER_AGAIN_PAUSE: Duration = Duration::from_millis(500);
+
 /// What a node holds of the system family ([`Node::family_held`], a test hook): the tenant
 /// and session groups it hosts and the entries it has applied on each kind of group.
 #[cfg(feature = "testing")]
@@ -1056,7 +1062,8 @@ impl Transport for PeerTransport {
 
     /// Heartbeats of several groups in one message (`internal/raft-batch`).
     /// A peer on a release before it has no such route: the batcher then
-    /// sends each heartbeat on its own (`calimero_log::network::Batcher`).
+    /// sends each heartbeat on its own (`calimero_log::network::Batcher`). A peer that
+    /// refused the batch or could not be reached is not asked again ([`batch_answers`]).
     /// A group whose data the peer may not hold is answered here, as `send`
     /// refuses it, and never sent.
     fn send_batch(
@@ -1084,25 +1091,49 @@ impl Transport for PeerTransport {
                 }
             }
             let body = json!({ "target": target, "items": sent });
-            let resp = node
-                .peer_post(&addr, "internal/raft-batch", &body)
-                .await
-                .map_err(|e| e.to_string())?;
-            let mut replies: std::collections::VecDeque<RpcResponse> =
-                serde_json::from_value(resp).map_err(|e| e.to_string())?;
-            if replies.len() != sent.len() {
-                return Err(format!(
-                    "{} answers to {} heartbeats",
-                    replies.len(),
-                    sent.len()
-                ));
-            }
-            Ok(answers
-                .into_iter()
-                .map(|a| a.unwrap_or_else(|| replies.pop_front().ok_or_else(String::new)))
-                .collect())
+            let reply = node
+                .peer_post_answer(&addr, "internal/raft-batch", &body)
+                .await;
+            batch_answers(reply, answers)
         })
     }
+}
+
+/// What a peer's `reply` to a batch says to each of its items, those this node refused itself
+/// (`answers`) aside. An error only when the items are worth sending one by one: the peer does
+/// not know batches, or answered another number of them. A peer too busy for one request, or gone, is
+/// not sent hundreds.
+fn batch_answers(
+    reply: eyre::Result<(reqwest::StatusCode, Value)>,
+    answers: Vec<Option<Result<RpcResponse, String>>>,
+) -> Result<Vec<Result<RpcResponse, String>>, String> {
+    let failed = match reply {
+        Ok((reqwest::StatusCode::NOT_FOUND, _)) => {
+            return Err("the peer knows no heartbeat batches".to_owned())
+        }
+        Ok((status, body)) if status.is_success() => {
+            match serde_json::from_value::<Vec<RpcResponse>>(body) {
+                Ok(replies) => {
+                    let sent = answers.iter().filter(|a| a.is_none()).count();
+                    if replies.len() != sent {
+                        return Err(format!("{} answers to {sent} heartbeats", replies.len()));
+                    }
+                    let mut replies = replies.into_iter();
+                    return Ok(answers
+                        .into_iter()
+                        .map(|a| a.unwrap_or_else(|| replies.next().ok_or_else(String::new)))
+                        .collect());
+                }
+                Err(e) => format!("the peer's answer to the batch: {e}"),
+            }
+        }
+        Ok((status, body)) => format!("the peer refused the batch: {status} {}", body["code"]),
+        Err(e) => e.to_string(),
+    };
+    Ok(answers
+        .into_iter()
+        .map(|a| a.unwrap_or_else(|| Err(failed.clone())))
+        .collect())
 }
 
 /// What the node answers a component app's call that reaches its own commands
@@ -2563,6 +2594,19 @@ impl Node {
     pub fn session_group_ids() -> Vec<GroupId> {
         (0..crate::system::shard::SESSION_SHARDS)
             .map(crate::system::shard::session_group)
+            .collect()
+    }
+
+    /// Test hook: the Raft status of root and of each session group this node hosts.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn root_and_session_statuses(&self) -> Vec<calimero_log::Status> {
+        std::iter::once(self.system.status())
+            .chain(
+                self.hosted_sessions_by_shard()
+                    .iter()
+                    .map(|(_, g)| g.status()),
+            )
             .collect()
     }
 
@@ -5948,13 +5992,14 @@ impl Node {
     /// marks. They would otherwise be fetched from a peer on first use, and a
     /// cluster grown from one node holds them only on that node: once it is
     /// gone, nobody could run the app. `held` names what `to` already hold; answers
-    /// everything they hold now.
+    /// everything they hold now. A put a node does not take is sent again for `again_within`.
     pub async fn hand_over_bytes(
         &self,
         app: &AppRecord,
         g: &Group<AppMachine>,
         to: &[(NodeId, String)],
         held: &HashSet<String>,
+        again_within: Duration,
     ) -> Result<HashSet<String>, ApiError> {
         let mut now = held.clone();
         if to.is_empty() {
@@ -5965,7 +6010,7 @@ impl Node {
             .unwrap_or_else(|| app.bundle.clone());
         if now.insert(bundle.clone()) {
             let wasm = self.bundle_wasm(&bundle).await?;
-            self.hand_to(&bundle, wasm, to).await?;
+            self.hand_to(&bundle, wasm, to, again_within).await?;
         }
         // One segment in memory at a time: an app may hold many large ones.
         let segments: Vec<String> = g.read_local(|m, _| {
@@ -5980,11 +6025,10 @@ impl Node {
             let bytes =
                 axum::body::Bytes::from(self.segment_from(&hash, &self.other_nodes()).await?);
             for (id, addr) in to {
-                if let Err(e) = self.put_segment_on(addr, &hash, bytes.clone()).await {
-                    return Err(ApiError::unavailable(&format!(
-                        "node {id} could not take the app's bytes: {e}"
-                    )));
-                }
+                put_until_taken(*id, again_within, || {
+                    self.put_segment_on(addr, &hash, bytes.clone())
+                })
+                .await?;
             }
         }
         Ok(now)
@@ -5996,14 +6040,15 @@ impl Node {
         hash: &str,
         bytes: Vec<u8>,
         to: &[(NodeId, String)],
+        again_within: Duration,
     ) -> Result<(), ApiError> {
         let body = json!({ "hash": hash, "wasm": calimero_log::Bytes(bytes) });
         for (id, addr) in to {
-            if let Err(e) = self.peer_post(addr, "internal/blob", &body).await {
-                return Err(ApiError::unavailable(&format!(
-                    "node {id} could not take the app's bytes: {e}"
-                )));
-            }
+            put_until_taken(*id, again_within, || async {
+                let _ok = self.peer_post(addr, "internal/blob", &body).await?;
+                Ok(())
+            })
+            .await?;
         }
         Ok(())
     }
@@ -7566,6 +7611,34 @@ where
     }
 }
 
+/// Whether a peer's answer `e` is a refusal it would repeat: a 4xx, but one that does not lead
+/// now (`421`) or is busy (`429`).
+fn refused_for_good(e: &eyre::Report) -> bool {
+    e.downcast_ref::<ApiError>()
+        .is_some_and(|api| (400..500).contains(&api.status) && !matches!(api.status, 421 | 429))
+}
+
+/// Runs `put`, which sends node `id` some of an app's bytes, until the node takes them or
+/// `within` has passed; a refusal that would only repeat (a 4xx) ends it at once.
+async fn put_until_taken<F, Fut>(id: NodeId, within: Duration, mut put: F) -> Result<(), ApiError>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = eyre::Result<()>>,
+{
+    retry_within(within, HAND_OVER_AGAIN_PAUSE, || {
+        let sent = put();
+        async move {
+            match sent.await {
+                Err(e) if refused_for_good(&e) => Ok(Err(e)),
+                taken => taken.map(Ok),
+            }
+        }
+    })
+    .await
+    .and_then(|taken| taken)
+    .map_err(|e| ApiError::unavailable(&format!("node {id} could not take the app's bytes: {e}")))
+}
+
 /// The furthest of `answers`, the replicas of a group of `replicas` that answered: the
 /// highest applied index (`None` when an answer has none, from a release before, as it may
 /// be the furthest) and the latest write. `None` below a majority of `replicas`.
@@ -7627,6 +7700,49 @@ mod retry_within_tests {
             })
             .await;
         assert!(failed.is_err() && (2..=4).contains(&calls), "{calls} calls");
+    }
+}
+
+#[cfg(test)]
+mod put_until_taken_tests {
+    use super::{put_until_taken, HAND_OVER_AGAIN_PAUSE};
+    use crate::error::ApiError;
+
+    /// How often a put to node 4 is made when the first is refused with `refusal`, and the result.
+    async fn puts_after(refusal: ApiError) -> (u32, Result<(), ApiError>) {
+        let mut puts = 0;
+        let taken = put_until_taken(4, HAND_OVER_AGAIN_PAUSE * 4, || {
+            puts += 1;
+            let answer = if puts == 1 {
+                Err(refusal.clone().into())
+            } else {
+                Ok(())
+            };
+            async move { answer }
+        })
+        .await;
+        (puts, taken)
+    }
+
+    #[tokio::test]
+    async fn a_busy_node_is_asked_again_and_a_lasting_refusal_is_not_repeated() {
+        for busy in [
+            ApiError::busy("busy"),
+            ApiError::at_cap("BUSY", "busy"),
+            ApiError::new(421, "NOT_LEADER", "elsewhere"),
+        ] {
+            let status = busy.status;
+            let (puts, taken) = puts_after(busy).await;
+            assert!(puts == 2 && taken.is_ok(), "{status}: {puts} puts");
+        }
+        let (puts, taken) = puts_after(ApiError::forbidden("not approved")).await;
+        assert_eq!(puts, 1);
+        let e = taken.unwrap_err();
+        assert_eq!((e.status, e.code.as_str()), (503, "UNAVAILABLE"));
+        assert_eq!(
+            e.message,
+            "node 4 could not take the app's bytes: FORBIDDEN: not approved"
+        );
     }
 }
 
@@ -8027,5 +8143,45 @@ mod stats_wire_tests {
         });
         let stats: StorageStats = serde_json::from_value::<StatsWire>(new).unwrap().into();
         assert_eq!(stats.hidden_files, 4);
+    }
+}
+
+#[cfg(test)]
+mod batch_answer_tests {
+    use super::batch_answers;
+    use calimero_log::RpcResponse;
+    use reqwest::StatusCode;
+    use serde_json::json;
+
+    /// An error of the whole is what makes the batcher send each heartbeat alone.
+    #[test]
+    fn only_a_peer_that_knows_no_batches_is_sent_each_heartbeat() {
+        let refused_here = || vec![None, Some(Err("not approved".to_owned())), None];
+        for reply in [
+            Ok((
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({ "code": "UNAVAILABLE" }),
+            )),
+            Ok((StatusCode::SERVICE_UNAVAILABLE, json!(null))),
+            Ok((StatusCode::PAYLOAD_TOO_LARGE, json!(null))),
+            Ok((StatusCode::OK, json!(null))),
+            Err(eyre::eyre!("connection refused")),
+        ] {
+            let each = batch_answers(reply, refused_here()).expect("nothing is sent again");
+            assert_eq!(each.len(), 3);
+            assert!(each.iter().all(Result::is_err));
+            assert!(matches!(&each[1], Err(e) if e == "not approved"));
+        }
+        let unknown = Ok((StatusCode::NOT_FOUND, json!(null)));
+        let _each_alone = batch_answers(unknown, refused_here()).unwrap_err();
+
+        let one = json!([RpcResponse::Error("a".to_owned())]);
+        let _too_few = batch_answers(Ok((StatusCode::OK, one)), refused_here()).unwrap_err();
+        let two = json!([
+            RpcResponse::Error("a".to_owned()),
+            RpcResponse::Error("b".to_owned())
+        ]);
+        let each = batch_answers(Ok((StatusCode::OK, two)), refused_here()).unwrap();
+        assert!(matches!(&each[2], Ok(RpcResponse::Error(e)) if e == "b"));
     }
 }

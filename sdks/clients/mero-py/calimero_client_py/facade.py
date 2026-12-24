@@ -4422,6 +4422,8 @@ class Ops(Group):
         max_egress_starts_per_minute=UNSET,
         max_export_streams_per_node=UNSET,
         max_ref_export_streams_per_node=UNSET,
+        max_client_connections_per_node=UNSET,
+        max_reserved_connections_per_node=UNSET,
         max_concurrent_runs=UNSET,
         compute_fuel=UNSET,
         max_file_bytes=UNSET,
@@ -4458,6 +4460,8 @@ class Ops(Group):
             max_egress_starts_per_minute: body `maxEgressStartsPerMinute`
             max_export_streams_per_node: body `maxExportStreamsPerNode`
             max_ref_export_streams_per_node: body `maxRefExportStreamsPerNode`
+            max_client_connections_per_node: body `maxClientConnectionsPerNode`
+            max_reserved_connections_per_node: body `maxReservedConnectionsPerNode`
             max_concurrent_runs: body `maxConcurrentRuns`
             compute_fuel: body `computeFuel`
             max_file_bytes: body `maxFileBytes`
@@ -4494,6 +4498,8 @@ class Ops(Group):
                 "maxEgressStartsPerMinute": max_egress_starts_per_minute,
                 "maxExportStreamsPerNode": max_export_streams_per_node,
                 "maxRefExportStreamsPerNode": max_ref_export_streams_per_node,
+                "maxClientConnectionsPerNode": max_client_connections_per_node,
+                "maxReservedConnectionsPerNode": max_reserved_connections_per_node,
                 "maxConcurrentRuns": max_concurrent_runs,
                 "computeFuel": compute_fuel,
                 "maxFileBytes": max_file_bytes,

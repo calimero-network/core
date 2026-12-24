@@ -3,7 +3,7 @@
   "info": {
     "title": "Calimero node API",
     "version": "1",
-    "description": "Every route a `merod` node serves, on one HTTP API at its `--listen` address. The route table is `router` in `crates/node/src/api.rs`; this document is generated from the registry next to it (`crates/node/src/api/openapi.rs`), whose tests hold it to that table.\n\n**Requests are sealed.** Only `GET /health` and `GET /attestation` travel in the clear. Every other request goes inside the sealed channel (`calimero-sealed`, wire format v2, Noise NK) to the transport key the node's attestation binds, after the client checked the quote against a mero-tee release it trusts; a TDX node refuses plain requests (a node started with `--dev` accepts them). A generic HTTP tool (curl, Postman, a generated client) therefore reaches only those two routes: use a sealing client (`meroctl`, `calimero-client` for Rust, mero-js `CalimeroClient`, calimero-client-py `CloudClient`), or put such a client's transport under the generated code. The paths, bodies and answers below are what travels inside the channel.\n\n**Errors** answer `{ status, error, message, details? }`: `error` is the code, `details` says more (the challenge of a `412 CONFIRM_REQUIRED`, the statement of a `428 OPERATOR_SIGNATURE_REQUIRED`, `leaderUrl` of a `421 NOT_LEADER`). Each operation lists the codes it raises itself and those its credential implies, per status in `x-calimero-codes` (every error answer is the one `Error` schema); any operation may also answer `400 BAD_REQUEST`, `400 REJECTED`, `421 NOT_LEADER` and `503 UNAVAILABLE`. A request refused before its handler runs has the same shape: a body, query or path parameter that does not parse is `400 BAD_REQUEST`, a body past its limit `413 TOO_LARGE`, a JSON body sent without `Content-Type: application/json` `415 UNSUPPORTED_MEDIA_TYPE`, a path no route has `404 NOT_FOUND` and a method its route does not take `405 METHOD_NOT_ALLOWED`. A route that takes a session may answer `421 WRONG_NODE` (no `details`): try another node. `x-calimero-details` on an error response maps each of its codes that carries `details` to that value's schema, and `x-calimero-error-details` at the root maps every such code: one code, one schema, so a client reads `details` by `error`.\n\n**Pages.** A route that lists a collection takes `?cursor=<opaque>&limit=<number>` (`limit` 1 to 100, default 100; any other value is `400 BAD_LIMIT`) and answers `{ items, next }`, with `next` the `cursor` of the next page and `null` on the last (`GET /orgs/{org}` pages its people inside the record). A cursor is opaque: pass back the `next` as given; an empty one, one that is not base64url or not UTF-8, or one over 512 characters is `400 BAD_CURSOR`.\n\n**Retries.** `x-calimero-retry-safe` marks the operations a client may send again after a `503` or a lost answer (`x-calimero-retry-requires` names the body field that makes it so, an idempotency key). The sealed channel's own `503` (an `Error` with `error: \"busy\"`, outside the envelope: too many sealed requests or sessions at once) carries `Retry-After: 1` on any sealed route, and so does `GET /attestation`'s `503 BUSY` (too many quotes at once); the node's `503 UNAVAILABLE` answers carry none. While the node is under load a handshake's `503` also carries `x-calimero-handshake-cookie`: send the same handshake again once with that header before waiting out the `Retry-After`. `x-calimero-step-up` (with `x-calimero-user-verification`, and `x-calimero-step-up-when` where it applies only sometimes) and `x-calimero-operator` mark the two-round operations below.\n\n**Numbers** that may exceed 2^53 (fuel, bytes) travel as decimal strings; every other integer is `format: int64` (read it into a 64-bit integer), and stays below 2^53.",
+    "description": "Every route a `merod` node serves, on one HTTP API at its `--listen` address. The route table is `router` in `crates/node/src/api.rs`; this document is generated from the registry next to it (`crates/node/src/api/openapi.rs`), whose tests hold it to that table.\n\n**Requests are sealed.** Only `GET /health` and `GET /attestation` travel in the clear. Every other request goes inside the sealed channel (`calimero-sealed`, wire format v2, Noise NK) to the transport key the node's attestation binds, after the client checked the quote against a mero-tee release it trusts; a TDX node refuses plain requests (a node started with `--dev` accepts them). A generic HTTP tool (curl, Postman, a generated client) therefore reaches only those two routes: use a sealing client (`meroctl`, `calimero-client` for Rust, mero-js `CalimeroClient`, calimero-client-py `CloudClient`), or put such a client's transport under the generated code. The paths, bodies and answers below are what travels inside the channel.\n\n**Errors** answer `{ status, error, message, details? }`: `error` is the code, `details` says more (the challenge of a `412 CONFIRM_REQUIRED`, the statement of a `428 OPERATOR_SIGNATURE_REQUIRED`, `leaderUrl` of a `421 NOT_LEADER`). Each operation lists the codes it raises itself and those its credential implies, per status in `x-calimero-codes` (every error answer is the one `Error` schema); any operation may also answer `400 BAD_REQUEST`, `400 REJECTED`, `421 NOT_LEADER` and `503 UNAVAILABLE`. A request refused before its handler runs has the same shape: a body, query or path parameter that does not parse is `400 BAD_REQUEST`, a body past its limit `413 TOO_LARGE`, a JSON body sent without `Content-Type: application/json` `415 UNSUPPORTED_MEDIA_TYPE`, a path no route has `404 NOT_FOUND` and a method its route does not take `405 METHOD_NOT_ALLOWED`. A route that takes a session may answer `421 WRONG_NODE` (no `details`): try another node. `x-calimero-details` on an error response maps each of its codes that carries `details` to that value's schema, and `x-calimero-error-details` at the root maps every such code: one code, one schema, so a client reads `details` by `error`.\n\n**Pages.** A route that lists a collection takes `?cursor=<opaque>&limit=<number>` (`limit` 1 to 100, default 100; any other value is `400 BAD_LIMIT`) and answers `{ items, next }`, with `next` the `cursor` of the next page and `null` on the last (`GET /orgs/{org}` pages its people inside the record). A cursor is opaque: pass back the `next` as given; an empty one, one that is not base64url or not UTF-8, or one over 512 characters is `400 BAD_CURSOR`.\n\n**Retries.** `x-calimero-retry-safe` marks the operations a client may send again after a `503` or a lost answer (`x-calimero-retry-requires` names the body field that makes it so, an idempotency key). The sealed channel's own `503` (an `Error` with `error: \"busy\"`, outside the envelope: too many sealed requests or sessions at once) carries `Retry-After: 1` on any sealed route, and so does `GET /attestation`'s `503 BUSY` (too many quotes at once); a `503 UNAVAILABLE` of the node may carry it, without `details`. While the node is under load a handshake's `503` also carries `x-calimero-handshake-cookie`: send the same handshake again once with that header before waiting out the `Retry-After`. `x-calimero-step-up` (with `x-calimero-user-verification`, and `x-calimero-step-up-when` where it applies only sometimes) and `x-calimero-operator` mark the two-round operations below.\n\n**Numbers** that may exceed 2^53 (fuel, bytes) travel as decimal strings; every other integer is `format: int64` (read it into a 64-bit integer), and stays below 2^53.",
     "license": {
       "name": "Apache-2.0",
       "identifier": "Apache-2.0"
@@ -273,7 +273,7 @@
             ]
           },
           "429": {
-            "description": "`RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`.",
+            "description": "`RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (all but a ceremony with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1192,7 +1192,7 @@
             ]
           },
           "429": {
-            "description": "`RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`.",
+            "description": "`RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (all but a ceremony with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2551,7 +2551,7 @@
             ]
           },
           "429": {
-            "description": "`RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`.",
+            "description": "`RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (all but a ceremony with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2768,7 +2768,7 @@
             ]
           },
           "429": {
-            "description": "`RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`); `TOO_MANY_EXPORTS`. `details` of `RATE_LIMITED`: a `RetryAfter`.",
+            "description": "`RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (all but a ceremony with `Retry-After` and its `details`); `TOO_MANY_EXPORTS`. `details` of `RATE_LIMITED`: a `RetryAfter`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3042,7 +3042,7 @@
             ]
           },
           "429": {
-            "description": "`RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`); `TOO_MANY_EXPORTS`. `details` of `RATE_LIMITED`: a `RetryAfter`.",
+            "description": "`RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (all but a ceremony with `Retry-After` and its `details`); `TOO_MANY_EXPORTS`. `details` of `RATE_LIMITED`: a `RetryAfter`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3329,7 +3329,7 @@
             }
           },
           "429": {
-            "description": "`QUOTA_EXCEEDED`; `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`.",
+            "description": "`QUOTA_EXCEEDED`; `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (all but a ceremony with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5085,7 +5085,7 @@
             }
           },
           "429": {
-            "description": "`QUOTA_EXCEEDED`; `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`); `TOO_MANY_BODIES`; `TOO_MANY_UNUSED_BODIES`. `details` of `RATE_LIMITED`: a `RetryAfter`, `TOO_MANY_BODIES`: a `RetryAfter`.",
+            "description": "`QUOTA_EXCEEDED`; `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (all but a ceremony with `Retry-After` and its `details`); `TOO_MANY_BODIES`; `TOO_MANY_UNUSED_BODIES`. `details` of `RATE_LIMITED`: a `RetryAfter`, `TOO_MANY_BODIES`: a `RetryAfter`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -9712,7 +9712,7 @@
             }
           },
           "429": {
-            "description": "`RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`.",
+            "description": "`RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (all but a ceremony with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -12301,7 +12301,7 @@
             ]
           },
           "429": {
-            "description": "`RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`.",
+            "description": "`RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (all but a ceremony with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -12569,7 +12569,7 @@
             ]
           },
           "429": {
-            "description": "`QUOTA_EXCEEDED`; `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`.",
+            "description": "`QUOTA_EXCEEDED`; `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (all but a ceremony with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -12772,7 +12772,7 @@
             ]
           },
           "429": {
-            "description": "`QUOTA_EXCEEDED`; `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`.",
+            "description": "`QUOTA_EXCEEDED`; `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (all but a ceremony with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -13714,7 +13714,7 @@
             ]
           },
           "429": {
-            "description": "`RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`.",
+            "description": "`RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (all but a ceremony with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -43505,6 +43505,16 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "maxClientConnectionsPerNode": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxReservedConnectionsPerNode": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         },
         "required": [
@@ -43528,9 +43538,11 @@
           "maxAnonymousViewStreamsPerNode",
           "maxEgressStartsPerMinute",
           "maxExportStreamsPerNode",
-          "maxRefExportStreamsPerNode"
+          "maxRefExportStreamsPerNode",
+          "maxClientConnectionsPerNode",
+          "maxReservedConnectionsPerNode"
         ],
-        "description": "The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state. `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares, `maxExportStreamsPerNode`, `maxRefExportStreamsPerNode` (the single-file exports, at most `maxExportStreamsPerNode`) and `maxEgressStartsPerMinute` cap the byte bodies, view streams, export streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap is not its default)."
+        "description": "The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state. `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares, `maxExportStreamsPerNode`, `maxRefExportStreamsPerNode` (the single-file exports, at most `maxExportStreamsPerNode`) and `maxEgressStartsPerMinute` cap the byte bodies, view streams, export streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap is not its default). `maxClientConnectionsPerNode` (1 to 12288) and `maxReservedConnectionsPerNode` (1024 to 8192, for the cluster's nodes and the operator) are the connections a node takes, each at most a quarter of the files the node may open; a change applies to the next connection, and a lower one closes only connections that have not asked for anything yet (in the reserve: whose caller has not proven to be a node or the operator), with the same `409`."
       },
       "OrgQuotas": {
         "type": "object",
@@ -43666,6 +43678,16 @@
             "format": "int64",
             "minimum": 0
           },
+          "maxClientConnectionsPerNode": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxReservedConnectionsPerNode": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
           "orgs": {
             "type": "object",
             "additionalProperties": {
@@ -43695,6 +43717,8 @@
           "maxEgressStartsPerMinute",
           "maxExportStreamsPerNode",
           "maxRefExportStreamsPerNode",
+          "maxClientConnectionsPerNode",
+          "maxReservedConnectionsPerNode",
           "orgs"
         ],
         "description": "`GET /ops/quotas`: the cluster's limits and, under `orgs`, each payer's overrides by payer id."
@@ -47284,6 +47308,16 @@
             "format": "int64",
             "minimum": 0
           },
+          "maxClientConnectionsPerNode": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxReservedConnectionsPerNode": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
           "maxConcurrentRuns": {
             "type": [
               "integer",
@@ -47317,7 +47351,7 @@
             "minimum": 0
           }
         },
-        "description": "The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.",
+        "description": "The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte or connection cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.",
         "additionalProperties": false
       }
     },
