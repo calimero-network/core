@@ -4862,7 +4862,7 @@ pub struct NodeRecord {
     pub extra: Map<String, Value>,
 }
 
-/// The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state. `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares, `maxExportStreamsPerNode`, `maxRefExportStreamsPerNode` (the single-file exports, at most `maxExportStreamsPerNode`) and `maxEgressStartsPerMinute` cap the byte bodies, view streams, export streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap is not its default).
+/// The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state. `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares, `maxExportStreamsPerNode`, `maxRefExportStreamsPerNode` (the single-file exports, at most `maxExportStreamsPerNode`) and `maxEgressStartsPerMinute` cap the byte bodies, view streams, export streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap is not its default). `maxClientConnectionsPerNode` (1 to 12288) and `maxReservedConnectionsPerNode` (1024 to 8192, for the cluster's nodes and the operator) are the connections a node takes, each at most a quarter of the files the node may open; a change applies to the next connection, and a lower one closes only connections that have not asked for anything yet (in the reserve: whose caller has not proven to be a node or the operator), with the same `409`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Quotas {
     #[serde(rename = "maxAppsPerAccount")]
@@ -4908,6 +4908,10 @@ pub struct Quotas {
     pub max_export_streams_per_node: u64,
     #[serde(rename = "maxRefExportStreamsPerNode")]
     pub max_ref_export_streams_per_node: u64,
+    #[serde(rename = "maxClientConnectionsPerNode")]
+    pub max_client_connections_per_node: u64,
+    #[serde(rename = "maxReservedConnectionsPerNode")]
+    pub max_reserved_connections_per_node: u64,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -4980,6 +4984,10 @@ pub struct QuotaSettings {
     pub max_export_streams_per_node: u64,
     #[serde(rename = "maxRefExportStreamsPerNode")]
     pub max_ref_export_streams_per_node: u64,
+    #[serde(rename = "maxClientConnectionsPerNode")]
+    pub max_client_connections_per_node: u64,
+    #[serde(rename = "maxReservedConnectionsPerNode")]
+    pub max_reserved_connections_per_node: u64,
     pub orgs: BTreeMap<String, OrgQuotas>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
@@ -7554,7 +7562,7 @@ pub struct ConfirmOnly {
     pub confirm: Option<Confirm>,
 }
 
-/// The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
+/// The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte or connection cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct QuotaChanges {
@@ -7634,6 +7642,12 @@ pub struct QuotaChanges {
     #[serde(rename = "maxRefExportStreamsPerNode")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_ref_export_streams_per_node: Option<u64>,
+    #[serde(rename = "maxClientConnectionsPerNode")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_client_connections_per_node: Option<u64>,
+    #[serde(rename = "maxReservedConnectionsPerNode")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_reserved_connections_per_node: Option<u64>,
     #[serde(rename = "maxConcurrentRuns")]
     #[serde(
         default,
@@ -8713,7 +8727,7 @@ pub struct OpsPricesSetRequestTable {
     pub egress_gib: u64,
 }
 
-/// The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
+/// The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte or connection cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OpsQuotasSetRequest {
@@ -8797,6 +8811,12 @@ pub struct OpsQuotasSetRequest {
     #[serde(rename = "maxRefExportStreamsPerNode")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_ref_export_streams_per_node: Option<u64>,
+    #[serde(rename = "maxClientConnectionsPerNode")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_client_connections_per_node: Option<u64>,
+    #[serde(rename = "maxReservedConnectionsPerNode")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_reserved_connections_per_node: Option<u64>,
     #[serde(rename = "maxConcurrentRuns")]
     #[serde(
         default,

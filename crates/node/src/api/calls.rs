@@ -443,7 +443,7 @@ pub(super) fn stream_slot(
                     "this node serves as many event streams as it can; try another node or later"
                 }
             };
-            ApiError::new(429, "RATE_LIMITED", why)
+            ApiError::at_cap("RATE_LIMITED", why)
         })
 }
 
@@ -488,18 +488,17 @@ async fn events(
                 .find_map(|r| s.fleet.nodes.get(r).map(|n| n.addr.clone()))
         })
         .ok_or_else(|| ApiError::unavailable("no replica known"))?;
-    let resp = node
-        .peer_stream(
-            &addr,
-            &format!(
-                "internal/events?app={app_id}&from={}&subscriber={}&reached={}",
-                q.from,
-                subscriber.unwrap_or_default(),
-                p.site().is_some()
-            ),
-        )
-        .await
-        .map_err(|e| ApiError::unavailable(&e.to_string()))?;
+    let resp = relayed_events(
+        &node,
+        &addr,
+        &format!(
+            "internal/events?app={app_id}&from={}&subscriber={}&reached={}",
+            q.from,
+            subscriber.unwrap_or_default(),
+            p.site().is_some()
+        ),
+    )
+    .await?;
     // The replica judges each event for the subscriber's account; this node judges the
     // credential that opened the stream before passing on what it sends.
     let judged = resp
@@ -522,6 +521,26 @@ async fn events(
         body,
     )
         .into_response())
+}
+
+/// The event stream `path` of the replica at `addr`; its refusal as this node's.
+pub(super) async fn relayed_events(
+    node: &Node,
+    addr: &str,
+    path: &str,
+) -> Result<reqwest::Response, ApiError> {
+    let resp = (node.peer_stream(addr, path).await)
+        .map_err(|e| ApiError::unavailable_now(&e.to_string()))?;
+    match resp.status().as_u16() {
+        200 => Ok(resp),
+        429 => Err(ApiError::at_cap(
+            "RATE_LIMITED",
+            "the app's node holds as many streams for this caller, or in all, as it can",
+        )),
+        status => Err(ApiError::unavailable_now(&format!(
+            "the app's node answered {status}; retry shortly"
+        ))),
+    }
 }
 
 #[derive(Deserialize)]

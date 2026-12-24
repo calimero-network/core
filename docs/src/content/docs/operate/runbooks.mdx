@@ -505,13 +505,17 @@ After setting the fuel cap, don't add nodes older than release `1.0.0-rc.12`. A 
 that old, added later and then sent a quota change itself, writes the quotas without
 the cap, and every node then applies 0, no limit (#4809).
 
+The same holds for every limit that `set-quotas` answers with `UPGRADE_PENDING`, the byte caps and the connection caps included: it waits until every node runs a release that knows it.
+While such a limit is not at its default, add only nodes that run the cluster's release or a newer one.
+Before you move the cluster to an earlier release, set the limit back to its default.
+
 ### `409 UPGRADE_PENDING`
 
 **What refuses with it:** a write that only the receiving node's release, or a newer
 one, understands, while a registered node runs an older release or could not be
-attested. Today that is `set-quotas` with a non-zero `maxFuelPerDeveloperPerDay`; a
-quota change that leaves the cap at `"0"` is written as before. The gate comes
-before the operator is asked to sign.
+attested. For `set-quotas` that is any change after which `maxFuelPerDeveloperPerDay`,
+a byte cap or a connection cap is not at its default; one that leaves them all at their
+defaults is written as before. The gate comes before the operator is asked to sign.
 
 **Why:** a node on an older release would drop what it does not understand from the
 system state it applies, and its snapshots would carry that loss to the other nodes.
