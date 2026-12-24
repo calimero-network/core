@@ -1774,15 +1774,17 @@ impl<M: Machine> Group<M> {
     /// before: the caller then appends an entry, builds a snapshot
     /// ([`Self::snapshot_through`]) and purges the log up to it
     /// ([`Self::purge_log_through`]), so a replica added afterwards can only
-    /// catch up from that snapshot. Answers how many rows it wrote.
+    /// catch up from that snapshot. `keep` answers what to write of each row,
+    /// given its key and value: `None` leaves it out. Answers how many rows it wrote.
     pub fn replace_state(
         &self,
         from: GroupId,
         snapshot_id: &str,
         path: &Path,
+        keep: impl FnMut(&[u8], Vec<u8>) -> eyre::Result<Option<Vec<u8>>>,
     ) -> eyre::Result<u64> {
         self.sole_leader()?;
-        machine::replace_state(&self.state, &self.shared, from, snapshot_id, path)
+        machine::replace_state(&self.state, &self.shared, from, snapshot_id, path, keep)
     }
 
     /// [`Self::replace_state`] from portable rows (a recovery backup's,

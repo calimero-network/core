@@ -1108,8 +1108,8 @@ async fn internal_app_index(
 ) -> ApiResult {
     let caller = peer(&node, &headers, key).await?;
     caller_may_hold_app(&node, &caller, &b.app_id).await?;
-    let index = node.app_read_index_here(&b.app_id).await?;
-    Ok(Json(json!({ "index": index })))
+    let (group, index) = node.app_read_index_here(&b.app_id).await?;
+    Ok(Json(json!({ "group": group, "index": index })))
 }
 
 /// Whether this node's clock source is the CPU's own counter (`tsc`), whose rate its host
@@ -1247,6 +1247,7 @@ async fn internal_events(
     }
     let subscriber = Some(q.subscriber).filter(|s| !s.is_empty());
     let stream = local_events(&node, &q.app, q.from, subscriber, None, q.reached)
+        .await?
         .ok_or_else(|| ApiError::unavailable("app not hosted here"))?;
     Ok(Sse::new(stream)
         .keep_alive(KeepAlive::default())

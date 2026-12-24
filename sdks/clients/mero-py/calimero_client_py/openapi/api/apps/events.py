@@ -105,8 +105,10 @@ def sync_detailed(
 ) -> Response[Union[Error, str]]:
     """An app's events as server-sent events
 
-     Committed events from index `from`, then live ones, each to its audience. When the node may no
-    longer have every event from `from` on, the first frame is `event: events-reset` (`{}`, no id): read
+     Committed events from index `from`, then live ones, each to its audience. `from` = 2^53 - 1 asks for
+    live events only; a lower one past the app's newest entry is an index of the log from before a
+    restore, and the stream starts with `events-reset`. When the node may no longer have an event the
+    stream has yet to send, a frame says `event: events-reset` (`{}`, no id) ahead of what follows: read
     the state again. With `watch=true`, a watch stream instead: its first frame is `event: stream` with
     `{ stream }`, then `event: view-result` (`id: <index>:<seq>`, `{ sub, index, answer }`, or `{ sub,
     index, error }` for an app error) when a watched view's answer changed (the first change at once,
@@ -160,8 +162,10 @@ def sync(
 ) -> Optional[Union[Error, str]]:
     """An app's events as server-sent events
 
-     Committed events from index `from`, then live ones, each to its audience. When the node may no
-    longer have every event from `from` on, the first frame is `event: events-reset` (`{}`, no id): read
+     Committed events from index `from`, then live ones, each to its audience. `from` = 2^53 - 1 asks for
+    live events only; a lower one past the app's newest entry is an index of the log from before a
+    restore, and the stream starts with `events-reset`. When the node may no longer have an event the
+    stream has yet to send, a frame says `event: events-reset` (`{}`, no id) ahead of what follows: read
     the state again. With `watch=true`, a watch stream instead: its first frame is `event: stream` with
     `{ stream }`, then `event: view-result` (`id: <index>:<seq>`, `{ sub, index, answer }`, or `{ sub,
     index, error }` for an app error) when a watched view's answer changed (the first change at once,
@@ -210,8 +214,10 @@ async def asyncio_detailed(
 ) -> Response[Union[Error, str]]:
     """An app's events as server-sent events
 
-     Committed events from index `from`, then live ones, each to its audience. When the node may no
-    longer have every event from `from` on, the first frame is `event: events-reset` (`{}`, no id): read
+     Committed events from index `from`, then live ones, each to its audience. `from` = 2^53 - 1 asks for
+    live events only; a lower one past the app's newest entry is an index of the log from before a
+    restore, and the stream starts with `events-reset`. When the node may no longer have an event the
+    stream has yet to send, a frame says `event: events-reset` (`{}`, no id) ahead of what follows: read
     the state again. With `watch=true`, a watch stream instead: its first frame is `event: stream` with
     `{ stream }`, then `event: view-result` (`id: <index>:<seq>`, `{ sub, index, answer }`, or `{ sub,
     index, error }` for an app error) when a watched view's answer changed (the first change at once,
@@ -263,8 +269,10 @@ async def asyncio(
 ) -> Optional[Union[Error, str]]:
     """An app's events as server-sent events
 
-     Committed events from index `from`, then live ones, each to its audience. When the node may no
-    longer have every event from `from` on, the first frame is `event: events-reset` (`{}`, no id): read
+     Committed events from index `from`, then live ones, each to its audience. `from` = 2^53 - 1 asks for
+    live events only; a lower one past the app's newest entry is an index of the log from before a
+    restore, and the stream starts with `events-reset`. When the node may no longer have an event the
+    stream has yet to send, a frame says `event: events-reset` (`{}`, no id) ahead of what follows: read
     the state again. With `watch=true`, a watch stream instead: its first frame is `event: stream` with
     `{ stream }`, then `event: view-result` (`id: <index>:<seq>`, `{ sub, index, answer }`, or `{ sub,
     index, error }` for an app error) when a watched view's answer changed (the first change at once,

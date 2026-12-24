@@ -8,6 +8,7 @@ use calimero_client::types::ViewsRequestConsistency;
 use calimero_client::Client;
 use calimero_identity::testing::SoftAuthenticator;
 use calimero_node::system::cluster_version::{check, FEATURES};
+use calimero_node::Running;
 use serde_json::{json, Value};
 
 use super::{self as common, code, sha256_hex, signed_up, typed, wire, Cluster};
@@ -71,25 +72,30 @@ pub async fn join(alice: &Client, pk: &mut SoftAuthenticator, org: &str, role: &
 
 /// Whether the cluster version node `i` logged brings the features of this release.
 pub fn logged_on(c: &Cluster, i: usize) -> bool {
-    let logged = c.nodes[i]
-        .as_ref()
-        .unwrap()
-        .node
-        .sys(|s| s.cluster_version.clone());
+    logged(c.nodes[i].as_ref().unwrap())
+}
+
+fn logged(n: &Running) -> bool {
+    let logged = n.node.sys(|s| s.cluster_version.clone());
     check(logged.as_deref(), FEATURES).is_ok()
 }
 
 /// Has the cluster version logged on every node, as the system leader's background pass does
 /// within seconds, so a test does not race it. Every node advertises this build's version.
 pub async fn activate(c: &Cluster) {
-    for url in &c.urls {
+    activate_nodes(&c.urls, &c.nodes).await;
+}
+
+/// [`activate`] for the nodes of another harness.
+pub async fn activate_nodes(urls: &[String], nodes: &[Option<Running>]) {
+    for url in urls {
         calimero_node::testing::advertise_cluster_version(url, None);
     }
     for _ in 0..200 {
-        for n in c.nodes.iter().flatten() {
+        for n in nodes.iter().flatten() {
             let _pass = n.node.raise_cluster_version_once().await;
         }
-        if (0..c.nodes.len()).all(|i| logged_on(c, i)) {
+        if nodes.iter().all(|n| logged(n.as_ref().unwrap())) {
             return;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;

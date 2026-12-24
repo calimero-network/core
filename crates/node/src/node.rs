@@ -11,6 +11,7 @@ use calimero_log::{
     BoxFuture, Engine, Group, GroupId, NodeId, RpcRequest, RpcResponse, SnapshotLease, Transport,
     WriteError,
 };
+use futures_util::stream::{FuturesUnordered, StreamExt as _};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tracing::{debug, info, warn};
@@ -699,6 +700,21 @@ pub(crate) fn access_lease() -> Duration {
         .unwrap_or(Duration::ZERO)
 }
 
+/// The `from` of a stream of live events only (`Number.MAX_SAFE_INTEGER`), or anything past it.
+const LIVE_EVENTS: u64 = (1 << 53) - 1;
+
+/// Where an event stream starts ([`Node::event_place`]).
+pub(crate) struct EventPlace {
+    /// Its first entry.
+    pub from: u64,
+    /// The ring position it reads next.
+    pub next: u64,
+    /// Where the ring ends.
+    pub ring: tokio::sync::watch::Receiver<u64>,
+    /// `from` names an entry this log does not have: the client saw another log of the app.
+    pub other_log: bool,
+}
+
 /// Shared node state.
 pub struct Node {
     pub config: Config,
@@ -903,6 +919,8 @@ pub struct Node {
     /// Each app group's read-index rounds: strong views that arrive together share one
     /// leadership confirmation (`Node::app_round`).
     app_reads: Mutex<HashMap<GroupId, Arc<ReadRounds>>>,
+    /// The same for the event streams that ask for an app's newest entry (`Node::newest_entry`).
+    newest_reads: Mutex<HashMap<GroupId, Arc<ReadRounds>>>,
     /// Read-index rounds this node began on the system group
     /// (`calimero_system_read_rounds_total`).
     pub sys_rounds: std::sync::atomic::AtomicU64,
@@ -987,6 +1005,21 @@ impl ReadRounds {
             (round, index, Some(tokio::time::Instant::now()));
         index
     }
+}
+
+/// The index a peer answers `internal/app/index` for `group`; none if it names another group. A
+/// peer of an earlier release names none.
+fn index_of(answer: &Value, group: GroupId) -> Option<u64> {
+    let same = answer["group"].as_u64().is_none_or(|g| g == group);
+    answer["index"].as_u64().filter(|_| same)
+}
+
+/// `group`'s rounds of `all`.
+fn rounds_of(all: &Mutex<HashMap<GroupId, Arc<ReadRounds>>>, group: GroupId) -> Arc<ReadRounds> {
+    let mut rounds = all
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    Arc::clone(rounds.entry(group).or_default())
 }
 
 /// A system-family group's read index as its leader answers a peer
@@ -1533,6 +1566,7 @@ impl Node {
             app_read_lease,
             clock_sources: Mutex::default(),
             app_reads: Mutex::default(),
+            newest_reads: Mutex::default(),
             sys_rounds: std::sync::atomic::AtomicU64::new(0),
             sys_checks: std::sync::atomic::AtomicU64::new(0),
             app_read_rounds: std::sync::atomic::AtomicU64::new(0),
@@ -6732,23 +6766,19 @@ impl Node {
         }
     }
 
-    /// The app's leader's applied index, asked of the leader at `addr`
-    /// (`internal/app/index`): `None` when it does not answer one.
-    async fn app_read_index(&self, addr: &str, app_id: &str) -> Option<u64> {
-        self.peer_forward(addr, "internal/app/index", &json!({ "appId": app_id }))
-            .await
-            .ok()
-            .and_then(|v| v["index"].as_u64())
+    /// The applied index of the leader of `group`, `app_id`'s, asked of the leader at `addr`
+    /// (`internal/app/index`): `None` when it does not answer one, or answers for the group of
+    /// before a restore.
+    async fn app_read_index(&self, addr: &str, app_id: &str, group: GroupId) -> Option<u64> {
+        let asked = json!({ "appId": app_id });
+        let answer = self.peer_forward(addr, "internal/app/index", &asked).await;
+        index_of(&answer.ok()?, group)
     }
 
     /// App group `group`'s read-index rounds, shared by the strong views of its app on this
     /// node (`ReadRounds`).
     fn app_round(&self, group: GroupId) -> Arc<ReadRounds> {
-        let mut rounds = self
-            .app_reads
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Arc::clone(rounds.entry(group).or_default())
+        rounds_of(&self.app_reads, group)
     }
 
     /// A read index of `g`, the group of `app_id`, begun after this caller arrived and shared
@@ -6771,20 +6801,90 @@ impl Node {
                         crate::testing::misled_read_round(&self.config.public_url)
                     {
                         tokio::time::sleep(delay).await;
-                        return self.app_read_index(&leader, app_id).await;
+                        return self.app_read_index(&leader, app_id, g.id()).await;
                     }
                     match g.read_strong(|_, applied| applied).await {
                         Ok(i) => Some(i),
                         Err(WriteError::NotLeader {
                             leader: Some((id, addr)),
                         }) if id != self.config.node_id && !addr.is_empty() => {
-                            self.app_read_index(&addr, app_id).await
+                            self.app_read_index(&addr, app_id, g.id()).await
                         }
                         Err(_) => None,
                     }
                 }),
             )
             .await
+    }
+
+    /// The app's read index from whichever other replica leads: a replica that just joined does
+    /// not know which.
+    async fn ask_leader_index(&self, app_id: &str, group: GroupId) -> Option<u64> {
+        let addrs: Vec<String> = self.sys(|s| {
+            let app = s.apps.records.get(app_id)?;
+            let others = app.replicas.iter().filter(|r| **r != self.config.node_id);
+            Some(
+                others
+                    .filter_map(|r| s.replica_node(r).map(|n| n.addr.clone()))
+                    .collect(),
+            )
+        })?;
+        let mut asked: FuturesUnordered<_> = addrs
+            .iter()
+            .map(|a| self.app_read_index(a, app_id, group))
+            .collect();
+        while let Some(answer) = asked.next().await {
+            if answer.is_some() {
+                return answer;
+            }
+        }
+        None
+    }
+
+    /// The newest entry of `g`, the group of `app_id`, as its leader confirms it: one question for
+    /// all the streams that ask at the same moment.
+    async fn newest_entry(&self, g: &Group<AppMachine>, app_id: &str) -> Option<u64> {
+        rounds_of(&self.newest_reads, g.id())
+            .round(Duration::ZERO, async {
+                match self.app_read_round(g, app_id).await {
+                    Some(index) => Some(index),
+                    None => self.ask_leader_index(app_id, g.id()).await,
+                }
+            })
+            .await
+    }
+
+    /// Where a stream of `app_id`'s events from entry `from` on starts in `g`'s ring. A `from`
+    /// past every entry ([`LIVE_EVENTS`], or an index of before a restore) is only the
+    /// events after what the group's leader confirms now, or none would ever reach it.
+    pub(crate) async fn event_place(
+        &self,
+        g: &Group<AppMachine>,
+        app_id: &str,
+        from: u64,
+    ) -> Result<EventPlace, ApiError> {
+        let (ring, applied) = g.read_local(|m, applied| (m.subscribe_events(), applied));
+        let all = |from| EventPlace {
+            from,
+            next: 0,
+            ring: ring.clone(),
+            other_log: false,
+        };
+        if from <= applied + 1 {
+            return Ok(all(from));
+        }
+        let end = *ring.borrow();
+        let newest = (self.newest_entry(g, app_id).await)
+            .ok_or_else(|| ApiError::unavailable("the app's leader did not answer"))?;
+        if from <= newest + 1 {
+            return Ok(all(from));
+        }
+        Ok(EventPlace {
+            from: newest + 1,
+            next: end,
+            ring,
+            other_log: from < LIVE_EVENTS,
+        })
     }
 
     /// What `key` of `caller` was spent on, read at the app's read index; none when this node
@@ -6804,8 +6904,8 @@ impl Node {
     }
 
     /// This node's applied index of `app_id`'s group, once it confirmed it
-    /// leads it: what `internal/app/index` answers.
-    pub async fn app_read_index_here(&self, app_id: &str) -> Result<u64, ApiError> {
+    /// leads it, and that group: what `internal/app/index` answers.
+    pub async fn app_read_index_here(&self, app_id: &str) -> Result<(GroupId, u64), ApiError> {
         let app = self.app(app_id).await?;
         let g = self.replica_group(&app).ok_or_else(|| {
             ApiError::new(421, "NOT_LEADER", "this node holds no replica of the app")
@@ -6829,9 +6929,9 @@ impl Node {
             )
             .await;
         if let Some(index) = shared {
-            return Ok(index);
+            return Ok((g.id(), index));
         }
-        g.read_strong(|_, applied| applied)
+        g.read_strong(|_, applied| (g.id(), applied))
             .await
             .map_err(|e| match e {
                 WriteError::NotLeader { .. } => {
@@ -6938,7 +7038,7 @@ impl Node {
                         // the view goes to the leader.
                         let again = match round {
                             Some(_) => None,
-                            None => self.app_read_index(&addr, &req.app_id).await,
+                            None => self.app_read_index(&addr, &req.app_id, g.id()).await,
                         };
                         if let Some(index) = again {
                             if g.wait_applied(index, self.config.read_wait).await {
@@ -7865,6 +7965,23 @@ pub fn check_sys_read_lease(lease: Duration, raft: &calimero_log::Config) -> eyr
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod index_of_tests {
+    use serde_json::json;
+
+    use super::index_of;
+
+    /// A replica still on the group of before a restore names an index of another log.
+    #[test]
+    fn an_index_counts_only_for_the_group_asked_about() {
+        assert_eq!(index_of(&json!({ "group": 7, "index": 3 }), 7), Some(3));
+        assert_eq!(index_of(&json!({ "group": 5, "index": 100 }), 7), None);
+        let earlier_release = json!({ "index": 3 });
+        assert_eq!(index_of(&earlier_release, 7), Some(3));
+        assert_eq!(index_of(&json!({}), 7), None);
+    }
 }
 
 #[cfg(test)]

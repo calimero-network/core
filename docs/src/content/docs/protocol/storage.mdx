@@ -201,6 +201,7 @@ backup against its manifest; `backup::latest` opens the newest one with K_c and
 returns its index and rows. A restore writes a backup's rows into a new group
 (`Group::replace_state`): each row is opened and sealed again for that group,
 and a hidden key is hidden again under it.
+The app's events are left out: the new group's ring starts empty ([Events](/protocol/reads/#events)).
 
 ## Recovery files
 
