@@ -23,6 +23,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 from . import _native, facade
 from ._facade import Group
 from ._native import CloudError
+from .app import App
 from .byte_calls import ViewStream, call_with_body, view_stream
 from .openapi import AuthenticatedClient
 from .sealed import error_from, sealed_client
@@ -598,6 +599,15 @@ class Client:
             org,
             body={"nonce": nonce, "signature": signature},
         )
+
+    # ------------------------------------------------------------ an app's methods
+
+    def app(self, app: str, abi: Optional[Dict[str, Any]] = None) -> App:
+        """The app `app` (its id) with its methods as Python methods, built
+        from the ABI its node serves: `client.app(id).room_count("r")`.
+        `abi` is used instead when given: an API key scoped to methods may
+        not read the node's (`403 FORBIDDEN`)."""
+        return App(self, app, abi)
 
     # ------------------------------------------------------------ streams
 
