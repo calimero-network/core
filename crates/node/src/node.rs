@@ -169,6 +169,12 @@ impl From<StatsWire> for crate::app::StorageStats {
 /// fetches. Transfers that may take longer (job transfers) bound themselves.
 pub const SHARED_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long a replica move sends the app's bytes again to a node that does not take them, and
+/// how long it pauses between tries.
+pub(crate) const HAND_OVER_AGAIN_WITHIN: Duration = Duration::from_secs(10);
+
+pub(crate) const HAND_OVER_AGAIN_PAUSE: Duration = Duration::from_millis(500);
+
 /// What a node holds of the system family ([`Node::family_held`], a test hook): the tenant
 /// and session groups it hosts and the entries it has applied on each kind of group.
 #[cfg(feature = "testing")]
@@ -5896,13 +5902,14 @@ impl Node {
     /// marks. They would otherwise be fetched from a peer on first use, and a
     /// cluster grown from one node holds them only on that node: once it is
     /// gone, nobody could run the app. `held` names what `to` already hold; answers
-    /// everything they hold now.
+    /// everything they hold now. A put a node does not take is sent again for `again_within`.
     pub async fn hand_over_bytes(
         &self,
         app: &AppRecord,
         g: &Group<AppMachine>,
         to: &[(NodeId, String)],
         held: &HashSet<String>,
+        again_within: Duration,
     ) -> Result<HashSet<String>, ApiError> {
         let mut now = held.clone();
         if to.is_empty() {
@@ -5913,7 +5920,7 @@ impl Node {
             .unwrap_or_else(|| app.bundle.clone());
         if now.insert(bundle.clone()) {
             let wasm = self.bundle_wasm(&bundle).await?;
-            self.hand_to(&bundle, wasm, to).await?;
+            self.hand_to(&bundle, wasm, to, again_within).await?;
         }
         // One segment in memory at a time: an app may hold many large ones.
         let segments: Vec<String> = g.read_local(|m, _| {
@@ -5928,11 +5935,10 @@ impl Node {
             let bytes =
                 axum::body::Bytes::from(self.segment_from(&hash, &self.other_nodes()).await?);
             for (id, addr) in to {
-                if let Err(e) = self.put_segment_on(addr, &hash, bytes.clone()).await {
-                    return Err(ApiError::unavailable(&format!(
-                        "node {id} could not take the app's bytes: {e}"
-                    )));
-                }
+                put_until_taken(*id, again_within, || {
+                    self.put_segment_on(addr, &hash, bytes.clone())
+                })
+                .await?;
             }
         }
         Ok(now)
@@ -5944,14 +5950,15 @@ impl Node {
         hash: &str,
         bytes: Vec<u8>,
         to: &[(NodeId, String)],
+        again_within: Duration,
     ) -> Result<(), ApiError> {
         let body = json!({ "hash": hash, "wasm": calimero_log::Bytes(bytes) });
         for (id, addr) in to {
-            if let Err(e) = self.peer_post(addr, "internal/blob", &body).await {
-                return Err(ApiError::unavailable(&format!(
-                    "node {id} could not take the app's bytes: {e}"
-                )));
-            }
+            put_until_taken(*id, again_within, || async {
+                let _ok = self.peer_post(addr, "internal/blob", &body).await?;
+                Ok(())
+            })
+            .await?;
         }
         Ok(())
     }
@@ -7448,6 +7455,34 @@ where
     }
 }
 
+/// Whether a peer's answer `e` is a refusal it would repeat: a 4xx, but one that does not lead
+/// now (`421`) or is busy (`429`).
+fn refused_for_good(e: &eyre::Report) -> bool {
+    e.downcast_ref::<ApiError>()
+        .is_some_and(|api| (400..500).contains(&api.status) && !matches!(api.status, 421 | 429))
+}
+
+/// Runs `put`, which sends node `id` some of an app's bytes, until the node takes them or
+/// `within` has passed; a refusal that would only repeat (a 4xx) ends it at once.
+async fn put_until_taken<F, Fut>(id: NodeId, within: Duration, mut put: F) -> Result<(), ApiError>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = eyre::Result<()>>,
+{
+    retry_within(within, HAND_OVER_AGAIN_PAUSE, || {
+        let sent = put();
+        async move {
+            match sent.await {
+                Err(e) if refused_for_good(&e) => Ok(Err(e)),
+                taken => taken.map(Ok),
+            }
+        }
+    })
+    .await
+    .and_then(|taken| taken)
+    .map_err(|e| ApiError::unavailable(&format!("node {id} could not take the app's bytes: {e}")))
+}
+
 /// The furthest of `answers`, the replicas of a group of `replicas` that answered: the
 /// highest applied index (`None` when an answer has none, from a release before, as it may
 /// be the furthest) and the latest write. `None` below a majority of `replicas`.
@@ -7509,6 +7544,49 @@ mod retry_within_tests {
             })
             .await;
         assert!(failed.is_err() && (2..=4).contains(&calls), "{calls} calls");
+    }
+}
+
+#[cfg(test)]
+mod put_until_taken_tests {
+    use super::{put_until_taken, HAND_OVER_AGAIN_PAUSE};
+    use crate::error::ApiError;
+
+    /// How often a put to node 4 is made when the first is refused with `refusal`, and the result.
+    async fn puts_after(refusal: ApiError) -> (u32, Result<(), ApiError>) {
+        let mut puts = 0;
+        let taken = put_until_taken(4, HAND_OVER_AGAIN_PAUSE * 4, || {
+            puts += 1;
+            let answer = if puts == 1 {
+                Err(refusal.clone().into())
+            } else {
+                Ok(())
+            };
+            async move { answer }
+        })
+        .await;
+        (puts, taken)
+    }
+
+    #[tokio::test]
+    async fn a_busy_node_is_asked_again_and_a_lasting_refusal_is_not_repeated() {
+        for busy in [
+            ApiError::busy("busy"),
+            ApiError::at_cap("BUSY", "busy"),
+            ApiError::new(421, "NOT_LEADER", "elsewhere"),
+        ] {
+            let status = busy.status;
+            let (puts, taken) = puts_after(busy).await;
+            assert!(puts == 2 && taken.is_ok(), "{status}: {puts} puts");
+        }
+        let (puts, taken) = puts_after(ApiError::forbidden("not approved")).await;
+        assert_eq!(puts, 1);
+        let e = taken.unwrap_err();
+        assert_eq!((e.status, e.code.as_str()), (503, "UNAVAILABLE"));
+        assert_eq!(
+            e.message,
+            "node 4 could not take the app's bytes: FORBIDDEN: not approved"
+        );
     }
 }
 
