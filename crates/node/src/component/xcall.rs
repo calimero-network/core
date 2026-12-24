@@ -5,11 +5,14 @@
 //! - **Outbox**: an `Ok` entry's xcalls (`Outcome::xcalls`) are appended, in order, to the
 //!   source app's outbox: the app table `outbox` by `seq` (`super::tables::Outbox`), `ComponentHead::outbox`
 //!   naming the first and next sequence numbers. A failed run sends nothing.
-//! - **Delivery**: the source's leader delivers the outbox head, one message at a time, so
-//!   messages leave each source in order (`Node::deliver_xcalls`). The target runs the
-//!   method as `kind = xcall-deliver` with `Caller::App(source)`; its ABI must allow the
-//!   source (`allowApps`). Only within one organization (`same_boundary`); every
-//!   app is in one since 1.0.0-rc.20.
+//! - **Delivery**: the source's leader delivers the outbox in order, one message per target
+//!   at a time, so messages reach each target in the order they were sent, and one target
+//!   that waits does not hold the others (`Node::deliver_xcalls`; before
+//!   `Feature::XcallTargetQueues` the head holds every message after it). The target runs
+//!   the method as `kind = xcall-deliver` with `Caller::App(source)`; its ABI must allow the
+//!   source (`allowApps`). Only within one organization, or one way from the target's
+//!   deployment's hub to an `allowHub` method (`crossing`,
+//!   [Deployment hubs](https://calimero-network.github.io/core/protocol/xcall/#deployment-hubs)).
 //! - **Deduplication**: the target keeps, per source app, the highest sequence number
 //!   it applied (`ComponentHead::watermarks`); a message at or below it is answered as
 //!   delivered without running, so a leader change on either side never runs one twice.
@@ -47,6 +50,9 @@ pub const MAX_WATERMARKS: usize = 10_000;
 pub const MAX_BACKOFF_MS: u64 = 30_000;
 /// Messages one round of the leader's poll delivers at most.
 pub const DELIVER_BATCH: usize = 16;
+/// Outbox rows one round of the leader's poll reads, from the head, looking for each target's
+/// next message: a target whose message waits holds only its own.
+pub const DELIVER_SCAN: u64 = 256;
 /// Bytes of a dead letter's reason.
 pub const MAX_REASON_BYTES: usize = 512;
 /// Deliveries one message sent by a run no xcall delivered (a client's call, a tick, an
@@ -185,7 +191,8 @@ pub struct XcallHead {
 }
 
 impl XcallHead {
-    /// Messages waiting.
+    /// Messages waiting, counted from the head: a later message that already ended
+    /// ([`Self::done`]) counts until the head moves past it.
     #[must_use]
     pub fn pending(&self) -> u64 {
         self.next - self.first
@@ -262,22 +269,31 @@ impl XcallHead {
         }
     }
 
-    /// The message at the head of the outbox: `seq` is done, delivered or (with a reason)
-    /// dead-lettered. Any other `seq` changes nothing (an older leader's answer).
+    /// Message `seq` of the outbox is done, delivered or (with a reason) dead-lettered:
+    /// `message` is its row. The head ends whether or not its row is there; a later message
+    /// ends only while its row is, which only a leader delivering each target on its own
+    /// (`Feature::XcallTargetQueues`) proposes. The head then moves past every message that
+    /// ended before it. Any other `seq` changes nothing (an older leader's answer).
     pub fn done(
         &mut self,
         tables: &AppTables,
-        head: Option<Outgoing>,
+        message: Option<Outgoing>,
         seq: u64,
         dead: Option<&str>,
         ts_ms: u64,
     ) -> bool {
-        if seq != self.first || self.first == self.next {
+        let head = seq == self.first;
+        if seq < self.first || seq >= self.next || !head && message.is_none() {
             return false;
         }
         let _gone = tables.outbox().remove(&seq);
-        self.first += 1;
-        if let (Some(reason), Some(h)) = (dead, head) {
+        if head {
+            self.first += 1;
+            while self.first < self.next && tables.outbox().get(&self.first).is_none() {
+                self.first += 1;
+            }
+        }
+        if let (Some(reason), Some(h)) = (dead, message) {
             self.dead(tables, seq, &h.app, &h.method, reason, ts_ms);
         }
         true

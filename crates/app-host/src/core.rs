@@ -77,6 +77,9 @@ pub struct HostCore {
     dir: Arc<dyn Directory>,
     /// The app a person's call came through ([`HostCore::with_via`]).
     via: Option<String>,
+    /// The deployment hub that sent this delivery from another organization
+    /// ([`HostCore::with_hub`]).
+    hub: Option<String>,
     /// The budget the caller stated for the work this call starts, as the entry records it.
     max_usage: Option<crate::jobs::Units>,
 
@@ -187,6 +190,7 @@ impl HostCore {
             applied_index,
             dir,
             via: None,
+            hub: None,
             max_usage: None,
             mac_key: None,
             action: None,

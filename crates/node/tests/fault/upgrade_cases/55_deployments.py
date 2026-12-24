@@ -575,3 +575,10 @@ not_covered("Deployments", "A deployment's sign-up gate (`PUT /deployments/{id}/
             "account request for minutes and is never stored. "
             "`a_deployments_managers_name_its_sign_up_gate` (control plane) and "
             "`a_deployments_gate_admits_a_sign_up_before_its_passkey` (`consent_page/account_page.rs`) cover it on one build")
+
+not_covered("Deployments", "A deployment's hub (`POST /deployments/{id}/hub`, `SetDeploymentHub`, the deployment's `hub`), its one-way "
+            "sends to customers' instances, and an outbox delivering each target on its own (`xcallTargetQueues`)",
+            "both are gated by cluster version 1.0.3, which the release in `.github/upgrade-from` cannot log, so nothing "
+            "populated there can carry a hub across. `system::tests::deployments` "
+            "(`a_deployments_hub_is_an_instance_its_owner_holds`, "
+            "`a_deployment_from_before_hubs_reads_with_none_and_writes_as_before`) covers the record on one build")

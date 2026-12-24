@@ -1,4 +1,4 @@
-package calimero:app@1.1.0;
+package calimero:app@1.1.1;
 
 interface types {
   type account-id = string;
@@ -82,6 +82,10 @@ interface context {
   // named with no scope, or reaches the instance another way, and in a compute run. The platform
   // admits; the app scopes.
   grant-scope: func() -> option<string>;
+  // The deployment hub this delivery came from: set by the node when the instance's
+  // deployment's hub sent it one way from another organization (`caller` is that app);
+  // none for any other run. Added in 1.1.1.
+  hub: func() -> option<string>;
   app-id: func() -> string;
   // The app this instance's release references under `name` (its signed manifest's `uses`):
   // a member its creation made, or an app its owner attached. None when nothing is linked

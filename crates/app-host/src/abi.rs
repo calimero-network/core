@@ -63,6 +63,10 @@ pub struct MethodAbi {
     /// The apps whose xcalls it accepts (`Caller::App`); `"*"` is any app the
     /// platform delivers from.
     pub allow_apps: Vec<String>,
+    /// `allow(hub)` (`allowHub`): accepts its deployment's hub's one-way sends, from another
+    /// organization; `allow_apps` never admits a hub
+    /// ([Deployment hubs](https://calimero-network.github.io/core/protocol/xcall/#deployment-hubs)).
+    pub allow_hub: bool,
     /// `allow(action)`: called only by this app's actions, never directly by clients.
     pub action_only: bool,
     /// Receives a compute run's outcome; only the node invokes it.
@@ -284,6 +288,7 @@ fn method_abi(name: &str, json: &Value) -> Result<MethodAbi, PrepareError> {
         every,
         allow_system: flag(fields, "allowSystem", name)?,
         action_only: flag(fields, "allowAction", name)?,
+        allow_hub: flag(fields, "allowHub", name)?,
         allow_apps: match fields.get("allowApps") {
             None | Some(Value::Null) => Vec::new(),
             Some(Value::Array(apps)) => apps
@@ -374,6 +379,7 @@ fn node_only_call(
         "public",
         "allowSystem",
         "allowAction",
+        "allowHub",
         "confirm",
     ]
     .into_iter()

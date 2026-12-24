@@ -16,6 +16,8 @@ pub struct MockState {
     pub caller: Caller,
     /// The app a person's call came through (`env::via`).
     pub via: Option<String>,
+    /// The deployment hub a delivery came from (`env::hub`).
+    pub hub: Option<String>,
     /// The app id.
     pub app_id: String,
     /// The apps linked by name (`env::linked`).
@@ -62,6 +64,7 @@ impl Default for MockState {
         Self {
             caller: Caller::System,
             via: None,
+            hub: None,
             app_id: "app".into(),
             links: HashMap::new(),
             unit_of: None,
@@ -107,6 +110,10 @@ pub fn caller() -> Caller {
 
 pub fn via() -> Option<String> {
     read(|s| s.via.clone())
+}
+
+pub fn hub() -> Option<String> {
+    read(|s| s.hub.clone())
 }
 
 pub fn app_id() -> String {

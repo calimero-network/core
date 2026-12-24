@@ -91,6 +91,16 @@ pub enum Feature {
     /// events sit in the app's event ring instead of a copy of them, and a replay reads them
     /// back from the ring. An older node would keep the copy, so the replicas' rows differ.
     RingReplayEvents,
+    /// `SetDeploymentHub`: a deployment's hub, whose one-way sends reach its customers'
+    /// instances across organizations
+    /// ([Deployment hubs](https://calimero-network.github.io/core/protocol/xcall/#deployment-hubs)).
+    DeploymentHub,
+    /// An app's outbox delivers each target's messages in order, but one target's waiting
+    /// message no longer holds another's: `XcallDone` ends a message that is not the outbox's
+    /// head, which an older node ignores
+    /// ([Retries and dead letters](https://calimero-network.github.io/core/protocol/xcall/#retries-and-dead-letters)).
+    /// An app log rule the delivering leader checks; no system command carries it.
+    XcallTargetQueues,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -115,6 +125,8 @@ pub const FEATURES: &[Feature] = &[
     Feature::DeploymentSignUp,
     Feature::UnitJoin,
     Feature::RingReplayEvents,
+    Feature::DeploymentHub,
+    Feature::XcallTargetQueues,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -145,6 +157,8 @@ impl Feature {
             Self::DeploymentSignUp => "deploymentSignUp",
             Self::UnitJoin => "unitJoin",
             Self::RingReplayEvents => "ringReplayEvents",
+            Self::DeploymentHub => "deploymentHub",
+            Self::XcallTargetQueues => "xcallTargetQueues",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -174,6 +188,7 @@ impl Feature {
             Self::UnitJoin => "1.0.2",
             // Above 1.0.2, which rc.47 already advertises.
             Self::RingReplayEvents => "1.0.3",
+            Self::DeploymentHub | Self::XcallTargetQueues => "1.0.3",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
@@ -450,6 +465,7 @@ impl SystemCmd {
                 vec![Feature::DeploymentSignUp]
             }
             Self::CreateApp { join: Some(_), .. } => vec![Feature::UnitJoin],
+            Self::SetDeploymentHub { .. } => vec![Feature::DeploymentHub],
             _ => Vec::new(),
         }
     }
@@ -680,6 +696,23 @@ mod tests {
         };
         assert_eq!(create(Some(join)).features(), vec![Feature::UnitJoin]);
         assert!(create(None).features().is_empty());
+    }
+
+    /// Naming or clearing a deployment's hub is an entry an older node cannot decode: it is
+    /// refused below the version that brings hubs.
+    #[test]
+    fn naming_a_hub_needs_deployment_hubs() {
+        for hub in [Some("h".to_owned()), None] {
+            let cmd = SystemCmd::SetDeploymentHub {
+                deployment: "d".into(),
+                hub,
+                actor: "alice".into(),
+                consent: Value::Null,
+                standings: Vec::new(),
+            };
+            assert_eq!(cmd.features(), vec![Feature::DeploymentHub]);
+            assert!(check(Some(V1_0), &cmd.features()).is_err());
+        }
     }
 
     /// A later feature's entry is proposed only after the version that brings it

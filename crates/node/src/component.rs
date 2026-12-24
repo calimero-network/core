@@ -893,7 +893,8 @@ pub enum ComponentCmd {
     /// by the leader that ran it.
     #[serde(rename = "componentUnloggedRun")]
     UnloggedRun { ts_ms: u64, usage: RunUsage },
-    /// The leader finished with the outbox's head message: delivered, or
+    /// The leader finished with message `seq` of the outbox (its head, or the next message
+    /// to its target once `Feature::XcallTargetQueues` is logged): delivered, or
     /// dead-lettered with `dead`'s reason
     /// ([Retries and dead letters](https://calimero-network.github.io/core/protocol/xcall/#retries-and-dead-letters)).
     #[serde(rename = "componentXcallDone")]
@@ -2332,7 +2333,7 @@ impl AppMachine {
                     .head
                     .xcall
                     .done(&c.tables, head, seq, dead.as_deref(), ts_ms);
-                host_answer(index, done, "not the outbox's head")
+                host_answer(index, done, "not a message of the outbox")
             }
             Ok(ComponentCmd::Sweep { ts_ms }) => {
                 let head = &mut self.state.component.head;

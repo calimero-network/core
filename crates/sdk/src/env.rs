@@ -117,6 +117,17 @@ pub fn via() -> Option<String> {
     backend::via()
 }
 
+/// The deployment hub this delivery came from: the instance its deployment's developer named
+/// hub (`POST /deployments/{id}/hub`), sending one way from the developer's organization into
+/// this customer's instance. `caller()` is then `Caller::App` of that hub, and only a method
+/// marked `#[app::allow(hub)]` runs. `None` for every other run, including a call from an app
+/// of this instance's own organization.
+///
+/// Spec: [Deployment hubs](https://calimero-network.github.io/core/protocol/xcall/#deployment-hubs)
+pub fn hub() -> Option<String> {
+    backend::hub()
+}
+
 /// This app's id.
 pub fn app_id() -> String {
     backend::app_id()

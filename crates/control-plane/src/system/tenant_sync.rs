@@ -595,6 +595,16 @@ pub fn apply_mirror(
     if s.mirrored.get(org).copied().unwrap_or_default() != base {
         return Err("a stale tenant mirror: computed against another mirror".into());
     }
+    // The deployments of the apps the mirror changes: a hub moved or handed to someone
+    // else is cleared once the records are in ([`SystemState::recheck_hub`]).
+    let mut deployments = BTreeSet::new();
+    for record in &records {
+        if let TenantRecord::App { id, record, .. } = record {
+            let held = s.apps.records.get(id).and_then(|a| a.deployment.clone());
+            let next = record.as_ref().and_then(|a| a.deployment.clone());
+            deployments.extend(held.into_iter().chain(next));
+        }
+    }
     for record in records {
         match record {
             TenantRecord::Org { record } => {
@@ -669,6 +679,9 @@ pub fn apply_mirror(
             }
             TenantRecord::AppInvite { key, record } => put(&mut s.apps.app_invites, key, record),
         }
+    }
+    for d in &deployments {
+        s.recheck_hub(d);
     }
     let _prev = s.mirrored.insert(org.clone(), through.max(base));
     Ok(())

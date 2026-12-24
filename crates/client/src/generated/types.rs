@@ -72,6 +72,15 @@ pub struct DeploymentBody {
     pub confirm: Option<Confirm>,
 }
 
+/// The request body of `POST /deployments/{id}/hub`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeploymentHubBody {
+    pub hub: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<Confirm>,
+}
+
 /// The request body of `PUT /deployments/{id}/secrets/{name}`.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -3455,6 +3464,16 @@ pub struct DeploymentAccepted {
     pub secrets_dropped: Vec<String>,
     #[serde(rename = "gateDropped")]
     pub gate_dropped: bool,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `POST /deployments/{id}/hub`: the hub named, or `null` once cleared.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DeploymentHubSet {
+    pub deployment: String,
+    pub hub: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -6885,7 +6904,7 @@ pub struct DeploymentTransferred {
     pub extra: Map<String, Value>,
 }
 
-/// A deployment as its managers list it. `host` is its frontend host, `null` on a node with no apps domain; times are RFC 3339. `transfer`: the offer of it to another owner waiting for acceptance (`expiresAt`: 7 days after `offeredAt`), else `null`; `transferred`: whom it came from at its last hand-over, else `null`. `signUp`: who may sign up through it, left out until its managers set it (then under the cluster's `deployments` policy it takes no sign-ups, under any other the cluster's policy alone judges them); `signedUp` the accounts made through it so far without an invite, which its total counts. Both are left out by nodes from before sign-up through a deployment.
+/// A deployment as its managers list it. `host` is its frontend host, `null` on a node with no apps domain; times are RFC 3339. `transfer`: the offer of it to another owner waiting for acceptance (`expiresAt`: 7 days after `offeredAt`), else `null`; `transferred`: whom it came from at its last hand-over, else `null`. `signUp`: who may sign up through it, left out until its managers set it (then under the cluster's `deployments` policy it takes no sign-ups, under any other the cluster's policy alone judges them); `signedUp` the accounts made through it so far without an invite, which its total counts. `hub`: its hub (`POST /deployments/{id}/hub`), else `null`. `signUp` and `signedUp` are left out by nodes from before sign-up through a deployment.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Deployment {
     pub id: String,
@@ -6899,6 +6918,7 @@ pub struct Deployment {
     pub created_at: String,
     pub transfer: Option<DeploymentTransfer>,
     pub transferred: Option<DeploymentTransferred>,
+    pub hub: Option<String>,
     #[serde(rename = "signUp")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sign_up: Option<DeploymentSignUp>,
@@ -7486,6 +7506,8 @@ pub struct DeploymentRecord {
     pub transfer: Option<DeploymentRecordTransfer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transferred: Option<DeploymentRecordTransferred>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hub: Option<String>,
     #[serde(rename = "signUp")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sign_up: Option<DeploymentSignUp>,

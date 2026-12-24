@@ -374,6 +374,18 @@ pub fn gate_args(gate: Option<&SignUpGate>) -> Value {
     json!({ "gate": gate })
 }
 
+/// What `SetDeploymentHub` answers: the hub named, or `None` once cleared.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct DeploymentHubSet {
+    pub deployment: String,
+    pub hub: Option<AppId>,
+}
+
+/// Why `SetDeploymentHub` refuses an instance: not one of the deployment its owner holds
+/// ([`SystemState::holds_hub`]).
+pub const HUB_NOT_HELD: &str =
+    "a deployment's hub is an instance of that deployment its owner holds, in the owner's organization";
+
 /// What `ClearDeploymentSecret` answers.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct DeploymentSecretCleared {
@@ -1060,6 +1072,15 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             "__set_sign_up",
             &|args| *args == deployment_sign_up_args(sign_up),
         ),
+        SystemCmd::SetDeploymentHub {
+            deployment,
+            hub,
+            actor,
+            consent,
+            ..
+        } => manager_consent(proofs, actor, consent, deployment, "__set_hub", &|args| {
+            args["hub"] == json!(hub)
+        }),
         cmd @ (SystemCmd::SetOperatorSecret { version, proof, .. }
         | SystemCmd::ClearOperatorSecret { version, proof, .. }
         | SystemCmd::GrantOperatorSecret { version, proof, .. }
@@ -1273,6 +1294,19 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             &actor,
             &SystemState::judged_orgs(standings),
         ),
+        SystemCmd::SetDeploymentHub {
+            deployment,
+            hub,
+            actor,
+            standings,
+            ..
+        } => set_deployment_hub(
+            state,
+            deployment,
+            hub,
+            &actor,
+            &SystemState::judged_orgs(standings),
+        ),
         SystemCmd::SetOperatorSecret {
             name,
             value,
@@ -1432,6 +1466,7 @@ fn create_deployment(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, R
         transfer: None,
         transferred: None,
         sign_up: None,
+        hub: None,
     };
     let out = json!(DeploymentMade {
         id: id.clone(),
@@ -1667,6 +1702,8 @@ fn accept_deployment(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, R
         record.transfer = None;
         record.transferred = Some(Transferred { from, at });
     }
+    // The new owner does not hold the previous owner's hub.
+    state.recheck_hub(&deployment);
     if state.cluster_brings(super::cluster_version::Feature::DeploymentQuotaPayer) {
         state.requota();
     }
@@ -1758,6 +1795,25 @@ fn set_deployment_sign_up(
         deployment,
         sign_up
     }))
+}
+
+/// Name a deployment's hub, an instance of it its owner holds ([`SystemState::holds_hub`]),
+/// or clear it: a manager of the deployment.
+fn set_deployment_hub(
+    state: &mut SystemState,
+    deployment: String,
+    hub: Option<AppId>,
+    actor: &str,
+    extra: &BTreeMap<OrgId, Org>,
+) -> Result<Value, Rejection> {
+    let record = managed_deployment(state, &deployment, actor, extra)?;
+    if hub.as_deref().is_some_and(|h| !state.holds_hub(record, h)) {
+        return Err(HUB_NOT_HELD.into());
+    }
+    if let Some(record) = state.deployments.records.get_mut(&deployment) {
+        record.hub.clone_from(&hub);
+    }
+    Ok(json!(DeploymentHubSet { deployment, hub }))
 }
 
 /// Set a deployment's secret: a well-formed name a release it offers, or one
@@ -2274,6 +2330,54 @@ impl SystemState {
                 .values()
                 .any(|v| v.app_parts().values().any(|h| h == bundle))
         })
+    }
+
+    /// Whether `app` may be `d`'s hub: an instance of `d` that `d`'s owner holds, in the
+    /// owner's organization (an account's personal one, which it owns).
+    ///
+    /// Spec: [Deployment hubs](https://calimero-network.github.io/core/protocol/xcall/#deployment-hubs)
+    #[must_use]
+    pub fn holds_hub(&self, d: &Deployment, app: &str) -> bool {
+        let Some(a) = self.apps.records.get(app) else {
+            return false;
+        };
+        if a.deployment.as_deref() != Some(d.id.as_str()) {
+            return false;
+        }
+        match &d.owner {
+            Deployer::Org(org) => a.org == *org,
+            Deployer::Account(account) => {
+                a.owner == *account
+                    && self.orgs.records.get(&a.org).is_some_and(|o| {
+                        o.personal && o.members.get(account) == Some(&crate::types::OrgRole::Owner)
+                    })
+            }
+        }
+    }
+
+    /// The hub of deployment `deployment`, while its owner still holds it: what every
+    /// delivery across organizations is judged by.
+    #[must_use]
+    pub fn hub_of(&self, deployment: &str) -> Option<&str> {
+        let d = self.deployments.records.get(deployment)?;
+        let hub = d.hub.as_deref()?;
+        self.holds_hub(d, hub).then_some(hub)
+    }
+
+    /// Clear `deployment`'s hub once its owner no longer holds it (deleted, moved, handed
+    /// to someone else, or the deployment changed hands): the record never names an
+    /// instance that no longer passes.
+    pub(crate) fn recheck_hub(&mut self, deployment: &str) {
+        let Some(d) = self.deployments.records.get(deployment) else {
+            return;
+        };
+        let stale = d.hub.as_deref().is_some_and(|hub| !self.holds_hub(d, hub));
+        if !stale {
+            return;
+        }
+        if let Some(d) = self.deployments.records.get_mut(deployment) {
+            d.hub = None;
+        }
     }
 
     /// Whether `actor` may change `d`: [`Self::acts_for`] its owner.

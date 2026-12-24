@@ -60,6 +60,35 @@ impl HostCore {
         Ok(self)
     }
 
+    /// The deployment hub this delivery came from (`context.hub`): set by the node when the
+    /// app's deployment's hub sent it one way from another organization (the caller is
+    /// `Caller::App` of that hub); none for any other run
+    /// ([Deployment hubs](https://calimero-network.github.io/core/protocol/xcall/#deployment-hubs)).
+    #[must_use]
+    pub fn hub(&self) -> Option<&str> {
+        self.note(ReadSet::caller);
+        self.hub.as_deref()
+    }
+
+    /// Names the deployment hub a delivery came from. Only a delivered xcall whose caller is
+    /// that app carries one: anything else is the node's mistake, refused here.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidInvocation::HubOutsideDelivery`].
+    pub fn with_hub(mut self, hub: Option<String>) -> Result<Self, InvalidInvocation> {
+        let Some(hub) = hub else {
+            self.hub = None;
+            return Ok(self);
+        };
+        let from_it = matches!(&self.inv.caller, Caller::App(app) if *app == hub);
+        if self.inv.kind != InvocationKind::XcallDeliver || !from_it {
+            return Err(InvalidInvocation::HubOutsideDelivery);
+        }
+        self.hub = Some(hub);
+        Ok(self)
+    }
+
     /// The scope of the caller's grant on this app (`context.grant-scope`): the person's (an
     /// account or an API key's), as the directory holds it; none for any other caller and in
     /// a compute run.
