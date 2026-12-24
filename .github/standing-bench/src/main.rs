@@ -11,9 +11,14 @@ use std::time::{Duration, Instant};
 use calimero_client::types::ViewsRequestConsistency::Strong;
 use calimero_client::{Client, Policy};
 use calimero_identity::testing::SoftAuthenticator;
+use ed25519_dalek::{Signer, SigningKey};
 use serde_json::{json, Value};
 
 const OPS: &str = "opsrv2raft0000000000000000000000";
+
+fn operator() -> SigningKey {
+    SigningKey::from_bytes(&[9; 32])
+}
 
 struct Nodes(Vec<Child>);
 impl Drop for Nodes {
@@ -32,6 +37,11 @@ impl Nodes {
     fn cpu(&self) -> f64 {
         // User and system time, in hundredths of a second; the fields count from after the name.
         let spent = |c: &Child| -> f64 {
+            if cfg!(target_os = "macos") {
+                // Minutes, then seconds with hundredths.
+                let ps = Command::new("ps").args(["-o", "time=", "-p", &c.id().to_string()]).output().unwrap().stdout;
+                return String::from_utf8(ps).unwrap().trim().split(':').fold(0.0, |t, part| t * 60.0 + part.parse::<f64>().unwrap());
+            }
             let stat = std::fs::read_to_string(format!("/proc/{}/stat", c.id())).unwrap();
             let after = stat.rsplit_once(')').unwrap().1;
             after.split_whitespace().skip(11).take(2).map(|t| t.parse::<f64>().unwrap() / 100.0).sum()
@@ -40,7 +50,9 @@ impl Nodes {
     }
 }
 fn load() -> f64 {
-    std::fs::read_to_string("/proc/loadavg").unwrap().split_whitespace().next().unwrap().parse().unwrap()
+    let told = std::fs::read_to_string("/proc/loadavg")
+        .unwrap_or_else(|_| String::from_utf8(Command::new("sysctl").args(["-n", "vm.loadavg"]).output().unwrap().stdout).unwrap());
+    told.trim_start_matches("{ ").split_whitespace().next().unwrap().parse().unwrap()
 }
 fn pct(s: &[f64], p: f64) -> f64 {
     if s.is_empty() { return f64::NAN; }
@@ -100,7 +112,7 @@ async fn placed(http: &reqwest::Client, urls: &[String], org: &str) -> (usize, V
             let v: Value = serde_json::from_str(&t).unwrap_or_default();
             let at = |g: &Value| Some((g["leader"].as_u64()? as usize - 1,
                 g["voters"].as_array()?.iter().map(|v| v.as_u64().unwrap() as usize - 1).collect::<Vec<_>>()));
-            let groups = v["groups"].as_array().cloned().unwrap_or_default();
+            let groups = v["items"].as_array().cloned().unwrap_or_default();
             if let Some(p) = groups.iter().find(|g| g["key"] == org && g["family"] != "session").and_then(at) {
                 if p.1.len() >= 3 { return p; }
             }
@@ -146,6 +158,7 @@ async fn start(bin: &str, wasm: &str, dir: &str, port: u16, count: u16, lease: &
     let urls: Vec<String> = (1..=count).map(|i| format!("http://127.0.0.1:{}/", port + i)).collect();
     let peers: Vec<String> = urls.iter().enumerate().map(|(i, u)| format!("{}={u}", i + 1)).collect();
     let mut nodes = Nodes(Vec::new());
+    let key: String = operator().verifying_key().as_bytes().iter().map(|b| format!("{b:02x}")).collect();
     for i in 1..=count {
         let d = format!("{dir}/node{i}");
         std::fs::create_dir_all(&d).unwrap();
@@ -153,7 +166,7 @@ async fn start(bin: &str, wasm: &str, dir: &str, port: u16, count: u16, lease: &
         let mut c = Command::new(bin);
         c.args(["run", "--node-id", &i.to_string(), "--listen", &format!("127.0.0.1:{}", port + i), "--public-url", &urls[i as usize - 1],
             "--data-dir", &d, "--peers", &peers.join(","), "--cluster", "standing", "--dev", "--origins", "http://localhost:5173",
-            "--ops-token", OPS, "--sys-read-lease-ms", lease]);
+            "--ops-token", OPS, "--operator-key", &key, "--sys-read-lease-ms", lease]);
         if i == 1 { c.arg("--bootstrap"); }
         nodes.0.push(c.stdout(Stdio::null()).stderr(log).spawn().unwrap());
     }
@@ -172,6 +185,10 @@ async fn start(bin: &str, wasm: &str, dir: &str, port: u16, count: u16, lease: &
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
     tokio::time::sleep(Duration::from_secs(2)).await;
+    let ops = connect(&urls[0]);
+    ops.use_api_key(OPS).await;
+    let quotas = serde_json::from_value(json!({"maxAppsPerAccount": 5_000, "maxOrgsPerAccount": 5_000})).unwrap();
+    ops.ops().quotas_set(quotas, Some(&|m: &[u8]| operator().sign(m).to_bytes().to_vec())).await.unwrap();
     let alice = connect(&urls[0]);
     let mut pk = SoftAuthenticator::new("localhost", "http://localhost:5173");
     alice.sign_up(&mut pk, "alice").await.unwrap();
