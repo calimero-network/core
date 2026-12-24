@@ -181,7 +181,7 @@ async fn a_relayed_stream_a_full_replica_refuses_is_refused_to_the_client() {
         held.push(clients(&address(&c, i), CLIENTS).await);
     }
     // Held to the end: a closed one leaves its connection to the next.
-    let (mut streams, mut watches) = (Vec::new(), Vec::new());
+    let (mut streams, mut watches, mut raw) = (Vec::new(), Vec::new(), Vec::new());
     for watched in [false, true] {
         // The first ones may go over connections the outsider had open.
         let refused = loop {
@@ -193,19 +193,30 @@ async fn a_relayed_stream_a_full_replica_refuses_is_refused_to_the_client() {
             match opened {
                 Err(e) => break e,
                 Ok(()) => assert!(
-                    streams.len() + watches.len() < 32,
+                    streams.len() + watches.len() + raw.len() < 32,
                     "an empty stream, not a refusal"
                 ),
             }
         };
         assert_eq!(refused.code(), Some("UNAVAILABLE"), "{watched}: {refused}");
         let path = format!("apps/{app}/events");
-        let again = Request::new(Method::GET, path).query("watch", watched.to_string());
-        let refused = alice.transport().send(again).await.unwrap();
+        // One of the outsider's connections may be free again since.
+        let refused = loop {
+            let again = Request::new(Method::GET, &path).query("watch", watched.to_string());
+            let answer = alice.transport().send(again).await.unwrap();
+            if answer.status().as_u16() != 200 {
+                break answer;
+            }
+            raw.push(answer);
+            assert!(
+                streams.len() + watches.len() + raw.len() < 32,
+                "an empty stream, not a refusal"
+            );
+        };
         assert_eq!(refused.status().as_u16(), 503);
         assert_eq!(refused.headers()["retry-after"], "1");
     }
-    drop((held, streams, watches));
+    drop((held, streams, watches, raw));
     tokio::time::sleep(Duration::from_millis(500)).await;
     let _served_again = alice.events(&app, 0).await.expect("room again");
 }
