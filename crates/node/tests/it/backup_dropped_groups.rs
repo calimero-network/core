@@ -471,6 +471,11 @@ impl Five {
     /// unconfirmed.
     async fn stands_in(mut self, org: &str) {
         let subject = calimero_node::backup::tenant_subject(org);
+        // With the others gone it gets nothing more of the group, and backs up only what it holds.
+        harness::poll::until(FOUNDED, "the system leader holds some of it", || {
+            (self.system.tenant_status(org)).is_some_and(|s| s.applied > 0)
+        })
+        .await;
         for id in self.stop {
             self.c.stop(usize::try_from(id).unwrap() - 1).await;
         }
