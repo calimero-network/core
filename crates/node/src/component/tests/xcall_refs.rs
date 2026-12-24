@@ -381,3 +381,17 @@ fn a_log_or_held_file_is_dead_lettered_not_queued() {
         assert_eq!((head.next, head.dead_next), (0, 1), "log {log} held {held}");
     }
 }
+
+#[test]
+fn a_change_of_a_files_references_lists_no_segment_anew() {
+    let rig = Rig::new();
+    let state = rig.engine.group_state(5);
+    let mut tx = StateTx::new(&state);
+    let mut table = BlobTable::default();
+    table.add_file(&mut tx, &mark(1), 1, &[]);
+    assert_eq!(std::mem::take(&mut table.newly_listed), mark(1).segments);
+    let id = FileMark::fixture_id(1);
+    assert!(table.count_final(&mut tx, &id, 1));
+    assert!(table.newly_listed.is_empty());
+    assert!(table.holds_segment(&mark(1).segments[0]));
+}

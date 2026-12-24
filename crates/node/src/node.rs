@@ -47,6 +47,7 @@ mod runtime;
 mod segments;
 
 pub use read_index::{LeaderIndexCounts, MAX_READ_INDEXES, NO_BATCH_FOR};
+pub(crate) use segments::NewlyListed;
 pub use segments::{SegmentPin, SEGMENT_GRACE, SWEEP_EVERY};
 
 /// How often a node deletes the compiled components no app uses any more
@@ -781,6 +782,8 @@ pub struct Node {
     pending_file_bytes: Arc<tokio::sync::Semaphore>,
     /// Segments body sessions and pending entries hold, which no sweep or delete may take.
     pinned_segments: segments::Pinned,
+    /// The segments the hosted apps' new entries listed ([`Node::fetch_listed`]).
+    pub(crate) newly_listed: Arc<segments::NewlyListed>,
     /// What the segment sweep saw at its earlier runs.
     segment_sweep: Mutex<segments::Sweep>,
     /// The body sessions this node holds as an app leader.
@@ -1264,6 +1267,11 @@ const _: () = {
     assert!(limits::MAX_ENTRY_BYTES == calimero_app_host::MAX_ENTRY_BYTES);
     assert!(limits::MAX_SEALED_BYTES == calimero_sealed::server::MAX_SEALED_BYTES);
     assert!(limits::MAX_BLOB_BYTES == MAX_BLOB_BYTES);
+    // An append, which carries its entries as base64, fits one sealed request.
+    assert!(calimero_log::MAX_ENTRY_BYTES < calimero_log::MAX_APPEND_BYTES);
+    assert!(calimero_log::MAX_APPEND_BYTES < MAX_BLOB_BYTES);
+    // An append left open does not outlast the wait for the store to close at a stop.
+    assert!(calimero_log::MAX_APPEND_TIME.as_millis() < crate::STOP_WAIT.as_millis());
 };
 
 /// Run one step of a reconcile pass for at most [`SYSTEM_WRITE_TIMEOUT`]; `None` if cut short.
@@ -1510,6 +1518,7 @@ impl Node {
                 component::MAX_PENDING_FILE_BYTES,
             )),
             pinned_segments: Arc::default(),
+            newly_listed: Arc::default(),
             segment_sweep: Mutex::default(),
             uploads: component::Uploads::default(),
             blob_guards: Arc::default(),
@@ -3837,7 +3846,8 @@ impl Node {
         if let Some(g) = self.app_group(app.group) {
             return Ok(g);
         }
-        let machine = AppMachine::new(app.app_id.clone());
+        let mut machine = AppMachine::new(app.app_id.clone());
+        machine.newly_listed = Some(Arc::clone(&self.newly_listed));
         let g = self.engine.start_group(app.group, machine).await?;
         g.set_read_lease(self.app_read_lease_now());
         let _prev = self
@@ -6108,20 +6118,21 @@ impl Node {
             return Ok(bytes);
         }
         for addr in peers {
-            let path = format!("internal/segment/{hash}");
-            let Ok(resp) = self.peer_raw(addr, reqwest::Method::GET, &path, None).await else {
-                continue;
-            };
-            let Ok(bytes) =
-                calimero_sealed::client::read_body_capped(resp, crate::files::SEGMENT_BYTES).await
-            else {
-                continue;
-            };
-            if hex::encode(calimero_identity::sha256(&bytes)) == hash {
+            if let Some(bytes) = self.ask_segment(addr, hash).await {
                 return self.keep_segment(hash, bytes).await;
             }
         }
         Err(ApiError::unavailable("no peer holds the segment"))
+    }
+
+    /// Segment `hash` from the node at `addr`, checked, if it gives it.
+    pub(super) async fn ask_segment(&self, addr: &str, hash: &str) -> Option<Vec<u8>> {
+        let path = format!("internal/segment/{hash}");
+        let resp = (self.peer_raw(addr, reqwest::Method::GET, &path, None).await).ok()?;
+        let bytes = calimero_sealed::client::read_body_capped(resp, crate::files::SEGMENT_BYTES)
+            .await
+            .ok()?;
+        (hex::encode(calimero_identity::sha256(&bytes)) == hash).then_some(bytes)
     }
 
     /// Stores segment `hash` on this node, off the async workers: a synced write of up to a segment.

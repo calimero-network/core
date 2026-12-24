@@ -313,9 +313,33 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   `machine::large_rows`. A change to any row's shape raises `STORE_FORMAT` (and
   `SNAPSHOT_FORMAT`, since snapshots carry rows) and keeps a reader for the format before,
   or is a declared hard cutover. Tests: `format::tests`, `machine::snapshot_format`.
-- Entries are capped at `MAX_ENTRY_BYTES` (1 MiB; `WriteError::TooLarge`): openraft
-  gives each append RPC one heartbeat interval, so a huge entry would never reach a
-  follower. Large content goes to the sealed blob store (`Engine::put_blob`/`get_blob`).
+- Entries are capped at `MAX_ENTRY_BYTES` (1 MiB; `WriteError::TooLarge`): every replica
+  stores and applies each one whole. Large content goes to the sealed blob store
+  (`Engine::put_blob`/`get_blob`).
+- One append carries at most `MAX_APPEND_BYTES` (4 MiB) of the log, and at least one entry
+  (`limited_get_log_entries`), and has one heartbeat interval plus its commands' bytes at
+  2 MB/s (about 2.7 MB/s on the wire) to be answered (`network::time_for`), `MAX_APPEND_TIME`
+  (6.5 s) at most. After a timeout the next append has half the entries and
+  twice the time, up to 16 times (`network::shortened`): 64 KiB of small entries stay
+  together while the time still grows and are halved after that, down to one, since on a slow
+  disk one a round takes too long and on a slow link many may never arrive together. An
+  answer, a conflict or higher vote included, takes one such step back, and a refusal or an
+  append without entries changes nothing. So after each answer the leader tries one step
+  longer: with a backlog on a link that needs shorter appends about every second append times
+  out, and a fast link is back at full size after twelve answers at most. The slowest link that still carries a largest entry
+  has about 1.8 Mbit/s for it, for one group; several groups with entries that large need
+  about 10 Mbit/s. A follower that returns from silence can wait 6.5 s (3.7 s
+  when it is small) for the append left open, which also holds the store that long when its engine stops (a node waits
+  `STOP_WAIT`, 10 s). A shortened append is safe because a follower names the last entry it
+  was sent, never its own log's end, and openraft goes on right after that one. All groups'
+  appends to one peer have `MAX_OPEN_APPEND_BYTES` (8 MiB) open at once, since a peer keeps
+  every request in one budget and refuses heartbeats too once it is full; the next waits its
+  turn in order (`Batcher::turn`), outside its time limit and until `Engine::shutdown` at
+  most, and one that takes 4 KiB or less never waits. Appends of 64 KiB or less have
+  `MAX_OPEN_SMALL_APPEND_BYTES` (2 MiB) of their own, so a small write does not wait behind
+  large ones. After timeouts an append takes up to 16 times its size of that room, one of
+  64 KiB or less up to 4 times, so that fewer share a slow link. Tests: `tests/large_appends.rs`,
+  `network::append_time`, `network::append_room`, `store::append_size`.
 - Heartbeats travel batched per peer, always (`network::Batcher`): openraft's own
   heartbeat timer is off in every group (`enable_heartbeat: false`), and one engine
   ticker (`heartbeat_ticker`, every `heartbeat_ms`) triggers every group's heartbeats at

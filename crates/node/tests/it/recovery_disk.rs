@@ -459,3 +459,89 @@ async fn an_import_waits_until_every_node_runs_this_release() {
     assert_eq!(e.code(), Some("UPGRADE_PENDING"), "{e}");
     assert_eq!(e.details().unwrap()["nodes"][0]["release"], "0.9.0", "{e}");
 }
+
+/// Writes the recovery disk of `node` until a pass finds nothing more to write.
+async fn write_all(node: &calimero_node::Node) {
+    crate::harness::poll::eventually(
+        crate::harness::poll::EVENTUALLY,
+        "the recovery disk is written",
+        || async {
+            match node.write_recovery().await.unwrap().written {
+                0 => Ok(()),
+                n => Err(n),
+            }
+        },
+    )
+    .await;
+}
+
+/// The segments of `app`'s files as `node`'s state lists them.
+fn segments_of(node: &calimero_node::Node, app: &str) -> Vec<String> {
+    let g = node.hosted(app).unwrap();
+    g.read_local(|m, _| m.listed_segments())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the test drops the node's stored bytes directly, off any runtime path"
+)]
+async fn a_pass_brings_the_file_an_earlier_one_lacked_and_keeps_an_unchanged_apps() {
+    let c = Cluster::start(3).await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let mine = home_org(&alice).await;
+    let (_secret, public) = disk::new_keypair();
+    let _set = alice
+        .orgs()
+        .set_backup_key(&mine, &hex::encode(public), Some(&mut pk))
+        .await
+        .unwrap();
+    let (idle, busy) = (deploy(&alice).await, deploy(&alice).await);
+    let _file = alice
+        .call_with_body(&idle, "putBody", &json!({}), None, vec![7; 5_000])
+        .await
+        .unwrap();
+
+    let node = c.nodes[c.app_leader(&idle).unwrap()].as_ref().unwrap();
+    let node = node.node.clone();
+    let segments = segments_of(&node, &idle);
+    let [hash] = segments.as_slice() else {
+        panic!("one segment: {segments:?}");
+    };
+    let bytes = node.engine.get_segment(hash).unwrap().unwrap();
+    let at = disk::holder_dir(
+        node.config.recovery_dir.as_deref().unwrap(),
+        &BackupHolder::Org(mine),
+    );
+    let on_disk = || -> Vec<PathBuf> {
+        let entries = std::fs::read_dir(&at).unwrap();
+        (entries.map(|e| e.unwrap().path()))
+            .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with("seg-"))
+            .collect()
+    };
+
+    // The app's file is written while this node lacks the segment.
+    node.engine.delete_segment(hash).unwrap();
+    write_all(&node).await;
+    let written = newest(&at, &format!("app-{idle}."));
+    assert!(on_disk().is_empty());
+    node.engine.put_segment(hash, &bytes).unwrap();
+    write_all(&node).await;
+    let [file] = &on_disk()[..] else {
+        panic!("one segment on the disk: {:?}", on_disk());
+    };
+    assert_eq!(newest(&at, &format!("app-{idle}.")), written);
+
+    // Another app of the holder changes long after: the idle one's segment is still needed.
+    let long_ago = std::time::SystemTime::now() - Duration::from_secs(8 * 24 * 3600);
+    let opened = std::fs::File::options().write(true).open(file).unwrap();
+    opened.set_modified(long_ago).unwrap();
+    put(&alice, &busy, "a", "1").await;
+    write_all(&node).await;
+    // Its age shows that it is the same file.
+    let age = file.metadata().unwrap().modified().unwrap().elapsed();
+    assert!(
+        age.unwrap() > Duration::from_secs(7 * 24 * 3600),
+        "an unchanged app keeps its segment"
+    );
+}

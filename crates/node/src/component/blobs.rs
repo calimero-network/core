@@ -368,6 +368,8 @@ pub struct BlobTable {
     /// The segments the files list, by hash, to how many times they are listed (a file is named
     /// by its content, so files may share a segment): rebuilt from the records on load.
     segments: HashMap<String, usize>,
+    /// The segments the entry being applied lists and no file did before it.
+    pub newly_listed: Vec<String>,
     /// Counts the changes a view can see through `files.info` (a file made or forgotten, or
     /// its size, type or hash changed; not its reference count): live views that read a
     /// file's metadata run again when it moves.
@@ -433,7 +435,11 @@ impl BlobTable {
 
     fn index_segments(&mut self, record: &BlobRecord) {
         for hash in &record.file.segments {
-            *self.segments.entry(hash.clone()).or_default() += 1;
+            let listed = self.segments.entry(hash.clone()).or_default();
+            *listed += 1;
+            if *listed == 1 {
+                self.newly_listed.push(hash.clone());
+            }
         }
     }
 
@@ -818,8 +824,13 @@ impl BlobTable {
         if visible {
             self.visible_changes = self.visible_changes.wrapping_add(1);
         }
-        self.unindex_segments(&id);
-        self.index_segments(&record);
+        // A change of the references alone lists nothing new.
+        let relisted =
+            (self.records.get(&id)).is_none_or(|p| p.file.segments != record.file.segments);
+        if relisted {
+            self.unindex_segments(&id);
+            self.index_segments(&record);
+        }
         track(&mut self.unreferenced, self.records.get(&id), Some(&record));
         let _prev = Arc::make_mut(&mut self.records).insert(id, record);
     }

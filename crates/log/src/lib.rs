@@ -53,7 +53,8 @@ pub use machine::{
 pub use machine::{hidden_state_row, write_snapshot_file};
 use network::Batcher;
 pub use network::{
-    BoxFuture, RpcRequest, RpcResponse, Transport, HEARTBEAT_BATCH_WINDOW, MAX_HEARTBEATS_PER_BATCH,
+    BoxFuture, RpcRequest, RpcResponse, Transport, HEARTBEAT_BATCH_WINDOW, MAX_APPEND_TIME,
+    MAX_HEARTBEATS_PER_BATCH, MAX_OPEN_APPEND_BYTES, MAX_OPEN_SMALL_APPEND_BYTES,
 };
 pub use openraft::async_runtime::WatchReceiver;
 use store::{Db, LogStore};
@@ -260,11 +261,13 @@ async fn by<T>(
         })
 }
 
-/// The largest command a log entry carries. openraft gives each append RPC one
-/// heartbeat interval to finish, so a bigger entry could never reach a follower
-/// and would stall replication of everything behind it. Large content (bundles)
-/// goes to the blob store and the entry carries its hash.
+/// The largest command a log entry carries. Every replica stores and applies each entry whole,
+/// so large content (bundles) goes to the blob store and the entry carries its hash.
 pub const MAX_ENTRY_BYTES: usize = 1024 * 1024;
+
+/// The most log bytes one append carries, unless its first entry alone is larger: under 6 MiB
+/// as the base64 of a peer request.
+pub const MAX_APPEND_BYTES: usize = 4 * 1024 * 1024;
 
 /// The size of one snapshot chunk on the wire.
 pub const SNAPSHOT_CHUNK_BYTES: u64 = 1024 * 1024;
@@ -1610,6 +1613,13 @@ impl<M: Machine> Group<M> {
         }
     }
 
+    /// The voters, as the sets that each need a majority: two while a voter change is under way.
+    #[must_use]
+    pub fn voter_sets(&self) -> Vec<BTreeSet<NodeId>> {
+        let m = self.raft().metrics().borrow_watched().clone();
+        m.membership_config.membership().get_joint_config().clone()
+    }
+
     /// Add `id` as a learner and wait until it has caught up (its log within openraft's
     /// `replication_lag_threshold` of this leader's), until `deadline` ([`Deadline`]). Past it,
     /// [`WriteError::TimedOut`]: the learner may be added, and the leader replicates to it
@@ -2709,6 +2719,7 @@ impl Engine {
     pub async fn shutdown(&self) {
         // No quiet notice or `Alive` for groups this engine no longer runs.
         self.quiet.set_enabled(false);
+        self.batcher.close();
         #[cfg(feature = "testing")]
         self.db
             .stopping
