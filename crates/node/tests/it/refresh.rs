@@ -12,11 +12,17 @@ use std::time::Duration;
 use calimero_client::{Client, Passkey, Request, Session};
 use calimero_identity::testing::SoftAuthenticator;
 use calimero_node::api::REFRESH_ROTATE_AFTER;
+use calimero_node::error::ApiError;
+use calimero_node::node::{SYSTEM_GROUP, SYSTEM_WRITE_TIMEOUT};
+use calimero_node::system::SystemCmd;
+use calimero_node::testing;
 use calimero_node::types::RECOVERY_DELAY_SECS;
 use reqwest::Method;
 use serde_json::json;
 
 use crate::harness;
+use crate::harness::poll::{until, EVENTUALLY};
+use crate::restore::refresh_caught_up;
 
 use harness::{signed_up, wire, Cluster, ORIGIN};
 
@@ -215,6 +221,665 @@ async fn an_old_refresh_token_is_exchanged_and_its_reuse_revokes_the_session() {
     assert!(refused(&owner).await, "the new token went with the session");
 }
 
+/// An exchange the log took, whose answer never reached the node that asked, is not a second use
+/// of the token: its session goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_exchange_whose_answer_is_lost_keeps_its_session() {
+    exchanged_with_lost_answers(1, false).await;
+}
+
+/// ... also where the node that asked is behind, so only the log can tell it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_exchange_whose_answer_a_node_that_is_behind_lost_keeps_its_session() {
+    exchanged_with_lost_answers(1, true).await;
+}
+
+/// ... also where every answer is lost, until the node that asked stops trying.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_exchange_that_ran_out_of_time_after_it_was_taken_keeps_its_session() {
+    exchanged_with_lost_answers(u32::MAX, false).await;
+}
+
+/// ... and where that node is behind too: it asks the log once more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_exchange_that_ran_out_of_time_on_a_node_that_is_behind_keeps_its_session() {
+    exchanged_with_lost_answers(u32::MAX, true).await;
+}
+
+/// ... and where it was taken by the last try, once that node caught up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_exchange_whose_last_answer_is_lost_too_keeps_its_session() {
+    use calimero_node::system::shard::{refresh_shard, session_group};
+
+    let (c, leader, asking, session) = signed_in_beside_the_leader().await;
+    let group = session_group(refresh_shard(&session.refresh_token).unwrap());
+    testing::hold_raft(&c.urls[asking], group, true);
+    testing::lose_exchange_answers(&c.urls[leader], u32::MAX);
+    let owner = holding(&c, asking, session).await;
+    let catches_up = async {
+        let twice = SYSTEM_WRITE_TIMEOUT + EVENTUALLY;
+        until(twice, "it sends the exchange again", || {
+            testing::exchanges_sent(&c.urls[asking]) == 2
+        })
+        .await;
+        // Past what that node judges itself: caught up before, it would answer from there.
+        let to_lose = testing::exchange_answers_to_lose(&c.urls[leader]);
+        until(EVENTUALLY, "the leader loses its answer too", || {
+            testing::exchange_answers_to_lose(&c.urls[leader]) < to_lose
+        })
+        .await;
+        testing::hold_raft(&c.urls[asking], group, false);
+    };
+    let (refreshed, ()) = tokio::join!(owner.refresh(), catches_up);
+    let _next = refreshed.unwrap();
+    testing::lose_exchange_answers(&c.urls[leader], 0);
+    let _again = refresh_caught_up(&owner).await.unwrap();
+}
+
+/// A node that is behind answers an exchange its leader took without waiting to apply it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_exchange_is_answered_at_once_on_a_node_that_is_behind() {
+    use calimero_node::system::shard::{refresh_shard, session_group};
+
+    let (c, _leader, asking, session) = signed_in_beside_the_leader().await;
+    let group = session_group(refresh_shard(&session.refresh_token).unwrap());
+    testing::hold_raft(&c.urls[asking], group, true);
+    let owner = holding(&c, asking, session).await;
+    let asked = tokio::time::Instant::now();
+    let _next = owner.refresh().await.unwrap();
+    let took = asked.elapsed();
+    assert!(took < SYSTEM_WRITE_TIMEOUT / 2, "{took:?}");
+    let _me = owner.auth().me().await.unwrap();
+    testing::hold_raft(&c.urls[asking], group, false);
+    let _again = refresh_caught_up(&owner).await.unwrap();
+}
+
+/// The exchanges and the reuses, for [`testing::refuse_writes`]: undecided, or refused by the
+/// leader before its log judged them.
+const EXCHANGES: testing::WriteFilter =
+    |cmd| matches!(cmd, SystemCmd::UseRefresh { .. }).then(undecided);
+const EXCHANGES_FORBIDDEN: testing::WriteFilter =
+    |cmd| matches!(cmd, SystemCmd::UseRefresh { .. }).then(forbidden);
+const REUSES: testing::WriteFilter =
+    |cmd| matches!(cmd, SystemCmd::RefreshReused { .. }).then(undecided);
+const REUSES_FORBIDDEN: testing::WriteFilter =
+    |cmd| matches!(cmd, SystemCmd::RefreshReused { .. }).then(forbidden);
+
+const REVOCATIONS_FORBIDDEN: testing::WriteFilter =
+    |cmd| matches!(cmd, SystemCmd::RevokeSession { .. }).then(forbidden);
+
+fn undecided() -> ApiError {
+    ApiError::unavailable("a test refuses this write")
+}
+
+fn forbidden() -> ApiError {
+    ApiError::forbidden("a test does not know the node that asks")
+}
+
+/// Three nodes and a session every one of them holds: the node that leads its group, one that
+/// does not, and the session.
+async fn signed_in_beside_the_leader() -> (Cluster, usize, usize, Session) {
+    signed_in_beside_the_leader_waiting(Duration::from_secs(2)).await
+}
+
+/// ... whose nodes wait `read_wait` for what they read.
+async fn signed_in_beside_the_leader_waiting(
+    read_wait: Duration,
+) -> (Cluster, usize, usize, Session) {
+    let c = Cluster::start_with(3, |cfg| cfg.read_wait = read_wait).await;
+    let (_owner, mut pk) = signed_up(&c, 0, "owner").await;
+    let session = c.client(0).sign_in(&mut pk).await.unwrap();
+    assert!(held_unexchanged(&c, &session.refresh_token).await);
+    let k = calimero_node::system::shard::refresh_shard(&session.refresh_token).unwrap();
+    let leader = session_leader(&c, k).await;
+    (c, leader, (leader + 1) % 3, session)
+}
+
+/// The node of `c` that leads session group `k`.
+async fn session_leader(c: &Cluster, k: u32) -> usize {
+    c.session_groups_led().await;
+    let mut each = c.nodes.iter().flatten().map(|r| r.node.session_status(k));
+    each.position(|s| s.is_some_and(|s| s.is_leader)).unwrap()
+}
+
+/// Refreshes on a node that forwards the exchange to a leader which loses `answers` answers,
+/// itself `behind` on the session's group or not.
+async fn exchanged_with_lost_answers(answers: u32, behind: bool) {
+    let (c, leader, asking, session) = signed_in_beside_the_leader().await;
+    let token = session.refresh_token.clone();
+    let k = calimero_node::system::shard::refresh_shard(&token).unwrap();
+    let group = calimero_node::system::shard::session_group(k);
+    testing::hold_raft(&c.urls[asking], group, behind);
+    testing::lose_exchange_answers(&c.urls[leader], answers);
+
+    let owner = holding(&c, asking, session).await;
+    let found_again = async {
+        if answers == u32::MAX && behind {
+            let twice = SYSTEM_WRITE_TIMEOUT + EVENTUALLY;
+            until(twice, "it sends the exchange again", || {
+                testing::exchanges_sent(&c.urls[asking]) == 2
+            })
+            .await;
+            assert!(testing::exchange_answers_to_lose(&c.urls[leader]) < answers);
+            testing::lose_exchange_answers(&c.urls[leader], 0);
+        }
+    };
+    let (refreshed, ()) = tokio::join!(owner.refresh(), found_again);
+    assert_ne!(refreshed.unwrap().refresh_token, token);
+    let to_lose = testing::exchange_answers_to_lose(&c.urls[leader]);
+    assert!(to_lose < answers, "no answer was lost");
+    testing::lose_exchange_answers(&c.urls[leader], 0);
+    testing::hold_raft(&c.urls[asking], group, false);
+    let _me = owner.auth().me().await.unwrap();
+    let _again = refresh_caught_up(&owner).await.unwrap();
+    let copy = refresh_raw(&c, asking, json!({ "refreshToken": token })).await;
+    assert!(copy.unwrap_err().contains("already used"));
+    assert!(refused(&owner).await, "a real second use still ends it");
+}
+
+/// A refresh while its session's group elects no leader is answered `503`, and the same token
+/// opens a session once it has one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_refresh_while_the_session_group_has_no_leader_is_to_be_tried_again() {
+    use calimero_node::system::shard::{refresh_shard, session_group};
+
+    let (mut c, leader, asking, session) = signed_in_beside_the_leader().await;
+    let k = refresh_shard(&session.refresh_token).unwrap();
+    // Without its leader and with the others' votes held, the group elects none.
+    for url in &c.urls {
+        testing::hold_raft(url, session_group(k), true);
+    }
+    c.stop(leader).await;
+    let node = &c.nodes[asking].as_ref().unwrap().node;
+    until(EVENTUALLY, "it sees no leader", || {
+        node.session_status(k).is_some_and(|s| s.leader.is_none())
+    })
+    .await;
+    let owner = holding(&c, asking, session).await;
+    testing::limit_refreshes(&c.urls[asking], Some(Duration::from_secs(6)));
+    let e = owner.refresh().await.unwrap_err().to_string();
+    assert!(e.starts_with("503"), "{e}");
+    testing::limit_refreshes(&c.urls[asking], None);
+    for url in &c.urls {
+        testing::hold_raft(url, session_group(k), false);
+    }
+    let _opened = refresh_caught_up(&owner).await.unwrap();
+}
+
+/// An exchange the log never decided is answered `503` by a node that knows the token to be live,
+/// and the token opens a session afterwards.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_exchange_the_log_did_not_decide_leaves_its_token_live() {
+    let (c, leader, asking, session) = signed_in_beside_the_leader().await;
+    let owner = holding(&c, asking, session).await;
+    for refused in [EXCHANGES, EXCHANGES_FORBIDDEN] {
+        testing::refuse_writes(&c.urls[leader], Some(refused));
+        let e = owner.refresh().await.unwrap_err().to_string();
+        assert!(e.starts_with("503"), "{e}");
+        assert!(!testing::refused_writes(&c.urls[leader]).is_empty());
+        testing::refuse_writes(&c.urls[leader], None);
+        let _opened = refresh_caught_up(&owner).await.unwrap();
+    }
+}
+
+/// A refresh with too little time left for a write begins none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_refresh_without_the_time_for_a_write_leaves_its_token_live() {
+    let (c, _leader, asking, session) = signed_in_beside_the_leader().await;
+    let token = session.refresh_token.clone();
+    let owner = holding(&c, asking, session).await;
+    testing::limit_refreshes(&c.urls[asking], Some(Duration::from_secs(1)));
+    let e = owner.refresh().await.unwrap_err().to_string();
+    assert!(e.starts_with("503") && e.contains("too little time"), "{e}");
+    assert!(held_unexchanged(&c, &token).await);
+    testing::limit_refreshes(&c.urls[asking], None);
+    let _opened = refresh_caught_up(&owner).await.unwrap();
+}
+
+/// Three nodes, one of which holds a session but is behind on root, where its passkey was added
+/// a moment ago; no read ends its wait for root by itself.
+async fn signed_in_where_root_is_behind() -> (Cluster, usize, Session) {
+    let c = Cluster::start_with(3, |cfg| cfg.read_wait = Duration::from_secs(60)).await;
+    let (_owner, mut pk) = signed_up(&c, 0, "owner").await;
+    c.session_groups_led().await;
+    let mut nodes = c.nodes.iter().flatten();
+    let leader = nodes
+        .position(|r| r.node.system.status().is_leader)
+        .unwrap();
+    let asking = (leader + 1) % 3;
+    let device = c.client(leader);
+    let _s = device.sign_in(&mut pk).await.unwrap();
+    let before = c.nodes[leader]
+        .as_ref()
+        .unwrap()
+        .node
+        .system
+        .status()
+        .applied;
+    let behind = &c.nodes[asking].as_ref().unwrap().node;
+    until(EVENTUALLY, "it knows the account", || {
+        behind.system.status().applied >= before
+    })
+    .await;
+    testing::hold_raft(&c.urls[asking], SYSTEM_GROUP, true);
+    let mut added = SoftAuthenticator::new("localhost", ORIGIN);
+    let _id = device.add_passkey(&mut added, &mut pk).await.unwrap();
+    let session = device.sign_in(&mut added).await.unwrap();
+    assert!(held_unexchanged(&c, &session.refresh_token).await);
+    testing::limit_refreshes(&c.urls[asking], Some(Duration::from_secs(4)));
+    (c, asking, session)
+}
+
+/// A node that is behind on root does not call a passkey removed that it does not know yet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_passkey_a_node_does_not_know_yet_is_not_taken_for_removed() {
+    let (c, asking, session) = signed_in_where_root_is_behind().await;
+    let owner = holding(&c, asking, session).await;
+    let asked = tokio::time::Instant::now();
+    let e = owner.refresh().await.unwrap_err().to_string();
+    assert!(
+        e.starts_with("503") && e.contains("behind the cluster"),
+        "{e}"
+    );
+    let took = asked.elapsed();
+    assert!(took < Duration::from_secs(10), "{took:?}");
+    testing::hold_raft(&c.urls[asking], SYSTEM_GROUP, false);
+    testing::limit_refreshes(&c.urls[asking], None);
+    let _opened = refresh_caught_up(&owner).await.unwrap();
+}
+
+/// ... nor a token unknown that root may hold.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_token_root_may_hold_is_not_called_unknown_by_a_node_that_is_behind() {
+    use calimero_node::system::shard::{refresh_prefix, refresh_shard};
+
+    let (c, asking, session) = signed_in_where_root_is_behind().await;
+    let k = refresh_shard(&session.refresh_token).unwrap();
+    let body = json!({ "refreshToken": format!("{}{}", refresh_prefix(k), "A".repeat(43)) });
+    let asked = tokio::time::Instant::now();
+    let e = refresh_raw(&c, asking, body.clone()).await.unwrap_err();
+    assert!(
+        e.starts_with("503") && e.contains("behind the cluster"),
+        "{e}"
+    );
+    let took = asked.elapsed();
+    assert!(took < Duration::from_secs(10), "{took:?}");
+    testing::hold_raft(&c.urls[asking], SYSTEM_GROUP, false);
+    testing::limit_refreshes(&c.urls[asking], None);
+    let e = refresh_raw(&c, asking, body).await.unwrap_err();
+    assert!(e.contains("unknown refresh token"), "{e}");
+}
+
+/// A write judged on a node that is behind on its group ends by its deadline, however long that
+/// node waits for a read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_write_judged_on_a_node_that_is_behind_ends_by_its_deadline() {
+    use calimero_node::system::shard::{refresh_shard, session_group};
+
+    let (c, leader, asking, session) =
+        signed_in_beside_the_leader_waiting(Duration::from_secs(60)).await;
+    let k = refresh_shard(&session.refresh_token).unwrap();
+    testing::hold_raft(&c.urls[asking], session_group(k), true);
+    let node = &c.nodes[asking].as_ref().unwrap().node;
+    let record = node.refresh_record(&refresh_hash(&session.refresh_token));
+    let _exchanged = holding(&c, leader, session).await.refresh().await.unwrap();
+    // Refused on this node's own state, so judged again once it caught up.
+    let unknown = SystemCmd::UseRefresh {
+        old_hash: refresh_hash("a token no node issued"),
+        new_hash: refresh_hash("nor this one"),
+        record: record.unwrap(),
+        now: calimero_node::types::now_secs(),
+        signature: String::new(),
+    };
+    let asked = tokio::time::Instant::now();
+    let e = node.sys_write(&unknown).await.unwrap_err();
+    assert_eq!(e.status, 503, "{e}");
+    let took = asked.elapsed();
+    assert!(took < SYSTEM_WRITE_TIMEOUT * 2, "{took:?}");
+}
+
+/// A refresh whose writes the log does not take ends within its own limit, not one limit for each.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_refresh_ends_within_one_limit() {
+    let (c, leader, asking, session) = signed_in_beside_the_leader().await;
+    let owner = holding(&c, asking, session).await;
+    let limit = Duration::from_secs(4);
+    testing::limit_refreshes(&c.urls[asking], Some(limit));
+    testing::refuse_writes(&c.urls[leader], Some(EXCHANGES));
+    let asked = tokio::time::Instant::now();
+    let e = owner.refresh().await.unwrap_err().to_string();
+    assert!(e.starts_with("503"), "{e}");
+    let took = asked.elapsed();
+    assert!(took < Duration::from_secs(10), "{took:?}");
+    let given = testing::refused_writes(&c.urls[leader]);
+    assert!(
+        !given.is_empty() && given.iter().all(|g| *g <= limit),
+        "the leader waits no longer than the node that asks: {given:?}"
+    );
+    assert_eq!(testing::exchanges_sent(&c.urls[asking]), 1);
+    assert!(
+        e.contains("did not commit this write in") && !e.contains("in 10 s"),
+        "the time it was waited for: {e}"
+    );
+    testing::refuse_writes(&c.urls[leader], None);
+    testing::limit_refreshes(&c.urls[asking], None);
+    let _opened = refresh_caught_up(&owner).await.unwrap();
+}
+
+/// The leader is given the time that is left once its channel is open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_leader_waits_no_longer_for_a_write_whose_channel_opened_late() {
+    let (c, leader, asking, session) = signed_in_beside_the_leader().await;
+    let owner = holding(&c, asking, session).await;
+    let (limit, opens_in) = (Duration::from_secs(8), Duration::from_secs(3));
+    testing::limit_refreshes(&c.urls[asking], Some(limit));
+    testing::refuse_writes(&c.urls[leader], Some(EXCHANGES));
+    testing::slow_channels(&c.urls[asking], opens_in);
+    let e = owner.refresh().await.unwrap_err().to_string();
+    assert!(e.starts_with("503"), "{e}");
+    let given = testing::refused_writes(&c.urls[leader]);
+    assert!(
+        !given.is_empty() && given.iter().all(|g| *g <= limit - opens_in),
+        "{given:?}"
+    );
+}
+
+/// A leader that also leads root, whose session group is not open yet, leaves an exchange
+/// undecided: root's log is not asked in its place.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_exchange_for_a_group_its_leader_has_not_opened_is_to_be_tried_again() {
+    let c = Cluster::start(3).await;
+    let (_owner, mut pk) = signed_up(&c, 0, "owner").await;
+    c.session_groups_led().await;
+    let node = |i: usize| &c.nodes[i].as_ref().unwrap().node;
+    let leads_root = |i: &usize| node(*i).system.status().is_leader;
+    let root = (0..3).find(leads_root).unwrap();
+    let mut session = None;
+    for _ in 0..100 {
+        let s = c.client(0).sign_in(&mut pk).await.unwrap();
+        let k = calimero_node::system::shard::refresh_shard(&s.refresh_token).unwrap();
+        if node(root).session_status(k).is_some_and(|s| s.is_leader) {
+            session = Some(s);
+            break;
+        }
+    }
+    let session = session.expect("root's leader leads a session group too");
+    assert!(held_unexchanged(&c, &session.refresh_token).await);
+    let asking = (root + 1) % 3;
+    let owner = holding(&c, asking, session.clone()).await;
+    testing::limit_refreshes(&c.urls[asking], Some(Duration::from_secs(6)));
+    testing::close_session_groups(&c.urls[root], true);
+    let logged = node(root).system.status().last_log;
+    let e = owner.refresh().await.unwrap_err().to_string();
+    assert!(e.starts_with("503"), "{e}");
+    assert!(testing::exchanges_sent(&c.urls[asking]) > 0);
+    assert_eq!(node(root).system.status().last_log, logged, "root's log");
+    testing::close_session_groups(&c.urls[root], false);
+    testing::limit_refreshes(&c.urls[asking], None);
+    let _opened = refresh_caught_up(&owner).await.unwrap();
+}
+
+/// ... and so does the node that asks, when it leads root itself, by the write's deadline.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_write_for_a_group_this_node_has_not_opened_ends_by_its_deadline() {
+    let c = Cluster::start(1).await;
+    let (_owner, mut pk) = signed_up(&c, 0, "owner").await;
+    let session = c.client(0).sign_in(&mut pk).await.unwrap();
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let old_hash = refresh_hash(&session.refresh_token);
+    let exchange = SystemCmd::UseRefresh {
+        record: node.refresh_record(&old_hash).unwrap(),
+        old_hash,
+        new_hash: refresh_hash("its successor"),
+        now: calimero_node::types::now_secs(),
+        signature: String::new(),
+    };
+    testing::close_session_groups(&c.urls[0], true);
+    testing::hold_openings(&c.urls[0], true);
+    let written = tokio::time::timeout(SYSTEM_WRITE_TIMEOUT * 2, node.sys_write(&exchange)).await;
+    let e = written.expect("ended by its deadline").unwrap_err();
+    assert_eq!(e.status, 503, "{e}");
+}
+
+/// A node that is behind on a session's group answers an exchange at once also where the group
+/// has yet to take the cluster's version.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_exchange_does_not_wait_for_the_groups_marks_on_a_node_that_is_behind() {
+    use calimero_node::system::shard::{refresh_shard, session_group};
+
+    let c = Cluster::start_with(3, |cfg| {
+        testing::advertise_cluster_version(&cfg.public_url, Some("1.0.0"));
+    })
+    .await;
+    let (_owner, mut pk) = signed_up(&c, 0, "owner").await;
+    let session = c.client(0).sign_in(&mut pk).await.unwrap();
+    assert!(held_unexchanged(&c, &session.refresh_token).await);
+    let k = refresh_shard(&session.refresh_token).unwrap();
+    let asking = (session_leader(&c, k).await + 1) % 3;
+    testing::hold_raft(&c.urls[asking], session_group(k), true);
+    crate::tenant_shards::raise_cluster_version(&c).await;
+    let owner = holding(&c, asking, session).await;
+    let asked = tokio::time::Instant::now();
+    let _next = owner.refresh().await.unwrap();
+    let took = asked.elapsed();
+    assert!(took < SYSTEM_WRITE_TIMEOUT, "{took:?}");
+}
+
+/// Signing out and ending a session answer `503` when the log did not decide it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_sign_out_the_log_did_not_decide_is_to_be_tried_again() {
+    let (c, leader, asking, session) = signed_in_beside_the_leader().await;
+    let id = session_id(&session);
+    let owner = holding(&c, asking, session).await;
+    testing::refuse_writes(&c.urls[leader], Some(REVOCATIONS_FORBIDDEN));
+    for ended in [
+        owner.auth().session_revoke(&id).await.map(wire),
+        owner.auth().logout().await.map(wire),
+    ] {
+        let e = ended.unwrap_err().to_string();
+        assert!(e.starts_with("503"), "{e}");
+    }
+    assert_eq!(testing::refused_writes(&c.urls[leader]).len(), 2);
+    testing::refuse_writes(&c.urls[leader], None);
+    let _me = owner.auth().me().await.unwrap();
+    let _ended = owner.auth().session_revoke(&id).await.unwrap();
+    assert!(refused(&owner).await);
+}
+
+/// A node that has not opened a session's group does not take the session for live.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_ended_session_is_not_taken_where_its_group_is_not_open() {
+    let c = Cluster::start(1).await;
+    let (owner, mut pk) = signed_up(&c, 0, "owner").await;
+    let session = c.client(0).sign_in(&mut pk).await.unwrap();
+    let ended = holding(&c, 0, session.clone()).await;
+    let _me = ended.auth().me().await.unwrap();
+    let _ok = (owner.auth().session_revoke(&session_id(&session)).await).unwrap();
+    testing::close_session_groups(&c.urls[0], true);
+    let e = ended.auth().me().await.unwrap_err().to_string();
+    assert!(e.starts_with("503"), "{e}");
+    testing::close_session_groups(&c.urls[0], false);
+    let e = ended.auth().me().await.unwrap_err().to_string();
+    assert!(e.starts_with("401"), "{e}");
+}
+
+fn session_id(session: &Session) -> String {
+    let claims = calimero_identity::peek_session(&session.session_token).unwrap();
+    claims.session
+}
+
+/// A node that is behind does not say that a session it may not know yet does not exist.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_session_a_node_does_not_know_yet_is_not_called_unknown() {
+    use calimero_node::system::shard::{session_group, session_shard};
+
+    let (c, _leader, _asking, mine) = signed_in_beside_the_leader().await;
+    let (_other, mut pk) = signed_up(&c, 0, "other").await;
+    let laptop = c.client(0).sign_in(&mut pk).await.unwrap();
+    drop(mine);
+    let own = session_shard(&session_id(&laptop));
+    let node = |i: usize| &c.nodes[i].as_ref().unwrap().node;
+    let asking = (0..3)
+        .find(|i| !node(*i).system.status().is_leader)
+        .unwrap();
+    let mut held = None;
+    for _ in 0..100 {
+        let phone = c.client(0).sign_in(&mut pk).await.unwrap();
+        let k = session_shard(&session_id(&phone));
+        let led = node(asking).session_status(k).is_some_and(|s| s.is_leader);
+        if k != own && !led {
+            held = Some(k);
+            break;
+        }
+    }
+    let k = held.expect("a group this node does not lead");
+    testing::hold_raft(&c.urls[asking], session_group(k), true);
+    let mut phone = None;
+    for _ in 0..200 {
+        let s = c.client((asking + 1) % 3).sign_in(&mut pk).await.unwrap();
+        if session_shard(&session_id(&s)) == k {
+            phone = Some(session_id(&s));
+            break;
+        }
+    }
+    let phone = phone.expect("a session of that group");
+    let owner = holding(&c, asking, laptop).await;
+    let e = owner.auth().session_revoke(&phone).await.unwrap_err();
+    assert!(e.to_string().starts_with("503"), "{e}");
+    testing::hold_raft(&c.urls[asking], session_group(k), false);
+    let ended = ended_caught_up(&owner, &phone).await;
+    assert!(ended.is_ok(), "{ended:?}");
+
+    // Nor one that root may hold.
+    testing::hold_raft(&c.urls[asking], SYSTEM_GROUP, true);
+    let leader = (0..3).find(|i| node(*i).system.status().is_leader).unwrap();
+    let _late = signed_up(&c, leader, "late").await;
+    let unknown = "A".repeat(22);
+    let e = owner.auth().session_revoke(&unknown).await.unwrap_err();
+    assert!(e.to_string().starts_with("503"), "{e}");
+    testing::hold_raft(&c.urls[asking], SYSTEM_GROUP, false);
+    let e = ended_caught_up(&owner, &unknown).await.unwrap_err();
+    assert!(e.starts_with("404"), "{e}");
+}
+
+/// Ends `session` as `client`, asked again while its node answers `503`.
+async fn ended_caught_up(client: &Client, session: &str) -> Result<(), String> {
+    let deadline = tokio::time::Instant::now() + EVENTUALLY;
+    loop {
+        match client.auth().session_revoke(session).await {
+            Ok(_) => return Ok(()),
+            Err(e)
+                if e.to_string().starts_with("503") && tokio::time::Instant::now() < deadline =>
+            {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+}
+
+/// A second use the log could not take is answered `503`, not as if the session had ended; tried
+/// again, it ends it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_reuse_the_log_did_not_decide_is_to_be_tried_again() {
+    use calimero_node::system::shard::{refresh_shard, session_group};
+
+    let (c, leader, asking, session) = signed_in_beside_the_leader().await;
+    let group = session_group(refresh_shard(&session.refresh_token).unwrap());
+    testing::hold_raft(&c.urls[asking], group, true);
+    let owner = holding(&c, leader, session.clone()).await;
+    let _exchanged = owner.refresh().await.unwrap();
+
+    let limit = Duration::from_secs(12);
+    testing::limit_refreshes(&c.urls[asking], Some(limit));
+    let copy = holding(&c, asking, session).await;
+    for (tries, refused) in [(1, REUSES_FORBIDDEN), (2, REUSES)] {
+        testing::refuse_writes(&c.urls[leader], Some(refused));
+        let asked = tokio::time::Instant::now();
+        let e = copy.refresh().await.unwrap_err().to_string();
+        assert!(e.starts_with("503"), "{e}");
+        let took = asked.elapsed();
+        assert!(took < limit * 2, "{took:?}");
+        assert!(!testing::refused_writes(&c.urls[leader]).is_empty());
+        let sent = testing::exchanges_sent(&c.urls[asking]);
+        assert_eq!(sent, tries, "an exchange the log refused is not sent again");
+    }
+
+    testing::refuse_writes(&c.urls[leader], None);
+    testing::limit_refreshes(&c.urls[asking], None);
+    let e = copy.refresh().await.unwrap_err().to_string();
+    assert!(e.contains("already used"), "{e}");
+    assert!(refused(&owner).await, "it ended the session");
+}
+
+/// However many refreshes wait for a session group, one task opens it, and it ends with the node.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_session_group_is_opened_once_for_all_and_only_until_the_node_stops() {
+    let mut c = Cluster::start(1).await;
+    let (_owner, mut pk) = signed_up(&c, 0, "owner").await;
+    let session = c.client(0).sign_in(&mut pk).await.unwrap();
+    let url = c.urls[0].clone();
+    testing::close_session_groups(&url, true);
+    testing::hold_openings(&url, true);
+    let body = json!({ "refreshToken": session.refresh_token });
+    let ask = || refresh_raw(&c, 0, body.clone());
+    let (a, b) = tokio::join!(ask(), ask());
+    for e in [a.unwrap_err(), b.unwrap_err()] {
+        assert!(e.starts_with("503"), "{e}");
+    }
+    assert_eq!(testing::openings_begun(&url), Some(1));
+    let node = std::sync::Arc::downgrade(&c.nodes[0].as_ref().unwrap().node);
+    c.stop(0).await;
+    until(EVENTUALLY, "the opening let the node go", || {
+        node.strong_count() == 0
+    })
+    .await;
+}
+
+/// A refresh goes on once its session group opened, also where the first tries to open it failed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_refresh_goes_on_once_its_session_group_opened() {
+    let c = Cluster::start(1).await;
+    let (_owner, mut pk) = signed_up(&c, 0, "owner").await;
+    let session = c.client(0).sign_in(&mut pk).await.unwrap();
+    let owner = holding(&c, 0, session).await;
+    for failures in [0, 2] {
+        testing::open_after(&c.urls[0], failures);
+        let _opened = owner.refresh().await.unwrap();
+        assert_eq!(testing::openings_begun(&c.urls[0]), Some(failures + 1));
+    }
+}
+
+/// A node that opened no session group answers `503` once its wait for one ends, without asking
+/// root's log.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_refresh_on_a_node_without_its_session_groups_asks_nothing_of_root() {
+    let c = Cluster::start(3).await;
+    let (_owner, mut pk) = signed_up(&c, 0, "owner").await;
+    let session = c.client(0).sign_in(&mut pk).await.unwrap();
+    assert!(held_unexchanged(&c, &session.refresh_token).await);
+    let owner = holding(&c, 0, session).await;
+    testing::close_session_groups(&c.urls[0], true);
+    // A write to root now waits until its deadline.
+    let hold = |held| {
+        for url in &c.urls {
+            testing::hold_raft(url, SYSTEM_GROUP, held);
+        }
+    };
+    hold(true);
+    let asked = tokio::time::Instant::now();
+    let e = owner.refresh().await.unwrap_err().to_string();
+    assert!(e.starts_with("503"), "{e}");
+    assert!(
+        asked.elapsed() < SYSTEM_WRITE_TIMEOUT,
+        "{:?}",
+        asked.elapsed()
+    );
+    hold(false);
+    testing::close_session_groups(&c.urls[0], false);
+    let _opened = refresh_caught_up(&owner).await.unwrap();
+}
+
 /// A device key for the holder tests: a P-256 key as a browser's non-extractable
 /// WebCrypto key is, its raw public point as the session names it.
 pub(crate) struct Holder {
@@ -250,7 +915,11 @@ pub(crate) fn now() -> u64 {
 }
 
 /// `client` signs in with `pk`, binding the session to `holder`'s key.
-async fn sign_in_held(client: &Client, pk: &mut SoftAuthenticator, holder: &Holder) -> Session {
+pub(crate) async fn sign_in_held(
+    client: &Client,
+    pk: &mut SoftAuthenticator,
+    holder: &Holder,
+) -> Session {
     let begin = client
         .transport()
         .json(
@@ -267,7 +936,7 @@ async fn sign_in_held(client: &Client, pk: &mut SoftAuthenticator, holder: &Hold
 }
 
 /// `POST /auth/refresh` on node `i` with `body`, signed out: the answer, or the refusal's text.
-async fn refresh_raw(
+pub(crate) async fn refresh_raw(
     c: &Cluster,
     i: usize,
     body: serde_json::Value,

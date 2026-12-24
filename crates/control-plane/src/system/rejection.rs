@@ -115,6 +115,8 @@ pub enum RejectionKind {
     PasskeyTooNew,
     /// `409 FLEET_CHANGED`: a node's removal, checked on a fleet that changed since.
     FleetChanged,
+    /// `409 REFRESH_EXCHANGED`: [`super::REFRESH_EXCHANGED`].
+    RefreshExchanged,
 }
 
 impl RejectionKind {
@@ -166,6 +168,7 @@ impl RejectionKind {
         Self::ChangePending,
         Self::ChangeNotReady,
         Self::PasskeyTooNew,
+        Self::RefreshExchanged,
     ];
 
     /// The code the API answers it with, and `apply`'s answer carries.
@@ -218,6 +221,7 @@ impl RejectionKind {
             Self::ChangePending => "CHANGE_PENDING",
             Self::ChangeNotReady => "CHANGE_NOT_READY",
             Self::PasskeyTooNew => "PASSKEY_TOO_NEW",
+            Self::RefreshExchanged => super::codes::REFRESH_EXCHANGED,
         }
     }
 
@@ -266,7 +270,8 @@ impl RejectionKind {
             | Self::OperatorSecretVersion
             | Self::ChangePending
             | Self::ChangeNotReady
-            | Self::FleetChanged => 409,
+            | Self::FleetChanged
+            | Self::RefreshExchanged => 409,
         }
     }
 
@@ -461,7 +466,7 @@ mod tests {
     /// `node::rejected` answered for it when it matched the message.
     #[test]
     fn each_named_refusal_keeps_its_status_and_code() {
-        let named: [(&Rejection, u16, &str); 38] = [
+        let named: [(&Rejection, u16, &str); 39] = [
             (&system::NOT_A_DEPLOYER, 403, "DEPLOY_NOT_GRANTED"),
             (&system::GUESTS_NOT_ALLOWED, 409, "GUESTS_NOT_ALLOWED"),
             (&system::CANNOT_GRANT_UNHELD, 403, "CANNOT_GRANT_UNHELD"),
@@ -516,6 +521,7 @@ mod tests {
             (&system::OFFERS_NOT_USABLE, 409, "OFFERS_NOT_USABLE"),
             (&system::OUTSIDE_LINEAGE, 409, "OUTSIDE_LINEAGE"),
             (&system::LINEAGE_OLDER_RELEASE, 409, "LINEAGE_OLDER_RELEASE"),
+            (&system::REFRESH_EXCHANGED, 409, "REFRESH_EXCHANGED"),
         ];
         for (refused, status, code) in named {
             let api = refused.answered();

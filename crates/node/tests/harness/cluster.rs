@@ -220,6 +220,39 @@ pub struct Cluster {
 }
 
 impl Cluster {
+    /// Wait until every node hosts every session group and each group has exactly one leader.
+    /// `Cluster::start` waits for root alone; a session group may still be forming or electing.
+    /// A test that holds the applies of the groups a node does not lead must take that set once
+    /// leadership has settled: a group without a leader yet reads as one the node does not lead,
+    /// and when the node then wins its election it leads a group whose applies it holds, so every
+    /// write routed there waits out `SYSTEM_WRITE_TIMEOUT`.
+    /// Spec: <https://calimero-network.github.io/core/protocol/sessions-and-authority/>
+    pub async fn session_groups_led(&self) {
+        use calimero_node::system::shard::SESSION_SHARDS;
+        poll::until(
+            poll::EVENTUALLY,
+            "every session group is hosted everywhere and has one leader",
+            || {
+                let leads: Vec<_> = self
+                    .nodes
+                    .iter()
+                    .flatten()
+                    .map(|r| r.node.session_leads())
+                    .collect();
+                let hosted = leads.iter().all(|l| l.len() == SESSION_SHARDS as usize);
+                let led_once = leads[0].iter().all(|(g, _)| {
+                    leads
+                        .iter()
+                        .filter(|l| l.iter().any(|(h, lead)| h == g && *lead))
+                        .count()
+                        == 1
+                });
+                hosted && led_once
+            },
+        )
+        .await;
+    }
+
     pub async fn start(n: u64) -> Self {
         Self::start_with(n, |_| {}).await
     }
