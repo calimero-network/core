@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { MEROCTL, ports, runDir } from './env.mjs';
 import { bump } from './counter.mjs';
+import { OPS_TOKEN, operatorKey } from './cluster.mjs';
 
 const apiUrl = (node) => `http://localhost:${ports()[node - 1]}`;
 
@@ -29,6 +30,18 @@ export function ctl(account, args, { node = 1, passkey = false, allowFail = fals
     if (allowFail) return { failed: true, stderr: String(e.stderr || ''), stdout: String(e.stdout || '') };
     throw new Error(`meroctl ${args.join(' ')} failed: ${e.stderr || e.message}`);
   }
+}
+
+/** `meroctl ops` as the cluster's operator, from `account`'s home. */
+export function ops(account, args) {
+  return ctl(account, [
+    '--ops-token',
+    OPS_TOKEN,
+    '--operator-key-file',
+    operatorKey(runDir()),
+    'ops',
+    ...args,
+  ]);
 }
 
 /** meroctl moves the file's counter itself; the shared counter must not fall behind it. */

@@ -2,8 +2,8 @@
 //! them signed the same action with their own passkeys.
 //!
 //! Its commands belong to the accounts area (`super::accounts` sends them here). What a
-//! joint account does is an ordinary command (`UpgradeApp`, `TransferApp`) with the joint account
-//! as its actor and, as its consent, a [`JointConsent`]: the action and every member's own
+//! joint account does is a command (`UpgradeApp`, `TransferApp`, `SpendJointExport`) with it
+//! as the actor and, as its consent, a [`JointConsent`]: the action and every member's own
 //! consent to it. `Proofs::consent_of` sends it to `verify`, which judges it from the
 //! members' accounts alone, so an organization's tenant group needs no other record.
 //!
@@ -15,7 +15,11 @@ use crate::proof::Statement;
 use crate::types::{caps, JointAction, JointBook, JointConsent, JointRule};
 
 /// The methods a joint account may act with; any other consent of one is refused.
-pub const JOINT_METHODS: &[&str] = &["__upgrade", "__transfer"];
+pub const JOINT_METHODS: &[&str] = &["__upgrade", "__transfer", EXPORT_APP, EXPORT_FILE];
+/// Exporting an app whole, to one member.
+pub const EXPORT_APP: &str = "__export";
+/// Exporting one file of an app, to one member.
+pub const EXPORT_FILE: &str = "__export_ref";
 /// Fewest and most members of a joint account; the fewest is also the lowest threshold.
 pub(crate) const MEMBERS: std::ops::RangeInclusive<usize> = 2..=10;
 /// How long members have to approve an action, from the first approval.
@@ -60,7 +64,8 @@ const JOINT_IN_JOINT: Rejection = Rejection::new(
 );
 /// A refusal: a member has not accepted yet, so the joint account can hold or do nothing.
 pub const JOINT_NOT_ACCEPTED: &str = "every member must accept the joint account first";
-const NOT_A_JOINT_METHOD: &str = "a joint account upgrades and transfers apps, nothing else";
+const NOT_A_JOINT_METHOD: &str =
+    "a joint account upgrades, transfers and exports apps, nothing else";
 const BAD_ACTION: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "a malformed joint action, or one that expires too late",
@@ -114,6 +119,15 @@ pub(super) const JOINT_NOT_RESTORED: Rejection = Rejection::new(
     "the operator does not restore the apps of an organization a joint account owns",
 );
 
+const EXPORTS_ITS_OWN: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "a joint account exports only the apps it owns or whose organization it owns",
+);
+const EXPORTS_TO_A_MEMBER: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "a joint account exports only to one of its members",
+);
+
 /// What the creator signs (`account:<creator> / __create_joint_account`); `salt` is
 /// [`JointRule::salt`].
 #[must_use]
@@ -126,6 +140,16 @@ pub fn create_args(salt: &str, name: &str, members: &BTreeSet<AccountId>, thresh
 #[must_use]
 pub fn accept_args(name: &str, rule: &JointRule) -> Value {
     json!({ "name": name, "members": rule.members.keys().collect::<Vec<_>>(), "threshold": rule.threshold })
+}
+
+/// What members approve for an export (`<app> / __export` or `__export_ref`): who receives it,
+/// and the file (hex id) unless it is the whole app.
+#[must_use]
+pub fn export_args(to: &str, reference: Option<&str>) -> Value {
+    match reference {
+        Some(file) => json!({ "to": to, "ref": file }),
+        None => json!({ "to": to }),
+    }
 }
 
 /// What a member signs to approve an action (`account:<joint> / __approve_joint_action`): never
@@ -196,6 +220,50 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
         // SAFETY: `accounts::authorize` sends only the commands above.
         _ => unreachable!("not a joint account's command"),
     }
+}
+
+/// Judge an export's approvals, as `apps::authorize` does the other commands of an app.
+pub(super) fn authorize_export(
+    proofs: &Proofs<'_>,
+    cmd: &SystemCmd,
+) -> Result<Option<String>, Rejection> {
+    let SystemCmd::SpendJointExport {
+        app_id,
+        to,
+        reference,
+        actor,
+        consent,
+    } = cmd
+    else {
+        // SAFETY: `apps::authorize` sends only this command.
+        unreachable!("not an export")
+    };
+    if !proofs.s.is_joint(actor) {
+        return Err(NOT_JOINT);
+    }
+    let (statement, used) = proofs.fresh(proofs.consent_of(actor, consent)?)?;
+    let method = reference.as_ref().map_or(EXPORT_APP, |_| EXPORT_FILE);
+    let stated = export_args(to, reference.as_deref());
+    proofs.states(&statement, app_id, method, &|a| *a == stated)?;
+    Ok(Some(used))
+}
+
+/// Let `actor`, which owns `app_id`'s organization, export to its member `to`.
+pub(super) fn export(
+    state: &SystemState,
+    app_id: &str,
+    to: &str,
+    actor: &str,
+) -> Result<Value, Rejection> {
+    let (_, rule) = joint_of(state, actor)?;
+    if !rule.members.contains_key(to) {
+        return Err(EXPORTS_TO_A_MEMBER);
+    }
+    let app = state.apps.records.get(app_id).ok_or(NO_SUCH_APP)?;
+    if !state.manages_app(app, actor, state.orgs.records.get(&app.org)) {
+        return Err(EXPORTS_ITS_OWN);
+    }
+    Ok(Value::Null)
 }
 
 /// Apply a joint account's own command, its proof already judged.
@@ -554,6 +622,7 @@ fn unsigned_actor(cmd: &SystemCmd) -> Option<&str> {
         | SystemCmd::CreateJointAccount { .. }
         | SystemCmd::AcceptJointAccount { .. }
         | SystemCmd::ApproveJointAction { .. }
+        | SystemCmd::SpendJointExport { .. }
         | SystemCmd::WithdrawJointApproval { .. }
         | SystemCmd::FinishAccountRecovery { .. }
         | SystemCmd::ImportHolder { .. }

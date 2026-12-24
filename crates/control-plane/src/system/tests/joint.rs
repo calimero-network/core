@@ -5,8 +5,8 @@ use super::*;
 use crate::proof::Statement;
 use crate::system::cluster_version::Feature;
 use crate::system::joint::{
-    accept_args, approve_args, create_args, role_args, withdraw_args, JOINT_ACTION_TTL_SECS,
-    JOINT_NOT_ACCEPTED,
+    accept_args, approve_args, create_args, export_args, role_args, withdraw_args,
+    JOINT_ACTION_TTL_SECS, JOINT_NOT_ACCEPTED,
 };
 use crate::system::JOINT_ACCOUNTS_OFF;
 use crate::types::{caps, Account, AccountId, JointAction, JointConsent, JointRule, Org};
@@ -344,7 +344,7 @@ fn nobody_goes_around_a_joint_owner() {
     ] {
         assert_eq!(
             r.m.run(cmd).unwrap_err(),
-            "a joint account upgrades and transfers apps, nothing else"
+            "a joint account upgrades, transfers and exports apps, nothing else"
         );
     }
     // Its members' approvals of anything else count for nothing.
@@ -827,6 +827,78 @@ fn no_policy_or_operator_moves_an_app_of_a_joint_account() {
     assert_eq!(fixture(true).run(update()), Err(AUTO_UPDATE_REFUSED));
     let e = fixture(true).run_unproven(restore());
     assert_eq!(e, Err(JOINT_NOT_RESTORED));
+}
+
+fn export(to: &str, reference: Option<&str>, actor: &str, consent: Value) -> SystemCmd {
+    SystemCmd::SpendJointExport {
+        app_id: "room".into(),
+        to: to.into(),
+        reference: reference.map(Into::into),
+        actor: actor.into(),
+        consent,
+    }
+}
+
+#[test]
+fn an_export_goes_once_to_the_member_its_approvals_name() {
+    let mut r = Room::owning();
+    let id = r.id.clone();
+    let ready = |r: &mut Room, to: &str, file: Option<&str>, method: &str| {
+        let action = Statement::new("room", method, &export_args(to, file));
+        let both = [
+            ("alice", r.approval("alice", &action)),
+            ("bob", r.approval("bob", &action)),
+        ];
+        Room::joint_consent(&action, &both, NOW)
+    };
+    let whole = ready(&mut r, "bob", None, "__export");
+    let file = ready(&mut r, "bob", Some("f1"), "__export_ref");
+    for (what, cmd) in [
+        ("to alice", export("alice", None, &id, whole.clone())),
+        ("one file", export("bob", Some("f1"), &id, whole.clone())),
+        ("the whole app", export("bob", None, &id, file.clone())),
+        ("another file", export("bob", Some("f2"), &id, file.clone())),
+        ("as alice", export("bob", None, "alice", whole.clone())),
+    ] {
+        assert!(r.m.run(cmd).is_err(), "{what}");
+    }
+    let own = consent(
+        &mut r.alice,
+        "room",
+        "__export",
+        &export_args("alice", None),
+    );
+    assert!(r.m.run(export("alice", None, "alice", own)).is_err());
+    let out = ready(&mut r, "carol", None, "__export");
+    let refused = r.m.run(export("carol", None, &id, out)).unwrap_err();
+    assert!(refused.to_string().contains("one of its members"));
+    for cmd in [
+        export("bob", None, &id, whole),
+        export("bob", Some("f1"), &id, file),
+    ] {
+        let _ok = r.m.run(cmd.clone()).unwrap();
+        assert_eq!(r.m.run(cmd).unwrap_err(), "that consent was used already");
+    }
+    let foreign = ready(&mut r, "bob", None, "__export");
+    r.m.state.apps.records.get_mut("room").unwrap().owner = "alice".into();
+    let _prev =
+        r.m.state
+            .orgs
+            .records
+            .get_mut("org")
+            .unwrap()
+            .members
+            .remove(&id);
+    assert!(
+        r.m.run(export("bob", None, &id, foreign)).is_err(),
+        "not its app"
+    );
+}
+
+#[test]
+fn exports_wait_for_every_node_to_know_them() {
+    let spend = export("bob", None, "x", Value::Null);
+    assert_eq!(spend.features(), vec![Feature::JointAccounts]);
 }
 
 /// `room{n}` made like `room`, and the approval of its transfer to alice.

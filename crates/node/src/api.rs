@@ -92,6 +92,7 @@ pub(crate) use auth::{
 pub use auth::{MAX_ACCOUNT_NAME_CHARS, MAX_PASSKEY_CEREMONY_BYTES};
 pub(crate) mod app_export;
 pub(crate) use app_export::{clear_leftovers, export_app_as};
+pub(crate) use joint::{accept_joint_as, approve_joint_as, joint_accounts_of};
 mod backup_keys;
 mod bytes_egress;
 mod call_body;
@@ -176,7 +177,7 @@ use {
         ClusterOwnerBody, DeployerBody, DeploymentBody, DeploymentGateBody, DeploymentSecretBody,
         DeploymentSignUpBody, DeploymentTransferBody, OfferBody,
     },
-    joint::{JointAccountBody, JointWithdrawBody},
+    joint::{JointAccountBody, JointApproveBody, JointWithdrawBody},
     ops::{
         BackupQuery, JointSettingBody, NodeBody, OperatorSecretBody, OperatorSecretChange,
         PoolsBody, PricesBody, ReplicaBody,

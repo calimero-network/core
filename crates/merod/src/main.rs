@@ -242,10 +242,6 @@ struct LocalArgs {
     /// The domain app frontends are served under, at `{label}.{domain}`.
     #[arg(long, default_value = "localhost")]
     apps_domain: String,
-    /// Packages also served at a name of their own, `NAME=PACKAGE`, comma separated;
-    /// as `merod run --app-names`.
-    #[arg(long, value_name = "NAME=PACKAGE", value_delimiter = ',')]
-    app_names: Vec<String>,
     /// Applied entries between a group's snapshots [default: 1000]; as `merod run --snapshot-every`.
     #[arg(long, env = "MEROD_SNAPSHOT_EVERY", value_parser = clap::value_parser!(u64).range(1..))]
     snapshot_every: Option<u64>,
@@ -253,6 +249,39 @@ struct LocalArgs {
     /// fixed cadence. As `merod run --snapshot-scale-bytes`.
     #[arg(long, env = "MEROD_SNAPSHOT_SCALE_BYTES")]
     snapshot_scale_bytes: Option<u64>,
+    /// Job nodes to start and register, so compute runs end. The cluster is then founded with an
+    /// operator key, kept in `<dir>/operator.key` for `meroctl ops` (`--operator-key-file`).
+    #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u64).range(0..=8))]
+    job_nodes: u64,
+}
+
+/// The operator key file of the cluster kept in `dir`: its seed, as `--operator-key-file` reads it.
+const OPERATOR_KEY_FILE: &str = "operator.key";
+
+/// `merod local`'s operator seed: the one kept in `dir`, or with job nodes asked for a new one,
+/// written owner-only. A cluster kept without one was founded with no operator, and genesis
+/// fixed that: it takes no job node.
+fn local_operator_seed(args: &LocalArgs, kept: bool) -> eyre::Result<Option<[u8; 32]>> {
+    let path = args.dir.join(OPERATOR_KEY_FILE);
+    if path.exists() {
+        let seed: [u8; 32] = hex::decode(std::fs::read_to_string(&path)?.trim())?
+            .try_into()
+            .map_err(|_| eyre::eyre!("{} is not a 32-byte hex seed", path.display()))?;
+        return Ok(Some(seed));
+    }
+    if args.job_nodes == 0 {
+        return Ok(None);
+    }
+    if kept {
+        eyre::bail!(
+            "the cluster in {} was founded without an operator key, so it takes no job node: pass --fresh to start over with job nodes",
+            args.dir.display()
+        );
+    }
+    let seed = calimero_identity::random::<32>();
+    std::fs::create_dir_all(&args.dir)?;
+    calimero_utils_fs::write_owner_only(&path, hex::encode(seed).as_bytes())?;
+    Ok(Some(seed))
 }
 
 /// `merod inspect`: read offline. Without the storage key it reads the raw
@@ -284,20 +313,22 @@ fn inspect(data_dir: &Path, args: &InspectArgs) -> eyre::Result<()> {
 }
 
 /// The cluster `merod local`'s flags describe, every node on one snapshot schedule.
-fn local_options(args: &LocalArgs) -> eyre::Result<calimero_node::local::Options> {
-    let app_names = calimero_node::app_host::parse_app_names(&args.app_names)
-        .map_err(|e| eyre::eyre!("--app-names: {e}"))?;
-    Ok(calimero_node::local::Options {
+fn local_options(
+    args: &LocalArgs,
+    operator_seed: Option<[u8; 32]>,
+) -> calimero_node::local::Options {
+    calimero_node::local::Options {
         bind: args.bind,
         nodes: args.nodes,
         base_port: args.base_port,
         origins: args.origins.clone(),
         rp_id: args.rp_id.clone(),
         apps_domain: args.apps_domain.clone(),
-        app_names,
         registry: args.registry_url.clone(),
         raft: node_config::raft_config(args.snapshot_every, args.snapshot_scale_bytes),
-    })
+        operator_seed,
+        job_nodes: args.job_nodes,
+    }
 }
 
 async fn local(args: LocalArgs) -> eyre::Result<()> {
@@ -333,7 +364,9 @@ async fn local(args: LocalArgs) -> eyre::Result<()> {
         .ops_token
         .clone()
         .unwrap_or_else(|| hex::encode(calimero_identity::random::<16>()));
-    let cluster = calimero_node::local::start_on(&args.dir, &token, local_options(&args)?).await?;
+    let seed = local_operator_seed(&args, kept > 0)?;
+    let cluster =
+        calimero_node::local::start_on(&args.dir, &token, local_options(&args, seed)).await?;
     println!(
         "Local cluster \"{}\" (development: mock attestation, dev storage key)",
         calimero_node::local::CLUSTER
@@ -341,7 +374,13 @@ async fn local(args: LocalArgs) -> eyre::Result<()> {
     for (i, url) in cluster.urls.iter().enumerate() {
         println!("  node {}  {url}", i + 1);
     }
+    for j in &cluster.job_nodes {
+        println!("  job node  http://127.0.0.1:{}/", j.addr.port());
+    }
     println!("  state     {}", args.dir.display());
+    if seed.is_some() {
+        println!("  operator  {}", args.dir.join(OPERATOR_KEY_FILE).display());
+    }
     println!("  ops token {token}");
     println!();
     println!("  meroctl node add local {} --allow-mock", cluster.urls[0]);
@@ -673,8 +712,6 @@ async fn start(home: Option<PathBuf>, args: NodeArgs, accept_rollback: bool) -> 
         .map(|d| d.trim_matches('.').to_ascii_lowercase());
     node_config::check_rp_id(&rp_id, &origins, apps_domain.as_deref())
         .map_err(|e| eyre::eyre!("--rp-id {rp_id:?} does not cover a passkey host: {e}"))?;
-    let app_names = node_config::app_names(&args.app_names, apps_domain.as_deref(), &public_url)
-        .map_err(|e| eyre::eyre!("--app-names: {e}"))?;
     let config = Config {
         node_id,
         public_url,
@@ -737,7 +774,6 @@ async fn start(home: Option<PathBuf>, args: NodeArgs, accept_rollback: bool) -> 
             .transpose()?
             .flatten(),
         apps_domain,
-        app_names,
         origin_dns: (!dev)
             .then(calimero_node::origin_proof::OriginDns::system)
             .transpose()
@@ -867,7 +903,51 @@ mod local_tests {
         let Cmd::Local(args) = cli.cmd else {
             panic!("not `local`: {:?}", cli.cmd);
         };
-        local_options(&args).unwrap()
+        local_options(&args, None)
+    }
+
+    fn args(flags: &[&str]) -> super::LocalArgs {
+        let cli = Cli::try_parse_from(["merod", "local"].iter().chain(flags)).unwrap();
+        let Cmd::Local(args) = cli.cmd else {
+            panic!("not `local`: {:?}", cli.cmd);
+        };
+        args
+    }
+
+    /// `--job-nodes` founds a new cluster with a seed kept owner-only in its directory, the same
+    /// one on every restart; a cluster kept without one takes no job node.
+    #[test]
+    fn job_nodes_found_the_cluster_with_an_operator_key_kept_in_its_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c");
+        let dir_flag = path.to_str().unwrap();
+        let none = super::local_operator_seed(&args(&["--dir", dir_flag]), false).unwrap();
+        assert_eq!(none, None, "no job nodes, no operator");
+
+        let refused =
+            super::local_operator_seed(&args(&["--dir", dir_flag, "--job-nodes", "1"]), true)
+                .unwrap_err()
+                .to_string();
+        assert!(refused.contains("--fresh"), "{refused}");
+
+        let job = args(&["--dir", dir_flag, "--job-nodes", "1"]);
+        let seed = super::local_operator_seed(&job, false).unwrap().unwrap();
+        assert_eq!(options(&["--job-nodes", "1"]).job_nodes, 1);
+        let again = super::local_operator_seed(&args(&["--dir", dir_flag]), true).unwrap();
+        assert_eq!(
+            again,
+            Some(seed),
+            "a restart keeps the key genesis recorded"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(path.join("operator.key"))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o077, 0, "owner-only");
+        }
     }
 
     /// `merod local` takes `merod run`'s snapshot flags: left out, the log's

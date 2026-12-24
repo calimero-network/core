@@ -2982,7 +2982,24 @@ pub struct JointMember {
     pub extra: Map<String, Value>,
 }
 
-/// An action of a joint account its members are approving: `method` on `subject` (an app) with `args`, until `expiresAt`, and the members who approved it. `id` names it in `POST /joint-accounts/{account}/withdraw`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct JointActionRelease {
+    pub package: String,
+    pub version: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::route::present"
+    )]
+    pub service: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compute: Option<bool>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// An action of a joint account its members are approving: `method` on `subject` (an app) with `args`, until `expiresAt`, and the members who approved it. `id` names it in `POST /joint-accounts/{account}/approve` and `/withdraw`; `release` is the one an upgrade moves the app to, `null` for any other action and a raw bundle.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct JointAction {
     pub id: String,
@@ -2990,10 +3007,24 @@ pub struct JointAction {
     pub method: String,
     /// Free-form JSON: its shape is not this API's (see the description around it for whose it is).
     pub args: Value,
+    pub release: Option<JointActionRelease>,
     #[serde(rename = "expiresAt")]
     pub expires_at: u64,
     #[serde(rename = "approvedBy")]
     pub approved_by: Vec<String>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `POST /joint-accounts/{account}/approve`: who approved the action, how many more members must, and until when (Unix seconds).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct JointApprovals {
+    #[serde(rename = "approvedBy")]
+    pub approved_by: Vec<String>,
+    pub needed: u64,
+    #[serde(rename = "expiresAt")]
+    pub expires_at: u64,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -7652,6 +7683,19 @@ pub struct OperatorSecretChange {
     #[serde(rename = "operatorProof")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operator_proof: Option<OperatorProof>,
+}
+
+/// What an export carries: `confirm` after a `412`; for a joint account's, `jointAccount` and the member who receives it (`to`, the caller when left out).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppExport {
+    #[serde(rename = "jointAccount")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joint_account: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<Confirm>,
 }
 
 /// The body of a step-up that names nothing else: none (or `{}`) at first, the passkey assertion after the `412`.

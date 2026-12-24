@@ -507,6 +507,12 @@ that passkey is removed, the key opens nothing. With it, `POST
   and approved with one the account has;
 - `passkey/remove { credentialId }`: as `DELETE /auth/passkeys/{cred}`;
 - `recovery`: set or replace the recovery code, shown once;
+- `joint/accept { account }`: accept a
+  [joint account](/protocol/identities/#joint-accounts) the person is a member
+  of;
+- `joint/approve { account, action }`: approve an action that waits on one's
+  members, as `POST /joint-accounts/{account}/approve`. `model` lists the
+  accounts and what waits on them, with the app and receiver by name and id;
 - `export { app }`: the whole export `POST /apps/{app}/export` streams, for
   an instance the person owns or administers;
 - `signout`: the key is forgotten.
@@ -855,8 +861,8 @@ the finish.
 
 The account screens are `account_page/manage.rs` (`ManageGrants`, `MANAGE_TTL`,
 `MAX_MANAGE_GRANTS`, `MAX_LISTED_APPS`), signing in through `auth::account_page_manage_begin` /
-`_finish` and acting as `consent_page::page_principal` through `api::remove_passkey` and
-`app_export::export_app_as`, and through the setup's own `account_page::change` for the recovery
+`_finish` and acting as `consent_page::page_principal` through `api::remove_passkey`,
+`joint::accept_joint_as`, `joint::approve_joint_as` and `app_export::export_app_as`, and through the setup's own `account_page::change` for the recovery
 code and the add-passkey pair. Their page shares the setup's script (`consent_page/common.js`:
 `stepUp`, `newPasskey`).
 

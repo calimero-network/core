@@ -211,8 +211,29 @@ meroctl local compute run compute.wasm --method redact \
 It uses the engine, caps and determinism of a job node, writes outputs to `out/output-0` and fails, naming the reason, if a cap is hit or if `--twice` finds the two runs differ.
 It runs no app, no state and no result method.
 
-Test the app side with the SDK's `TestApp` harness, which runs the real component but no compute: `compute::start` fails on the host target.
-`compute-redact` therefore passes the start as a parameter (`Starter`) and tests the queue and the outcomes with a fake in `src/lib.rs`.
+Run the whole app, compute included, on a local cluster with job nodes:
+
+```bash
+meroctl local up --job-nodes 1
+```
+
+Its runs are placed on the job node and end as on Calimero Cloud, so your result methods run.
+
+Test the app side with the SDK's `TestApp` harness, which runs the real component and places no run on a job node: you decide how each run ends.
+A call's `compute::start` is checked as on a node and the run stays active until you end it.
+`t.take_compute_starts()` hands out the runs the applied calls started (method, arguments and inputs), and `t.take_compute_cancels()` the cancels they asked for.
+`t.deliver_compute(run, end)` ends one and runs your result method as the node's final does, as `System` with the outcome:
+
+```rust
+use calimero_sdk::testing::ComputeEnd;
+
+let run = t.take_compute_starts().remove(0).run;
+t.deliver_compute(&run, ComputeEnd::Done { result: json!({ "rows": 2 }), outputs: vec![csv] })?;
+// or ComputeEnd::Failed { reason: "fuel".into() }, or ComputeEnd::Cancelled
+```
+
+A done run's outputs become files of the app before the result method runs, so it keeps one by storing its `BlobRef`.
+Attempts, usage (zero here) and the organization's quotas are the node's.
 
 ## Limits and failures
 
