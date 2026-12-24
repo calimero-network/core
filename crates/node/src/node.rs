@@ -3061,7 +3061,7 @@ impl Node {
         if let crate::system::shard::ShardId::Tenant(org) = &routed {
             if !keeps_shards_in_step(cmd) {
                 let named = self.sys(|s| tenant_accounts(cmd, s));
-                if let Some(through) = self.sync_tenant(org, deadline, &named, true).await {
+                if let Some(through) = self.sync_tenant(org, deadline, &named, true).await? {
                     self.await_tenant_through(org, through).await;
                 }
             }
@@ -3219,7 +3219,7 @@ impl Node {
             // bring that replica to the root state this request read first.
             if sync && !keeps_shards_in_step(cmd) {
                 let named = self.sys(|s| tenant_accounts(cmd, s));
-                let _through = self.sync_tenant(org, deadline, &named, true).await;
+                let _through = self.sync_tenant(org, deadline, &named, true).await?;
             }
         }
         for attempt in 0_u32.. {
@@ -4760,24 +4760,34 @@ impl Node {
     /// node's root state (`SyncTenantRoot`, `system::tenant_sync`), before a
     /// command the tenant applies against it is routed there. The diff is taken
     /// against this node's view of the tenant; one the tenant refuses as stale
-    /// (another node synced meanwhile) is taken again, until `deadline`.
+    /// (another node synced meanwhile) is taken again, until `deadline`. An error when the group
+    /// could not take a raised cluster version: the command is then not written.
     pub(crate) async fn sync_tenant(
         &self,
         org: &str,
         deadline: tokio::time::Instant,
         named: &std::collections::BTreeSet<String>,
         fresh: bool,
-    ) -> Option<u64> {
+    ) -> Result<Option<u64>, ApiError> {
         use crate::system::tenant_sync;
-        let g = self.hosted_tenant(org)?;
+        let Some(g) = self.hosted_tenant(org) else {
+            return Ok(None);
+        };
         if !self.sys(|s| s.tenant_groups.contains_key(org)) {
-            return None;
+            return Ok(None);
         }
         // Root as of now: a record written through another node a moment ago
         // (an offer, an install) is what the command may be judged by. The
         // reconcile backstop syncs what this node holds, with no read round.
         if fresh {
             let _caught_up = self.sys_fresh().await;
+            // The cluster version first, else the group judges the command by an older one.
+            let lag = g.read_local(|m, _| {
+                self.sys(|root| crate::system::tenant_marks_lag(org, &m.state, root))
+            });
+            if let Some(cmd) = lag {
+                let _synced = Box::pin(self.sys_propose_until(&cmd, true, deadline, true)).await?;
+            }
         }
         loop {
             // Root's registries change only by root's entries that may change
@@ -4831,7 +4841,7 @@ impl Node {
             };
             if records.is_empty() {
                 mark();
-                return None;
+                return Ok(None);
             }
             let mut base = base;
             let mut synced = true;
@@ -4851,10 +4861,10 @@ impl Node {
             }
             if synced {
                 mark();
-                return Some(through);
+                return Ok(Some(through));
             }
             if tokio::time::Instant::now() >= deadline {
-                return None;
+                return Ok(None);
             }
             // Stale: let this node's view of the tenant catch up, then again.
             tokio::time::sleep(Duration::from_millis(50)).await;
