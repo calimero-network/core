@@ -10,6 +10,7 @@ use super::*;
 
 /// The cluster version before [`Feature::CarriedStandings`].
 const NO_STANDINGS: Option<&str> = Some("1.0.3");
+const BEFORE_STANDINGS: &str = "1.0.4"; // the last one before it
 
 /// The three releases: 0.3.0 runs the code of 0.2.0, as a release that changes only its
 /// frontend or its declarations does.
@@ -793,16 +794,25 @@ async fn a_slow_first_pass_takes_nothing_from_the_retries() {
     assert_eq!(run.done, apps, "{run:?}");
 }
 
+/// What a person does to an app between two passes of a run to 0.2.0.
+#[derive(Clone, Copy, PartialEq)]
+enum Meanwhile {
+    Undo,
+    Upgrade,
+    /// Undone, then moved to a release before the run's, so its record names the run no more.
+    UndoThenOlder,
+}
+
 /// What a person does to an app between two passes of a run stays, when the first pass moved the
-/// app and its answer was lost: `undo`, or an upgrade to a later release. The run is the
-/// organization's own, or its `publisher`'s.
-async fn a_persons_change_between_passes_stays(undo: bool, publisher: bool) {
+/// app and its answer was lost. The run is the organization's own, or its `publisher`'s, whose node
+/// may hold no `copy` of the organization.
+async fn a_persons_change_between_passes_stays(does: Meanwhile, publisher: bool, copy: bool) {
     let mut p = Placed::start(0, "fixture-kv", Reach::Org, "member").await;
     let runs_in = match publisher {
         true => shared_org(&p.alice, &mut p.a, &p.bob).await,
         false => p.org.clone(),
     };
-    for version in ["0.1.0", "0.2.0", "0.3.0"] {
+    for version in ["0.1.0", "0.1.1", "0.2.0", "0.3.0"] {
         for org in std::collections::BTreeSet::from([&runs_in, &p.org]) {
             let up = p.alice.packages().upload(release(version), Some(org));
             let _package = up.await.unwrap();
@@ -812,6 +822,7 @@ async fn a_persons_change_between_passes_stays(undo: bool, publisher: bool) {
     let old = p.runs_code(&app);
     let at = p.alice_at(p.behind).await;
     let node = Arc::clone(p.node(p.behind));
+    node.read_org_remotely(&p.org, !copy);
     node.lose_next_upgrade_answer();
     node.hold_runs(true);
     let run = if publisher {
@@ -833,12 +844,21 @@ async fn a_persons_change_between_passes_stays(undo: bool, publisher: bool) {
     };
     until(EVENTUALLY, "the run moved the app", moved_in).await;
     let moved = p.runs_code(&app);
-    if undo {
+    if does != Meanwhile::Upgrade {
         let _undo = p.alice.apps().undo(&app, Some(&mut p.a)).await.unwrap();
-    } else {
-        let to = typed(json!({ "version": "0.3.0" }));
+    }
+    if does != Meanwhile::Undo {
+        let version = if does == Meanwhile::Upgrade {
+            "0.3.0"
+        } else {
+            "0.1.1"
+        };
+        let to = typed(json!({ "version": version }));
         let _up = (p.alice.apps().upgrade(&app, to, Some(&mut p.a)).await).unwrap();
     }
+    let left = p.runs_code(&app);
+    assert_eq!(left == old, does == Meanwhile::Undo);
+    assert_ne!(left, moved);
     // A write of the organization brings it root's records first.
     p.unrelated_change("Late").await;
     let late = || {
@@ -848,9 +868,7 @@ async fn a_persons_change_between_passes_stays(undo: bool, publisher: bool) {
     until(EVENTUALLY, "the node has both changes", late).await;
     node.hold_runs(false);
     let run = run_when(&p, &runs_in, &run, "the run finished", |r| r.finished).await;
-    let code = p.runs_code(&app);
-    assert_eq!(code == old, undo, "{run:?}");
-    assert_ne!(code, moved, "{run:?}");
+    assert_eq!(p.runs_code(&app), left, "{run:?}");
     assert!(run.failed.is_empty(), "{run:?}");
     let last = p.node(p.c.system_leader());
     let last = last
@@ -861,22 +879,109 @@ async fn a_persons_change_between_passes_stays(undo: bool, publisher: bool) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_undo_between_two_passes_of_a_run_stays() {
-    a_persons_change_between_passes_stays(true, false).await;
+    a_persons_change_between_passes_stays(Meanwhile::Undo, false, true).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_upgrade_between_two_passes_of_a_run_stays() {
-    a_persons_change_between_passes_stays(false, false).await;
+    a_persons_change_between_passes_stays(Meanwhile::Upgrade, false, true).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_undo_between_two_passes_of_a_publishers_run_stays() {
-    a_persons_change_between_passes_stays(true, true).await;
+    a_persons_change_between_passes_stays(Meanwhile::Undo, true, true).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_upgrade_between_two_passes_of_a_publishers_run_stays() {
-    a_persons_change_between_passes_stays(false, true).await;
+    a_persons_change_between_passes_stays(Meanwhile::Upgrade, true, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_older_release_after_a_publishers_run_without_a_copy_stays() {
+    a_persons_change_between_passes_stays(Meanwhile::UndoThenOlder, true, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_upgrade_after_a_publishers_run_without_a_copy_stays() {
+    a_persons_change_between_passes_stays(Meanwhile::Upgrade, true, false).await;
+}
+
+/// An upgrade of a run sent again after its answer was lost is refused the second time, which the
+/// run notes as done, no failure: the organization's own run or its `publisher`'s, on a cluster at
+/// `version`.
+async fn a_runs_upgrade_sent_again_is_done(version: &str, publisher: bool) {
+    let mut p = Placed::start_at(Some(version), 0, "fixture-kv", Reach::Org, "member").await;
+    let node = Arc::clone(p.node(p.behind));
+    let carried = node.require_features(&[Feature::CarriedStandings]).await;
+    assert_eq!(carried.is_ok(), version != BEFORE_STANDINGS);
+    let runs_in = match publisher {
+        true => shared_org(&p.alice, &mut p.a, &p.bob).await,
+        false => p.org.clone(),
+    };
+    for version in ["0.1.0", "0.2.0"] {
+        for org in std::collections::BTreeSet::from([&runs_in, &p.org]) {
+            let up = p.alice.packages().upload(release(version), Some(org));
+            let _package = up.await.unwrap();
+        }
+    }
+    let app = p.app_of("0.1.0", &p.org).await;
+    let at = p.alice_at(p.behind).await;
+    node.send_next_upgrade_twice();
+    let run = if publisher {
+        bind_publisher(&p.alice, &mut p.a, &runs_in).await;
+        let orgs = at.orgs();
+        let run = orgs.publisher_upgrade(&runs_in, "com.test.kv", "0.2.0", None, Some(&mut p.a));
+        run.await.map(wire).unwrap()
+    } else {
+        let body = typed(json!({ "package": "com.test.kv", "version": "0.2.0" }));
+        let run = at.orgs().upgrade(&p.org, body, Some(&mut p.a)).await;
+        run.map(wire).unwrap()
+    };
+    let run = id_of(&run, "runId");
+    let run = run_when(&p, &runs_in, &run, "the run finished", |r| r.finished).await;
+    assert!(run.failed.is_empty(), "{run:?}");
+    assert_eq!(run.done, std::slice::from_ref(&app), "{run:?}");
+    let last = node.sys_org(&p.org, |s| s.apps.records[&app].last_upgrade.clone());
+    assert!(last.as_ref().is_some_and(|l| l.ok), "{last:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_runs_upgrade_sent_again_is_done_before_carried_standings() {
+    a_runs_upgrade_sent_again_is_done(BEFORE_STANDINGS, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_publishers_upgrade_sent_again_is_done_before_carried_standings() {
+    a_runs_upgrade_sent_again_is_done(BEFORE_STANDINGS, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_runs_upgrade_sent_again_is_done_with_carried_standings() {
+    a_runs_upgrade_sent_again_is_done("1.0.5", false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_publishers_upgrade_sent_again_is_done_with_carried_standings() {
+    a_runs_upgrade_sent_again_is_done("1.0.5", true).await;
+}
+
+/// Root's record of `publisher` as `before`, written to organization `org`'s group by its `leader`
+/// as a sync worked out then: whether it applied.
+async fn sync_as_before(leader: &Node, org: &str, publisher: &str, before: &Org) -> bool {
+    let base = leader.sys_org(org, |s| *s.root_through);
+    let sync = SystemCmd::SyncTenantRoot {
+        org: org.to_owned(),
+        base,
+        through: base,
+        records: vec![RootRecord::Org {
+            id: publisher.to_owned(),
+            record: Some(Box::new(before.clone())),
+        }],
+        session: None,
+    };
+    let written = leader.write_routed(encode_cmd(&sync).unwrap()).await;
+    output(&written.unwrap().1).is_ok()
 }
 
 /// A sync of root's records worked out before a publisher's run moved an app, and written after it,
@@ -912,32 +1017,83 @@ async fn a_sync_worked_out_before_a_move_keeps_it() {
     until(EVENTUALLY, "the run moved the app", done).await;
     let before = leader.sys(|s| s.orgs.records[&publisher].clone());
     assert!(before.upgrade_runs[&run].done.is_empty(), "{before:?}");
-    let mut written = json!(null);
+    let mut written = false;
     // Refused as stale when another sync is written first.
     for _ in 0..20 {
-        let base = leader.sys_org(&p.org, |s| *s.root_through);
-        let sync = SystemCmd::SyncTenantRoot {
-            org: p.org.clone(),
-            base,
-            through: base,
-            records: vec![RootRecord::Org {
-                id: publisher.clone(),
-                record: Some(Box::new(before.clone())),
-            }],
-            session: None,
-        };
-        let (_, out) = leader
-            .write_routed(encode_cmd(&sync).unwrap())
-            .await
-            .unwrap();
-        written = output(&out).map_or_else(|e| json!(format!("{e:?}")), |_| json!(true));
-        if written == json!(true) {
+        written = sync_as_before(leader, &p.org, &publisher, &before).await;
+        if written {
             break;
         }
     }
-    assert_eq!(written, json!(true));
+    assert!(written);
     assert!(done(), "the sync replaced what the run moved");
     p.node(p.behind).hold_runs(false);
+}
+
+/// The same while the move is in the group's log and not applied yet: the sync waits its turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_sync_written_while_a_move_is_not_applied_keeps_it() {
+    let mut p = Placed::start(0, "fixture-kv", Reach::Org, "member").await;
+    let (apps, publisher, run, held) = run_behind(&mut p, 1, Duration::from_secs(60)).await;
+    let app = apps[0].clone();
+    let mut nodes = p.c.nodes.iter().map(|r| &r.node);
+    let leader = Arc::clone(nodes.find(|n| n.leads_org(&p.org)).unwrap());
+    // A write of the organization brings its group the run.
+    p.unrelated_change("Synced").await;
+    let named = |of: fn(&calimero_node::types::UpgradeRun) -> &Vec<String>| {
+        leader.sys_org(&p.org, |s| {
+            let publisher = s.orgs.records.get(&publisher);
+            let run = publisher.and_then(|o| o.upgrade_runs.get(&run));
+            run.is_some_and(|r| of(r).contains(&app))
+        })
+    };
+    until(EVENTUALLY, "the group has the run", || named(|r| &r.apps)).await;
+    let before = leader.sys(|s| s.orgs.records[&publisher].clone());
+    let moved = leader.sys(|s| {
+        let version = &s.packages.records["com.test.kv"].versions["0.2.0"];
+        SystemCmd::UpgradeApp {
+            app_id: app.clone(),
+            bundle: version.app_parts().values().next().unwrap().clone(),
+            compute_bundle: None,
+            by_operator: false,
+            actor: before.upgrade_runs[&run].by.clone(),
+            at: calimero_node::types::now_secs(),
+            run: Some(run.clone()),
+            consent: Value::Null,
+            release: Some(calimero_node::system::PackageRef {
+                package: "com.test.kv".into(),
+                version: "0.2.0".into(),
+                service: None,
+                compute: false,
+            }),
+            class: None,
+            auto: false,
+            restore_point: None,
+        }
+    });
+
+    let unapplied = Held::new(&leader, leader.sys(|s| s.tenant_groups[&p.org]));
+    let (by, move_entry) = (Arc::clone(&leader), encode_cmd(&moved).unwrap());
+    let moving = tokio::spawn(async move { by.write_routed(move_entry).await });
+    until(EVENTUALLY, "the move is in the log", || {
+        let s = leader.tenant_status(&p.org).unwrap();
+        s.last_log.unwrap_or(0) > s.applied
+    })
+    .await;
+    let (by, org, of) = (Arc::clone(&leader), p.org.clone(), publisher.clone());
+    let syncing = tokio::spawn(async move { sync_as_before(&by, &org, &of, &before).await });
+    until(EVENTUALLY, "both are at the group", || {
+        leader.routed_writes() == 2
+    })
+    .await;
+    assert!(!named(|r| &r.done), "the move is not applied yet");
+    assert!(!moving.is_finished() && !syncing.is_finished());
+    drop(unapplied);
+    let (_, out) = moving.await.unwrap().unwrap();
+    assert!(output(&out).is_ok(), "{:?}", output(&out));
+    assert!(syncing.await.unwrap(), "the sync applied");
+    assert!(named(|r| &r.done), "the sync replaced what the run moved");
+    drop(held);
 }
 
 /// A run's app that moved stays done though its answer was lost, whatever the run is answered of
@@ -945,10 +1101,10 @@ async fn a_sync_worked_out_before_a_move_keeps_it() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_moved_app_stays_done_when_its_runs_starter_is_removed() {
     let mut p = Placed::start_at(NO_STANDINGS, 0, "fixture-kv", Reach::Org, "admin").await;
+    p.node(p.behind).hold_runs(true);
     let (app, run) = moved_with_its_answer_lost(&mut p).await;
-    let held = p.hold_org(p.behind);
     p.remove().await;
-    drop(held);
+    p.node(p.behind).hold_runs(false);
     let run = run_when(&p, &p.org, &run, "the run finished", |r| r.finished).await;
     assert!(run.failed.is_empty(), "{run:?}");
     assert_eq!(run.done, [app], "{run:?}");
@@ -1015,9 +1171,8 @@ async fn an_app_on_the_move_holds_up_no_other_of_its_organization() {
     let at = p.alice_at(p.behind).await;
     let node = Arc::clone(p.node(p.behind));
     node.read_org_remotely(&target, true);
-    // Longer than the move takes, for which the run waits.
-    node.retry_runs_for(Duration::from_secs(8));
     let held = p.hold_org(p.behind);
+    node.hold_runs(true);
     p.unrelated_change("Late").await;
     let orgs = at.orgs();
     let run = orgs.publisher_upgrade(&publisher, "com.test.kv", "0.2.0", None, Some(&mut p.a));
@@ -1027,6 +1182,9 @@ async fn an_app_on_the_move_holds_up_no_other_of_its_organization() {
     p.app.clone_from(&first);
     p.move_to(&target).await;
     drop(held);
+    // Its next pass, begun after the move, is its last.
+    node.retry_runs_for(Duration::ZERO);
+    node.hold_runs(false);
     let ended = found(Duration::from_secs(90), "the run ended", || {
         (0..3).find_map(|i| {
             let o = p.node(i).org_of(&publisher)?;

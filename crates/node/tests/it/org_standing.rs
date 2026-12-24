@@ -16,7 +16,7 @@ use calimero_client::{Client, Error, Request};
 use calimero_identity::testing::SoftAuthenticator;
 use calimero_node::node::{CallRequest, OrgIndex, SYSTEM_GROUP};
 use calimero_node::system::cluster_version::Feature;
-use calimero_node::types::{Caller, OrgRole};
+use calimero_node::types::{Caller, Org, OrgRole};
 use calimero_node::Node;
 use reqwest::Method;
 use serde_json::{json, Value};

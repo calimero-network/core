@@ -1281,6 +1281,11 @@ pub(crate) fn behind() -> ApiError {
     ApiError::unavailable(BEHIND)
 }
 
+/// What an upgrade run is told of an app it upgraded already (`RUN_UPGRADED`): done, no failure.
+pub(crate) fn run_upgraded() -> ApiError {
+    ApiError::new(409, RUN_UPGRADED, crate::system::RUN_MOVED_APP)
+}
+
 /// Which releases of a package [`Node::package_used_now`] judges: any one, the named one, or every
 /// one root's mirror shows the account.
 #[derive(Clone, Copy)]
@@ -1323,6 +1328,9 @@ impl Drop for CatchUp {
 
 /// The code of a replica that waited to catch up and did not ([`not_caught_up`]).
 const NOT_CAUGHT_UP: &str = "NOT_CAUGHT_UP";
+
+/// The code an upgrade run knows an app it upgraded already by ([`run_upgraded`]).
+pub(crate) const RUN_UPGRADED: &str = "RUN_UPGRADED";
 
 /// Why a replica that lags refuses to judge a request.
 const BEHIND: &str = "this node could not catch up with the cluster; try again";
@@ -2031,43 +2039,51 @@ impl Node {
         app_id: &str,
         accounts: &[&str],
     ) -> Result<(AppRecord, Option<Box<crate::types::Org>>), ApiError> {
-        self.app_now_asking(app_id, accounts, &mut None).await
+        self.app_now_asking(app_id, accounts, None, &mut None).await
     }
 
     /// [`Node::app_now`], leaving in `asked` the organization whose answer it ended waiting for:
-    /// none once each had answered, untouched where root itself did not. A run names one going
-    /// in: it comes back to an app, so it waits for no group's first leader.
+    /// none once each had answered, untouched where root itself did not. For upgrade run `run`,
+    /// which comes back to an app and so waits for no group's first leader, an app it upgraded
+    /// already is refused ([`run_upgraded`]).
     pub(crate) async fn app_now_asking(
         &self,
         app_id: &str,
         accounts: &[&str],
+        run: Option<&str>,
         asked: &mut Option<crate::types::OrgId>,
     ) -> Result<(AppRecord, Option<Box<crate::types::Org>>), ApiError> {
-        let waits = asked.is_none();
+        let waits = run.is_none();
         require_caught_up(self.sys_fresh().await)?;
         let mut org = self.app(app_id).await?.org;
         loop {
             *asked = Some(org.clone());
             let seen = |o: &crate::types::Org| o.as_seen_by(accounts.iter().copied());
             let judged = self.org_as_of_now(&org, accounts, waits, seen).await?;
-            let app = if self.reads_org_remotely(&org) {
-                let answer = self.app_from_leader(&org, app_id, waits).await;
-                let answer = answer.ok_or_else(behind)?;
+            let (app, upgraded) = if self.reads_org_remotely(&org) {
+                let answer = self.app_from_leader(&org, app_id, run).await;
+                let (answer, upgraded) = answer.ok_or_else(behind)?;
                 *asked = None;
-                match answer {
+                let app = match answer {
                     Some(app) => app,
                     // Gone from there, which root's mirror does not show yet.
                     None if self.feature_logged(Feature::CarriedStandings) => return Err(behind()),
                     // The leader named none: root's mirror answers.
                     None => self.app(app_id).await?,
-                }
+                };
+                (app, upgraded)
             } else {
                 *asked = None;
                 if self.left_unseen(app_id) {
                     return Err(behind());
                 }
-                self.app(app_id).await?
+                let by_run = |s: &SystemState| run.is_some_and(|r| s.run_upgraded(r, app_id));
+                let upgraded = self.sys_org(&org, by_run);
+                (self.app(app_id).await?, upgraded)
             };
+            if upgraded {
+                return Err(run_upgraded());
+            }
             if app.org == org {
                 return Ok((app, judged));
             }
@@ -3222,6 +3238,8 @@ impl Node {
             let _through = self.sync_tenant(org, deadline, &named, true).await;
         }
         let group = self.system_shard(&shard);
+        #[cfg(feature = "testing")]
+        let _before = (self.probes.routed_writes).fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         match cmd {
             Some(cmd) => {
                 self.write_shard(&group, &cmd, bytes, system_write_deadline())
@@ -3269,18 +3287,7 @@ impl Node {
                 return self.sys_write_on_holder(&org, cmd).await;
             }
         }
-        let out = self.sys_write_here(cmd).await;
-        #[cfg(feature = "testing")]
-        if out.is_ok()
-            && matches!(cmd, SystemCmd::UpgradeApp { .. })
-            && self
-                .probes
-                .upgrade_answer_lost
-                .swap(false, std::sync::atomic::Ordering::SeqCst)
-        {
-            return Err(ApiError::unavailable("the answer was lost"));
-        }
-        out
+        self.sys_write_here(cmd).await
     }
 
     /// [`Node::sys_write`] on this node, whether or not it holds the organization the command

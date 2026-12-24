@@ -33,8 +33,10 @@ pub const MAX_ORG_READ_ACCOUNTS: usize = 16;
 /// group's three voters and one leader a voter named.
 pub const MAX_ORG_READ_TRIES: usize = 5;
 
-/// Between two passes over an organization's voters while its group has no leader yet.
+/// Between two passes over an organization's voters while its group has no leader yet, doubling
+/// from the first to the last.
 const LEADER_PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
+const MAX_LEADER_PAUSE: std::time::Duration = std::time::Duration::from_millis(400);
 
 /// The body of `internal/org-read`.
 #[derive(Debug, Serialize, Deserialize)]
@@ -53,6 +55,9 @@ pub struct OrgReadRequest {
     /// Answer this app's record as well, when it is one of the organization's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app: Option<String>,
+    /// Answer whether this run upgraded `app` as well.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
 }
 
 /// The answer of `internal/org-read`: the organization as the accounts asked see it, at the
@@ -71,6 +76,9 @@ pub struct OrgReadAnswer {
     /// The app asked for, when the organization's group holds it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app: Option<crate::types::AppRecord>,
+    /// Whether the run asked for upgraded the app asked for.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub upgraded: bool,
 }
 
 /// The node that last answered for each tenant group, asked first next time.
@@ -408,6 +416,7 @@ impl Node {
             invite: None,
             members: false,
             app: None,
+            run: None,
         };
         self.ask_org_leader_for(body, waits).await.map(|a| a.org)
     }
@@ -426,18 +435,20 @@ impl Node {
             invite: Some(key.to_owned()),
             members: false,
             app: None,
+            run: None,
         };
         self.ask_org_leader_for(body, true).await.map(|a| a.invite)
     }
 
     /// App `app_id`'s record, from its organization `org`'s tenant group's leader (the module doc):
-    /// `None` when no node answered, `Some(None)` when it names no such app of the organization.
+    /// `None` when no node answered, `Some(None)` when it names no such app of the organization;
+    /// and whether upgrade run `run` upgraded it. A run waits for no group's first leader.
     pub(crate) async fn app_from_leader(
         &self,
         org: &str,
         app_id: &str,
-        waits: bool,
-    ) -> Option<Option<crate::types::AppRecord>> {
+        run: Option<&str>,
+    ) -> Option<(Option<crate::types::AppRecord>, bool)> {
         let wait = super::CatchUp::on(self.tenant_group_of(org));
         let body = OrgReadRequest {
             org: org.to_owned(),
@@ -445,10 +456,11 @@ impl Node {
             invite: None,
             members: false,
             app: Some(app_id.to_owned()),
+            run: run.map(str::to_owned),
         };
-        let answer = self.ask_org_leader_for(body, waits).await;
+        let answer = self.ask_org_leader_for(body, run.is_none()).await;
         let _heard = wait.ended(answer.is_some());
-        answer.map(|a| a.app)
+        answer.map(|a| (a.app, a.upgraded))
     }
 
     /// Whether organization `org`'s invite `key` is spent (its group holds it no more), and if
@@ -464,6 +476,7 @@ impl Node {
                     invite: Some(key.to_owned()),
                     members: true,
                     app: None,
+                    run: None,
                 },
                 false,
             )
@@ -478,9 +491,11 @@ impl Node {
     /// `waits`.
     async fn ask_org_leader_for(&self, body: OrgReadRequest, waits: bool) -> Option<OrgReadAnswer> {
         let deadline = tokio::time::Instant::now() + self.config.read_wait;
+        let mut pause = LEADER_PAUSE;
         let mut pass = self.ask_org_holders(&body).await;
         while waits && matches!(pass, Err(true)) && tokio::time::Instant::now() < deadline {
-            tokio::time::sleep(LEADER_PAUSE).await;
+            tokio::time::sleep_until(deadline.min(tokio::time::Instant::now() + pause)).await;
+            pause = MAX_LEADER_PAUSE.min(pause * 2);
             let again = tokio::time::timeout_at(deadline, self.ask_org_holders(&body));
             pass = again.await.unwrap_or(Err(false));
         }
@@ -601,6 +616,8 @@ impl Node {
                     .and_then(|a| m.state.apps.records.get(a))
                     .filter(|a| a.org == org)
                     .cloned(),
+                upgraded: (body.run.as_ref().zip(app))
+                    .is_some_and(|(run, app)| m.state.run_upgraded(run, app)),
             }
         }))
     }

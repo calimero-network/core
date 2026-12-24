@@ -246,6 +246,31 @@ impl Node {
             .store(true, Ordering::SeqCst);
     }
 
+    /// How many [`Node::write_routed`] writes reached their group, applied or not. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn routed_writes(&self) -> u64 {
+        self.probes.routed_writes.load(Ordering::SeqCst)
+    }
+
+    /// Send the next app upgrade this node writes again once it committed, as after a leader
+    /// change that lost its answer, and take the second answer. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn send_next_upgrade_twice(&self) {
+        self.probes.upgrade_sent_twice.store(true, Ordering::SeqCst);
+    }
+
+    #[cfg(feature = "testing")]
+    pub(crate) fn loses_upgrade_answer(&self) -> bool {
+        self.probes
+            .upgrade_answer_lost
+            .swap(false, Ordering::SeqCst)
+    }
+
+    #[cfg(feature = "testing")]
+    pub(crate) fn sends_upgrade_twice(&self) -> bool {
+        self.probes.upgrade_sent_twice.swap(false, Ordering::SeqCst)
+    }
+
     /// Have the upgrade runs this node drives go back to the apps they find behind for `limit`
     /// after their first pass; zero fails such an app at once. Tests only.
     #[cfg(feature = "testing")]

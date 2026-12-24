@@ -763,6 +763,7 @@ its customers' organizations never see it). Each keeps its newest 20
    A unit moves in order: while one of its apps waits this way, the ones after it wait too.
    After that the app is noted in the run's `failed` only, never on its `lastUpgrade`, so automatic updates to the release go on; retry the run.
    An app the run moved stays done, though the answer was lost: a failure noted for it later changes neither the run nor `lastUpgrade` (from cluster version 1.0.5).
+   Before it runs anything, the run asks the app's organization's group whether it upgraded the app already, through that group's leader where its node holds no copy.
    A node that restarts while a run waits leaves it unfinished: start the upgrade again.
 6. **The end.** `FinishUpgradeRun` marks it finished.
 

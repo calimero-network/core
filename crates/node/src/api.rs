@@ -2794,16 +2794,25 @@ fn inside_app(
 /// app while a member of it, or an admin of its organization): delete its
 /// blobs ([`crate::system::SystemState::manages_app`]). Judged on the app's and the
 /// organization's own records ([`Node::authoritative_app`]), not root's mirror of them.
-pub(crate) fn manages_app(
+fn manages_app(node: &Node, app: &crate::types::AppRecord, account: Option<&str>) -> bool {
+    account.is_some_and(|a| manages_each(node, std::slice::from_ref(app), a) == [true])
+}
+
+/// [`manages_app`] of each of `apps`, their organizations read once each.
+pub(crate) fn manages_each(
     node: &Node,
-    app: &crate::types::AppRecord,
-    account: Option<&str>,
-) -> bool {
-    let Some(app) = node.authoritative_app(&app.app_id) else {
-        return false;
+    apps: &[crate::types::AppRecord],
+    account: &str,
+) -> Vec<bool> {
+    let mut orgs = HashMap::new();
+    let manages = |app: &crate::types::AppRecord| {
+        let Some(app) = node.authoritative_app(&app.app_id) else {
+            return false;
+        };
+        let org = (orgs.entry(app.org.clone())).or_insert_with(|| node.org_of(&app.org));
+        node.sys(|s| s.manages_app(&app, account, org.as_ref()))
     };
-    let org = node.org_of(&app.org);
-    account.is_some_and(|a| node.sys(|s| s.manages_app(&app, a, org.as_ref())))
+    apps.iter().map(manages).collect()
 }
 
 // ---------------------------------------------------------------- ops (mdma)

@@ -2267,9 +2267,15 @@ impl SystemState {
     /// was lost) changes nothing.
     fn run_did(&self, run: &str, app: &str) -> bool {
         self.cluster_brings(super::cluster_version::Feature::CarriedStandings)
-            && (self.orgs.records.values())
-                .filter_map(|o| o.upgrade_runs.get(run))
-                .any(|r| r.done.iter().any(|a| a == app))
+            && self.run_upgraded(run, app)
+    }
+
+    /// Whether `run` upgraded `app`, as this group's copy of the run has it.
+    #[must_use]
+    pub fn run_upgraded(&self, run: &str, app: &str) -> bool {
+        (self.orgs.records.values())
+            .filter_map(|o| o.upgrade_runs.get(run))
+            .any(|r| r.done.iter().any(|a| a == app))
     }
 
     /// Note an app's upgrade on the organization-wide run it belongs to.

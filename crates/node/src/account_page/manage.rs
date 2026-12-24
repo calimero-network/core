@@ -18,7 +18,7 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use super::{change, confirm_of, Change};
-use crate::api::{manages_app, Principal};
+use crate::api::{manages_each, Principal};
 use crate::consent_page::{
     answered, guarded, inline_page, page_principal, page_script, serve_page,
 };
@@ -240,7 +240,7 @@ fn signed_out() -> ApiError {
 /// organizations, and the apps it owns or belongs to through one (at most
 /// [`MAX_LISTED_APPS`]), each saying whether the person manages it (and so may export it).
 fn model(node: &Node, account: &str, expires_at: u64) -> Value {
-    let (apps, mut shown) = node.sys(|s| {
+    let ((apps, names), mut shown) = node.sys(|s| {
         let acc = s.accounts.records.get(account);
         let passkeys: Vec<Value> = acc
             .as_ref()
@@ -277,7 +277,7 @@ fn model(node: &Node, account: &str, expires_at: u64) -> Value {
                 }))
             })
             .collect();
-        let apps: Vec<(AppRecord, Option<String>)> = s
+        let apps: (Vec<AppRecord>, Vec<Option<String>>) = s
             .apps
             .records
             .values()
@@ -287,7 +287,7 @@ fn model(node: &Node, account: &str, expires_at: u64) -> Value {
                 let org = s.orgs.records.get(&a.org);
                 (a.clone(), org.map(|o| o.name.clone()))
             })
-            .collect();
+            .unzip();
         let shown = json!({
             "account": { "id": account, "name": acc.as_ref().map(|a| a.name.clone()) },
             "passkeys": passkeys,
@@ -297,13 +297,15 @@ fn model(node: &Node, account: &str, expires_at: u64) -> Value {
         });
         (apps, shown)
     });
-    let listed = apps.into_iter().map(|(a, org_name)| {
+    let manages = manages_each(node, &apps, account);
+    let listed = apps.iter().zip(names).zip(manages);
+    let listed = listed.map(|((a, org_name), manages)| {
         json!({
             "appId": a.app_id,
             "name": a.name,
             "org": a.org,
             "orgName": org_name,
-            "manages": manages_app(node, &a, Some(account)),
+            "manages": manages,
         })
     });
     shown["apps"] = listed.collect();

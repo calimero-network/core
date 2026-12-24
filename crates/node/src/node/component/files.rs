@@ -200,6 +200,10 @@ pub(crate) struct Probes {
     pub seeds_held: std::sync::atomic::AtomicBool,
     /// The next `UpgradeApp` this node writes answers `503` once it committed.
     pub upgrade_answer_lost: std::sync::atomic::AtomicBool,
+    /// The writes `Node::write_routed` brought to their group.
+    pub routed_writes: std::sync::atomic::AtomicU64,
+    /// The next `UpgradeApp` this node writes is sent again once it committed.
+    pub upgrade_sent_twice: std::sync::atomic::AtomicBool,
     /// While set, this node's system reads fail.
     pub system_outage: std::sync::atomic::AtomicBool,
     /// While set, this node answers `internal/read-index` `404`, as a release before the route.
@@ -307,6 +311,8 @@ impl Default for Probes {
             runs_held: std::sync::atomic::AtomicBool::new(false),
             seeds_held: std::sync::atomic::AtomicBool::new(false),
             upgrade_answer_lost: std::sync::atomic::AtomicBool::new(false),
+            routed_writes: std::sync::atomic::AtomicU64::new(0),
+            upgrade_sent_twice: std::sync::atomic::AtomicBool::new(false),
             system_outage: std::sync::atomic::AtomicBool::new(false),
             read_index_route_gone: std::sync::atomic::AtomicBool::new(false),
             leader_indexes_held: std::sync::atomic::AtomicBool::new(false),
