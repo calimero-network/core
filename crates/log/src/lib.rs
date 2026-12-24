@@ -2815,26 +2815,28 @@ async fn heartbeat_ticker(
         let Some(groups) = groups.upgrade() else {
             return;
         };
-        // Open the burst so the batcher coalesces the heartbeats these ticks trigger
-        // (`network::HeartbeatPacing`); a read-index confirm is sent at once.
-        pacing.begin_burst(every);
         let targets: HashMap<GroupId, Arc<dyn RpcTarget>> = groups
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         drop(groups);
         let quieting = quiet.enabled();
-        for (id, t) in &targets {
-            // Only a leader sends heartbeats (a follower's core ignores the trigger), and a
-            // quiet group none ([`quiet`]).
-            let skip = if quieting {
-                quiet.on_tick(*id, t.as_ref(), &transport) == quiet::Decision::Skip
-            } else {
-                !t.leads()
-            };
-            if skip {
-                continue;
-            }
+        // Only a leader sends heartbeats (a follower's core ignores the trigger), and a
+        // quiet group none ([`quiet`]).
+        let ticked: HashMap<_, _> = targets
+            .iter()
+            .filter(|(id, t)| {
+                if quieting {
+                    quiet.on_tick(**id, t.as_ref(), &transport) != quiet::Decision::Skip
+                } else {
+                    t.leads()
+                }
+            })
+            .collect();
+        // The batcher coalesces the heartbeats these ticks trigger (`network::HeartbeatPacing`);
+        // any other empty append is sent at once.
+        pacing.begin_burst(every, ticked.keys().map(|id| **id).collect());
+        for t in ticked.values() {
             t.tick().await;
         }
         quiet.after_tick(&transport, election_timeout, &targets);
@@ -2891,6 +2893,95 @@ async fn snapshot_supervisor(
         for t in targets {
             t.snapshot_if_due(every, scale).await;
         }
+    }
+}
+
+#[cfg(test)]
+mod heartbeat_ticks {
+    use super::*;
+
+    /// A group this node leads: which burst it is in as each tick is decided, and as it is sent.
+    struct Led {
+        pacing: Arc<network::HeartbeatPacing>,
+        bursts: std::sync::Mutex<Vec<Option<u64>>>,
+    }
+
+    impl Led {
+        const ID: GroupId = 7;
+
+        fn note(&self) {
+            let burst = self.pacing.burst(Self::ID);
+            self.bursts.lock().unwrap().push(burst);
+        }
+    }
+
+    impl RpcTarget for Led {
+        fn leads(&self) -> bool {
+            self.note();
+            true
+        }
+        fn tick(&self) -> BoxFuture<()> {
+            self.note();
+            Box::pin(async {})
+        }
+        fn handle(&self, _: RpcRequest) -> BoxFuture<RpcResponse> {
+            unreachable!()
+        }
+        fn shutdown(&self) -> BoxFuture<()> {
+            unreachable!()
+        }
+        fn drop_data(&self) -> eyre::Result<()> {
+            unreachable!()
+        }
+        fn snapshot_if_due(&self, _: u64, _: u64) -> BoxFuture<()> {
+            unreachable!()
+        }
+        fn quiet_view(&self, _: bool) -> quiet::View {
+            unreachable!()
+        }
+        fn set_elect(&self, _: bool) {
+            unreachable!()
+        }
+    }
+
+    struct NoPeers;
+
+    impl Transport for NoPeers {
+        fn send(
+            &self,
+            _: NodeId,
+            _: String,
+            _: GroupId,
+            _: RpcRequest,
+        ) -> BoxFuture<Result<RpcResponse, String>> {
+            Box::pin(async { Err("no peers".to_owned()) })
+        }
+    }
+
+    /// A tick's burst opens once its groups are known: a confirm sent while the ticker decides
+    /// is not in it, so it is not taken for the tick's heartbeat.
+    #[tokio::test(start_paused = true)]
+    async fn a_ticks_burst_opens_once_its_groups_are_decided() {
+        let pacing = Arc::new(network::HeartbeatPacing::new());
+        let led = Arc::new(Led {
+            pacing: Arc::clone(&pacing),
+            bursts: std::sync::Mutex::default(),
+        });
+        let target: Arc<dyn RpcTarget> = Arc::clone(&led) as _;
+        let groups = Arc::new(RwLock::new(HashMap::from([(Led::ID, target)])));
+        let every = Duration::from_secs(60);
+        let ticker = heartbeat_ticker(
+            Arc::downgrade(&groups),
+            pacing,
+            Arc::new(quiet::Quiet::new(1)),
+            Arc::new(NoPeers),
+            every,
+            every,
+        );
+        let _still_ticking = tokio::time::timeout(every * 3 / 2, ticker).await;
+        // Decided, sent, decided, sent.
+        let bursts = led.bursts.lock().unwrap().clone();
+        assert_eq!(bursts, [None, Some(1), Some(1), Some(2)]);
     }
 }
 
