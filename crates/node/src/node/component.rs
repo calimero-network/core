@@ -886,13 +886,13 @@ impl Node {
     }
 
     #[cfg(feature = "testing")]
-    pub(super) fn request_wait(&self) -> Duration {
+    pub(crate) fn request_wait(&self) -> Duration {
         *(self.probes.request_wait.lock()).unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     #[cfg(not(feature = "testing"))]
     #[allow(clippy::unused_self)]
-    pub(super) fn request_wait(&self) -> Duration {
+    pub(crate) fn request_wait(&self) -> Duration {
         crate::node::APP_WRITE_TIMEOUT
     }
 
@@ -2940,8 +2940,8 @@ impl Node {
     }
 
     /// `developer`'s fuel today as the cap sees it, without asking any peer: the apps
-    /// this node replicates read from the replica, the others from the last
-    /// [`Self::refresh_usage`] (so up to [`USAGE_REFRESH`] old).
+    /// this node replicates read from the replica, the others, and one whose replica installs a
+    /// snapshot, from the last [`Self::refresh_usage`] (so up to [`USAGE_REFRESH`] old).
     fn developer_fuel_cached(&self, developer: &str) -> u64 {
         let today = utc_day(self.clock.now_ms());
         let apps = self.developer_apps(developer);
