@@ -1300,7 +1300,7 @@ async fn credential_once(node: &Node, headers: &HeaderMap) -> Result<Option<Prin
 }
 
 /// The index of root this node applied as of now (or as of the lease, inside an access check):
-/// what a credential is judged at, or `503`. An election is waited out for `read_wait`.
+/// what a credential is judged at, or `503`. An election is waited out for the check's wait.
 async fn root_applied(node: &Node) -> Result<u64, ApiError> {
     let caught_up = match node.sys_fresh_index().await {
         (Some(_), caught_up) => caught_up,
@@ -2166,11 +2166,8 @@ async fn gate_for(
     // Under the read-index lease, and again on rounds of its own when it refuses
     // ([`Node::leased`]): a grant, membership, public link or release approval committed
     // through another node within the lease is honoured at once.
-    // Bounded as a whole: its rounds each wait `read_wait`, and a refusal runs them again.
-    let judged = node.leased(|| gate_once(node, headers, app, method, write));
-    tokio::time::timeout(node.config.read_wait, judged)
+    node.gated(|| gate_once(node, headers, app, method, write))
         .await
-        .unwrap_or_else(|_| Err(crate::node::behind()))
 }
 
 /// [`gate_for`], judged once on the rounds the current lease allows.

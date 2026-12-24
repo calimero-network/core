@@ -288,9 +288,10 @@ A request that carries no index (a delivery, an action) is judged after a round 
 runs itself, and work of the node's own is tried again until it catches up.
 That holds for a run that serves nobody too (a timer, a delivery, a call as another app), as its code may read anyone's roles and teams: a due tick stays due, and an action that waits is not charged, uses up no attempt and holds none of its developer's running slots (`Node::start_actions` waits once per app).
 A replica that does not lead the app names the leader before it waits, and a view goes on to the app's other replicas when the first could not catch up.
-One gate answers within 2 seconds however many groups it asks.
+An app's gate waits longer, up to 5 seconds however many groups it asks (`Config::gate_wait`): nothing of the call has started, and an election with what follows it fits.
 An organization's group that cannot confirm its leader holds up the rounds sent together with its own once, for at most half a second; from then on it is asked on its own until it answers ([Rounds of several groups](/protocol/reads/#rounds-of-several-groups)).
-A normal election takes 1.2 to 2.4 seconds, which can be longer than the 2 second wait: a client that calls the HTTP API directly may then see one `503`, while the client libraries retry it.
+A normal election takes 1.2 to 2.4 seconds, which can be longer than the 2 second wait of the other checks: a client that calls the HTTP API directly may then see one `503`, while the client libraries retry it.
+A call whose groups name no leader within its gate's wait is answered `503` too, and nothing of it has run.
 `calimero_catch_up_failures_total` counts the waits that failed, by family of group.
 All of this holds once every node runs a release with it.
 Regressions: `org_standing::*`.

@@ -360,6 +360,13 @@ pub struct Config {
 }
 
 impl Config {
+    /// How long an app's gate waits for its rounds, 5 s with a [`Config::read_wait`] of 2 s: past
+    /// an election and what follows it, so a call sent as a leader is lost is served by the next.
+    #[must_use]
+    pub fn gate_wait(&self) -> Duration {
+        self.read_wait * 5 / 2
+    }
+
     /// How this node judges a peer's quote: its transport key on every peer
     /// channel, and a new node's request for the cluster key.
     #[must_use]
@@ -716,6 +723,10 @@ tokio::task_local! {
     /// The read-index lease the access check running on this task may reuse rounds within
     /// ([`Node::leased`]); unset everywhere else, which means a round of its own.
     static ACCESS_LEASE: Duration;
+
+    /// How long the freshness helpers wait on this task ([`Node::gated`]); unset everywhere
+    /// else, which means `Config::read_wait`.
+    static CATCH_UP_WAIT: Duration;
 }
 
 /// The lease a freshness helper may reuse a round within here: the access check's
@@ -2263,10 +2274,10 @@ impl Node {
             return false;
         };
         // A replica that knows no leader yet (this node just restarted, or the
-        // group is electing) tries again until `read_wait`, as root's rounds do
+        // group is electing) tries again until its wait is over, as root's rounds do
         // (`Node::sys_caught_up`): answering "behind" at once fails a refresh
         // the group could serve a moment later.
-        let deadline = tokio::time::Instant::now() + self.config.read_wait;
+        let deadline = tokio::time::Instant::now() + self.catch_up_wait();
         loop {
             let read = async {
                 match g.read_strong(|_, applied| applied).await {
@@ -2282,7 +2293,7 @@ impl Node {
             };
             let index = rounds.round(lease, Box::pin(read)).await;
             if let Some(i) = index {
-                return g.wait_applied(i, self.config.read_wait).await;
+                return g.wait_applied(i, self.catch_up_wait()).await;
             }
             if tokio::time::Instant::now() >= deadline {
                 return false;
@@ -2387,7 +2398,7 @@ impl Node {
         // moment ago) is hosted and waited for now, as a write does, so the read is the
         // tenant's and not root's mirror of it (`Node::tenant_holds`).
         if !self.tenant_holds(org) {
-            let deadline = tokio::time::Instant::now() + self.config.read_wait;
+            let deadline = tokio::time::Instant::now() + self.catch_up_wait();
             self.await_tenant_ready(&org.to_owned(), deadline).await;
         }
         self.tenant_fresh_with(org, lease).await
@@ -2485,7 +2496,7 @@ impl Node {
             return false;
         };
         let rounds = self.tenant_round(org);
-        let deadline = tokio::time::Instant::now() + self.config.read_wait;
+        let deadline = tokio::time::Instant::now() + self.catch_up_wait();
         loop {
             let read = async {
                 match g.read_strong(|_, applied| applied).await {
@@ -2506,7 +2517,7 @@ impl Node {
             };
             let index = rounds.round(lease, Box::pin(read)).await;
             if let Some(i) = index {
-                return g.wait_applied(i, self.config.read_wait).await;
+                return g.wait_applied(i, self.catch_up_wait()).await;
             }
             if tokio::time::Instant::now() >= deadline {
                 return false;
@@ -3813,6 +3824,28 @@ impl Node {
         }
     }
 
+    /// Run an app's gate `check`, bounded as a whole: its rounds each wait
+    /// [`Config::gate_wait`], and a refusal runs them again.
+    pub(crate) async fn gated<T, F, Fut>(&self, check: F) -> Result<T, ApiError>
+    where
+        F: Fn() -> Fut,
+        Fut: std::future::Future<Output = Result<T, ApiError>>,
+    {
+        let wait = self.config.gate_wait();
+        let judged = CATCH_UP_WAIT.scope(wait, self.leased(check));
+        tokio::time::timeout(wait, judged)
+            .await
+            .unwrap_or_else(|_| Err(behind()))
+    }
+
+    /// How long a freshness helper waits here: [`Config::gate_wait`] in an app's gate, else
+    /// `Config::read_wait`.
+    fn catch_up_wait(&self) -> Duration {
+        CATCH_UP_WAIT
+            .try_with(|wait| *wait)
+            .unwrap_or(self.config.read_wait)
+    }
+
     /// [`Node::sys_fresh_index`] with a read-index lease of `lease` (zero: a
     /// round of its own).
     pub(crate) async fn sys_fresh_with(&self, lease: Duration) -> (Option<u64>, bool) {
@@ -3825,7 +3858,7 @@ impl Node {
     async fn sys_round_applied(&self, lease: Duration) -> (Option<u64>, bool) {
         let index = self.sys_round(lease).await;
         let caught_up = match index {
-            Some(i) => self.system.wait_applied(i, self.config.read_wait).await,
+            Some(i) => self.system.wait_applied(i, self.catch_up_wait()).await,
             None => false,
         };
         (index, caught_up)
@@ -3853,7 +3886,7 @@ impl Node {
         match index {
             Some(i) => {
                 let wait = CatchUp::on(None);
-                wait.ended(self.system.wait_applied(i, self.config.read_wait).await)
+                wait.ended(self.system.wait_applied(i, self.catch_up_wait()).await)
             }
             None => self.sys_fresh().await,
         }
@@ -3862,13 +3895,13 @@ impl Node {
     /// [`Node::sys_fresh`] that never goes ahead on its own: true only once this
     /// replica applied the index of a round begun after the call, so its state holds
     /// every system write committed before; a round no leader answers is tried again
-    /// every [`SYS_FRESH_RETRY`] until `Config::read_wait` has passed. For what is
-    /// judged with no request to answer, an event stream (`api::local_events`), which
-    /// ends rather than judge on a state a removal may postdate.
+    /// every [`SYS_FRESH_RETRY`] until its wait has passed (`Config::read_wait`, or an
+    /// app's gate's). For what is judged with no request to answer, an event stream
+    /// (`api::local_events`), which ends rather than judge on a state a removal may postdate.
     pub async fn sys_caught_up(&self) -> bool {
         // One wait, however many rounds it takes.
         let wait = CatchUp::on(None);
-        let deadline = tokio::time::Instant::now() + self.config.read_wait;
+        let deadline = tokio::time::Instant::now() + self.catch_up_wait();
         loop {
             if let (Some(_), caught_up) = self.sys_round_applied(access_lease()).await {
                 return wait.ended(caught_up);
