@@ -363,7 +363,7 @@ The design and its reasons are above; a module's own detail is in its `//!` doc,
 ### Bundles are blobs, not log entries
 
 `POST /bundles` stores the WASM through `internal/blob` (majority required), and the system log records only `{hash, size}`.
-Log entries are capped at `calimero_log::MAX_ENTRY_BYTES` (1 MiB) because openraft gives each append one heartbeat.
+Log entries are capped at `calimero_log::MAX_ENTRY_BYTES` (1 MiB) because every replica stores and applies each one whole.
 A call whose arguments pass `MAX_ARGS_BYTES` (512 KiB) is refused where it arrives (`413 ARGS_TOO_LARGE`), never proposed.
 
 ### Bytes egress

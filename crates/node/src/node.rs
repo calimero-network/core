@@ -1267,6 +1267,11 @@ const _: () = {
     assert!(limits::MAX_ENTRY_BYTES == calimero_app_host::MAX_ENTRY_BYTES);
     assert!(limits::MAX_SEALED_BYTES == calimero_sealed::server::MAX_SEALED_BYTES);
     assert!(limits::MAX_BLOB_BYTES == MAX_BLOB_BYTES);
+    // An append, which carries its entries as base64, fits one sealed request.
+    assert!(calimero_log::MAX_ENTRY_BYTES < calimero_log::MAX_APPEND_BYTES);
+    assert!(calimero_log::MAX_APPEND_BYTES < MAX_BLOB_BYTES);
+    // An append left open does not outlast the wait for the store to close at a stop.
+    assert!(calimero_log::MAX_APPEND_TIME.as_millis() < crate::STOP_WAIT.as_millis());
 };
 
 /// Run one step of a reconcile pass for at most [`SYSTEM_WRITE_TIMEOUT`]; `None` if cut short.
