@@ -1546,6 +1546,19 @@ impl<M: Machine> Group<M> {
         *self.applied_rx.borrow()
     }
 
+    /// Whether this node leads, or has applied the committed membership that names it a voter.
+    /// A learner is made a voter only once its log caught up, so this one holds all there was then.
+    #[must_use]
+    pub fn leads_or_applied_as_voter(&self) -> bool {
+        let raft = self.raft();
+        let metrics = raft.metrics();
+        let m = metrics.borrow_watched();
+        let committed = &m.committed_membership_config;
+        let voter = committed.membership().voter_ids().any(|v| v == self.node);
+        let since = committed.log_id().as_ref().map_or(0, |l| l.index);
+        m.state == ServerState::Leader || (voter && self.applied() >= since)
+    }
+
     /// Wait until this node has applied at least `index`. `false` on timeout.
     pub async fn wait_applied(&self, index: u64, timeout: Duration) -> bool {
         let mut rx = self.applied_rx.clone();

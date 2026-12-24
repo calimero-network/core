@@ -1299,7 +1299,8 @@ impl Node {
         live.extend(
             groups
                 .iter()
-                .filter(|g| has_copy(g))
+                // A joining node's copy runs its bundle before it serves.
+                .filter(|g| g.applied() > 0)
                 .filter_map(|g| g.read_local(|m, _| m.state.bundle.clone())),
         );
         live

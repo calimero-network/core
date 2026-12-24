@@ -363,7 +363,8 @@ before writing anything. The leader:
 6. records the new replica list (the replicas that stay first, in their
    order), after which reconcile stops the group on nodes that left.
 
-From step 2 until its copy has arrived, a new node is a replica that holds nothing:
+From step 2 until it applies the change that makes it a voter, a new node is still
+getting its copy, as a learner that may hold none or part of it:
 it passes the app's calls and views on to a replica that has the app
 ([Forwards are bounded](/protocol/write-path/#forwards-are-bounded)).
 

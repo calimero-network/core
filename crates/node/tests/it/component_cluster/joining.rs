@@ -293,6 +293,47 @@ async fn a_request_goes_past_a_replica_that_is_down() {
     }
 }
 
+/// A new node that has the app's state, but is no voter while the move waits for another, passes
+/// requests on; made a voter, it answers them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_new_replica_answers_only_once_it_is_a_voter() {
+    let mut m = Moving::start(5, |old, leader| {
+        let spare = (1..=5).filter(|n| !old.contains(n));
+        spare.chain([leader]).collect()
+    })
+    .await;
+    // The move adds its learners in id order: the first catches up, the second stays held.
+    m.new.sort_unstable();
+    let joining = m.new[0];
+    calimero_node::testing::hold_raft(&m.c.urls[joining], m.group, false);
+    set(&m.clients[0], &m.app, "before").await.unwrap();
+    poll::until(EVENTUALLY, "the new node has the app's state", || {
+        let g = m.node(joining).hosted_even_empty(&m.app).unwrap();
+        let leader = m.c.app_leader(&m.app).unwrap();
+        let held = m.node(leader).hosted_even_empty(&m.app).unwrap();
+        g.applied() >= held.applied() && g.read_local(|m, _| m.component_bundle().is_some())
+    })
+    .await;
+    assert!(m.node(joining).hosted(&m.app).is_none());
+    let caller = account(&m.clients[0]).await;
+    let args = json!({ "key": "k" });
+    let view = ViewRequest::new(m.app.clone(), "get".into(), args, caller);
+    let read = m.node(joining).view(&view).await.unwrap();
+    assert_eq!(read.result, json!("before"));
+    let body = serde_json::to_value(&view).unwrap();
+    let leader = m.c.app_leader(&m.app).unwrap();
+    let refused = (m.node(leader))
+        .peer_forward(&m.c.urls[joining], "internal/view", &body)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.downcast::<ApiError>().unwrap().status, 503);
+    calimero_node::testing::hold_raft(&m.c.urls[m.new[1]], m.group, false);
+    poll::until(EVENTUALLY, "the new node answers as a voter", || {
+        m.node(joining).hosted(&m.app).is_some()
+    })
+    .await;
+}
+
 /// A replica with an empty copy that knows the leader passes requests on as one that knows none,
 /// and refuses at once what a peer passed on to it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
