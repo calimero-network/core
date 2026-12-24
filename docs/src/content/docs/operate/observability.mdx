@@ -58,6 +58,9 @@ A few series keep conventional names (`http_requests_total`,
 | `calimero_system_read_rounds_total` | | Counter: read-index rounds this node began on the system group. A client's call or view makes one, wherever it enters and wherever the app's leader is; requests waiting together share one. |
 | `calimero_system_read_checks_total` | | Counter: checks that asked for fresh system state, whether they began a round, shared one or were served from the read-index lease (`--sys-read-lease-ms`). `1 - rounds / checks` is the share of checks no round of their own served. |
 | `calimero_replica_strong_views_total` | | Counter: strong views this replica answered itself after a read index from the app's leader. A follower whose count stays flat while it takes strong views is forwarding them to the leader (it could not catch up within `read_wait`, or the leader runs an earlier release). |
+| `calimero_read_lease_allowed` | | `0` when the operator switched the app groups' [read lease](/protocol/reads/#strong-views-use-a-lease) off (`--app-read-lease off`), `1` with `on` or `auto`. |
+| `calimero_read_lease_on` | | `1` while this node lets the app groups it leads serve strong reads from the lease. At `0` every strong read costs a round to the followers. |
+| `calimero_read_lease_blocked` | `peer`, `reason` | Always `1`, one series per node that keeps this node's `auto` lease off, by node id (this node's own included). Only nodes that can vote in an app group are asked. `other_clock_source`: it answered with a clock source other than `tsc`. `no_answer`: it did not answer (asked every minute). Absent while the lease is on, and when `on` or `off` decides it. |
 | `calimero_live_view_runs_total` | `outcome` | Counter: what happened to watched views due a run ([Live views](/protocol/reads/#live-views)). `rerun`: the view ran. `shared`: another watch of the same view, arguments and caller answered it from the same state. `unchanged`: the answer was the one the client holds, so no frame went out. `deferred`: the node's budget of 2,000 runs a second put it off, and the watch waits a longer interval. |
 | `calimero_raft_misaddressed_total` | `reason` | Counter: Raft messages from peers whose addressee did not check out. `not_addressee`: addressed to another node, refused (`421 NOT_ADDRESSEE`; peers only); a steady rate means a peer reaches this node at an address the cluster has for another one. `no_target`: no addressee, from a peer on an earlier release; accepted this release (with a warning at most once a minute) and refused from the next, so it should fall to zero once every node runs this release. |
 | `calimero_log_undecodable_entries_total` | `log` | Counter: log entries this node could not decode (`system` or `app` log). The group stops on each (its batch fails, nothing after it applies on this node) rather than skip it and diverge. Every new command and field is gated on the [cluster version](/protocol/upgrades/#the-cluster-version), so anything above zero is a node on an older release than the log: alert on it. |
@@ -73,7 +76,7 @@ A few series keep conventional names (`http_requests_total`,
 | `calimero_group_digest_comparisons_total` | `group` | Counter, on an app group's leader: comparisons with a replica that agreed or differed. Zero while `calimero_group_diverged` is absent means no comparison ran, not that the replicas agree. |
 | `calimero_group_applied` | `group` | An app group's applied index here, per hosted group (the label is the group number, not the app's name). |
 | `calimero_build_info` | `release` | Always `1`; `release` is this node's release. |
-| `calimero_group_term` | `group` | The group's Raft term here; `group` is `system` or an app group's number. A change is an election. |
+| `calimero_group_term` | `group` | The group's Raft term here; `group` is `system` or an app group's number. A change is an election; [Elections](#elections) counts them. |
 | `calimero_group_leader` | `group` | `1` when this node leads the group. |
 | `calimero_group_apply_lag` | `group` | Entries in this node's log of the group that it has not applied yet. |
 | `calimero_group_follower_lag` | `group`, `peer` | On the group's leader: how many entries the follower `peer` (a node id) is behind. |
@@ -153,6 +156,23 @@ rate(calimero_sealed_request_duration_seconds_sum{endpoint="exchange"}[5m]) / ra
 # node CPU per request, in ms
 1000 * rate(process_cpu_seconds_total[5m]) / sum(rate(http_requests_total[5m]))
 ```
+
+### Elections
+
+A group's leader changes only with its term, so `calimero_group_term` counts the elections: each one,
+a leader handing the group on included, raises the term by at least 1 on every replica that hears of
+it. The term is on disk, so a restart does not reset it. An election that elects nobody raises it too.
+
+```text
+# Terms each group went through in the last hour
+max by (group) (max_over_time(calimero_group_term[1h]) - min_over_time(calimero_group_term[1h]))
+# The ten groups that elect most
+topk(10, max by (group) (max_over_time(calimero_group_term[1h]) - min_over_time(calimero_group_term[1h])))
+```
+
+The difference of the extremes also counts the terms passed between two scrapes, which `changes()`
+does not. A group that starts on a node reports term 0 until it reads its own or hears from the
+group, so a scrape in that moment counts its whole term once.
 
 ## Usage metering
 
@@ -365,6 +385,7 @@ prints the text, or mdma's `OpsClient` (`mdma_common.cloud_v2`).
 | `calimero_cluster_nodes` vs `voters + learners` | equal once registered nodes joined | a registered node that never joined |
 | `calimero_build_conflicts_total` rate | near zero | a steady rise: leaders keep losing their builds to leader changes or to concurrent writes |
 | `calimero_event_streams` | well under 4096 | near the limit: new streams answer `429` |
+| `calimero_read_lease_on < calimero_read_lease_allowed` | never for more than 5 minutes | leases are allowed but off, so every strong read costs a round to the followers: `calimero_read_lease_blocked` names the nodes. `other_clock_source`: move that node to a host that gives it `tsc`, or reboot it if its kernel gave `tsc` up. `no_answer`: bring the node back, or remove it if it is gone. If the clocks are to stay as they are, `--app-read-lease off` on every node ends the alert |
 | `calimero_live_view_runs_total{outcome="deferred"}` rate | zero | a steady rate: watched views re-run faster than the node's budget, so their answers arrive later than their interval; look for an app whose views read whole tables or the clock |
 | `calimero_build_info{release}` | the release you deployed, on every node | a node on a release you did not expect |
 | `calimero_log_undecodable_entries_total` | `0` | anything above zero: a node met an entry its release cannot decode and stopped that group; run it on the cluster's release |
@@ -410,6 +431,8 @@ App ids and group numbers do appear. Lines worth knowing:
 | info | `hosting app group` / `stopped hosting app group` | A replica of an app was placed on, or moved off, this node. |
 | info | `a registered node joined the system group` | `ops add-node` took effect. |
 | warn | `a registered node could not join yet` | The leader could not add it; it retries. |
+| warn | `app groups' read lease is off` | `auto` turned the lease off: `blocked_by` holds each node id with its reason, as `calimero_read_lease_blocked` does. Once per change, and at start. |
+| info | `app groups' read lease is on` | `auto` turned it on: `was_blocked_by` holds the ids of the nodes that kept it off. |
 | info | `fetched and verified a release` | A registry release was downloaded and checked. |
 | warn | `could not start app group` | A replica could not open an app; see the error. |
 | warn | `outbound request refused` | An app's outbound request was refused: `refusal` is `NotApproved`, `AwaitingApproval` or `Invalid`, with its `host`; the app gets the reason. |

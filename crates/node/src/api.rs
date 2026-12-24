@@ -38,7 +38,7 @@ use tracing::{info, warn};
 use crate::app::{AppMachine, Status};
 use crate::attest::{kms_report_data, report_data, AttestationDoc};
 use crate::error::ApiError;
-use crate::node::{CallRequest, Issuer, JobAttestError, Node, ViewRequest};
+use crate::node::{CallRequest, EventPlace, Issuer, JobAttestError, Node, ViewRequest};
 use crate::packages::Via;
 use crate::report::{self, Reader, MAX_REPORT_PAGE};
 use crate::system::{
@@ -46,7 +46,7 @@ use crate::system::{
     Deployments, PackageRef, RefreshGrant, SignUp, SignUpInvite, SystemCmd, SystemState, OPERATOR,
 };
 use crate::types::{
-    now_secs, Access, Account, ApiKeyRecord, AppId, Caller, Invite, NodeRole, OrgRole,
+    now_secs, Access, Account, ApiKeyRecord, AppId, Caller, EventRecord, Invite, NodeRole, OrgRole,
     RefreshRecord, TeamJoin,
 };
 
@@ -2480,57 +2480,50 @@ pub(crate) async fn session_live(node: &Node, p: &Principal) -> bool {
         && !node.sys(revoked)
 }
 
-/// How many events that reached this replica together one freshness round
-/// ([`Node::sys_caught_up`]) in `local_events` covers.
-pub const MAX_EVENT_BATCH: usize = 256;
+/// How many events, or presence updates that arrived together, one freshness round
+/// ([`Node::sys_caught_up`]) covers.
+pub const MAX_EVENT_BATCH: u32 = 256;
 
-/// The app's events from `from`, then live. A component's event carries its
-/// audience and goes to `subscriber` (`None`: anonymous) only if the system
-/// state says it still reaches the app and is in the audience, so a member removed
+/// The app's events from `from`, then live, all read from the event ring: a stream keeps its
+/// place in it and reads on when the ring grows, by an entry or a snapshot.
+/// A component's event carries its audience and goes to `subscriber` (`None`: anonymous) only
+/// if the system state says it still reaches the app and is in the audience, so a member removed
 /// from the org or the team stops receiving at once. That state is fresh for each
 /// event: a read-index round begun after the event reached this replica, applied
 /// here ([`Node::sys_caught_up`]), so it holds every system write committed before
 /// the event's entry was, a removal committed on other nodes included, though this
 /// replica's system log lags its app log (the two are different logs). One round
-/// covers the backlog, and one each batch of live events that arrived together (at
-/// most [`MAX_EVENT_BATCH`]). When this replica cannot catch up in
+/// covers what the stream reads at once (at most [`MAX_EVENT_BATCH`] and
+/// `app::MAX_EVENTS_READ_BYTES`). When this replica cannot catch up in
 /// `Config::read_wait`, the stream ends: the subscriber resumes from the last id it
 /// got, judged afresh. With `principal` (a stream opened here, not one a peer asks for:
 /// that peer judges its own), the same state judges the credential that opened it
 /// ([`still_admitted`]), so a revoked API key or an ended session ends it. An event of an
-/// app on wasmer has no audience and goes out as before. A subscriber whose `from` is older
-/// than the event ring gets an `events-reset` frame first. Regressions:
+/// app on wasmer has no audience and goes out as before. When the ring no longer holds an
+/// event the stream has yet to send, an `events-reset` frame says so ahead of what follows.
+/// Regressions: `an_open_stream_gets_the_events_a_snapshot_brought`,
 /// `an_event_after_a_removal_never_reaches_the_removed_member_on_a_lagging_replica`,
 /// `a_revoked_key_or_session_stops_its_event_and_presence_streams`.
-fn local_events(
+async fn local_events(
     node: &Arc<Node>,
     app_id: &str,
     from: u64,
     subscriber: Option<String>,
     principal: Option<Principal>,
     peer_judged: bool,
-) -> Option<impl Stream<Item = Result<Event, Infallible>>> {
-    let g = node.hosted(app_id)?;
-    let (backlog, dropped, rx) = g.read_local(|m, _| {
-        let rx = m.events_tx.subscribe();
-        (m.events_from(from), m.events_dropped_since(from), rx)
-    });
-    let last = backlog.last().map(|e| (e.index, e.seq));
-    let live = tokio_stream::wrappers::BroadcastStream::new(rx)
-        .filter_map(|r| async move { r.ok() })
-        .filter(move |e| {
-            let fresh = last.is_none_or(|l| (e.index, e.seq) > l);
-            async move { fresh }
-        });
-    let batches = futures_util::stream::once(std::future::ready(backlog))
-        .chain(live.ready_chunks(MAX_EVENT_BATCH));
+) -> Result<Option<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
+    let Some(g) = node.hosted(app_id) else {
+        return Ok(None);
+    };
+    let place = node.event_place(&g, app_id, from).await?;
+    let batches = unsent_events(node, app_id, &g, place);
     let (node, app) = (Arc::clone(node), app_id.to_owned());
-    let judged = batches.then(move |batch| {
+    let judged = batches.then(move |(missing, batch)| {
         let (node, app, subscriber) = (Arc::clone(&node), app.clone(), subscriber.clone());
         let principal = principal.clone();
         async move {
             if principal.is_none() && batch.iter().all(|e| e.audience.is_none()) {
-                return Some(batch);
+                return Some((missing, batch));
             }
             // Every event of the batch is here already: a round begun now names an
             // index at or past every system write committed before any of them.
@@ -2552,7 +2545,8 @@ fn local_events(
                 {
                     return None;
                 }
-                Some(
+                Some((
+                    missing,
                     batch
                         .into_iter()
                         .filter(|e| match &e.audience {
@@ -2568,22 +2562,67 @@ fn local_events(
                             }),
                         })
                         .collect::<Vec<_>>(),
-                )
+                ))
             })
         }
     });
     let stream = judged
         .take_while(|batch| std::future::ready(batch.is_some()))
-        .flat_map(|batch| futures_util::stream::iter(batch.unwrap_or_default()));
-    let stream = stream.map(|e| {
-        Ok(Event::default()
-            .id(format!("{}:{}", e.index, e.seq))
-            .event(e.kind.clone())
-            .data(serde_json::to_string(&e.data).unwrap_or_default()))
-    });
-    // No id: an app's own event always has one, whatever its name.
-    let reset = dropped.then(|| Ok(Event::default().event("events-reset").data("{}")));
-    Some(futures_util::stream::iter(reset).chain(stream))
+        .flat_map(|batch| {
+            let (missing, events) = batch.unwrap_or_default();
+            // No id: an app's own event always has one, whatever its name.
+            let reset = missing.then(|| Event::default().event("events-reset").data("{}"));
+            let events = events.into_iter().map(|e| {
+                Event::default()
+                    .id(format!("{}:{}", e.index, e.seq))
+                    .event(e.kind)
+                    .data(serde_json::to_string(&e.data).unwrap_or_default())
+            });
+            futures_util::stream::iter(reset.into_iter().chain(events).map(Ok))
+        });
+    Ok(Some(stream))
+}
+
+/// The events of `app_id` after `place` as this replica's ring comes to hold them, each batch
+/// with whether some before it are gone. Ends when the app leaves `group` here.
+fn unsent_events(
+    node: &Arc<Node>,
+    app_id: &str,
+    group: &calimero_log::Group<AppMachine>,
+    place: EventPlace,
+) -> impl Stream<Item = (bool, Vec<EventRecord>)> {
+    let (node, app, group) = (Arc::clone(node), app_id.to_owned(), group.id());
+    let EventPlace {
+        from,
+        next,
+        ring,
+        other_log,
+    } = place;
+    futures_util::stream::unfold(
+        (ring, next, other_log),
+        move |(mut ring, mut next, reset)| {
+            let (node, app) = (Arc::clone(&node), app.clone());
+            async move {
+                if reset {
+                    return Some(((true, Vec::new()), (ring, next, false)));
+                }
+                loop {
+                    if next >= *ring.borrow_and_update() {
+                        ring.changed().await.ok()?;
+                        continue;
+                    }
+                    let unsent = {
+                        let g = node.hosted(&app).filter(|g| g.id() == group)?;
+                        g.read_local(|m, _| m.events_since(from, next, MAX_EVENT_BATCH))
+                    };
+                    next = unsent.next;
+                    if unsent.missing || !unsent.events.is_empty() {
+                        return Some(((unsent.missing, unsent.events), (ring, next, false)));
+                    }
+                }
+            }
+        },
+    )
 }
 
 /// How a refusal names the release an app would run: `{package}@{version}`,
@@ -2904,6 +2943,27 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
         "System group learners.",
         system.learners.len() as u64,
     );
+    let (allowed, on, blockers) = node.read_lease_state();
+    gauge(
+        "calimero_read_lease_allowed",
+        "0 when the operator switched the app groups' read lease off (--app-read-lease off), 1 otherwise.",
+        u64::from(allowed),
+    );
+    gauge(
+        "calimero_read_lease_on",
+        "1 while this node lets the app groups it leads serve strong reads from a lease, without a round to the followers.",
+        u64::from(on),
+    );
+    let _r = writeln!(
+        out,
+        "# HELP calimero_read_lease_blocked Always 1: a node that can vote in an app group and keeps this node's automatic read lease off, by why (other_clock_source: it answered with a clock source other than tsc; no_answer: it did not answer).\n# TYPE calimero_read_lease_blocked gauge"
+    );
+    for (peer, reason) in &blockers {
+        let _r = writeln!(
+            out,
+            "calimero_read_lease_blocked{{peer=\"{peer}\",reason=\"{reason}\"}} 1"
+        );
+    }
     let _r = writeln!(
         out,
         "# HELP calimero_build_conflicts_total Entries this node appended that applied as conflicts and ran again.\n# TYPE calimero_build_conflicts_total counter\ncalimero_build_conflicts_total {}",

@@ -748,6 +748,31 @@ async fn new_node_catches_up_and_becomes_voter() {
     c.dirs.push(dir);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_voter_change_under_way_names_the_old_and_the_new_voters() {
+    let mut c = cluster(3).await;
+    let _index = put(&c, "a", "1").await;
+    let old: BTreeSet<NodeId> = [1, 2, 3].into();
+    let lid = leader(&c).await;
+    assert_eq!(c.groups[&lid].voter_sets(), std::slice::from_ref(&old));
+    for id in 4..=6 {
+        let dir = tempfile::tempdir().unwrap();
+        let (_e, _g) = start_node(&c.net, id, &dir).await;
+        c.dirs.push(dir);
+        c.groups[&lid]
+            .add_learner(id, format!("node-{id}"), calimero_log::testing::soon())
+            .await
+            .unwrap();
+    }
+    // Two of the new voters are gone: the change cannot commit and stays under way.
+    c.net.down.lock().unwrap().extend([5, 6]);
+    let new: BTreeSet<NodeId> = [4, 5, 6].into();
+    let within = tokio::time::Instant::now() + Duration::from_secs(1);
+    let change = c.groups[&lid].change_voters(new.clone(), within).await;
+    assert!(change.is_err());
+    assert_eq!(c.groups[&lid].voter_sets(), [old, new]);
+}
+
 /// A learner removed from a group is sent no more entries, and a voter cannot be removed as one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_removed_learner_gets_no_more_entries() {
@@ -1450,7 +1475,8 @@ async fn a_backup_seeds_another_group_that_replicas_then_join() {
         .await
         .unwrap();
     wait_for("the seed to lead", || seed.status().is_leader).await;
-    let rows = seed.replace_state(1, &snapshot_id, &backup).unwrap();
+    let whole = |_key: &[u8], value| Ok(Some(value));
+    let rows = (seed.replace_state(1, &snapshot_id, &backup, whole)).unwrap();
     assert!(rows >= 30, "{rows} rows");
     assert_eq!(seed.read_local(|m, _| m.get("k0")).as_deref(), Some("0"));
     let marker = seed
@@ -1483,7 +1509,7 @@ async fn a_backup_seeds_another_group_that_replicas_then_join() {
     .await
     .unwrap();
     // A replace now would leave the others on the state before.
-    assert!(seed.replace_state(1, &snapshot_id, &backup).is_err());
+    assert!(seed.replace_state(1, &snapshot_id, &backup, whole).is_err());
     let after = seed
         .propose(
             |_m, _applied| Proposal::Append(b"after=1".to_vec()),

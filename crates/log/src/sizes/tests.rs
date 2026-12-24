@@ -234,7 +234,10 @@ async fn an_installed_or_restored_state_is_counted_as_written() {
     assert_state_counted(&db);
 
     let (state, shared) = (follower.state(), follower.shared());
-    let _rows = replace_state(&state, &shared, GROUP, &file.id, &file.path).unwrap();
+    let _rows = replace_state(&state, &shared, GROUP, &file.id, &file.path, |_k, v| {
+        Ok(Some(v))
+    })
+    .unwrap();
     assert_eq!(assert_state_counted(&db), installed);
     apply(&mut follower, 6, &["e=five"]).await;
     assert_state_counted(&db);

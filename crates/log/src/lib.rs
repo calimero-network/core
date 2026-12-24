@@ -53,7 +53,8 @@ pub use machine::{
 pub use machine::{hidden_state_row, write_snapshot_file};
 use network::Batcher;
 pub use network::{
-    BoxFuture, RpcRequest, RpcResponse, Transport, HEARTBEAT_BATCH_WINDOW, MAX_HEARTBEATS_PER_BATCH,
+    BoxFuture, RpcRequest, RpcResponse, Transport, HEARTBEAT_BATCH_WINDOW, MAX_APPEND_TIME,
+    MAX_HEARTBEATS_PER_BATCH, MAX_OPEN_APPEND_BYTES, MAX_OPEN_SMALL_APPEND_BYTES,
 };
 pub use openraft::async_runtime::WatchReceiver;
 use store::{Db, LogStore};
@@ -258,11 +259,13 @@ async fn by<T>(
         })
 }
 
-/// The largest command a log entry carries. openraft gives each append RPC one
-/// heartbeat interval to finish, so a bigger entry could never reach a follower
-/// and would stall replication of everything behind it. Large content (bundles)
-/// goes to the blob store and the entry carries its hash.
+/// The largest command a log entry carries. Every replica stores and applies each entry whole,
+/// so large content (bundles) goes to the blob store and the entry carries its hash.
 pub const MAX_ENTRY_BYTES: usize = 1024 * 1024;
+
+/// The most log bytes one append carries, unless its first entry alone is larger: under 6 MiB
+/// as the base64 of a peer request.
+pub const MAX_APPEND_BYTES: usize = 4 * 1024 * 1024;
 
 /// The size of one snapshot chunk on the wire.
 pub const SNAPSHOT_CHUNK_BYTES: u64 = 1024 * 1024;
@@ -1682,6 +1685,13 @@ impl<M: Machine> Group<M> {
         }
     }
 
+    /// The voters, as the sets that each need a majority: two while a voter change is under way.
+    #[must_use]
+    pub fn voter_sets(&self) -> Vec<BTreeSet<NodeId>> {
+        let m = self.raft().metrics().borrow_watched().clone();
+        m.membership_config.membership().get_joint_config().clone()
+    }
+
     /// Add `id` as a learner and wait until it has caught up (its log within openraft's
     /// `replication_lag_threshold` of this leader's), until `deadline` ([`Deadline`]). Past it,
     /// [`WriteError::TimedOut`]: the learner may be added, and the leader replicates to it
@@ -1851,15 +1861,17 @@ impl<M: Machine> Group<M> {
     /// before: the caller then appends an entry, builds a snapshot
     /// ([`Self::snapshot_through`]) and purges the log up to it
     /// ([`Self::purge_log_through`]), so a replica added afterwards can only
-    /// catch up from that snapshot. Answers how many rows it wrote.
+    /// catch up from that snapshot. `keep` answers what to write of each row,
+    /// given its key and value: `None` leaves it out. Answers how many rows it wrote.
     pub fn replace_state(
         &self,
         from: GroupId,
         snapshot_id: &str,
         path: &Path,
+        keep: impl FnMut(&[u8], Vec<u8>) -> eyre::Result<Option<Vec<u8>>>,
     ) -> eyre::Result<u64> {
         self.sole_leader()?;
-        machine::replace_state(&self.state, &self.shared, from, snapshot_id, path)
+        machine::replace_state(&self.state, &self.shared, from, snapshot_id, path, keep)
     }
 
     /// [`Self::replace_state`] from portable rows (a recovery backup's,
@@ -2704,6 +2716,7 @@ impl Engine {
     pub async fn shutdown(&self) {
         // No quiet notice or `Alive` for groups this engine no longer runs.
         self.quiet.set_enabled(false);
+        self.batcher.close();
         #[cfg(feature = "testing")]
         self.db
             .stopping
@@ -2892,26 +2905,28 @@ async fn heartbeat_ticker(
         let Some(groups) = groups.upgrade() else {
             return;
         };
-        // Open the burst so the batcher coalesces the heartbeats these ticks trigger
-        // (`network::HeartbeatPacing`); a read-index confirm is sent at once.
-        pacing.begin_burst(every);
         let targets: HashMap<GroupId, Arc<dyn RpcTarget>> = groups
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         drop(groups);
         let quieting = quiet.enabled();
-        for (id, t) in &targets {
-            // Only a leader sends heartbeats (a follower's core ignores the trigger), and a
-            // quiet group none ([`quiet`]).
-            let skip = if quieting {
-                quiet.on_tick(*id, t.as_ref(), &transport) == quiet::Decision::Skip
-            } else {
-                !t.leads()
-            };
-            if skip {
-                continue;
-            }
+        // Only a leader sends heartbeats (a follower's core ignores the trigger), and a
+        // quiet group none ([`quiet`]).
+        let ticked: HashMap<_, _> = targets
+            .iter()
+            .filter(|(id, t)| {
+                if quieting {
+                    quiet.on_tick(**id, t.as_ref(), &transport) != quiet::Decision::Skip
+                } else {
+                    t.leads()
+                }
+            })
+            .collect();
+        // The batcher coalesces the heartbeats these ticks trigger (`network::HeartbeatPacing`);
+        // any other empty append is sent at once.
+        pacing.begin_burst(every, ticked.keys().map(|id| **id).collect());
+        for t in ticked.values() {
             t.tick().await;
         }
         quiet.after_tick(&transport, election_timeout, &targets);
@@ -2968,6 +2983,95 @@ async fn snapshot_supervisor(
         for t in targets {
             t.snapshot_if_due(every, scale).await;
         }
+    }
+}
+
+#[cfg(test)]
+mod heartbeat_ticks {
+    use super::*;
+
+    /// A group this node leads: which burst it is in as each tick is decided, and as it is sent.
+    struct Led {
+        pacing: Arc<network::HeartbeatPacing>,
+        bursts: std::sync::Mutex<Vec<Option<u64>>>,
+    }
+
+    impl Led {
+        const ID: GroupId = 7;
+
+        fn note(&self) {
+            let burst = self.pacing.burst(Self::ID);
+            self.bursts.lock().unwrap().push(burst);
+        }
+    }
+
+    impl RpcTarget for Led {
+        fn leads(&self) -> bool {
+            self.note();
+            true
+        }
+        fn tick(&self) -> BoxFuture<()> {
+            self.note();
+            Box::pin(async {})
+        }
+        fn handle(&self, _: RpcRequest) -> BoxFuture<RpcResponse> {
+            unreachable!()
+        }
+        fn shutdown(&self) -> BoxFuture<()> {
+            unreachable!()
+        }
+        fn drop_data(&self) -> eyre::Result<()> {
+            unreachable!()
+        }
+        fn snapshot_if_due(&self, _: u64, _: u64) -> BoxFuture<()> {
+            unreachable!()
+        }
+        fn quiet_view(&self, _: bool) -> quiet::View {
+            unreachable!()
+        }
+        fn set_elect(&self, _: bool) {
+            unreachable!()
+        }
+    }
+
+    struct NoPeers;
+
+    impl Transport for NoPeers {
+        fn send(
+            &self,
+            _: NodeId,
+            _: String,
+            _: GroupId,
+            _: RpcRequest,
+        ) -> BoxFuture<Result<RpcResponse, String>> {
+            Box::pin(async { Err("no peers".to_owned()) })
+        }
+    }
+
+    /// A tick's burst opens once its groups are known: a confirm sent while the ticker decides
+    /// is not in it, so it is not taken for the tick's heartbeat.
+    #[tokio::test(start_paused = true)]
+    async fn a_ticks_burst_opens_once_its_groups_are_decided() {
+        let pacing = Arc::new(network::HeartbeatPacing::new());
+        let led = Arc::new(Led {
+            pacing: Arc::clone(&pacing),
+            bursts: std::sync::Mutex::default(),
+        });
+        let target: Arc<dyn RpcTarget> = Arc::clone(&led) as _;
+        let groups = Arc::new(RwLock::new(HashMap::from([(Led::ID, target)])));
+        let every = Duration::from_secs(60);
+        let ticker = heartbeat_ticker(
+            Arc::downgrade(&groups),
+            pacing,
+            Arc::new(quiet::Quiet::new(1)),
+            Arc::new(NoPeers),
+            every,
+            every,
+        );
+        let _still_ticking = tokio::time::timeout(every * 3 / 2, ticker).await;
+        // Decided, sent, decided, sent.
+        let bursts = led.bursts.lock().unwrap().clone();
+        assert_eq!(bursts, [None, Some(1), Some(1), Some(2)]);
     }
 }
 

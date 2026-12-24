@@ -6,8 +6,8 @@
  * or changing the app ids, aborts it (mero-js ends an aborted stream within a
  * few hundred milliseconds, mero-js#312). A stream that ends or fails by itself
  * reopens with backoff, from the last event seen: the node numbers events
- * `index:seq`, and anything at or before the last one delivered is skipped, so
- * a reconnect neither drops nor repeats what this page already saw.
+ * `index:seq` and sends the last one's entry again, whose events up to it are
+ * skipped, so a reconnect neither drops nor repeats what this page already saw.
  */
 
 import { useEffect, useRef } from 'react';
@@ -62,8 +62,9 @@ function position(id: string): [number, number] | null {
   return Number.isFinite(index) && Number.isFinite(seq) ? [index, seq] : null;
 }
 
-function after(a: [number, number], b: [number, number]): boolean {
-  return a[0] > b[0] || (a[0] === b[0] && a[1] > b[1]);
+/** Only the last event's own entry is sent again: a lower index is a restored app's new log. */
+function repeats(at: [number, number], last: [number, number]): boolean {
+  return at[0] === last[0] && at[1] <= last[1];
 }
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
@@ -101,6 +102,8 @@ export async function followEvents(f: Follow): Promise<void> {
     try {
       const stream = f.client.events(f.appId, from, f.signal);
       let opened = false;
+      // What the node sends again comes first: after any other frame, the same id is a new event.
+      let seen = last;
       for await (const frame of stream) {
         if (!opened) {
           opened = true;
@@ -109,7 +112,8 @@ export async function followEvents(f: Follow): Promise<void> {
         }
         if (f.signal.aborted) return;
         const at = position(frame.id);
-        if (at && last && !after(at, last)) continue;
+        if (at && seen && repeats(at, seen)) continue;
+        seen = null;
         if (at) last = at;
         f.deliver({
           appId: f.appId,
