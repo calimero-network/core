@@ -120,7 +120,7 @@ and grow:
    each other, and the link from the node being removed to one of them cannot be restored, restart
    the node being removed, so that the others can elect. Then send the request to the new leader.
    While the node is still in a group, the leader's `calimero_removed_node_still_member`
-   names it, and its log says what the removal waits for.
+   names it, and its log usually says what the removal waits for.
 
 4. Stop the process and retire its data disk. Only a signed `ops add-node`
    brings it back.
