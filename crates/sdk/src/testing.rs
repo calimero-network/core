@@ -6,6 +6,7 @@
 //! [`TestApp::seed`], so runs repeat), shows views the last logged entry's timestamp,
 //! and resolves event audiences against the org when events are read.
 
+mod compute;
 mod directory;
 mod linked;
 #[cfg(feature = "releases")]
@@ -38,6 +39,7 @@ pub use calimero_app_host::{HttpRequest, HttpResponse, TrapKind};
 use crate::blob::BlobRef;
 use crate::files::StreamPart;
 
+pub use compute::{ComputeEnd, StartedCompute};
 pub use directory::{Org, ORG_ID, OWNER};
 pub use linked::skip_unlinked_release;
 #[cfg(feature = "releases")]
@@ -181,6 +183,8 @@ pub struct TestApp {
     in_action: bool,
     files: MemoryFiles,
     stream: Vec<StreamPart>,
+    /// The compute runs applied calls started and no outcome has ended yet.
+    runs: compute::HarnessRuns,
 }
 
 /// What `mock_app` answers another app's synchronous xcalls with: the JSON result, or
@@ -470,6 +474,7 @@ impl TestApp {
             in_action: false,
             files: bytes_closed(),
             stream: Vec::new(),
+            runs: compute::HarnessRuns::default(),
         };
         let owner = HostCaller::Account(OWNER.to_owned());
         let res = app.run(InvocationKind::Init, owner, "init", Vec::new(), None);
@@ -881,6 +886,7 @@ impl TestApp {
             in_action: false,
             files: bytes_closed(),
             stream: Vec::new(),
+            runs: compute::HarnessRuns::default(),
         }
     }
 
@@ -1052,7 +1058,8 @@ impl TestApp {
         .with_mac_key(MAC_KEY)
         .with_xcall_host(Arc::new(HarnessApps::new(self.apps.clone(), forward.clone())))
         .with_http(Arc::new(HarnessHttp(self.http.clone())))
-        .with_files(Arc::new(self.files.clone()));
+        .with_files(Arc::new(self.files.clone()))
+        .with_compute(self.prepared.abi.clone(), self.runs.provider());
         let budget = if is_view {
             Budget::view()
         } else {
@@ -1136,6 +1143,7 @@ impl TestApp {
                 }
                 if !is_view {
                     self.outbox.extend(sent);
+                    self.runs.record(&out.compute_starts, &out.compute_cancels);
                     self.files.apply(&out.new_files);
                     self.files.consume(&out.joined);
                     for w in out.diff {
