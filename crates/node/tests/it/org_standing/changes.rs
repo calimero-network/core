@@ -31,20 +31,31 @@ fn status_of(e: Error) -> u16 {
 
 impl Placed {
     /// A change of the organization that concerns nobody here: a node held before it is behind.
-    async fn unrelated_change(&self, name: &str) {
+    pub(super) async fn unrelated_change(&self, name: &str) {
         let invite = calimero_client::types::TeamJoin::Invite;
         let made = self.alice.orgs().team_create(&self.org, name, invite, None);
         let _made = made.await.unwrap();
     }
 
     /// Alice through node `i`.
-    async fn alice_at(&self, i: usize) -> Client {
+    pub(super) async fn alice_at(&self, i: usize) -> Client {
         let at = self.c.client(i);
         at.use_session(self.alice.session().await.unwrap()).await;
         at
     }
 
-    async fn app_of(&self, version: &str, org: &str) -> String {
+    /// `versions` published in the app's organization, and 0.2.0, which a run of `runs_in` moves
+    /// its apps to, in that one.
+    async fn publish_for_run(&self, runs_in: &str, versions: &[&str]) {
+        let theirs = (runs_in != self.org).then_some(("0.2.0", runs_in));
+        let own = versions.iter().map(|v| (*v, self.org.as_str()));
+        for (version, org) in own.chain(theirs) {
+            let up = self.alice.packages().upload(release(version), Some(org));
+            let _package = up.await.unwrap();
+        }
+    }
+
+    pub(super) async fn app_of(&self, version: &str, org: &str) -> String {
         let app = json!({
             "name": "a", "package": "com.test.kv", "version": version, "org": org,
         });
@@ -76,12 +87,15 @@ async fn a_run_takes_an_app_as_it_is_when_its_turn_comes() {
     let publisher = shared_org(&p.alice, &mut p.a, &p.bob).await;
     let (carol, _pk, carol_id) = carol(&p, p.entry).await;
     let elsewhere = shared_org(&p.alice, &mut p.a, &carol).await;
-    for version in ["0.1.0", "0.2.0", "0.3.0"] {
-        for org in [&publisher, &p.org] {
-            let up = p.alice.packages();
-            let up = up.upload(same_code_release(version), Some(org));
-            let _package = up.await.unwrap();
-        }
+    for (version, org) in [
+        ("0.1.0", &p.org),
+        ("0.2.0", &p.org),
+        ("0.3.0", &p.org),
+        ("0.3.0", &publisher),
+    ] {
+        let up = p.alice.packages();
+        let up = up.upload(same_code_release(version), Some(org));
+        let _package = up.await.unwrap();
     }
     let undone = p.app_of("0.1.0", &p.org).await;
     let given_away = p.app_of("0.1.0", &p.org).await;
@@ -715,12 +729,7 @@ async fn a_units_run_moves_no_later_app_first() {
 async fn a_run_moves_an_app_once_though_the_answer_was_lost() {
     let mut p = Placed::start(0, "fixture-kv", Reach::Org, "member").await;
     let publisher = shared_org(&p.alice, &mut p.a, &p.bob).await;
-    for version in ["0.1.0", "0.2.0"] {
-        for org in [&publisher, &p.org] {
-            let up = p.alice.packages().upload(release(version), Some(org));
-            let _package = up.await.unwrap();
-        }
-    }
+    p.publish_for_run(&publisher, &["0.1.0", "0.2.0"]).await;
     let app = p.app_of("0.1.0", &p.org).await;
     let old = p.runs_code(&app);
     bind_publisher(&p.alice, &mut p.a, &publisher).await;
@@ -747,12 +756,7 @@ async fn run_behind(
     limit: Duration,
 ) -> (Vec<String>, String, String, Held) {
     let publisher = shared_org(&p.alice, &mut p.a, &p.bob).await;
-    for version in ["0.1.0", "0.2.0"] {
-        for org in [&publisher, &p.org] {
-            let up = p.alice.packages().upload(release(version), Some(org));
-            let _package = up.await.unwrap();
-        }
-    }
+    p.publish_for_run(&publisher, &["0.1.0", "0.2.0"]).await;
     let mut apps = Vec::new();
     for _ in 0..count {
         apps.push(p.app_of("0.1.0", &p.org).await);
@@ -786,15 +790,14 @@ async fn a_pass_asks_a_silent_organization_once() {
 /// A run's time to go back to its apps begins after its first pass, however long that took.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_slow_first_pass_takes_nothing_from_the_retries() {
-    let mut p = Placed::start(0, "fixture-kv", Reach::Org, "member").await;
-    // Shorter than the first pass, which waits two seconds for the organization.
+    let shorter = |cfg: &mut calimero_node::Config| cfg.read_wait = Duration::from_millis(1_500);
+    let mut p = Placed::start_with(shorter, 0, "fixture-kv", Reach::Org, "member").await;
+    // Shorter than the first pass, which waits for the organization, and longer than the pause
+    // after it.
     let (apps, publisher, run, held) = run_behind(&mut p, 1, Duration::from_secs(1)).await;
-    // Two waits of two seconds, and the pauses after them.
-    until(
-        EVENTUALLY * 2,
-        "a second pass left the app for a third",
-        || p.node(p.behind).run_passes() > 1,
-    )
+    until(EVENTUALLY, "a second pass left the app for a third", || {
+        p.node(p.behind).run_passes() > 1
+    })
     .await;
     drop(held);
     let run = run_when(&p, &publisher, &run, "the run finished", |r| r.finished).await;
@@ -819,12 +822,12 @@ async fn a_persons_change_between_passes_stays(does: Meanwhile, publisher: bool,
         true => shared_org(&p.alice, &mut p.a, &p.bob).await,
         false => p.org.clone(),
     };
-    for version in ["0.1.0", "0.1.1", "0.2.0", "0.3.0"] {
-        for org in std::collections::BTreeSet::from([&runs_in, &p.org]) {
-            let up = p.alice.packages().upload(release(version), Some(org));
-            let _package = up.await.unwrap();
-        }
-    }
+    let versions: &[&str] = match does {
+        Meanwhile::Undo => &["0.1.0", "0.2.0"],
+        Meanwhile::Upgrade => &["0.1.0", "0.2.0", "0.3.0"],
+        Meanwhile::UndoThenOlder => &["0.1.0", "0.1.1", "0.2.0"],
+    };
+    p.publish_for_run(&runs_in, versions).await;
     let app = p.app_of("0.1.0", &p.org).await;
     let old = p.runs_code(&app);
     let at = p.alice_at(p.behind).await;
@@ -926,12 +929,7 @@ async fn a_runs_upgrade_sent_again_is_done(version: &str, publisher: bool) {
         true => shared_org(&p.alice, &mut p.a, &p.bob).await,
         false => p.org.clone(),
     };
-    for version in ["0.1.0", "0.2.0"] {
-        for org in std::collections::BTreeSet::from([&runs_in, &p.org]) {
-            let up = p.alice.packages().upload(release(version), Some(org));
-            let _package = up.await.unwrap();
-        }
-    }
+    p.publish_for_run(&runs_in, &["0.1.0", "0.2.0"]).await;
     let app = p.app_of("0.1.0", &p.org).await;
     let at = p.alice_at(p.behind).await;
     node.send_next_upgrade_twice();
@@ -997,12 +995,7 @@ async fn sync_as_before(leader: &Node, org: &str, publisher: &str, before: &Org)
 async fn a_sync_worked_out_before_a_move_keeps_it() {
     let mut p = Placed::start(0, "fixture-kv", Reach::Org, "member").await;
     let publisher = shared_org(&p.alice, &mut p.a, &p.bob).await;
-    for version in ["0.1.0", "0.2.0"] {
-        for org in [&publisher, &p.org] {
-            let up = p.alice.packages().upload(release(version), Some(org));
-            let _package = up.await.unwrap();
-        }
-    }
+    p.publish_for_run(&publisher, &["0.1.0", "0.2.0"]).await;
     let app = p.app_of("0.1.0", &p.org).await;
     bind_publisher(&p.alice, &mut p.a, &publisher).await;
     let at = p.alice_at(p.behind).await;
@@ -1161,12 +1154,7 @@ async fn an_app_on_the_move_holds_up_no_other_of_its_organization() {
     let mut p = Placed::start(0, "fixture-kv", Reach::Org, "member").await;
     let publisher = shared_org(&p.alice, &mut p.a, &p.bob).await;
     let target = shared_org(&p.alice, &mut p.a, &p.bob).await;
-    for version in ["0.1.0", "0.2.0"] {
-        for org in [&publisher, &p.org] {
-            let up = p.alice.packages().upload(release(version), Some(org));
-            let _package = up.await.unwrap();
-        }
-    }
+    p.publish_for_run(&publisher, &["0.1.0", "0.2.0"]).await;
     let mut apps = [
         p.app_of("0.1.0", &p.org).await,
         p.app_of("0.1.0", &p.org).await,

@@ -95,6 +95,20 @@ fn system_voters(c: &Cluster) -> BTreeSet<u64> {
         .collect()
 }
 
+/// An organization made a moment ago takes a package at once, through a node that may hold no copy
+/// of its group.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_package_is_installed_for_an_organization_made_a_moment_ago() {
+    let c = Cluster::start(5).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    for i in 0..ORGS {
+        let made = alice.orgs().create(&format!("Org {i}"), None, None).await;
+        let org = made.unwrap().org_id;
+        let up = alice.packages().upload(release("0.1.0"), Some(&org)).await;
+        assert!(up.is_ok(), "organization {i}: {:?}", up.err());
+    }
+}
+
 /// An organization whose group is not set up yet is no missing one: through a node that holds no
 /// copy of the group, an install waits for it, and is told to try again when that takes too long.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
