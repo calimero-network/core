@@ -64,8 +64,8 @@ jobs:
       fail-fast: false
       matrix:
         what: [change]
-        machine: [1, 2]
-        case: [stuck]
+        machine: [1]
+        case: [stuck, kill]
         lease: [50]
     env:
       WHAT: ${{ matrix.what }}
@@ -87,7 +87,7 @@ jobs:
         run: |
           chmod +x "$RUNNER_TEMP"/bin/*
           ulimit -n 65536
-          case "$CASE" in calls) n=8 ;; kill) n=8 ;; stuck) n=5 ;; *) n=3 ;; esac
+          case "$CASE" in calls) n=8 ;; kill) n=3 ;; stuck) n=2 ;; *) n=3 ;; esac
           python3 .github/standing-bench/pairs.py run "$RUNNER_TEMP/bin" "$WHAT" "$CASE" "$LEASE" "$n" 10 "$RUNNER_TEMP/out"
 
       - name: Upload the figures

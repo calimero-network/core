@@ -137,15 +137,25 @@ async fn placed(http: &reqwest::Client, urls: &[String], org: &str) -> (usize, V
     panic!("no group of {org}");
 }
 
-/// One write as a plain HTTP caller sends it: no retry. The status, 0 for no answer.
-async fn raw(c: &Client, app: &str, key: &str) -> u16 {
+/// One write as a plain HTTP caller sends it: no retry. The status and code it was refused with.
+async fn raw(c: &Client, app: &str, key: &str) -> Result<(), String> {
     let req = calimero_client::Request::new(reqwest::Method::POST, format!("apps/{app}/intents"))
         .json(json!({"method":"set","args":{"key":key,"value":"v"}}));
     match c.transport().json(req).await {
-        Ok(_) => 200,
-        Err(calimero_client::Error::Api { status, .. }) => status,
-        Err(_) => 0,
+        Ok(_) => Ok(()),
+        Err(calimero_client::Error::Api { status, code, .. }) => Err(format!("{status} {code}")),
+        Err(_) => Err("no answer".into()),
     }
+}
+
+/// How often calls were answered each way, and after how many seconds.
+fn answers(seen: Vec<(String, f64)>) -> Value {
+    let mut by = std::collections::BTreeMap::<String, Vec<f64>>::new();
+    for (answer, secs) in seen { by.entry(answer).or_default().push(secs); }
+    by.into_iter().map(|(answer, mut s)| {
+        s.sort_by(f64::total_cmp);
+        json!({"answer":answer,"calls":s.len(),"p50":pct(&s,0.5),"most":pct(&s,1.0)})
+    }).collect()
 }
 
 struct Cluster { nodes: Nodes, urls: Vec<String>, http: reqwest::Client, alice: Client, pk: SoftAuthenticator, bundle: String }
@@ -256,7 +266,15 @@ async fn stuck(c: &mut Cluster, secs: f64) -> Value {
         }
         // Someone keeps asking for the stuck organization too.
         let (asks, app, done) = (c.at(0).await, stuck_app.clone(), stop.clone());
-        let noise = tokio::spawn(async move { while !done.load(Ordering::Relaxed) { raw(&asks, &app, "k").await; } });
+        let noise = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            while !done.load(Ordering::Relaxed) {
+                let b = Instant::now();
+                let got = raw(&asks, &app, "k").await.map_or_else(|e| e, |()| "200".into());
+                seen.push((got, b.elapsed().as_secs_f64()));
+            }
+            seen
+        });
         for (w, app) in healthy.iter().enumerate() {
             let (me, app, stop) = (c.at(0).await, app.clone(), stop.clone());
             ws.push(tokio::spawn(async move {
@@ -264,7 +282,7 @@ async fn stuck(c: &mut Cluster, secs: f64) -> Value {
                 while !stop.load(Ordering::Relaxed) {
                     i += 1;
                     let b = Instant::now();
-                    if raw(&me, &app, &format!("w{w}-{}", i % 64)).await == 200 { t.push(b.elapsed().as_secs_f64() * 1e3); } else { refused += 1; }
+                    if raw(&me, &app, &format!("w{w}-{}", i % 64)).await.is_ok() { t.push(b.elapsed().as_secs_f64() * 1e3); } else { refused += 1; }
                 }
                 (t, refused)
             }));
@@ -278,11 +296,11 @@ async fn stuck(c: &mut Cluster, secs: f64) -> Value {
         stop.store(true, Ordering::Relaxed);
         let (mut t, mut refused) = (Vec::new(), 0);
         for w in ws { let (a, r) = w.await.unwrap(); t.extend(a); refused += r; }
-        noise.await.unwrap();
+        let asked = answers(noise.await.unwrap());
         t.sort_by(f64::total_cmp);
         acts.sort_by(f64::total_cmp);
         rows.push(json!({"name":phase,"p50":pct(&t,0.5),"p99":pct(&t,0.99),"n":t.len(),"refused":refused,
-            "actionP50":pct(&acts,0.5),"actionP99":pct(&acts,0.99),"actions":acts.len(),"actionsRefused":acts_refused,"load":load()}));
+            "actionP50":pct(&acts,0.5),"actionP99":pct(&acts,0.99),"actions":acts.len(),"actionsRefused":acts_refused,"stuckOrganization":asked,"load":load()}));
     }
     for d in &down { c.nodes.signal(*d, "-CONT"); }
     json!(rows)
@@ -309,9 +327,10 @@ async fn kill(c: &mut Cluster) -> Value {
                 let mut seen = Vec::new();
                 while !stop.load(Ordering::Relaxed) {
                     let at = began.elapsed().as_secs_f64();
-                    let key = format!("{sdk}{w}");
-                    let ok = if sdk { one(&me, Kind::Write, &app, "", &key).await.is_ok() } else { raw(&me, &app, &key).await == 200 };
-                    seen.push((at, began.elapsed().as_secs_f64(), ok));
+                    // A key of its own, so a refused call that ran after all shows.
+                    let key = format!("{sdk}{w}-{}", seen.len());
+                    let got = if sdk { one(&me, Kind::Write, &app, "", &key).await } else { raw(&me, &app, &key).await };
+                    seen.push((at, began.elapsed().as_secs_f64(), got.err().map(|e| (e, key))));
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
                 seen
@@ -326,10 +345,16 @@ async fn kill(c: &mut Cluster) -> Value {
     let mut rows = json!({});
     for (sdk, w) in ws {
         let seen = w.await.unwrap();
-        let failed: Vec<_> = seen.iter().filter(|s| !s.2).collect();
+        let failed: Vec<_> = seen.iter().filter_map(|s| s.2.clone().map(|(e, key)| (e, key, s.1 - s.0))).collect();
+        let mut ran = 0;
+        for (_, key, _) in &failed {
+            let v = c.at(0).await.apps().view(&app, "get", Some(json!({"key":key})), Some(Strong), None).await.unwrap();
+            if !v.result.is_null() { ran += 1; }
+        }
         // From the kill to the end of the last call it slowed down or failed.
-        let back = seen.iter().filter(|s| s.1 > killed && (!s.2 || s.1 - s.0 > 0.2)).map(|s| s.1 - killed).fold(0.0, f64::max);
-        let row = json!({"calls":seen.len(),"failed":failed.len(),"secondsUntilNormal":back});
+        let back = seen.iter().filter(|s| s.1 > killed && (s.2.is_some() || s.1 - s.0 > 0.2)).map(|s| s.1 - killed).fold(0.0, f64::max);
+        let row = json!({"calls":seen.len(),"failed":failed.len(),"failedButRan":ran,"secondsUntilNormal":back,
+            "failures":answers(failed.into_iter().map(|(e, _, secs)| (e, secs)).collect())});
         let kind = if sdk { "client" } else { "http" };
         if rows[kind].is_null() { rows[kind] = json!([]); }
         rows[kind].as_array_mut().unwrap().push(row);
