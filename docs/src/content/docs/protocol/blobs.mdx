@@ -462,7 +462,9 @@ A node that stops hosting an app deleted everywhere drops its segments that are 
 
 #### Who repairs segments
 
-A segment is copied to a majority of an app's replicas when it is written, and again only when a read misses it or the app's replicas move.
+A segment is copied to a majority of an app's replicas when it is written.
+A replica that applies an entry whose files list a segment it lacks fetches it at once (`Node::fetch_listed`), up to 5 times, half a second apart, and gives each replica it asks 5 s; one that takes longer is asked again only at the last try.
+A segment no replica gave it then, or one a snapshot listed, is left to the repair pass, a read that misses it or a replica move.
 `Node::repair_segments` (`node/segments.rs`) runs after each sweep, so every `SWEEP_EVERY` (10 min), and closes the rest of that gap.
 For each app this node hosts a replica of, it compares the segments the app's files list (`BlobTable::listed_segments`) with the segments stored here.
 It fetches up to `REPAIR_PER_PASS` (16) missing ones, one at a time, from the other replicas of that app through `segment_from`, which keeps a segment only if it is the hash asked for.

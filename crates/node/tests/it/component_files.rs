@@ -1786,17 +1786,91 @@ async fn a_repair_pass_restores_the_segments_a_follower_lost_and_it_serves_the_f
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_follower_that_applied_the_record_but_never_got_the_segments_is_repaired() {
+async fn a_follower_no_push_reached_fetches_the_segments_once_it_applied_the_entry() {
     let f = start().await;
     let follower = (0..3).find(|i| *i != f.leader()).unwrap();
     f.node(follower).set_peer_blobs(PeerBlobs::Refuse);
+    let (id, _sha, _index) = f.put(500_000, 6).await;
+    // No repair pass runs within a test: the next is minutes away.
+    f.until("the follower fetched the file", || {
+        f.holders(&id).contains(&follower)
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_follower_asks_again_for_the_segments_no_replica_served_at_first() {
+    let f = start().await;
+    let follower = (0..3).find(|i| *i != f.leader()).unwrap();
+    f.node(follower).set_peer_blobs(PeerBlobs::Refuse);
+    let others = || (0..3).filter(|i| *i != follower);
+    for i in others() {
+        f.node(i).set_peer_blobs(PeerBlobs::ServeWrong);
+    }
     let (id, _sha, index) = f.put(500_000, 6).await;
     applied_on(&f, follower, index).await;
-    f.node(follower).set_peer_blobs(PeerBlobs::Accept);
-    assert!(f.mark(follower, &id).is_some());
-    assert!(!f.holders(&id).contains(&follower), "the push got through");
-    f.node(follower).repair_segments().await;
-    assert!(f.holders(&id).contains(&follower));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!f.holders(&id).contains(&follower));
+    for i in others() {
+        f.node(i).set_peer_blobs(PeerBlobs::Accept);
+    }
+    f.until("the follower fetched the file", || {
+        f.holders(&id).contains(&follower)
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_silent_replica_holds_up_the_fetch_of_new_segments_once() {
+    // The silent replica's connections outlast the test.
+    let configure = |cfg: &mut calimero_node::Config| {
+        more_time(cfg);
+        calimero_node::testing::shared_http_timeout(&cfg.data_dir, Duration::from_secs(60));
+    };
+    let f = start_with(Cluster::start_with(3, configure).await).await;
+    let follower = (0..3).find(|i| *i != f.leader()).unwrap();
+    f.node(follower).set_peer_blobs(PeerBlobs::Refuse);
+    let app = f.node(0).sys(|s| s.apps.records[&f.app].clone());
+    let asked_first = (app.replicas.iter().map(|n| *n as usize - 1))
+        .find(|i| *i != follower)
+        .unwrap();
+    f.node(asked_first)
+        .set_peer_blobs(PeerBlobs::DelayServe(60_000));
+    let (id, _sha, index) = f.put(40 * MIB, 6).await;
+    applied_on(&f, follower, index).await;
+    assert_eq!(f.segments_of(&id).len(), 3);
+    // 5 s of the 10 this waits: with every segment it would be 15 s.
+    f.until("the follower fetched the file", || {
+        f.holders(&id).contains(&follower)
+    })
+    .await;
+}
+
+/// A replica too slow with one segment may be the only one that has the next: the last try asks it
+/// again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_replica_slow_once_is_asked_again_at_the_last_try() {
+    let configure = |cfg: &mut calimero_node::Config| {
+        more_time(cfg);
+        calimero_node::testing::shared_http_timeout(&cfg.data_dir, Duration::from_secs(60));
+    };
+    let f = start_with(Cluster::start_with(3, configure).await).await;
+    let leader = f.leader();
+    let (follower, third) = ((leader + 1) % 3, (leader + 2) % 3);
+    f.node(follower).set_peer_blobs(PeerBlobs::Refuse);
+    f.node(third).set_peer_blobs(PeerBlobs::ServeWrong);
+    f.node(leader).set_peer_blobs(PeerBlobs::DelayServe(60_000));
+    let (id, _sha, index) = f.put(100_000, 8).await;
+    applied_on(&f, follower, index).await;
+    // The request it hangs on is with the leader by now; the next one is served at once.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    f.node(leader).set_peer_blobs(PeerBlobs::Accept);
+    crate::harness::poll::until(
+        Duration::from_secs(20),
+        "the follower fetched the file",
+        || f.holders(&id).contains(&follower),
+    )
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -439,6 +439,23 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
         }
     }));
 
+    // Every node fetches the segments its apps' new entries list and no push brought it.
+    let (weak, stop) = (Arc::downgrade(&node), shutdown.clone());
+    let newly_listed = Arc::clone(&node.newly_listed);
+    drop(tokio::spawn(async move {
+        loop {
+            let listed = tokio::select! {
+                () = stop.cancelled() => return,
+                listed = newly_listed.next() => listed,
+            };
+            let Some(node) = weak.upgrade() else { return };
+            tokio::select! {
+                () = stop.cancelled() => return,
+                () = node.fetch_listed(listed) => {}
+            }
+        }
+    }));
+
     // Compiled components no app uses any more.
     let (weak, stop) = (Arc::downgrade(&node), shutdown.clone());
     drop(tokio::spawn(async move {
