@@ -1163,7 +1163,8 @@ fn add_apps(
         [one] => format!("Add {} to {name}", one.name.as_deref().unwrap_or_default()),
         _ => format!("Add {what} to {name}"),
     };
-    let mut points: Vec<String> = listed.iter().map(|a| format!("{name} gets {a}.")).collect();
+    // The page's main view shows the first two points: every app, and who can use them.
+    let mut points = vec![format!("{name} gets {}.", listed.join(", "))];
     points.push(if shared {
         "You can use each one, and choose who else does.".to_owned()
     } else {

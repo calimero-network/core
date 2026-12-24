@@ -769,11 +769,11 @@ async fn an_apps_frontend_adds_other_apps_on_the_page() {
     .await;
     assert_eq!(model["title"], "Add 2 apps to Acme", "{model}");
     assert_eq!(
-        model["points"][0], "Acme gets Mail (com.test.mail).",
-        "{model}"
+        model["points"][0], "Acme gets Mail (com.test.mail), Tasks (com.test.tasks).",
+        "every app is in the line the main view shows: {model}"
     );
     assert_eq!(
-        model["points"][1], "Acme gets Tasks (com.test.tasks).",
+        model["points"][1], "Everyone in Acme can use them, except its guests.",
         "{model}"
     );
     assert_eq!(args["__method"], "__scope_apps", "{args}");
