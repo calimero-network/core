@@ -1918,8 +1918,8 @@ pub(super) struct OpsPools {
 }
 
 /// What `POST /ops/backup` answers: how many backups were written, and which groups it
-/// backed up, skipped (the node stopped holding them meanwhile) and backed up behind what
-/// the node applied ([`crate::backup::BackupReport`]).
+/// backed up, skipped (the node stopped holding them meanwhile, or holds nothing of them yet)
+/// and backed up behind what the node applied ([`crate::backup::BackupReport`]).
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct BackupWritten {

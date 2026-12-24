@@ -7476,6 +7476,15 @@ impl Node {
                 continue;
             }
             let subject = item.subject();
+            // Asked after the catch-up above, which may have brought the first of it.
+            if self.holds_nothing_of(item) {
+                info!(
+                    group = item.group(),
+                    "skipped backing up a group this node holds nothing of yet"
+                );
+                report.skipped.push(subject);
+                continue;
+            }
             let mut fault = (!caught_up).then_some(reason::BEHIND);
             if !caught_up {
                 warn!(
@@ -7663,6 +7672,17 @@ impl Node {
     fn led_elsewhere(&self, item: &Listed) -> bool {
         matches!(item, Listed::Tenant(_, g) if !g.status().is_leader)
             && self.tenant_leaders_back_up()
+    }
+
+    /// Whether `item` is a tenant or session group this node has applied nothing of and does not
+    /// lead: its empty state, written last, would leave unclear which backup is the newest.
+    fn holds_nothing_of(&self, item: &Listed) -> bool {
+        match item {
+            Listed::Session(_, g) | Listed::Tenant(_, g) => {
+                g.applied() == 0 && !g.status().is_leader
+            }
+            Listed::Root | Listed::App(..) => false,
+        }
     }
 
     /// Asked again just before `item`, just listed, is written: whether it is still this node's to

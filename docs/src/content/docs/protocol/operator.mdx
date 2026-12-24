@@ -280,7 +280,8 @@ file name. Only a node holding the cluster's K_c can open either
 A backup lists the groups it takes, then backs each up in turn, and answers
 what it did with each (`backup::BackupReport`): `backedUp`, the groups whose
 backup the directory now holds; `skipped`, the groups the node stopped holding
-or leading while the backup ran; `behind`, the control-plane groups no leader confirmed as current. A group whose
+or leading while the backup ran, and the organization and session groups it holds
+nothing of yet and does not lead; `behind`, the control-plane groups no leader confirmed as current. A group whose
 snapshot is not sealed in time (a minute, and a second more for each 20 MiB of state) has failed, and is never backed up from an older one. A group leaves a node
 while a backup runs when an app is deleted or moves off it, and, on more than
 three nodes, when the node is no longer meant to hold an organization's tenant
