@@ -203,6 +203,8 @@ meroctl call -i my-kv get --args '{"key":"a"}' --view --min-index 42
   moves to its next node); the Python client leaves such a node for its next one. A call
   that did commit is answered from its record, never run twice. Give your own
   key when the call must not repeat across restarts of your program.
+  A `503` that is left after the retries does not prove that nothing was written: an earlier try may have committed.
+  Send the call again with the same key, or read the state, before you treat it as not done.
 - **Calling an action** (`#[app::action]`) only starts it: the result is
   `{ "actionId": "a.…" }` and the work happens later on the leader
   ([Timers and actions](/build/guides/timers-and-actions/)).

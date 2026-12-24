@@ -119,11 +119,11 @@ pub(crate) fn upgrade_class(
 /// Why `account` may not upgrade `app`, as `UpgradeApp` would refuse it: only an owner or
 /// admin of its organization does (`403`), asked before any step-up.
 pub(crate) fn upgrade_refusal(
-    s: &SystemState,
+    node: &Node,
     app: &crate::types::AppRecord,
     account: &str,
 ) -> Option<ApiError> {
-    (!s.may_upgrade(app, account))
+    (!node.sys_with_org(&app.org, |s, o| s.approves_upgrades_at(o, account)))
         .then(|| ApiError::forbidden(crate::system::NOT_AN_UPGRADE_APPROVER))
 }
 
@@ -215,9 +215,9 @@ pub(crate) async fn upgrade_app(
     // each with their own passkey: new code reads the app's data. An upgrade key is
     // judged the same, as its account.
     // As of a round of its organization's tenant group, the record read after it.
-    let app = node.app_caught_up(&app_id).await?;
+    let app = node.app_caught_up(&app_id, p.sys_index).await?;
     owner_holds(node, |g| g.app_upgrades, "app upgrades")?;
-    if let Some(e) = node.sys(|s| upgrade_refusal(s, &app, &account)) {
+    if let Some(e) = upgrade_refusal(node, &app, &account) {
         return Err(super::apps::hidden_from(node, &app, Some(&account), e));
     }
     // A version alone means the app's own package and service: the release
@@ -521,8 +521,6 @@ async fn run_upgrade(
             if let Err(why) = s.auto_update_allows(a, release.as_ref(), class.as_ref(), begun) {
                 return Some(crate::node::rejected(why));
             }
-        } else if !who.by_operator && !s.may_upgrade(a, &who.actor) {
-            return upgrade_refusal(s, a, &who.actor);
         }
         let to = s.governing(release.as_ref(), &bundle, begun);
         if !who.by_operator && !s.upgrade_keeps_authority(s.governing_release(a), to) {
@@ -568,6 +566,7 @@ async fn run_upgrade(
         s.stalled_for_release(to, &a.org, begun)
             .map(|stall| crate::node::stalled(&stall))
     };
+    let unapproved = not_approver(node, &app_id, &who).await;
     // The bundle judged is the one the group must still run when it switches (`BundleMoved`).
     let (refusal, judged_on) = node.sys(|s| {
         let judged_on = s
@@ -575,7 +574,7 @@ async fn run_upgrade(
             .records
             .get(&app_id)
             .map(|a| json!({ "bundle": a.bundle, "computeBundle": a.compute_bundle }));
-        (judge_upgrade(s), judged_on)
+        (unapproved.or_else(|| judge_upgrade(s)), judged_on)
     });
     // Every replica's node must run the runtime the target needs, or the
     // replicas below it could not run the app once it moved.
@@ -772,7 +771,7 @@ async fn take_restore_point(
     compute_only: bool,
 ) -> Result<Option<crate::types::TakenRestorePoint>, ApiError> {
     // As of a round of its organization's tenant group, the record read after it.
-    let app = node.app_caught_up(app_id).await?;
+    let app = node.app_caught_up(app_id, None).await?;
     if compute_only || app.bundle == bundle {
         return Ok(Some(crate::types::TakenRestorePoint::default()));
     }
@@ -1135,6 +1134,18 @@ fn run_page(run: crate::types::UpgradeRun, after: Option<&str>, limit: usize) ->
     }
 }
 
+/// Why the person `who` may not upgrade app `app_id`, judged on its organization's own group as
+/// of now: a route's round is as old as its step-up, a run's as old as the apps before this one.
+async fn not_approver(node: &Node, app_id: &str, who: &Upgrader) -> Option<ApiError> {
+    if who.auto || who.by_operator {
+        return None;
+    }
+    match node.app_caught_up(app_id, None).await {
+        Ok(app) => upgrade_refusal(node, &app, &who.actor),
+        Err(e) => Some(e),
+    }
+}
+
 /// One app of a run, judged and upgraded as the run's loop does
 /// ([`start_run_with`]).
 #[allow(
@@ -1198,28 +1209,32 @@ async fn run_one(
             // Same app component: nothing to run on the app's group,
             // though its compute component and its release (a
             // frontend-only one) may differ, which the directory
-            // records; `UpgradeApp` judges who may as for any upgrade,
-            // and a refusal is noted on the app and the run.
+            // records; who may is judged as for any upgrade, and a
+            // refusal is noted on the app and the run.
             let class = match class {
                 Some(class) => class,
                 None => run_class(&node, &app.app_id, t.release.as_ref(), who.run.as_deref()).await,
             };
-            let written = node
-                .sys_write(&SystemCmd::UpgradeApp {
-                    app_id: app.app_id.clone(),
-                    bundle: t.bundle.clone(),
-                    compute_bundle: t.compute_bundle,
-                    by_operator: who.by_operator,
-                    actor: who.actor.clone(),
-                    at: command_time(&node),
-                    run: who.run.clone(),
-                    consent: who.consent.clone(),
-                    release: t.release.clone(),
-                    class,
-                    auto: false,
-                    restore_point: Some(crate::types::TakenRestorePoint::default()),
-                })
-                .await;
+            let written = match not_approver(&node, &app.app_id, who).await {
+                Some(e) => Err(e),
+                None => {
+                    node.sys_write(&SystemCmd::UpgradeApp {
+                        app_id: app.app_id.clone(),
+                        bundle: t.bundle.clone(),
+                        compute_bundle: t.compute_bundle,
+                        by_operator: who.by_operator,
+                        actor: who.actor.clone(),
+                        at: command_time(&node),
+                        run: who.run.clone(),
+                        consent: who.consent.clone(),
+                        release: t.release.clone(),
+                        class,
+                        auto: false,
+                        restore_point: Some(crate::types::TakenRestorePoint::default()),
+                    })
+                    .await
+                }
+            };
             if let Err(e) = written {
                 let error = json!({ "code": e.code, "message": e.message });
                 note_failed_upgrade(
@@ -1264,6 +1279,7 @@ async fn org_upgrade(
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
     owner_holds(&node, |g| g.app_upgrades, "app upgrades")?;
+    crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
     run_refusal(&node, &org, &account)?;
     // Installed from the registry first if the cluster lacks the release.
     let _bundle = node
@@ -1332,7 +1348,7 @@ async fn publisher_upgrade(
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
     owner_holds(&node, |g| g.app_upgrades, "app upgrades")?;
-    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
+    crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
     let publishes = node.sys_with_org(&org, |s, o| {
         o.is_some_and(|o| o.role(&account).is_some())
             && s.packages
@@ -1448,6 +1464,7 @@ async fn org_upgrade_status(
     let p = signed_in(&node, &headers).await?;
     p.beyond_instance(&node)?;
     let account = p.account()?;
+    crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
     // Membership is read from the org's tenant group; the upgrade runs are
     // still written on root (the Updates area has not flipped), so they are
     // read from root — the org record is split by field across the two shards
@@ -1529,6 +1546,7 @@ async fn org_upgrade_retry(
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
     owner_holds(&node, |g| g.app_upgrades, "app upgrades")?;
+    crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
     run_refusal(&node, &org, &account)?;
     let consent = consent(
         &node,
@@ -1586,7 +1604,7 @@ async fn ops_upgrade(
     crate::node::require_caught_up(node.sys_fresh().await)?;
     let app_id = node.canonical_app_id(&app_id);
     // As of a round of its organization's tenant group, the record read after it.
-    let app = node.app_caught_up(&app_id).await?;
+    let app = node.app_caught_up(&app_id, None).await?;
     let current = node.release_of_app(&app);
     let target = match (body.bundle, body.version) {
         (Some(b), _) => {
@@ -1721,8 +1739,8 @@ pub(crate) async fn unit_plan(
 ) -> Result<UnitPlan, ApiError> {
     owner_holds(node, |g| g.app_upgrades, "app upgrades")?;
     // As of a round of its organization's tenant group, the record read after it.
-    let app = node.app_caught_up(app_id).await?;
-    if let Some(e) = node.sys(|s| upgrade_refusal(s, &app, account)) {
+    let app = node.app_caught_up(app_id, None).await?;
+    if let Some(e) = upgrade_refusal(node, &app, account) {
         return Err(e);
     }
     let current = node
@@ -2113,8 +2131,8 @@ pub(crate) async fn update_view(
         let v = crate::report::newest_reachable(s, &app, &current, &newer, &runtimes)?;
         Some(json!({ "package": r.package, "version": v.version, "source": "release" }))
     });
-    let may_approve = !by_operator
-        && account.is_some_and(|a| node.sys(|s| upgrade_refusal(s, &app, a).is_none()));
+    let may_approve =
+        !by_operator && account.is_some_and(|a| upgrade_refusal(node, &app, a).is_none());
     let approvers = if by_operator {
         "operator"
     } else {
@@ -2373,13 +2391,11 @@ async fn readable_app_once(
 ) -> Result<(crate::types::AppRecord, Option<Principal>), ApiError> {
     let app_id = node.canonical_app_id(app_id);
     let p = principal(node, headers).await?;
-    // As `GET /apps/{app}`: an anonymous caller is judged on fresh state too.
-    if p.is_none() {
-        node.sys_fresh().await;
-    }
     // As of a round of its organization's tenant group, the record read after it.
-    let (app, _org_fresh) = node.fresh_app(&app_id).await?;
+    let sys_index = p.as_ref().and_then(|p| p.sys_index);
+    let (app, fresh) = node.fresh_app(&app_id, sys_index).await?;
     if let Some(p) = &p {
+        crate::node::require_caught_up(fresh)?;
         p.within(node, &app)?;
     }
     if !principal_reaches(node, &app, p.as_ref()) {

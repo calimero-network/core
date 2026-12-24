@@ -1176,6 +1176,13 @@ async fn internal_view(
     let req: ViewRequest = serde_json::from_value(body)
         .map_err(|e| ApiError::bad_request("BAD_REQUEST", &format!("malformed view: {e}")))?;
     caller_may_hold_app(&node, &caller, &req.app_id).await?;
+    // The view runs on this replica's copies, not on those of the node that admitted its caller.
+    if !node
+        .caught_up_for(&req.app_id, req.sys_index, req.org_index)
+        .await
+    {
+        return Err(crate::node::not_caught_up());
+    }
     let a = node.view_answering(&req).await?;
     Ok(Json(serde_json::to_value(a).unwrap_or_default()))
 }

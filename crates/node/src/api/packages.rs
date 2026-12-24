@@ -676,7 +676,7 @@ async fn org_publisher(
 ) -> ApiResult {
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
-    node.sys_fresh_from(p.sys_index).await;
+    crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
     let (member, holds, generation) = node.sys_with_org(&org, |s, o| {
         (
             o.is_some_and(|o| o.role(&account).is_some()),

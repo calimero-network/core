@@ -48,6 +48,7 @@ committed through any node before the view holds. A call is judged the same
 way and also costs one round: the app's leader reuses the entry node's index
 rather than asking again ([One round per
 request](/protocol/system-group/#one-round-per-request) gives the argument).
+The replica that runs it judges the caller on its organization no older than the entry node held it, and answers `503 NOT_CAUGHT_UP` when it cannot catch up within 2 seconds.
 
 The answer is `{ index, result, receipt }`: the applied index the view ran at,
 the result, and a [receipt](/protocol/tee-attestation/#receipts).
@@ -484,7 +485,7 @@ A node may run every newly-arrived request's own read-index round (requests wait
 moment share one, `ReadRounds`), so a removal, revocation or demotion is enforced the moment its
 write commits: `--sys-read-lease-ms 0`. By default `merod` gives it a **read-index lease** instead
 (`Config::sys_read_lease`, `--sys-read-lease-ms`, 50 ms, `node::DEFAULT_SYS_READ_LEASE`): within
-the lease a check serves access from the last confirmed index rather than running a round of its
+the lease, counted from the start of a round, a check serves access from the last confirmed index rather than running a round of its
 own (`Node::sys_round`). The lease is the **maximum a revocation may lag on a replica that has not
 yet applied it** — a write committed during the lease is enforced once the lease lapses and a fresh
 round runs, or sooner once the write has replicated and applied to that node (a check reads the
@@ -496,11 +497,11 @@ The trade is one-sided. The lease is used only inside an access check (`Node::le
 credential (`api::credential`), the gate (`api::gate`), and the reach checks of
 `GET /apps/{app}` and the routes that admit as it does (`api::upgrades::readable_app`). A check
 that refuses, for any reason, is judged again from the start with every round its own before the
-refusal is answered, so nothing made through another node a moment ago (an API key, a session, a
+refusal is answered (all but `503`: this replica is behind already), so nothing made through another node a moment ago (an API key, a session, a
 passkey or origin, a grant or membership, a public link, a release approval) is refused for the
 lease, and an API key is remembered as unknown (`UnknownApiKeys`) only after a miss on a round of
 its own. Outside an access check every fresh read takes a round of its own (`node::access_lease`
-answers zero there), so code that looks again after a refresh (a passkey's origin, an
+answers zero there, and a credential judged on a leased round hands its index on to nothing), so code that looks again after a refresh (a passkey's origin, an
 organization made a moment ago, a session to revoke) never reads a leased state. Regressions:
 `under_a_lease_a_key_made_elsewhere_is_accepted_at_once`,
 `under_a_lease_a_grant_committed_elsewhere_is_honoured_at_once`,
@@ -513,6 +514,8 @@ Regression: `an_access_check_lease_past_the_shortest_election_timeout_is_refused
 The owner, admin and read-only checks made after `gate` (`manages_app`, `may_handle_files`,
 `read_only_in`) read the app's record again from that state (`api::fresh_record`), never the one the
 handler read before the round, so a transfer or move committed elsewhere holds too.
+The replica that runs a call, a view handed to it, an action or a timer reads the organization no older than the node the request entered, or than a round of its own where no request came in (`Node::caught_up_for`), and a change that carries a standing (`Node::standing`) never reads it from a copy that is behind: either answers `503` instead.
+Regressions: `org_standing::*`.
 
 ### An organization a node holds no copy of
 

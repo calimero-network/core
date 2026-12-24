@@ -19,6 +19,7 @@
 //! sent group by group, and so is every queue to that peer for [`NO_BATCH_FOR`].
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -37,6 +38,19 @@ pub const MAX_READ_INDEXES: usize = 256;
 /// How long a peer that answered `internal/read-index` with `404` is asked group by group
 /// instead: a peer still on a release before the route, through a rollout.
 pub const NO_BATCH_FOR: Duration = Duration::from_secs(60);
+
+/// How long an organization's or a session group's round may take, well under
+/// `Config::read_wait`: one that is stuck answers nothing, and root's and the others go on.
+const GROUP_ROUND: Duration = Duration::from_millis(500);
+
+/// `round` of group `of`, within [`GROUP_ROUND`]. Root's own is not cut short: nothing goes on
+/// without it, and not every caller of it tries again.
+async fn in_time<T>(of: &IndexOf, round: impl Future<Output = T>) -> Option<T> {
+    match of {
+        IndexOf::Root => Some(round.await),
+        _ => tokio::time::timeout(GROUP_ROUND, round).await.ok(),
+    }
+}
 
 /// A system-family group whose leader is asked for its read index.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -262,8 +276,8 @@ impl Node {
             .fetch_add(groups.len() as u64, Ordering::Relaxed);
         futures_util::future::join_all(groups.iter().map(|of| async move {
             let (path, body) = of.route();
-            self.peer_forward(addr, path, &body)
-                .await
+            in_time(of, self.peer_forward(addr, path, &body))
+                .await?
                 .ok()
                 .and_then(|v| v["index"].as_u64())
         }))
@@ -298,11 +312,14 @@ impl Node {
     /// not lead or could not confirm.
     pub(crate) async fn read_indexes_here(&self, groups: &[IndexOf]) -> Vec<Option<u64>> {
         futures_util::future::join_all(groups.iter().map(|of| async move {
-            match of {
-                IndexOf::Root => self.system_read_index().await.ok(),
-                IndexOf::Session { shard } => self.session_read_index(*shard).await.ok(),
-                IndexOf::Tenant { org } => self.tenant_read_index(org).await.ok(),
-            }
+            let index = async {
+                match of {
+                    IndexOf::Root => self.system_read_index().await,
+                    IndexOf::Session { shard } => self.session_read_index(*shard).await,
+                    IndexOf::Tenant { org } => self.tenant_read_index(org).await,
+                }
+            };
+            in_time(of, index).await?.ok()
         }))
         .await
     }
@@ -320,10 +337,21 @@ enum Together {
 
 #[cfg(test)]
 mod tests {
-    use super::{IndexOf, LeaderIndexes, MAX_READ_INDEXES};
+    use super::{in_time, IndexOf, LeaderIndexes, GROUP_ROUND, MAX_READ_INDEXES};
 
     fn waiting(of: IndexOf) -> super::Waiting {
         (of, tokio::sync::oneshot::channel().0)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_round_is_cut_short_unless_it_is_roots() {
+        let slow = || tokio::time::sleep(GROUP_ROUND * 2);
+        assert!(in_time(&IndexOf::Root, slow()).await.is_some());
+        let org = IndexOf::Tenant { org: "o".into() };
+        assert!(in_time(&org, slow()).await.is_none());
+        assert!(in_time(&IndexOf::Session { shard: 0 }, slow())
+            .await
+            .is_none());
     }
 
     #[test]

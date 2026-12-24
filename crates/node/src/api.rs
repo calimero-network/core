@@ -990,7 +990,7 @@ impl Principal {
     /// or one below it, so an app's frontend runs its own channels.
     /// Who may do the change itself is judged where it applies, as for any
     /// session; this only keeps the session to its package's teams.
-    pub(crate) fn within_team(
+    pub(crate) async fn within_team(
         &self,
         node: &Node,
         org: &str,
@@ -1008,6 +1008,7 @@ impl Principal {
         if !node.sys(|s| self.origin_admits(s, None)) {
             return Err(refused());
         }
+        crate::node::require_caught_up(node.org_fresh_from(self.sys_index, org).await)?;
         let (own, app_team, apps) = node.sys_with_org(org, |s, o| {
             let Some((package, app_team)) = o
                 .and_then(|o| o.package_of_team(team))
@@ -1236,7 +1237,13 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
 /// refuses ([`Node::leased`]): a key, session, passkey or origin made through another node
 /// a moment ago is never refused for the lease.
 async fn credential(node: &Node, headers: &HeaderMap) -> Result<Option<Principal>, ApiError> {
-    node.leased(|| credential_once(node, headers)).await
+    let p = node.leased(|| credential_once(node, headers)).await?;
+    // A leased round may predate the request: what the route judges next takes its own.
+    let own_round = node.leases_credentials();
+    Ok(p.map(|p| Principal {
+        sys_index: p.sys_index.filter(|_| !own_round),
+        ..p
+    }))
 }
 
 /// [`credential`], judged once on the rounds the current lease allows.
@@ -1253,9 +1260,10 @@ async fn credential_once(node: &Node, headers: &HeaderMap) -> Result<Option<Prin
     let (claims, issuer) = signed_session(node, token).await?;
     // A session's revocation is its session group's, judged at that group's
     // read index; root's round and the group's run together, as a refresh's do.
-    let ((sys_index, _sys_caught_up), _session_caught_up) =
-        futures_util::future::join(node.sys_fresh_index(), node.session_fresh(&claims.session))
-            .await;
+    let (sys_index, session_caught_up) =
+        futures_util::future::join(root_applied(node), node.session_fresh(&claims.session)).await;
+    let sys_index = sys_index?;
+    crate::node::require_caught_up(session_caught_up)?;
     let issuer_release = session_issuer_serves(node, &claims, issuer)?;
     // Root's too: a cluster founded again from its backups holds the sessions
     // revoked before it on root (`system::fold_sessions`).
@@ -1287,8 +1295,19 @@ async fn credential_once(node: &Node, headers: &HeaderMap) -> Result<Option<Prin
         api_key: None,
         issuer_release,
         consent_page: false,
-        sys_index,
+        sys_index: Some(sys_index),
     }))
+}
+
+/// The index of root this node applied as of now (or as of the lease, inside an access check):
+/// what a credential is judged at, or `503`. An election is waited out for `read_wait`.
+async fn root_applied(node: &Node) -> Result<u64, ApiError> {
+    let caught_up = match node.sys_fresh_index().await {
+        (Some(_), caught_up) => caught_up,
+        (None, _) => node.sys_caught_up().await,
+    };
+    crate::node::require_caught_up(caught_up)?;
+    Ok(node.system.applied())
 }
 
 /// An API key's length: `cal_` and 32 random bytes in unpadded base64url
@@ -1360,18 +1379,12 @@ async fn api_key(node: &Node, token: &str) -> Result<Principal, ApiError> {
     if node.api_limits.unknown_api_keys().holds(&hash) {
         return Err(unknown());
     }
-    let (sys_index, caught_up) = node.sys_fresh_index().await;
-    let find = |s: &SystemState| s.accounts.api_keys.get(&hash).cloned();
-    let found = if caught_up {
-        node.sys(find)
-    } else {
-        node.sys_until(find).await
-    };
-    let Some(rec) = found else {
+    let sys_index = root_applied(node).await?;
+    let Some(rec) = node.sys(|s| s.accounts.api_keys.get(&hash).cloned()) else {
         // Remembered as unknown only on a round of its own: a leased index can predate a
         // key made through another node a moment ago, and `credential` looks again
         // (https://calimero-network.github.io/core/protocol/reads/#access-is-judged-fresh).
-        if caught_up && crate::node::access_lease().is_zero() {
+        if crate::node::access_lease().is_zero() {
             node.api_limits.unknown_api_keys().add(hash);
         }
         return Err(unknown());
@@ -1388,7 +1401,7 @@ async fn api_key(node: &Node, token: &str) -> Result<Principal, ApiError> {
         api_key: Some(rec),
         issuer_release: None,
         consent_page: false,
-        sys_index,
+        sys_index: Some(sys_index),
     })
 }
 
@@ -2078,40 +2091,27 @@ fn init_state(state: &crate::app::AppState) -> Option<Result<(), Value>> {
     }
 }
 
-/// Whether `account` holds a read-only row in the team `app` belongs to
-/// (checked again against the latest system state before saying yes: at or
-/// past `sys_index`, the index the request's round named, else a round's).
-/// The record is read again from that state (`fresh_record`): the one in hand
-/// can predate a change of its access or owner.
-pub async fn read_only_in(
-    node: &Node,
-    app: &crate::types::AppRecord,
-    account: Option<&str>,
-    sys_index: Option<u64>,
-) -> bool {
+/// Whether `account` holds a read-only row in the team `app` belongs to, as this node
+/// applied it: the caller made it fresh. The record is read again from that state
+/// (`fresh_record`): the one in hand can predate a change of its access or owner.
+pub fn read_only_in(node: &Node, app: &crate::types::AppRecord, account: Option<&str>) -> bool {
     let Some(a) = account else {
         return false;
     };
     // The caller's team membership lives in the app's organization on its own
     // shard (its tenant group), not in this root state, so read it there
     // (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
-    let check = || {
-        node.sys_with_org(&app.org, |s, org| {
-            let Some(app) = fresh_record(s, app) else {
-                return false;
-            };
-            // Only through teams: a name, or the whole organization, writes.
-            let teams = app.access.teams();
-            if teams.is_empty() || a == app.owner || app.access.org_wide() || app.access.names(a) {
-                return false;
-            }
-            org.is_some_and(|o| teams.iter().all(|t| !o.writes_team(a, t)))
-        })
-    };
-    check() && {
-        node.sys_fresh_from(sys_index).await;
-        check()
-    }
+    node.sys_with_org(&app.org, |s, org| {
+        let Some(app) = fresh_record(s, app) else {
+            return false;
+        };
+        // Only through teams: a name, or the whole organization, writes.
+        let teams = app.access.teams();
+        if teams.is_empty() || a == app.owner || app.access.org_wide() || app.access.names(a) {
+            return false;
+        }
+        org.is_some_and(|o| teams.iter().all(|t| !o.writes_team(a, t)))
+    })
 }
 
 /// `app`'s record as `s` holds it. A handler reads the record (`Node::app`) before
@@ -2166,8 +2166,11 @@ async fn gate_for(
     // Under the read-index lease, and again on rounds of its own when it refuses
     // ([`Node::leased`]): a grant, membership, public link or release approval committed
     // through another node within the lease is honoured at once.
-    node.leased(|| gate_once(node, headers, app, method, write))
+    // Bounded as a whole: its rounds each wait `read_wait`, and a refusal runs them again.
+    let judged = node.leased(|| gate_once(node, headers, app, method, write));
+    tokio::time::timeout(node.config.read_wait, judged)
         .await
+        .unwrap_or_else(|_| Err(crate::node::behind()))
 }
 
 /// [`gate_for`], judged once on the rounds the current lease allows.
@@ -2180,47 +2183,40 @@ async fn gate_once(
 ) -> Result<Principal, ApiError> {
     // The organization's own state (members, roles, teams) lives in its tenant group, which
     // root's round in `credential` does not cover: both rounds run together.
-    let (p, _org_fresh) = tokio::join!(credential(node, headers), node.org_fresh(&app.org));
-    let p = p?;
-    if p.as_ref().is_some_and(Principal::upgrade_key) {
+    let (p, org_fresh) = tokio::join!(credential(node, headers), node.org_fresh(&app.org));
+    let Some(mut p) = p? else {
+        return Err(ApiError::unauthenticated("sign in to use this app"));
+    };
+    if p.upgrade_key() {
         return Err(upgrade_key_only());
     }
+    // Access is judged on the cluster's latest system state (a read index): a removal or
+    // revocation committed through another node holds before the next request, read or write,
+    // and a grant is seen at once. A copy that lags judges nothing (`credential` required root's).
+    // Moved to another organization since the caller read it: that one was not waited for.
+    let moved = node.app(&app.app_id).await?.org != app.org;
+    crate::node::require_caught_up(org_fresh && !moved)?;
     // A visitor through a public link: its instance's methods only, whatever its access; the
     // ABI's `public` flag is judged where the call runs.
-    if let Some(v) = p
-        .as_ref()
-        .filter(|p| matches!(p.caller, Caller::Visitor { .. }))
-    {
-        public_links::visitor_gate(node, v, app, method).await?;
-        return Ok(v.clone());
+    if matches!(p.caller, Caller::Visitor { .. }) {
+        public_links::visitor_gate(node, &p, app, method).await?;
+        p.sys_index = Some(node.system.applied());
+        return Ok(p);
     }
-    if let Some(p) = &p {
-        p.within(node, app)?;
-    }
-    let account = p.as_ref().and_then(|p| p.caller.account());
-    // Access is judged on the cluster's latest system state (a read index): a
-    // removal or revocation committed through another node holds before the
-    // next request, read or write, and a grant is seen at once, never judged
-    // on lagging local state. `principal` already read fresh
-    // for a request that carries a credential.
-    let sys_index = match &p {
-        Some(p) => p.sys_index,
-        None => node.sys_fresh_index().await.0,
-    };
-    let reached = p.is_some() && principal_reaches(node, app, p.as_ref());
-    if !reached {
-        return Err(if p.is_none() {
-            ApiError::unauthenticated("sign in to use this app")
-        } else {
-            ApiError::not_found("no such app")
-        });
+    p.within(node, app)?;
+    if !principal_reaches(node, app, Some(&p)) {
+        return Err(ApiError::not_found("no such app"));
     }
     // A read-only row refuses what writes: a blob upload here, a call that
-    // would write at commit (`Node::call_local`); v1 discarded such writes.
-    if write && method == "__blob" && read_only_in(node, app, account, sys_index).await {
+    // would write at commit (`Node::call_local`); v1 discarded such writes. Under a lease the
+    // row may be gone already: refused here, the check runs again on rounds of its own.
+    if write
+        && (method == "__blob" || !crate::node::access_lease().is_zero())
+        && read_only_in(node, app, p.caller.account())
+    {
         return Err(ApiError::forbidden("read-only in this team"));
     }
-    if let Some(k) = p.as_ref().and_then(|p| p.api_key.as_ref()) {
+    if let Some(k) = &p.api_key {
         if write && k.read_only {
             return Err(ApiError::forbidden("read-only API key"));
         }
@@ -2231,14 +2227,9 @@ async fn gate_once(
             return Err(ApiError::forbidden("API key not scoped to this method"));
         }
     }
-    Ok(p.unwrap_or(Principal {
-        caller: Caller::Public,
-        session: None,
-        api_key: None,
-        issuer_release: None,
-        consent_page: false,
-        sys_index,
-    }))
+    // Under a lease this node can be past its round, and what it judged on with it.
+    p.sys_index = Some(node.system.applied());
+    Ok(p)
 }
 
 #[derive(Deserialize)]
@@ -2324,7 +2315,9 @@ async fn step_up(
                     .zip(BOUND_TEAM_STEP_UPS.iter().find(|(m, _)| *m == method))
                     .zip(args.get("team").and_then(Value::as_str));
                 match own_team {
-                    Some(((org, (_, reach)), team)) => p.within_team(node, org, team, *reach)?,
+                    Some(((org, (_, reach)), team)) => {
+                        p.within_team(node, org, team, *reach).await?
+                    }
                     None => p.unbound()?,
                 }
             }
@@ -3215,7 +3208,7 @@ async fn scope_report(
             };
             in_scope
                 && (s.may_reach(a, Some(account), org_recs.get(&a.org))
-                    || s.may_upgrade(a, account))
+                    || s.approves_upgrades_at(org_recs.get(&a.org), account))
                 && bound.is_none_or(|pkg| {
                     report::release_of_app(s, a, Reader::Account(account))
                         .is_some_and(|r| r.package == pkg)

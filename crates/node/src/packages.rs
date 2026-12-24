@@ -360,7 +360,7 @@ impl Node {
         // read from its own shard (`Node::deployment_standings`).
         let _caught_up = self.sys_fresh().await;
         let judged = crate::system::SystemState::judged_orgs(
-            self.deployment_standings(&[actor], None, &[]).await,
+            self.deployment_standings(&[actor], None, &[]).await?,
         );
         if self.sys(|s| s.may_deploy_with(actor, crate::api::command_time(self), &judged)) {
             return Ok(());

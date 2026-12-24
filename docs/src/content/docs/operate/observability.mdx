@@ -377,7 +377,7 @@ prints the text, or mdma's `OpsClient` (`mdma_common.cloud_v2`).
 
 | Signal | Healthy | Look into |
 | --- | --- | --- |
-| Exactly one node with `calimero_system_leader 1` | always | none for more than a few seconds: no system leader, so no sign-ins, installs or org changes |
+| Exactly one node with `calimero_system_leader 1` | always | none for more than a few seconds: no system leader, so no sign-ins, installs or org changes, and calls and strong views of apps answer `503`: nobody's access can be confirmed |
 | `calimero_system_applied` across nodes | within a few entries of each other | a node far behind or not moving |
 | `calimero_group_applied{group}` across an app's replicas | close together | a replica not moving: the app runs on the others, with less margin |
 | `calimero_system_voters` | the founding set | fewer than expected |

@@ -21,7 +21,7 @@ use calimero_node::component::{
 };
 use calimero_node::files::noise_seed;
 use calimero_node::job_wire::{Report, ReportStatus, ReportUsage};
-use calimero_node::node::{ComputeLimits, PeerBlobs, JOB_CONTROL_TIMEOUT, JOB_POLL};
+use calimero_node::node::{CallRequest, ComputeLimits, PeerBlobs, JOB_CONTROL_TIMEOUT, JOB_POLL};
 use calimero_node::types::Caller;
 use calimero_node::{Config, Node};
 use common::{mpk_with, signed_up, typed, wire, Cluster, JobNode, PUBLISHER};
@@ -153,6 +153,24 @@ impl Rig {
             .await
             .unwrap();
         r.result.as_str().unwrap().to_owned()
+    }
+
+    /// [`Self::begin`] as the app's leader takes it from a node that admitted the caller just
+    /// before an outage.
+    async fn begin_admitted(&self, method: &str, args: Value) -> String {
+        let account = self.alice.auth().me().await.map(wire).unwrap()["accountId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let sys_index = Some(self.leader().system.applied());
+        self.outage(true);
+        let caller = Caller::Account { account };
+        let req = CallRequest {
+            sys_index,
+            ..CallRequest::new(self.app.clone(), method.to_owned(), args, caller)
+        };
+        let out = self.leader().call_component(&req).await.unwrap();
+        out.result.as_str().unwrap().to_owned()
     }
 
     fn record(&self, run: &str) -> RunRecord {
@@ -1141,8 +1159,9 @@ async fn a_granted_run_is_not_refused_for_waiting_through_an_outage() {
         queued_timeout: Duration::from_secs(3),
         ..test_limits()
     });
-    rig.outage(true);
-    let run = rig.begin("startRun", json!({ "method": "burn" })).await;
+    let run = rig
+        .begin_admitted("startRun", json!({ "method": "burn" }))
+        .await;
     tokio::time::sleep(Duration::from_secs(9)).await;
     assert!(
         rig.record(&run).state.is_active(),
@@ -1301,8 +1320,9 @@ async fn a_granted_run_no_job_node_takes_is_refused_at_the_ceiling_whatever_the_
         outage_credit: Duration::from_secs(3),
         ..test_limits()
     });
-    rig.outage(true);
-    let run = rig.begin("startRun", json!({ "method": "burn" })).await;
+    let run = rig
+        .begin_admitted("startRun", json!({ "method": "burn" }))
+        .await;
     let rec = until_ended(&rig, &run, 40).await;
     assert_eq!(rec.final_.unwrap().outcome, failed(FailedReason::Refused));
 }

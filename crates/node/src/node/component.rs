@@ -56,7 +56,7 @@ use self::files::{blobs_of, stored_of_blobs, Blob, NodeFiles, PendingBytes, Stor
 use super::{status_of, CallRequest, Node, ViewAnswer, ViewRequest, APP_WRITE_TIMEOUT};
 use crate::api::{Reach, FEATURE_NOT_ACTIVE};
 use crate::app::{AppMachine, Status};
-use crate::component::action::Admit;
+use crate::component::action::{attempt_end, retry_after_ms, Admit};
 use crate::component::blobs::{
     sources_overflow, Blobs, COLLECT_BATCH, MAX_COMPONENT_BLOBS, MAX_REF_SOURCES,
     MAX_UNREFERENCED_PER_SOURCE,
@@ -2126,6 +2126,11 @@ impl Node {
             else {
                 continue;
             };
+            // A tick may read its organization's roles and teams. Behind, none runs: the next
+            // poll finds the slot still due.
+            if !self.caught_up_for(&app_id, None, None).await {
+                return;
+            }
             if let Err(e) = self.tick(g, &app_id, &prepared, timer, slot).await {
                 debug!(app = %app_id, timer, slot, error = %e, "tick not proposed");
             }
@@ -2384,19 +2389,26 @@ impl Node {
             .await
             .map_err(|e| WriteError::Unavailable(e.message))?;
         self.prepare_linked(&req.app_id).await;
-        // The caller's standing (org role, teams, read-only rows) is read from the
-        // system state below: it includes every change committed before the call,
-        // wherever it was committed. A client's call carries the index of the
-        // round its gate made (`CallRequest::sys_index`), which covers that
-        // (`Node::sys_fresh_from`); a timer, delivery or action runs a round.
-        let sys_index = match req.sys_index {
-            Some(i) => {
-                let _caught_up = self.sys_fresh_from(Some(i)).await;
-                Some(i)
-            }
-            None => self.sys_fresh_index().await.0,
-        };
-        let app = self.sys(|s| s.apps.records.get(&req.app_id).cloned());
+        // Another node leads: it may be caught up where this one is not, so it is asked first.
+        if !g.status().is_leader {
+            let leader = g.leader().await;
+            return Err(WriteError::NotLeader { leader }.into());
+        }
+        // The caller's standing (org role, teams, read-only rows) is read below, from root and
+        // from the app's organization, and a run may read anyone's: never from copies older than
+        // those its gate judged it on (`CallRequest::sys_index`, `CallRequest::org_index`), nor,
+        // for an action, a delivery or a call as the app, which carry none, than a round run now.
+        if !self
+            .caught_up_for(&req.app_id, req.sys_index, req.org_index)
+            .await
+        {
+            // A client is told at once; the node's own work is tried again.
+            return Err(match req.sys_index {
+                Some(_) => LocalError::Refused(crate::node::not_caught_up()),
+                None => WriteError::Unavailable("not caught up to judge this call".into()).into(),
+            });
+        }
+        let app = self.app_here(&req.app_id);
         let held = req
             .body
             .as_ref()
@@ -2442,7 +2454,7 @@ impl Node {
         // A read-only member's call runs, but one that would write keys or emit
         // events is refused (v1 discarded such writes; a client is told).
         let read_only = match &app {
-            Some(app) => crate::api::read_only_in(self, app, req.caller.account(), sys_index).await,
+            Some(app) => crate::api::read_only_in(self, app, req.caller.account()),
             None => false,
         };
         // A developer over its daily fuel cap (`max_fuel_per_developer_per_day`) is
@@ -3818,6 +3830,20 @@ impl Node {
             };
             let (node, g, prepared) = (Arc::clone(&node), Arc::clone(g), prepared.clone());
             self.spawn_until_stopped(async move {
+                // An action reads its starter's roles and teams from this node's copy. One that
+                // is behind starts none: nothing is logged, no attempt counts, a later pass
+                // tries again.
+                let runs = refused.is_none() && wall_secs.is_some();
+                if runs && !node.caught_up_for(&key.0, None, None).await {
+                    let now = node.clock.now_ms();
+                    if let Ok(mut r) = node.action_retry.lock() {
+                        let _prev = r.insert(key.clone(), now + retry_after_ms(record.attempts));
+                    }
+                    if let Ok(mut r) = node.actions_running.lock() {
+                        r.done(&key, now, 0);
+                    }
+                    return;
+                }
                 let started = node.clock.now_ms();
                 node.run_action(&g, &prepared, record, wall_secs, refused)
                     .await;
@@ -3842,7 +3868,6 @@ impl Node {
         wall_secs: Option<u32>,
         refused: Option<String>,
     ) {
-        use crate::component::action::{attempt_end, retry_after_ms};
         let app_id = g.read_local(|m, _| m.app_id.clone());
         let (failed, retry, used) = match (refused, wall_secs) {
             (Some(why), _) => (Some(why), false, None),
@@ -4073,9 +4098,7 @@ impl Node {
                 record.caller.clone(),
             )
         };
-        if let Err(e) = self.call_component(&req).await {
-            debug!(app = %app_id, action = %record.id, error = %e.message, "onActionFailed did not run");
-        }
+        self.tell_app(req).await;
     }
 
     /// Deliver the head of `source`'s outbox, in order, at most [`DELIVER_BATCH`] messages
@@ -4378,9 +4401,37 @@ impl Node {
                 Caller::System,
             )
         };
-        if let Err(e) = self.call_component(&req).await {
-            debug!(app = %source, seq = msg.seq, error = %e.message, "onXcallFailed did not run");
+        self.tell_app(req).await;
+    }
+
+    /// Run a failure handler of an app. One the cluster cannot serve now is tried again in the
+    /// background, for as long as a message is ([`XCALL_WINDOW_MS`]); its idempotency key keeps
+    /// it to one run.
+    async fn tell_app(&self, req: CallRequest) {
+        let told = |ran: Result<Applied, ApiError>| match ran {
+            Ok(_) => true,
+            Err(e) => {
+                debug!(app = %req.app_id, handler = %req.method, error = %e.message, "a failure handler did not run");
+                e.status < 500
+            }
+        };
+        if told(self.call_component(&req).await) {
+            return;
         }
+        let Some(node) = self.shared() else {
+            return;
+        };
+        self.spawn_until_stopped(async move {
+            let until = Instant::now() + Duration::from_millis(XCALL_WINDOW_MS);
+            let mut attempts = 1;
+            while Instant::now() < until {
+                tokio::time::sleep(Duration::from_millis(backoff_ms(attempts))).await;
+                match node.call_component(&req).await {
+                    Err(e) if e.status >= 500 => attempts += 1,
+                    _ => return,
+                }
+            }
+        });
     }
 
     /// Collect the bytes of blobs the app forgot (idle past their time), at most
@@ -5201,6 +5252,7 @@ impl NodeXcall {
             let req = CallRequest {
                 idempotency_key: Some(key),
                 sync_from: Some(source),
+                org_index: node.org_index_of_app(&target),
                 via,
                 ..CallRequest::new(target, method, args, caller)
             };

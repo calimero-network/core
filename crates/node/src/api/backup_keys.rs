@@ -143,7 +143,7 @@ async fn org_backup_key(
 ) -> ApiResult<Json<BackupKeyAnswer>> {
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
-    crate::node::require_caught_up(node.sys_fresh().await)?;
+    crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
     if node
         .sys_with_org(&org, |_, o| o.and_then(|o| o.role(&actor)))
         .is_none()

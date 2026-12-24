@@ -462,7 +462,7 @@ async fn recovery_set(
 ) -> ApiResult {
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
-    crate::node::require_caught_up(node.sys_fresh().await)?;
+    crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
     if node.sys_with_org(&org, |_, o| o.and_then(|o| o.role(&actor))) != Some(OrgRole::Owner) {
         return Err(ApiError::forbidden(crate::system::OWNER_ONLY_RECOVERY));
     }
@@ -631,7 +631,7 @@ async fn recovery_cancel(
 ) -> ApiResult {
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
-    crate::node::require_caught_up(node.sys_fresh().await)?;
+    crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
     let (role, pending) = node.sys_with_org(&org, |_, o| {
         (
             o.and_then(|o| o.role(&actor)),

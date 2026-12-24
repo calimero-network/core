@@ -1416,7 +1416,7 @@ async fn app_delete(
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
     // As of a round of its organization's tenant group, the record read after it.
-    let app = node.app_caught_up(&app_id).await?;
+    let app = node.app_caught_up(&app_id, p.sys_index).await?;
     p.within(&node, &app)?;
     let (instance, unit) = node.sys(|s| {
         (
@@ -1466,14 +1466,11 @@ async fn app_get(
             // As in `gate`: an anonymous caller is judged on the cluster's latest
             // system state too, so an app made private through another node is hidden
             // here at once. `principal` already read fresh for a credential.
-            // Read before the record, so the record answered is the fresh one.
-            if p.is_none() {
-                node.sys_fresh().await;
-            }
-            // As of a round of its organization's tenant group, the record read after it.
-            let (app, org_fresh) = node.fresh_app(&app_id).await?;
+            // The record is read after both rounds, so the one answered is the fresh one.
+            let sys_index = p.as_ref().and_then(|p| p.sys_index);
+            let (app, fresh) = node.fresh_app(&app_id, sys_index).await?;
             if let Some(p) = &p {
-                crate::node::require_caught_up(org_fresh)?;
+                crate::node::require_caught_up(fresh)?;
                 p.within(&node, &app)?;
             }
             if !principal_reaches(&node, &app, p.as_ref()) {
@@ -1578,9 +1575,8 @@ async fn app_invite_create(
     let app_id = node.canonical_app_id(&app_id);
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
-    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
     // As of a round of its organization's tenant group, the record read after it.
-    let app = node.app_caught_up(&app_id).await?;
+    let app = node.app_caught_up(&app_id, p.sys_index).await?;
     refuse_app_invite(&node, &app, &actor)?;
     let ttl = body.ttl_secs.unwrap_or(7 * 24 * 3600);
     let uses = body.uses.unwrap_or(1);
@@ -1671,9 +1667,8 @@ async fn app_invite_list(
     let app_id = node.canonical_app_id(&app_id);
     let p = signed_in(&node, &headers).await?;
     let actor = p.account()?;
-    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
     // As of a round of its organization's tenant group, the record read after it.
-    let app = node.app_caught_up(&app_id).await?;
+    let app = node.app_caught_up(&app_id, p.sys_index).await?;
     p.within(&node, &app)?;
     let now = now_secs();
     let org = node.org_of(&app.org);
@@ -1715,9 +1710,8 @@ async fn app_invite_revoke(
     let app_id = node.canonical_app_id(&app_id);
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
-    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
     // As of a round of its organization's tenant group, the record read after it.
-    let app = node.app_caught_up(&app_id).await?;
+    let app = node.app_caught_up(&app_id, p.sys_index).await?;
     let org = node.org_of(&app.org);
     let visible = node.sys(|s| {
         s.apps.app_invites.get(&key).is_some_and(|i| {
@@ -1780,7 +1774,7 @@ async fn app_access(
     let p = person(&node, &headers).await?;
     let account = p.account()?;
     // As of a round of its organization's tenant group, the record read after it.
-    let app = node.app_caught_up(&app_id).await?;
+    let app = node.app_caught_up(&app_id, p.sys_index).await?;
     p.within(&node, &app)?;
     // A package-bound session moves its package's app between its package's
     // teams only (a channel made private, or back to the app team).
@@ -1790,8 +1784,10 @@ async fn app_access(
             [crate::types::Grant::Team { team: from }],
             [crate::types::Grant::Team { team: to }],
         ) => {
-            p.within_team(&node, org, from, OwnTeam::AppTeamOrBelow)?;
-            p.within_team(&node, org, to, OwnTeam::AppTeamOrBelow)?;
+            p.within_team(&node, org, from, OwnTeam::AppTeamOrBelow)
+                .await?;
+            p.within_team(&node, org, to, OwnTeam::AppTeamOrBelow)
+                .await?;
         }
         _ => p.unbound()?,
     }
@@ -1846,7 +1842,7 @@ async fn app_transfer(
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
     // As of a round of its organization's tenant group, the record read after it.
-    let app = node.app_caught_up(&app_id).await?;
+    let app = node.app_caught_up(&app_id, p.sys_index).await?;
     if !{
         let org = node.org_of(&app.org);
         node.sys(|s| {
@@ -2052,7 +2048,7 @@ async fn app_metadata(
     let p = signed_in(&node, &headers).await?;
     let actor = p.account()?;
     // As of a round of its organization's tenant group, the record read after it.
-    let app = node.app_caught_up(&app_id).await?;
+    let app = node.app_caught_up(&app_id, p.sys_index).await?;
     p.within(&node, &app)?;
     p.settings_write()?;
     let org = node.org_of(&app.org).map(Box::new);
@@ -2067,6 +2063,25 @@ async fn app_metadata(
     Ok(Json(json!({})))
 }
 
+/// [`gate`], then only for whoever [`manages_app`]: one who can't reach the app learns nothing
+/// of it (404). Judged as one check, so a refusal is judged again on rounds of its own.
+async fn managed(
+    node: &Node,
+    headers: &HeaderMap,
+    app: &crate::types::AppRecord,
+    refusal: &str,
+) -> Result<(), ApiError> {
+    node.leased(|| async {
+        let p = gate(node, headers, app, "*", false).await?;
+        if manages_app(node, app, p.caller.account()) {
+            Ok(())
+        } else {
+            Err(ApiError::forbidden(refusal))
+        }
+    })
+    .await
+}
+
 /// A component app's xcalls: messages waiting in its outbox and its dead letters, newest
 /// last. The app's owner's or an org admin's, from a replica.
 async fn app_xcalls(
@@ -2078,12 +2093,13 @@ async fn app_xcalls(
     let (limit, after) = (q.limit()?, q.after()?);
     let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
-    let p = gate(&node, &headers, &app, "*", false).await?;
-    if !manages_app(&node, &app, p.caller.account()) {
-        return Err(ApiError::forbidden(
-            "only the app's owner or an org admin reads its xcalls",
-        ));
-    }
+    managed(
+        &node,
+        &headers,
+        &app,
+        "only the app's owner or an org admin reads its xcalls",
+    )
+    .await?;
     if app.executor != crate::types::Executor::Component {
         return Err(ApiError::unsupported_engine());
     }
@@ -2192,13 +2208,13 @@ async fn app_usage(
 ) -> ApiResult {
     let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
-    let p = gate(&node, &headers, &app, "*", false).await?;
-    // After the gate: one who can't reach the app learns nothing of it (404).
-    if !manages_app(&node, &app, p.caller.account()) {
-        return Err(ApiError::forbidden(
-            "only the app's owner or an org admin reads its usage",
-        ));
-    }
+    managed(
+        &node,
+        &headers,
+        &app,
+        "only the app's owner or an org admin reads its usage",
+    )
+    .await?;
     let book = node.app_usage(&app).await?;
     let today = crate::component::utc_day(node.app_clock().now_ms());
     let day = |d: u64| usage_day(d, &book.on(d));
@@ -2223,13 +2239,13 @@ async fn app_outbound_log(
     let (limit, after) = (q.limit()?, q.after()?);
     let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
-    let p = gate(&node, &headers, &app, "*", false).await?;
-    // After the gate: one who can't reach the app learns nothing of it (404).
-    if !manages_app(&node, &app, p.caller.account()) {
-        return Err(ApiError::forbidden(
-            "only the app's owner or an org admin reads its outbound log",
-        ));
-    }
+    managed(
+        &node,
+        &headers,
+        &app,
+        "only the app's owner or an org admin reads its outbound log",
+    )
+    .await?;
     Ok(Json(
         serde_json::to_value(node.outbound_log(&app, after.as_deref(), limit).await)
             .unwrap_or_default(),
@@ -2293,7 +2309,7 @@ pub(crate) async fn delegation_plan(
     ),
     ApiError,
 > {
-    let source = node.app(source_id).await?;
+    let source = node.app_caught_up(source_id, None).await?;
     let target = node.app(target_id).await?;
     let account = account.to_owned();
     // source and target share an org (checked below), so one lookup serves both.
@@ -2417,7 +2433,7 @@ async fn app_delegations(
     let source_id = node.canonical_app_id(&source_id);
     let p = signed_in(&node, &headers).await?;
     let account = p.account()?;
-    let source = node.app(&source_id).await?;
+    let source = node.app_caught_up(&source_id, p.sys_index).await?;
     p.within(&node, &source)?;
     if !reaches(&node, &source, Some(&account)) {
         return Err(ApiError::not_found("no such app"));
@@ -2471,7 +2487,7 @@ async fn secrets_gate(
         signed_in(node, headers).await?
     };
     // As of a round of its organization's tenant group, the record read after it.
-    let app = node.app_caught_up(&app_id).await?;
+    let app = node.app_caught_up(&app_id, p.sys_index).await?;
     p.within(node, &app)?;
     if !manages_app(node, &app, p.caller.account()) {
         let refused = ApiError::forbidden(
@@ -2812,7 +2828,7 @@ async fn app_link(
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
     // As of a round of its organization's tenant group, the record read after it.
-    let app = node.app_caught_up(&app_id).await?;
+    let app = node.app_caught_up(&app_id, p.sys_index).await?;
     let target = node.app(&target_id).await?;
     let aorg = node.org_of(&app.org);
     let torg = node.org_of(&target.org);
@@ -2886,7 +2902,7 @@ async fn app_unlink(
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
     // As of a round of its organization's tenant group, the record read after it.
-    let app = node.app_caught_up(&app_id).await?;
+    let app = node.app_caught_up(&app_id, p.sys_index).await?;
     if !{
         let org = node.org_of(&app.org);
         node.sys(|s| {

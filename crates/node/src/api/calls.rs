@@ -255,6 +255,8 @@ async fn component_intents(
             idempotency_key: body.idempotency_key,
             consent: consent_value,
             sys_index: p.sys_index,
+            // Read after `gate` judged the caller, so at or past the copy it was judged on.
+            org_index: node.org_index(&app.org),
             site: p.site(),
             body: call_body,
             max_usage,
@@ -303,6 +305,7 @@ pub(super) async fn call_consented(
             }),
             consent: Some(consent),
             sys_index: p.sys_index,
+            org_index: node.org_index_of_app(&follow_up.app),
             site: p.site(),
             ..CallRequest::new(
                 follow_up.app.clone(),

@@ -24,7 +24,7 @@ use super::{grants_admit, may_handle_files, parse_blob_id, Principal, Reach};
 use crate::component::blobs::FileSeal;
 use crate::error::ApiError;
 use crate::event_streams::{EventStreams, Full, Shares, StreamSlot};
-use crate::node::{require_caught_up, Node, FORWARD_TIMEOUT};
+use crate::node::{Node, FORWARD_TIMEOUT};
 use crate::system::{ByteCaps, Quotas};
 use crate::types::{AppRecord, Caller};
 
@@ -528,7 +528,7 @@ pub(crate) async fn head(
     app: &AppRecord,
     parts: &[Part],
 ) -> Result<Response, ApiError> {
-    require_caught_up(node.org_fresh(&app.org).await)?;
+    node.caught_up_in_org(app).await?;
     let (record, content_type, sources) = plan(node, app, parts).await?;
     if !node.sources_open(&sources).await? {
         return Err(ApiError::not_found("no such stream"));

@@ -70,6 +70,25 @@ struct KeyArg<'a> {
     key: &'a str,
 }
 
+/// `{ account }`, as `askRole` passes it on.
+#[derive(serde::Serialize)]
+struct AccountArg<'a> {
+    account: &'a str,
+}
+
+/// The role `account` holds in the app's organization, in lower case.
+fn role_of(account: &str) -> Option<String> {
+    env::org_role(account).map(|r| format!("{r:?}").to_lowercase())
+}
+
+/// The caller's own, as [`role_of`]; `None` for a caller without an account.
+fn caller_role() -> Option<String> {
+    match env::caller() {
+        env::Caller::Account(a) | env::Caller::ApiKey { account: a, .. } => role_of(&a),
+        _ => None,
+    }
+}
+
 /// `{ app, key }`, as `startWho` passes them to its action.
 #[derive(serde::Serialize)]
 struct WhoArgs<'a> {
@@ -665,6 +684,37 @@ impl Kv {
         Ok(())
     }
 
+    /// Starts the `roleAction` action for `key`; returns its key.
+    pub fn start_role(&mut self, key: String) -> app::Result<String> {
+        env::start_action("roleAction", &KeyArg { key: &key })
+    }
+
+    /// An action: writes its starter's role in the app's organization, as `myRole` answers it,
+    /// under `key` through `applyEnrichment`.
+    #[app::action]
+    pub fn role_action(ctx: &mut ActionCtx, key: String) -> app::Result<()> {
+        let value = caller_role().unwrap_or_else(|| "none".to_owned());
+        ctx.call::<(), _>(
+            "applyEnrichment",
+            &SetArgs {
+                key: &key,
+                value: &value,
+            },
+        )?;
+        Ok(())
+    }
+
+    /// Asks app `app`'s `roleOf` synchronously: the role it sees `account` hold.
+    pub async fn ask_role(&mut self, app: String, account: String) -> app::Result<String> {
+        env::xcall_call(&app, "roleOf", &AccountArg { account: &account }).await
+    }
+
+    /// The role `account` holds in the app's organization (`none` for none), for another app.
+    #[app::allow(app = "*")]
+    pub fn role_of(&mut self, account: String) -> app::Result<String> {
+        Ok(role_of(&account).unwrap_or_else(|| "none".to_owned()))
+    }
+
     /// Asks app `app`'s `whoView` synchronously: whom it saw this run serve.
     pub async fn ask_who(&mut self, app: String) -> app::Result<String> {
         env::xcall_view(&app, "whoView", &NoArgs {}).await
@@ -1031,11 +1081,7 @@ impl Kv {
     /// the directory, which a system change (a promotion, a removal) changes.
     #[app::view(subscribable)]
     pub fn my_role(&self) -> app::Result<Option<String>> {
-        let account = match env::caller() {
-            env::Caller::Account(a) | env::Caller::ApiKey { account: a, .. } => a,
-            _ => return Ok(None),
-        };
-        Ok(env::org_role(&account).map(|r| format!("{r:?}").to_lowercase()))
+        Ok(caller_role())
     }
 
     /// How many keys there are.

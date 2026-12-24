@@ -76,8 +76,8 @@ async fn proxy(listen: TcpListener, upstream: String, held: watch::Receiver<bool
     }
 }
 
-struct ProxiedCluster {
-    nodes: Vec<Running>,
+pub(crate) struct ProxiedCluster {
+    pub(crate) nodes: Vec<Running>,
     /// Each node's own address: what clients connect to.
     direct: Vec<String>,
     /// Holds peers' traffic towards each node.
@@ -90,7 +90,7 @@ impl ProxiedCluster {
         Self::start_with(|_| {}).await
     }
 
-    async fn start_with(configure: impl Fn(&mut calimero_node::Config)) -> Self {
+    pub(crate) async fn start_with(configure: impl Fn(&mut calimero_node::Config)) -> Self {
         // `free_port` hands the port back before the node binds it, so another
         // test can take it meanwhile: a start that loses that race tries again
         // on other ports, as `Cluster::start_with` does.
@@ -184,7 +184,7 @@ impl ProxiedCluster {
         panic!("cluster did not form: {seen:?}");
     }
 
-    fn client(&self, i: usize) -> Client {
+    pub(crate) fn client(&self, i: usize) -> Client {
         Client::connect(
             &self.direct[i],
             Policy {
@@ -195,7 +195,7 @@ impl ProxiedCluster {
         .unwrap()
     }
 
-    fn system_leader(&self) -> usize {
+    pub(crate) fn system_leader(&self) -> usize {
         (0..3)
             .find(|i| self.nodes[*i].node.system.status().is_leader)
             .expect("a system leader")
@@ -204,7 +204,7 @@ impl ProxiedCluster {
     /// A node that leads neither root nor `org`'s tenant group: holding it holds back no
     /// leader. Their leaders spread over the voters, so the node that leads root need not
     /// lead the organization's group.
-    async fn follower_of(&self, org: &str) -> usize {
+    pub(crate) async fn follower_of(&self, org: &str) -> usize {
         let mut found = None;
         crate::harness::poll::until(
             crate::harness::poll::EVENTUALLY,
@@ -226,7 +226,11 @@ impl ProxiedCluster {
     }
 }
 
-async fn signed_up(c: &ProxiedCluster, i: usize, name: &str) -> (Client, SoftAuthenticator) {
+pub(crate) async fn signed_up(
+    c: &ProxiedCluster,
+    i: usize,
+    name: &str,
+) -> (Client, SoftAuthenticator) {
     let client = c.client(i);
     let mut pk = SoftAuthenticator::new("localhost", ORIGIN);
     let _s = client.sign_up(&mut pk, name).await.unwrap();
@@ -235,7 +239,7 @@ async fn signed_up(c: &ProxiedCluster, i: usize, name: &str) -> (Client, SoftAut
 
 /// An organization `owner` makes with `who` as a member: an `accounts` list reaches the
 /// organization's members (a sign-up makes no organization any more).
-async fn shared_org(owner: &Client, pk: &mut SoftAuthenticator, who: &Client) -> String {
+pub(crate) async fn shared_org(owner: &Client, pk: &mut SoftAuthenticator, who: &Client) -> String {
     let org = owner
         .orgs()
         .create("Acme", None, None)
@@ -971,7 +975,7 @@ async fn a_deployment_deleted_through_the_leader_is_gone_on_a_follower_behind() 
 
 /// Read-index rounds every node began on the system group so far
 /// (`calimero_system_read_rounds_total`).
-fn rounds(c: &ProxiedCluster) -> u64 {
+pub(crate) fn rounds(c: &ProxiedCluster) -> u64 {
     c.nodes
         .iter()
         .map(|r| r.node.sys_rounds.load(std::sync::atomic::Ordering::SeqCst))
@@ -1328,8 +1332,10 @@ async fn an_undo_counts_lost_writes_from_a_majority_where_the_restore_points_nod
     }
     tokio::time::sleep(Duration::from_millis(500)).await;
 
-    // Held, the holder misses a write the other two commit.
-    c.hold[holder].send_replace(true);
+    // Held, the holder has not applied a write the other two commit. Only the app's group: a node
+    // cut off from the system groups judges no request.
+    let dir = holder_node.config.data_dir.clone();
+    calimero_log::testing::hold_apply(&dir, holder_group.id());
     let _r = at_leader
         .apps()
         .call(
@@ -1354,7 +1360,7 @@ async fn an_undo_counts_lost_writes_from_a_majority_where_the_restore_points_nod
             format!("apps/{app}/undo").as_str(),
         ))
         .await;
-    c.hold[holder].send_replace(false);
+    calimero_log::testing::release_apply(&dir, holder_group.id());
     let plan: serde_json::Value = plan.unwrap();
     assert_eq!(plan["available"], true, "{plan}");
     let lost = &plan["apps"][0]["lostWrites"];

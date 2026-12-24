@@ -68,6 +68,7 @@ mod org_app_teams;
 mod org_member_security;
 mod org_recovery;
 mod org_rename;
+mod org_standing;
 mod origin_proof;
 mod package_origins;
 mod paging;

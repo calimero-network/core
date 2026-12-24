@@ -176,7 +176,11 @@ impl Node {
     /// test to read. Tests only.
     #[cfg(feature = "testing")]
     pub async fn standing_for_test(&self, org: &str, accounts: &[&str]) -> Option<Org> {
-        self.standing(org, accounts).await.map(|b| *b)
+        self.standing(org, accounts)
+            .await
+            .ok()
+            .flatten()
+            .map(|b| *b)
     }
 
     /// [`Node::org_from_leader`], for a test to read the answer itself. Tests only.

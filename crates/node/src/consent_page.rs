@@ -2318,7 +2318,7 @@ async fn upgrade_request(
     }
     // The route's own authority rules, asked before anything is shown: only an
     // owner or admin of the app's organization approves its upgrade.
-    if let Some(e) = node.sys(|s| crate::api::upgrade_refusal(s, &app, account)) {
+    if let Some(e) = crate::api::upgrade_refusal(node, &app, account) {
         return Err(e);
     }
     let current = node.release_of_app(&app).ok_or_else(|| {
@@ -4249,7 +4249,7 @@ async fn act(
             ..
         } => {
             // The apps the page said the upgrade creates are the ones it creates.
-            let record = node.app_caught_up(app).await?;
+            let record = node.app_caught_up(app, p.sys_index).await?;
             let to = crate::system::PackageRef {
                 package: package.clone(),
                 version: version.clone(),

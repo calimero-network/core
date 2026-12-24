@@ -86,7 +86,7 @@ pub(super) async fn visitor(node: &Node, rest: &str) -> Result<Principal, ApiErr
     crate::proof::verify_visitor(&link, key, at, signature, now_secs())
         .map_err(ApiError::unauthenticated)?;
     // Only a credential whose signature holds costs a read-index round.
-    let (sys_index, _caught_up) = node.sys_fresh_index().await;
+    let sys_index = super::root_applied(node).await?;
     if !node.sys(|s| s.public_link(&link).is_some()) {
         return Err(ApiError::unauthenticated(crate::system::PUBLIC_LINK_GONE));
     }
@@ -99,7 +99,7 @@ pub(super) async fn visitor(node: &Node, rest: &str) -> Result<Principal, ApiErr
         api_key: None,
         issuer_release: None,
         consent_page: false,
-        sys_index,
+        sys_index: Some(sys_index),
     })
 }
 
@@ -318,7 +318,7 @@ pub(crate) async fn create_public_link(
     body: PublicLinkBody,
 ) -> ApiResult<Json<PublicLinkMade>> {
     let actor = p.account()?;
-    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
+    let _app = node.app_caught_up(&app_id, p.sys_index).await?;
     let _app = may_create_public_link(node, &actor, &app_id).await?;
     let now = now_secs();
     let rate = public_link_terms(
@@ -393,8 +393,7 @@ pub(super) async fn public_link_list(
     let app_id = node.canonical_app_id(&app_id);
     let p = signed_in(&node, &headers).await?;
     let actor = p.account()?;
-    node.sys_fresh_from(p.sys_index).await;
-    let app = node.app(&app_id).await?;
+    let app = node.app_caught_up(&app_id, p.sys_index).await?;
     p.within(&node, &app)?;
     let now = now_secs();
     let org = node.org_of(&app.org);
@@ -467,7 +466,7 @@ pub(crate) async fn revoke_public_link(
     confirm: Option<ConfirmBody>,
 ) -> ApiResult<Json<Done>> {
     let actor = p.account()?;
-    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
+    let _app = node.app_caught_up(&app_id, p.sys_index).await?;
     let _app = may_revoke_public_link(node, &actor, &app_id, &link).await?;
     let args = json!({ "linkKey": link });
     let consent = consent(node, p, &app_id, "__revoke_public_link", &args, confirm).await?;

@@ -398,6 +398,7 @@ pub(crate) async fn delete_org(
     confirm: Option<ConfirmBody>,
 ) -> ApiResult {
     let actor = p.account()?;
+    crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
     let is_owner = node.sys_org(&org, |s| {
         s.orgs.records.get(&org).and_then(|o| o.role(&actor)) == Some(OrgRole::Owner)
     });
@@ -697,7 +698,10 @@ async fn team_create(
     let p = person(&node, &headers).await?;
     // A package-bound session makes channels under its package's app team.
     match body.parent.as_deref() {
-        Some(parent) => p.within_team(&node, &org, parent, OwnTeam::AppTeamOrBelow)?,
+        Some(parent) => {
+            p.within_team(&node, &org, parent, OwnTeam::AppTeamOrBelow)
+                .await?
+        }
         None => p.unbound()?,
     }
     let actor = p.account()?;
@@ -734,7 +738,8 @@ async fn team_set_member(
     Json(body): Json<TeamMemberBody>,
 ) -> ApiResult {
     let p = person(&node, &headers).await?;
-    p.within_team(&node, &org, &team, OwnTeam::AppTeamOrBelow)?;
+    p.within_team(&node, &org, &team, OwnTeam::AppTeamOrBelow)
+        .await?;
     let actor = p.account()?;
     let args = json!({
         "team": team, "account": body.account, "lead": body.lead,
@@ -1001,9 +1006,12 @@ async fn team_update(
     let p = person(&node, &headers).await?;
     // A package-bound session changes its package's channels, never its app
     // team (name, mark, openness) and never moves one out of its package.
-    p.within_team(&node, &org, &team, OwnTeam::Below)?;
+    p.within_team(&node, &org, &team, OwnTeam::Below).await?;
     match body.parent.as_ref() {
-        Some(Some(parent)) => p.within_team(&node, &org, parent, OwnTeam::AppTeamOrBelow)?,
+        Some(Some(parent)) => {
+            p.within_team(&node, &org, parent, OwnTeam::AppTeamOrBelow)
+                .await?
+        }
         Some(None) => p.unbound()?,
         None => {}
     }
@@ -1069,7 +1077,9 @@ async fn team_delete(
 ) -> ApiResult {
     let Json(body) = body.unwrap_or_default();
     let p = person(&node, &headers).await?;
-    p.within_team(&node, &org, &team, OwnTeam::BelowHoldingOwnApps)?;
+    crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
+    p.within_team(&node, &org, &team, OwnTeam::BelowHoldingOwnApps)
+        .await?;
     let actor = p.account()?;
     // Only someone who may delete it learns which apps go (as `DeleteTeam`
     // judges it again where it applies).
@@ -1205,7 +1215,8 @@ async fn team_remove_member(
     body: Option<Json<ConfirmOnlyBody>>,
 ) -> ApiResult {
     let p = person(&node, &headers).await?;
-    p.within_team(&node, &org, &team, OwnTeam::AppTeamOrBelow)?;
+    p.within_team(&node, &org, &team, OwnTeam::AppTeamOrBelow)
+        .await?;
     let actor = p.account()?;
     let args = json!({ "team": team, "account": account });
     let confirm = body.and_then(|Json(b)| b.confirm);
@@ -1267,6 +1278,7 @@ pub(crate) async fn create_invite(
     body: InviteBody,
 ) -> ApiResult {
     let actor = p.account()?;
+    crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
     let org_rec = node.org_of(&org);
     if body.all_apps && !node.sys(|s| s.is_org_admin(org_rec.as_ref(), &actor)) {
         return Err(ApiError::forbidden(crate::system::ONLY_ADMINS_ALL_APPS));
@@ -1775,6 +1787,7 @@ async fn org_apps(
     let p = signed_in(&node, &headers).await?;
     let account = p.account()?;
     let (limit, after) = (q.limit()?, q.after()?);
+    crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
     let member = node.sys_org(&org, |s| {
         s.orgs
             .records
