@@ -14,10 +14,14 @@
     reason = "the helpers pass on calimero_client::Error as the client returns it"
 )]
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use calimero_client::types::ViewsRequestConsistency;
 use calimero_client::{Client, Request};
+use calimero_control_plane::system::shard::TENANT_GROUP_BASE;
+use calimero_control_plane::system::SystemCmd;
+use calimero_node::testing;
 use serde_json::{json, Value};
 
 use crate::harness;
@@ -895,4 +899,63 @@ async fn a_cluster_founded_again_keeps_invites_and_ends_a_reused_session() {
         .await
         .expect_err("the reused token's session ended");
     assert!(ended.to_string().starts_with("401"), "{ended}");
+}
+
+/// Each organization's group is founded on nodes of the new cluster, whatever the backup says of
+/// the nodes it was founded with: not formed yet, formed with its voters not recorded, or recorded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_cluster_founded_again_forms_every_group_on_its_own_nodes() {
+    let of_old_nodes = vec![2, 8, 9];
+    let mut old = Cluster::start_with(3, |config| {
+        testing::advertise_cluster_version(&config.public_url, Some("1.0.3"));
+    })
+    .await;
+    let (alice, _pk) = signed_up(&old, 0, "alice").await;
+    let node = Arc::clone(&old.nodes[0].as_ref().unwrap().node);
+    for name in ["unformed", "formed", "recorded"] {
+        let group = node.sys(|s| s.next_tenant_group.max(TENANT_GROUP_BASE));
+        let voters = of_old_nodes.clone();
+        let found = SystemCmd::FoundGroup { group, voters };
+        let _ = node.sys_write(&found).await.unwrap();
+        if name != "unformed" {
+            let formed = SystemCmd::MarkGroupsFormed {
+                groups: vec![group],
+            };
+            let _ = node.sys_write(&formed).await.unwrap();
+        }
+        let _org = alice.orgs().create(name, None, None).await.unwrap();
+        assert!(node.sys(|s| s.tenant_groups.values().any(|g| *g == group)));
+        if name == "recorded" {
+            let voters = vec![7, 8, 9];
+            let recorded = SystemCmd::NoteGroupVoters { group, voters };
+            let _ = node.sys_write(&recorded).await.unwrap();
+        }
+    }
+    drop(node);
+    let store = tempfile::tempdir().unwrap();
+    for i in 0..3 {
+        let _n = old.nodes[i].as_ref().unwrap().node.backup().await.unwrap();
+        collect(&backup_dir(&old, i), store.path());
+    }
+    let name = old.name.clone();
+    for i in 0..3 {
+        old.stop(i).await;
+    }
+
+    let new = found_again(&name, store.path()).await;
+    let node = &new.nodes[0].as_ref().unwrap().node;
+    harness::poll::eventually(Duration::from_secs(30), "every group votes here", || {
+        let left: Vec<_> = node.sys(|s| {
+            let on_this_fleet = |g: &u64| {
+                let voters = s.group_voters.get(g);
+                voters.is_some_and(|v| v.iter().all(|id| s.fleet.nodes.contains_key(id)))
+            };
+            let groups = s.tenant_groups.iter();
+            let left = groups.filter(|(_, g)| !on_this_fleet(g));
+            left.map(|(org, g)| (org.clone(), s.founding.get(g).cloned()))
+                .collect()
+        });
+        std::future::ready(if left.is_empty() { Ok(()) } else { Err(left) })
+    })
+    .await;
 }
