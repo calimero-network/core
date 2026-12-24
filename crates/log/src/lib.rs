@@ -1722,11 +1722,12 @@ impl<M: Machine> Group<M> {
         self.wait_caught_up(id, Some(index), deadline).await
     }
 
-    /// Wait until learner `id` has caught up (its log through `through`, when given, and within
-    /// openraft's `replication_lag_threshold` of this leader's), until `deadline`
-    /// ([`Deadline`]; [`WriteError::TimedOut`] past it). Asked of the group's leader: a voter
-    /// change makes only a caught-up learner a voter, so a learner added on an earlier pass that
-    /// has not caught up yet is not promoted on this one.
+    /// Wait until learner `id` has caught up, until `deadline` ([`Deadline`];
+    /// [`WriteError::TimedOut`] past it): it answered this leader and holds the log through the
+    /// group's newest membership (never older than the one that added it) and `through`, when
+    /// given, and is within openraft's `replication_lag_threshold` of this leader's log. Asked of
+    /// the group's leader: a voter change makes only a caught-up learner a voter, so a learner
+    /// added on an earlier pass that has not caught up yet is not promoted on this one.
     pub async fn wait_caught_up(
         &self,
         id: NodeId,
@@ -1735,6 +1736,9 @@ impl<M: Machine> Group<M> {
     ) -> Result<(), WriteError> {
         let raft = self.raft();
         let lag = raft.config().replication_lag_threshold;
+        // The lag alone passes a learner that never answered, while the log is short.
+        let members = *raft.metrics().borrow_watched().membership_config.log_id();
+        let through = through.max(members.map(|l| l.index));
         let left = deadline.saturating_duration_since(tokio::time::Instant::now());
         match raft.wait(Some(left)).replication(id, through, lag).await {
             Ok(_) => Ok(()),

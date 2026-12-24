@@ -948,11 +948,15 @@ fn proof(c: &Cluster, id: u64) -> serde_json::Value {
     .unwrap()
 }
 
-async fn drain(c: &Cluster, leader: u64, id: u64) {
-    let node = at(c, leader);
+async fn start_draining(c: &Cluster, leader: u64, id: u64) {
     let proof = proof(c, id);
-    let drained = node.sys_write(&SystemCmd::DrainNode { id, proof }).await;
-    let _ = drained.unwrap();
+    let drain = SystemCmd::DrainNode { id, proof };
+    let _drained = at(c, leader).sys_write(&drain).await.unwrap();
+}
+
+async fn drain(c: &Cluster, leader: u64, id: u64) {
+    start_draining(c, leader, id).await;
+    let node = at(c, leader);
     harness::poll::until(harness::poll::EVENTUALLY, "no group votes on it", || {
         node.family_groups_voting_on(id).is_empty()
     })
@@ -1417,6 +1421,107 @@ async fn a_learner_that_caught_up_votes_while_a_removal_waits_for_another() {
     })
     .await;
     assert!(is_member(&lead, gone));
+}
+
+/// The session groups as their leaders see them.
+fn session_groups(c: &Cluster) -> Vec<calimero_log::Status> {
+    let nodes = others(c, 0);
+    let copies = (0..4).flat_map(|k| nodes.iter().map(move |n| n.session_status(k)));
+    copies.flatten().filter(|st| st.is_leader).collect()
+}
+
+/// `node` hears nothing of the session groups while `hold`.
+fn silence_sessions(node: &Node, hold: bool) {
+    for group in Node::session_group_ids() {
+        testing::silence_raft(&node.config.public_url, group, hold);
+    }
+}
+
+/// A drain moves no vote to a node that has not answered the group, and goes on once it does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_drain_moves_votes_only_to_a_node_that_answers() {
+    // Dense, never sparse (`CALIMERO_TEST_SPARSE`): it names the voters by id.
+    let mut c = Cluster::start_dense(3).await;
+    let leader = leads_with(&c, 3, 0).await;
+    let gone = leader % 3 + 1;
+    let joined = c
+        .join_with(|cfg| {
+            for group in Node::session_group_ids() {
+                testing::silence_raft(&cfg.public_url, group, true);
+            }
+        })
+        .await as u64
+        + 1;
+    let learns = || {
+        session_groups(&c)
+            .iter()
+            .filter(|st| st.learners.contains(&joined))
+            .count()
+    };
+    harness::poll::until(harness::poll::EVENTUALLY, "it is a learner", || {
+        learns() == 4
+    })
+    .await;
+    start_draining(&c, leader, gone).await;
+    // Longer than a pass of the leader takes when nothing holds it.
+    let held = std::time::Instant::now();
+    while held.elapsed() < Duration::from_secs(4) {
+        for st in session_groups(&c) {
+            assert!(!st.voters.contains(&joined), "{st:?}");
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    silence_sessions(&at(&c, joined), false);
+    harness::poll::until(harness::poll::EVENTUALLY, "the votes moved", || {
+        let groups = session_groups(&c);
+        groups.len() == 4
+            && groups
+                .iter()
+                .all(|st| st.voters.contains(&joined) && !st.voters.contains(&gone))
+    })
+    .await;
+}
+
+/// A drain changes no voters while most of the new ones do not answer, and goes on once they do.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_drain_waits_for_a_majority_of_the_new_voters() {
+    let (c, leader) = three_voters_and_a_learner().await;
+    // Session group 0, which two of its new voters do not hear.
+    let group = Node::session_group_ids()[0];
+    let led = || session_groups(&c).into_iter().find(|st| st.group == group);
+    let before = led().unwrap();
+    let me = before.leader.unwrap();
+    let joined = before.learners[0];
+    let mut rest = before.voters.clone();
+    rest.retain(|v| *v != me);
+    // The system leader takes the request, so it is not the one that goes.
+    let gone = *rest.iter().find(|v| **v != leader).unwrap();
+    let silent = *rest.iter().find(|v| **v != gone).unwrap();
+    let hold = |hold| {
+        for id in [silent, joined] {
+            testing::silence_raft(&at(&c, id).config.public_url, group, hold);
+        }
+    };
+    testing::hold_placed_voters(&c.name, true);
+    hold(true);
+    let lead = at(&c, me).session_replica(0).unwrap();
+    harness::poll::until(harness::poll::EVENTUALLY, "the two are silent", || {
+        lead.answering().len() <= 2
+    })
+    .await;
+    start_draining(&c, leader, gone).await;
+    testing::hold_placed_voters(&c.name, false);
+    let held = std::time::Instant::now();
+    while held.elapsed() < Duration::from_secs(4) {
+        assert_eq!(lead.voter_sets().len(), 1, "a voter change is under way");
+        assert_eq!(lead.status().voters, before.voters);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    hold(false);
+    harness::poll::until(harness::poll::EVENTUALLY, "the vote moved", || {
+        led().is_some_and(|st| st.voters.contains(&joined) && !st.voters.contains(&gone))
+    })
+    .await;
 }
 
 /// While a removal waits for the groups that vote on the node, a learner that caught up becomes a

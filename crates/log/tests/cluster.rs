@@ -2410,6 +2410,52 @@ async fn adding_a_learner_that_is_down_ends_at_its_deadline() {
     c.dirs.push(dir);
 }
 
+/// A learner is caught up only once it has answered the leader that asks: not before its first
+/// answer, however short the log, nor by its answers to an earlier leader.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_learner_is_caught_up_once_it_answered_this_leader() {
+    let mut c = cluster(3).await;
+    let _first = put(&c, "a", "1").await;
+    let within = |secs| tokio::time::Instant::now() + Duration::from_secs(secs);
+    let _down = c.net.down.lock().unwrap().insert(4);
+    let old = leader(&c).await;
+    let lead = &c.groups[&old];
+    let _index = lead
+        .add_learner_unwaited(4, "node-4".into(), within(10))
+        .await
+        .unwrap();
+    let waited = lead.wait_caught_up(4, None, within(1)).await;
+    assert!(
+        matches!(waited, Err(WriteError::TimedOut { .. })),
+        "{waited:?}"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let (_e, g4) = start_node(&c.net, 4, &dir).await;
+    let _up = c.net.down.lock().unwrap().remove(&4);
+    lead.wait_caught_up(4, None, within(10)).await.unwrap();
+
+    // It holds the whole log, and the next leader has not heard from it.
+    c.net.down.lock().unwrap().extend([old, 4]);
+    let leads = |g: &&Arc<Group<Kv>>| g.status().is_leader && g.status().voters.contains(&old);
+    let next = || {
+        c.groups
+            .iter()
+            .filter(|(id, _)| **id != old)
+            .map(|(_, g)| g)
+    };
+    wait_for("another voter leads", || next().any(|g| leads(&g))).await;
+    let lead = next().find(leads).unwrap();
+    let waited = lead.wait_caught_up(4, None, within(1)).await;
+    assert!(
+        matches!(waited, Err(WriteError::TimedOut { .. })),
+        "{waited:?}"
+    );
+    let _up = c.net.down.lock().unwrap().remove(&4);
+    lead.wait_caught_up(4, None, within(10)).await.unwrap();
+    let _ = c.groups.insert(4, g4);
+    c.dirs.push(dir);
+}
+
 /// A voter change that cannot commit (the new voter is down, and with it the new majority)
 /// answers by its deadline; the change goes on in its own task and a retry meanwhile answers by
 /// its own.

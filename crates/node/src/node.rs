@@ -4588,21 +4588,31 @@ impl Node {
         Ok(voters)
     }
 
-    /// Refused unless most of `voters` answer. Looked at again after each of two heartbeats: a
-    /// quiet group's voters answer only the round just made, each in its own time.
+    /// Refused unless most of `voters` answer in the system group ([`Node::most_answer`]).
     pub(crate) async fn can_go_on_with(
         &self,
         voters: &BTreeSet<NodeId>,
     ) -> Result<(), StillMember> {
+        let most = self.most_answer(&self.system, voters).await;
+        most.map_err(StillMember::VotersSilent)
+    }
+
+    /// Whether most of `voters` answer this leader of `g`; else those that do not. Looked at again
+    /// after each of two heartbeats: a quiet group's voters answer only the round just made, each
+    /// in its own time.
+    async fn most_answer(
+        &self,
+        g: &Group<SystemMachine>,
+        voters: &BTreeSet<NodeId>,
+    ) -> Result<(), Vec<NodeId>> {
         let mut looks_left = 2;
         loop {
-            let answering = self.system.answering();
+            let answering = g.answering();
             if crate::membership::live_majority(voters, &answering) {
                 return Ok(());
             }
             if looks_left == 0 {
-                let silent: Vec<NodeId> = voters.difference(&answering).copied().collect();
-                return Err(StillMember::VotersSilent(silent));
+                return Err(voters.difference(&answering).copied().collect());
             }
             looks_left -= 1;
             tokio::time::sleep(Duration::from_millis(self.config.raft.heartbeat_ms)).await;
@@ -5905,6 +5915,19 @@ impl Node {
         .await;
         if let Some(Err(e)) = caught_up.into_iter().find(Result::is_err) {
             debug!(error = %e, "placed group voters not caught up yet");
+            return;
+        }
+        // A quiet group's voters answer only when asked.
+        if let Err(e) = g.read_strong(|_, _| ()).await {
+            debug!(error = %e, "placed group did not confirm its leader");
+            return;
+        }
+        if let Err(silent) = self.most_answer(g, &want).await {
+            debug!(
+                group = g.id(),
+                ?silent,
+                "most of the placed group's new voters do not answer"
+            );
             return;
         }
         if let Err(e) = g.change_voters(want, deadline).await {
