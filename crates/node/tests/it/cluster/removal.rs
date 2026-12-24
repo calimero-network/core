@@ -99,7 +99,7 @@ async fn leads_with(c: &Cluster, voters: usize, learners: usize) -> u64 {
 }
 
 /// Ask the system leader to remove `id`, again while tenant and session groups move off it.
-async fn remove(c: &Cluster, leader: u64, id: u64) -> Result<(), String> {
+pub(super) async fn remove(c: &Cluster, leader: u64, id: u64) -> Result<(), String> {
     let ops = ops_at(c, leader as usize - 1).await;
     let asked = std::time::Instant::now();
     loop {
@@ -131,7 +131,7 @@ async fn ask(c: &Cluster, leader: u64, id: u64, signed: &Value) -> Result<(), St
 }
 
 /// The nodes left agree that `gone` is out, elect, commit a write, and refuse its messages.
-async fn goes_on_without(c: &Cluster, gone: u64) {
+pub(super) async fn goes_on_without(c: &Cluster, gone: u64) {
     let left = others(c, gone);
     harness::poll::until(
         harness::poll::EVENTUALLY,
@@ -938,7 +938,7 @@ async fn a_node_removed_while_the_leader_admits_it_stays_out() {
 }
 
 /// The operator's signature for a removal of `id`.
-fn proof(c: &Cluster, id: u64) -> serde_json::Value {
+pub(super) fn proof(c: &Cluster, id: u64) -> serde_json::Value {
     let args = json!({ "id": id });
     let statement =
         calimero_control_plane::proof::Statement::new("cluster", "__remove_node", &args);

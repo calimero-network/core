@@ -911,6 +911,26 @@ pub(crate) fn placed_voters_held(cluster: &str) -> bool {
         .is_ok_and(|h| h.iter().any(|c| c == cluster))
 }
 
+/// Clusters whose nodes record no tenant or session group as formed on root.
+static HELD_FORMED_MARKS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Keep the nodes of `cluster` from recording a tenant or session group as formed on root, until
+/// `hold` is `false`.
+pub fn hold_formed_marks(cluster: &str, hold: bool) {
+    if let Ok(mut h) = HELD_FORMED_MARKS.lock() {
+        h.retain(|c| c != cluster);
+        if hold {
+            h.push(cluster.to_owned());
+        }
+    }
+}
+
+pub(crate) fn formed_marks_held(cluster: &str) -> bool {
+    HELD_FORMED_MARKS
+        .lock()
+        .is_ok_and(|h| h.iter().any(|c| c == cluster))
+}
+
 /// Raft groups a node refuses every Raft message for, by its public URL.
 static HELD_RAFT: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::new());
 

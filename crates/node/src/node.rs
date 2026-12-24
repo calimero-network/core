@@ -2719,10 +2719,13 @@ impl Node {
         if self.sys(|s| s.formed_groups.contains(&group)) {
             return;
         }
-        // Initialized here already, its mark not on root yet: record it (tried on every pass
-        // until it lands).
-        if !g.status().voters.is_empty() {
-            self.mark_formed(group).await;
+        // Initialized already: marked (tried on every pass until it lands) once this node applied a
+        // leader's entry, so most voters have the membership and the group outlives its founder.
+        let st = g.status();
+        if !st.voters.is_empty() {
+            if st.applied >= 1 {
+                self.mark_formed(group).await;
+            }
             return;
         }
         let me = self.config.node_id;
@@ -2777,9 +2780,8 @@ impl Node {
         if voters.len() != members.len() {
             return;
         }
-        match g.initialize(voters).await {
-            Ok(()) => self.mark_formed(group).await,
-            Err(e) => debug!(error = %e, "system-family group not initialized yet"),
+        if let Err(e) = g.initialize(voters).await {
+            debug!(error = %e, "system-family group not initialized yet");
         }
     }
 
@@ -2787,6 +2789,10 @@ impl Node {
     /// write that does not land is made again on the next pass, which finds the group
     /// initialized and not yet marked.
     async fn mark_formed(&self, group: GroupId) {
+        #[cfg(feature = "testing")]
+        if crate::testing::formed_marks_held(&self.config.cluster) {
+            return;
+        }
         let marked = Box::pin(self.sys_write(&SystemCmd::MarkGroupsFormed {
             groups: vec![group],
         }))
@@ -5870,6 +5876,10 @@ impl Node {
         if crate::testing::placed_voters_held(&self.config.cluster) {
             return;
         }
+        // Until root has it as formed, any founding voter may found it again on those voters.
+        if !self.sys(|s| s.formed_groups.contains(&g.id())) {
+            return;
+        }
         let mut keep: Vec<NodeId> = self.sys(|s| {
             st.voters
                 .iter()
@@ -5923,7 +5933,7 @@ impl Node {
             let named: Vec<NodeId> = have.union(&want).copied().collect();
             let group = g.id();
             let recorded = self.sys(|s| s.group_voters.get(&group).cloned());
-            if recorded.as_ref() != Some(&named) && self.sys(|s| s.formed_groups.contains(&group)) {
+            if recorded.as_ref() != Some(&named) {
                 let cmd = SystemCmd::NoteGroupVoters {
                     group,
                     voters: named,
