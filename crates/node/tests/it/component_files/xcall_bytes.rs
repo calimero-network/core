@@ -5,14 +5,12 @@
 
 use super::*;
 
-use crate::common::egress::{hold_mirrors, join, on_page_of, post, BIG_LEN, BIG_PARTS};
+use crate::common::egress::{hold_mirrors, join, on_page_of, BIG_LEN, BIG_PARTS};
 use crate::component_cluster::{mpk_bound, mpk_bound_for};
 use crate::harness::poll::{eventually, found, until, EVENTUALLY};
-use calimero_client::transport::Request;
 use calimero_client::types::TeamJoin;
 use calimero_node::component::xcall::{XcallFrom, UNRESOLVED_REF};
 use calimero_node::component::CallBody;
-use reqwest::Method;
 
 const PEER_PACKAGE: &str = "com.test.xb-peer";
 const THIRD_PACKAGE: &str = "com.test.xb-third";
