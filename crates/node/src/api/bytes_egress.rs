@@ -123,6 +123,20 @@ pub(super) async fn manager(
     permitted(node, headers, app_id, what, manages_app).await
 }
 
+/// [`manager`], or a member of a joint account that manages the app: what each of them may read
+/// alone.
+pub(super) async fn overseer(
+    node: &Node,
+    headers: &HeaderMap,
+    app_id: &str,
+    what: &str,
+) -> Result<(super::Principal, AppRecord), ApiError> {
+    permitted(node, headers, app_id, what, |node, app, account| {
+        manages_app(node, app, account) || super::joint::shares_management(node, app, account)
+    })
+    .await
+}
+
 /// [`manager`] for a caller already known: the consent page's principal on the node's account
 /// page ([`crate::account_page`]).
 pub(super) async fn manager_as(

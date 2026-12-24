@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use calimero_sealed::file::{file_id, pieces_of, ExportManifest, ExportRef, StreamRecord};
 use reqwest::Method;
 use ring::digest::{Context, SHA256};
-use serde_json::{json, Value};
+use serde_json::{Map, Value};
 use tokio::fs::{File, OpenOptions};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::Mutex;
@@ -178,12 +178,30 @@ impl Client {
     where
         W: tokio::io::AsyncWrite + Unpin,
     {
+        self.export_ref_with(app, reference, out, None).await
+    }
+
+    /// [`Self::export_ref`], sending `body`.
+    pub(crate) async fn export_ref_with<W>(
+        &self,
+        app: &str,
+        reference: &str,
+        out: &mut W,
+        body: Option<Map<String, Value>>,
+    ) -> Result<ExportedFile>
+    where
+        W: tokio::io::AsyncWrite + Unpin,
+    {
         let path = format!(
             "apps/{}/export/{}",
             route::segment(app),
             route::segment(reference)
         );
-        let resp = open(self.transport(), Request::new(Method::POST, path)).await?;
+        let mut req = Request::new(Method::POST, path);
+        if let Some(body) = body {
+            req = req.json(Value::Object(body));
+        }
+        let resp = open(self.transport(), req).await?;
         let (size, sha256) = pump(
             resp,
             async |record| Ok(check_ref(record, reference)?),
@@ -205,11 +223,23 @@ impl Client {
         dir: &Path,
         passkey: Option<&mut dyn Passkey>,
     ) -> Result<ExportManifest> {
+        self.export_app_with(app, dir, Map::new(), passkey).await
+    }
+
+    /// [`Self::export_app`], sending `body`.
+    pub(crate) async fn export_app_with(
+        &self,
+        app: &str,
+        dir: &Path,
+        mut body: Map<String, Value>,
+        passkey: Option<&mut dyn Passkey>,
+    ) -> Result<ExportManifest> {
         if std::fs::read_dir(dir).is_ok_and(|mut d| d.next().is_some()) {
             return Err(eyre::Report::new(DirNotEmpty(dir.to_path_buf())).into());
         }
         let path = format!("apps/{}/export", route::segment(app));
-        let req = Request::new(Method::POST, path).json(json!({}));
+        let req = Request::new(Method::POST, path);
+        let first = req.clone().json(Value::Object(body.clone()));
         let split: Mutex<Option<(Splitter, ExportManifest)>> = Mutex::new(None);
         let mut on_record = async |record: &StreamRecord| {
             let manifest = (record.manifest.clone())
@@ -223,12 +253,13 @@ impl Client {
             Some((splitter, _)) => Ok(splitter.write(bytes).await?),
             None => Ok(()),
         };
-        let resp = self.transport().send(req.clone()).await?;
+        let resp = self.transport().send(first).await?;
         match (pump(resp, &mut on_record, &mut on_bytes).await, passkey) {
             (Err(e), Some(pk)) if e.code() == Some("CONFIRM_REQUIRED") => {
                 let confirm = confirmation(e.details().unwrap_or(&Value::Null), pk)?;
+                let _prev = body.insert("confirm".into(), confirm);
                 let resp = (self.transport())
-                    .send(req.json(json!({ "confirm": confirm })))
+                    .send(req.json(Value::Object(body)))
                     .await?;
                 let _proof = pump(resp, &mut on_record, &mut on_bytes).await?;
             }

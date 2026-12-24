@@ -4,7 +4,8 @@
 //! A route a joint account may act on takes `jointAccount`, and its handler goes on as that
 //! account ([`as_joint`]). Each member makes the same request: it is judged each time as if the
 //! account made it, [`approvals`] records the member's own passkey approval of exactly that
-//! request, and the request of the member who completes them goes through.
+//! request, and the request of the member who completes them goes through. A member may instead
+//! approve an action that waits ([`joint_approve`]).
 
 #[allow(
     clippy::wildcard_imports,
@@ -17,7 +18,7 @@ use crate::system::joint::{
     accept_args, approve_args, create_args, withdraw_args, JOINT_ACTION_TTL_SECS,
     NOTHING_TO_WITHDRAW,
 };
-use crate::types::{JointAction, JointConsent, JointRule};
+use crate::types::{JointAction, JointConsent, JointRule, OrgRole};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -30,6 +31,24 @@ pub(super) struct JointAccountBody {
     threshold: Option<u32>,
     #[serde(default)]
     confirm: Option<ConfirmBody>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct JointApproveBody {
+    /// The waiting action's `id` ([`JointActionView`]).
+    action: String,
+    #[serde(default)]
+    confirm: Option<ConfirmBody>,
+}
+
+/// How far an action's approvals are.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct JointApprovals {
+    approved_by: BTreeSet<String>,
+    needed: usize,
+    expires_at: u64,
 }
 
 #[derive(Deserialize)]
@@ -74,11 +93,13 @@ pub(super) struct JointMember {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct JointActionView {
-    /// Names it in `POST /joint-accounts/{account}/withdraw`.
+    /// Names it in `POST /joint-accounts/{account}/approve` and `/withdraw`.
     id: String,
     subject: String,
     method: String,
     args: Value,
+    /// The release an upgrade moves the app to, which its members approve by name.
+    release: Option<crate::system::PackageRef>,
     expires_at: u64,
     approved_by: BTreeSet<String>,
 }
@@ -157,6 +178,17 @@ async fn joint_accept(
     body: Option<Json<ConfirmOnlyBody>>,
 ) -> ApiResult {
     let p = holder(&node, &headers).await?;
+    let confirm = body.and_then(|Json(b)| b.confirm);
+    accept_joint_as(&node, &p, account, confirm).await.map(Json)
+}
+
+/// [`joint_accept`] by `p`: the route's caller, or the account page's.
+pub(crate) async fn accept_joint_as(
+    node: &Node,
+    p: &Principal,
+    account: String,
+    confirm: Option<ConfirmBody>,
+) -> Result<Value, ApiError> {
     let actor = p.account()?;
     crate::node::require_caught_up(node.sys_fresh().await)?;
     let args = node
@@ -167,12 +199,12 @@ async fn joint_accept(
         })
         .ok_or_else(no_such_joint)?;
     let consent = consent(
-        &node,
-        &p,
+        node,
+        p,
         &format!("account:{account}"),
         "__accept_joint_account",
         &args,
-        body.and_then(|Json(b)| b.confirm),
+        confirm,
     )
     .await?;
     let _ok = node
@@ -182,7 +214,53 @@ async fn joint_accept(
             consent,
         })
         .await?;
-    Ok(Json(json!({})))
+    Ok(json!({}))
+}
+
+/// Approve an action that waits, as a member of its joint account. It is carried out by the
+/// request that proposed it, sent once more.
+async fn joint_approve(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path(account): Path<String>,
+    Json(body): Json<JointApproveBody>,
+) -> ApiResult<Json<JointApprovals>> {
+    let p = holder(&node, &headers).await?;
+    approve_as(&node, p, &account, body).await.map(Json)
+}
+
+/// [`joint_approve`] by `p`: the route's caller, or the account page's.
+pub(super) async fn approve_as(
+    node: &Node,
+    p: Principal,
+    account: &str,
+    body: JointApproveBody,
+) -> ApiResult<JointApprovals> {
+    let p = as_joint(node, p, Some(account))?;
+    let member = p.joint_member.clone().ok_or_else(no_such_joint)?;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
+    let rule = rule_for(node, account, &member).ok_or_else(no_such_joint)?;
+    let gone = || ApiError::not_found("no such action waits: it was done, or it expired");
+    let asked = node
+        .sys(|s| {
+            let book = s.accounts.joint.get(account)?;
+            let named = |a: &&JointAction| a.used().is_ok_and(|id| id == body.action);
+            let action = book.actions.iter().find(named)?;
+            Some(action.statement.clone())
+        })
+        .ok_or_else(gone)?;
+    let before = waiting(node, account, &rule, &asked).ok_or_else(gone)?;
+    let counts =
+        before.approved_by.len() >= rule.threshold as usize || before.approved_by.contains(&member);
+    if !counts {
+        record(node, &p, &member, &asked, Some(before), body.confirm).await?;
+    }
+    let now = waiting(node, account, &rule, &asked).ok_or_else(gone)?;
+    Ok(JointApprovals {
+        needed: more(rule.threshold, &now.approved_by),
+        approved_by: now.approved_by,
+        expires_at: now.action.expires_at,
+    })
 }
 
 /// Take back the caller's own approval of an action, with their passkey (412 first).
@@ -232,21 +310,51 @@ async fn joint_list(
     let p = holder(&node, &headers).await?;
     let me = p.account()?;
     crate::node::require_caught_up(node.sys_fresh().await)?;
-    let now = command_time(&node);
-    let items = node.sys(|s| {
+    Ok(Json(JointAccounts {
+        items: listed(&node, &me),
+    }))
+}
+
+/// The joint accounts `me` is a member of, with the actions that wait. Done ones stay on root's
+/// list until the next approval, and are left out.
+pub(super) fn listed(node: &Node, me: &str) -> Vec<JointAccountView> {
+    let now = command_time(node);
+    let waiting: BTreeSet<String> = node
+        .sys(|s| {
+            let mine = |id: &String| {
+                let rule = s.accounts.records.get(id).and_then(|a| a.joint);
+                rule.is_some_and(|r| r.members.contains_key(me))
+            };
+            let books = s.accounts.joint.iter().filter(|(id, _)| mine(id));
+            let actions = books.flat_map(|(_, book)| &book.actions);
+            let live = actions.filter(|a| a.expires_at > now).cloned();
+            live.collect::<Vec<_>>()
+        })
+        .into_iter()
+        .filter_map(|a| Some((a.used().ok()?, a.statement.subject)))
+        .filter(|(used, app)| !done(node, app, used))
+        .map(|(used, _)| used)
+        .collect();
+    node.sys(|s| {
         s.accounts
             .joint
             .iter()
             .filter_map(|(id, book)| {
                 let record = s.accounts.records.get(id)?;
-                let rule = record.joint.filter(|r| r.members.contains_key(&me))?;
+                let rule = record.joint.filter(|r| r.members.contains_key(me))?;
                 let actions = book
                     .actions
                     .iter()
-                    .filter(|a| a.expires_at > now)
+                    .filter(|a| a.used().is_ok_and(|used| waiting.contains(&used)))
                     .map(|a| JointActionView {
                         // A hash of the whole action: an id never comes to mean another one.
                         id: a.used().unwrap_or_default(),
+                        release: a
+                            .statement
+                            .args()
+                            .get("release")
+                            .and_then(|r| serde_json::from_value(r.clone()).ok())
+                            .unwrap_or_default(),
                         subject: a.statement.subject.clone(),
                         method: a.statement.method.clone(),
                         args: a.statement.args(),
@@ -276,8 +384,17 @@ async fn joint_list(
                 })
             })
             .collect()
-    });
-    Ok(Json(JointAccounts { items }))
+    })
+}
+
+/// Whether the action on `app` that `used` marks was carried out: its organization's group marks
+/// it, root's list does not.
+fn done(node: &Node, app: &str, used: &str) -> bool {
+    let org = node.sys(|s| s.apps.records.get(app).map(|a| a.org.clone()));
+    org.and_then(|o| node.hosted_tenant_copy(&o)).map_or_else(
+        || node.sys(|s| s.used_proofs.contains_key(used)),
+        |g| g.read_local(|m, _| m.state.used_proofs.contains_key(used)),
+    )
 }
 
 /// `p` acting for joint account `account`, which it is a member of; `p` itself when none is
@@ -357,6 +474,27 @@ pub(super) async fn approvals(
             return Err(w.needs(&rule));
         }
     }
+    record(node, p, member, &asked, waiting, confirm).await?;
+    match self::waiting(node, &account, &rule, &asked) {
+        Some(w) if w.approved_by.len() >= rule.threshold as usize => ready(node, w.action),
+        Some(w) => Err(w.needs(&rule)),
+        None => Err(ApiError::unavailable(
+            "the approval was recorded: ask again to go on",
+        )),
+    }
+}
+
+/// Record `member`'s approval, for joint account `p`, of what `asked` does: of the action that
+/// is `waiting`, else of a new one.
+async fn record(
+    node: &Node,
+    p: &Principal,
+    member: &str,
+    asked: &Statement,
+    waiting: Option<Waiting>,
+    confirm: Option<ConfirmBody>,
+) -> Result<(), ApiError> {
+    let account = p.account()?;
     let (action, expires_at) = waiting.map_or_else(
         || (asked.clone(), command_time(node) + JOINT_ACTION_TTL_SECS),
         |w| (w.action.statement, w.action.expires_at),
@@ -390,7 +528,7 @@ pub(super) async fn approvals(
         .ok_or_else(another_call)?;
     let _ok = node
         .sys_write(&SystemCmd::ApproveJointAction {
-            account: account.clone(),
+            account,
             action: signed,
             expires_at,
             actor: member.to_owned(),
@@ -398,13 +536,76 @@ pub(super) async fn approvals(
             consent: c.consent,
         })
         .await?;
-    match self::waiting(node, &account, &rule, &asked) {
-        Some(w) if w.approved_by.len() >= rule.threshold as usize => ready(node, w.action),
-        Some(w) => Err(w.needs(&rule)),
-        None => Err(ApiError::unavailable(
-            "the approval was recorded: ask again to go on",
-        )),
+    Ok(())
+}
+
+/// Whether `account` is a member of a joint account that manages `app`: they may read what was
+/// exported, as its one owner would.
+pub(super) fn shares_management(
+    node: &Node,
+    app: &crate::types::AppRecord,
+    account: Option<&str>,
+) -> bool {
+    let org = node.org_of(&app.org);
+    account.is_some_and(|me| {
+        node.sys(|s| {
+            // A joint account is in an organization only as its owner.
+            let owners = org.iter().flat_map(|o| &o.members);
+            let owners = owners.filter(|(_, role)| **role == OrgRole::Owner);
+            let owners = owners.map(|(id, _)| id);
+            owners.chain([&app.owner]).any(|owner| {
+                let rule = s.accounts.records.get(owner).and_then(|a| a.joint);
+                rule.is_some_and(|r| r.accepted() && r.members.contains_key(me))
+                    && s.manages_app(app, owner, org.as_ref())
+            })
+        })
+    })
+}
+
+/// Who receives an export joint account `p` makes: `to`, else the member asking; `None` for a
+/// person's own export, which names nobody.
+pub(super) fn receiver(
+    node: &Node,
+    p: &Principal,
+    to: Option<String>,
+) -> Result<Option<String>, ApiError> {
+    let Some(member) = &p.joint_member else {
+        return match to {
+            None => Ok(None),
+            Some(_) => Err(ApiError::bad_request(
+                "BAD_REQUEST",
+                "`to` names a member of `jointAccount`",
+            )),
+        };
+    };
+    let to = to.unwrap_or_else(|| member.clone());
+    let account = p.account()?;
+    let rule = rule_for(node, &account, member).ok_or_else(no_such_joint)?;
+    if !rule.members.contains_key(&to) {
+        return Err(ApiError::bad_request(
+            "BAD_REQUEST",
+            "`to` is not a member of the joint account",
+        ));
     }
+    Ok(Some(to))
+}
+
+/// Approved, but for another member to receive: they send the request.
+pub(super) fn for_another(consent: &Value) -> ApiError {
+    let joint = &consent["joint"];
+    let approved_by = joint["approvals"]
+        .as_object()
+        .map(|a| a.keys().cloned().collect())
+        .unwrap_or_default();
+    let expires_at = joint["expiresAt"].as_u64().unwrap_or_default();
+    let mut e = needed(0, &approved_by, expires_at);
+    "enough members approved; the member the export is for sends this same request to receive it"
+        .clone_into(&mut e.message);
+    e
+}
+
+fn more(threshold: u32, approved_by: &BTreeSet<String>) -> usize {
+    (threshold as usize).saturating_sub(approved_by.len())
 }
 
 /// The consent the command carries.
@@ -415,7 +616,6 @@ fn ready(node: &Node, joint: JointAction) -> Result<Value, ApiError> {
 
 /// `409 JOINT_APPROVALS_NEEDED`: the caller approved, others have not yet.
 pub(super) fn needed(threshold: u32, approved_by: &BTreeSet<String>, expires_at: u64) -> ApiError {
-    let more = (threshold as usize).saturating_sub(approved_by.len());
     ApiError::new(
         409,
         "JOINT_APPROVALS_NEEDED",
@@ -423,7 +623,7 @@ pub(super) fn needed(threshold: u32, approved_by: &BTreeSet<String>, expires_at:
     )
     .with_details(json!({
         "approvedBy": approved_by,
-        "needed": more,
+        "needed": more(threshold, approved_by),
         "expiresAt": expires_at,
     }))
 }
@@ -450,19 +650,30 @@ fn waiting(node: &Node, account: &str, rule: &JointRule, asked: &Statement) -> O
     waiting.max_by_key(|w| w.approved_by.len())
 }
 
-/// Whether the action on `app` that `used` marks was carried out: its organization's group marks
-/// it, root's list does not.
-fn done(node: &Node, app: &str, used: &str) -> bool {
-    let org = node.sys(|s| s.apps.records.get(app).map(|a| a.org.clone()));
-    org.and_then(|o| node.hosted_tenant_copy(&o)).map_or_else(
-        || node.sys(|s| s.used_proofs.contains_key(used)),
-        |g| g.read_local(|m, _| m.state.used_proofs.contains_key(used)),
-    )
+/// [`joint_approve`] of `action` for the account page's principal `p`.
+pub(crate) async fn approve_joint_as(
+    node: &Node,
+    p: Principal,
+    (account, action): (&str, &str),
+    confirm: Option<ConfirmBody>,
+) -> Result<Value, ApiError> {
+    let body = JointApproveBody {
+        action: action.to_owned(),
+        confirm,
+    };
+    let done = approve_as(node, p, account, body).await?;
+    serde_json::to_value(done).map_err(|e| ApiError::internal(&e.to_string()))
+}
+
+/// [`joint_list`]'s items, for the account page.
+pub(crate) fn joint_accounts_of(node: &Node, me: &str) -> Result<Value, ApiError> {
+    serde_json::to_value(listed(node, me)).map_err(|e| ApiError::internal(&e.to_string()))
 }
 
 pub(super) fn routes() -> Router<Arc<Node>> {
     Router::new()
         .route("/joint-accounts", get(joint_list).post(joint_create))
         .route("/joint-accounts/{account}/accept", post(joint_accept))
+        .route("/joint-accounts/{account}/approve", post(joint_approve))
         .route("/joint-accounts/{account}/withdraw", post(joint_withdraw))
 }

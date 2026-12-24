@@ -50,6 +50,8 @@ import com.calimero.mero.api.models.ConfirmOnly
 import com.calimero.mero.api.models.Error
 import com.calimero.mero.api.models.JointAccountMade
 import com.calimero.mero.api.models.JointAccounts
+import com.calimero.mero.api.models.JointApprovals
+import com.calimero.mero.api.models.JointApproveRequest
 import com.calimero.mero.api.models.JointCreateRequest
 import com.calimero.mero.api.models.JointWithdrawRequest
 import com.calimero.mero.api.models.LoginBeginRequest
@@ -1392,6 +1394,83 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
         return RequestConfig(
             method = RequestMethod.POST,
             path = "/joint-accounts/{account}/accept".replace("{"+"account"+"}", encodeURIComponent(account.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * POST /joint-accounts/{account}/approve
+     * Approve a waiting action
+     * As a member of the joint account, the action &#x60;GET /joint-accounts&#x60; lists with this &#x60;id&#x60;: with your passkey (&#x60;412&#x60; first). It records the approval and carries nothing out: once &#x60;needed&#x60; is 0, the request that proposed the action goes through when a member sends it again. &#x60;404&#x60; when the action was done or expired.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param account 
+     * @param jointApproveRequest 
+     * @return JointApprovals
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun jointApprove(account: kotlin.String, jointApproveRequest: JointApproveRequest) : JointApprovals = withContext(Dispatchers.IO) {
+        val localVarResponse = jointApproveWithHttpInfo(account = account, jointApproveRequest = jointApproveRequest)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as JointApprovals
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * POST /joint-accounts/{account}/approve
+     * Approve a waiting action
+     * As a member of the joint account, the action &#x60;GET /joint-accounts&#x60; lists with this &#x60;id&#x60;: with your passkey (&#x60;412&#x60; first). It records the approval and carries nothing out: once &#x60;needed&#x60; is 0, the request that proposed the action goes through when a member sends it again. &#x60;404&#x60; when the action was done or expired.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * @param account 
+     * @param jointApproveRequest 
+     * @return ApiResponse<JointApprovals?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun jointApproveWithHttpInfo(account: kotlin.String, jointApproveRequest: JointApproveRequest) : ApiResponse<JointApprovals?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = jointApproveRequestConfig(account = account, jointApproveRequest = jointApproveRequest)
+
+        return@withContext request<JointApproveRequest, JointApprovals>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation jointApprove
+     *
+     * @param account 
+     * @param jointApproveRequest 
+     * @return RequestConfig
+     */
+    fun jointApproveRequestConfig(account: kotlin.String, jointApproveRequest: JointApproveRequest) : RequestConfig<JointApproveRequest> {
+        val localVariableBody = jointApproveRequest
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.POST,
+            path = "/joint-accounts/{account}/approve".replace("{"+"account"+"}", encodeURIComponent(account.toString())),
             query = localVariableQuery,
             headers = localVariableHeaders,
             requiresAuthentication = true,

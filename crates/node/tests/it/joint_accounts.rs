@@ -6,6 +6,8 @@ use calimero_client::types::TeamJoin;
 use calimero_client::{Client, Error};
 use calimero_identity::recovery::recovery_public;
 use calimero_identity::testing::SoftAuthenticator;
+use calimero_node::proof::{Consent, Statement};
+use calimero_node::system::joint::{approve_args, JOINT_ACTION_TTL_SECS};
 use calimero_node::system::SystemCmd;
 use calimero_node::types::caps;
 use reqwest::Method;
@@ -567,10 +569,12 @@ async fn any_two_of_three_members_act_and_an_approval_counts_for_one_action_unti
     let waits = w.actions(&joint).await;
     assert_eq!(waits[0]["method"], "__upgrade", "{waits:?}");
     assert_eq!(waits[0]["approvedBy"], json!([erin]), "{waits:?}");
+    assert_eq!(waits[0]["release"]["version"], V2, "{waits:?}");
     assert_eq!(w.owner_and_version().await, (joint.clone(), V1.to_owned()));
     let done = w.alice.post(&upgrade, next).await.unwrap();
     assert_eq!(done["status"], json!("ok"), "{done}");
     assert_eq!(w.owner_and_version().await, (joint.clone(), V2.to_owned()));
+    assert_eq!(w.actions(&joint).await, Vec::<Value>::new(), "done");
 
     // Every pair acts: erin and alice above, then alice and dave, then dave and erin.
     // The same transfer twice takes two approvals twice.
@@ -728,6 +732,39 @@ async fn nobody_makes_an_app_that_takes_a_joint_accounts_app_as_its_member() {
     let done = w.dave.post(&upgrade, next).await.unwrap();
     assert_eq!(done["status"], json!("ok"), "{done}");
     assert_eq!(w.owner_and_version().await, (joint, V2.to_owned()));
+}
+
+/// Arguments the API never writes, in an entry a node made up around a member's own passkey,
+/// leave the list readable for every member.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_action_with_malformed_arguments_leaves_the_list_readable() {
+    let (mut w, joint) = World::jointly_owned().await;
+    let transfer = format!("apps/{}/transfer", w.app);
+    let out = json!({ "to": w.dave.id, "jointAccount": joint });
+    one_of_two(w.alice.post(&transfer, out).await, &w.alice.id);
+    let expires_at = w.actions(&joint).await[0]["expiresAt"].as_u64().unwrap();
+
+    let action = Statement::new(&w.app, "__upgrade", &json!([]));
+    let args = approve_args(&action, expires_at);
+    let signed = Statement::new(&format!("account:{joint}"), "__approve_joint_action", &args);
+    let consent = Consent {
+        assertion: w.alice.pk.assert(&signed.challenge().unwrap()),
+        statement: signed,
+        at: 0,
+    };
+    let forge = SystemCmd::ApproveJointAction {
+        account: joint.clone(),
+        action,
+        expires_at,
+        actor: w.alice.id.clone(),
+        at: expires_at - JOINT_ACTION_TTL_SECS,
+        consent: serde_json::to_value(consent).unwrap(),
+    };
+    let node = &w.c.nodes[1].as_ref().unwrap().node;
+    let _ok = node.sys_write(&forge).await.unwrap();
+    let listed = w.actions(&joint).await;
+    assert_eq!(listed.len(), 2, "{listed:?}");
+    assert_eq!(listed[1]["args"], json!([]), "{listed:?}");
 }
 
 /// Stops the node that leads, waits until another does, and starts it again.

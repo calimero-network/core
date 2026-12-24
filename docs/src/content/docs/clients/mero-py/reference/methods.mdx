@@ -41,9 +41,9 @@ Generated from core's `docs/public/openapi.json`.
 | `delegations(app, cursor=…, limit=…)` | `GET /apps/{app}/delegations` | What you let an app do as you |
 | `delete(app)` | `DELETE /apps/{app}` | Delete an app. *Refusals:* `409 FEATURE_NOT_ACTIVE`, `409 UNIT_MEMBER` |
 | `egress(app)` | `GET /apps/{app}/egress` | Where an app's unit may send data |
-| `export_app(app, confirm=None)` | `POST /apps/{app}/export` | Export the whole app. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 NOT_SUPPORTED`, `415 UNSUPPORTED_MEDIA_TYPE`, `429 TOO_MANY_EXPORTS`, `503 BUSY` |
+| `export_app(app, joint_account=…, to=…, confirm=None)` | `POST /apps/{app}/export` | Export the whole app. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `409 JOINT_APPROVALS_NEEDED`, `409 NOT_SUPPORTED`, `415 UNSUPPORTED_MEDIA_TYPE`, `429 TOO_MANY_EXPORTS`, `503 BUSY` |
 | `export_log(app, cursor=…, limit=…)` | `GET /apps/{app}/export/log` | An app's export log |
-| `export_ref(app, reference)` | `POST /apps/{app}/export/{reference}` | Export one file of the app. *Refusals:* `429 TOO_MANY_EXPORTS`, `503 BUSY` |
+| `export_ref(app, reference, joint_account=…, to=…, confirm=None)` | `POST /apps/{app}/export/{reference}` | Export one file of the app. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `409 JOINT_APPROVALS_NEEDED`, `415 UNSUPPORTED_MEDIA_TYPE`, `429 TOO_MANY_EXPORTS`, `503 BUSY` |
 | `get(app)` | `GET /apps/{app}` | One app |
 | `invite_create(app, ttl_secs=…, uses=…, scope=…, confirm=None)` | `POST /apps/{app}/invites` | Invite someone to an instance. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE`, `429 QUOTA_EXCEEDED` |
 | `invite_list(app, cursor=…, limit=…)` | `GET /apps/{app}/invites` | An instance's invites |
@@ -111,6 +111,7 @@ Generated from core's `docs/public/openapi.json`.
 | `change_cancel(change, confirm=None)` | `POST /auth/changes/cancel` | Cancel a change that waits. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 PASSKEY_TOO_NEW`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `change_finish(change)` | `POST /auth/changes/finish` | Finish a change that waited. *Refusals:* `409 CHANGE_NOT_READY`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `joint_accept(account, confirm=None)` | `POST /joint-accounts/{account}/accept` | Accept a joint account. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
+| `joint_approve(account, action, confirm=None)` | `POST /joint-accounts/{account}/approve` | Approve a waiting action. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `joint_create(name, members, threshold=…, confirm=None)` | `POST /joint-accounts` | Make a joint account. **passkey**. *Refusals:* `400 REJECTED`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE`, `429 QUOTA_EXCEEDED` |
 | `joint_list()` | `GET /joint-accounts` | Your joint accounts |
 | `joint_withdraw(account, action, confirm=None)` | `POST /joint-accounts/{account}/withdraw` | Take back your approval. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
