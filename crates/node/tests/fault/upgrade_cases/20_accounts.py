@@ -438,5 +438,5 @@ not_covered("Accounts", "The account screens on the node (`GET /account`, `POST 
 not_covered("Accounts", "Joint accounts (`/joint-accounts`, `jointAccount` on an app's upgrade and transfer; "
             "`Account::joint`, `Accounts::joint`; `/ops/joint-accounts`, `Fleet::joint_accounts_allowed`)",
             "no release has them to roll from, and `.github/upgrade-from` names a hard cutover, so no case seeded after "
-            "the roll could run yet. `a_room_a_joint_account_owns_is_opened_and_upgraded_by_no_company_alone` "
-            "(`component_files/xcall_bytes.rs`) covers them on one build")
+            "the roll could run yet. `any_two_of_three_members_act_and_an_approval_counts_for_one_action_until_it_expires` "
+            "(`joint_accounts.rs`) covers them on one build")
