@@ -9,6 +9,7 @@ use calimero_client::Client;
 use calimero_node::testing;
 use serde_json::{json, Value};
 
+use crate::backup_dropped_groups::holds_some_of;
 use crate::harness;
 use harness::{home_org, kv_wasm, signed_up, typed, wire, Cluster};
 
@@ -241,7 +242,7 @@ async fn a_survivor_waits_once_for_every_silent_leader() {
     }
     let node = Arc::clone(&c.nodes[2].as_ref().unwrap().node);
     harness::poll::until(harness::poll::EVENTUALLY, "node 3 holds them", || {
-        orgs.iter().all(|org| node.hosts_tenant(org))
+        holds_some_of(&node, &orgs)
     })
     .await;
     c.stop(0).await;

@@ -326,6 +326,14 @@ pub(crate) async fn org_led(
     panic!("no organization led as asked");
 }
 
+/// Whether `node` has applied some of the session groups and of the organizations `orgs`.
+pub(crate) fn holds_some_of(node: &calimero_node::Node, orgs: &[String]) -> bool {
+    let some = |s: Option<calimero_log::Status>| s.is_some_and(|s| s.applied > 0);
+    let mut shards = 0..calimero_node::system::shard::SESSION_SHARDS;
+    shards.all(|k| some(node.session_status(k)))
+        && orgs.iter().all(|org| some(node.tenant_status(org)))
+}
+
 /// Moves the lead of organization `org`'s group from node `first` (from 0) to another, which it
 /// returns. `first` hears nothing more of the group, so it stays behind.
 pub(crate) async fn lead_moves(c: &Cluster, nodes: &Nodes, org: &str, first: usize) -> usize {
@@ -542,4 +550,78 @@ async fn a_backup_leaves_an_organization_that_changed_leader_to_the_new_one() {
     assert!(!report.backed_up.contains(&subject), "{report:?}");
     assert!(report.skipped.contains(&subject), "{report:?}");
     assert!(report.backed_up.iter().any(|s| s == "system"), "{report:?}");
+}
+
+/// A node backs up an organization's group only once it holds some of it: until then the group is
+/// skipped, and the backup its leader wrote stays the newest. What it holds it backs up with every
+/// voter of the group gone too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_backup_skips_an_organization_the_node_holds_nothing_of_yet() {
+    let store = tempfile::tempdir().unwrap();
+    let mut c = Cluster::start_dense_with(5, |config| {
+        config.read_wait = Duration::from_millis(500);
+        config.backup_dir = Some(store.path().to_owned());
+    })
+    .await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let running = nodes(&c);
+    testing::never_place(&c.name, &[4, 5]);
+    let org = alice.orgs().create("Acme", None, None).await.unwrap();
+    let org = org.org_id;
+    let subject = calimero_node::backup::tenant_subject(&org);
+    let leader = harness::poll::found(FOUNDED, "the organization's group has a leader", || {
+        let leads =
+            |n: &&Arc<calimero_node::Node>| n.tenant_status(&org).is_some_and(|s| s.is_leader);
+        running.iter().find(leads).cloned()
+    })
+    .await;
+    let report = leader.backup_everything().await.unwrap();
+    assert!(report.backed_up.contains(&subject), "{report:?}");
+    let written = app_backups(store.path(), &subject);
+
+    // Node 4 is to hold it for its app, and hears nothing of the group yet.
+    let group = leader.tenant_status(&org).unwrap().group;
+    testing::hold_raft(&c.urls[3], group, true);
+    testing::never_place(&c.name, &[1, 2]);
+    let bundle = alice.packages().bundle_put(harness::kv_wasm()).await;
+    let app = json!({ "name": "kv", "bundle": bundle.unwrap().hash, "org": &org });
+    let made = tokio::spawn(async move { alice.apps().create(harness::typed(app)).await });
+    let n4 = Arc::clone(&running[3]);
+    harness::poll::until(FOUNDED, "node 4 hosts the organization's group", || {
+        n4.hosts_tenant(&org)
+    })
+    .await;
+    let report = n4.backup_everything().await.unwrap();
+    assert!(report.skipped.contains(&subject), "{report:?}");
+    assert!(!report.backed_up.contains(&subject), "{report:?}");
+    assert_eq!(app_backups(store.path(), &subject), written);
+
+    testing::hold_raft(&c.urls[3], group, false);
+    let _app = made.await.unwrap().unwrap();
+    harness::poll::until(FOUNDED, "node 4 holds some of every group", || {
+        holds_some_of(&n4, std::slice::from_ref(&org))
+    })
+    .await;
+    drop((running, leader));
+    for i in 0..3 {
+        c.stop(i).await;
+    }
+    // A leader answers for as long as its lease lasts.
+    let deadline = tokio::time::Instant::now() + FOUNDED;
+    let report = loop {
+        let report = n4.backup_everything().await.unwrap();
+        if report.behind.iter().any(|b| b.subject == subject) {
+            break report;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "{report:?}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    let mut held = vec![subject, "system".to_owned()];
+    held.extend(
+        (0..calimero_node::system::shard::SESSION_SHARDS)
+            .map(calimero_node::backup::session_subject),
+    );
+    for subject in held {
+        assert!(report.backed_up.contains(&subject), "{subject}: {report:?}");
+    }
 }

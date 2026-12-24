@@ -88,8 +88,8 @@ pub struct BackupReport {
     /// The subjects (an app id, [`SYSTEM`], a session or tenant subject) whose backup the
     /// directory now holds, written now or before.
     pub backed_up: Vec<String>,
-    /// The subjects of the groups the node stopped holding while the backup ran, so it
-    /// backed up none of them.
+    /// The subjects of the groups the node stopped holding while the backup ran, or holds nothing
+    /// of yet, so it backed up none of them.
     pub skipped: Vec<String>,
     /// The groups whose backup is behind: the fresh snapshot asked for did not come in time, so
     /// the one before it was taken (or none was there), or no leader confirmed what was applied.
