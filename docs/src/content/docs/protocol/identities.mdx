@@ -753,6 +753,7 @@ Code: `api/account_proof.rs`, `Node::account_proof`.
 Code: `origins.rs`, `api/origins.rs`.
 
 - A manager is `SystemState::manages_package`; commands are `AddPackageOrigin` and `RemovePackageOrigin`, checked in `authorize`.
+- The commands that add and remove an origin, a package's or an instance's, carry the actor's standing in the organization that manages it (`Node::carried_standing`, `carriedStandings`), with the instance's teams, and are judged on it (`SystemState::org_judged`).
 - `origins::covers_cluster` refuses an rp-id that is, or is a parent of, the cluster's.
 - `api::app_origin` is the one lookup (served, then registered) for ceremonies (`claimed_app`, `rp_with`), CORS (`lib.rs`) and the consent page's `returnTo`.
 - Begin routes take `origin` (`403 ORIGIN_NOT_REGISTERED`).

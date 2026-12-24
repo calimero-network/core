@@ -56,7 +56,7 @@ use self::files::{blobs_of, stored_of_blobs, Blob, NodeFiles, PendingBytes, Stor
 use super::{status_of, CallRequest, Node, ViewAnswer, ViewRequest, APP_WRITE_TIMEOUT};
 use crate::api::{Reach, FEATURE_NOT_ACTIVE};
 use crate::app::{AppMachine, Status};
-use crate::component::action::{attempt_end, retry_after_ms, Admit};
+use crate::component::action::{attempt_end, retry_after_ms, ActionRecord, Admit, RunKey};
 use crate::component::blobs::{
     sources_overflow, Blobs, COLLECT_BATCH, MAX_COMPONENT_BLOBS, MAX_REF_SOURCES,
     MAX_UNREFERENCED_PER_SOURCE,
@@ -1499,6 +1499,7 @@ impl Node {
                 ran: prepared.hash.clone(),
                 deadline,
                 ahead: extras.ahead.clone(),
+                of_action: false,
             }) as Arc<dyn calimero_app_host::XcallHost>)
         });
         let this = self.this.lock().map(|w| w.clone()).unwrap_or_default();
@@ -2113,7 +2114,7 @@ impl Node {
         };
         self.deliver_xcalls(g, &app_id, &prepared).await;
         self.deliver_job_files(g, &app_id).await;
-        self.run_actions(g, &app_id, &prepared);
+        self.start_actions(g, &app_id, &prepared);
         let now = self.clock.now_ms();
         for (timer, method) in &prepared.abi.methods {
             if method.kind != MethodKind::Timer {
@@ -3337,6 +3338,7 @@ impl Node {
         // (a forward's `FORWARD_TIMEOUT`) held the request for minutes: the tries stop at
         // `APP_WRITE_TIMEOUT`.
         let until = tokio::time::Instant::now() + APP_WRITE_TIMEOUT;
+        let mut last = ApiError::unavailable("the app has no leader");
         for _attempt in 0..30 {
             if tokio::time::Instant::now() >= until {
                 break;
@@ -3364,6 +3366,7 @@ impl Node {
                     })) if id != self.config.node_id && !addr.is_empty() => Some(addr),
                     Err(LocalError::Write(e)) => {
                         debug!(error = %e, "call not yet possible here");
+                        last = status_of(&e);
                         None
                     }
                 }
@@ -3380,13 +3383,14 @@ impl Node {
                     }
                     Err(e) => match e.downcast::<ApiError>() {
                         Ok(api) if api.code != "UNAVAILABLE" => return Err(api),
-                        _ => {}
+                        Ok(api) => last = api,
+                        Err(_) => {}
                     },
                 }
             }
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
-        Err(ApiError::unavailable("the app has no leader"))
+        Err(last)
     }
 
     /// The most blobs an app holds and the most refs one app may leave unreferenced in another.
@@ -3787,31 +3791,85 @@ impl Node {
         Ok(to_host_applied(a))
     }
 
-    /// Start the app's pending actions this node is not running yet, as its leader, in the
-    /// node's worker pool: each runs off the async workers and logs its end. See
-    /// [Actions](https://calimero-network.github.io/core/protocol/execution/#actions-component-apps).
-    fn run_actions(&self, g: &Arc<Group<AppMachine>>, app_id: &str, prepared: &Prepared) {
+    /// Start the app's pending actions ([`Self::run_actions`]) once this node caught up on the
+    /// app's organization, whose roles and teams they read: in a task of its own, one per app, so
+    /// the wait holds no worker, timer or delivery. Behind, none starts, nothing is logged and no
+    /// attempt counts: the next round tries again.
+    fn start_actions(&self, g: &Arc<Group<AppMachine>>, app_id: &str, prepared: &Prepared) {
+        let none_due = self.action_slots.available_permits() == 0
+            || self.due_actions(g, app_id, prepared).is_empty();
         let Some(node) = self.this.lock().ok().and_then(|w| w.upgrade()) else {
             return;
         };
+        let first = |mut s: std::sync::MutexGuard<'_, HashSet<String>>| s.insert(app_id.to_owned());
+        if none_due || !self.actions_starting.lock().is_ok_and(first) {
+            return;
+        }
+        let (g, app_id, prepared) = (Arc::clone(g), app_id.to_owned(), prepared.clone());
+        self.spawn_until_stopped(async move {
+            if node.caught_up_for(&app_id, None, None).await && g.status().is_leader {
+                node.run_actions(&g, &app_id, &prepared);
+            }
+            if let Ok(mut s) = node.actions_starting.lock() {
+                let _was = s.remove(&app_id);
+            }
+        });
+    }
+
+    /// The app's pending actions a worker may take now.
+    fn due_actions(
+        &self,
+        g: &Group<AppMachine>,
+        app_id: &str,
+        prepared: &Prepared,
+    ) -> Vec<DueAction> {
         let pending = g.read_local(|m, _| m.pending_actions());
+        if pending.is_empty() {
+            return Vec::new();
+        }
         let now = self.clock.now_ms();
         let own = self.meter(app_id, &prepared.hash).billed.developer;
-        for record in pending {
+        let due = |record: ActionRecord| {
             let key = (app_id.to_owned(), record.id.clone());
-            let waiting = self
-                .action_retry
-                .lock()
-                .ok()
-                .and_then(|r| r.get(&key).copied());
-            if waiting.is_some_and(|at| now < at) {
-                continue;
+            let retry = self.action_retry.lock().ok()?.get(&key).copied();
+            if retry.is_some_and(|at| now < at) {
+                return None;
             }
             let wall_secs = action_wall_secs(prepared, &record.method);
             let owner = match crate::component::action::charged_app(app_id, &record) {
                 app if app == app_id => own.clone(),
                 sender => self.meter(sender, &prepared.hash).billed.developer,
             };
+            let secs = wall_secs.unwrap_or_default();
+            let runner = self.actions_running.lock().ok()?;
+            let waits = runner.would_admit(&key, &owner, secs, now) == Admit::Wait;
+            (!waits).then_some(DueAction {
+                key,
+                owner,
+                wall_secs,
+                record,
+            })
+        };
+        pending.into_iter().filter_map(due).collect()
+    }
+
+    /// Start the app's pending actions this node is not running yet, as its leader, in the
+    /// node's worker pool: each runs off the async workers and logs its end. See
+    /// [Actions](https://calimero-network.github.io/core/protocol/execution/#actions-component-apps).
+    fn run_actions(
+        self: &Arc<Self>,
+        g: &Arc<Group<AppMachine>>,
+        app_id: &str,
+        prepared: &Prepared,
+    ) {
+        let now = self.clock.now_ms();
+        for due in self.due_actions(g, app_id, prepared) {
+            let DueAction {
+                key,
+                owner,
+                wall_secs,
+                record,
+            } = due;
             let admitted = self.actions_running.lock().map_or(Admit::Wait, |mut r| {
                 r.admit(key.clone(), &owner, wall_secs.unwrap_or_default(), now)
             });
@@ -3828,22 +3886,8 @@ impl Node {
                     }
                 },
             };
-            let (node, g, prepared) = (Arc::clone(&node), Arc::clone(g), prepared.clone());
+            let (node, g, prepared) = (Arc::clone(self), Arc::clone(g), prepared.clone());
             self.spawn_until_stopped(async move {
-                // An action reads its starter's roles and teams from this node's copy. One that
-                // is behind starts none: nothing is logged, no attempt counts, a later pass
-                // tries again.
-                let runs = refused.is_none() && wall_secs.is_some();
-                if runs && !node.caught_up_for(&key.0, None, None).await {
-                    let now = node.clock.now_ms();
-                    if let Ok(mut r) = node.action_retry.lock() {
-                        let _prev = r.insert(key.clone(), now + retry_after_ms(record.attempts));
-                    }
-                    if let Ok(mut r) = node.actions_running.lock() {
-                        r.done(&key, now, 0);
-                    }
-                    return;
-                }
                 let started = node.clock.now_ms();
                 node.run_action(&g, &prepared, record, wall_secs, refused)
                     .await;
@@ -3864,7 +3908,7 @@ impl Node {
         self: &Arc<Self>,
         g: &Group<AppMachine>,
         prepared: &Prepared,
-        record: crate::component::action::ActionRecord,
+        record: ActionRecord,
         wall_secs: Option<u32>,
         refused: Option<String>,
     ) {
@@ -3951,7 +3995,7 @@ impl Node {
         self: &Arc<Self>,
         app_id: &str,
         prepared: &Prepared,
-        record: &crate::component::action::ActionRecord,
+        record: &ActionRecord,
         wall_secs: u32,
     ) -> Outcome {
         let this = self.this.lock().map(|w| w.clone()).unwrap_or_default();
@@ -3981,6 +4025,7 @@ impl Node {
             ran: prepared.hash.clone(),
             deadline,
             ahead: None,
+            of_action: true,
         });
         let meter = self.meter(app_id, &prepared.hash);
         // What the action reports counts toward the operator's limited secrets its requests
@@ -4068,12 +4113,12 @@ impl Node {
     }
 
     /// The app's `onActionFailed`, if its ABI has a call by that name: told which action
-    /// failed and why, as the action's caller. Best effort, once.
+    /// failed and why, as the action's caller ([`Self::tell_app`]).
     async fn on_action_failed(
         &self,
         app_id: &str,
         prepared: &Prepared,
-        record: &crate::component::action::ActionRecord,
+        record: &ActionRecord,
         why: &str,
     ) {
         const HANDLER: &str = "onActionFailed";
@@ -4364,7 +4409,7 @@ impl Node {
     }
 
     /// The source's `onXcallFailed`, if its ABI has one the system may call: told which
-    /// message was dead-lettered and why. Best effort, once. The run takes the message's
+    /// message was dead-lettered and why ([`Self::tell_app`]). The run takes the message's
     /// budget, so the xcalls it sends share that chain's
     /// ([Chain budget](https://calimero-network.github.io/core/protocol/xcall/#chain-budget)).
     async fn on_xcall_failed(
@@ -5170,6 +5215,18 @@ struct NodeXcall {
     deadline: Instant,
     /// A run built ahead of the log ([`RunExtras::ahead`]): a call sets it and fails.
     ahead: Option<Arc<AtomicBool>>,
+    /// The run is an action, which may last hours.
+    of_action: bool,
+}
+
+/// A pending action a worker may take now (`Node::due_actions`).
+struct DueAction {
+    key: RunKey,
+    /// The developer it counts against.
+    owner: String,
+    /// The wall clock its method declares; `None` for a method the release no longer has.
+    wall_secs: Option<u32>,
+    record: ActionRecord,
 }
 
 /// The node's refusal of a synchronous xcall, for the guest: the target's ABI refusal as
@@ -5243,16 +5300,19 @@ impl NodeXcall {
         let node = Arc::clone(&self.node);
         let (source, person, ran) = (self.source.clone(), self.person.clone(), self.ran.clone());
         let (method, key) = (method.to_owned(), key.to_owned());
+        let of_action = self.of_action;
         Ok(Box::pin(async move {
             let declared = node.declared_by(&source, &target, &method, &ran);
             let (caller, via) = node
                 .caller_for(&source, &target, &method, person.as_ref(), true, declared)
                 .await
                 .map_err(|e| refusal_text(&e))?;
+            // This copy may have stopped since an action started: its target runs its own round.
+            let org_index = node.org_index_of_app(&target).filter(|_| !of_action);
             let req = CallRequest {
                 idempotency_key: Some(key),
                 sync_from: Some(source),
-                org_index: node.org_index_of_app(&target),
+                org_index,
                 via,
                 ..CallRequest::new(target, method, args, caller)
             };

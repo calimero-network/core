@@ -528,6 +528,7 @@ fn bind_on(
         },
         actor: actor.into(),
         consent: serde_json::Value::Null,
+        standing: None,
     }
 }
 

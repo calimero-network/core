@@ -86,6 +86,7 @@ async fn set(
     public_key: String,
     actor: String,
     proof: Value,
+    standing: Option<Box<crate::types::Org>>,
 ) -> ApiResult<Json<BackupKeyAnswer>> {
     let _ok = node
         .sys_write(&SystemCmd::SetBackupKey {
@@ -94,6 +95,7 @@ async fn set(
             actor,
             at: command_time(node),
             proof,
+            standing,
         })
         .await?;
     Ok(answer(node, &holder))
@@ -131,6 +133,7 @@ async fn ops_set_backup_key(
         b.public_key,
         OPERATOR.to_owned(),
         proof,
+        None,
     )
     .await
 }
@@ -164,16 +167,18 @@ async fn org_set_backup_key(
 ) -> ApiResult<Json<BackupKeyAnswer>> {
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
-    crate::node::require_caught_up(node.sys_fresh().await)?;
+    crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
     owner_holds(&node, |g| g.app_upgrades, "app upgrades")?;
     let holder = BackupHolder::Org(org.clone());
-    if !node.sys(|s| s.may_set_backup_key(&holder, &actor)) {
+    if !node.sys_with_org(&org, |s, o| s.may_set_backup_key(&holder, &actor, o)) {
         return Err(ApiError::forbidden(NOT_BACKUP_HOLDER));
     }
     checked(&b.public_key)?;
     let args = json!({ "publicKey": b.public_key });
+    // Before the passkey step-up: a `503` here must not use the approval up.
+    let standing = node.carried_standing(&org, &actor, &[]).await?;
     let proof = org_consent(&node, &p, &org, "__set_backup_key", &args, b.confirm).await?;
-    set(&node, holder, b.public_key, actor, proof).await
+    set(&node, holder, b.public_key, actor, proof, standing).await
 }
 
 /// This area's routes, merged into [`super::router`].

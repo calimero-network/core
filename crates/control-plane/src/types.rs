@@ -1391,6 +1391,14 @@ impl Team {
             .and_then(|a| a.get("package"))
             .and_then(serde_json::Value::as_str)
     }
+
+    /// Cut every roster to the accounts in `keep`.
+    fn keep_only(&mut self, keep: &std::collections::BTreeSet<&str>) {
+        self.members.retain(|a, _| keep.contains(a.as_str()));
+        self.read_only.retain(|a| keep.contains(a.as_str()));
+        self.capabilities.retain(|a, _| keep.contains(a.as_str()));
+        self.removed.retain(|a| keep.contains(a.as_str()));
+    }
 }
 
 /// How an organization holds its apps, derived from its app teams
@@ -1887,10 +1895,27 @@ impl Org {
             .retain(|a, _| keep.contains(a.as_str()));
         seen.all_apps.retain(|a| keep.contains(a.as_str()));
         for t in seen.teams.values_mut() {
-            t.members.retain(|a, _| keep.contains(a.as_str()));
-            t.read_only.retain(|a| keep.contains(a.as_str()));
-            t.capabilities.retain(|a, _| keep.contains(a.as_str()));
-            t.removed.retain(|a| keep.contains(a.as_str()));
+            t.keep_only(&keep);
+        }
+        seen
+    }
+
+    /// [`Self::standing_of`] `account`, with `teams` and the teams above them as it sees them:
+    /// what judges whether an app's owner is still in the app's team ([`Self::in_team`]).
+    #[must_use]
+    pub fn standing_on<'a>(&self, account: &str, teams: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut seen = self.standing_of([account]);
+        let keep = std::collections::BTreeSet::from([account]);
+        for team in teams {
+            let mut at = Some(team);
+            while let Some((id, t)) = at.and_then(|id| self.teams.get_key_value(id)) {
+                let mut cut = t.clone();
+                cut.keep_only(&keep);
+                if seen.teams.insert(id.clone(), cut).is_some() {
+                    break;
+                }
+                at = t.parent.as_deref();
+            }
         }
         seen
     }

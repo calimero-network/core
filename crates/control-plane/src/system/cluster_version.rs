@@ -99,6 +99,9 @@ pub enum Feature {
     /// to the app's usage book: an older node would keep a book without them
     /// ([The usage book](https://calimero-network.github.io/core/protocol/execution/#the-usage-book)).
     CallUnits,
+    /// The actor's standing carried by `SetBackupKey`, `BindPublisher`, `HandOverPackage` and the
+    /// commands that add and remove an origin, and every node applies them by it.
+    CarriedStandings,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -125,6 +128,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::RingReplayEvents,
     Feature::EventByteBudget,
     Feature::CallUnits,
+    Feature::CarriedStandings,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -157,6 +161,7 @@ impl Feature {
             Self::RingReplayEvents => "ringReplayEvents",
             Self::EventByteBudget => "eventByteBudget",
             Self::CallUnits => "callUnits",
+            Self::CarriedStandings => "carriedStandings",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -188,6 +193,8 @@ impl Feature {
             Self::RingReplayEvents => "1.0.3",
             // Above 1.0.3, which builds with `RingReplayEvents` alone advertise.
             Self::EventByteBudget | Self::CallUnits => "1.0.4",
+            // Above 1.0.4, which builds with metered call units advertise.
+            Self::CarriedStandings => "1.0.5",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
@@ -413,6 +420,9 @@ impl SystemCmd {
             }
             Self::NoteOperatorSecretUse { .. } => vec![Feature::OperatorSecretLimits],
             Self::SetManagedPackage { .. } => vec![Feature::ManagedPackages],
+            Self::HandOverPackage {
+                standing: Some(_), ..
+            } => vec![Feature::PackageHandover, Feature::CarriedStandings],
             Self::HandOverPackage { .. } => vec![Feature::PackageHandover],
             Self::ImportHolder { slice, .. }
                 if slice
@@ -464,6 +474,24 @@ impl SystemCmd {
                 vec![Feature::DeploymentSignUp]
             }
             Self::CreateApp { join: Some(_), .. } => vec![Feature::UnitJoin],
+            Self::BindPublisher {
+                standing: Some(_), ..
+            }
+            | Self::SetBackupKey {
+                standing: Some(_), ..
+            }
+            | Self::AddPackageOrigin {
+                standing: Some(_), ..
+            }
+            | Self::RemovePackageOrigin {
+                standing: Some(_), ..
+            }
+            | Self::AddAppOrigin {
+                standing: Some(_), ..
+            }
+            | Self::RemoveAppOrigin {
+                standing: Some(_), ..
+            } => vec![Feature::CarriedStandings],
             _ => Vec::new(),
         }
     }
@@ -694,6 +722,50 @@ mod tests {
         };
         assert_eq!(create(Some(join)).features(), vec![Feature::UnitJoin]);
         assert!(create(None).features().is_empty());
+    }
+
+    /// An entry carries a standing only from the version that brings it, and one without is as it
+    /// was.
+    #[test]
+    fn a_carried_standing_needs_carried_standings() {
+        let org =
+            json!({ "orgId": "o", "name": "o", "members": { "alice": "admin" }, "teams": {} });
+        let holder = json!({ "kind": "org", "id": "o" });
+        let proof = json!({ "publicKey": "k", "signature": "s" });
+        for (op, fields) in [
+            (
+                "setBackupKey",
+                json!({ "holder": holder, "public_key": "k", "proof": null }),
+            ),
+            (
+                "addPackageOrigin",
+                json!({ "package": "p", "origin": "x", "rp_id": "x", "registration": "r" }),
+            ),
+            (
+                "removePackageOrigin",
+                json!({ "package": "p", "origin": "x" }),
+            ),
+            (
+                "addAppOrigin",
+                json!({ "app_id": "a", "origin": "x", "rp_id": "x", "registration": "r" }),
+            ),
+            ("removeAppOrigin", json!({ "app_id": "a", "origin": "x" })),
+            (
+                "bindPublisher",
+                json!({ "signer_id": "k", "org": "o", "cluster": "c", "proof": proof }),
+            ),
+        ] {
+            let mut entry = json!({ "op": op, "args": fields });
+            entry["args"]["actor"] = json!("alice");
+            entry["args"]["at"] = json!(0);
+            let bare: SystemCmd = serde_json::from_value(entry.clone()).unwrap();
+            assert!(bare.features().is_empty(), "{op}");
+            let written = serde_json::to_value(&bare).unwrap();
+            assert!(written["args"].get("standing").is_none(), "{written}");
+            entry["args"]["standing"] = org.clone();
+            let carrying: SystemCmd = serde_json::from_value(entry).unwrap();
+            assert_eq!(carrying.features(), vec![Feature::CarriedStandings], "{op}");
+        }
     }
 
     /// A later feature's entry is proposed only after the version that brings it

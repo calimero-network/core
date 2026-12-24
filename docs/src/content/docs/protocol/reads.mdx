@@ -400,6 +400,8 @@ three per-group routes and `internal/read-index`), as `internal/app/index` does.
 together, and this node's own callers, take one confirmation.
 A node whose metrics say it does not lead answers from a round of its own before joining
 (`NotLeader` at once), so two nodes never wait on each other's rounds.
+A group a reached leader named no index for is asked outside the queue until it answers, one request
+at a time, so a group without a majority delays the groups sent with it once and not every round.
 `Node::leader_index_counts` counts the requests, the groups they asked for, and the groups no index
 came back for.
 Regressions: `read_indexes::a_follower_asks_one_leader_about_several_groups_in_one_request`,

@@ -89,6 +89,14 @@ fn caller_role() -> Option<String> {
     }
 }
 
+/// `{ app, account, key }`, as `startAskRoleTwice` passes them to its action.
+#[derive(serde::Serialize)]
+struct AskArgs<'a> {
+    app: &'a str,
+    account: &'a str,
+    key: &'a str,
+}
+
 /// `{ app, key }`, as `startWho` passes them to its action.
 #[derive(serde::Serialize)]
 struct WhoArgs<'a> {
@@ -991,6 +999,48 @@ impl Kv {
         Ok(())
     }
 
+    /// Starts the `askRoleTwice` action, for an app; returns its key.
+    #[app::allow(app = "*")]
+    pub fn start_ask_role_twice(
+        &mut self,
+        app: String,
+        account: String,
+        key: String,
+    ) -> app::Result<String> {
+        env::start_action(
+            "askRoleTwice",
+            &AskArgs {
+                app: &app,
+                account: &account,
+                key: &key,
+            },
+        )
+    }
+
+    /// An action: asks app `app`'s `roleOf` synchronously until it answers, then once again, and
+    /// writes the role it saw `account` hold that last time under `key`.
+    #[app::action(wall_secs = 120)]
+    #[app::allow(app = "*")]
+    pub fn ask_role_twice(
+        ctx: &mut ActionCtx,
+        app: String,
+        account: String,
+        key: String,
+    ) -> app::Result<()> {
+        let ask = AccountArg { account: &account };
+        // Each question without an answer took the node's whole wait for one.
+        while app::block_on(env::xcall_call::<String, _>(&app, "roleOf", &ask)).is_err() {}
+        let role: String = app::block_on(env::xcall_call(&app, "roleOf", &ask))?;
+        ctx.call::<(), _>(
+            "applyEnrichment",
+            &SetArgs {
+                key: &key,
+                value: &role,
+            },
+        )?;
+        Ok(())
+    }
+
     /// The value `enrich` sends for `key`. Only the app's own actions read it
     /// (`allow(action)`); `allow(app = "*")` leaves that the only check another app fails.
     #[app::view]
@@ -1000,8 +1050,9 @@ impl Kv {
         self.get(key)
     }
 
-    /// Only the app's own actions write here (`allow(action)`).
+    /// Only the app's own actions write here (`allow(action)`), whoever started them.
     #[app::allow(action)]
+    #[app::allow(app = "*")]
     pub fn apply_enrichment(&mut self, key: String, value: String) -> app::Result<()> {
         self.enrichments.insert(&key, &value)?;
         Ok(())

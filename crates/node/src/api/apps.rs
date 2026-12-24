@@ -2947,16 +2947,12 @@ pub(super) struct AddAppOriginBody {
 /// Refuse unless `account` manages instance `app_id`, on fresh state: `404` for an
 /// instance it does not reach, `403` for one it reaches.
 async fn manages_instance(node: &Node, account: &str, app_id: &str) -> Result<(), ApiError> {
-    crate::node::require_caught_up(node.sys_fresh().await)?;
-    node.sys(|s| {
-        let Some(app) = s.apps.records.get(app_id) else {
-            return Err(ApiError::not_found("no such app"));
-        };
-        let org = s.orgs.records.get(&app.org);
-        if s.manages_app(app, account, org) {
+    let app = node.app_caught_up(app_id, None).await?;
+    node.sys_with_org(&app.org, |s, org| {
+        if s.manages_app(&app, account, org) {
             return Ok(());
         }
-        if s.may_reach(app, Some(account), org) {
+        if s.may_reach(&app, Some(account), org) {
             return Err(ApiError::forbidden(
                 "only whoever manages the instance handles its origins: its owner or an admin of its organization",
             ));
@@ -3059,7 +3055,10 @@ async fn app_origin_add(
     if new {
         super::origins::proven(&node, &origin, &format!("org:{org}")).await?;
     }
-    // Before the passkey step-up: a node that could not apply it refuses it anyway.
+    // Before the passkey step-up, as a `503` here must not use the approval up.
+    let record = node.app(&app).await?;
+    let teams = record.access.teams();
+    let standing = node.carried_standing(&record.org, &account, &teams).await?;
     let consent = consent(
         &node,
         &p,
@@ -3078,6 +3077,7 @@ async fn app_origin_add(
             actor: account.clone(),
             at: command_time(&node),
             consent,
+            standing,
         })
         .await?;
     info!(%app, %origin, %rp_id, "registered an origin for an instance");
@@ -3109,6 +3109,9 @@ async fn app_origin_remove(
             "that origin is not registered for this app",
         ));
     }
+    let record = node.app(&app).await?;
+    let teams = record.access.teams();
+    let standing = node.carried_standing(&record.org, &account, &teams).await?;
     let consent = consent(
         &node,
         &p,
@@ -3124,6 +3127,7 @@ async fn app_origin_remove(
             origin: origin.clone(),
             actor: account.clone(),
             consent,
+            standing,
         })
         .await?;
     info!(%app, %origin, "removed an origin of an instance");

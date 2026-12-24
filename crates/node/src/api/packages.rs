@@ -705,6 +705,8 @@ async fn org_publisher(
             "the proof is not that key's signature over this binding",
         ));
     }
+    // Before the passkey step-up: a `503` here must not use the approval up.
+    let standing = node.carried_standing(&org, &account, &[]).await?;
     let consent = consent(
         &node,
         &p,
@@ -722,6 +724,7 @@ async fn org_publisher(
             proof,
             actor: account,
             consent,
+            standing,
         })
         .await?,
     ))
@@ -801,7 +804,7 @@ async fn package_handover(
 ) -> ApiResult<Json<PackageHandover>> {
     let p = installer(&node, &headers).await?;
     let account = p.account()?;
-    node.sys_fresh_from(p.sys_index).await;
+    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
     let state = handover_state(&node, &package, &account, false)
         .ok_or_else(|| ApiError::not_found("no such package"))?;
     let cluster = state.cluster.clone();
@@ -825,6 +828,14 @@ async fn package_handover(
             "the proofs are not the current key's and the new key's signatures over this handover",
         ));
     }
+    let governing = node.sys(|s| {
+        let org = s.publisher_for_package(&package, &state.signer_id);
+        org.cloned()
+    });
+    let standing = match governing {
+        Some(org) => node.carried_standing(&org, &account, &[]).await?,
+        None => None,
+    };
     let _done = node
         .sys_write(&SystemCmd::HandOverPackage {
             package: package.clone(),
@@ -834,6 +845,7 @@ async fn package_handover(
             proof,
             to_proof,
             actor: account.clone(),
+            standing,
         })
         .await?;
     node.sys_fresh().await;

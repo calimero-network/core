@@ -2035,7 +2035,8 @@ async fn upgrade_scope(
                 .map(|p| p.signer_id.clone())
         })
         .ok_or_else(|| ApiError::not_found("no such package"))?;
-    if !node.sys_with_org(&app.org, |s, o| s.approves_upgrades_at(o, account)) {
+    let standing = node.standing(&app.org, &[account]).await?;
+    if !node.sys(|s| s.approves_upgrades_at(standing.as_deref(), account)) {
         return Err(ApiError::forbidden(
             "an upgrade key is made by an owner or admin of the app's organization, who approve its upgrades",
         ));
@@ -2620,8 +2621,9 @@ async fn alias_set(
     p.settings_write()?;
     let account = p.account()?;
     let app = node.canonical_app_id(&body.app);
-    let rec = node.app_caught_up(&app, p.sys_index).await?;
+    let rec = node.app(&app).await?;
     p.within(&node, &rec)?;
+    // An alias opens nothing, so this copy decides: the app itself judges who reaches it.
     if !reaches(&node, &rec, Some(&account)) {
         return Err(ApiError::not_found("no such app"));
     }

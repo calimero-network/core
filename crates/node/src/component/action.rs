@@ -187,12 +187,27 @@ impl Runner {
     /// Whether `key` of `owner`'s app, declaring `wall_secs`, runs now: at most
     /// [`MAX_RUNNING_PER_OWNER`] of an owner's and [`MAX_RUNNING_LONG`] long ones at once.
     pub fn admit(&mut self, key: RunKey, owner: &str, wall_secs: u32, now_ms: u64) -> Admit {
-        if self.running.contains_key(&key) {
+        let admitted = self.would_admit(&key, owner, wall_secs, now_ms);
+        let hold = match &admitted {
+            Admit::Wait => return admitted,
+            Admit::Refuse(_) => Hold::Refused,
+            Admit::Run => Hold::Run {
+                owner: owner.to_owned(),
+                long: wall_secs > DEFAULT_ACTION_WALL_SECS,
+            },
+        };
+        let _held = self.running.insert(key, hold);
+        admitted
+    }
+
+    /// What [`Self::admit`] would answer, holding nothing.
+    #[must_use]
+    pub fn would_admit(&self, key: &RunKey, owner: &str, wall_secs: u32, now_ms: u64) -> Admit {
+        if self.running.contains_key(key) {
             return Admit::Wait;
         }
         let long = wall_secs > DEFAULT_ACTION_WALL_SECS;
         if long && self.spent_ms(owner, now_ms) >= MAX_ACTION_SECS_PER_OWNER_HOUR * 1_000 {
-            let _held = self.running.insert(key, Hold::Refused);
             return Admit::Refuse(budget_spent());
         }
         let (mut owners, mut longs) = (0, 0);
@@ -205,8 +220,6 @@ impl Runner {
         if owners >= MAX_RUNNING_PER_OWNER || (long && longs >= MAX_RUNNING_LONG) {
             return Admit::Wait;
         }
-        let owner = owner.to_owned();
-        let _held = self.running.insert(key, Hold::Run { owner, long });
         Admit::Run
     }
 
@@ -304,6 +317,19 @@ mod tests {
         let fault = Outcome::trap(TrapKind::Fault, "boom");
         let (failed, retry) = attempt_end(&fault, 0, short);
         assert!(failed.unwrap().contains("boom") && !retry);
+    }
+
+    #[test]
+    fn asking_whether_an_action_would_run_holds_nothing() {
+        let mut r = Runner::default();
+        for n in 0..3 {
+            assert_eq!(r.would_admit(&key("one", n), "org-a", SHORT, 0), Admit::Run);
+        }
+        for n in 0..2 {
+            assert_eq!(r.admit(key("one", n), "org-a", SHORT, 0), Admit::Run);
+        }
+        let more = r.would_admit(&key("two", 0), "org-a", SHORT, 0);
+        assert_eq!(more, Admit::Wait, "the owner's slots are taken");
     }
 
     const SHORT: u32 = DEFAULT_ACTION_WALL_SECS;

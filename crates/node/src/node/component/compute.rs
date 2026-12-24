@@ -1697,6 +1697,10 @@ impl Drive<'_> {
         let prepared = if rec.result_method.is_empty() {
             None
         } else if let Ok(prepared) = node.prepared_for(&bundle).await {
+            // The result method may read its organization's roles and teams.
+            if !node.caught_up_for(app_id, None, None).await {
+                return Landed::Retry;
+            }
             Some(prepared)
         } else {
             return Landed::Retry;

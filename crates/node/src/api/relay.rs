@@ -245,8 +245,8 @@ pub(crate) const NOT_SEEN_BY_THE_LAYER: &[(&str, &str, &str, Answered)] = &[
         "/auth/apikeys",
         "body.upgrades.app",
         Answered::Here(
-            "the key's upgrade scope, kept on root and judged again where the key is used, on \
-             the app's own routes, which relay",
+            "the key's upgrade scope, kept on root; the maker's right to upgrade the app is read \
+             through `Node::standing`, from the organization's leader on a node without a copy",
         ),
     ),
     (

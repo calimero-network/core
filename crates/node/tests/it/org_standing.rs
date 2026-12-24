@@ -15,6 +15,7 @@ use calimero_client::types::ViewsRequestConsistency;
 use calimero_client::{Client, Error, Request};
 use calimero_identity::testing::SoftAuthenticator;
 use calimero_node::node::{CallRequest, OrgIndex, SYSTEM_GROUP};
+use calimero_node::system::cluster_version::Feature;
 use calimero_node::types::{Caller, OrgRole};
 use calimero_node::Node;
 use reqwest::Method;
@@ -734,7 +735,11 @@ async fn the_nodes_own_work_waits_out_a_long_lag() {
         assert!(out.error.is_null(), "{:?}", out.error);
     }
     let told = |view: &'static str| p.strong(&p.alice, &p.app, view, json!({}));
-    tokio::time::sleep(PAST_EVERY_ATTEMPT).await;
+    let past = Instant::now() + PAST_EVERY_ATTEMPT;
+    let ask = p.as_app("roleOf", json!({ "account": p.bob_id }));
+    let e = leader.call_component(&ask).await.unwrap_err();
+    assert!(e.message.contains("caught up"), "the cause: {}", e.message);
+    tokio::time::sleep_until(past.into()).await;
     assert_eq!(
         p.enrichment("second").await,
         Value::Null,
@@ -795,6 +800,39 @@ async fn runs_that_serve_nobody_wait_for_the_organization() {
         done.then_some(()).ok_or(ran)
     })
     .await;
+}
+
+/// An action that has run for a while asks another app: the node it runs on may have stopped
+/// catching up since it started, so the other app's leader does not go by that node's copy.
+/// Started by an app: for a person the calling node waits for the organization on each call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_synchronous_call_of_an_action_waits_for_the_organization_itself() {
+    let mut p = Placed::start(0, "fixture-kv", Reach::Org, "admin").await;
+    let target = p.app_led_by(p.entry, Reach::Org).await;
+    let leader = Arc::clone(p.node(p.behind));
+    let asked = Arc::clone(p.node(p.entry));
+    let group = |app: &str| leader.sys(|s| s.apps.records[app].group);
+    let logged = || asked.hosted(&target).unwrap().status().last_log;
+    let before = logged();
+    // Its first question is answered once the target's group is released.
+    let first = Held::new(&asked, group(&target));
+    let late = json!({ "app": target, "account": p.bob_id, "key": "late" });
+    let start = p.as_app("startAskRoleTwice", late);
+    let started = leader.call_component(&start).await.unwrap();
+    assert!(started.error.is_null(), "{:?}", started.error);
+    until(EVENTUALLY, "the first question is in its log", || {
+        logged() > before
+    })
+    .await;
+
+    let (caller, target) = (p.hold_org(p.behind), p.hold_org(p.entry));
+    p.role("member").await;
+    drop(first);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let (caller, target) = (caller.release_soon(), target.release_soon());
+    assert_eq!(p.enriched("late").await, json!("member"));
+    caller.await.unwrap();
+    target.await.unwrap();
 }
 
 /// A replica that does not lead the app sends a call on to its leader though it is itself
@@ -876,14 +914,6 @@ async fn a_run_waits_for_the_organization_its_app_moved_to() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_upgrade_is_judged_on_the_organizations_own_group() {
     let mut p = Placed::start(0, "fixture-kv", Reach::Org, "admin").await;
-    let key = ed25519_dalek::SigningKey::from_bytes(&[4; 32]);
-    let release = |version: &str| {
-        let mut wasm = crate::common::component("fixture-kv");
-        // An empty custom section named after the version: another bundle, the same code.
-        wasm.extend([0, 1 + version.len() as u8, version.len() as u8]);
-        wasm.extend(version.as_bytes());
-        crate::cluster::mpk("com.test.kv", version, &wasm, &key)
-    };
     let publish = |version: &'static str| {
         let (packages, bytes, org) = (p.alice.packages(), release(version), p.org.clone());
         async move { packages.upload(bytes, Some(&org)).await.map(wire).unwrap() }
@@ -951,6 +981,131 @@ async fn an_upgrade_is_judged_on_the_organizations_own_group() {
     drop(held);
 }
 
+/// What a publisher's run finds an app at: the run, once `ready`.
+async fn run_when(
+    p: &Placed,
+    org: &str,
+    run: &str,
+    what: &str,
+    ready: impl Fn(&calimero_node::types::UpgradeRun) -> bool,
+) -> calimero_node::types::UpgradeRun {
+    found(Duration::from_secs(90), what, || {
+        let o = p.node(p.c.system_leader()).org_of(org)?;
+        o.upgrade_runs.get(run).filter(|r| ready(r)).cloned()
+    })
+    .await
+}
+
+/// A run that finds this node behind an app's organization goes on with the others and comes
+/// back to that app: being behind is no failure of the release. Past its last pass the app
+/// fails in the run alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_run_comes_back_to_an_app_whose_organization_was_behind() {
+    let mut p = Placed::start(0, "fixture-kv", Reach::Org, "member").await;
+    let publisher = shared_org(&p.alice, &mut p.a, &p.bob).await;
+    let publish = |version: &'static str| {
+        let (alice, orgs) = (&p.alice, [publisher.clone(), p.org.clone()]);
+        async move {
+            for org in orgs {
+                let up = alice.packages().upload(release(version), Some(&org));
+                let _package = up.await.unwrap();
+            }
+        }
+    };
+    publish("0.1.0").await;
+    publish("0.2.0").await;
+    publish("0.3.0").await;
+    let mut apps = Vec::new();
+    for org in [&p.org, &publisher] {
+        let app = json!({
+            "name": "a", "package": "com.test.kv", "version": "0.1.0", "org": org,
+        });
+        let made = p.alice.apps().create(typed(app)).await;
+        apps.push(made.unwrap().app_id);
+    }
+    let (theirs, own) = (apps[0].clone(), apps[1].clone());
+    bind_publisher(&p.alice, &mut p.a, &publisher).await;
+    let node = Arc::clone(p.node(p.behind));
+    let at = p.c.client(p.behind);
+    at.use_session(p.alice.session().await.unwrap()).await;
+    let root = Arc::clone(p.node(p.c.system_leader()));
+    let ok_of = |app: &str| root.sys(|s| s.apps.records[app].last_upgrade.as_ref().map(|u| u.ok));
+
+    let held = p.hold_org(p.behind);
+    let _made = p
+        .alice
+        .orgs()
+        .team_create(
+            &p.org,
+            "Late",
+            calimero_client::types::TeamJoin::Invite,
+            None,
+        )
+        .await
+        .unwrap();
+    let orgs = at.orgs();
+    let run = orgs.publisher_upgrade(&publisher, "com.test.kv", "0.2.0", None, Some(&mut p.a));
+    let run = id_of(&run.await.map(wire).unwrap(), "runId");
+    let _own = run_when(&p, &publisher, &run, "the publisher's own app moved", |r| {
+        r.done.contains(&own)
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(ok_of(&theirs), None, "no failure noted while behind");
+    drop(held);
+    let run = run_when(&p, &publisher, &run, "the run finished", |r| r.finished).await;
+    assert!(run.failed.is_empty(), "{run:?}");
+    assert!(run.done.contains(&theirs), "{run:?}");
+
+    node.give_up_runs(true);
+    let held = p.hold_org(p.behind);
+    let _made = p
+        .alice
+        .orgs()
+        .team_create(
+            &p.org,
+            "Later",
+            calimero_client::types::TeamJoin::Invite,
+            None,
+        )
+        .await
+        .unwrap();
+    let orgs = at.orgs();
+    let run = orgs.publisher_upgrade(&publisher, "com.test.kv", "0.3.0", None, Some(&mut p.a));
+    let run = id_of(&run.await.map(wire).unwrap(), "runId");
+    let run = run_when(&p, &publisher, &run, "the run gave up", |r| r.finished).await;
+    assert_eq!(run.failed[&theirs]["code"], "UNAVAILABLE", "{run:?}");
+    assert!(run.done.contains(&own), "{run:?}");
+    let ok = ok_of(&theirs);
+    assert_eq!(ok, Some(true), "the release is not marked as failing");
+    drop(held);
+}
+
+/// An upgrade whose app's group did not answer is answered `503`, and marks no failure of the
+/// release on the app.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_upgrade_that_could_not_be_served_is_no_failure_of_the_release() {
+    let mut p = Placed::start(0, "fixture-kv", Reach::Org, "member").await;
+    for version in ["0.1.0", "0.2.0"] {
+        let up = p.alice.packages().upload(release(version), Some(&p.org));
+        let _package = up.await.unwrap();
+    }
+    let app = json!({
+        "name": "a", "package": "com.test.kv", "version": "0.1.0", "org": p.org,
+    });
+    let app = p.alice.apps().create(typed(app)).await.unwrap().app_id;
+    let root = Arc::clone(p.node(p.c.system_leader()));
+    let group = root.sys(|s| s.apps.records[&app].group);
+    let held: Vec<Held> = (0..3).map(|i| Held::new(p.node(i), group)).collect();
+    let req = Request::new(Method::POST, format!("apps/{app}/upgrade"))
+        .json(json!({ "version": "0.2.0" }));
+    let e: Result<Value, Error> = p.alice.transport().confirmed(req, &mut p.a).await;
+    let noted = root.sys(|s| s.apps.records[&app].last_upgrade.is_some());
+    drop(held);
+    assert!(e.as_ref().is_err_and(Error::is_unavailable), "{e:?}");
+    assert!(!noted, "a failure was noted");
+}
+
 /// A gate whose rounds no leader answers says so within the node's read wait.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_gate_answers_within_one_read_wait() {
@@ -961,8 +1116,9 @@ async fn a_gate_answers_within_one_read_wait() {
     node.hold_leader_indexes(true);
     let began = Instant::now();
     let set = json!({ "key": "k", "value": "v" });
-    let limit = node.config.read_wait * 2;
-    let e = tokio::time::timeout(limit, call_once(&at, &p.app, "set", set)).await;
+    // The rest is what the request costs beside its gate.
+    let limit = node.config.read_wait + Duration::from_millis(700);
+    let e = tokio::time::timeout(limit * 2, call_once(&at, &p.app, "set", set)).await;
     let took = began.elapsed();
     node.hold_leader_indexes(false);
     let e = e.expect("answered").unwrap_err();
@@ -1024,6 +1180,9 @@ async fn a_stuck_group_holds_up_no_other_group_of_its_leader() {
         answers.iter().all(|(e, took)| e.is_none() && *took < late),
         "{answers:?}"
     );
+    // Its first request named no index: from then on it is asked apart from the others.
+    let fastest = answers[1..].iter().map(|(_, took)| *took).min();
+    assert!(fastest < Some(Duration::from_millis(300)), "{answers:?}");
 }
 
 /// Every route that judges the organization answers `503` on a node behind it, and something
@@ -1031,6 +1190,8 @@ async fn a_stuck_group_holds_up_no_other_group_of_its_leader() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn routes_judging_the_organization_answer_503_on_a_node_behind() {
     let mut p = Placed::start(0, "fixture-kv", Reach::Org, "member").await;
+    publish(&mut p).await;
+    let origin = json!({ "origin": "https://kv.example.com" });
     let (org, app, team) = (&p.org, &p.app, &p.team);
     let post = |path: String, body: Value| Request::new(Method::POST, path).json(body);
     let get = |path: String| Request::new(Method::GET, path);
@@ -1089,7 +1250,12 @@ async fn routes_judging_the_organization_answer_503_on_a_node_behind() {
             json!({ "package": "com.test.none", "version": "9.9.9" }),
         ),
         get(format!("orgs/{org}/upgrades/none")),
-        Request::new(Method::PUT, "auth/aliases/mine").json(json!({ "app": app })),
+        get("package-origins/com.test.kv".into()),
+        post("package-origins/com.test.kv".into(), origin.clone()),
+        delete("package-origins/com.test.kv".into()).json(origin.clone()),
+        get(format!("apps/{app}/origins")),
+        post(format!("apps/{app}/origins"), origin.clone()),
+        delete(format!("apps/{app}/origins")).json(origin),
     ]
     .into_iter()
     .map(|r| (format!("{r:?}"), r))
@@ -1151,7 +1317,10 @@ async fn a_standing_is_not_read_from_a_copy_behind() {
         .set_member(&p.org, &p.bob_id, role, Some(&mut p.a))
         .await
         .unwrap();
+    let failures = || calimero_node::metrics::catch_up_failures_of("tenant");
+    let before = failures();
     assert_eq!(read().await, None, "behind");
+    assert!(failures() > before, "an operator sees which family failed");
     drop(held);
     assert_eq!(read().await, Some(Some(OrgRole::Member)));
 }
@@ -1174,4 +1343,108 @@ async fn a_call_costs_one_round_of_each_group() {
     }
     // The organization's leader counts its own confirmation of the entry node's round.
     assert_eq!(fewest, (1, 2));
+}
+
+fn publisher_key() -> ed25519_dalek::SigningKey {
+    ed25519_dalek::SigningKey::from_bytes(&[4; 32])
+}
+
+/// `com.test.kv` at `version`: the fixture's code, in a bundle of its own.
+pub(crate) fn release(version: &str) -> Vec<u8> {
+    let mut wasm = crate::common::component("fixture-kv");
+    // An empty custom section named after the version: another bundle, the same code.
+    wasm.extend([0, 1 + version.len() as u8, version.len() as u8]);
+    wasm.extend(version.as_bytes());
+    crate::cluster::mpk("com.test.kv", version, &wasm, &publisher_key())
+}
+
+/// Binds the key `com.test.kv` is signed by to `org`, of which `owner` is the owner.
+pub(crate) async fn bind_publisher(owner: &Client, pk: &mut SoftAuthenticator, org: &str) {
+    let binding = crate::cluster::publisher_binding(owner, &publisher_key(), org).await;
+    let bind = Request::new(Method::POST, format!("orgs/{org}/publishers")).json(binding);
+    let _bound = owner.transport().confirmed(bind, pk).await.unwrap();
+}
+
+/// The code `p.app` runs, published by its organization as `com.test.kv` 0.1.0.
+async fn publish(p: &mut Placed) {
+    let wasm = crate::common::component("fixture-kv");
+    let bundle = crate::cluster::mpk("com.test.kv", "0.1.0", &wasm, &publisher_key());
+    let up = p.alice.packages().upload(bundle, Some(&p.org));
+    let _package = up.await.unwrap();
+    bind_publisher(&p.alice, &mut p.a, &p.org).await;
+}
+
+/// What each change to an app's and a package's origins and to the organization's backup key
+/// answers `by`: the refusal's status, none when it is made.
+async fn changes(p: &Placed, by: &mut SoftAuthenticator) -> Vec<Option<u16>> {
+    let (on_app, on_package) = ("https://app.example.com", "https://kv.example.com");
+    let (apps, packages, orgs) = (p.bob.apps(), p.bob.packages(), p.bob.orgs());
+    let (kv, backup) = ("com.test.kv", "ab".repeat(32));
+    let refused = |e: Error| match e {
+        Error::Api { status, .. } => status,
+        other => panic!("{other:?}"),
+    };
+    let add = apps.origin_add(&p.app, on_app, None, Some(by)).await;
+    let off = apps.origin_remove(&p.app, on_app, Some(by)).await;
+    let add_package = packages.origins_add(kv, on_package, None, None, Some(by));
+    let add_package = add_package.await;
+    let off_package = packages.origins_remove(kv, on_package, Some(by)).await;
+    let key = orgs.set_backup_key(&p.org, &backup, Some(by)).await;
+    vec![
+        add.err().map(refused),
+        off.err().map(refused),
+        add_package.err().map(refused),
+        off_package.err().map(refused),
+        key.err().map(refused),
+    ]
+}
+
+/// The origins of an organization's app and package, and its backup key, are changed by who
+/// manages its apps in its own group, whatever root's mirror still says.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn origins_and_the_backup_key_are_judged_on_the_organizations_own_group() {
+    let mut p = Placed::start(0, "fixture-kv", Reach::Org, "admin").await;
+    let mut b = SoftAuthenticator::new("localhost", crate::harness::ORIGIN);
+    std::mem::swap(&mut b, &mut p.b);
+    publish(&mut p).await;
+    let root = Arc::clone(p.node(p.c.system_leader()));
+    let roots_role = |p: &Placed| root.sys(|s| s.orgs.records[&p.org].role(&p.bob_id));
+
+    p.hold_mirrors(true);
+    p.role("member").await;
+    let made = changes(&p, &mut b).await;
+    assert_eq!(roots_role(&p), Some(OrgRole::Admin), "root is behind");
+    assert_eq!(made, vec![Some(403); 5], "a member's");
+
+    // The other way about: an admin again, which root's mirror does not know yet.
+    p.hold_mirrors(false);
+    p.node(p.entry)
+        .require_features(&[Feature::CarriedStandings])
+        .await
+        .unwrap();
+    until(EVENTUALLY, "root's mirror has the change", || {
+        roots_role(&p) == Some(OrgRole::Member)
+    })
+    .await;
+    p.hold_mirrors(true);
+    p.role("admin").await;
+    let made = changes(&p, &mut b).await;
+    assert_eq!(roots_role(&p), Some(OrgRole::Member), "root is behind");
+    p.hold_mirrors(false);
+    assert_eq!(made, vec![None; 5], "an admin's");
+}
+
+/// With standings carried, a command about an organization that is gone is refused, never sent
+/// without one for root's copy to judge.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_command_about_an_organization_that_is_gone_is_refused() {
+    let p = Placed::start(0, "fixture-kv", Reach::Org, "member").await;
+    let node = p.node(p.entry);
+    let features = node.require_features(&[Feature::CarriedStandings]);
+    features.await.unwrap();
+    let answers = [
+        node.carries_standing_for_test(&p.org, &p.bob_id).await,
+        node.carries_standing_for_test("gone", &p.bob_id).await,
+    ];
+    assert_eq!(answers, [Ok(true), Err(404)]);
 }

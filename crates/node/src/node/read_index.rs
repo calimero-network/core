@@ -14,11 +14,15 @@
 //! leader answers each group from a round of that group begun after the request arrived
 //! (`led_read_index`), so every index is as fresh as a request of its own would have named.
 //!
+//! A group its leader named no index for (no majority, a stuck log) goes on its own from then on,
+//! until it is answered: a batch answers when its slowest group does, so one stuck group would
+//! slow every round of the others to that leader.
+//!
 //! A queue of one goes by the group's own route, as before. A peer that has no
 //! `internal/read-index` (a release before it, through a rollout) answers `404`: the queue is then
 //! sent group by group, and so is every queue to that peer for [`NO_BATCH_FOR`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -29,6 +33,7 @@ use serde_json::{json, Value};
 use tokio::sync::oneshot;
 
 use super::{Node, FORWARD_TIMEOUT};
+use crate::error::ApiError;
 
 /// The most groups one `internal/read-index` names; a longer queue goes as several requests,
 /// one after another. Root, the session groups and one tenant group per organization a request
@@ -53,7 +58,7 @@ async fn in_time<T>(of: &IndexOf, round: impl Future<Output = T>) -> Option<T> {
 }
 
 /// A system-family group whose leader is asked for its read index.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "group", rename_all = "camelCase")]
 pub enum IndexOf {
     /// The root system group (`internal/system/index`).
@@ -104,6 +109,8 @@ struct Queue {
 #[derive(Default)]
 pub struct LeaderIndexes {
     queues: Mutex<HashMap<String, Queue>>,
+    /// The groups asked on their own: their last request named no index.
+    unheard: Mutex<HashSet<IndexOf>>,
     /// Requests sent to leaders for read indexes, together or one group each.
     requests: AtomicU64,
     /// Groups those requests asked for.
@@ -149,6 +156,23 @@ impl LeaderIndexes {
         Some((batch, together))
     }
 
+    /// Whether group `of` is asked on its own, outside its leader's queue. One request at a time
+    /// is open for it: its callers share their rounds (`ReadRounds`).
+    fn is_unheard(&self, of: &IndexOf) -> bool {
+        let unheard = self.unheard.lock().unwrap_or_else(PoisonError::into_inner);
+        unheard.contains(of)
+    }
+
+    /// Group `of` was named an index, or none by a leader that was reached.
+    fn heard(&self, of: &IndexOf, answered: bool) {
+        let mut unheard = self.unheard.lock().unwrap_or_else(PoisonError::into_inner);
+        if answered {
+            let _was = unheard.remove(of);
+        } else {
+            let _new = unheard.insert(of.clone());
+        }
+    }
+
     /// The most requests waiting in any one leader's queue now.
     #[cfg(feature = "testing")]
     fn longest_queue(&self) -> usize {
@@ -182,6 +206,25 @@ impl Node {
     #[cfg(feature = "testing")]
     pub fn lose_hand_over_commands(&self, lost: bool) {
         self.probes.hand_over_lost.store(lost, Ordering::SeqCst);
+    }
+
+    /// Have the upgrade runs this node drives fail an app they find behind at once, as after
+    /// their last pass. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn give_up_runs(&self, on: bool) {
+        self.probes.runs_give_up.store(on, Ordering::SeqCst);
+    }
+
+    /// Whether [`Node::give_up_runs`] is on. Always false outside tests.
+    pub(crate) fn gives_up_runs(&self) -> bool {
+        #[cfg(feature = "testing")]
+        {
+            self.probes.runs_give_up.load(Ordering::SeqCst)
+        }
+        #[cfg(not(feature = "testing"))]
+        {
+            false
+        }
     }
 
     /// Hold every read-index request this node sends to other groups' leaders in its queue
@@ -222,6 +265,12 @@ impl Node {
     /// when the leader did not answer for it; the caller's round then tries again, as it did
     /// when every request went on its own.
     pub(crate) async fn leader_index(&self, addr: &str, of: IndexOf) -> Option<u64> {
+        if self.leader_indexes.is_unheard(&of) {
+            #[cfg(feature = "testing")]
+            self.leader_indexes_held().await;
+            let index = self.indexes_one_by_one(addr, std::slice::from_ref(&of));
+            return index.await.pop().flatten();
+        }
         let (tx, rx) = oneshot::channel();
         if self.leader_indexes.push(addr, (of, tx)) {
             match self.this.lock().ok().and_then(|w| w.upgrade()) {
@@ -250,22 +299,35 @@ impl Node {
             let indexes = match (groups.len(), together) {
                 (1, _) | (_, false) => self.indexes_one_by_one(addr, &groups).await,
                 _ => match self.indexes_together(addr, &groups).await {
-                    Together::Answered(indexes) => indexes,
+                    Together::Answered(indexes) => {
+                        for (of, index) in groups.iter().zip(&indexes) {
+                            self.leader_indexes.heard(of, index.is_some());
+                        }
+                        self.count_answers(&indexes);
+                        indexes
+                    }
                     Together::NoRoute => {
                         self.leader_indexes.refuses_batches(addr);
                         self.indexes_one_by_one(addr, &groups).await
                     }
-                    Together::Failed => vec![None; groups.len()],
+                    Together::Failed => {
+                        let none = vec![None; groups.len()];
+                        self.count_answers(&none);
+                        none
+                    }
                 },
             };
-            let unanswered = indexes.iter().filter(|i| i.is_none()).count();
-            let q = &self.leader_indexes;
-            let _prev = q.groups.fetch_add(groups.len() as u64, Ordering::Relaxed);
-            let _prev = q.unanswered.fetch_add(unanswered as u64, Ordering::Relaxed);
             for ((_, tx), index) in batch.into_iter().zip(indexes) {
                 let _gone = tx.send(index);
             }
         }
+    }
+
+    fn count_answers(&self, indexes: &[Option<u64>]) {
+        let unanswered = indexes.iter().filter(|i| i.is_none()).count();
+        let q = &self.leader_indexes;
+        let _prev = q.groups.fetch_add(indexes.len() as u64, Ordering::Relaxed);
+        let _prev = q.unanswered.fetch_add(unanswered as u64, Ordering::Relaxed);
     }
 
     /// Each of `groups` by its own route, all at once.
@@ -274,14 +336,25 @@ impl Node {
             .leader_indexes
             .requests
             .fetch_add(groups.len() as u64, Ordering::Relaxed);
-        futures_util::future::join_all(groups.iter().map(|of| async move {
+        let indexes = futures_util::future::join_all(groups.iter().map(|of| async move {
             let (path, body) = of.route();
-            in_time(of, self.peer_forward(addr, path, &body))
-                .await?
-                .ok()
-                .and_then(|v| v["index"].as_u64())
+            let answer = in_time(of, self.peer_forward(addr, path, &body)).await;
+            // A leader that could not be reached says nothing of the group.
+            if answer
+                .as_ref()
+                .is_some_and(|a| a.as_ref().is_err_and(|e| !e.is::<ApiError>()))
+            {
+                return None;
+            }
+            let index = answer
+                .and_then(Result::ok)
+                .and_then(|v| v["index"].as_u64());
+            self.leader_indexes.heard(of, index.is_some());
+            index
         }))
-        .await
+        .await;
+        self.count_answers(&indexes);
+        indexes
     }
 
     /// `groups` in one `internal/read-index`.
@@ -352,6 +425,18 @@ mod tests {
         assert!(in_time(&IndexOf::Session { shard: 0 }, slow())
             .await
             .is_none());
+    }
+
+    #[test]
+    fn a_group_without_an_index_is_asked_apart_until_it_answers() {
+        let q = LeaderIndexes::default();
+        let stuck = IndexOf::Tenant { org: "o".into() };
+        assert!(!q.is_unheard(&stuck));
+        q.heard(&stuck, false);
+        assert!(q.is_unheard(&stuck));
+        assert!(!q.is_unheard(&IndexOf::Root), "no other group is");
+        q.heard(&stuck, true);
+        assert!(!q.is_unheard(&stuck));
     }
 
     #[test]

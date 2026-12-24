@@ -9,8 +9,9 @@ import random
 import time
 from pathlib import Path
 
-from upgrade_deep import (DeepCase, anyone, check, decision, eq, host, hosts, install, kv_wasm, new_org, ops,
-                          ops_text, person, refused, rolled_from, same_read, scrub, signed_ops, snap, subset, until)
+from upgrade_deep import (DeepCase, anyone, check, decision, decisions, eq, host, hosts, install, join, kv_wasm,
+                          new_org, ops, ops_text, person, refused, release_key, rolled_from, same_decisions, same_read,
+                          scrub, signed_ops, snap, subset, until)
 from upgrade_deep import not_covered
 from rv2 import HttpError, items, next_page
 from upgrade_path import case
@@ -448,6 +449,66 @@ class BackupKeys(DeepCase):
     def check(self, w, s):
         rae = person(w, "rae")
         subset(scrub(rae.get(f"orgs/{s['org']}/backup-key")), s["org_key"], "the organization's backup key")
+
+
+CARRIED_STANDINGS = "1.0.5"  # the cluster version that brings `Feature::CarriedStandings`
+
+
+def _standings_carried(w):
+    version = ops(w, "GET", "ops/placement")["clusterVersion"] or "0.0.0"
+    return release_key(version) >= release_key(CARRIED_STANDINGS)
+
+
+@case
+class CarriedStandings(DeepCase):
+    name = "carried-standings"
+    area = "Organizations"
+    since = "1.0.0-rc.42"
+    seeds = "an organization's app whose admin, no owner, registered a web origin and asked to set the backup key"
+    verifies = ("the admin's changes are answered as before in the mixed cluster and once the cluster version brings "
+                "`carriedStandings` (the entry carries the admin's role), a plain member's are refused throughout, "
+                "and the admin's too once they are made a member; the feature stays off while a node of a release "
+                "without it is in the cluster")
+
+    def populate(self, w):
+        ulf, vito, wim = person(w, "ulf"), person(w, "vito"), person(w, "wim")
+        org = new_org(ulf, "Standing Org")
+        join(ulf, org, vito, role="admin")
+        join(ulf, org, wim)
+        s = {"org": org, "app": ulf.deploy(kv_wasm(w), "carried-standings", org=org)}
+        s["admin"] = self._changes(vito, s)
+        s["member"] = self._changes(wim, s)
+        eq(s["admin"]["add origin"], "ok", "an admin registers an origin")
+        check("ok" not in s["member"].values(), f"a member changed them: {s['member']}")
+        return s
+
+    def _changes(self, who, s):
+        site = {"origin": f"https://{who.name}.example.test"}
+        return decisions({
+            "add origin": lambda: who.raw("post", f"apps/{s['app']}/origins", site),
+            "remove origin": lambda: who.raw("delete", f"apps/{s['app']}/origins", site),
+            "backup key": lambda: who.raw("post", f"orgs/{s['org']}/backup-key", {"publicKey": "ab" * 32}),
+        })
+
+    def check(self, w, s):
+        same_decisions(self._changes(person(w, "vito"), s), s["admin"], "the admin's changes")
+        same_decisions(self._changes(person(w, "wim"), s), s["member"], "a member's changes")
+
+    def during_mix(self, w, s):
+        self.check(w, s)
+        oldest = min((w.fleet.health(n)["clusterVersion"] for n in w.members()), key=release_key)
+        if release_key(oldest) < release_key(CARRIED_STANDINGS):
+            check(not _standings_carried(w), "carriedStandings is off while an old node is in the cluster")
+
+    def exercise(self, w, s):
+        until("the cluster version brings carriedStandings", lambda: check(_standings_carried(w), "not yet"),
+              timeout=120)
+        self.check(w, s)
+        ulf, vito = person(w, "ulf"), person(w, "vito")
+        ulf.raw("post", f"orgs/{s['org']}/members", {"account": vito.id, "role": "member"})
+        same_decisions(self._changes(vito, s), s["member"], "the former admin's changes")
+        ulf.raw("post", f"orgs/{s['org']}/members", {"account": vito.id, "role": "admin"})
+        self.check(w, s)
 
 
 UNITS = "calimero_app_units_total{"  # what apps' actions reported they used, per node

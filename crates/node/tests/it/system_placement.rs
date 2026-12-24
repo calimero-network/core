@@ -9,6 +9,7 @@ use serde_json::json;
 
 use crate::harness;
 
+use crate::org_standing::{bind_publisher, release};
 use harness::{signed_up, Cluster};
 
 /// How long a group may take to be founded and settle on its voters: a reconcile or two on
@@ -1778,4 +1779,136 @@ async fn three_listings_read_roots_mirror_on_a_holder_too() {
         "three listings lag after the mirror was held: {:?}",
         released.elapsed()
     );
+}
+
+/// A node that holds no copy of `org`, told to read it as such a node does, once root records
+/// whom it asks; `among` the given nodes' ids.
+async fn holds_no_copy(c: &Cluster, org: &str, among: &[u64]) -> Option<usize> {
+    let voters = voters_of(c, org, 3).await;
+    let outside = among.iter().find(|id| !voters.contains(id))?;
+    let outside = usize::try_from(outside - 1).unwrap();
+    let node = &c.nodes[outside].as_ref().unwrap().node;
+    harness::poll::until(FOUNDED, "root records the group's voters", || {
+        node.sys(|s| {
+            let group = s.tenant_groups.get(org);
+            group.is_some_and(|g| s.group_voters.contains_key(g))
+        })
+    })
+    .await;
+    node.read_org_remotely(org, true);
+    Some(outside)
+}
+
+/// A route that names its organization in no path is never relayed: a node without a copy asks
+/// the organization's leader who manages a package's origins and who may make an upgrade key, at
+/// once after a change, and an alias, which opens nothing, is set there too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_node_without_a_copy_serves_the_routes_that_name_no_organization() {
+    use calimero_client::types::OrgRole;
+
+    let (c, alice, mut alice_pk, org, outside) = without_a_copy().await;
+    let package = "com.test.kv";
+    let up = alice.packages().upload(release("0.1.0"), Some(&org));
+    let _package = up.await.unwrap();
+    bind_publisher(&alice, &mut alice_pk, &org).await;
+    let app = json!({ "name": "a", "package": package, "org": org });
+    let app = alice.apps().create(harness::typed(app)).await.unwrap();
+    let app = app.app_id;
+    // The app may have been placed here.
+    c.nodes[outside]
+        .as_ref()
+        .unwrap()
+        .node
+        .read_org_remotely(&org, true);
+    let (bob, mut bob_pk) = signed_up(&c, outside, "bob").await;
+    let bob_id = harness::wire(bob.auth().me().await.unwrap())["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let node = &c.nodes[outside].as_ref().unwrap().node;
+    let refused = |e: calimero_client::Error| match e {
+        calimero_client::Error::Api { status, .. } => status,
+        other => panic!("not an API refusal: {other}"),
+    };
+    for (role, want) in [(OrgRole::Admin, None), (OrgRole::Member, Some(403))] {
+        let members = alice.orgs();
+        let set = members.set_member(&org, &bob_id, role.clone(), Some(&mut alice_pk));
+        let _set = set.await.unwrap();
+        let (packages, on) = (bob.packages(), "https://kv.example.com");
+        let list = packages.origins_list(package, None, None).await;
+        let add = packages.origins_add(package, on, None, None, Some(&mut bob_pk));
+        let add = add.await.err().map(refused);
+        let remove = packages.origins_remove(package, on, Some(&mut bob_pk));
+        let remove = remove.await.err().map(refused);
+        let key = json!({ "label": "ci", "upgrades": { "app": app } });
+        let key = (bob.auth()).apikey_create(harness::typed(key), Some(&mut bob_pk));
+        let answers = [
+            list.err().map(refused),
+            add,
+            remove,
+            key.await.err().map(refused),
+        ];
+        assert_eq!(answers, [want; 4], "{role:?}");
+        let alias = bob.auth().alias_set("mine", &app).await;
+        assert!(alias.is_ok(), "{role:?}: {alias:?}");
+    }
+    assert_eq!(node.fresh_without_copy(), 0);
+}
+
+/// A publisher's run moves apps of organizations the node that drives it holds no copy of: it
+/// asks each one's leader who may upgrade it, and takes the restore point an undo goes back to.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_publishers_run_moves_apps_of_organizations_its_node_holds_no_copy_of() {
+    let c = Cluster::start(5).await;
+    let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let made = alice.orgs().create("Publisher", None, None).await.unwrap();
+    let publisher = made.org_id;
+    let holders = voters_of(&c, &publisher, 3).await;
+    let mut found = None;
+    for _ in 0..12 {
+        let made = alice.orgs().create("Customer", None, None).await.unwrap();
+        if let Some(at) = holds_no_copy(&c, &made.org_id, &holders).await {
+            found = Some((made.org_id, at));
+            break;
+        }
+    }
+    let (customer, at) = found.expect("a customer voting beside the publisher's nodes");
+    for version in ["0.1.0", "0.2.0"] {
+        for org in [&publisher, &customer] {
+            let up = alice.packages().upload(release(version), Some(org));
+            let _package = up.await.unwrap();
+        }
+    }
+    let app = json!({
+        "name": "a", "package": "com.test.kv", "version": "0.1.0", "org": customer,
+    });
+    let app = alice.apps().create(harness::typed(app)).await.unwrap();
+    let app = app.app_id;
+    bind_publisher(&alice, &mut alice_pk, &publisher).await;
+
+    let by = c.client(at);
+    by.use_session(alice.session().await.unwrap()).await;
+    let orgs = by.orgs();
+    let run = orgs.publisher_upgrade(
+        &publisher,
+        "com.test.kv",
+        "0.2.0",
+        None,
+        Some(&mut alice_pk),
+    );
+    let run = harness::wire(run.await.unwrap());
+    let run = run["runId"].as_str().unwrap();
+    let node = &c.nodes[at].as_ref().unwrap().node;
+    let run = harness::poll::found(FOUNDED * 2, "the run finished", || {
+        let o = node.org_of(&publisher)?;
+        o.upgrade_runs.get(run).filter(|r| r.finished).cloned()
+    })
+    .await;
+    assert!(run.done.contains(&app), "{run:?}");
+    harness::poll::until(FOUNDED, "root holds the upgrade", || {
+        node.sys(|s| s.apps.records[&app].restore_point.is_some())
+    })
+    .await;
+    assert_eq!(node.fresh_without_copy(), 0);
 }

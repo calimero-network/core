@@ -27,6 +27,7 @@ use crate::origins::{
     MAX_SERVED_ORIGINS_PER_PACKAGE,
 };
 use crate::system::SystemCmd;
+use crate::types::Org;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -59,12 +60,37 @@ pub(super) fn taken(why: &str) -> ApiError {
     ApiError::new(409, "ORIGIN_TAKEN", why)
 }
 
+/// The organization whose members manage `package`'s origins, where its key is bound to one.
+fn publisher_of(node: &Node, package: &str) -> Option<String> {
+    node.sys(|s| {
+        let signer = &s.packages.records.get(package)?.signer_id;
+        s.publisher_for_package(package, signer).cloned()
+    })
+}
+
+/// `account`'s standing there, for a command to carry ([`Node::carried_standing`]).
+async fn manager_standing(
+    node: &Node,
+    account: &str,
+    package: &str,
+) -> Result<Option<Box<Org>>, ApiError> {
+    match publisher_of(node, package) {
+        Some(org) => node.carried_standing(&org, account, &[]).await,
+        None => Ok(None),
+    }
+}
+
 /// Refuse unless `account` manages `package`, on fresh state: `404` for a
 /// package it does not see (as if not installed), `403` for one it sees.
 async fn managed(node: &Node, account: &str, package: &str) -> Result<(), ApiError> {
     crate::node::require_caught_up(node.sys_fresh().await)?;
+    // The route names no organization, so a node without a copy is asked too: it asks the leader.
+    let judged = match publisher_of(node, package) {
+        Some(org) => node.standing(&org, &[account]).await?,
+        None => None,
+    };
     node.sys(|s| {
-        if s.manages_package(package, account) {
+        if s.manages_package(package, account, judged.as_deref()) {
             return Ok(());
         }
         if s.package_used(package, account, false).is_some() {
@@ -186,6 +212,8 @@ pub(super) async fn add(
         // other state than the rest, may be in the cluster.
         node.require_upgraded_nodes().await?;
     }
+    // Before the passkey step-up: a `503` here must not use the approval up.
+    let standing = manager_standing(&node, &account, &package).await?;
     let consent = consent(
         &node,
         &p,
@@ -206,6 +234,7 @@ pub(super) async fn add(
             actor: account.clone(),
             at: command_time(&node),
             consent,
+            standing,
         })
         .await?;
     // Who did it is the log's to keep (the command's actor), not the journal's.
@@ -359,6 +388,8 @@ pub(super) async fn remove(
             "that origin is not registered for this package",
         ));
     }
+    // Before the passkey step-up: a `503` here must not use the approval up.
+    let standing = manager_standing(&node, &account, &package).await?;
     let consent = consent(
         &node,
         &p,
@@ -374,6 +405,7 @@ pub(super) async fn remove(
             origin: origin.clone(),
             actor: account.clone(),
             consent,
+            standing,
         })
         .await?;
     info!(%package, %origin, "removed an origin of a package");

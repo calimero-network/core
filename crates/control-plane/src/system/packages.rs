@@ -176,7 +176,7 @@ pub(super) const HANDOVER_NOT_ACTIVE: Rejection = Rejection::new(
     "package handovers are not active at this cluster version",
 );
 /// A handover of an organization-governed package carried by someone without `APPROVE_RELEASES` there.
-pub(super) const HANDOVER_NEEDS_APPROVE_RELEASES: Rejection = Rejection::new(
+pub const HANDOVER_NEEDS_APPROVE_RELEASES: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "handing over an organization's package needs APPROVE_RELEASES in the organization",
 );
@@ -256,6 +256,7 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             origin,
             actor,
             consent,
+            ..
         } => package_consent(
             proofs,
             actor,
@@ -282,6 +283,7 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             origin,
             actor,
             consent,
+            ..
         } => {
             let (statement, used) = proofs.fresh(proofs.consent_of(actor, consent)?)?;
             let args = json!({ "origin": origin });
@@ -341,14 +343,19 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             registration,
             actor,
             at,
+            standing,
             ..
-        } => state.add_package_origin(package, origin, &rp_id, served, registration, actor, at),
+        } => {
+            let by = (actor, standing.as_deref());
+            state.add_package_origin(package, origin, &rp_id, served, registration, by, at)
+        }
         SystemCmd::RemovePackageOrigin {
             package,
             origin,
             actor,
+            standing,
             ..
-        } => state.remove_package_origin(&package, &origin, &actor),
+        } => state.remove_package_origin(&package, &origin, (&actor, standing.as_deref())),
         SystemCmd::AddAppOrigin {
             app_id,
             origin,
@@ -356,14 +363,19 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             registration,
             actor,
             at,
+            standing,
             ..
-        } => state.add_app_origin(app_id, origin, &rp_id, registration, actor, at),
+        } => {
+            let by = (actor, standing.as_deref());
+            state.add_app_origin(app_id, origin, &rp_id, registration, by, at)
+        }
         SystemCmd::RemoveAppOrigin {
             app_id,
             origin,
             actor,
+            standing,
             ..
-        } => state.remove_app_origin(&app_id, &origin, &actor),
+        } => state.remove_app_origin(&app_id, &origin, (&actor, standing.as_deref())),
         // SAFETY: `SystemCmd::area` sends a command only to the module of
         // its area, and this match has an arm for each command of it.
         _ => unreachable!("a command of another area reached packages::apply"),
@@ -682,6 +694,7 @@ fn bind_publisher(state: &mut SystemState, here: &str, cmd: SystemCmd) -> Result
         cluster,
         proof,
         actor,
+        standing,
         ..
     } = cmd
     else {
@@ -696,7 +709,11 @@ fn bind_publisher(state: &mut SystemState, here: &str, cmd: SystemCmd) -> Result
     if cluster != here {
         return Err(OTHER_CLUSTER);
     }
-    if !state.holds_approve_releases(&org, &actor) {
+    if state.outlived(&org, standing.as_deref()) {
+        return Err(NO_SUCH_ORG);
+    }
+    let judged = state.org_judged(&org, standing.as_deref());
+    if !state.holds_approve_releases_at(judged, &actor) {
         return Err(NEEDS_APPROVE_RELEASES);
     }
     // The refusals below bind only where handovers are active: older nodes replay the log
@@ -757,6 +774,7 @@ fn hand_over_package(
         proof,
         to_proof,
         actor,
+        standing,
     } = cmd
     else {
         // SAFETY: `apply` sends only a `HandOverPackage` here.
@@ -807,7 +825,8 @@ fn hand_over_package(
     let governing = state.publisher_for_package(&package, &from).cloned();
     if governing
         .as_ref()
-        .is_some_and(|org| !state.holds_approve_releases(org, &actor))
+        .map(|org| state.org_judged(org, standing.as_deref()))
+        .is_some_and(|org| !state.holds_approve_releases_at(org, &actor))
     {
         return Err(HANDOVER_NEEDS_APPROVE_RELEASES);
     }

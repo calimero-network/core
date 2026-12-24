@@ -21,6 +21,7 @@ use crate::app::{AppMachine, Applied, Status};
 use crate::attest::{HttpAttestor, Mode, Policy};
 use crate::error::ApiError;
 use crate::membership::{grow_voters, PROMOTE_MAX_LAG, SYSTEM_VOTERS};
+use crate::system::cluster_version::Feature;
 use crate::system::{output, Rejection, SystemCmd, SystemMachine, SystemState};
 use crate::types::{AppRecord, Caller, Executor as Kind, NodeRecord, NodeRole};
 use crate::usage::{Meter, Usage};
@@ -837,6 +838,8 @@ pub struct Node {
     actions_running: Mutex<crate::component::action::Runner>,
     /// When an action that timed out may run again, app time.
     action_retry: Mutex<HashMap<(String, String), u64>>,
+    /// The apps whose organization is waited for before their actions start.
+    actions_starting: Mutex<HashSet<String>>,
     /// The action worker pool: at most `MAX_ACTION_WORKERS` runs at once.
     action_slots: Arc<tokio::sync::Semaphore>,
     pub transport: Arc<calimero_sealed::SealedTransport>,
@@ -1273,6 +1276,37 @@ pub(crate) fn behind() -> ApiError {
     ApiError::unavailable(BEHIND)
 }
 
+/// A wait to catch up on a system-family group: an organization's (`tenant`), or root. One that
+/// fails, or is dropped by a caller that waits no longer, is counted and names its group in the log.
+struct CatchUp {
+    tenant: Option<GroupId>,
+    done: bool,
+}
+
+impl CatchUp {
+    fn on(tenant: Option<GroupId>) -> Self {
+        let done = false;
+        Self { tenant, done }
+    }
+
+    fn ended(mut self, caught_up: bool) -> bool {
+        self.done = caught_up;
+        caught_up
+    }
+}
+
+impl Drop for CatchUp {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        let family = self.tenant.map_or("root", |_| "tenant");
+        let group = self.tenant.unwrap_or(SYSTEM_GROUP);
+        crate::metrics::catch_up_failed(family);
+        debug!(family, group, "did not catch up with the group in time");
+    }
+}
+
 /// The code of a replica that waited to catch up and did not ([`not_caught_up`]).
 const NOT_CAUGHT_UP: &str = "NOT_CAUGHT_UP";
 
@@ -1564,6 +1598,7 @@ impl Node {
             delivery_retry: Mutex::new(HashMap::new()),
             actions_running: Mutex::new(crate::component::action::Runner::default()),
             action_retry: Mutex::new(HashMap::new()),
+            actions_starting: Mutex::new(HashSet::new()),
             action_slots: Arc::new(tokio::sync::Semaphore::new(
                 crate::component::action::MAX_ACTION_WORKERS,
             )),
@@ -1759,6 +1794,18 @@ impl Node {
         org: &str,
         accounts: &[&str],
     ) -> Result<Option<Box<crate::types::Org>>, ApiError> {
+        self.org_as_of_now(org, accounts, |o| o.standing_of(accounts.iter().copied()))
+            .await
+    }
+
+    /// What `cut` keeps of organization `org`, which may hold only `accounts` of its rosters
+    /// ([`Self::standing`]).
+    async fn org_as_of_now(
+        &self,
+        org: &str,
+        accounts: &[&str],
+        cut: impl Fn(&crate::types::Org) -> crate::types::Org,
+    ) -> Result<Option<Box<crate::types::Org>>, ApiError> {
         // A node that holds no copy of the organization asks its tenant group's leader, which
         // answers as of a round begun after the request arrived (`node/org_read.rs`), never
         // root's mirror.
@@ -1766,19 +1813,32 @@ impl Node {
         if self.reads_org_remotely(org) {
             let answered = self.org_from_leader(org, accounts).await;
             require_caught_up(answered.is_some())?;
-            return Ok(answered
-                .flatten()
-                .map(|o| Box::new(o.standing_of(accounts.iter().copied()))));
+            return Ok(answered.flatten().map(|o| Box::new(cut(&o))));
         }
         // As of a round of the organization's tenant group: a demotion committed there
         // before the request is in the standing the command carries.
         require_caught_up(self.org_fresh(org).await)?;
-        Ok(self.sys_org(org, |s| {
-            s.orgs
-                .records
-                .get(org)
-                .map(|o| Box::new(o.standing_of(accounts.iter().copied())))
-        }))
+        Ok(self.sys_org(org, |s| s.orgs.records.get(org).map(|o| Box::new(cut(o)))))
+    }
+
+    /// [`Node::standing`] of `account`, and on `teams`, for a command that carries one only once
+    /// every node applies it ([`Feature::CarriedStandings`]): none before.
+    /// `404` for an organization that is gone, which root's copy may still hold.
+    pub(crate) async fn carried_standing(
+        &self,
+        org: &str,
+        account: &str,
+        teams: &[&crate::types::TeamId],
+    ) -> Result<Option<Box<crate::types::Org>>, ApiError> {
+        if self.feature_logged(Feature::CarriedStandings) {
+            let cut =
+                |o: &crate::types::Org| o.standing_on(account, teams.iter().map(|t| t.as_str()));
+            let standing = self.org_as_of_now(org, &[account], cut).await?;
+            let gone = || ApiError::not_found("no such organization");
+            standing.map(Some).ok_or_else(gone)
+        } else {
+            Ok(None)
+        }
     }
 
     /// Read with the root system state and organization `org` together: `f`
@@ -2141,6 +2201,16 @@ impl Node {
     /// [`Node::org_fresh`] with a read-index lease of `lease` (zero: a round begun after the
     /// call).
     async fn org_fresh_with(&self, org: &str, lease: Duration) -> bool {
+        let wait = CatchUp::on(self.tenant_group_of(org));
+        wait.ended(self.org_caught_up(org, lease).await)
+    }
+
+    fn tenant_group_of(&self, org: &str) -> Option<GroupId> {
+        self.sys(|s| s.tenant_groups.get(org).copied())
+    }
+
+    /// [`Node::org_fresh_with`], its failure not counted.
+    async fn org_caught_up(&self, org: &str, lease: Duration) -> bool {
         if !self.sys(|s| s.tenant_groups.contains_key(org)) {
             return true;
         }
@@ -2213,19 +2283,26 @@ impl Node {
         let org_now = || self.app_here(app_id).map(|a| a.org);
         let wait = async {
             let root = match sys_index {
-                Some(i) => self.system.wait_applied(i, self.config.read_wait).await,
+                Some(i) => {
+                    let wait = CatchUp::on(None);
+                    wait.ended(self.system.wait_applied(i, self.config.read_wait).await)
+                }
                 None => self.sys_caught_up().await,
             };
             // Read after root's wait: the organization the app is in now.
             let mut org = org_now().filter(|_| root);
             while let Some(waited) = org {
+                let wait = CatchUp::on(self.tenant_group_of(&waited));
                 let caught_up = match (org_index, self.hosted_tenant(&waited)) {
                     (Some(at), Some(g)) if g.id() == at.group => {
                         g.wait_applied(at.index, self.config.read_wait).await
                     }
-                    _ => self.org_fresh_with(&waited, Duration::ZERO).await,
+                    // While a replica moves here its organization may not be held yet: no route's
+                    // mistake, so neither warned about nor counted as one.
+                    _ if self.reads_org_remotely(&waited) => false,
+                    _ => self.org_caught_up(&waited, Duration::ZERO).await,
                 };
-                if !caught_up {
+                if !wait.ended(caught_up) {
                     return false;
                 }
                 // Moved during the wait: the new organization is waited for too.
@@ -3545,12 +3622,13 @@ impl Node {
     /// [`Node::sys_fresh_index`] with a read-index lease of `lease` (zero: a
     /// round of its own).
     pub(crate) async fn sys_fresh_with(&self, lease: Duration) -> (Option<u64>, bool) {
+        let wait = CatchUp::on(None);
         let index = self.sys_round(lease).await;
         let caught_up = match index {
             Some(i) => self.system.wait_applied(i, self.config.read_wait).await,
             None => false,
         };
-        (index, caught_up)
+        (index, wait.ended(caught_up))
     }
 
     /// Fresh system state for a request whose read-index round already named
@@ -6843,6 +6921,7 @@ impl Node {
         // (a forward's `FORWARD_TIMEOUT`) held the request for minutes: the tries stop at
         // `APP_WRITE_TIMEOUT`.
         let until = tokio::time::Instant::now() + APP_WRITE_TIMEOUT;
+        let mut last = ApiError::unavailable("the app has no leader");
         for _attempt in 0..30 {
             if tokio::time::Instant::now() >= until {
                 break;
@@ -6864,6 +6943,7 @@ impl Node {
                     Err(e @ WriteError::TimedOut { .. }) => return Err(status_of(&e)),
                     Err(e) => {
                         debug!(error = %e, "call not yet possible here");
+                        last = status_of(&e);
                         None
                     }
                 }
@@ -6881,13 +6961,14 @@ impl Node {
                     }
                     Err(e) => match e.downcast::<ApiError>() {
                         Ok(api) if api.code != "UNAVAILABLE" => return Err(api),
-                        _ => {}
+                        Ok(api) => last = api,
+                        Err(_) => {}
                     },
                 }
             }
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
-        Err(ApiError::unavailable("the app has no leader"))
+        Err(last)
     }
 
     /// Answer an internal call (from a peer): run it here, without forwarding

@@ -183,6 +183,14 @@ impl Node {
             .map(|b| *b)
     }
 
+    /// Whether a command of `account` carries its standing in `org` ([`Node::carried_standing`]),
+    /// or the refusal's status. Tests only.
+    #[cfg(feature = "testing")]
+    pub async fn carries_standing_for_test(&self, org: &str, account: &str) -> Result<bool, u16> {
+        let standing = self.carried_standing(org, account, &[]).await;
+        standing.map(|s| s.is_some()).map_err(|e| e.status)
+    }
+
     /// [`Node::org_from_leader`], for a test to read the answer itself. Tests only.
     #[cfg(feature = "testing")]
     pub async fn ask_org_leader(&self, org: &str, accounts: &[&str]) -> Option<Option<Org>> {

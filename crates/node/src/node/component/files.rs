@@ -199,6 +199,8 @@ pub(crate) struct Probes {
     /// While set, this node's read-index requests to other groups' leaders wait in their
     /// queues unsent (`Node::hold_leader_indexes`).
     pub leader_indexes_held: std::sync::atomic::AtomicBool,
+    /// Fails an app an upgrade run finds behind at once (`Node::give_up_runs`).
+    pub runs_give_up: std::sync::atomic::AtomicBool,
     /// Wakes the senders [`Probes::leader_indexes_held`] holds once it is lifted.
     pub leader_indexes_go: tokio::sync::Notify,
     /// While set, the leader's delivery round waits before each job delivery.
@@ -296,6 +298,7 @@ impl Default for Probes {
             system_outage: std::sync::atomic::AtomicBool::new(false),
             read_index_route_gone: std::sync::atomic::AtomicBool::new(false),
             leader_indexes_held: std::sync::atomic::AtomicBool::new(false),
+            runs_give_up: std::sync::atomic::AtomicBool::new(false),
             leader_indexes_go: tokio::sync::Notify::new(),
             deliveries_held: std::sync::atomic::AtomicBool::new(false),
             deliveries_go: tokio::sync::Notify::new(),
