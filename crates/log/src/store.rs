@@ -468,6 +468,12 @@ pub(crate) static HELD_BUILDS: std::sync::Mutex<Vec<crate::testing::HeldBuild>> 
 pub(crate) static FAILING_READS: std::sync::Mutex<Vec<(PathBuf, GroupId)>> =
     std::sync::Mutex::new(Vec::new());
 
+/// Requests a group's Raft core never answers, by the directory their node opened
+/// (feature `testing`; see [`crate::testing::lose_answers`]).
+#[cfg(feature = "testing")]
+pub(crate) static LOSING: std::sync::Mutex<Vec<(PathBuf, GroupId, crate::testing::Asked)>> =
+    std::sync::Mutex::new(Vec::new());
+
 /// Groups whose synced writes take longer, by the directory their node opened
 /// (feature `testing`; see [`crate::testing::slow_synced_writes`]).
 #[cfg(feature = "testing")]
@@ -631,6 +637,19 @@ impl Db {
             let _done = f.remove(i);
         }
         true
+    }
+
+    /// Never returns if the answer to `asked` of `group`'s Raft core on this node is to be
+    /// lost (feature `testing`).
+    #[cfg(feature = "testing")]
+    pub(crate) async fn lose(&self, group: GroupId, asked: crate::testing::Asked) {
+        let lost = LOSING.lock().is_ok_and(|l| {
+            l.iter()
+                .any(|(d, g, a)| *g == group && *a == asked && *d == self.dir)
+        });
+        if lost {
+            std::future::pending::<()>().await;
+        }
     }
 
     /// Wait here while a build of `group` is held at `at` on this node

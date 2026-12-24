@@ -506,7 +506,9 @@ async fn a_replica_move_onto_lower_id_nodes_never_forms_a_second_group() {
     // move finish first).
     c.nodes[2].as_ref().unwrap().node.engine.shutdown().await;
     c.stop(2).await;
-    let _ = moving.await;
+    let _moved = tokio::time::timeout(Duration::from_secs(10), moving)
+        .await
+        .expect("the stopped node must end the move it was asked for");
     // An empty group of nodes 1 and 2 would elect within a few election
     // timeouts; nodes that only joined node 3's group as learners never do.
     tokio::time::sleep(Duration::from_secs(3)).await;
