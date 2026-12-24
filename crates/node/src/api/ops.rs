@@ -496,7 +496,7 @@ async fn ops_remove_node(
                 })
                 .await?;
         }
-        return Err(still_voting(id, &voting));
+        return Err(still_voting(&node, id, &voting).await);
     }
     let feature = crate::system::cluster_version::Feature::RepeatedRemovals;
     // One voter leaves at a time. The version has every node refuse this strike if another one is
@@ -547,7 +547,7 @@ async fn ops_remove_node(
     // Looked at again after the strike.
     let voting = node.family_groups_voting_on(id);
     if !voting.is_empty() {
-        return Err(still_voting(id, &voting));
+        return Err(still_voting(&node, id, &voting).await);
     }
     if node.system.member_addr(id).is_some() {
         leave_system_group(&node, id).await?;
@@ -560,22 +560,30 @@ async fn ops_remove_node(
     // Or since.
     let voting = node.family_groups_voting_on(id);
     if !voting.is_empty() {
-        return Err(still_voting(id, &voting));
+        return Err(still_voting(&node, id, &voting).await);
     }
     Ok(Json(json!(NodeRemoved {
         status: node.system.status(),
     })))
 }
 
-/// Tenant or session groups (`voting`) vote on node `id` still.
-fn still_voting(id: u64, voting: &[u64]) -> ApiError {
+/// Tenant or session groups (`voting`) vote on node `id` still. Names the nodes that a vote may
+/// wait for.
+async fn still_voting(node: &Node, id: u64, voting: &[u64]) -> ApiError {
+    let mut silent = node.silent_members().await;
+    silent.retain(|n| *n != id);
+    let waits = if silent.is_empty() {
+        String::new()
+    } else {
+        format!("; these nodes do not answer: {silent:?}, and a vote that moves to one of them waits until it answers or is removed")
+    };
     let named: Vec<String> = voting
         .iter()
         .take(MAX_GROUPS_NAMED)
         .map(u64::to_string)
         .collect();
     ApiError::unavailable(&format!(
-        "node {id} is draining: {} tenant or session groups still vote on it (groups {}{}); they are moving off it: retry in a moment",
+        "node {id} is draining: {} tenant or session groups still vote on it (groups {}{}); they are moving off it: retry in a moment{waits}",
         voting.len(),
         named.join(", "),
         if voting.len() > MAX_GROUPS_NAMED { ", …" } else { "" }

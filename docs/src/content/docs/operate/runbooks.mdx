@@ -108,7 +108,10 @@ and grow:
    Remove several nodes one after the other: while one removed earlier still votes in the system
    group, the next voter is refused with `503`, which names that node. A node without a vote (a
    learner) can go at any time.
-   When the `503` goes on naming the same tenant or session groups, restart the node.
+   When the `503` goes on naming the same tenant or session groups, see whether it also names nodes
+   that do not answer: a vote that moves to one of them waits until that node answers, or is
+   removed. Start that node again, or remove it the same way, and then send the request again.
+   When it names no such node, restart the node being removed.
 
 3. Go on once the request answered `200`: the system group's committed membership then
    names the node no more, and no tenant or session group votes on it. After any other answer, or none, the node may still count in the

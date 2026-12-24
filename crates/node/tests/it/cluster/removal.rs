@@ -1482,6 +1482,47 @@ async fn a_drain_moves_votes_only_to_a_node_that_answers() {
     .await;
 }
 
+/// What the leader answers a removal of `id` that it refuses.
+async fn removal_refused(c: &Cluster, leader: u64, id: u64) -> String {
+    let ops = ops_at(c, leader as usize - 1).await;
+    let answer = ops
+        .ops()
+        .remove_node(&id.to_string(), Some(&harness::operator_sign))
+        .await;
+    answer.unwrap_err().to_string()
+}
+
+/// A drain that waits for a node that is down names it, and goes on once that node is removed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_drain_names_the_node_it_waits_for_and_goes_on_without_it() {
+    // Dense, never sparse (`CALIMERO_TEST_SPARSE`): it names the voters by id.
+    let mut c = Cluster::start_dense(3).await;
+    let leader = leads_with(&c, 3, 0).await;
+    let gone = leader % 3 + 1;
+    let joined = c
+        .join_with(|cfg| {
+            for group in Node::session_group_ids() {
+                testing::silence_raft(&cfg.public_url, group, true);
+            }
+        })
+        .await;
+    let down = joined as u64 + 1;
+    let _ = leads_with(&c, 3, 1).await;
+    let all_answer = removal_refused(&c, leader, gone).await;
+    assert!(all_answer.contains("is draining"), "{all_answer}");
+    assert!(!all_answer.contains("do not answer"), "{all_answer}");
+    c.stop(joined).await;
+    stops_answering(&at(&c, leader), down).await;
+    let waits = removal_refused(&c, leader, gone).await;
+    assert!(
+        waits.contains(&format!("do not answer: [{down}]")),
+        "{waits}"
+    );
+
+    remove(&c, leader, down).await.unwrap();
+    remove(&c, leader, gone).await.unwrap();
+}
+
 /// A drain changes no voters while most of the new ones do not answer, and goes on once they do.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_drain_waits_for_a_majority_of_the_new_voters() {

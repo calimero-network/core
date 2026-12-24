@@ -4588,6 +4588,24 @@ impl Node {
         Ok(voters)
     }
 
+    /// The system group's members that do not answer this leader. An idle group's members are asked
+    /// first, and given two heartbeats, as in [`Node::most_answer`].
+    pub(crate) async fn silent_members(&self) -> Vec<NodeId> {
+        if !self.sys_caught_up().await {
+            return Vec::new();
+        }
+        let members: BTreeSet<NodeId> = self.system_members().into_iter().collect();
+        let mut looks_left = 2;
+        loop {
+            let answering = self.system.answering();
+            if looks_left == 0 || members.is_subset(&answering) {
+                return members.difference(&answering).copied().collect();
+            }
+            looks_left -= 1;
+            tokio::time::sleep(Duration::from_millis(self.config.raft.heartbeat_ms)).await;
+        }
+    }
+
     /// Refused unless most of `voters` answer in the system group ([`Node::most_answer`]).
     pub(crate) async fn can_go_on_with(
         &self,
