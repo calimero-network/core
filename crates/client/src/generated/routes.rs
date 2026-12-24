@@ -700,10 +700,12 @@ impl Apps<'_> {
         app: &str,
         seq: u64,
         state: Option<Option<&str>>,
+        to: Option<Vec<String>>,
     ) -> Result<Map<String, Value>> {
         let mut fields = Map::new();
         route::put(&mut fields, "seq", &seq)?;
         route::put_some(&mut fields, "state", state)?;
+        route::put_some(&mut fields, "to", to)?;
         let body = Value::Object(fields);
         let req = Request::new(
             Method::POST,

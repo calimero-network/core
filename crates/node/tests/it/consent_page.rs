@@ -117,6 +117,7 @@ fn release_of(
         bytes: d
             .bytes_egress
             .then_some(calimero_bundle::BundleBytes { egress: true }),
+        visitors: None,
         recipes: Vec::new(),
         signature: None,
     };

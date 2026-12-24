@@ -968,6 +968,20 @@ pub(crate) async fn declared_min_runtime(
         .clone())
 }
 
+/// Whether release `v` of `package` lets visitors use presence (`visitors.presence` in its
+/// verified manifest, cached with its other facts; absent is no).
+pub(crate) async fn declared_visitor_presence(
+    node: &Node,
+    package: &str,
+    v: &PackageVersion,
+) -> Result<bool, ApiError> {
+    Ok(release_facts(node, package, v)
+        .await?
+        .manifest
+        .visitors
+        .is_some_and(|visitors| visitors.presence))
+}
+
 /// The instance mode release `v` of `package` declares in its verified manifest
 /// (`instanceOrg`; absent is `either`), for a release recorded before the node kept it.
 pub(crate) async fn declared_instance_org(

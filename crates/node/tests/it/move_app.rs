@@ -81,6 +81,7 @@ fn release(package: &str) -> Vec<u8> {
         services: None,
         files: None,
         bytes: None,
+        visitors: None,
         recipes: Vec::new(),
         signature: None,
     };

@@ -110,5 +110,16 @@ pub struct BundleBytes {
     pub egress: bool,
 }
 
+/// What the release lets its instances' public-link visitors do beyond calling its public
+/// methods (`visitors`), signed with the rest
+/// ([Visitors](https://calimero-network.github.io/core/protocol/presence/#visitors)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BundleVisitors {
+    /// Visitors publish presence, which members see, and hear the presence a member addresses
+    /// to them; false (or absent): the presence routes refuse them `403 VISITOR_ONLY`.
+    pub presence: bool,
+}
+
 #[cfg(test)]
 mod tests;

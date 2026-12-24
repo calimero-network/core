@@ -310,7 +310,7 @@ async fn a_removed_member_stops_receiving_presence() {
     }
     let _r = alice
         .apps()
-        .presence_publish(&app, 1, Some(Some(hex::encode(b"one")).as_deref()))
+        .presence_publish(&app, 1, Some(Some(hex::encode(b"one")).as_deref()), None)
         .await
         .unwrap();
     for stream in [&mut bob_presence, &mut carol_presence] {
@@ -330,7 +330,7 @@ async fn a_removed_member_stops_receiving_presence() {
         .unwrap();
     let _r = alice
         .apps()
-        .presence_publish(&app, 2, Some(Some(hex::encode(b"two")).as_deref()))
+        .presence_publish(&app, 2, Some(Some(hex::encode(b"two")).as_deref()), None)
         .await
         .unwrap();
     let (_, _, d) = tokio::time::timeout(Duration::from_secs(5), carol_presence.next())
@@ -417,7 +417,7 @@ async fn a_revoked_key_or_session_stops_its_event_and_presence_streams() {
         .unwrap();
     let _r = alice
         .apps()
-        .presence_publish(&app, 1, Some(Some(hex::encode(b"here")).as_deref()))
+        .presence_publish(&app, 1, Some(Some(hex::encode(b"here")).as_deref()), None)
         .await
         .unwrap();
     let (_id, _kind, data) = tokio::time::timeout(Duration::from_secs(5), carol_events.next())

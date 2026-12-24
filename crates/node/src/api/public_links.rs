@@ -125,11 +125,76 @@ pub(super) async fn visitor_gate(
             "a visitor through a public link calls only the instance's public methods",
         ));
     }
+    let rate = admitting_link(node, link, app)?;
+    take_visit(node, link, key, rate)
+}
+
+/// What a visitor may do on `app`'s presence routes: as [`visitor_gate`] admits a call (its
+/// link's instance, the link admitting visitors on fresh state), while the release `app` runs
+/// declares `visitors.presence` (`403 VISITOR_ONLY` otherwise, as on any other route) and the
+/// logged cluster version brings `visitorPresence` (`409 FEATURE_NOT_ACTIVE`), within the link's
+/// rate: each request takes a token, as a call does
+/// ([Visitors](https://calimero-network.github.io/core/protocol/presence/#visitors)).
+pub(super) async fn visitor_presence_gate(
+    node: &Node,
+    p: &Principal,
+    app: &crate::types::AppRecord,
+) -> Result<(), ApiError> {
+    let Caller::Visitor { link, key } = &p.caller else {
+        return Ok(());
+    };
+    let rate = admitting_link(node, link, app)?;
+    if !presence_open_to_visitors(node, &app.app_id).await {
+        return Err(ApiError::new(
+            403,
+            VISITOR_ONLY,
+            "this instance's release does not let visitors use presence",
+        ));
+    }
+    node.require_logged(crate::system::cluster_version::Feature::VisitorPresence)?;
+    take_visit(node, link, key, rate)
+}
+
+/// Whether a visitor of `link` is still admitted to `app_id`'s presence, on fresh system state
+/// ([`crate::api::still_admitted`] for a member): its link still admits visitors to that
+/// instance, whose release still lets them use presence. False ends its presence stream.
+pub(super) async fn visitor_still_present(node: &Node, link: &str, app_id: &str) -> bool {
+    node.sys_caught_up().await
+        && node.sys(|s| {
+            s.public_link_admits(link, now_secs())
+                .is_some_and(|(a, _)| a.app_id == app_id)
+        })
+        && presence_open_to_visitors(node, app_id).await
+}
+
+/// Whether the release `app_id` runs declares `visitors.presence` in its signed manifest; an
+/// instance of a raw bundle, or whose release cannot be read, does not.
+async fn presence_open_to_visitors(node: &Node, app_id: &str) -> bool {
+    let release = node.sys(|s| {
+        let r = s.apps.records.get(app_id)?.release.clone()?;
+        let v = s
+            .packages
+            .records
+            .get(&r.package)?
+            .versions
+            .get(&r.version)?;
+        Some((r.package, v.clone()))
+    });
+    let Some((package, v)) = release else {
+        return false;
+    };
+    crate::consent_page::declared_visitor_presence(node, &package, &v)
+        .await
+        .unwrap_or(false)
+}
+
+/// The rate of `link`, on fresh state, when it admits visitors to `app`.
+fn admitting_link(node: &Node, link: &str, app: &crate::types::AppRecord) -> Result<u32, ApiError> {
     let admitted = node.sys(|s| {
         s.public_link_admits(link, now_secs())
-            .map(|(a, l)| (a.app_id.clone(), l.clone()))
+            .map(|(a, l)| (a.app_id.clone(), l.rate_per_minute))
     });
-    let Some((of, l)) = admitted else {
+    let Some((of, rate)) = admitted else {
         return Err(ApiError::unauthenticated(
             "this public link no longer admits visitors",
         ));
@@ -137,11 +202,12 @@ pub(super) async fn visitor_gate(
     if of != app.app_id {
         return Err(ApiError::not_found("no such app"));
     }
-    if !node
-        .api_limits
-        .visitors()
-        .take(link, key, l.rate_per_minute)
-    {
+    Ok(rate)
+}
+
+/// A token from the visitor `key`'s bucket of `link`, at `rate` a minute.
+fn take_visit(node: &Node, link: &str, key: &str, rate: u32) -> Result<(), ApiError> {
+    if !node.api_limits.visitors().take(link, key, rate) {
         return Err(ApiError::new(
             429,
             TOO_MANY_VISITS,

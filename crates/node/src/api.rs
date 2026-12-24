@@ -2164,6 +2164,17 @@ async fn gate(
     gate_for(node, headers, app, method, write).await
 }
 
+/// [`gate`] for the presence routes: a member as [`gate`] judges any route (`*`), a visitor
+/// through [`public_links::visitor_presence_gate`].
+async fn presence_gate(
+    node: &Node,
+    headers: &HeaderMap,
+    app: &crate::types::AppRecord,
+) -> Result<Principal, ApiError> {
+    node.leased(|| gate_once(node, headers, app, "*", false, true))
+        .await
+}
+
 async fn gate_for(
     node: &Node,
     headers: &HeaderMap,
@@ -2174,17 +2185,19 @@ async fn gate_for(
     // Under the read-index lease, and again on rounds of its own when it refuses
     // ([`Node::leased`]): a grant, membership, public link or release approval committed
     // through another node within the lease is honoured at once.
-    node.leased(|| gate_once(node, headers, app, method, write))
+    node.leased(|| gate_once(node, headers, app, method, write, false))
         .await
 }
 
-/// [`gate_for`], judged once on the rounds the current lease allows.
+/// [`gate_for`], judged once on the rounds the current lease allows; `presence`: for a presence
+/// route ([`presence_gate`]).
 async fn gate_once(
     node: &Node,
     headers: &HeaderMap,
     app: &crate::types::AppRecord,
     method: &str,
     write: bool,
+    presence: bool,
 ) -> Result<Principal, ApiError> {
     // The organization's own state (members, roles, teams) lives in its tenant group, which
     // root's round in `credential` does not cover: both rounds run together.
@@ -2193,13 +2206,18 @@ async fn gate_once(
     if p.as_ref().is_some_and(Principal::upgrade_key) {
         return Err(upgrade_key_only());
     }
-    // A visitor through a public link: its instance's methods only, whatever its access; the
-    // ABI's `public` flag is judged where the call runs.
+    // A visitor through a public link: its instance's methods only, whatever its access (the
+    // ABI's `public` flag is judged where the call runs), and its presence where the release
+    // allows it.
     if let Some(v) = p
         .as_ref()
         .filter(|p| matches!(p.caller, Caller::Visitor { .. }))
     {
-        public_links::visitor_gate(node, v, app, method).await?;
+        if presence {
+            public_links::visitor_presence_gate(node, v, app).await?;
+        } else {
+            public_links::visitor_gate(node, v, app, method).await?;
+        }
         return Ok(v.clone());
     }
     if let Some(p) = &p {

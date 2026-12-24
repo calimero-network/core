@@ -2836,14 +2836,16 @@ fn operations() -> Vec<Op> {
             .ok("#Run")
             .errors(&[(404, "NOT_FOUND")]),
         get("/apps/{app}/presence", "presence_get", AppAccess, "Who is present")
-            .about("One entry per present device (a session's passkey, or an API key): its account, device and state (hex).")
-            .ok("#PresenceList"),
+            .about("One entry per present device (a session's passkey, or an API key): its account, device and state (hex). A visitor through one of the instance's public links, where its release declares `visitors.presence`, sees only the members' entries addressed to it (`403 VISITOR_ONLY` where the release does not, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings `visitorPresence`); each request takes one of the link's `ratePerMinute` (`429 TOO_MANY_VISITS`).")
+            .ok("#PresenceList")
+            .errors(&[(403, "VISITOR_ONLY"), (409, "FEATURE_NOT_ACTIVE"), (429, "TOO_MANY_VISITS")]),
         post("/apps/{app}/presence", "presence_publish", AppAccess, "Publish presence")
-            .about("The caller's presence state (hex), in sequence; not logged. A `null` (or absent) `state` retracts it.")
-            .json::<super::PresenceBody>("{ seq: uint, state?: string | null }")
+            .about("The caller's presence state (hex), in sequence; not logged. A `null` (or absent) `state` retracts it. A member's `to` (at most 16 visitor keys, 64 lowercase hex) addresses the entry to those visitors too, once the cluster version brings `visitorPresence` (`409 FEATURE_NOT_ACTIVE` before). A visitor through one of the instance's public links publishes as `(visitor:<key>, link:<link>)`, where the release declares `visitors.presence`: members see it, no visitor does, and it addresses no one (`400 BAD_REQUEST` with `to`).")
+            .json::<super::PresenceBody>("{ seq: uint, state?: string | null, to?: string[] }")
             .ok("{}")
-            .errors(&[(400, "BAD_STATE"), (413, "TOO_LARGE")]),
+            .errors(&[(400, "BAD_REQUEST"), (400, "BAD_STATE"), (403, "VISITOR_ONLY"), (409, "FEATURE_NOT_ACTIVE"), (413, "TOO_LARGE"), (429, "TOO_MANY_VISITS")]),
         get("/apps/{app}/presence/stream", "presence_stream", AppAccess, "Presence as server-sent events")
+            .about("A `snapshot`, then a `presence` diff per change, as `GET /apps/{app}/presence` shows them: a visitor sees only the entries addressed to it, and an author leave (`state: null`) once it no longer is. A visitor holds at most 4 such streams on a node and a link's visitors 256 (`429 RATE_LIMITED`).")
             .events("a `snapshot`, then `presence` diffs"),
         post("/apps/{app}/intents", "intents", AppAccess, "Call a method")
             .about("A logged call: the result, the events of the call the caller receives, and the answering node's receipt. A `confirm` method answers `412` first. An app error is `422 APP_ERROR` with `details { index, code, fields }`; a trap `422 TRAP`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. An `idempotencyKey` starting `node:apikey:` (an API key's follow-ups) or `page:` (a page session's keys) is the node's own: `400 RESERVED_IDEMPOTENCY_KEY`. `maxUsage` (two decimal strings) is the compute the call allows what it starts: the one run group the call may create gets at most this budget, and no xcall carries it on; a figure that is zero, not a decimal string, past its bound (10^18 fuel, 10^11 ms) or missing is `400 BAD_MAX_USAGE`.")

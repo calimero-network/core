@@ -95,6 +95,12 @@ pub enum Feature {
     /// `WithdrawJointApproval`): an older node knows neither the commands nor the consent such an account acts with
     /// ([Joint accounts](https://calimero-network.github.io/core/protocol/identities/#joint-accounts)).
     JointAccounts,
+    /// Public-link visitors on the presence routes, and a member's presence addressed to
+    /// visitors (`to`): `internal/presence` then carries fields an older node drops, so the
+    /// routes refuse visitors and `to` until the logged cluster version brings it. A route
+    /// rule; no log entry carries it
+    /// ([Visitors](https://calimero-network.github.io/core/protocol/presence/#visitors)).
+    VisitorPresence,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -120,6 +126,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::UnitJoin,
     Feature::RingReplayEvents,
     Feature::JointAccounts,
+    Feature::VisitorPresence,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -151,6 +158,7 @@ impl Feature {
             Self::UnitJoin => "unitJoin",
             Self::RingReplayEvents => "ringReplayEvents",
             Self::JointAccounts => "jointAccounts",
+            Self::VisitorPresence => "visitorPresence",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -179,7 +187,7 @@ impl Feature {
             Self::DeploymentSignUp => "1.0.2",
             Self::UnitJoin => "1.0.2",
             // Above 1.0.2, which rc.47 already advertises.
-            Self::RingReplayEvents | Self::JointAccounts => "1.0.3",
+            Self::RingReplayEvents | Self::JointAccounts | Self::VisitorPresence => "1.0.3",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
