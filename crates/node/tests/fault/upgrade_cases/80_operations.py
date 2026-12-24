@@ -475,7 +475,10 @@ class CarriedStandings(DeepCase):
         org = new_org(ulf, "Standing Org")
         join(ulf, org, vito, role="admin")
         join(ulf, org, wim)
-        s = {"org": org, "app": ulf.deploy(kv_wasm(w), "carried-standings", org=org)}
+        # Only an app of an installed package registers origins.
+        package, version = install(ulf, w, "kv-c-1.0.0.mpk")
+        app = ulf.raw("post", "apps", {"name": "carried-standings", "package": package, "version": version, "org": org})
+        s = {"org": org, "app": app["appId"]}
         s["admin"] = self._changes(vito, s)
         s["member"] = self._changes(wim, s)
         eq(s["admin"]["add origin"], "ok", "an admin registers an origin")
