@@ -337,7 +337,7 @@ async fn joint_exporter(
     account: Option<&str>,
 ) -> Result<super::Principal, ApiError> {
     if account.is_some() {
-        node.require_features(&[Feature::JointExports]).await?;
+        node.require_features(&[Feature::JointAccounts]).await?;
     }
     joint::as_joint(node, p, account)
 }

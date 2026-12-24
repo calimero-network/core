@@ -417,6 +417,7 @@ Every command takes the joint account's id (`joint list` shows yours).
 | `joint create NAME --member ACCOUNT... [--threshold N]` | `POST /joint-accounts` | Make one with other accounts; you are a member yourself. `--threshold` defaults to all. |
 | `joint accept ACCOUNT` | `POST /joint-accounts/{account}/accept` | Accept one you are a member of. |
 | `joint approve ACCOUNT ACTION` | `POST /joint-accounts/{account}/approve` | Approve a waiting action, by the `id` `joint list` shows beside what it does. |
+| `joint withdraw ACCOUNT ACTION` | `POST /joint-accounts/{account}/withdraw` | Take back your own approval of an action, by the same `id`. |
 | `joint upgrade ACCOUNT INSTANCE --version V` | `POST /apps/{app}/upgrade` | Upgrade an instance it owns. |
 | `joint transfer ACCOUNT INSTANCE --to TO` | `POST /apps/{app}/transfer` | Hand an instance it owns to another account. |
 | `joint export ACCOUNT INSTANCE [--to MEMBER] [--ref ID] --out PATH [--allow-incomplete]` | `POST /apps/{app}/export`, `/export/{ref}` | Export an instance, or one file of it, to one member (`--to`, you when left out). Only that member's run writes `PATH`, once. |

@@ -897,19 +897,8 @@ fn an_export_goes_once_to_the_member_its_approvals_name() {
 
 #[test]
 fn exports_wait_for_every_node_to_know_them() {
-    let mut r = Room::owning();
-    let action = Statement::new("room", "__export", &export_args("bob", None));
-    let approve = SystemCmd::ApproveJointAction {
-        account: r.id.clone(),
-        action: action.clone(),
-        expires_at: EXPIRES,
-        actor: "alice".into(),
-        at: NOW,
-        consent: r.approval("alice", &action),
-    };
-    assert!(approve.features().contains(&Feature::JointExports));
     let spend = export("bob", None, "x", Value::Null);
-    assert_eq!(spend.features(), vec![Feature::JointExports]);
+    assert_eq!(spend.features(), vec![Feature::JointAccounts]);
 }
 
 /// `room{n}` made like `room`, and the approval of its transfer to alice.

@@ -20,8 +20,6 @@ pub const JOINT_METHODS: &[&str] = &["__upgrade", "__transfer", EXPORT_APP, EXPO
 pub const EXPORT_APP: &str = "__export";
 /// Exporting one file of an app, to one member.
 pub const EXPORT_FILE: &str = "__export_ref";
-/// The methods of [`JOINT_METHODS`] that need `Feature::JointExports`.
-pub(super) const JOINT_EXPORTS: &[&str] = &[EXPORT_APP, EXPORT_FILE];
 /// Fewest and most members of a joint account; the fewest is also the lowest threshold.
 pub(crate) const MEMBERS: std::ops::RangeInclusive<usize> = 2..=10;
 /// How long members have to approve an action, from the first approval.

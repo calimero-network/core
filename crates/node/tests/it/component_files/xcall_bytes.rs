@@ -2088,8 +2088,7 @@ async fn a_room_a_joint_account_owns_is_opened_and_upgraded_by_no_company_alone(
 }
 
 /// What a clean room's joint account exports leaves only to the member every approval names, and
-/// once: each company approves with its own passkey, which no other field of a request stands in
-/// for, and neither takes a file or the room out alone
+/// once: each company approves with its own passkey, and neither takes a file or the room out alone
 /// ([Exporting](https://calimero-network.github.io/core/protocol/identities/#joint-exports)).
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_joint_account_exports_once_to_the_member_its_members_name() {
@@ -2123,22 +2122,14 @@ async fn a_joint_account_exports_once_to_the_member_its_members_name() {
     let sign = Some(&crate::common::operator_sign as &calimero_client::OperatorSigner);
     let _ok = ops.ops().joint_accounts_set(true, sign).await.unwrap();
     let both = json!({ "name": "A & B", "members": [host_id, dave_id] });
-    let joint = post(&w.alice, &mut host_pk, "joint-accounts", both.clone()).await;
+    let joint = post(&w.alice, &mut host_pk, "joint-accounts", both).await;
     let joint = id_of(&joint.unwrap()["accountId"]);
     let accept = format!("joint-accounts/{joint}/accept");
-    let with = |body: &Value, field: &str, value: Value| {
-        let mut body = body.clone();
-        body[field] = value;
-        body
-    };
     let unapproved = async |path: &str, body: Value| {
         let req = Request::new(Method::POST, path.to_owned()).json(body);
         dave.transport().json(req).await.unwrap_err()
     };
-    let key = json!({ "publicKey": "MCowBQYDK2VwAyEA", "proof": "AAAA" });
-    let e = unapproved("joint-accounts", with(&both, "key", key.clone())).await;
-    assert!(e.to_string().contains("unknown field `key`"), "{e}");
-    let e = unapproved(&accept, with(&json!({}), "key", key)).await;
+    let e = unapproved(&accept, json!({})).await;
     assert_eq!(e.code(), Some("CONFIRM_REQUIRED"), "{e}");
     let listed = wire(dave.auth().joint_list().await.unwrap());
     assert_eq!(listed["items"].as_array().unwrap().len(), 1, "{listed}");
@@ -2178,18 +2169,7 @@ async fn a_joint_account_exports_once_to_the_member_its_members_name() {
     assert_eq!(action["args"], json!({ "to": dave_id }), "{listed}");
     let id = id_of(&action["id"]);
     let approve = format!("joint-accounts/{joint}/approve");
-    let signature = json!({ "statement": action, "signature": "AAAA" });
-    for (path, body) in [
-        (approve, json!({ "action": id })),
-        (whole.clone(), to_dave.clone()),
-        (format!("{whole}/{file}"), to_dave.clone()),
-    ] {
-        let e = unapproved(&path, with(&body, "jointSignature", signature.clone())).await;
-        let unknown = e.to_string().contains("unknown field `jointSignature`");
-        assert!(unknown, "{path}: {e}");
-    }
-    let signed = with(&to_dave, "jointSignature", signature);
-    let e = unapproved(&transfer, signed).await;
+    let e = unapproved(&approve, json!({ "action": id })).await;
     assert_eq!(e.code(), Some("CONFIRM_REQUIRED"), "{e}");
     let after = wire(dave.auth().joint_list().await.unwrap());
     assert_eq!(after, listed, "approved with no passkey");

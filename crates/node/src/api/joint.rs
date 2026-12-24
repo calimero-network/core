@@ -349,7 +349,11 @@ pub(super) fn listed(node: &Node, me: &str) -> Vec<JointAccountView> {
                     .map(|a| JointActionView {
                         // A hash of the whole action: an id never comes to mean another one.
                         id: a.used().unwrap_or_default(),
-                        release: serde_json::from_value(a.statement.args()["release"].take())
+                        release: a
+                            .statement
+                            .args()
+                            .get("release")
+                            .and_then(|r| serde_json::from_value(r.clone()).ok())
                             .unwrap_or_default(),
                         subject: a.statement.subject.clone(),
                         method: a.statement.method.clone(),

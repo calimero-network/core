@@ -58,6 +58,14 @@ pub enum JointCmd {
         #[command(flatten)]
         with: ApproveWith,
     },
+    /// Take back your own approval of an action, by the `id` `list` shows.
+    Withdraw {
+        account: String,
+        #[arg(allow_hyphen_values = true)]
+        action: String,
+        #[command(flatten)]
+        with: ApproveWith,
+    },
     /// Upgrade an instance it owns: approved, and done once enough members ran this.
     Upgrade {
         account: String,
@@ -146,6 +154,17 @@ pub async fn run(cmd: JointCmd, env: &Env) -> eyre::Result<Value> {
             let done = auth.joint_approve(&account, &action, pk.get()).await;
             pk.save()?;
             Ok(waits(&done?))
+        }
+        JointCmd::Withdraw {
+            account,
+            action,
+            with,
+        } => {
+            let mut pk = with.load()?;
+            let done = auth.joint_withdraw(&account, &action, pk.get()).await;
+            pk.save()?;
+            let _withdrawn = done?;
+            Ok(json!({ "accountId": account, "action": action, "withdrawn": true }))
         }
         JointCmd::Upgrade {
             account,
@@ -267,5 +286,7 @@ mod tests {
         assert!(parse(&["acc"]).is_err(), "whichever one waits by then");
         let named = parse(&["acc", "-id", "--dev-passkey", "f"]).unwrap().cmd;
         assert!(matches!(named, super::JointCmd::Approve { action, .. } if action == "-id"));
+        let back = Cli::try_parse_from(["joint", "withdraw", "acc", "-id"]).unwrap();
+        assert!(matches!(back.cmd, super::JointCmd::Withdraw { action, .. } if action == "-id"));
     }
 }

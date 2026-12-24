@@ -100,6 +100,12 @@ test('a joint account exports once one member approves with meroctl and the othe
 
     expect(ctl(host, take, { passkey: true })).toMatchObject({ complete: true });
     expect(fs.existsSync(path.join(out, 'manifest.json'))).toBe(true);
+
+    const waits = () => ctl(host, ['joint', 'list']).items[0].actions;
+    const [upgrade] = waits();
+    expect(upgrade).toMatchObject({ method: '__upgrade', approvedBy: [host.id] });
+    ctl(host, ['joint', 'withdraw', joint, upgrade.id], { passkey: true });
+    expect(waits()).toEqual([]);
   } finally {
     await browser.close();
   }
