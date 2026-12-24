@@ -7133,7 +7133,7 @@ impl Node {
         // Every try is bounded, but 30 of them that each wait on a peer that does not answer
         // (a forward's `FORWARD_TIMEOUT`) held the request for minutes: the tries stop at
         // `APP_WRITE_TIMEOUT`.
-        let until = tokio::time::Instant::now() + APP_WRITE_TIMEOUT;
+        let until = tokio::time::Instant::now() + self.app_write_wait();
         let mut last = ApiError::unavailable("the app has no leader");
         for _attempt in 0..30 {
             if tokio::time::Instant::now() >= until {

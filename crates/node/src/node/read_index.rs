@@ -285,9 +285,18 @@ impl Node {
         self.probes.runs_held.store(on, Ordering::SeqCst);
     }
 
-    /// Returns once no [`Node::hold_runs`] is on. Tests only.
+    /// How many passes of the upgrade runs this node drives left apps for another. Tests only.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn run_passes(&self) -> u64 {
+        self.probes.run_passes.load(Ordering::SeqCst)
+    }
+
+    /// Counts a pass that leaves apps for another, which begins once no [`Node::hold_runs`] is
+    /// on. Tests only.
     #[cfg(feature = "testing")]
     pub(crate) async fn runs_let_go(&self) {
+        let _passes = self.probes.run_passes.fetch_add(1, Ordering::SeqCst);
         while self.probes.runs_held.load(Ordering::SeqCst) {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }

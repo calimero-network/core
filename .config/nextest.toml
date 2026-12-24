@@ -105,12 +105,6 @@ filter = """binary_id(calimero-node::it) & (
 slow-timeout = { period = "15s", terminate-after = 18 }
 
 [[profile.ci.overrides]]
-# Three nodes with a five-second election each, held behind for whole read waits: 15 s and
-# more on CI, nine of them past 30 s.
-filter = 'binary_id(calimero-node::it) & test(/^org_standing::/)'
-slow-timeout = { period = "15s", terminate-after = 6 }
-
-[[profile.ci.overrides]]
 # slowest 16 s
 filter = """binary_id(calimero-node::it) & (
     test(=recovery_disk::an_accounts_apps_come_back_with_its_own_key_on_a_new_cluster)

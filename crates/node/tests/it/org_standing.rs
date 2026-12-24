@@ -32,10 +32,10 @@ const NOT_CAUGHT_UP: &str = "NOT_CAUGHT_UP";
 const HELD: Duration = Duration::from_millis(300);
 /// Longer than any step between two requests of a test.
 const LONG_LEASE: u64 = 3_000;
-/// Longer than an action's five attempts last when each finds its node behind (five waits of
-/// `read_wait`, and the 1, 2, 4 and 8 s between them), and than one call of the node's own
-/// (`APP_WRITE_TIMEOUT`).
-const PAST_EVERY_ATTEMPT: Duration = Duration::from_secs(28);
+/// A read wait for a test that only needs it to end.
+const BRIEF_WAIT: Duration = Duration::from_millis(500);
+/// Longer than the pause before any of an action's five attempts.
+const PAST_A_PAUSE_MS: i64 = 16_000;
 /// How often the fixture's timer is due.
 const BEAT_MS: i64 = 3_600_000;
 
@@ -72,7 +72,7 @@ fn id_of(v: &Value, field: &str) -> String {
 
 impl Placed {
     async fn start(lease_ms: u64, component: &str, reach: Reach, bob_role: &str) -> Self {
-        Self::start_at(None, lease_ms, component, reach, bob_role).await
+        Self::start_with(|_| {}, lease_ms, component, reach, bob_role).await
     }
 
     /// [`Self::start`] on nodes that advertise cluster version `version`, as an earlier release's.
@@ -83,10 +83,28 @@ impl Placed {
         reach: Reach,
         bob_role: &str,
     ) -> Self {
-        let c = ProxiedCluster::start_with(|cfg| {
+        let advertise = |cfg: &mut calimero_node::Config| {
             calimero_node::testing::advertise_cluster_version(&cfg.public_url, version);
+        };
+        Self::start_with(advertise, lease_ms, component, reach, bob_role).await
+    }
+
+    /// [`Self::start`] on nodes set up by `configure` too.
+    async fn start_with(
+        configure: impl Fn(&mut calimero_node::Config),
+        lease_ms: u64,
+        component: &str,
+        reach: Reach,
+        bob_role: &str,
+    ) -> Self {
+        let c = ProxiedCluster::start_with(|cfg| {
+            // Only applies are held here, never heartbeats, so an election may be short: no
+            // shorter than the lease, or the node refuses it.
+            cfg.raft.election_min_ms = lease_ms.max(1_000);
+            cfg.raft.election_max_ms = cfg.raft.election_min_ms + 1_000;
             cfg.sys_read_lease = Duration::from_millis(lease_ms);
             cfg.allow_unsigned_bundles = true;
+            configure(cfg);
         })
         .await;
         let through = c.system_leader();
@@ -491,31 +509,38 @@ async fn a_grant_within_the_lease_is_honoured_by_a_leader_behind() {
 }
 
 /// A member added to the app's team a moment ago is served by a leader that has not applied it.
+async fn a_member_just_added_is_served(lease: u64) {
+    let mut p = Placed::start(lease, "fixture-kv", Reach::Team, "member").await;
+    let _ok = p
+        .alice
+        .orgs()
+        .team_remove_member(&p.org, &p.team, &p.bob_id, Some(&mut p.a))
+        .await
+        .unwrap();
+    until(EVENTUALLY, "Bob is out of the team everywhere", || {
+        (0..3).all(|i| {
+            let o = p.node(i).org_of(&p.org);
+            o.is_some_and(|o| !o.in_team(&p.bob_id, &p.team))
+        })
+    })
+    .await;
+    let held = p.hold_org(p.behind);
+    p.team_row("member").await;
+    let release = held.release_soon();
+    let set = json!({ "key": "k", "value": "v" });
+    let ok = call_once(&p.bob, &p.app, "set", set).await;
+    assert!(ok.is_ok(), "added, lease {lease}: {ok:?}");
+    release.await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_member_just_added_is_served_by_a_leader_behind() {
-    for lease in [0, 50] {
-        let mut p = Placed::start(lease, "fixture-kv", Reach::Team, "member").await;
-        let _ok = p
-            .alice
-            .orgs()
-            .team_remove_member(&p.org, &p.team, &p.bob_id, Some(&mut p.a))
-            .await
-            .unwrap();
-        until(EVENTUALLY, "Bob is out of the team everywhere", || {
-            (0..3).all(|i| {
-                let o = p.node(i).org_of(&p.org);
-                o.is_some_and(|o| !o.in_team(&p.bob_id, &p.team))
-            })
-        })
-        .await;
-        let held = p.hold_org(p.behind);
-        p.team_row("member").await;
-        let release = held.release_soon();
-        let set = json!({ "key": "k", "value": "v" });
-        let ok = call_once(&p.bob, &p.app, "set", set).await;
-        assert!(ok.is_ok(), "added, lease {lease}: {ok:?}");
-        release.await.unwrap();
-    }
+    a_member_just_added_is_served(0).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_member_just_added_is_served_by_a_leader_behind_under_a_lease() {
+    a_member_just_added_is_served(50).await;
 }
 
 /// A right to write given a moment ago is not refused for the lease: the entry node judges the
@@ -717,7 +742,8 @@ async fn a_synchronous_call_sees_the_organization_as_its_caller_does() {
 /// a replica behind runs neither, and both run once it caught up, however long that took.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn the_nodes_own_work_waits_out_a_long_lag() {
-    let mut p = Placed::start(0, "fixture-kv", Reach::Org, "admin").await;
+    let brief = |cfg: &mut calimero_node::Config| cfg.read_wait = BRIEF_WAIT;
+    let mut p = Placed::start_with(brief, 0, "fixture-kv", Reach::Org, "admin").await;
     let leader = Arc::clone(p.node(p.behind));
     let start = |method: &str, args: Value| {
         // As a gate that judged the caller just before the change hands it over.
@@ -749,11 +775,16 @@ async fn the_nodes_own_work_waits_out_a_long_lag() {
         assert!(out.error.is_null(), "{:?}", out.error);
     }
     let told = |view: &'static str| p.strong(&p.alice, &p.app, view, json!({}));
-    let past = Instant::now() + PAST_EVERY_ATTEMPT;
+    leader.set_app_write_wait(BRIEF_WAIT);
     let ask = p.as_app("roleOf", json!({ "account": p.bob_id }));
     let e = leader.call_component(&ask).await.unwrap_err();
     assert!(e.message.contains("caught up"), "the cause: {}", e.message);
-    tokio::time::sleep_until(past.into()).await;
+    leader.set_app_write_wait(calimero_node::node::APP_WRITE_TIMEOUT);
+    // Each round one more attempt is due, and finds the node behind for a whole read wait.
+    for _ in 0..5 {
+        leader.advance_clock(PAST_A_PAUSE_MS);
+        tokio::time::sleep(BRIEF_WAIT * 3 / 2).await;
+    }
     assert_eq!(
         p.enrichment("second").await,
         Value::Null,
@@ -1121,6 +1152,9 @@ async fn an_upgrade_that_could_not_be_served_is_no_failure_of_the_release() {
     let root = Arc::clone(p.node(p.c.system_leader()));
     let group = root.sys(|s| s.apps.records[&app].group);
     let held: Vec<Held> = (0..3).map(|i| Held::new(p.node(i), group)).collect();
+    for i in 0..3 {
+        p.node(i).set_app_write_wait(BRIEF_WAIT);
+    }
     let req = Request::new(Method::POST, format!("apps/{app}/upgrade"))
         .json(json!({ "version": "0.2.0" }));
     let e: Result<Value, Error> = p.alice.transport().confirmed(req, &mut p.a).await;

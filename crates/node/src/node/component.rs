@@ -53,7 +53,7 @@ use serde_json::{json, Value};
 use tracing::debug;
 
 use self::files::{blobs_of, stored_of_blobs, Blob, NodeFiles, PendingBytes, Stored};
-use super::{status_of, CallRequest, Node, ViewAnswer, ViewRequest, APP_WRITE_TIMEOUT};
+use super::{status_of, CallRequest, Node, ViewAnswer, ViewRequest};
 use crate::api::{Reach, FEATURE_NOT_ACTIVE};
 use crate::app::{AppMachine, Status};
 use crate::component::action::{attempt_end, retry_after_ms, ActionRecord, Admit, RunKey};
@@ -894,22 +894,22 @@ impl Node {
     }
 
     /// How long creating an app here waits for its `init` to commit.
-    /// Make a replica move wait `wait` for its voter change to commit instead of
+    /// Make a call, an app's upgrade and a replica move here give up after `wait` instead of
     /// `APP_WRITE_TIMEOUT`. Tests only.
     #[cfg(feature = "testing")]
-    pub fn set_move_voters_wait(&self, wait: Duration) {
-        *(self.probes.move_voters_wait.lock()).unwrap_or_else(std::sync::PoisonError::into_inner) =
+    pub fn set_app_write_wait(&self, wait: Duration) {
+        *(self.probes.app_write_wait.lock()).unwrap_or_else(std::sync::PoisonError::into_inner) =
             wait;
     }
 
     #[cfg(feature = "testing")]
-    pub(crate) fn move_voters_wait(&self) -> Duration {
-        *(self.probes.move_voters_wait.lock()).unwrap_or_else(std::sync::PoisonError::into_inner)
+    pub(crate) fn app_write_wait(&self) -> Duration {
+        *(self.probes.app_write_wait.lock()).unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     #[cfg(not(feature = "testing"))]
     #[allow(clippy::unused_self)]
-    pub(crate) fn move_voters_wait(&self) -> Duration {
+    pub(crate) fn app_write_wait(&self) -> Duration {
         crate::node::APP_WRITE_TIMEOUT
     }
 
@@ -3337,7 +3337,7 @@ impl Node {
         // Every try is bounded, but 30 of them that each wait on a peer that does not answer
         // (a forward's `FORWARD_TIMEOUT`) held the request for minutes: the tries stop at
         // `APP_WRITE_TIMEOUT`.
-        let until = tokio::time::Instant::now() + APP_WRITE_TIMEOUT;
+        let until = tokio::time::Instant::now() + self.app_write_wait();
         let mut last = ApiError::unavailable("the app has no leader");
         for _attempt in 0..30 {
             if tokio::time::Instant::now() >= until {
@@ -4601,7 +4601,7 @@ impl Node {
                 };
                 let (entry, _replaced) = entry_bytes(&mut cmd);
                 Proposal::Append(entry)
-            }, crate::node::app_write_deadline())
+            }, tokio::time::Instant::now() + self.app_write_wait())
             .await?;
         let a: Applied = serde_json::from_slice(&p.output)
             .map_err(|e| WriteError::Unavailable(e.to_string()))?;

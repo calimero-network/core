@@ -99,8 +99,10 @@ async fn a_run_takes_an_app_as_it_is_when_its_turn_comes() {
     let orgs = at.orgs();
     let run = orgs.publisher_upgrade(&publisher, "com.test.kv", "0.3.0", None, Some(&mut p.a));
     let run = id_of(&run.await.map(wire).unwrap(), "runId");
-    // Past its first pass, which found this node behind for both.
-    tokio::time::sleep(Duration::from_secs(5)).await;
+    until(EVENTUALLY, "a pass found this node behind", || {
+        p.node(p.behind).run_passes() > 0
+    })
+    .await;
     let _undo = p.alice.apps().undo(&undone, Some(&mut p.a)).await.unwrap();
     until(EVENTUALLY, "the app is back on its old code", || {
         p.runs_code(&undone) == old
@@ -787,8 +789,13 @@ async fn a_slow_first_pass_takes_nothing_from_the_retries() {
     let mut p = Placed::start(0, "fixture-kv", Reach::Org, "member").await;
     // Shorter than the first pass, which waits two seconds for the organization.
     let (apps, publisher, run, held) = run_behind(&mut p, 1, Duration::from_secs(1)).await;
-    // Past the second pass, during or before the third.
-    tokio::time::sleep(Duration::from_millis(5_800)).await;
+    // Two waits of two seconds, and the pauses after them.
+    until(
+        EVENTUALLY * 2,
+        "a second pass left the app for a third",
+        || p.node(p.behind).run_passes() > 1,
+    )
+    .await;
     drop(held);
     let run = run_when(&p, &publisher, &run, "the run finished", |r| r.finished).await;
     assert_eq!(run.done, apps, "{run:?}");

@@ -784,7 +784,7 @@ async fn move_replicas(
     }
     g.change_voters(
         target.clone(),
-        tokio::time::Instant::now() + node.move_voters_wait(),
+        tokio::time::Instant::now() + node.app_write_wait(),
     )
     .await
     .map_err(|e| membership_err(&e))?;

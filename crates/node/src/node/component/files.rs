@@ -196,6 +196,8 @@ pub(crate) struct Probes {
     pub standings_lag: std::sync::atomic::AtomicBool,
     /// While set, the upgrade runs this node drives begin no further pass (`Node::hold_runs`).
     pub runs_held: std::sync::atomic::AtomicBool,
+    /// Passes after which an upgrade run went back to apps it found behind (`Node::run_passes`).
+    pub run_passes: std::sync::atomic::AtomicU64,
     /// While set, this node seeds no organization's group it leads (`Node::hold_seeds`).
     pub seeds_held: std::sync::atomic::AtomicBool,
     /// The next `UpgradeApp` this node writes answers `503` once it committed.
@@ -236,8 +238,8 @@ pub(crate) struct Probes {
     pub upload_op_wait: std::sync::Mutex<Duration>,
     /// How long creating an app waits for its `init` to commit.
     pub app_start_wait: std::sync::Mutex<Duration>,
-    /// How long a replica move waits for its voter change to commit.
-    pub move_voters_wait: std::sync::Mutex<Duration>,
+    /// How long a call, an app's upgrade and a replica move wait for their commit.
+    pub app_write_wait: std::sync::Mutex<Duration>,
     /// Fails the next segment a body session stores.
     pub segment_store_fault: std::sync::atomic::AtomicBool,
     /// Fails the next barrier a failed mark commit asks for, leaving its outcome unknown.
@@ -309,6 +311,7 @@ impl Default for Probes {
             hand_over_lost: std::sync::atomic::AtomicBool::new(false),
             standings_lag: std::sync::atomic::AtomicBool::new(false),
             runs_held: std::sync::atomic::AtomicBool::new(false),
+            run_passes: std::sync::atomic::AtomicU64::new(0),
             seeds_held: std::sync::atomic::AtomicBool::new(false),
             upgrade_answer_lost: std::sync::atomic::AtomicBool::new(false),
             routed_writes: std::sync::atomic::AtomicU64::new(0),
@@ -330,7 +333,7 @@ impl Default for Probes {
             ),
             upload_op_wait: std::sync::Mutex::new(super::uploads::PART_FORWARD_TIMEOUT),
             app_start_wait: std::sync::Mutex::new(crate::api::apps::APP_START_WAIT),
-            move_voters_wait: std::sync::Mutex::new(crate::node::APP_WRITE_TIMEOUT),
+            app_write_wait: std::sync::Mutex::new(crate::node::APP_WRITE_TIMEOUT),
             segment_store_fault: std::sync::atomic::AtomicBool::new(false),
             barrier_fault: std::sync::atomic::AtomicBool::new(false),
             push_hold: std::sync::Mutex::new(None),
