@@ -43505,6 +43505,16 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "maxClientConnectionsPerNode": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxReservedConnectionsPerNode": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         },
         "required": [
@@ -43528,9 +43538,11 @@
           "maxAnonymousViewStreamsPerNode",
           "maxEgressStartsPerMinute",
           "maxExportStreamsPerNode",
-          "maxRefExportStreamsPerNode"
+          "maxRefExportStreamsPerNode",
+          "maxClientConnectionsPerNode",
+          "maxReservedConnectionsPerNode"
         ],
-        "description": "The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state. `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares, `maxExportStreamsPerNode`, `maxRefExportStreamsPerNode` (the single-file exports, at most `maxExportStreamsPerNode`) and `maxEgressStartsPerMinute` cap the byte bodies, view streams, export streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap is not its default)."
+        "description": "The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state. `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares, `maxExportStreamsPerNode`, `maxRefExportStreamsPerNode` (the single-file exports, at most `maxExportStreamsPerNode`) and `maxEgressStartsPerMinute` cap the byte bodies, view streams, export streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap is not its default). `maxClientConnectionsPerNode` (1 to 12288) and `maxReservedConnectionsPerNode` (1024 to 8192, for the cluster's nodes and the operator) are the connections a node takes, each at most a quarter of the files the node may open; a change applies to the next connection and closes none, with the same `409`."
       },
       "OrgQuotas": {
         "type": "object",
@@ -43666,6 +43678,16 @@
             "format": "int64",
             "minimum": 0
           },
+          "maxClientConnectionsPerNode": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxReservedConnectionsPerNode": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
           "orgs": {
             "type": "object",
             "additionalProperties": {
@@ -43695,6 +43717,8 @@
           "maxEgressStartsPerMinute",
           "maxExportStreamsPerNode",
           "maxRefExportStreamsPerNode",
+          "maxClientConnectionsPerNode",
+          "maxReservedConnectionsPerNode",
           "orgs"
         ],
         "description": "`GET /ops/quotas`: the cluster's limits and, under `orgs`, each payer's overrides by payer id."
@@ -47284,6 +47308,16 @@
             "format": "int64",
             "minimum": 0
           },
+          "maxClientConnectionsPerNode": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxReservedConnectionsPerNode": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
           "maxConcurrentRuns": {
             "type": [
               "integer",
@@ -47317,7 +47351,7 @@
             "minimum": 0
           }
         },
-        "description": "The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.",
+        "description": "The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte or connection cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.",
         "additionalProperties": false
       }
     },

@@ -31,22 +31,18 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use rustix::process::{getrlimit, setrlimit, Resource, Rlimit};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{watch, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::watch;
 use tokio::time::Sleep;
 use tokio_util::sync::CancellationToken;
 use tower::Service;
 use tracing::{info, warn};
 
 use crate::error::ApiError;
-
-/// The most connections clients hold at once, whatever the files allow: twice the event streams a
-/// node serves. With the reserve it is well under the 28,232 source ports a proxy on this machine
-/// has to reach the node from, so neither share can take the other's.
-pub const MAX_CLIENT_CONNECTIONS: usize = 8_192;
-
-/// The most connections of the reserve. An app's appends, read confirms and forwarded calls can
-/// each hold one at the same time, from each of its peers.
-pub const MAX_RESERVED_CONNECTIONS: usize = 8_192;
+use crate::system::connection_caps::{
+    MAX_CLIENT_CONNECTIONS_PER_NODE, MAX_RESERVED_CONNECTIONS_PER_NODE,
+    MIN_CLIENT_CONNECTIONS_PER_NODE, MIN_RESERVED_CONNECTIONS_PER_NODE,
+};
+use crate::system::Quotas;
 
 /// Files a node should be allowed: room for the shares, for as many connections to its peers, and
 /// for the store and the snapshots of thousands of apps.
@@ -107,21 +103,25 @@ pub struct Shares {
 }
 
 impl Shares {
-    /// A quarter of `files` each at most: the other half is the store's, the snapshots' and that
-    /// of the connections this node opens to its peers.
+    /// What `quotas` allow, a quarter of `files` each at most: the other half is the store's, the
+    /// snapshots' and that of the connections this node opens to its peers. A quota out of its
+    /// range counts as the nearest in it, so the cluster always has its reserve.
     #[must_use]
-    pub fn of(files: u64) -> Self {
-        let quarter = usize::try_from(files / 4).unwrap_or(usize::MAX);
+    pub(crate) fn of(files: u64, quotas: &Quotas) -> Self {
+        let within = |cap: u32| {
+            let places = u64::from(cap).min(files / 4).max(1);
+            usize::try_from(places).unwrap_or(usize::MAX)
+        };
         Self {
-            clients: quarter.clamp(1, MAX_CLIENT_CONNECTIONS),
-            reserved: quarter.clamp(1, MAX_RESERVED_CONNECTIONS),
+            clients: within(quotas.max_client_connections_per_node.clamp(
+                MIN_CLIENT_CONNECTIONS_PER_NODE,
+                MAX_CLIENT_CONNECTIONS_PER_NODE,
+            )),
+            reserved: within(quotas.max_reserved_connections_per_node.clamp(
+                MIN_RESERVED_CONNECTIONS_PER_NODE,
+                MAX_RESERVED_CONNECTIONS_PER_NODE,
+            )),
         }
-    }
-
-    /// The shares of the files this process may open.
-    #[must_use]
-    pub fn of_this_process() -> Self {
-        Self::of(open_files())
     }
 }
 
@@ -268,56 +268,47 @@ impl Tally {
 /// without being earned: a caller that means to earn it does so within milliseconds.
 struct Share {
     tally: &'static Tally,
-    places: Arc<Semaphore>,
-    /// The connections that have not earned their place, oldest first.
-    unearned: Mutex<BTreeMap<u64, Unearned>>,
+    held: Mutex<Held>,
 }
 
-struct Unearned {
-    place: OwnedSemaphorePermit,
-    evicted: CancellationToken,
+#[derive(Default)]
+struct Held {
+    places: usize,
+    /// The connections that have not earned their place, oldest first.
+    unearned: BTreeMap<u64, CancellationToken>,
 }
 
 impl Share {
-    fn new(places: usize, tally: &'static Tally) -> Arc<Self> {
+    fn new(tally: &'static Tally) -> Arc<Self> {
         Arc::new(Self {
             tally,
-            places: Arc::new(Semaphore::new(places)),
-            unearned: Mutex::default(),
+            held: Mutex::default(),
         })
     }
 
-    fn unearned(&self) -> MutexGuard<'_, BTreeMap<u64, Unearned>> {
-        self.unearned.lock().unwrap_or_else(PoisonError::into_inner)
+    fn held(&self) -> MutexGuard<'_, Held> {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// A place for connection `id`, unless every one is held by a connection that earned it.
-    fn take(self: &Arc<Self>, id: u64) -> Option<Place> {
-        let mut unearned = self.unearned();
-        let place = match Arc::clone(&self.places).try_acquire_owned() {
-            Ok(free) => free,
-            Err(_) => {
-                self.tally.full();
-                let (_, oldest) = unearned.pop_first()?;
-                let _previous = self.tally.evicted.fetch_add(1, Ordering::Relaxed);
-                oldest.evicted.cancel();
-                oldest.place
-            }
-        };
+    /// A place for connection `id` while the share has `most`, unless as many or more are held,
+    /// each by a connection that earned it.
+    fn take(self: &Arc<Self>, id: u64, most: usize) -> Option<Place> {
+        let mut held = self.held();
+        if held.places < most {
+            held.places += 1;
+        } else {
+            self.tally.full();
+            let (_, oldest) = held.unearned.pop_first()?;
+            let _previous = self.tally.evicted.fetch_add(1, Ordering::Relaxed);
+            oldest.cancel();
+        }
         let evicted = CancellationToken::new();
-        let _previous = unearned.insert(
-            id,
-            Unearned {
-                place,
-                evicted: evicted.clone(),
-            },
-        );
+        let _previous = held.unearned.insert(id, evicted.clone());
         let _previous = self.tally.open.fetch_add(1, Ordering::Relaxed);
         Some(Place {
             share: Arc::clone(self),
             id,
             evicted,
-            kept: Mutex::default(),
         })
     }
 }
@@ -326,16 +317,14 @@ impl Share {
 struct Place {
     share: Arc<Share>,
     id: u64,
+    /// Cancelled once a newcomer has this place.
     evicted: CancellationToken,
-    /// The place once it is earned, and nobody takes it any more.
-    kept: Mutex<Option<OwnedSemaphorePermit>>,
 }
 
 impl Place {
+    /// The place is earned, and nobody takes it any more.
     fn keep(&self) {
-        if let Some(earned) = self.share.unearned().remove(&self.id) {
-            *self.kept.lock().unwrap_or_else(PoisonError::into_inner) = Some(earned.place);
-        }
+        drop(self.share.held().unearned.remove(&self.id));
     }
 
     fn timed_out(&self) {
@@ -343,39 +332,45 @@ impl Place {
     }
 
     fn is_kept(&self) -> bool {
-        !self.share.unearned().contains_key(&self.id)
+        !self.share.held().unearned.contains_key(&self.id)
     }
 }
 
 impl Drop for Place {
     fn drop(&mut self) {
-        drop(self.share.unearned().remove(&self.id));
+        let mut held = self.share.held();
+        drop(held.unearned.remove(&self.id));
+        if !self.evicted.is_cancelled() {
+            held.places -= 1;
+        }
         let _previous = self.share.tally.open.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
-/// Serve `app` on `listener` within `shares` until `stop`, then let the open requests finish.
+/// Serve `app` on `listener` until `stop`, then let the open requests finish. `shares` is read for
+/// each connection: a smaller one closes none, and takes no more until enough have ended.
 pub async fn serve<S>(
     mut listener: TcpListener,
     app: S,
-    shares: Shares,
+    shares: impl Fn() -> Shares + Send,
     waits: Waits,
     stop: CancellationToken,
 ) where
     S: Service<Request, Response = Response, Error = Infallible> + Clone + Send + 'static,
     S::Future: Send,
 {
-    let clients = Share::new(shares.clients, &CLIENTS);
-    let reserve = Share::new(shares.reserved, &RESERVE);
+    let clients = Share::new(&CLIENTS);
+    let reserve = Share::new(&RESERVE);
     let (open, _) = watch::channel(());
     for id in 0.. {
         let (io, _from) = tokio::select! {
             accepted = Listener::accept(&mut listener) => accepted,
             () = stop.cancelled() => break,
         };
-        let (place, reserved) = if let Some(place) = clients.take(id) {
+        let most = shares();
+        let (place, reserved) = if let Some(place) = clients.take(id, most.clients) {
             (place, false)
-        } else if let Some(place) = reserve.take(id) {
+        } else if let Some(place) = reserve.take(id, most.reserved) {
             (place, true)
         } else {
             refused();
@@ -622,6 +617,13 @@ mod tests {
     }
 
     async fn start(shares: Shares, waits: Waits) -> (SocketAddr, CancellationToken) {
+        start_with(move || shares, waits).await
+    }
+
+    async fn start_with(
+        shares: impl Fn() -> Shares + Send + 'static,
+        waits: Waits,
+    ) -> (SocketAddr, CancellationToken) {
         let app = Router::new()
             .route("/client", get(|| async { "client" }))
             .route("/stream", get(|| async { quiet_stream() }))
@@ -717,18 +719,56 @@ mod tests {
     }
 
     #[test]
-    fn a_share_is_a_quarter_of_the_files_up_to_its_most() {
-        let of = |files| {
-            let s = Shares::of(files);
+    fn a_share_is_its_quota_up_to_a_quarter_of_the_files() {
+        let of = |files, clients, reserved| {
+            let quotas = Quotas {
+                max_client_connections_per_node: clients,
+                max_reserved_connections_per_node: reserved,
+                ..Quotas::default()
+            };
+            let s = Shares::of(files, &quotas);
             (s.clients, s.reserved)
         };
-        assert_eq!(of(1024), (256, 256));
-        assert_eq!(of(0), (1, 1));
-        assert_eq!(
-            of(u64::MAX),
-            (MAX_CLIENT_CONNECTIONS, MAX_RESERVED_CONNECTIONS)
-        );
-        assert_eq!(of(WANTED_FILES), of(u64::MAX));
+        assert_eq!(of(WANTED_FILES, 8_192, 8_192), (8_192, 8_192));
+        assert_eq!(of(WANTED_FILES, 100, 2_048), (100, 2_048));
+        assert_eq!(of(1024, 8_192, 8_192), (256, 256));
+        assert_eq!(of(0, 8_192, 8_192), (1, 1));
+        // Out of range, as no route lets a quota be.
+        assert_eq!(of(u64::MAX, 0, 0), (1, 1_024));
+        assert_eq!(of(u64::MAX, u32::MAX, u32::MAX), (12_288, 8_192));
+        // A node that has no state of its cluster yet.
+        let unknown = crate::system::SystemState::default().fleet.quotas;
+        assert_eq!(Shares::of(WANTED_FILES, &unknown).clients, 8_192);
+    }
+
+    #[tokio::test]
+    async fn a_smaller_share_closes_nothing_and_takes_no_more_until_enough_have_ended() {
+        let most = Arc::new(Mutex::new(Shares {
+            clients: 3,
+            reserved: 1,
+        }));
+        let now = Arc::clone(&most);
+        let (at, _stop) = start_with(move || *now.lock().unwrap(), PATIENT).await;
+        let mut held = vec![client(at).await, client(at).await, client(at).await];
+        most.lock().unwrap().clients = 2;
+        for io in &mut held {
+            let mut asked = [0; 4096];
+            let _rest_of_the_first = io.try_read(&mut asked);
+            send(io, "/client").await;
+            let n = timeout(LONG / 4, io.read(&mut asked)).await.unwrap();
+            assert!(asked[..n.unwrap()].starts_with(b"HTTP/1.1 200"));
+        }
+        for left in [2, 1] {
+            assert!(ask(at, "/client").await.starts_with("HTTP/1.1 503"));
+            drop(held.pop());
+            sleep(SHORT).await;
+            assert_eq!(held.len(), left);
+        }
+        held.push(client(at).await);
+        assert!(ask(at, "/client").await.starts_with("HTTP/1.1 503"));
+
+        most.lock().unwrap().clients = 3;
+        let _room_at_once = client(at).await;
     }
 
     #[test]
@@ -946,21 +986,21 @@ mod tests {
     #[test]
     fn a_share_counts_what_it_holds_and_what_it_took_back() {
         static TALLY: Tally = Tally::new("test");
-        let share = Share::new(2, &TALLY);
-        let first = share.take(0).unwrap();
-        let kept = share.take(1).unwrap();
+        let share = Share::new(&TALLY);
+        let first = share.take(0, 2).unwrap();
+        let kept = share.take(1, 2).unwrap();
         kept.keep();
-        let third = share.take(2).unwrap();
+        let third = share.take(2, 2).unwrap();
         assert!(first.evicted.is_cancelled() && !third.evicted.is_cancelled());
         third.keep();
-        assert!(share.take(3).is_none(), "both places are kept");
+        assert!(share.take(3, 2).is_none(), "both places are kept");
         drop(first);
         third.timed_out();
         let c = TALLY.counts();
         assert_eq!((c.share, c.open, c.evicted, c.timed_out), ("test", 2, 1, 1));
         drop((kept, third));
         assert_eq!(TALLY.counts().open, 0);
-        assert!(share.take(4).is_some(), "the places are free again");
+        assert_eq!(share.held().places, 0, "the places are free again");
     }
 
     #[tokio::test]

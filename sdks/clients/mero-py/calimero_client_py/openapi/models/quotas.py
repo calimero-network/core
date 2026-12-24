@@ -19,6 +19,9 @@ class Quotas:
     at most `maxExportStreamsPerNode`) and `maxEgressStartsPerMinute` cap the byte bodies, view streams, export streams
     and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to
     the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap is not its default).
+    `maxClientConnectionsPerNode` (1 to 12288) and `maxReservedConnectionsPerNode` (1024 to 8192, for the cluster's
+    nodes and the operator) are the connections a node takes, each at most a quarter of the files the node may open; a
+    change applies to the next connection and closes none, with the same `409`.
 
         Attributes:
             max_apps_per_account (int):
@@ -42,6 +45,8 @@ class Quotas:
             max_egress_starts_per_minute (int):
             max_export_streams_per_node (int):
             max_ref_export_streams_per_node (int):
+            max_client_connections_per_node (int):
+            max_reserved_connections_per_node (int):
     """
 
     max_apps_per_account: int
@@ -65,6 +70,8 @@ class Quotas:
     max_egress_starts_per_minute: int
     max_export_streams_per_node: int
     max_ref_export_streams_per_node: int
+    max_client_connections_per_node: int
+    max_reserved_connections_per_node: int
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -110,6 +117,10 @@ class Quotas:
 
         max_ref_export_streams_per_node = self.max_ref_export_streams_per_node
 
+        max_client_connections_per_node = self.max_client_connections_per_node
+
+        max_reserved_connections_per_node = self.max_reserved_connections_per_node
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -135,6 +146,8 @@ class Quotas:
                 "maxEgressStartsPerMinute": max_egress_starts_per_minute,
                 "maxExportStreamsPerNode": max_export_streams_per_node,
                 "maxRefExportStreamsPerNode": max_ref_export_streams_per_node,
+                "maxClientConnectionsPerNode": max_client_connections_per_node,
+                "maxReservedConnectionsPerNode": max_reserved_connections_per_node,
             }
         )
 
@@ -185,6 +198,10 @@ class Quotas:
 
         max_ref_export_streams_per_node = d.pop("maxRefExportStreamsPerNode")
 
+        max_client_connections_per_node = d.pop("maxClientConnectionsPerNode")
+
+        max_reserved_connections_per_node = d.pop("maxReservedConnectionsPerNode")
+
         quotas = cls(
             max_apps_per_account=max_apps_per_account,
             max_bundle_bytes_per_account=max_bundle_bytes_per_account,
@@ -207,6 +224,8 @@ class Quotas:
             max_egress_starts_per_minute=max_egress_starts_per_minute,
             max_export_streams_per_node=max_export_streams_per_node,
             max_ref_export_streams_per_node=max_ref_export_streams_per_node,
+            max_client_connections_per_node=max_client_connections_per_node,
+            max_reserved_connections_per_node=max_reserved_connections_per_node,
         )
 
         quotas.additional_properties = d

@@ -6,7 +6,7 @@ use std::time::Duration;
 use crate::common;
 use calimero_client::Request;
 use calimero_node::connections::Shares;
-use common::{signed_up, typed, Cluster};
+use common::{operator_sign, signed_up, typed, Cluster};
 use reqwest::Method;
 use serde_json::json;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -107,6 +107,44 @@ async fn only_a_peer_or_the_operator_keeps_a_reserved_connection() {
         drop(held);
         soon_healthy(&at).await;
     }
+}
+
+/// The operator's change of the clients' share, on a connection of its own.
+async fn set_client_connections(c: &Cluster, most: u32) {
+    let ops = c.client(0);
+    ops.use_api_key("ops-secret").await;
+    let change = typed(json!({ "maxClientConnectionsPerNode": most }));
+    let _set = (ops.ops().quotas_set(change, Some(&operator_sign)))
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_operator_changes_the_clients_share_of_a_running_node() {
+    const HELD: usize = 8;
+    const ASK: &str = "GET /auth/me HTTP/1.1\r\nhost: n\r\n\r\n";
+    let c = Cluster::start_with(1, |cfg| cfg.sealed_required = false).await;
+    let at = address(&c, 0);
+    let refused = || async {
+        let answer = answered(&mut sent(&at, ASK).await).await;
+        answer.starts_with("HTTP/1.1 503") && answer.contains("retry-after: 1\r\n")
+    };
+    let mut held = clients(&at, HELD).await;
+    assert!(!refused().await, "the default share has room");
+
+    set_client_connections(&c, 2).await;
+    assert!(refused().await, "more are open than the share now has");
+    for io in &mut held {
+        io.write_all(HEALTH.as_bytes()).await.unwrap();
+        assert!(answered(io).await.starts_with("HTTP/1.1 200"), "kept open");
+    }
+    held.truncate(HELD / 2);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(refused().await, "still more than the share has");
+
+    // The clients' share is full, so the operator comes in on the reserve.
+    set_client_connections(&c, 64).await;
+    assert!(!refused().await, "room at once");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

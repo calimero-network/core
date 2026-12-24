@@ -13455,7 +13455,7 @@ public enum Components {
                 case learners
             }
         }
-        /// The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state. `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares, `maxExportStreamsPerNode`, `maxRefExportStreamsPerNode` (the single-file exports, at most `maxExportStreamsPerNode`) and `maxEgressStartsPerMinute` cap the byte bodies, view streams, export streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap is not its default).
+        /// The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state. `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares, `maxExportStreamsPerNode`, `maxRefExportStreamsPerNode` (the single-file exports, at most `maxExportStreamsPerNode`) and `maxEgressStartsPerMinute` cap the byte bodies, view streams, export streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap is not its default). `maxClientConnectionsPerNode` (1 to 12288) and `maxReservedConnectionsPerNode` (1024 to 8192, for the cluster's nodes and the operator) are the connections a node takes, each at most a quarter of the files the node may open; a change applies to the next connection and closes none, with the same `409`.
         ///
         /// - Remark: Generated from `#/components/schemas/Quotas`.
         public struct Quotas: Codable, Hashable, Sendable {
@@ -13503,6 +13503,10 @@ public enum Components {
             public var maxExportStreamsPerNode: Swift.Int64
             /// - Remark: Generated from `#/components/schemas/Quotas/maxRefExportStreamsPerNode`.
             public var maxRefExportStreamsPerNode: Swift.Int64
+            /// - Remark: Generated from `#/components/schemas/Quotas/maxClientConnectionsPerNode`.
+            public var maxClientConnectionsPerNode: Swift.Int64
+            /// - Remark: Generated from `#/components/schemas/Quotas/maxReservedConnectionsPerNode`.
+            public var maxReservedConnectionsPerNode: Swift.Int64
             /// Creates a new `Quotas`.
             ///
             /// - Parameters:
@@ -13527,6 +13531,8 @@ public enum Components {
             ///   - maxEgressStartsPerMinute:
             ///   - maxExportStreamsPerNode:
             ///   - maxRefExportStreamsPerNode:
+            ///   - maxClientConnectionsPerNode:
+            ///   - maxReservedConnectionsPerNode:
             public init(
                 maxAppsPerAccount: Swift.Int64,
                 maxBundleBytesPerAccount: Swift.Int64,
@@ -13548,7 +13554,9 @@ public enum Components {
                 maxAnonymousViewStreamsPerNode: Swift.Int64,
                 maxEgressStartsPerMinute: Swift.Int64,
                 maxExportStreamsPerNode: Swift.Int64,
-                maxRefExportStreamsPerNode: Swift.Int64
+                maxRefExportStreamsPerNode: Swift.Int64,
+                maxClientConnectionsPerNode: Swift.Int64,
+                maxReservedConnectionsPerNode: Swift.Int64
             ) {
                 self.maxAppsPerAccount = maxAppsPerAccount
                 self.maxBundleBytesPerAccount = maxBundleBytesPerAccount
@@ -13571,6 +13579,8 @@ public enum Components {
                 self.maxEgressStartsPerMinute = maxEgressStartsPerMinute
                 self.maxExportStreamsPerNode = maxExportStreamsPerNode
                 self.maxRefExportStreamsPerNode = maxRefExportStreamsPerNode
+                self.maxClientConnectionsPerNode = maxClientConnectionsPerNode
+                self.maxReservedConnectionsPerNode = maxReservedConnectionsPerNode
             }
             public enum CodingKeys: String, CodingKey {
                 case maxAppsPerAccount
@@ -13594,6 +13604,8 @@ public enum Components {
                 case maxEgressStartsPerMinute
                 case maxExportStreamsPerNode
                 case maxRefExportStreamsPerNode
+                case maxClientConnectionsPerNode
+                case maxReservedConnectionsPerNode
             }
         }
         /// How an organization's owner and admins let an app's updates apply (`POST /orgs/{org}/upgrade-policy`, `POST /apps/{app}/upgrade-policy`); every field is answered; a request may leave any out (its default). `secondApprover` (default off): a red update needs two distinct owners or admins. `autoApply` (default `never`; `noDestinations`: a green update that removes no method and moves none of the apps it created, of an app whose unit has no destinations before or after it, so no data leaves Calimero) and `holdHours` (24 to 168, default 24): such an update applies on its own once `holdHours` have passed since the release was logged (its install, or its deployment's offer), after a restore point.
