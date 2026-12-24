@@ -274,7 +274,8 @@ what it did with each (`backup::BackupReport`): `backedUp`, the groups whose
 backup the directory now holds; `skipped`, the groups the node stopped holding
 while the backup ran; `behind`, the groups whose fresh snapshot did not come
 within 5 seconds, backed up from the one before (`index`, or `null` when there
-was none) of what the node had applied (`applied`). A group leaves a node
+was none) of what the node had applied (`applied`); an app whose first copy is
+still on its way to the node is named there with `null`. A group leaves a node
 while a backup runs when an app is deleted or moves off it, and, on more than
 three nodes, when the node is no longer meant to hold an organization's tenant
 group and drops it: that group's snapshot fails, the group is skipped and

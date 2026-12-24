@@ -1517,7 +1517,7 @@ impl<M: Machine> Group<M> {
 
     /// Whether this node reads its whole applied state from the disk now, as a snapshot it
     /// received takes that state's place or its core stopped: a read of the state waits until
-    /// then, and one that comes after a failure finds it half read until the core starts again.
+    /// then. It stays so after a failure to read the disk, until the core starts again.
     #[must_use]
     pub fn installing(&self) -> bool {
         self.state.installing.load(Ordering::Acquire)
@@ -1534,6 +1534,12 @@ impl<M: Machine> Group<M> {
         }
         self.state.begin_install();
         Held(&self.state, self.hold_apply())
+    }
+
+    /// Holds up an install whose rows are written, before it takes the state's place, until dropped.
+    #[cfg(feature = "testing")]
+    pub fn hold_switch(&self) -> impl Drop + '_ {
+        self.state.lock_snapshot_record()
     }
 
     /// Holds this node's applied state as an apply does, until dropped.
@@ -2381,6 +2387,13 @@ impl Engine {
     #[cfg(feature = "testing")]
     pub fn blob_count(&self) -> eyre::Result<u64> {
         Ok(self.db.summary()?.blobs)
+    }
+
+    /// How many state rows of `group` this node stores, those of a copy it is still writing too
+    /// (feature `testing`).
+    #[cfg(feature = "testing")]
+    pub fn state_rows(&self, group: GroupId) -> eyre::Result<u64> {
+        Ok((self.db.summary()?.groups.get(&group)).map_or(0, |g| g.state_rows))
     }
 
     /// Read a blob stored on this node.

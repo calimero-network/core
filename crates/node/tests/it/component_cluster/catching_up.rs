@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use calimero_node::app::{AppMachine, Status};
 use calimero_node::error::ApiError;
-use calimero_node::node::{CallRequest, Node, ViewRequest};
+use calimero_node::node::{CallRequest, Node, PeerBlobs, ViewRequest};
 use calimero_node::recovery_disk;
 use calimero_node::system::BackupHolder;
 use calimero_node::types::Caller;
@@ -225,6 +225,56 @@ async fn an_installing_apps_old_segments_stay_on_the_recovery_disk() {
     }
 }
 
+/// An app whose restore is under way keeps its old segments on the recovery disk of a node that is
+/// no replica of it, when another app of the holder is written there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_restoring_apps_old_segments_stay_on_every_recovery_disk() {
+    let c = Cluster::start_with(4, operator_upgrades).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let restoring = create(&alice, json!({})).await;
+    set_recovery_key(&c).await;
+    let other = create(&alice, json!({})).await;
+    let replicas = |app: &str| node(&c, 0).sys(|s| s.apps.records[app].replicas.clone());
+    let (held, moved) = (replicas(&restoring), replicas(&other));
+    let outside = (1..=4).find(|id| !held.contains(id)).unwrap();
+    let here = shared_node(&c, outside as usize - 1);
+    let sign = Some(&common::operator_sign as &calimero_client::OperatorSigner<'_>);
+    if !moved.contains(&outside) {
+        let leader = c.app_leader(&other).unwrap();
+        let stay = moved.iter().filter(|id| **id != leader as u64 + 1).skip(1);
+        let to: Vec<u64> = stay.copied().chain([leader as u64 + 1, outside]).collect();
+        let ops = c.client(leader);
+        ops.use_api_key("ops-secret").await;
+        let set = (ops.ops()).set_replicas(&other, typed(json!(to)), sign);
+        let _moved = set.await.unwrap();
+    }
+    poll::until(EVENTUALLY, "the other app is here", || {
+        here.hosted(&other).is_some()
+    })
+    .await;
+
+    // No replica takes the restored app's code, so the restore stops half way.
+    let seed = c.app_leader(&restoring).unwrap();
+    let _backup = node(&c, seed).backup_everything().await.unwrap();
+    for i in 0..4 {
+        node(&c, i).set_peer_blobs(PeerBlobs::Refuse);
+    }
+    let ops = c.client(seed);
+    ops.use_api_key("ops-secret").await;
+    let restored = ops.ops().restore(&restoring, None, None, sign).await;
+    let _stopped = restored.expect_err("the restore ended");
+    poll::until(EVENTUALLY, "the restore is known here", || {
+        here.sys(|s| s.apps.records[&restoring].restore.is_some())
+    })
+    .await;
+    assert!(!here.sys(|s| s.apps.records[&restoring].replicas.contains(&outside)));
+
+    let [kept, gone] = [restoring.as_str(), "deleted"].map(|app| old_segment(&here, app));
+    assert!(here.write_recovery().await.unwrap().written > 0);
+    assert!(kept.exists(), "the app's file may list it");
+    assert!(!gone.exists(), "no app lists it");
+}
+
 /// Puts a segment of `app` that no app lists on the recovery disk of `node`, written a month ago.
 fn old_segment(node: &Node, app: &str) -> PathBuf {
     let disk = node.config.recovery_dir.clone().unwrap();
@@ -409,6 +459,56 @@ async fn a_backup_waits_for_no_app_that_is_gone() {
     let report = at_once("the backup", async move { backup.await.unwrap() }).await;
     assert_eq!(report.skipped, std::slice::from_ref(&w.app));
     drop(installing);
+}
+
+/// A backup does not wait for a replica that left with its state unread, though the app is back in
+/// the same group.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_backup_waits_for_no_replica_that_was_replaced() {
+    let (c, clients, _pk) = signed_in(4).await;
+    let app = &create(&clients[0], json!({})).await;
+    let replicas = node(&c, 0).sys(|s| s.apps.records[app].replicas.clone());
+    let leader = c.app_leader(app).unwrap();
+    let mut others = replicas.iter().filter(|id| **id != leader as u64 + 1);
+    let leaving = *others.next().unwrap();
+    let spare = (1..=4).find(|id| !replicas.contains(id)).unwrap();
+    let node = shared_node(&c, leaving as usize - 1);
+    let g = poll::found(EVENTUALLY, "the replica's copy", || node.hosted(app)).await;
+    let dir = node.config.data_dir.clone();
+    calimero_log::testing::fail_state_reads(&dir, g.id());
+    calimero_log::testing::fail_applies(&dir, g.id(), 1);
+    set(&clients[leader], app, "v").await.unwrap();
+    poll::until(EVENTUALLY, "the state is unread", || g.installing()).await;
+
+    let backups = node.config.backup_dir.clone().unwrap();
+    calimero_node::testing::hold_backups(&backups);
+    let n = Arc::clone(&node);
+    let backup = tokio::spawn(async move { n.backup_everything().await.unwrap() });
+    poll::until(EVENTUALLY, "the backup has its list", || {
+        calimero_node::testing::backup_held(&backups)
+    })
+    .await;
+    let ops = c.client(leader);
+    ops.use_api_key("ops-secret").await;
+    let stay = replicas.iter().filter(|id| **id != leaving);
+    let without: Vec<u64> = stay.copied().chain([spare]).collect();
+    let sign = Some(&common::operator_sign as &calimero_client::OperatorSigner<'_>);
+    let left = (ops.ops()).set_replicas(app, typed(json!(without)), sign);
+    let _left = left.await.unwrap();
+    poll::until(EVENTUALLY, "the replica left", || {
+        node.hosted_even_empty(app).is_none()
+    })
+    .await;
+    calimero_log::testing::heal_state_reads(&dir, g.id());
+    let back = (ops.ops()).set_replicas(app, typed(json!(replicas)), sign);
+    let _back = back.await.unwrap();
+    let again = poll::found(EVENTUALLY, "the app is back", || node.hosted(app)).await;
+    assert_eq!(again.id(), g.id());
+    assert!(g.installing(), "the replica that left is unread as before");
+
+    calimero_node::testing::release_backups(&backups);
+    let report = at_once("the backup", async move { backup.await.unwrap() }).await;
+    assert_eq!(report.skipped, std::slice::from_ref(app));
 }
 
 /// A change noticed as an install begins is not lost to a watched view: it runs once the install

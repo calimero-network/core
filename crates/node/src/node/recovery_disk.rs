@@ -316,11 +316,13 @@ impl Node {
             }
         }
 
-        // An app of this node may have no group here: one that did not start.
+        // An app may have no group here: one of this node that did not start, or one that waits
+        // to be restored from a file that may list them.
         self.sys(|s| {
-            let here = (s.apps.records.values())
-                .filter(|a| a.replicas.contains(&self.config.node_id) && !read.contains(&a.app_id));
-            unread.extend(here.map(|a| a.app_id.clone()));
+            let unlisted = (s.apps.records.values())
+                .filter(|a| a.restore.is_some() || a.replicas.contains(&self.config.node_id))
+                .filter(|a| !read.contains(&a.app_id));
+            unread.extend(unlisted.map(|a| a.app_id.clone()));
         });
         for (at, keep) in &listed {
             let _gone = super::off_workers(|| prune_segments(at, keep, &unread))?;

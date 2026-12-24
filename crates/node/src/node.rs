@@ -7277,9 +7277,15 @@ impl Node {
                 Listed::Tenant(_, g) => self.back_up_group(&dir, &subject, g).await,
                 // Checked again here: a restore or an undo may have moved the app to a new
                 // group since the list was taken, and this group's snapshot is not the app's.
-                Listed::App(_, g) => match self.copy_to_back_up(g, &mut until).await {
+                Listed::App(_, g) => match self.copy_to_back_up(&item, g, &mut until).await {
                     Ok(true) => self.back_up_group(&dir, &subject, g).await,
-                    Ok(false) => continue,
+                    Ok(false) => Ok(GroupBackedUp {
+                        written: false,
+                        behind: Some(crate::backup::BehindGroup {
+                            applied: applied_here(g),
+                            ..Default::default()
+                        }),
+                    }),
                     Err(e) => Err(e),
                 },
             };
@@ -7380,21 +7386,26 @@ impl Node {
         listed
     }
 
-    /// Whether `g` has something of its app to back up, which a replica still getting its first
-    /// copy has not. Waits until no install holds its state, so the backup is of the newer copy: all
-    /// the waits of one backup end at `until`, set by the first, within a client's own timeout.
+    /// Whether `g`, the group of `item`, has something of its app to back up, which a replica
+    /// still getting its first copy has not. Waits until no install holds its state, so the
+    /// backup is of the newer copy: all the waits of one backup end at `until`, set by the
+    /// first, within a client's own timeout.
     async fn copy_to_back_up(
         &self,
+        item: &Listed,
         g: &Group<AppMachine>,
         until: &mut Option<tokio::time::Instant>,
     ) -> eyre::Result<bool> {
-        while g.installing() && self.serves_app(g) {
+        while g.installing() && self.still_holds(item) {
             let now = tokio::time::Instant::now();
             let until = *until.get_or_insert(now + self.request_wait() * 2);
             eyre::ensure!(now < until, "its replica still installs a snapshot");
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        eyre::ensure!(self.serves_app(g), "the app moved to another group");
+        eyre::ensure!(
+            self.still_holds(item),
+            "this node stopped holding the group"
+        );
         Ok(g.status().is_leader || g.read_local(|m, _| m.component_bundle().is_some()))
     }
 

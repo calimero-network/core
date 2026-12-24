@@ -852,14 +852,45 @@ async fn no_pass_over_a_nodes_apps_waits_for_an_install_to_end() {
     no_pass_waits(&m.c, m.new[0], &m.app).await;
 }
 
+/// An app moving to a new node, which can get its first copy only as a snapshot.
+async fn moving_by_snapshot() -> Moving {
+    let m = Moving::start(4, one_exchanged).await;
+    let record = m.node(0).sys(|s| s.apps.records[&m.app].clone());
+    let holders = (record.replicas.iter().map(|id| *id as usize - 1)).filter(|i| *i != m.new[0]);
+    let _through = cut_log(&m.c, &m.app, holders).await;
+    m
+}
+
+/// A backup of everything names an app whose first copy is still being written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_backup_names_an_app_whose_first_copy_is_still_written() {
+    let m = moving_by_snapshot().await;
+    let node = shared_node(&m.c, m.new[0]);
+    let g = node.hosted_even_empty(&m.app).unwrap();
+    let copying = g.hold_switch();
+    calimero_node::testing::hold_raft(&m.c.urls[m.new[0]], m.group, false);
+    poll::until(EVENTUALLY, "the first copy's rows are written", || {
+        node.engine.state_rows(m.group).unwrap() > 0
+    })
+    .await;
+    assert!(!g.installing());
+
+    let report = node.backup_everything().await.unwrap();
+    let named = backup::BehindGroup {
+        subject: m.app.clone(),
+        index: None,
+        applied: 0,
+    };
+    assert!(report.behind.contains(&named), "{report:?}");
+    assert!(!report.backed_up.contains(&m.app), "{report:?}");
+    drop(copying);
+}
+
 /// A backup of everything waits for the first copy a replica installs, and takes it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_backup_waits_for_a_first_copy_that_is_installed() {
-    let m = Moving::start(4, one_exchanged).await;
+    let m = moving_by_snapshot().await;
     let node = shared_node(&m.c, m.new[0]);
-    let record = node.sys(|s| s.apps.records[&m.app].clone());
-    let holders = (record.replicas.iter().map(|id| *id as usize - 1)).filter(|i| *i != m.new[0]);
-    let _through = cut_log(&m.c, &m.app, holders).await;
     let g = node.hosted_even_empty(&m.app).unwrap();
     let stop_reading = read_until_told(Arc::clone(&g));
     calimero_node::testing::hold_raft(&m.c.urls[m.new[0]], m.group, false);
