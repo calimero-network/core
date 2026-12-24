@@ -146,8 +146,8 @@ pub(crate) use internal::peer;
 pub(crate) use limits::ApiLimits;
 pub(crate) use orgs::{
     create_invite, create_org, delete_org, redeem_invite, remove_member, remove_member_teams,
-    rename_org, revoke_invite, set_all_apps, set_capabilities, set_member_role, set_member_teams,
-    CapabilitiesBody, InviteBody,
+    rename_org, revoke_invite, scope_apps, set_all_apps, set_capabilities, set_member_role,
+    set_member_teams, CapabilitiesBody, InviteBody,
 };
 pub(crate) use public_links::VisitorLimits;
 pub(crate) use sign_up::SignUpLimit;

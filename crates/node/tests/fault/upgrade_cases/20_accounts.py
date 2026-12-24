@@ -393,7 +393,7 @@ not_covered("Accounts", "Finishing a sign-up with a cluster sign-up invite (`reg
 not_covered("Accounts", ("Consent-page approvals (`/consent/requests`: release, upgrade and outbound approvals; the "
                          "organization kinds `createOrg`, `createInvite`, `acceptInvite`, `leaveOrg`, `removeMember`, "
                          "`setMemberRole`, `setMemberTeams`, `removeMemberTeams`, `revokeInvite`, `renameOrg`, "
-                         "`deleteOrg`, `setCapabilities`, `setAllApps`, `setEgress`) and the page's verifier link"),
+                         "`deleteOrg`, `addApps`, `setCapabilities`, `setAllApps`, `setEgress`) and the page's verifier link"),
             "a consent request is approved in a browser on the node's consent page; the cluster tests "
             "in `consent_page/` cover every kind on one build. What an approval writes is the same log entry as "
             "the API's route, which the organization and team cases cover; a `createOrg` asked from an app's "
