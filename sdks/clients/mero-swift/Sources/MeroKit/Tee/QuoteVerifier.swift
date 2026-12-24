@@ -305,6 +305,34 @@ extension Hex {
 
 // MARK: - Published measurements
 
+/// One `(mrtd, rtmr0)` firmware pair, as published. Decoding refuses any other key.
+public struct FirmwarePair: Sendable, Equatable, Codable {
+    public var mrtd: String
+    public var rtmr0: String
+
+    public init(mrtd: String, rtmr0: String) {
+        self.mrtd = mrtd
+        self.rtmr0 = rtmr0
+    }
+
+    private struct AnyKey: CodingKey {
+        var stringValue: String
+        var intValue: Int? { nil }
+        init(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { nil }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: AnyKey.self)
+        guard Set(container.allKeys.map(\.stringValue)) == ["mrtd", "rtmr0"] else {
+            throw DecodingError.dataCorrupted(
+                .init(codingPath: decoder.codingPath, debugDescription: "a firmware pair holds exactly mrtd and rtmr0"))
+        }
+        mrtd = try container.decode(String.self, forKey: AnyKey(stringValue: "mrtd"))
+        rtmr0 = try container.decode(String.self, forKey: AnyKey(stringValue: "rtmr0"))
+    }
+}
+
 /// One profile of a release's image, as `published-mrtds.json` lists it.
 public struct PublishedProfile: Sendable, Equatable, Codable {
     public var mrtd: String
@@ -314,14 +342,39 @@ public struct PublishedProfile: Sendable, Equatable, Codable {
     public var rtmr3: String
     /// The TCB statuses this image is accepted at, in any case (`uptodate`).
     public var allowedTcbStatuses: [String]?
+    /// `(mrtd, rtmr0)` pairs, replacing `mrtd` and `rtmr0`; `nil` is absent. A file may omit those two:
+    /// they then hold the first pair's.
+    public var allowedFirmware: [FirmwarePair]?
 
     enum CodingKeys: String, CodingKey {
         case mrtd, rtmr0, rtmr1, rtmr2, rtmr3
         case allowedTcbStatuses = "allowed_tcb_statuses"
+        case allowedFirmware = "allowed_firmware"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        // A present null is an error, not an absent list.
+        let pairs =
+            c.contains(.allowedFirmware) ? try c.decode([FirmwarePair].self, forKey: .allowedFirmware) : nil
+        // Pairs replace mrtd and rtmr0, so a file may omit them; a bad list still throws.
+        func replaced(_ key: CodingKeys, _ fromPair: ((mrtd: String, rtmr0: String)) -> String) throws -> String {
+            if let value = try c.decodeIfPresent(String.self, forKey: key) { return value }
+            if let pairs { return fromPair(try firmwarePairs(pairs, "The release's")[0]) }
+            return try c.decode(String.self, forKey: key)
+        }
+        mrtd = try replaced(.mrtd) { $0.mrtd }
+        rtmr0 = try replaced(.rtmr0) { $0.rtmr0 }
+        rtmr1 = try c.decode(String.self, forKey: .rtmr1)
+        rtmr2 = try c.decode(String.self, forKey: .rtmr2)
+        rtmr3 = try c.decode(String.self, forKey: .rtmr3)
+        allowedTcbStatuses = try c.decodeIfPresent([String].self, forKey: .allowedTcbStatuses)
+        allowedFirmware = pairs
     }
 
     public init(
-        mrtd: String, rtmr0: String, rtmr1: String, rtmr2: String, rtmr3: String, allowedTcbStatuses: [String]? = nil
+        mrtd: String, rtmr0: String, rtmr1: String, rtmr2: String, rtmr3: String, allowedTcbStatuses: [String]? = nil,
+        allowedFirmware: [FirmwarePair]? = nil
     ) {
         self.mrtd = mrtd
         self.rtmr0 = rtmr0
@@ -329,6 +382,28 @@ public struct PublishedProfile: Sendable, Equatable, Codable {
         self.rtmr2 = rtmr2
         self.rtmr3 = rtmr3
         self.allowedTcbStatuses = allowedTcbStatuses
+        self.allowedFirmware = allowedFirmware
+    }
+}
+
+/// Pairs one published list may carry; mirrors core's `MAX_FIRMWARE_PAIRS`.
+private let maxFirmwarePairs = 32
+
+/// A present pair list, normalised. Empty, over the limit or malformed is an
+/// error, never a fallback to the legacy fields.
+func firmwarePairs(_ list: [FirmwarePair], _ name: String) throws -> [(mrtd: String, rtmr0: String)] {
+    guard (1...maxFirmwarePairs).contains(list.count) else {
+        throw TeeTrustError("\(name) allowed_firmware must hold 1 to \(maxFirmwarePairs) pairs")
+    }
+    func value(_ raw: String, _ field: String, _ index: Int) throws -> String {
+        let lowered = raw.lowercased()
+        guard lowered.utf8.count == 96, lowered.utf8.allSatisfy({ Hex.isLowerHexDigit($0) }) else {
+            throw TeeTrustError("\(name) allowed_firmware[\(index)].\(field) is not 96 hex characters")
+        }
+        return lowered
+    }
+    return try list.enumerated().map { index, pair in
+        (try value(pair.mrtd, "mrtd", index), try value(pair.rtmr0, "rtmr0", index))
     }
 }
 
@@ -447,9 +522,17 @@ public func trustedMeasurementsFromReleases(
             return known
         }
         statuses = statuses.map { common in common.filter { accepted.contains($0) } } ?? accepted
-        allowed.append(
-            TrustedMeasurements(
-                mrtd: image.mrtd, rtmr0: image.rtmr0, rtmr1: image.rtmr1, rtmr2: image.rtmr2, rtmr3: image.rtmr3))
+        if let pairs = image.allowedFirmware {
+            for pair in try firmwarePairs(pairs, name) {
+                allowed.append(
+                    TrustedMeasurements(
+                        mrtd: pair.mrtd, rtmr0: pair.rtmr0, rtmr1: image.rtmr1, rtmr2: image.rtmr2, rtmr3: image.rtmr3))
+            }
+        } else {
+            allowed.append(
+                TrustedMeasurements(
+                    mrtd: image.mrtd, rtmr0: image.rtmr0, rtmr1: image.rtmr1, rtmr2: image.rtmr2, rtmr3: image.rtmr3))
+        }
     }
     guard let statuses, !statuses.isEmpty else {
         throw TeeTrustError("The releases given accept no TCB status in common")

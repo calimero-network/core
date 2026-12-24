@@ -666,6 +666,7 @@ pub fn verifier_policy(
         allowed_tcb_statuses: allowed_tcb_statuses.to_vec(),
         allowed_mrtd: m.allowed_mrtd.clone(),
         allowed_rtmr0: m.allowed_rtmr0.clone(),
+        allowed_firmware: m.allowed_firmware.clone(),
         allowed_rtmr1: m.allowed_rtmr1.clone(),
         allowed_rtmr2: m.allowed_rtmr2.clone(),
         allowed_rtmr3: m.allowed_rtmr3.clone(),
@@ -1903,6 +1904,7 @@ mod tests {
             measurements: Measurements::Pinned(calimero_tee_release::ProfileMeasurements {
                 allowed_mrtd: vec![mrtd.to_owned()],
                 allowed_rtmr0: vec![],
+                allowed_firmware: vec![],
                 allowed_rtmr1: vec![zero.clone()],
                 allowed_rtmr2: vec![zero.clone()],
                 allowed_rtmr3: vec![zero],
@@ -2133,6 +2135,7 @@ mod tests {
         let m = calimero_tee_release::ProfileMeasurements {
             allowed_mrtd: vec!["aa".into()],
             allowed_rtmr0: vec![],
+            allowed_firmware: vec![("aa".into(), "a0".into())],
             allowed_rtmr1: vec!["b1".into()],
             allowed_rtmr2: vec!["b2".into()],
             allowed_rtmr3: vec!["b3".into()],
@@ -2140,6 +2143,7 @@ mod tests {
         };
         let p = verifier_policy(&m, &[]);
         assert_eq!(p.allowed_mrtd, vec!["aa".to_owned()]);
+        assert_eq!(p.allowed_firmware, vec![("aa".to_owned(), "a0".to_owned())]);
         assert!(p.allowed_tcb_statuses.is_empty()); // the caller (`judge`) decides the list
         assert!(!p.accept_mock);
         assert!(p.require_app_hash);

@@ -602,8 +602,16 @@
     Object.keys(profiles).forEach(function (p) {
       var reg = profiles[p];
       t.appendChild(el("h3", "Registers, profile " + p));
-      t.appendChild(facts(["mrtd", "rtmr0", "rtmr1", "rtmr2", "rtmr3"].filter(function (k) { return has(reg[k]); })
-        .map(function (k) { return [k.toUpperCase(), reg[k].join(" ")]; })));
+      // With pairs, the flat MRTD and RTMR0 lists would not say which goes with which.
+      var pairs = reg.firmware || [];
+      var rows = [];
+      pairs.forEach(function (pair, i) {
+        rows.push(["MRTD, firmware " + (i + 1), pair[0]], ["RTMR0, firmware " + (i + 1), pair[1]]);
+      });
+      (pairs.length ? ["rtmr1", "rtmr2", "rtmr3"] : ["mrtd", "rtmr0", "rtmr1", "rtmr2", "rtmr3"])
+        .filter(function (k) { return has(reg[k]); })
+        .forEach(function (k) { rows.push([k.toUpperCase(), reg[k].join(" ")]); });
+      t.appendChild(facts(rows));
     });
   }
   function techUpgrade(t, u) {

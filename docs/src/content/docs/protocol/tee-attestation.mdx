@@ -264,6 +264,9 @@ transport key, and a record that passes is as trustworthy as the node's own
 code. The public attestation verifier (mero-tee `attestation-verifier`) shows
 it as "Keys from a verified KMS" and checks the KMS's registers against the
 `kms_allowed_*` lists of the release it names, as it does on `/kms`.
+A release may also publish `allowed_firmware` and `kms_allowed_firmware`, lists of `(mrtd, rtmr0)` pairs for the firmware its VMs boot on.
+When one is present the quote's MRTD and RTMR0 must be one listed pair and the separate MRTD and RTMR0 lists are ignored, so firmware from two rollouts is never mixed.
+A pair list that is present but empty, `null` or malformed is refused.
 
 The record does not carry the [rollback](/protocol/encryption/#rollback-protection)
 epoch yet: a node reports it in `/health` (`rollbackEpoch`) and in

@@ -2538,6 +2538,19 @@ impl Node {
             .collect()
     }
 
+    /// Test hook: the Raft status of root and of each session group this node hosts.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn root_and_session_statuses(&self) -> Vec<calimero_log::Status> {
+        std::iter::once(self.system.status())
+            .chain(
+                self.hosted_sessions_by_shard()
+                    .iter()
+                    .map(|(_, g)| g.status()),
+            )
+            .collect()
+    }
+
     /// Session group `k`, when this node hosts it.
     pub(crate) fn hosted_session(&self, k: u32) -> Option<Arc<Group<SystemMachine>>> {
         self.sessions

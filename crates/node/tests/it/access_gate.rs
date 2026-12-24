@@ -23,6 +23,7 @@ use calimero_client::types::ViewsRequestConsistency;
 use calimero_client::{Client, Policy};
 use calimero_identity::testing::SoftAuthenticator;
 use calimero_node::node::{CallRequest, NOT_REACHED};
+use calimero_node::system::shard::{refresh_shard, session_group};
 use calimero_node::types::Caller;
 use calimero_node::{run, Running};
 use serde_json::json;
@@ -216,6 +217,35 @@ impl ProxiedCluster {
                 };
                 found = (0..3)
                     .any(|i| self.nodes[i].node.leads_org(org))
+                    .then(|| (0..3).find(|i| !leads(*i)))
+                    .flatten();
+                found.is_some()
+            },
+        )
+        .await;
+        found.expect("a node that leads neither")
+    }
+
+    /// A node that leads neither root nor the session group of `refresh`, a refresh token:
+    /// holding it holds back no leader its account's writes read.
+    async fn follower_of_session(&self, refresh: &str) -> usize {
+        let group = session_group(refresh_shard(refresh).expect("a sharded session"));
+        let mut found = None;
+        crate::harness::poll::until(
+            crate::harness::poll::EVENTUALLY,
+            "the session's group has a leader",
+            || {
+                let leads_session = |i: usize| {
+                    self.nodes[i]
+                        .node
+                        .root_and_session_statuses()
+                        .iter()
+                        .any(|s| s.group == group && s.is_leader)
+                };
+                let leads =
+                    |i: usize| self.nodes[i].node.system.status().is_leader || leads_session(i);
+                found = (0..3)
+                    .any(leads_session)
                     .then(|| (0..3).find(|i| !leads(*i)))
                     .flatten();
                 found.is_some()
@@ -918,8 +948,11 @@ async fn attestation_binds_only_a_bundle_the_node_runs() {
 async fn a_deployment_deleted_through_the_leader_is_gone_on_a_follower_behind() {
     let c = ProxiedCluster::start().await;
     let leader = c.system_leader();
-    let follower = (0..3).find(|i| *i != leader).unwrap();
     let (alice, mut alice_pk) = signed_up(&c, leader, "alice").await;
+    // The delete reads alice's session on its group's leader, which must not be held.
+    let follower = c
+        .follower_of_session(&alice.session().await.unwrap().refresh_token)
+        .await;
     let alice_id = alice.auth().me().await.map(wire).unwrap()["accountId"]
         .as_str()
         .unwrap()
@@ -1698,8 +1731,12 @@ async fn under_a_lease_a_key_made_elsewhere_is_accepted_at_once() {
     })
     .await;
     let leader = c.system_leader();
-    let follower = (0..3).find(|i| *i != leader).unwrap();
     let (alice, mut pk) = signed_up(&c, leader, "alice").await;
+    // Making the key reads alice's session on its group's leader: holding that leader
+    // would cost each try a forward timeout.
+    let follower = c
+        .follower_of_session(&alice.session().await.unwrap().refresh_token)
+        .await;
     let warm = c.client(follower);
     let _s = warm.sign_in(&mut pk).await.unwrap();
 
