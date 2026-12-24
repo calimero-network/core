@@ -21,7 +21,7 @@ use crate::app::AppMachine;
 use crate::component::FileMark;
 use crate::error::ApiError;
 use crate::files::{file_id, SegmentWriter, PART_BYTES, SEGMENT_BYTES};
-use crate::node::{off_workers, Node};
+use crate::node::{off_workers, Node, FORWARD_TIMEOUT};
 use crate::types::AppRecord;
 
 mod body;
@@ -53,6 +53,8 @@ const PUSH_RETRY_FIRST: Duration = Duration::from_millis(200);
 const PUSH_RETRY_MAX: Duration = Duration::from_secs(5);
 /// The longest a follower waits for the leader's answer to a forwarded upload request.
 pub(super) const PART_FORWARD_TIMEOUT: Duration = Duration::from_secs(25);
+/// The wait before an upload request that no node answered is tried again.
+const UPLOAD_RETRY: Duration = Duration::from_millis(150);
 /// Characters of an upload id: 16 random bytes in unpadded base64url.
 const UPLOAD_ID_LEN: usize = 22;
 /// The code of an answer about a session that does not exist.
@@ -122,6 +124,14 @@ fn begin_path(
 }
 
 impl UploadOp {
+    /// How long a node has to answer it: a session begins at once, the rest waits for replicas.
+    const fn forward_timeout(&self) -> Duration {
+        match self {
+            Self::BeginBody { .. } => FORWARD_TIMEOUT,
+            _ => PART_FORWARD_TIMEOUT,
+        }
+    }
+
     /// The peer request that carries this op to the leader.
     fn request(&self, app_id: &str, account: &str) -> (Method, String, Option<Bytes>) {
         let path =
@@ -308,21 +318,23 @@ impl Session {
 }
 
 impl Node {
-    /// Runs an upload request on the app's leader, here or one hop away.
+    /// Runs an upload request on the app's leader, here or one hop away. `at` names the peer that
+    /// answered the session's last request, asked first, and is left as the one that answered.
     pub(crate) async fn upload_op(
         &self,
         app: &AppRecord,
         account: &str,
         op: UploadOp,
+        at: &mut Option<String>,
     ) -> Result<Value, ApiError> {
         op.checked()?;
         let deadline = Instant::now() + self.upload_op_wait();
         let mut last = ApiError::unavailable("no replica of the app answered");
-        let mut leader: Option<String> = None;
+        let mut leader = at.clone();
+        let mut tried = Vec::new();
         while Instant::now() < deadline {
-            let done = if let Some(addr) = leader.take() {
-                self.forward_upload_op(&addr, &app.app_id, account, &op)
-                    .await
+            let peer = if let Some(addr) = leader.take() {
+                addr
             } else if let Some(g) = self.replica_group(app) {
                 match self.upload_op_local(&g, app, account, &op).await {
                     Err(Upload::Elsewhere(Some(addr))) => {
@@ -330,18 +342,24 @@ impl Node {
                         continue;
                     }
                     Err(Upload::Elsewhere(None)) => {
-                        Err(ApiError::unavailable("the app has no leader yet"))
+                        last = ApiError::unavailable("the app has no leader yet");
+                        tokio::time::sleep(UPLOAD_RETRY).await;
+                        continue;
                     }
-                    Ok(v) => return Ok(v),
+                    Ok(v) => {
+                        *at = None;
+                        return Ok(v);
+                    }
                     Err(Upload::Refused(e)) => return Err(e),
                 }
-            } else if let Some(addr) = self.other_replica(app) {
-                self.forward_upload_op(&addr, &app.app_id, account, &op)
-                    .await
+            } else if let Some(addr) = self.next_replica(app, &mut tried) {
+                addr
             } else {
-                Err(last.clone())
+                // Its only replica, just started again, may not have opened the group yet.
+                tokio::time::sleep(UPLOAD_RETRY).await;
+                continue;
             };
-            match done {
+            match (self.forward_upload_op(&peer, &app.app_id, account, &op)).await {
                 Err(e) if e.code == super::files::NOT_LEADER => {
                     leader = e.details["leaderUrl"].as_str().map(str::to_owned);
                     if leader.is_some() {
@@ -350,9 +368,12 @@ impl Node {
                     last = e;
                 }
                 Err(e) if e.code == "UNAVAILABLE" => last = e,
-                done => return done,
+                done => {
+                    *at = Some(peer);
+                    return done;
+                }
             }
-            tokio::time::sleep(Duration::from_millis(150)).await;
+            tokio::time::sleep(UPLOAD_RETRY).await;
         }
         Err(last)
     }
@@ -370,7 +391,7 @@ impl Node {
             .sys(|s| s.apps.records.get(app_id).cloned())
             .ok_or_else(|| ApiError::unavailable("no such app"))?;
         let g = self
-            .hosted(app_id)
+            .hosted_even_empty(app_id)
             .ok_or_else(|| ApiError::unavailable("app not hosted here"))?;
         match self.upload_op_local(&g, &app, account, &op).await {
             Ok(v) => Ok(v),
@@ -397,7 +418,7 @@ impl Node {
             eyre::Result::Ok(resp.json::<Value>().await?)
         };
         let sent: Result<eyre::Result<Value>, _> =
-            tokio::time::timeout(PART_FORWARD_TIMEOUT, send).await;
+            tokio::time::timeout(op.forward_timeout(), send).await;
         match sent {
             Ok(Ok(v)) => Ok(v),
             Ok(Err(e)) => Err(e

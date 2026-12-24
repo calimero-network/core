@@ -1213,6 +1213,7 @@ pub(crate) fn replace_state<M: Machine>(
             Ok(())
         },
     );
+    let read = read.and_then(|()| holds_rows(rows));
     if let Err(e) = read.and_then(|()| db.commit(&batch, false)) {
         let _ = db.drop_generation(group, next);
         return Err(e);
@@ -1242,6 +1243,12 @@ pub(crate) fn replace_state<M: Machine>(
         let _removed = std::fs::remove_file(db.snapshot_dir.join(&served.file));
     }
     Ok(rows)
+}
+
+/// Refuses a backup of no rows: replacing a state with it would only empty the group.
+fn holds_rows(rows: u64) -> eyre::Result<()> {
+    eyre::ensure!(rows > 0, "the backup holds no state");
+    Ok(())
 }
 
 /// Replace an in-memory machine's whole state with `data` (what
@@ -1493,7 +1500,9 @@ pub(crate) fn replace_state_rows<M: Machine>(
         }
         Ok(())
     };
-    let staged = rows(&mut stage).and_then(|()| db.commit(&batch, false));
+    let staged = rows(&mut stage)
+        .and_then(|()| holds_rows(count))
+        .and_then(|()| db.commit(&batch, false));
     if let Err(e) = staged {
         let _ = db.drop_generation(group, next);
         return Err(e);

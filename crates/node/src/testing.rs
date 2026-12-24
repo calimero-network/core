@@ -484,6 +484,19 @@ fn is_on(list: &Mutex<Vec<std::path::PathBuf>>, data_dir: &std::path::Path) -> b
     list.lock().is_ok_and(|l| l.iter().any(|d| d == data_dir))
 }
 
+/// Data directories whose node answers from an empty copy of an app as an earlier release does.
+static EARLIER_EMPTY_COPIES: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
+
+/// Make the node whose data directory is `data_dir` answer what a peer passes on to its empty
+/// copy of an app as an earlier release does: as an app of the removed engine.
+pub fn earlier_empty_copies(data_dir: &std::path::Path, on: bool) {
+    toggle(&EARLIER_EMPTY_COPIES, data_dir, on);
+}
+
+pub(crate) fn empty_copies_answer_as_earlier(data_dir: &std::path::Path) -> bool {
+    is_on(&EARLIER_EMPTY_COPIES, data_dir)
+}
+
 /// Data directories whose node keeps the app groups it is no longer meant to hold.
 static KEPT_APP_GROUPS: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
 

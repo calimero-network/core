@@ -109,7 +109,7 @@ pub(super) fn local_stream(
     resume: Option<&str>,
     last: Option<u64>,
 ) -> Result<Option<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
-    let Some(g) = node.hosted(app_id) else {
+    let Some(g) = node.hosted_even_empty(app_id) else {
         return Ok(None);
     };
     let kept = resume
