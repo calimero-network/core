@@ -345,7 +345,8 @@ directory that takes no more files does not fill the disk. Watch
 `calimero_backup_segments_lost_total`: gone before they were copied. The backups that list
 such a segment are then marked as not complete (in `.waiting`). A restore of one is refused
 before anything changes (`409 RECOVERY_SEGMENTS_MISSING`), and the answer names the next
-complete backup, else the last one before it (`completeBackup`).
+complete backup, else the last one before it (`completeBackup`). Newer backups this release
+cannot read, as those of a later release, are named beside it (`unreadBackups`).
 
 **What copies the directory elsewhere** may rely on this, without reading a file:
 

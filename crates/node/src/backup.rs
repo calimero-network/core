@@ -659,6 +659,27 @@ pub(crate) fn instead_of(
         .collect()
 }
 
+/// The backups of `refused`'s group at a higher index whose manifest this release does not read,
+/// or that have none: [`instead_of`] leaves them out, though they may be good.
+pub(crate) fn unread_after(
+    dir: &Path,
+    cluster_key: &[u8; 32],
+    app_id: &str,
+    refused: &Found,
+) -> Vec<String> {
+    let at = dir.join(app_id);
+    let mut unread: Vec<(u64, String)> = (backup_names(&at).unwrap_or_default().into_iter())
+        .filter_map(|name| {
+            let (index, group, _) = parse_name(&name)?;
+            let newer = group == refused.group && index > refused.index;
+            let read = || matches!(read_manifest(&at, cluster_key, app_id, &name), Ok(Some(_)));
+            (newer && !read()).then_some((index, name))
+        })
+        .collect();
+    unread.sort();
+    unread.into_iter().map(|(_, name)| name).collect()
+}
+
 /// The names in `dir`, none when it is not there.
 fn names(dir: &Path) -> impl Iterator<Item = String> {
     std::fs::read_dir(dir)
@@ -1697,6 +1718,17 @@ mod tests {
         let offered = instead_of(dir.path(), &key, "app", &refused);
         let whole = [5, 1, 0].map(|n| names[n].clone());
         assert_eq!(offered, whole);
+
+        // The last one is of a later release, and is named, not passed over.
+        let unread = || unread_after(dir.path(), &key, "app", &refused);
+        assert_eq!(unread(), Vec::<String>::new());
+        let at = dir.path().join("app");
+        let mut later = read_manifest(&at, &key, "app", &names[5]).unwrap().unwrap();
+        later.format = FORMAT + 1;
+        let sealed = seal_manifest(&key, &names[5], &later).unwrap();
+        std::fs::write(manifest_path(&at, &names[5]), sealed).unwrap();
+        assert_eq!(instead_of(dir.path(), &key, "app", &refused), whole[1..]);
+        assert_eq!(unread(), names[5..]);
         note_waiting(dir.path(), &key, "app", &Waiting::default()).unwrap();
         assert_eq!(all_waiting(dir.path(), &key), BTreeMap::new());
     }

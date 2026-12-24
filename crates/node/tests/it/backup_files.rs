@@ -179,11 +179,14 @@ async fn a_backup_whose_bytes_a_low_disk_took_refuses_and_names_the_next_complet
     );
     let mut later = backups(&w, at).into_iter().filter(|n| *n > name);
     let next = later.next().unwrap();
-    assert!(later.next().is_some());
+    let last = later.next().unwrap();
+    let manifest = app_dir(&w, at).join(format!("{last}.manifest"));
+    std::fs::write(manifest, b"of a later release").unwrap();
     let group = node.hosted(&w.app).unwrap().id();
     let e = restore(&w, at, &name).await.unwrap_err();
     assert_eq!(e.code(), Some("RECOVERY_SEGMENTS_MISSING"), "{e}");
     assert_eq!(e.details().unwrap()["completeBackup"], next, "{e}");
+    assert_eq!(e.details().unwrap()["unreadBackups"], json!([last]), "{e}");
     assert_eq!(node.hosted(&w.app).unwrap().id(), group, "nothing changed");
     assert!(node.sys(|s| s.apps.records[&w.app].restore.is_none()));
     let _restored = restore(&w, at, &next).await.unwrap();

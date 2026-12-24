@@ -905,20 +905,31 @@ impl Node {
         }
         if missing > 0 {
             let instead = self.complete_instead(app_id, found);
+            let dir = app_dir.parent().unwrap_or(app_dir);
+            let unread =
+                super::off_workers(|| crate::backup::unread_after(dir, &key, app_id, found));
             let offer = instead.as_ref().map_or_else(
                 || "no complete backup was found near it in this directory".to_owned(),
                 |name| format!("the nearest complete backup is {name}"),
             );
+            let newer = unread.last().map_or_else(String::new, |name| {
+                format!(
+                    "; {} newer backup(s) do not read on this release, the newest is {name}",
+                    unread.len()
+                )
+            });
             return Err(ApiError::new(
                 409,
                 "RECOVERY_SEGMENTS_MISSING",
                 &format!(
                     "{missing} of the {} segment(s) of the backup's files are neither beside the \
-                     backup nor on a node that serves them, so nothing was changed; {offer}",
+                     backup nor on a node that serves them, so nothing was changed; {offer}{newer}",
                     segments.len()
                 ),
             )
-            .with_details(serde_json::json!({ "completeBackup": instead })));
+            .with_details(
+                serde_json::json!({ "completeBackup": instead, "unreadBackups": unread }),
+            ));
         }
         Ok(())
     }
