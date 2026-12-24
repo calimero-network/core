@@ -58,6 +58,7 @@ calimero-app-engine-wasmtime = { path = ".", features = ["testing"] }
 criterion.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }
 wat.workspace = true
 
 [lints]

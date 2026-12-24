@@ -162,6 +162,22 @@ pub(crate) struct Probes {
     pub sweep_scans: std::sync::atomic::AtomicU64,
     /// How many runs this node made for entries it was to log.
     pub logged_runs: std::sync::atomic::AtomicU64,
+    /// How many of those were attempted on the async worker.
+    pub attempts: std::sync::atomic::AtomicU64,
+    /// How many attempts on the applied state were cut and run again off it.
+    pub attempts_cut: std::sync::atomic::AtomicU64,
+    /// How many attempts built ahead of the log were.
+    pub attempts_cut_ahead: std::sync::atomic::AtomicU64,
+    /// How many attempts built ahead of the log finished.
+    pub attempts_kept_ahead: std::sync::atomic::AtomicU64,
+    /// The error of the last attempt cut.
+    pub last_cut: std::sync::Mutex<serde_json::Value>,
+    /// What to run once between the next cut attempt and its run in full.
+    pub on_cut: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// What caps an attempt.
+    pub attempt_limits: std::sync::Mutex<super::AttemptLimits>,
+    /// How many times this node went to delete segments.
+    pub segment_deletes: std::sync::atomic::AtomicU64,
     /// While set, every run final this node logs conflicts.
     pub conflict_finals: std::sync::atomic::AtomicBool,
     /// Names a bogus source in the next call's publish marks, as a faulty leader would.
@@ -270,6 +286,14 @@ impl Default for Probes {
             conflict_next_call: std::sync::atomic::AtomicBool::new(false),
             sweep_scans: std::sync::atomic::AtomicU64::new(0),
             logged_runs: std::sync::atomic::AtomicU64::new(0),
+            attempts: std::sync::atomic::AtomicU64::new(0),
+            attempts_cut: std::sync::atomic::AtomicU64::new(0),
+            attempts_cut_ahead: std::sync::atomic::AtomicU64::new(0),
+            attempts_kept_ahead: std::sync::atomic::AtomicU64::new(0),
+            last_cut: std::sync::Mutex::default(),
+            on_cut: std::sync::Mutex::default(),
+            attempt_limits: std::sync::Mutex::default(),
+            segment_deletes: std::sync::atomic::AtomicU64::new(0),
             conflict_finals: std::sync::atomic::AtomicBool::new(false),
             forge_next_publish: std::sync::atomic::AtomicBool::new(false),
             run_open_cap: std::sync::atomic::AtomicUsize::new(MAX_RUN_OPEN_BYTES),
@@ -940,6 +964,12 @@ impl Node {
             .into_iter()
             .filter(|hash| !self.segment_pinned(hash) && !self.holds_segment(hash))
             .collect();
+        // Every run ends here, most with no file: nothing to leave the async worker for.
+        if unheld.is_empty() {
+            return;
+        }
+        #[cfg(feature = "testing")]
+        let _n = (self.probes.segment_deletes).fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.disk().delete_segments(unheld, |hash, e| {
             warn!(segment = %hash, error = %e, "file bytes not deleted");
         });

@@ -83,7 +83,7 @@ Each of the four boxes is a `RunPhase`; `observe_phases` is told how long each t
 | `src/compute.rs` | `bindgen!` for `calimero:app/compute` (reuses `types` and `files` from `bindings.rs`, adds `job`) |
 | `src/wasi.rs` | WASI wiring: clocks, randomness, stdout/stderr into the app log (`LogPipe`, `LogBuffer`), the shared ready pollable |
 | `src/http.rs` | `wasi:http/types` and `outgoing-handler` over bounded in-memory bodies |
-| `src/fuel.rs` | `pay`, `settle`, the `charged!` macro, and the per-byte stream wrappers |
+| `src/fuel.rs` | `begin`, `pay`, `settle`, the `charged!` macro, and the per-byte stream wrappers |
 | `src/errors.rs` | how a failed run becomes one `TrapKind` (`classify`), the engine's own error types and details; unit tests in `src/errors/tests.rs` |
 | `src/cache.rs` | the authenticated on-disk artifact cache and its sweep (`CacheSweep`) |
 | `src/run.rs` | the compute-run setup a job node and `meroctl local compute run` share (`run_compute`, `ComputeRun`, `ending_of`, `measure`) |
@@ -123,7 +123,7 @@ Each of the four boxes is a `RunPhase`; `observe_phases` is told how long each t
 
 Always on (`fuel.rs`). Every host function that does work is linked through a wrapper holding the store (`charged!`): every `calimero:app` function of both worlds, `wasi:random`, `wasi:io/streams` writes, splices and reads, and `wasi:http` `handle`.
 
-1. Before the call: take `FUEL_HOST_CALL` (`set_fuel`). Stream writes also pay per byte they are handed.
+1. Before the call: ask `HostCore::begin_call` (a stream call asks `begin_heavy_call`), which ends an attempt whose time is up, then take `FUEL_HOST_CALL` (`set_fuel`). Stream writes also pay per byte they are handed.
 2. After the call: take what `HostCore::take_host_fuel()` says it owes (bytes handed over, results). Stream reads pay per byte returned. stdout and stderr pay per byte even once the log is full and the bytes are dropped; `wasi:http` bodies pay per byte.
 3. A run that cannot pay ends `Trap::OutOfFuel` at that call, so the guest never runs on fuel its host calls already owe. A charge that runs out wins over the call's own denial.
 
@@ -131,7 +131,9 @@ Resource drops are not wrapped: what they owe is paid at the next call or when t
 
 A run the epoch stopped (`Trap::Interrupt` from its deadline, or `Cancelled` from the cancel flag) reports its whole `budget.fuel` as `Usage.fuel` (`settle_fuel`, `stopped_by_epoch`): wasmtime keeps the fuel a function burns in a local and does not write it back to the store before the epoch handler traps, so `get_fuel` would show what the store held at the last host call or entry. Test: `limits::a_loop_the_epoch_stops_reports_its_whole_fuel_budget`.
 
-Tests (`tests/engine/host_fuel.rs`, guest `tests/guests/host_work`): `reading_megabytes_of_state_costs_fuel`, `a_component_importing_search_links_and_every_query_answers_it_moved`, `a_read_costs_what_the_fuel_table_says`, `a_guest_cannot_spend_fuel_its_host_calls_already_owe`, `refused_xcall_arguments_cost_fuel`, `stdout_costs_fuel_after_the_log_is_full`.
+Tests (`tests/engine/host_fuel.rs`, guest `tests/guests/host_work`): `reading_megabytes_of_state_costs_fuel`, `a_component_importing_search_links_and_every_query_answers_it_moved`, `a_read_costs_what_the_fuel_table_says`, `a_guest_cannot_spend_fuel_its_host_calls_already_owe`, `refused_xcall_arguments_cost_fuel`, `stdout_costs_fuel_after_the_log_is_full`, `an_attempt_ends_at_a_late_or_a_waiting_host_call`, `an_attempt_on_an_async_worker_ends_before_a_call_that_waits`, `the_last_calls_of_jobs_and_files_are_charged_too`.
+
+wasmtime-wasi's other calls that wait on the tokio runtime (`poll`, `ready`, `block`, `blocking-flush`, `blocking-skip`, `create-udp-socket`) panic on an async worker, so `keep_attempts_from_waiting` shadows them to end an attempt first; they cost no fuel. Dropping a stream is shadowed too, to not wait: no stream here has work to cancel.
 
 ### Status mapping
 
@@ -225,7 +227,7 @@ tests/sqlite_guest          SQLite opened by `#[app::at_build]`; its sqlite.rs i
 - Guests are built with `calimero_app_build::build_in_repo_cache`, so each compiles once and every test process reads the repository's component cache.
 - `tests/sqlite_guest` compiles C, so its test is ignored by default and it is not under `tests/guests`: `scripts/test-sqlite-guest.sh` fetches the wasi-sdk and runs it, as CI does.
 - The `testing` feature exposes `WasmtimeEngine::with_pool_size` (so a test can exhaust the pool) and `instantiate_only` (instantiating alone: its time and the fuel the component's start code spends), which `benches/run_phases.rs` uses to split the `instantiate` phase.
-- Guests worth knowing: `earlier_minor` (built on its own copy of the 1.0.8 `storage`, so it must still install and run) and `earlier_rebuild` (imports 1.0 `rebuild`, which must be refused), `host_work` (host-fuel tests), `crunch` (sort, sieve, matrix multiply: the memory-bound guest of `benches/guest_memory.rs`), `legacy_050` (built against its own copy of the 0.5.0 `types` and `storage` interfaces in `wit/`, so it imports what an app of the earlier minor imports and must be refused), `files` (writes, reads back and hashes a file; `publish` is a call and `peek` a view), `removed_publish` (an app importing the removed `runs.publish`, which must be refused at prepare), `compute_probe` / `probe` (the same probes in each world), `sockets` (a TCP listener and stream, a UDP socket and a name lookup through std, each refused), `insecure_random` (imports `wasi:random/insecure`, which must be refused at prepare).
+- Guests worth knowing: `waits` (one WASI call that waits on the runtime per method), `earlier_minor` (built on its own copy of the 1.0.8 `storage`, so it must still install and run) and `earlier_rebuild` (imports 1.0 `rebuild`, which must be refused), `host_work` (host-fuel tests), `crunch` (sort, sieve, matrix multiply: the memory-bound guest of `benches/guest_memory.rs`), `legacy_050` (built against its own copy of the 0.5.0 `types` and `storage` interfaces in `wit/`, so it imports what an app of the earlier minor imports and must be refused), `files` (writes, reads back and hashes a file; `publish` is a call and `peek` a view), `removed_publish` (an app importing the removed `runs.publish`, which must be refused at prepare), `compute_probe` / `probe` (the same probes in each world), `sockets` (a TCP listener and stream, a UDP socket and a name lookup through std, each refused), `insecure_random` (imports `wasi:random/insecure`, which must be refused at prepare).
 - Every hand-written ABI includes `"abiVersion": 1`.
 
 ### Benches

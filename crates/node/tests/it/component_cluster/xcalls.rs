@@ -1847,4 +1847,36 @@ async fn a_call_checks_a_turnstile_token_through_a_captcha_service() {
         strong_view(&alice, &forms, "get", json!({ "key": "k" })).await,
         json!("v")
     );
+
+    // Checks in flight together, one from each of several apps, so the only runs built ahead
+    // of the log are the service's. A request sent twice would find its token spent.
+    let mut callers = vec![forms];
+    for _ in 0..3 {
+        let app = typed(json!({ "name": "forms", "bundle": &kv_bundle }));
+        callers.push(alice.apps().create(app).await.unwrap().app_id);
+    }
+    let cut_ahead = || -> u64 {
+        let nodes = c.nodes.iter().flatten();
+        nodes.map(|n| n.node.attempts()[3]).sum()
+    };
+    let before = cut_ahead();
+    for round in 0..60 {
+        // Else the runs a cut sends straight off double, and few rounds attempt any.
+        for n in c.nodes.iter().flatten() {
+            n.node.forget_cuts();
+        }
+        let checks = callers.iter().enumerate().map(|(i, app)| {
+            let args = human("v", &format!("tok-{round}-{i}"));
+            alice
+                .apps()
+                .call(app, "setHumanTurnstile", Some(args), None, None, None)
+        });
+        for passed in futures_util::future::join_all(checks).await {
+            let _r = passed.unwrap();
+        }
+        if cut_ahead() > before {
+            break;
+        }
+    }
+    assert!(cut_ahead() > before, "no attempt ahead was cut");
 }

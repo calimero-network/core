@@ -8,8 +8,10 @@ use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::Duration;
 
 use calimero_log::{
-    BoxFuture, Engine, Group, GroupId, NodeId, RpcRequest, RpcResponse, Transport, WriteError,
+    BoxFuture, Engine, Group, GroupId, NodeId, RpcRequest, RpcResponse, SnapshotLease, Transport,
+    WriteError,
 };
+use futures_util::stream::{FuturesUnordered, StreamExt as _};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tracing::{debug, info, warn};
@@ -57,7 +59,7 @@ pub const COMPONENT_CACHE_SWEEP_EVERY: std::time::Duration =
 const OLD_SEARCH_DIR: &str = "search";
 
 #[cfg(feature = "testing")]
-pub use component::ComputeLimits;
+pub use component::{AttemptLimits, ComputeLimits};
 pub(crate) use job::JobAttestError;
 pub use job::{JobPeer, JOB_CONTROL_TIMEOUT, MAX_INFLIGHT_JOB_OPS};
 pub use peers::{
@@ -272,9 +274,7 @@ pub struct Config {
     pub sys_read_lease: Duration,
     /// Whether an app's leader serves strong reads from a read lease, without a majority round
     /// per read (`calimero_log::Group::set_read_lease`): `Some(on)` as set, `None` (auto)
-    /// only while every registered node's clock source is the CPU's own counter (`tsc`, which
-    /// a TDX guest's host cannot slow), as each answers `internal/clock`: the lease assumes
-    /// the leader's clock and every follower's run at one rate.
+    /// only while the clock source of every node that can vote in an app group is `tsc`.
     /// <https://calimero-network.github.io/core/protocol/reads/#strong-views-use-a-lease>
     pub app_read_lease: Option<bool>,
     /// How long a refresh token serves the refreshes that present it before
@@ -698,6 +698,21 @@ pub(crate) fn access_lease() -> Duration {
         .unwrap_or(Duration::ZERO)
 }
 
+/// The `from` of a stream of live events only (`Number.MAX_SAFE_INTEGER`), or anything past it.
+const LIVE_EVENTS: u64 = (1 << 53) - 1;
+
+/// Where an event stream starts ([`Node::event_place`]).
+pub(crate) struct EventPlace {
+    /// Its first entry.
+    pub from: u64,
+    /// The ring position it reads next.
+    pub next: u64,
+    /// Where the ring ends.
+    pub ring: tokio::sync::watch::Receiver<u64>,
+    /// `from` names an entry this log does not have: the client saw another log of the app.
+    pub other_log: bool,
+}
+
 /// Shared node state.
 pub struct Node {
     pub config: Config,
@@ -892,16 +907,17 @@ pub struct Node {
     pub checkpoints: Option<Arc<crate::rollback::Checkpoints>>,
     /// The system group's read-index rounds, shared by concurrent `sys_fresh`.
     sys_reads: ReadRounds,
-    /// The operator's choice of the app groups' read lease (`Config::app_read_lease`):
-    /// `None` is `auto`, on only while every node's clock is one its host cannot slow
-    /// (`Node::clocks_trusted`).
+    /// The operator's choice of the app groups' read lease; `None` is `auto`.
     app_read_lease: Option<bool>,
-    /// Each registered node's answer to `internal/clock` (its clock source is `tsc`), and
-    /// when it was asked: what `auto` decides the read lease by.
-    clock_sources: Mutex<HashMap<NodeId, (bool, tokio::time::Instant)>>,
+    /// Each asked node's answer to `internal/clock` (is it `tsc`; `None`: no answer), and when.
+    clock_sources: Mutex<HashMap<NodeId, (Option<bool>, tokio::time::Instant)>>,
+    /// The last pass's [`Node::untrusted_clocks`]; `None` before it, or if the operator decides.
+    lease_blockers: Mutex<Option<BTreeMap<NodeId, &'static str>>>,
     /// Each app group's read-index rounds: strong views that arrive together share one
     /// leadership confirmation (`Node::app_round`).
     app_reads: Mutex<HashMap<GroupId, Arc<ReadRounds>>>,
+    /// The same for the event streams that ask for an app's newest entry (`Node::newest_entry`).
+    newest_reads: Mutex<HashMap<GroupId, Arc<ReadRounds>>>,
     /// Read-index rounds this node began on the system group
     /// (`calimero_system_read_rounds_total`).
     pub sys_rounds: std::sync::atomic::AtomicU64,
@@ -986,6 +1002,21 @@ impl ReadRounds {
             (round, index, Some(tokio::time::Instant::now()));
         index
     }
+}
+
+/// The index a peer answers `internal/app/index` for `group`; none if it names another group. A
+/// peer of an earlier release names none.
+fn index_of(answer: &Value, group: GroupId) -> Option<u64> {
+    let same = answer["group"].as_u64().is_none_or(|g| g == group);
+    answer["index"].as_u64().filter(|_| same)
+}
+
+/// `group`'s rounds of `all`.
+fn rounds_of(all: &Mutex<HashMap<GroupId, Arc<ReadRounds>>>, group: GroupId) -> Arc<ReadRounds> {
+    let mut rounds = all
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    Arc::clone(rounds.entry(group).or_default())
 }
 
 /// A system-family group's read index as its leader answers a peer
@@ -1161,7 +1192,7 @@ pub const LEADER_ANSWER_WAIT: Duration = Duration::from_secs(5);
 /// leader answered one.
 pub const SYS_FRESH_RETRY: Duration = Duration::from_millis(100);
 
-/// How often a node asks each other node for its clock source (`Node::clocks_trusted`).
+/// How often a node asks each other node of `app_group_voters` for its clock source.
 pub const CLOCK_ASK_EVERY: Duration = Duration::from_secs(60);
 
 /// How long a system write may take, election and forwarding included, before
@@ -1531,7 +1562,9 @@ impl Node {
             sys_reads: ReadRounds::default(),
             app_read_lease,
             clock_sources: Mutex::default(),
+            lease_blockers: Mutex::default(),
             app_reads: Mutex::default(),
+            newest_reads: Mutex::default(),
             sys_rounds: std::sync::atomic::AtomicU64::new(0),
             sys_checks: std::sync::atomic::AtomicU64::new(0),
             app_read_rounds: std::sync::atomic::AtomicU64::new(0),
@@ -4157,36 +4190,84 @@ impl Node {
             })
     }
 
-    /// Bring hosted groups in line with the system state.
-    /// Whether this node's app groups serve strong reads from a lease now: the operator allows
-    /// it (`Config::app_read_lease`; `auto` while every node's clock is trusted,
-    /// `Node::clocks_trusted`).
+    /// Whether this node's app groups serve strong reads from a lease now: as the operator set
+    /// it, or on `auto` while [`Node::clocks_trusted`].
     fn app_read_lease_now(&self) -> bool {
         self.app_read_lease.unwrap_or_else(|| self.clocks_trusted())
     }
 
-    /// Whether every registered node, this one included, runs on a clock its host cannot slow
-    /// (`tsc`), as each last answered `internal/clock`. A lease rests on the rate of every
-    /// voter's clock: the leader's, which times the lease, and each follower's, which times its
-    /// refusal to vote; one node on a host-set clock (`kvm-clock`) keeps leases off.
+    /// Whether this node and all of [`app_group_voters`] run on `tsc`, whose rate no host sets:
+    /// the leader's clock times the lease, each other voter's its refusal to vote.
     fn clocks_trusted(&self) -> bool {
-        if !trusted_clock(&self.config.public_url) {
-            return false;
-        }
+        self.untrusted_clocks().is_empty()
+    }
+
+    /// The nodes [`Node::clocks_trusted`] fails on, each with the `reason` label of
+    /// `calimero_read_lease_blocked`.
+    fn untrusted_clocks(&self) -> BTreeMap<NodeId, &'static str> {
         let me = self.config.node_id;
-        let nodes: Vec<NodeId> = self.sys(|s| s.fleet.nodes.keys().copied().collect());
+        let nodes: Vec<NodeId> = self.sys_machine(|m| app_group_voters(m).map(|n| n.id).collect());
         let known = self
             .clock_sources
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        nodes
-            .iter()
-            .filter(|id| **id != me)
-            .all(|id| known.get(id).is_some_and(|(tsc, _)| *tsc))
+        let mut untrusted: BTreeMap<NodeId, &'static str> = nodes
+            .into_iter()
+            .filter(|id| *id != me)
+            .filter_map(|id| match known.get(&id).and_then(|(tsc, _)| *tsc) {
+                Some(true) => None,
+                Some(false) => Some((id, "other_clock_source")),
+                None => Some((id, "no_answer")),
+            })
+            .collect();
+        if !trusted_clock(&self.config.public_url) {
+            let _prev = untrusted.insert(me, "other_clock_source");
+        }
+        untrusted
     }
 
-    /// Ask each registered node whose answer is older than `CLOCK_ASK_EVERY` for its clock
-    /// source (`internal/clock`), all at once; one that does not answer counts as untrusted.
+    /// Whether `auto` leases are on now, kept with what blocks them for `/metrics`; logged
+    /// when it differs from the last pass.
+    fn note_lease_blockers(&self) -> bool {
+        let blockers = self.untrusted_clocks();
+        let on = blockers.is_empty();
+        let before = self
+            .lease_blockers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .replace(blockers.clone());
+        if before.as_ref().map(BTreeMap::is_empty) == Some(on) {
+            return on;
+        }
+        if on {
+            let nodes: Vec<NodeId> = before.unwrap_or_default().into_keys().collect();
+            info!(was_blocked_by = ?nodes, "app groups' read lease is on: every node that can vote in an app group runs on tsc");
+        } else {
+            warn!(blocked_by = ?blockers, "app groups' read lease is off: every strong read costs a round to the followers");
+        }
+        on
+    }
+
+    /// The app groups' read lease, for `/metrics`: whether the operator allows it, whether it
+    /// is on, and the nodes that keep it off.
+    pub(crate) fn read_lease_state(&self) -> (bool, bool, BTreeMap<NodeId, &'static str>) {
+        let blockers = self
+            .lease_blockers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let on = self
+            .app_read_lease
+            .unwrap_or_else(|| blockers.as_ref().is_some_and(BTreeMap::is_empty));
+        (
+            self.app_read_lease != Some(false),
+            on,
+            blockers.unwrap_or_default(),
+        )
+    }
+
+    /// Ask each of [`app_group_voters`] whose answer is older than `CLOCK_ASK_EVERY` for its
+    /// clock source (`internal/clock`), all at once; one that does not answer is untrusted.
     async fn ask_clock_sources(&self) {
         let me = self.config.node_id;
         #[cfg(feature = "testing")]
@@ -4200,17 +4281,15 @@ impl Node {
                 .clock_sources
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            self.sys(|s| {
-                s.fleet
-                    .nodes
-                    .iter()
-                    .filter(|(id, _)| **id != me)
-                    .filter(|(id, _)| {
+            self.sys_machine(|m| {
+                app_group_voters(m)
+                    .filter(|n| n.id != me)
+                    .filter(|n| {
                         known
-                            .get(id)
+                            .get(&n.id)
                             .is_none_or(|(_, at)| now.duration_since(*at) >= every)
                     })
-                    .map(|(id, n)| (*id, n.addr.clone()))
+                    .map(|n| (n.id, n.addr.clone()))
                     .collect()
             })
         };
@@ -4223,7 +4302,7 @@ impl Node {
                 .await
                 .ok()
                 .and_then(Result::ok)
-                .is_some_and(|v| v["tsc"].as_bool() == Some(true));
+                .and_then(|v| v["tsc"].as_bool());
                 (id, tsc)
             }))
             .await;
@@ -4236,6 +4315,7 @@ impl Node {
         }
     }
 
+    /// Bring hosted groups in line with the system state.
     pub async fn reconcile(&self) {
         // Idle groups go quiet (calimero_log's `quiet` module).
         self.engine.set_quiet(true);
@@ -4243,10 +4323,13 @@ impl Node {
         self.engine.set_transfer_leader(true);
         // App groups take the read lease (and drop it if the operator, or a node's clock, no
         // longer allows it).
-        if self.app_read_lease.is_none() {
-            self.ask_clock_sources().await;
-        }
-        let lease = self.app_read_lease_now();
+        let lease = match self.app_read_lease {
+            Some(on) => on,
+            None => {
+                self.ask_clock_sources().await;
+                self.note_lease_blockers()
+            }
+        };
         let groups: Vec<Arc<Group<AppMachine>>> = self
             .apps
             .read()
@@ -4367,6 +4450,7 @@ impl Node {
             let _r = self.engine.remove_group(group).await;
             info!(group, "stopped hosting app group");
         }
+        self.engines.keep_cuts_of(|app| self.hosted(app).is_some());
         // Host the tenant system groups this node is a voter of: an
         // organization's own control plane lives in its tenant group, placed on
         // the system voters alongside the root system group. Nothing routes to
@@ -6435,9 +6519,20 @@ impl Node {
         peak: impl FnOnce(&R) -> Option<u64>,
     ) -> R {
         let (out, run) = off_workers(|| crate::usage::measure(f));
-        self.usage.ran(meter, run, peak(&out));
-        crate::metrics::wasm_run(kind, run.wall);
+        self.count_run(meter, kind, run, peak(&out));
         out
+    }
+
+    /// Adds one finished WASM run to `meter`'s app and to the metrics ([`Self::metered`]).
+    pub(crate) fn count_run(
+        &self,
+        meter: &Meter,
+        kind: calimero_app_host::InvocationKind,
+        run: crate::usage::Run,
+        peak: Option<u64>,
+    ) {
+        self.usage.ran(meter, run, peak);
+        crate::metrics::wasm_run(kind, run.wall);
     }
 
     /// Sample the state and blob bytes of every app hosted here
@@ -6771,23 +6866,19 @@ impl Node {
         }
     }
 
-    /// The app's leader's applied index, asked of the leader at `addr`
-    /// (`internal/app/index`): `None` when it does not answer one.
-    async fn app_read_index(&self, addr: &str, app_id: &str) -> Option<u64> {
-        self.peer_forward(addr, "internal/app/index", &json!({ "appId": app_id }))
-            .await
-            .ok()
-            .and_then(|v| v["index"].as_u64())
+    /// The applied index of the leader of `group`, `app_id`'s, asked of the leader at `addr`
+    /// (`internal/app/index`): `None` when it does not answer one, or answers for the group of
+    /// before a restore.
+    async fn app_read_index(&self, addr: &str, app_id: &str, group: GroupId) -> Option<u64> {
+        let asked = json!({ "appId": app_id });
+        let answer = self.peer_forward(addr, "internal/app/index", &asked).await;
+        index_of(&answer.ok()?, group)
     }
 
     /// App group `group`'s read-index rounds, shared by the strong views of its app on this
     /// node (`ReadRounds`).
     fn app_round(&self, group: GroupId) -> Arc<ReadRounds> {
-        let mut rounds = self
-            .app_reads
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Arc::clone(rounds.entry(group).or_default())
+        rounds_of(&self.app_reads, group)
     }
 
     /// A read index of `g`, the group of `app_id`, begun after this caller arrived and shared
@@ -6810,20 +6901,90 @@ impl Node {
                         crate::testing::misled_read_round(&self.config.public_url)
                     {
                         tokio::time::sleep(delay).await;
-                        return self.app_read_index(&leader, app_id).await;
+                        return self.app_read_index(&leader, app_id, g.id()).await;
                     }
                     match g.read_strong(|_, applied| applied).await {
                         Ok(i) => Some(i),
                         Err(WriteError::NotLeader {
                             leader: Some((id, addr)),
                         }) if id != self.config.node_id && !addr.is_empty() => {
-                            self.app_read_index(&addr, app_id).await
+                            self.app_read_index(&addr, app_id, g.id()).await
                         }
                         Err(_) => None,
                     }
                 }),
             )
             .await
+    }
+
+    /// The app's read index from whichever other replica leads: a replica that just joined does
+    /// not know which.
+    async fn ask_leader_index(&self, app_id: &str, group: GroupId) -> Option<u64> {
+        let addrs: Vec<String> = self.sys(|s| {
+            let app = s.apps.records.get(app_id)?;
+            let others = app.replicas.iter().filter(|r| **r != self.config.node_id);
+            Some(
+                others
+                    .filter_map(|r| s.replica_node(r).map(|n| n.addr.clone()))
+                    .collect(),
+            )
+        })?;
+        let mut asked: FuturesUnordered<_> = addrs
+            .iter()
+            .map(|a| self.app_read_index(a, app_id, group))
+            .collect();
+        while let Some(answer) = asked.next().await {
+            if answer.is_some() {
+                return answer;
+            }
+        }
+        None
+    }
+
+    /// The newest entry of `g`, the group of `app_id`, as its leader confirms it: one question for
+    /// all the streams that ask at the same moment.
+    async fn newest_entry(&self, g: &Group<AppMachine>, app_id: &str) -> Option<u64> {
+        rounds_of(&self.newest_reads, g.id())
+            .round(Duration::ZERO, async {
+                match self.app_read_round(g, app_id).await {
+                    Some(index) => Some(index),
+                    None => self.ask_leader_index(app_id, g.id()).await,
+                }
+            })
+            .await
+    }
+
+    /// Where a stream of `app_id`'s events from entry `from` on starts in `g`'s ring. A `from`
+    /// past every entry ([`LIVE_EVENTS`], or an index of before a restore) is only the
+    /// events after what the group's leader confirms now, or none would ever reach it.
+    pub(crate) async fn event_place(
+        &self,
+        g: &Group<AppMachine>,
+        app_id: &str,
+        from: u64,
+    ) -> Result<EventPlace, ApiError> {
+        let (ring, applied) = g.read_local(|m, applied| (m.subscribe_events(), applied));
+        let all = |from| EventPlace {
+            from,
+            next: 0,
+            ring: ring.clone(),
+            other_log: false,
+        };
+        if from <= applied + 1 {
+            return Ok(all(from));
+        }
+        let end = *ring.borrow();
+        let newest = (self.newest_entry(g, app_id).await)
+            .ok_or_else(|| ApiError::unavailable("the app's leader did not answer"))?;
+        if from <= newest + 1 {
+            return Ok(all(from));
+        }
+        Ok(EventPlace {
+            from: newest + 1,
+            next: end,
+            ring,
+            other_log: from < LIVE_EVENTS,
+        })
     }
 
     /// What `key` of `caller` was spent on, read at the app's read index; none when this node
@@ -6843,8 +7004,8 @@ impl Node {
     }
 
     /// This node's applied index of `app_id`'s group, once it confirmed it
-    /// leads it: what `internal/app/index` answers.
-    pub async fn app_read_index_here(&self, app_id: &str) -> Result<u64, ApiError> {
+    /// leads it, and that group: what `internal/app/index` answers.
+    pub async fn app_read_index_here(&self, app_id: &str) -> Result<(GroupId, u64), ApiError> {
         let app = self.app(app_id).await?;
         let g = self.replica_group(&app).ok_or_else(|| {
             ApiError::new(421, "NOT_LEADER", "this node holds no replica of the app")
@@ -6868,9 +7029,9 @@ impl Node {
             )
             .await;
         if let Some(index) = shared {
-            return Ok(index);
+            return Ok((g.id(), index));
         }
-        g.read_strong(|_, applied| applied)
+        g.read_strong(|_, applied| (g.id(), applied))
             .await
             .map_err(|e| match e {
                 WriteError::NotLeader { .. } => {
@@ -6977,7 +7138,7 @@ impl Node {
                         // the view goes to the leader.
                         let again = match round {
                             Some(_) => None,
-                            None => self.app_read_index(&addr, &req.app_id).await,
+                            None => self.app_read_index(&addr, &req.app_id, g.id()).await,
                         };
                         if let Some(index) = again {
                             if g.wait_applied(index, self.config.read_wait).await {
@@ -7296,14 +7457,15 @@ impl Node {
     }
 
     /// Group `g`'s snapshot file, first brought up to what this node has
-    /// applied (waiting up to 5 s for it): `(index, snapshot id, path)`, or
-    /// `None` while it has none.
+    /// applied (waiting up to 5 s for it): `(index, snapshot id, file)`, or
+    /// `None` while it has none. The file stays while its lease is held.
     pub(crate) async fn fresh_snapshot<M: calimero_log::Machine>(
         &self,
         g: &Group<M>,
-    ) -> eyre::Result<Option<(u64, String, PathBuf)>> {
+    ) -> eyre::Result<Option<(u64, String, SnapshotLease)>> {
         let applied = g.applied();
-        let fresh = |s: &Option<(u64, String, PathBuf)>| s.as_ref().is_some_and(|s| s.0 >= applied);
+        let fresh =
+            |s: &Option<(u64, String, SnapshotLease)>| s.as_ref().is_some_and(|s| s.0 >= applied);
         let mut snap = self.engine.snapshot_file(g.id())?;
         if !fresh(&snap) {
             g.snapshot_now().await?;
@@ -7787,6 +7949,12 @@ pub struct OutboundLog {
     pub partial: bool,
 }
 
+/// The registered nodes that can vote in an app group: the replica nodes, and any an app names.
+fn app_group_voters(m: &SystemMachine) -> impl Iterator<Item = &NodeRecord> {
+    (m.state.fleet.nodes.values())
+        .filter(|n| m.state.replica_node(&n.id).is_some() || m.apps_on(n.id).next().is_some())
+}
+
 /// Whether this node's clock source is the CPU's own time-stamp counter (`tsc`): under TDX the
 /// host cannot change its rate, while a paravirtual clock (`kvm-clock`) is the host's to set.
 /// The read lease (`Config::app_read_lease`) is on by default only then.
@@ -7904,6 +8072,23 @@ pub fn check_sys_read_lease(lease: Duration, raft: &calimero_log::Config) -> eyr
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod index_of_tests {
+    use serde_json::json;
+
+    use super::index_of;
+
+    /// A replica still on the group of before a restore names an index of another log.
+    #[test]
+    fn an_index_counts_only_for_the_group_asked_about() {
+        assert_eq!(index_of(&json!({ "group": 7, "index": 3 }), 7), Some(3));
+        assert_eq!(index_of(&json!({ "group": 5, "index": 100 }), 7), None);
+        let earlier_release = json!({ "index": 3 });
+        assert_eq!(index_of(&earlier_release, 7), Some(3));
+        assert_eq!(index_of(&json!({}), 7), None);
+    }
 }
 
 #[cfg(test)]

@@ -17,7 +17,7 @@ use std::sync::Arc;
 use calimero_log::{Bytes, GroupState, Machine, StateTx};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 
 use crate::component::blobs::EgressState;
 use crate::types::{AppId, EventRecord};
@@ -34,6 +34,8 @@ pub const EVENT_RING: usize = 10_000;
 /// Bytes of events kept, as the leader stamps it into an entry; apply reads the app's own
 /// (`RingBytes::budget`), so a log replays the same whatever this is.
 pub const EVENT_RING_BYTES: u64 = 8 * 1024 * 1024;
+/// The most stored bytes of events a stream reads from the ring at once.
+pub(crate) const MAX_EVENTS_READ_BYTES: usize = 1024 * 1024;
 /// The share of the ring's byte limit one entry may count, look through or drop (64 KiB of 8 MiB).
 /// Every replica applies it, so another value needs a feature gate.
 const EVENT_TRIM_SHARE: u64 = 128;
@@ -159,6 +161,17 @@ pub(crate) struct RingBytes {
 }
 
 impl RingBytes {
+    /// A ring that counts from `counted_from` on.
+    const fn empty(budget: u64, counted_from: u64) -> Self {
+        Self {
+            budget,
+            total: 0,
+            counted_from,
+            receipts_from: 0,
+            last_dropped: None,
+        }
+    }
+
     /// The bytes one entry may count, look through or drop, so an old ring slows no single write.
     pub(crate) const fn step(&self) -> u64 {
         self.budget / EVENT_TRIM_SHARE + 1
@@ -215,6 +228,33 @@ struct Head {
 pub(crate) fn backup_code(head: &[u8]) -> eyre::Result<(Option<String>, Option<String>)> {
     let head: Head = crate::stored::read(head)?;
     Ok((head.bundle, head.component.and_then(|c| c.compute_bundle)))
+}
+
+/// The row `key` of a backup as a restored app starts with it: its events stay behind (`None`),
+/// as the new group's entries count from 1 again. The ring's places go on, so that no receipt of
+/// before points at a new event. The ring gets the byte limit `budget` if the backup has none.
+pub(crate) fn restored_row(
+    key: &[u8],
+    value: Vec<u8>,
+    budget: Option<u64>,
+) -> eyre::Result<Option<Vec<u8>>> {
+    if key.first() == Some(&rows::EVENT) {
+        return Ok(None);
+    }
+    if key != rows::HEAD {
+        return Ok(Some(value));
+    }
+    let mut head: Head = crate::stored::read(&value)?;
+    head.events_first = head.events_next;
+    let empty = budget.map(|b| RingBytes::empty(b, head.events_next));
+    head.ring_bytes = head.ring_bytes.or(empty).map(|ring| RingBytes {
+        total: 0,
+        counted_from: head.events_next,
+        // Only a stream from before the first entry missed what stayed behind.
+        last_dropped: Some(0),
+        ..ring
+    });
+    Ok(Some(crate::stored::row(&head)?))
 }
 
 #[derive(Clone, Default)]
@@ -298,6 +338,15 @@ impl AppState {
     }
 }
 
+/// What an event stream has not sent yet ([`AppMachine::events_since`]).
+pub struct Unsent {
+    pub events: Vec<EventRecord>,
+    /// The ring position to go on from.
+    pub next: u64,
+    /// Some of them are gone.
+    pub missing: bool,
+}
+
 /// Changes a slow watcher may fall behind by before it treats every watch as changed.
 pub const CHANGES_BUFFER: usize = 1024;
 
@@ -316,7 +365,8 @@ pub struct Changed {
 pub struct AppMachine {
     pub app_id: AppId,
     pub state: AppState,
-    pub events_tx: broadcast::Sender<EventRecord>,
+    /// Where the event ring ends once a batch committed: what an event stream waits on.
+    events_tx: watch::Sender<u64>,
     /// Every applied change to a component's storage, while anyone watches.
     pub changes_tx: broadcast::Sender<Arc<Changed>>,
     /// The stored keys the entry being applied wrote, for its [`Changed`].
@@ -333,12 +383,11 @@ pub struct AppMachine {
 impl AppMachine {
     #[must_use]
     pub fn new(app_id: AppId) -> Self {
-        let (events_tx, _) = broadcast::channel(1024);
         let (changes_tx, _) = broadcast::channel(CHANGES_BUFFER);
         Self {
             app_id,
             state: AppState::default(),
-            events_tx,
+            events_tx: watch::Sender::new(0),
             changes_tx,
             changed_keys: Vec::new(),
             #[cfg(feature = "testing")]
@@ -347,8 +396,7 @@ impl AppMachine {
         }
     }
 
-    /// Append `rec` to the event ring, dropping the oldest past [`EVENT_RING`],
-    /// and hand it to live subscribers.
+    /// Append `rec` to the event ring, dropping the oldest past [`EVENT_RING`].
     pub(crate) fn push_event(&mut self, tx: &mut StateTx<'_>, rec: EventRecord) {
         match crate::stored::row(&rec) {
             Ok(v) => {
@@ -363,7 +411,6 @@ impl AppMachine {
         while self.state.events_next - self.state.events_first > EVENT_RING as u64 {
             let _bytes = self.drop_oldest_event(tx);
         }
-        let _receivers = self.events_tx.send(rec);
     }
 
     /// Drop the oldest event and answer its stored bytes (0 while the ring has no byte limit).
@@ -388,13 +435,7 @@ impl AppMachine {
     pub(crate) fn set_event_budget(&mut self, budget: u64) {
         let counted_from = self.state.events_next;
         (self.state.ring_bytes)
-            .get_or_insert(RingBytes {
-                budget,
-                total: 0,
-                counted_from,
-                receipts_from: 0,
-                last_dropped: None,
-            })
+            .get_or_insert(RingBytes::empty(budget, counted_from))
             .budget = budget;
     }
 
@@ -465,29 +506,41 @@ impl AppMachine {
             .is_none_or(|last| from <= last)
     }
 
-    /// The events kept for resuming subscriptions, from entry `from` on.
+    /// Where the event ring ends, for an event stream to wait on.
     #[must_use]
-    pub fn events_from(&self, from: u64) -> Vec<EventRecord> {
-        let mut out = Vec::new();
-        let Some(state) = &self.state.kv.state else {
-            return out;
-        };
-        let res = state.scan(&rows::event(self.state.events_first), |k, v| {
-            if k.first() != Some(&rows::EVENT) {
-                return Ok(false);
-            }
-            let rec: EventRecord = crate::stored::read(v)?;
-            if rec.index >= from {
-                out.push(rec);
-            }
-            Ok(true)
-        });
-        if let Err(e) = res {
-            // An event row's decode error quotes the app's event.
-            let named = crate::log_safe::kind(e.as_ref());
-            tracing::error!(app = %self.app_id, error_kind = %named, "reading events failed");
+    pub fn subscribe_events(&self) -> watch::Receiver<u64> {
+        self.events_tx.subscribe()
+    }
+
+    fn tell_streams(&self) {
+        let end = self.state.events_next;
+        let _changed = self
+            .events_tx
+            .send_if_modified(|told| std::mem::replace(told, end) != end);
+    }
+
+    /// The next events, of at most `most` ring positions and `MAX_EVENTS_READ_BYTES`, of a stream
+    /// that starts at entry `from` and has passed the ring's positions before `next`.
+    #[must_use]
+    pub fn events_since(&self, from: u64, next: u64, most: u32) -> Unsent {
+        let (oldest, end) = (self.state.events_first, self.state.events_next);
+        let first = next.max(oldest);
+        let end = end.min(first.saturating_add(u64::from(most))).max(first);
+        let (mut events, next_read) = self.read_ring(first, end, MAX_EVENTS_READ_BYTES);
+        // An event that does not read back is missing as a dropped one is.
+        let unread = (events.len() as u64) < next_read - first;
+        events.retain(|e| e.index >= from);
+        Unsent {
+            events,
+            next: next_read,
+            missing: unread || (next < oldest && self.events_dropped_since(from)),
         }
-        out
+    }
+
+    /// The events kept, from entry `from` on.
+    #[cfg(test)]
+    pub(crate) fn events_from(&self, from: u64) -> Vec<EventRecord> {
+        self.events_since(from, 0, u32::MAX).events
     }
 
     /// Where the last `count` events pushed sit in the ring, `(first, count)`, if it still holds
@@ -500,31 +553,47 @@ impl AppMachine {
         Some((next - n, u32::try_from(n).ok()?))
     }
 
-    /// The events at ring positions `first` to `first + count` the ring still holds, in order.
+    /// The events at ring positions `first` to `first + count` the ring still holds, in order,
+    /// without any that does not read back.
     pub(crate) fn ring_events(&self, first: u64, count: u32) -> Vec<EventRecord> {
-        let mut out = Vec::new();
-        let Some(state) = &self.state.kv.state else {
-            return out;
-        };
         let end = first.saturating_add(u64::from(count));
+        self.read_ring(first, end, usize::MAX).0
+    }
+
+    /// [`Self::ring_events`] from `first` to before `end`, no more than `most_bytes` stored bytes of
+    /// them but always one, and the position it read up to.
+    fn read_ring(&self, first: u64, end: u64, most_bytes: usize) -> (Vec<EventRecord>, u64) {
+        let (mut out, mut read_to, mut bytes) = (Vec::new(), end, 0);
+        let Some(state) = &self.state.kv.state else {
+            return (out, end);
+        };
+        let mut unread = None;
         let res = state.scan(&rows::event(first), |k, v| {
             let n = (k.strip_prefix(&[rows::EVENT]))
                 .and_then(|n| <[u8; 8]>::try_from(n).ok())
                 .map(u64::from_be_bytes);
             match n {
                 Some(n) if n < end => {
-                    out.push(crate::stored::read(v)?);
+                    if bytes > 0 && bytes + v.len() > most_bytes {
+                        read_to = n;
+                        return Ok(false);
+                    }
+                    bytes += v.len();
+                    match crate::stored::read(v) {
+                        Ok(event) => out.push(event),
+                        Err(e) => unread = Some(e.into()),
+                    }
                     Ok(true)
                 }
                 _ => Ok(false),
             }
         });
-        if let Err(e) = res {
+        if let Some(e) = res.err().or(unread) {
             // An event row's decode error quotes the app's event.
             let named = crate::log_safe::kind(e.as_ref());
-            tracing::error!(app = %self.app_id, error_kind = %named, "reading a replay's events failed");
+            tracing::error!(app = %self.app_id, error_kind = %named, "reading events failed");
         }
-        out
+        (out, read_to)
     }
 
     /// Whether `id` is a blob of this app (a sealed file included). An SDK 0.12
@@ -758,6 +827,7 @@ impl Machine for AppMachine {
                 self.state.component.load(&state)?;
             }
         }
+        self.tell_streams();
         // Watched views may have read anything that changed.
         if self.changes_tx.receiver_count() > 0 {
             let _receivers = self.changes_tx.send(Arc::new(Changed {
@@ -771,6 +841,7 @@ impl Machine for AppMachine {
 
     fn committed(&mut self) {
         self.state.component.tables.committed();
+        self.tell_streams();
     }
 
     /// A copy that reads `state` (the group's rows with those of the calls in flight over them),
@@ -779,12 +850,11 @@ impl Machine for AppMachine {
     /// until written (persistent maps, `Arc::make_mut`); its events and changes reach no
     /// subscriber.
     fn fork(&self, state: GroupState) -> Option<Self> {
-        let (events_tx, _) = broadcast::channel(1);
         let (changes_tx, _) = broadcast::channel(1);
         let mut copy = Self {
             app_id: self.app_id.clone(),
             state: self.state.clone(),
-            events_tx,
+            events_tx: watch::Sender::new(0),
             changes_tx,
             changed_keys: Vec::new(),
             #[cfg(feature = "testing")]

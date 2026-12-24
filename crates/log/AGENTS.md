@@ -196,8 +196,8 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   `a_state_that_does_not_serialize_builds_no_snapshot_and_keeps_the_checkpoint`.
 - Snapshots: files of sealed frames under `<data-dir>/snapshots`, streamed from a
   RocksDB snapshot (never the whole state in memory). openraft hands the network the
-  whole snapshot (`RaftNetworkV2::full_snapshot`, its data a `SnapshotFile`: the path and
-  the id the frames are sealed under); `network::Connection` sends the file in
+  whole snapshot (`RaftNetworkV2::full_snapshot`, its data `SnapshotData::File`: a lease on the
+  file and the id the frames are sealed under); `network::Connection` sends the file in
   `SNAPSHOT_CHUNK_BYTES` pieces (`RpcRequest::Snapshot`, a `SnapshotChunk`), each answered
   before the next, and the receiver writes them in order to `g<group>-recv-*.snap` and
   installs the file whole on the last (`Raft::install_full_snapshot`); a piece out of
@@ -219,6 +219,20 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   record names (a receive or build a crash cut short, a file a crash kept from
   being deleted, a removed group's), before any group starts
   (`machine::clean_snapshot_dir`). Regressions: `tests/snapshot_files.rs`.
+  Whoever reads a snapshot file holds a `SnapshotLease` (`leases.rs`: a transfer, a receive,
+  whoever called `Engine::snapshot_file`). The group's record keeps the file it names, with or
+  without a lease; a file it names no more, or never named, goes with its last lease.
+  A record whose file is gone is answered as `SnapshotData::Pending`, never `None`: openraft
+  stops a leader's core when a follower needs a snapshot and there is none.
+  `Connection::seal_first` then asks the follower with an empty append (one that is down costs no
+  seal), has the file sealed and answers a timeout, so openraft asks again at once and gets the
+  file. One seal runs per group (`GroupFlags::sealing`, which every build openraft starts takes
+  too), and `leases::MAX_SEALS` run for followers on a node; none waits for the group's turn while
+  it holds one of those places, nor the other way round, so a build waits for no other group. After
+  a failed seal the group tries none for a second, doubled with each failure up to a minute
+  (`leases::SealRetry`). openraft does not hear of such a seal, so `Group::snapshot_through` waits
+  for both the record and openraft's metrics, and the size-aware cadence counts from the older.
+  Regressions: `tests/cluster.rs`'s `snapshot_leases`, `machine::seals`, `leases::tests`.
   A group builds a full snapshot every `Config::snapshot_every` (1,000) applied
   entries whatever the state's size (`openraft::SnapshotPolicy::LogsSinceLast`).
   A whole snapshot re-seals the whole state, so a large app re-seals hundreds of
@@ -270,7 +284,7 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   match its applied index or its log's ends (an earlier release ran on it), opens at once and answers `None` until `count_sizes` has scanned it
   in the background, one group of the node at a time, over a pinned view while entries go on
   applying. A size that falls below zero is given up and counted again the same way
-  (`GroupState::recount`), and each snapshot build, which reads every state row, corrects a state
+  (`GroupFlags::recount`), and each snapshot build, which reads every state row, corrects a state
   size that drifted; both log a warning. Tests: `sizes::tests`,
   and `tests/sim.rs` compares both with a scan each time a node stops.
 - Node rows: `Engine::put_node_meta`/`get_node_meta` keep rows of the node's own in
@@ -307,16 +321,20 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   ticker (`heartbeat_ticker`, every `heartbeat_ms`) triggers every group's heartbeats at
   once (`RpcTarget::tick`); the burst to a peer waits up to `HEARTBEAT_BATCH_WINDOW`
   (5 ms) to coalesce and goes in one `Transport::send_batch` of at most
-  `MAX_HEARTBEATS_PER_BATCH` (1024). Only the tick's heartbeats wait: the ticker opens a
-  burst as it fires (`HeartbeatPacing::begin_burst`, until its next firing), and a group's
-  first empty append to a peer within it waits the window, while a later one from the same
-  group in the same burst — a read-index confirm on a hot group's write path, which
-  openraft sends as an empty append between ticks — goes at once (`Queues::holds`). The
+  `MAX_HEARTBEATS_PER_BATCH` (1024). Only the tick's heartbeats wait: once it has decided on
+  every group, the ticker opens a burst for those it ticks (`HeartbeatPacing::begin_burst`, until
+  its next firing), and such a group's first empty append to a peer within it waits the window.
+  Any other is a read-index confirm or a commit notice, which openraft sends as empty appends
+  between ticks, and goes at once: a later one
+  from the same group in the same burst (`Queues::holds`), or one from a quiet group, which
+  sends no heartbeat. The
   burst is the whole interval, not a grace after the tick: each group's core sends its
   heartbeat on its own task, so with thousands of groups they arrive tens of ms after the
   tick (a 10 ms grace sent 3,577 messages a tick to one peer at 5,000 idle groups; now 15).
   So idle heartbeats still batch (about one message per peer per tick up to some thousand groups) but a
-  write no longer pays the batching delay once per read-index round. A batch not answered
+  write no longer pays the batching delay once per read-index round, nor does the first write or
+  strong read of a quiet group (`tests/quiet.rs`,
+  `a_quiet_groups_first_read_and_write_wait_for_no_batch`). A batch not answered
   as a whole (unreachable,
   refused, the wrong number of answers) is sent again item by item, so each group gets
   its own answer (a peer on a release before it, which has no batch route, keeps its

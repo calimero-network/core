@@ -1,0 +1,268 @@
+//! A snapshot whose file is gone, asked for by a follower: what the network does with it, and
+//! how many files a node seals at once.
+
+use std::path::Path;
+use std::sync::atomic::AtomicUsize;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use openraft::error::{ReplicationClosed, StreamingError};
+use openraft::network::RPCOption;
+use openraft::raft::StreamAppendError;
+use openraft::RaftNetworkV2;
+
+use super::*;
+use crate::leases::MAX_SEALS;
+use crate::network::{BoxFuture, Connection, RpcRequest, RpcResponse, Transport};
+use crate::testing::{build_waiting, hold_build, release_build, BuildPoint};
+use crate::types::{NodeId, Vote};
+
+/// A follower's answer, until it is asked.
+type Answer = Arc<Mutex<Option<Result<RpcResponse, String>>>>;
+
+struct Nothing;
+
+impl Machine for Nothing {
+    fn apply(&mut self, _index: u64, _command: &[u8], _state: &mut StateTx<'_>) -> Vec<u8> {
+        Vec::new()
+    }
+
+    fn restore(&mut self, _data: &[u8]) -> eyre::Result<()> {
+        Ok(())
+    }
+}
+
+/// A follower that is asked once.
+struct Answers(Answer);
+
+impl Transport for Answers {
+    fn send(
+        &self,
+        _target: NodeId,
+        _addr: String,
+        _group: GroupId,
+        _request: RpcRequest,
+    ) -> BoxFuture<Result<RpcResponse, String>> {
+        let answer = self.0.lock().unwrap().take().unwrap();
+        Box::pin(async { answer })
+    }
+}
+
+/// Group `group` of `db`, its snapshot recorded and the file gone.
+async fn without_file(db: &Arc<Db>, group: GroupId) -> StateMachine<Nothing> {
+    let applied = Arc::new(watch::channel(0).0);
+    let mut sm = StateMachine::open(group, Arc::clone(db), Nothing, applied).unwrap();
+    let built = sm.build().unwrap().snapshot.file();
+    std::fs::remove_file(&built.path).unwrap();
+    sm
+}
+
+fn files(dir: &Path) -> usize {
+    std::fs::read_dir(dir.join("snapshots")).unwrap().count()
+}
+
+/// Send `sm`'s snapshot to a follower that gives `answer`: the vote it ends with.
+async fn send(
+    sm: &mut StateMachine<Nothing>,
+    answer: Result<RpcResponse, String>,
+) -> Result<Vote, StreamingError<TypeConfig>> {
+    send_to(sm, Arc::new(Mutex::new(Some(answer)))).await
+}
+
+async fn send_to(
+    sm: &mut StateMachine<Nothing>,
+    answer: Answer,
+) -> Result<Vote, StreamingError<TypeConfig>> {
+    let snapshot = sm.get_current_snapshot().await.unwrap().unwrap();
+    let mut to = Connection::to(Arc::new(Answers(answer)));
+    let never = std::future::pending::<ReplicationClosed>();
+    let option = RPCOption::new(Duration::from_secs(5));
+    to.full_snapshot(Vote::new(1, 1), snapshot, never, option)
+        .await
+        .map(|r| r.vote)
+}
+
+#[tokio::test]
+async fn a_file_is_sealed_only_for_a_follower_that_answers_and_follows() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(dir.path(), &[3; 32]).unwrap();
+    let mut sm = without_file(&db, 1).await;
+
+    let down = send(&mut sm, Err("down".to_owned())).await;
+    assert!(
+        matches!(down, Err(StreamingError::Unreachable(_))),
+        "{down:?}"
+    );
+    let later = Vote::new(2, 3);
+    let refusal = RpcResponse::Append(Err(StreamAppendError::HigherVote(later)));
+    assert_eq!(send(&mut sm, Ok(refusal)).await.unwrap(), later);
+    assert_eq!(files(dir.path()), 0);
+
+    // Sealed: openraft asks again at once, for the file.
+    let sealed = send(&mut sm, Ok(RpcResponse::Append(Ok(None)))).await;
+    assert!(
+        matches!(sealed, Err(StreamingError::Timeout(_))),
+        "{sealed:?}"
+    );
+    let now = sm.get_current_snapshot().await.unwrap().unwrap();
+    assert!(now.snapshot.file().path.exists());
+}
+
+#[tokio::test]
+async fn a_seal_that_fails_backs_off_and_leaves_no_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(dir.path(), &[3; 32]).unwrap();
+    let mut sm = without_file(&db, 1).await;
+    sm.state.flags.removed.store(true, Ordering::Release);
+    let failed = send(&mut sm, Ok(RpcResponse::Append(Ok(None)))).await;
+    assert!(
+        matches!(failed, Err(StreamingError::Unreachable(_))),
+        "{failed:?}"
+    );
+    assert_eq!(files(dir.path()), 0);
+}
+
+/// A full disk, say: every try is a whole build that fails.
+#[tokio::test(start_paused = true)]
+async fn failed_seals_are_tried_ever_less_often_until_one_succeeds() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(dir.path(), &[3; 32]).unwrap();
+    let mut sm = without_file(&db, 1).await;
+    let follows = || Arc::new(Mutex::new(Some(Ok(RpcResponse::Append(Ok(None))))));
+    let step = Duration::from_millis(200);
+    sm.state.flags.removed.store(true, Ordering::Release);
+    let mut tries = 0;
+    for _ in 0..300 {
+        let answer = follows();
+        let failed = send_to(&mut sm, Arc::clone(&answer)).await;
+        assert!(matches!(failed, Err(StreamingError::Unreachable(_))));
+        tries += u32::from(answer.lock().unwrap().is_none());
+        tokio::time::advance(step).await;
+    }
+    // Within a minute: at 0, 1, 3, 7, 15 and 31 s.
+    assert_eq!(tries, 6);
+
+    sm.state.flags.removed.store(false, Ordering::Release);
+    tokio::time::advance(Duration::from_secs(60)).await;
+    let sealed = send_to(&mut sm, follows()).await;
+    assert!(matches!(sealed, Err(StreamingError::Timeout(_))));
+    assert!(!sm.state.flags.seal_retry.waits());
+    assert_eq!(files(dir.path()), 1);
+}
+
+/// A seal of `sm`'s missing file that runs `build` for it.
+fn seal_with(
+    sm: &StateMachine<Nothing>,
+    build: impl FnOnce() -> eyre::Result<()> + Send + 'static,
+) -> impl std::future::Future<Output = eyre::Result<()>> {
+    let pending = Pending {
+        state: sm.state.clone(),
+        through: None,
+        build: Box::new(build),
+    };
+    pending.seal()
+}
+
+/// They passed the first look at the wait before any of them had failed.
+#[tokio::test]
+async fn seals_that_wait_for_a_place_do_not_each_repeat_a_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(dir.path(), &[3; 32]).unwrap();
+    let sm = without_file(&db, 1).await;
+    let builds = Arc::new(AtomicUsize::new(0));
+    let seals = [(); 3].map(|()| {
+        let builds = Arc::clone(&builds);
+        seal_with(&sm, move || {
+            let _before = builds.fetch_add(1, Ordering::Relaxed);
+            eyre::bail!("disk full")
+        })
+    });
+    let all = Arc::clone(&db.seals).acquire_many_owned(MAX_SEALS as u32);
+    let mut busy = all.await.unwrap();
+    let one = busy.split(1).unwrap();
+    let seals = futures_util::future::join_all(seals);
+    let (sealed, ()) = futures_util::future::join(seals, async { drop(one) }).await;
+    assert!(sealed.iter().all(Result::is_err));
+    assert_eq!(builds.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn a_seal_that_panics_backs_off_until_a_build_succeeds() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(dir.path(), &[3; 32]).unwrap();
+    let mut sm = without_file(&db, 1).await;
+    let failed = seal_with(&sm, || panic!("a bad row")).await;
+    assert!(failed.is_err());
+    assert!(sm.state.flags.seal_retry.waits());
+
+    // A backup's build, or the cadence's.
+    let mut builder = sm.get_snapshot_builder().await;
+    let _built = builder.build_snapshot().await.unwrap();
+    assert!(!sm.state.flags.seal_retry.waits());
+}
+
+/// A backup's build, or the cadence's, waits for no other group.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_build_does_not_wait_behind_the_seals_of_other_groups() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(dir.path(), &[3; 32]).unwrap();
+    let busy = 1..=MAX_SEALS as GroupId;
+    let last = MAX_SEALS as GroupId + 1;
+    let mut seals = Vec::new();
+    let mut machines = Vec::new();
+    for group in 1..=last {
+        let mut sm = without_file(&db, group).await;
+        if busy.contains(&group) {
+            hold_build(dir.path(), group, BuildPoint::Read);
+        }
+        let snapshot = sm.get_current_snapshot().await.unwrap().unwrap();
+        let SnapshotData::Pending(pending) = snapshot.snapshot else {
+            panic!("the file is gone");
+        };
+        seals.push(tokio::spawn(pending.seal()));
+        while busy.contains(&group) && !build_waiting(dir.path(), group) {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        machines.push(sm);
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut builder = machines.pop().unwrap().get_snapshot_builder().await;
+    let built = tokio::time::timeout(Duration::from_secs(2), builder.build_snapshot()).await;
+    for group in busy {
+        release_build(dir.path(), group);
+    }
+    assert!(built.is_ok(), "the build waited");
+    for seal in seals {
+        seal.await.unwrap().unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_node_seals_a_few_files_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(dir.path(), &[3; 32]).unwrap();
+    let groups = 1..=MAX_SEALS as GroupId + 2;
+    let mut seals = Vec::new();
+    for group in groups.clone() {
+        let mut sm = without_file(&db, group).await;
+        hold_build(dir.path(), group, BuildPoint::Read);
+        let snapshot = sm.get_current_snapshot().await.unwrap().unwrap();
+        let SnapshotData::Pending(pending) = snapshot.snapshot else {
+            panic!("the file is gone");
+        };
+        seals.push(tokio::spawn(pending.seal()));
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let sealing = groups
+        .clone()
+        .filter(|g| build_waiting(dir.path(), *g))
+        .count();
+    for group in groups.clone() {
+        release_build(dir.path(), group);
+    }
+    assert_eq!(sealing, MAX_SEALS);
+    for seal in seals {
+        seal.await.unwrap().unwrap();
+    }
+    assert_eq!(files(dir.path()), groups.count());
+}

@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -24,7 +24,7 @@ use openraft::{AnyError, BasicNode, OptionalSend, RaftNetworkV2};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
-use crate::machine::{Snapshot, SnapshotFile};
+use crate::machine::{Pending, Snapshot, SnapshotData, SnapshotFile};
 use crate::types::{Bytes, GroupId, LogId, NodeId, SnapshotMeta, TypeConfig, Vote};
 
 /// A Raft RPC addressed to one group on one node.
@@ -172,13 +172,14 @@ pub const HEARTBEAT_BATCH_WINDOW: Duration = Duration::from_millis(5);
 type Waiter = oneshot::Sender<Result<RpcResponse, String>>;
 type Queued = (GroupId, AppendEntriesRequest<TypeConfig>, Waiter);
 
-/// The ticker's bursts: the engine's ticker opens one as it fires ([`Self::begin_burst`]),
-/// lasting until its next firing. Within it, a group's first empty
-/// append to a peer is the heartbeat the tick triggered, and waits up to
+/// The ticker's bursts: at each firing the engine's ticker decides which groups to tick, then
+/// opens one for them ([`Self::begin_burst`]), which lasts until the next. Within it, such a
+/// group's first empty append to a peer is the heartbeat the tick triggered, and waits up to
 /// [`HEARTBEAT_BATCH_WINDOW`] to travel with the others to that peer; any later one from the
-/// same group in the same burst, and any outside a burst, is a read-index confirm on a hot
-/// group's write path ([the write path](https://calimero-network.github.io/core/protocol/write-path/))
-/// and goes at once, never held for a batch (`Batcher::heartbeat`).
+/// same group in the same burst, any from a group not ticked (a quiet one) and any outside a
+/// burst is a read-index confirm that a read or a write waits for
+/// ([the write path](https://calimero-network.github.io/core/protocol/write-path/)), or a
+/// commit notice, and goes at once, never held for a batch (`Batcher::heartbeat`).
 ///
 /// The burst runs the whole interval, not a grace after the tick: a trigger only queues a
 /// group's heartbeat, and its core sends it on its own task, so with thousands of groups
@@ -189,8 +190,15 @@ type Queued = (GroupId, AppendEntriesRequest<TypeConfig>, Waiter);
 /// `heartbeats` bench.
 pub struct HeartbeatPacing {
     epoch: Instant,
-    burst_until_ms: AtomicU64,
-    burst: AtomicU64,
+    burst: Mutex<Burst>,
+}
+
+/// The last burst opened: its number, when it ends, and the groups ticked in it.
+#[derive(Default)]
+struct Burst {
+    number: u64,
+    until_ms: u64,
+    ticked: HashSet<GroupId>,
 }
 
 impl HeartbeatPacing {
@@ -198,8 +206,7 @@ impl HeartbeatPacing {
     pub fn new() -> Self {
         Self {
             epoch: Instant::now(),
-            burst_until_ms: AtomicU64::new(0),
-            burst: AtomicU64::new(0),
+            burst: Mutex::default(),
         }
     }
 
@@ -207,27 +214,31 @@ impl HeartbeatPacing {
         self.epoch.elapsed().as_millis() as u64
     }
 
-    /// Called by the ticker as it fires: a burst of `length` (the heartbeat interval) begins.
-    pub fn begin_burst(&self, length: Duration) {
-        self.begin_burst_at(self.now_ms(), length);
+    /// Called by the ticker once it has decided on every group, before it ticks any of `ticked`:
+    /// a burst of `length` (the heartbeat interval) begins for those groups.
+    pub fn begin_burst(&self, length: Duration, ticked: HashSet<GroupId>) {
+        self.begin_burst_at(self.now_ms(), length, ticked);
     }
 
-    fn begin_burst_at(&self, now_ms: u64, length: Duration) {
+    fn begin_burst_at(&self, now_ms: u64, length: Duration, ticked: HashSet<GroupId>) {
         let length = u64::try_from(length.as_millis()).unwrap_or(u64::MAX);
-        let _prev = self.burst.fetch_add(1, Ordering::Relaxed);
-        self.burst_until_ms
-            .store(now_ms.saturating_add(length), Ordering::Relaxed);
+        let mut burst = self.burst.lock().unwrap_or_else(PoisonError::into_inner);
+        *burst = Burst {
+            number: burst.number + 1,
+            until_ms: now_ms.saturating_add(length),
+            ticked,
+        };
     }
 
-    /// The burst running now, if one is.
+    /// The burst running now, if one is and `group` is ticked in it.
     #[must_use]
-    pub fn burst(&self) -> Option<u64> {
-        self.burst_at(self.now_ms())
+    pub fn burst(&self, group: GroupId) -> Option<u64> {
+        self.burst_at(self.now_ms(), group)
     }
 
-    fn burst_at(&self, now_ms: u64) -> Option<u64> {
-        (now_ms < self.burst_until_ms.load(Ordering::Relaxed))
-            .then(|| self.burst.load(Ordering::Relaxed))
+    fn burst_at(&self, now_ms: u64, group: GroupId) -> Option<u64> {
+        let burst = self.burst.lock().unwrap_or_else(PoisonError::into_inner);
+        (now_ms < burst.until_ms && burst.ticked.contains(&group)).then_some(burst.number)
     }
 }
 
@@ -293,7 +304,7 @@ impl Batcher {
         rpc: AppendEntriesRequest<TypeConfig>,
     ) -> Result<RpcResponse, String> {
         let (tx, rx) = oneshot::channel();
-        let burst = self.pacing.burst();
+        let burst = self.pacing.burst(group);
         let queued = {
             let mut queues = self.queues.lock().unwrap_or_else(PoisonError::into_inner);
             if queues.holds(burst, target, group) {
@@ -440,13 +451,10 @@ impl Connection {
     async fn send_snapshot(
         &self,
         vote: Vote,
-        snapshot: Snapshot,
+        meta: SnapshotMeta,
+        SnapshotFile { id, path }: SnapshotFile,
         ttl: Duration,
     ) -> Result<SnapshotResponse<TypeConfig>, StreamingError<TypeConfig>> {
-        let Snapshot {
-            meta,
-            snapshot: SnapshotFile { id, path },
-        } = snapshot;
         let mut offset = 0_u64;
         loop {
             // A read of the disk: on the blocking pool.
@@ -482,6 +490,66 @@ impl Connection {
             let _was = (self.sent.lock())
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .insert(self.target, offset);
+        }
+    }
+}
+
+impl Connection {
+    /// The follower needs a snapshot this node has no file of. Once the follower answers (one
+    /// that is down costs no seal), have the file sealed and answer a timeout: openraft then
+    /// reads the snapshot again at once, and gets the file.
+    async fn seal_first(
+        &self,
+        vote: Vote,
+        pending: Pending,
+        ttl: Duration,
+    ) -> Result<SnapshotResponse<TypeConfig>, StreamingError<TypeConfig>> {
+        if pending.waits_to_retry() {
+            let why = "the last seal failed just now";
+            return Err(StreamingError::Unreachable(unreachable(&why)));
+        }
+        // A heartbeat, the one question every release answers.
+        let ask = self.call(RpcRequest::Append(AppendEntriesRequest {
+            vote,
+            prev_log_id: None,
+            entries: Vec::new(),
+            leader_commit: None,
+        }));
+        let answer = self
+            .within(RPCTypes::AppendEntries, ttl, ask)
+            .await
+            .map_err(streaming)?;
+        if let RpcResponse::Append(Err(StreamAppendError::HigherVote(vote))) = answer {
+            return Ok(SnapshotResponse { vote });
+        }
+        if let Err(e) = pending.seal().await {
+            tracing::warn!(
+                group = self.group,
+                "no snapshot was sealed for a follower; tried again"
+            );
+            tracing::debug!(group = self.group, error = %e, "why no snapshot was sealed");
+            return Err(StreamingError::Unreachable(unreachable(&e)));
+        }
+        Err(StreamingError::Timeout(Timeout {
+            action: RPCTypes::InstallSnapshot,
+            id: self.node,
+            target: self.target,
+            timeout: ttl,
+        }))
+    }
+}
+
+#[cfg(all(test, feature = "testing"))]
+impl Connection {
+    /// Group 1's connection from node 1 to node 2 over `transport`.
+    pub(crate) fn to(transport: Arc<dyn Transport>) -> Self {
+        Self {
+            node: 1,
+            group: 1,
+            target: 2,
+            addr: String::new(),
+            batcher: Arc::new(Batcher::new(transport, Arc::default())),
+            sent: SnapshotsSent::default(),
         }
     }
 }
@@ -527,7 +595,7 @@ fn unexpected() -> RPCError<TypeConfig> {
 }
 
 impl RaftNetworkV2<TypeConfig> for Connection {
-    type SnapshotData = SnapshotFile;
+    type SnapshotData = SnapshotData;
 
     async fn append_entries(
         &mut self,
@@ -578,9 +646,18 @@ impl RaftNetworkV2<TypeConfig> for Connection {
         cancel: impl Future<Output = ReplicationClosed> + OptionalSend + 'static,
         option: RPCOption,
     ) -> Result<SnapshotResponse<TypeConfig>, StreamingError<TypeConfig>> {
+        let ttl = option.hard_ttl();
+        let send = async {
+            match snapshot.snapshot {
+                SnapshotData::File(file) => {
+                    self.send_snapshot(vote, snapshot.meta, file, ttl).await
+                }
+                SnapshotData::Pending(pending) => self.seal_first(vote, pending, ttl).await,
+            }
+        };
         tokio::select! {
             closed = cancel => Err(StreamingError::Closed(closed)),
-            sent = self.send_snapshot(vote, snapshot, option.hard_ttl()) => sent,
+            sent = send => sent,
         }
     }
 
@@ -610,6 +687,7 @@ impl RaftNetworkV2<TypeConfig> for Connection {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
     use std::time::Duration;
 
     use super::{HeartbeatPacing, Queues};
@@ -620,11 +698,20 @@ mod tests {
         let mut q = Queues::default();
         // No tick has fired: a lone heartbeat (a read-index confirm) sends at
         // once, so a write no longer pays the batch window.
-        assert_eq!(pacing.burst_at(0), None);
-        assert!(!q.holds(pacing.burst_at(1_000), 2, 7));
+        assert_eq!(pacing.burst_at(0, 7), None);
+        assert!(!q.holds(pacing.burst_at(1_000, 7), 2, 7));
         // A burst ended: at once again.
-        pacing.begin_burst_at(1_000, Duration::from_millis(100));
-        assert!(!q.holds(pacing.burst_at(1_100), 2, 7));
+        pacing.begin_burst_at(1_000, Duration::from_millis(100), HashSet::from([7, 8]));
+        assert!(!q.holds(pacing.burst_at(1_100, 7), 2, 7));
+    }
+
+    /// A group not ticked sends no heartbeat, so its empty append is a confirm.
+    #[test]
+    fn a_quiet_groups_confirm_does_not_wait_within_a_burst() {
+        let pacing = HeartbeatPacing::new();
+        pacing.begin_burst_at(1_000, Duration::from_millis(100), HashSet::from([7]));
+        assert_eq!(pacing.burst_at(1_000, 7), Some(1));
+        assert_eq!(pacing.burst_at(1_000, 8), None);
     }
 
     /// The tick's heartbeats wait for their batch for the whole burst, long after the
@@ -635,17 +722,20 @@ mod tests {
     fn a_groups_first_heartbeat_in_a_burst_waits_and_its_next_goes_at_once() {
         let pacing = HeartbeatPacing::new();
         let mut q = Queues::default();
-        pacing.begin_burst_at(1_000, Duration::from_millis(100));
-        assert!(q.holds(pacing.burst_at(1_000), 2, 7));
+        pacing.begin_burst_at(1_000, Duration::from_millis(100), HashSet::from([7, 8]));
+        assert!(q.holds(pacing.burst_at(1_000, 7), 2, 7));
         assert!(
-            q.holds(pacing.burst_at(1_060), 2, 8),
+            q.holds(pacing.burst_at(1_060, 8), 2, 8),
             "60 ms in, still the burst"
         );
-        assert!(q.holds(pacing.burst_at(1_060), 3, 7), "another peer");
-        assert!(!q.holds(pacing.burst_at(1_061), 2, 7), "a confirm: at once");
-        pacing.begin_burst_at(1_200, Duration::from_millis(100));
+        assert!(q.holds(pacing.burst_at(1_060, 7), 3, 7), "another peer");
         assert!(
-            q.holds(pacing.burst_at(1_200), 2, 7),
+            !q.holds(pacing.burst_at(1_061, 7), 2, 7),
+            "a confirm: at once"
+        );
+        pacing.begin_burst_at(1_200, Duration::from_millis(100), HashSet::from([7, 8]));
+        assert!(
+            q.holds(pacing.burst_at(1_200, 7), 2, 7),
             "the next tick's heartbeat"
         );
     }

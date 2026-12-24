@@ -726,6 +726,13 @@ class RestoreBackup(DeepCase):
         rowan = person(w, "rowan")
         return {k: rowan.result(s["app"], "get", {"key": k}) for k in s["want"]}
 
+    def _back_up(self, w, app):
+        """Back up on every node; the app's leader, the one that lists it, must hold all it applied in the directory.
+        A snapshot can come late, and a backup another case asks for at the same time can write the file first."""
+        answers = [_backup_answer(w, node) for node in w.members()]
+        check(any(app in out.get("backedUp", []) and app not in [b["subject"] for b in out.get("behind", [])]
+                  for out in answers), f"no node has a whole backup of {app}: {answers}")
+
     def _newest_backup(self, w, app):
         """The newest backup file of `app` in the harness's backup directory (`<dir>/<app>/<name>`)."""
         files = [f.name for f in (Path(w.fleet.workdir) / "backups" / app).iterdir()
@@ -739,8 +746,7 @@ class RestoreBackup(DeepCase):
         rowan.call(app, "set", {"key": "kept", "value": "before the backup"})
         kept = random.Random(21).randbytes(70_000)
         kept_id = rowan.a.put_file(app, kept)["id"]
-        written = sum(_backup(w, node) for node in w.members())
-        check(written > 0, "no node wrote a backup")
+        until("the app backed up", lambda: self._back_up(w, app), 60, 2)
         rowan.call(app, "set", {"key": "lost", "value": "after the backup"})
         lost_id = rowan.a.put_file(app, random.Random(22).randbytes(70_000))["id"]
         s = {"app": app, "want": {"kept": "before the backup", "lost": "after the backup"},

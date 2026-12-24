@@ -400,6 +400,10 @@ pub struct Db {
     pub(crate) snapshot_sealer: Sealer,
     pub(crate) hider: hmac::Key,
     pub(crate) snapshot_dir: PathBuf,
+    /// Who reads which snapshot file ([`crate::leases`]).
+    pub(crate) leases: crate::leases::Leases,
+    /// A place for each snapshot file being sealed for a follower ([`crate::leases::MAX_SEALS`]).
+    pub(crate) seals: Arc<tokio::sync::Semaphore>,
     /// Groups whose unsynced writes (the commit index, applied batches) are
     /// dropped, as a crash before they reached the disk would (feature `testing`).
     #[cfg(feature = "testing")]
@@ -553,6 +557,8 @@ impl Db {
                 &derive(key, crate::machine::HIDDEN_KEYS_LABEL),
             ),
             snapshot_dir,
+            leases: crate::leases::Leases::default(),
+            seals: Arc::new(tokio::sync::Semaphore::new(crate::leases::MAX_SEALS)),
             #[cfg(feature = "testing")]
             losing: std::sync::RwLock::default(),
             #[cfg(feature = "testing")]
@@ -1357,7 +1363,7 @@ impl Db {
         let prefix = format!("g{group}-");
         for entry in std::fs::read_dir(&self.snapshot_dir)?.filter_map(Result::ok) {
             if entry.file_name().to_string_lossy().starts_with(&prefix) {
-                let _removed = std::fs::remove_file(entry.path());
+                self.leases.retire(&entry.path());
             }
         }
         Ok(())
@@ -1414,20 +1420,34 @@ pub struct GroupState {
     pub(crate) db: Arc<Db>,
     pub(crate) group: GroupId,
     pub(crate) generation: Arc<AtomicU32>,
-    /// Held while the snapshot a group serves is recorded, and while an
-    /// install or a replace switches the generation and records (or drops)
-    /// it: see [`GroupState::lock_snapshot_record`].
-    pub(crate) snapshot_record: Arc<Mutex<()>>,
-    /// Set (under the snapshot-record lock and the applied-state write lock)
-    /// when the engine removes the group: a snapshot build still running then
-    /// writes and records nothing more for it.
-    pub(crate) removed: Arc<AtomicBool>,
-    /// Asks the group's supervisor to count a size that is not known ([`crate::sizes`]).
-    pub(crate) recount: Arc<tokio::sync::Notify>,
+    pub(crate) flags: Arc<GroupFlags>,
     /// The rows a speculative copy of the machine wrote ahead of the log (a pipelined
     /// proposal's, [`crate::Group::propose_pipelined`]), read before the database. `None`
     /// for the group's own state.
     overlay: Option<Arc<Overlay>>,
+}
+
+/// The node's futures hold about twenty of them by value, and a debug build's request handlers
+/// come close to a worker's 2 MiB stack.
+const _: () = assert!(std::mem::size_of::<GroupState>() <= 40);
+
+/// The locks and flags every copy of a group's [`GroupState`] shares.
+#[derive(Default)]
+pub(crate) struct GroupFlags {
+    /// Held while the snapshot a group serves is recorded, and while an
+    /// install or a replace switches the generation and records (or drops)
+    /// it: see [`GroupState::lock_snapshot_record`].
+    pub(crate) snapshot_record: Mutex<()>,
+    /// Held while a snapshot file of the group is written, so whoever else needs one waits for
+    /// it instead of writing its own.
+    pub(crate) sealing: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) seal_retry: crate::leases::SealRetry,
+    /// Set (under the snapshot-record lock and the applied-state write lock)
+    /// when the engine removes the group: a snapshot build still running then
+    /// writes and records nothing more for it.
+    pub(crate) removed: AtomicBool,
+    /// Asks the group's supervisor to count a size that is not known ([`crate::sizes`]).
+    pub(crate) recount: tokio::sync::Notify,
 }
 
 /// Rows written ahead of the log, by key: `None` deletes. A persistent map, so a copy that
@@ -1443,9 +1463,7 @@ impl GroupState {
             db,
             group,
             generation: Arc::new(AtomicU32::new(generation)),
-            snapshot_record: Arc::default(),
-            removed: Arc::default(),
-            recount: Arc::default(),
+            flags: Arc::default(),
             overlay: None,
         }
     }
@@ -1478,7 +1496,8 @@ impl GroupState {
     /// held, so the two cannot deadlock. It guards no data, so a holder that
     /// panicked leaves nothing torn: a poisoned lock is taken all the same.
     pub(crate) fn lock_snapshot_record(&self) -> MutexGuard<'_, ()> {
-        self.snapshot_record
+        self.flags
+            .snapshot_record
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }

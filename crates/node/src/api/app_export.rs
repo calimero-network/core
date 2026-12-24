@@ -426,6 +426,7 @@ async fn build_manifest(
         ),
         None => ApiError::internal(&format!("the app's state was not read: {e:#}")),
     })?;
+    drop(file);
     let (refs, missing) = reachable(node, app, collected.files).await;
     let manifest = ExportManifest {
         app: app.app_id.clone(),

@@ -109,6 +109,9 @@ pub trait Runs: Send + Sync {
     fn job_receipt(&self, _id: &str, _evidence: bool) -> Result<Result<String, String>, String> {
         Ok(Err(crate::jobs::NO_SUCH_JOB.to_owned()))
     }
+
+    /// Forgets a failed read, so a run made again does not end on it; the default keeps none.
+    fn forget_fault(&self) {}
 }
 
 /// The provider of an app with no run records.

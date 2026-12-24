@@ -63,6 +63,9 @@ pub(crate) mod xcall_ops;
 
 use file_ops::FileTable;
 
+/// Why an attempt ended, which only its embedder sees.
+const ATTEMPT_OVER: &str = "the attempt is over";
+
 /// The host side of one invocation. Built per run, consumed by [`HostCore::finish`].
 ///
 /// It owns or shares everything it reads, so it is `Send + 'static` and can be a
@@ -145,6 +148,8 @@ pub struct HostCore {
     deadline: Option<Instant>,
     /// Whether a host call met the deadline: `finish` answers `Timeout`.
     timed_out: bool,
+    /// When an attempt stops making host calls (`with_attempt`); `None`: a run in full.
+    attempt: Option<Instant>,
 
     // --- live views -----------------------------------------------------------------
     /// What the run read (`with_read_set`); `None`: not recorded.
@@ -227,6 +232,7 @@ impl HostCore {
             host_fuel: Cell::new(0),
             deadline: None,
             timed_out: false,
+            attempt: None,
             read_set: RefCell::new(None),
             cursor_reads: BTreeMap::new(),
         })
@@ -334,6 +340,15 @@ impl HostCore {
     #[must_use]
     pub fn with_deadline(mut self, deadline: Instant) -> Self {
         self.deadline = Some(deadline);
+        self
+    }
+
+    /// Makes the run an attempt: any trap ends it for its embedder to discard and run again in
+    /// full. It traps at its first host call from `until` on, and at any that may wait or
+    /// costs much more than its fuel, before that call does anything.
+    #[must_use]
+    pub fn with_attempt(mut self, until: Instant) -> Self {
+        self.attempt = Some(until);
         self
     }
 
@@ -483,6 +498,30 @@ impl HostCore {
         answer
     }
 
+    // --- an attempt --------------------------------------------------------------------
+
+    /// What the engine asks before every host call: refused once an attempt's time is up.
+    ///
+    /// # Errors
+    /// The run is an attempt and its time is up.
+    pub fn begin_call(&self) -> Result<(), HostDenied> {
+        match self.attempt {
+            Some(until) if Instant::now() >= until => Err(HostDenied::new(ATTEMPT_OVER)),
+            _ => Ok(()),
+        }
+    }
+
+    /// What a host call that may wait, or costs much more than its fuel, asks first.
+    ///
+    /// # Errors
+    /// The run is an attempt.
+    pub fn begin_heavy_call(&self) -> Result<(), HostDenied> {
+        match self.attempt {
+            Some(_) => Err(HostDenied::new(ATTEMPT_OVER)),
+            None => Ok(()),
+        }
+    }
+
     // --- the deadline ------------------------------------------------------------------
 
     /// `HostDenied` once the deadline has passed, and the run marked timed out.
@@ -498,6 +537,7 @@ impl HostCore {
     /// ([`Self::with_deadline`]): refused if the deadline passed before, denied if it
     /// passed while waiting.
     fn blocking<T>(&mut self, wait: impl FnOnce(&Self) -> T) -> Result<T, HostDenied> {
+        self.begin_heavy_call()?;
         self.within_deadline()?;
         let answer = wait(self);
         self.within_deadline()?;

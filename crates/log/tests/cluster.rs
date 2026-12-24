@@ -78,6 +78,12 @@ struct Net {
     slow_pieces: Mutex<Duration>,
     /// How many leader transfers were sent.
     transfers: std::sync::atomic::AtomicUsize,
+    /// The snapshots sent, as the first piece of each: the target and the file's id.
+    snapshots: Mutex<Vec<(NodeId, String)>>,
+    /// Nodes whose snapshots stop after the first piece until they are taken out.
+    paused: Mutex<BTreeSet<NodeId>>,
+    /// How long each piece of a snapshot takes, in milliseconds.
+    piece_ms: std::sync::atomic::AtomicU64,
 }
 
 struct Wire(Arc<Net>, NodeId);
@@ -97,7 +103,24 @@ impl Transport for Wire {
                 .transfers
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
+        let piece = match &request {
+            RpcRequest::Snapshot(piece) => Some((piece.id.clone(), piece.offset)),
+            _ => None,
+        };
         Box::pin(async move {
+            if piece.is_some() {
+                let ms = net.piece_ms.load(std::sync::atomic::Ordering::Relaxed);
+                tokio::time::sleep(Duration::from_millis(ms)).await;
+            }
+            match piece {
+                Some((id, 0)) => net.snapshots.lock().unwrap().push((target, id)),
+                Some(_) => {
+                    while net.paused.lock().unwrap().contains(&target) {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                }
+                None => {}
+            }
             let down = net.down.lock().unwrap().clone();
             if down.contains(&target) || down.contains(&me) {
                 return Err("down".into());
@@ -1433,7 +1456,8 @@ async fn a_backup_seeds_another_group_that_replicas_then_join() {
         .await
         .unwrap();
     wait_for("the seed to lead", || seed.status().is_leader).await;
-    let rows = seed.replace_state(1, &snapshot_id, &backup).unwrap();
+    let whole = |_key: &[u8], value| Ok(Some(value));
+    let rows = (seed.replace_state(1, &snapshot_id, &backup, whole)).unwrap();
     assert!(rows >= 30, "{rows} rows");
     assert_eq!(seed.read_local(|m, _| m.get("k0")).as_deref(), Some("0"));
     let marker = seed
@@ -1466,7 +1490,7 @@ async fn a_backup_seeds_another_group_that_replicas_then_join() {
     .await
     .unwrap();
     // A replace now would leave the others on the state before.
-    assert!(seed.replace_state(1, &snapshot_id, &backup).is_err());
+    assert!(seed.replace_state(1, &snapshot_id, &backup, whole).is_err());
     let after = seed
         .propose(
             |_m, _applied| Proposal::Append(b"after=1".to_vec()),
@@ -2482,4 +2506,372 @@ async fn a_voter_change_that_cannot_commit_ends_at_its_deadline() {
         again.is_err(),
         "a second change committed with its new voters down"
     );
+}
+
+/// Snapshot files are leased: one is sealed when a follower needs it, shared, and never deleted
+/// under a reader.
+mod snapshot_leases {
+    use std::path::{Path, PathBuf};
+
+    use calimero_log::testing::{build_waiting, hold_build, release_build, soon, BuildPoint};
+
+    use super::*;
+
+    type Adding = tokio::task::JoinHandle<Result<(), WriteError>>;
+
+    impl DiskCluster {
+        fn engine(&self, id: NodeId) -> Arc<Engine> {
+            Arc::clone(&self.net.engines.read().unwrap()[&id])
+        }
+
+        fn dir(&self, id: NodeId) -> PathBuf {
+            self.dirs[&id].path().to_owned()
+        }
+
+        /// Cut every node's log at its last entry, a snapshot kept.
+        async fn cut(&self, last: u64) {
+            for g in self.groups.values() {
+                assert!(g.wait_applied(last, Duration::from_secs(10)).await);
+                g.snapshot_through(last, Duration::from_secs(10))
+                    .await
+                    .unwrap();
+                g.purge_log_through(last, Duration::from_secs(10))
+                    .await
+                    .unwrap();
+            }
+        }
+
+        fn delete_snapshot_files(&self) {
+            for id in self.groups.keys() {
+                let (_, _, file) = self.engine(*id).snapshot_file(1).unwrap().unwrap();
+                std::fs::remove_file(&file).unwrap();
+            }
+        }
+
+        /// Start node `id` and have the leader add it, which ends once it caught up.
+        async fn join(&mut self, leader: NodeId, id: NodeId) -> Adding {
+            let _g = self.start_node(id, tempfile::tempdir().unwrap()).await;
+            self.add(leader, id)
+        }
+
+        fn add(&self, leader: NodeId, id: NodeId) -> Adding {
+            let group = Arc::clone(&self.groups[&leader]);
+            tokio::spawn(async move { group.add_learner(id, format!("node-{id}"), soon()).await })
+        }
+
+        /// Node `id` leads as before, on the core it started with.
+        fn assert_never_stopped(&self, id: NodeId, term: u64) {
+            let status = self.groups[&id].status();
+            assert_eq!(
+                (status.is_leader, status.term, status.restarts),
+                (true, term, 0)
+            );
+            assert!(status.stopped.is_none());
+        }
+
+        /// Three nodes that hold `k0`..`k4`, the log cut and no snapshot file anywhere, then two
+        /// more entries openraft knows no snapshot of.
+        async fn without_files() -> (Self, NodeId, u64) {
+            let c = Self::new(3).await;
+            let mut last = 0;
+            for i in 0..5 {
+                last = c.put(&format!("k{i}"), &format!("v{i}")).await;
+            }
+            c.cut(last).await;
+            c.delete_snapshot_files();
+            for i in 5..7 {
+                last = c.put(&format!("k{i}"), &format!("v{i}")).await;
+            }
+            for g in c.groups.values() {
+                assert!(g.wait_applied(last, Duration::from_secs(10)).await);
+            }
+            let leader = c.leader().await;
+            (c, leader, last)
+        }
+
+        fn assert_holds_all(&self, id: NodeId) {
+            for i in 0..7 {
+                let held = self.groups[&id].read_local(|m, _| m.get(&format!("k{i}")));
+                assert_eq!(held, Some(format!("v{i}")), "node {id}, k{i}");
+            }
+        }
+    }
+
+    async fn caught_up(adding: Adding) {
+        tokio::time::timeout(Duration::from_secs(20), adding)
+            .await
+            .expect("the node never caught up")
+            .unwrap()
+            .unwrap();
+    }
+
+    fn files(dir: &Path) -> Vec<String> {
+        std::fs::read_dir(dir.join("snapshots"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect()
+    }
+
+    /// The node at `dir` as a crash now would leave it, opened again: what it holds, and its
+    /// snapshot files.
+    async fn after_a_crash(dir: &Path, key: &str) -> (Option<String>, Vec<String>, Vec<String>) {
+        fn copy(from: &Path, to: &Path) {
+            std::fs::create_dir_all(to).unwrap();
+            for e in std::fs::read_dir(from).unwrap().map(Result::unwrap) {
+                let to = to.join(e.file_name());
+                if e.file_type().unwrap().is_dir() {
+                    copy(&e.path(), &to);
+                } else {
+                    let _bytes = std::fs::copy(e.path(), to).unwrap();
+                }
+            }
+        }
+        let image = tempfile::tempdir().unwrap();
+        copy(dir, image.path());
+        let left = files(image.path());
+        let nowhere = Arc::new(Wire(Arc::new(Net::default()), 9));
+        let engine = Engine::open(9, image.path(), &KEY, nowhere, config()).unwrap();
+        let machine = DiskKv {
+            state: None,
+            applies: Arc::default(),
+            skew: false,
+        };
+        let group = engine.start_group(1, machine).await.unwrap();
+        let held = group.read_local(|m, _| m.get(key));
+        let opened = files(image.path());
+        engine.shutdown().await;
+        (held, left, opened)
+    }
+
+    /// The leader has no file and its log no longer reaches the new node: it seals one and goes
+    /// on leading. The log can still be cut up to what that seal covered.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_follower_behind_the_cut_catches_up_from_a_leader_without_a_file() {
+        let (mut c, leader, last) = DiskCluster::without_files().await;
+        let term = c.groups[&leader].status().term;
+        caught_up(c.join(leader, 4).await).await;
+        c.assert_holds_all(4);
+        assert!(c.applies[&4].lock().unwrap().len() <= 3, "by snapshot");
+        c.assert_never_stopped(leader, term);
+
+        let g = &c.groups[&leader];
+        g.snapshot_through(last, Duration::from_secs(5))
+            .await
+            .unwrap();
+        g.purge_log_through(last, Duration::from_secs(5))
+            .await
+            .unwrap();
+        wait_for("one file", || files(&c.dir(leader)).len() == 1).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn two_followers_share_one_seal() {
+        let (mut c, leader, _) = DiskCluster::without_files().await;
+        let dir = c.dir(leader);
+        hold_build(&dir, 1, BuildPoint::Record);
+        let adding = [c.join(leader, 4).await, c.join(leader, 5).await];
+        wait_for("a seal", || build_waiting(&dir, 1)).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let sealed = files(&dir);
+        release_build(&dir, 1);
+        for a in adding {
+            caught_up(a).await;
+        }
+        assert_eq!(sealed.len(), 1, "{sealed:?}");
+        let sent = c.net.snapshots.lock().unwrap().clone();
+        let ids: BTreeSet<&String> = sent.iter().map(|(_, id)| id).collect();
+        let to: BTreeSet<NodeId> = sent.iter().map(|(to, _)| *to).collect();
+        assert_eq!((ids.len(), to), (1, BTreeSet::from([4, 5])));
+        c.assert_holds_all(4);
+        c.assert_holds_all(5);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_leader_lost_during_a_seal_leaves_the_follower_to_the_next() {
+        let (mut c, old, _) = DiskCluster::without_files().await;
+        let dir = c.dir(old);
+        hold_build(&dir, 1, BuildPoint::Record);
+        let adding = c.join(old, 4).await;
+        wait_for("a seal", || build_waiting(&dir, 1)).await;
+        let _cut = c.net.down.lock().unwrap().insert(old);
+        let new = || {
+            let leads = |id: &NodeId| *id != old && c.groups[id].status().is_leader;
+            c.groups.keys().copied().find(leads)
+        };
+        wait_for("another leader", || new().is_some()).await;
+        let holds = || c.groups[&4].read_local(|m, _| m.get("k6")).is_some();
+        wait_for("the new node to catch up", holds).await;
+        release_build(&dir, 1);
+        c.assert_holds_all(4);
+        let _back = c.net.down.lock().unwrap().remove(&old);
+        let _ended = tokio::time::timeout(Duration::from_secs(20), adding).await;
+        let last = c.put("after", "all").await;
+        for (id, g) in &c.groups {
+            assert!(g.wait_applied(last, Duration::from_secs(10)).await, "{id}");
+            assert_eq!(g.status().restarts, 0, "node {id}");
+        }
+        wait_for("one file", || files(&dir).len() == 1).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_follower_that_is_down_costs_no_seal() {
+        let (mut c, leader, _) = DiskCluster::without_files().await;
+        let term = c.groups[&leader].status().term;
+        let _down = c.net.down.lock().unwrap().insert(4);
+        let adding = c.join(leader, 4).await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(files(&c.dir(leader)), Vec::<String>::new());
+        c.assert_never_stopped(leader, term);
+        let _up = c.net.down.lock().unwrap().remove(&4);
+        caught_up(adding).await;
+        c.assert_holds_all(4);
+        c.assert_never_stopped(leader, term);
+    }
+
+    /// While a follower is sent a file, a backup and a restore point read it and a newer
+    /// snapshot replaces it: all three read it to its end, and it goes with the last of them.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_file_replaced_during_a_transfer_stays_until_its_last_reader_is_done() {
+        let mut c = DiskCluster::new(3).await;
+        let value = "v".repeat(256 * 1024);
+        let mut last = 0;
+        for i in 0..12 {
+            last = c.put(&format!("k{i}"), &format!("{i}{value}")).await;
+        }
+        c.cut(last).await;
+        let leader = c.leader().await;
+        let engine = c.engine(leader);
+        let _held = c.net.paused.lock().unwrap().insert(4);
+        let adding = c.join(leader, 4).await;
+        let sent = || c.net.snapshots.lock().unwrap().clone();
+        wait_for("the transfer", || !sent().is_empty()).await;
+        let (_, id, backup) = engine.snapshot_file(1).unwrap().unwrap();
+        let restore_point = backup.clone();
+        let old = backup.to_path_buf();
+        assert_eq!(sent(), [(4, id.clone())]);
+
+        let newer = c.put("k0", "newer").await;
+        c.groups[&leader]
+            .snapshot_through(newer, Duration::from_secs(10))
+            .await
+            .unwrap();
+        let (_, now, _) = engine.snapshot_file(1).unwrap().unwrap();
+        assert_ne!(now, id);
+        let mut rows = 0;
+        calimero_log::read_snapshot_file(&KEY, 1, &id, &backup, |_, _| {
+            rows += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(rows, 12);
+
+        // A crash here keeps the file the group serves, and not the one that was being sent.
+        let (held, left, opened) = after_a_crash(&c.dir(leader), "k0").await;
+        assert_eq!((held.as_deref(), left.len()), (Some("newer"), 2));
+        assert_eq!(opened.len(), 1);
+        assert!(opened[0].contains(&now), "{opened:?}");
+
+        drop(backup);
+        let _go = c.net.paused.lock().unwrap().remove(&4);
+        caught_up(adding).await;
+        assert_eq!(sent(), [(4, id)], "sent once, to its end");
+        assert!(old.exists(), "the restore point still reads it");
+        drop(restore_point);
+        wait_for("the file to go", || !old.exists()).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_crash_while_sealing_leaves_no_file_and_the_old_state() {
+        let (mut c, leader, _) = DiskCluster::without_files().await;
+        let dir = c.dir(leader);
+        hold_build(&dir, 1, BuildPoint::Record);
+        let adding = c.join(leader, 4).await;
+        wait_for("a seal", || build_waiting(&dir, 1)).await;
+        let (held, left, opened) = after_a_crash(&dir, "k6").await;
+        release_build(&dir, 1);
+        assert_eq!((held.as_deref(), left.len()), (Some("v6"), 1));
+        assert_eq!(opened, Vec::<String>::new());
+        caught_up(adding).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_crash_while_receiving_leaves_no_file_and_the_old_state() {
+        let mut c = DiskCluster::new(3).await;
+        let first = c.put("k0", "old").await;
+        let leader = c.leader().await;
+        let lagging = if leader == 3 { 2 } else { 3 };
+        let g = &c.groups[&lagging];
+        assert!(g.wait_applied(first, Duration::from_secs(10)).await);
+        let dir = c.stop(lagging).await;
+        let value = "v".repeat(256 * 1024);
+        let mut last = 0;
+        for i in 0..12 {
+            last = c.put(&format!("k{i}"), &format!("{i}{value}")).await;
+        }
+        c.cut(last).await;
+        let _held = c.net.paused.lock().unwrap().insert(lagging);
+        let g = c.start_node(lagging, dir).await;
+        let received = c.dir(lagging);
+        wait_for("the first piece", || !files(&received).is_empty()).await;
+        let (held, left, opened) = after_a_crash(&received, "k0").await;
+        assert_eq!((held.as_deref(), left.len()), (Some("old"), 1));
+        assert_eq!(opened, Vec::<String>::new());
+        let _go = c.net.paused.lock().unwrap().remove(&lagging);
+        assert!(g.wait_applied(last, Duration::from_secs(20)).await);
+    }
+
+    /// Entries, snapshots and log cuts go on while a new node is sent a file, which is replaced
+    /// several times over before it has arrived: the node still gets there.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_node_catches_up_while_entries_and_log_cuts_go_on() {
+        let mut c = DiskCluster::new(3).await;
+        let value = "v".repeat(256 * 1024);
+        for i in 0..12 {
+            let _index = c.put(&format!("k{i}"), &format!("{i}{value}")).await;
+        }
+        for i in 0..130 {
+            let _index = c.put("n", &format!("{i}")).await;
+        }
+        let leader = c.leader().await;
+        let purged = |c: &DiskCluster| {
+            let metrics = c.groups[&leader].raft().metrics();
+            let purged = metrics.borrow_watched().purged;
+            purged.map_or(0, |l| l.index)
+        };
+        wait_for("a log cut", || purged(&c) > 0).await;
+        let cut = purged(&c);
+        c.net
+            .piece_ms
+            .store(150, std::sync::atomic::Ordering::Relaxed);
+        let engine = c.engine(leader);
+        let _held = c.net.paused.lock().unwrap().insert(4);
+        let adding = c.join(leader, 4).await;
+        let first_piece = || !c.net.snapshots.lock().unwrap().is_empty();
+        wait_for("the transfer", first_piece).await;
+        let since = std::time::Instant::now();
+        let mut served = BTreeSet::new();
+        let mut i = 0;
+        while !adding.is_finished() || purged(&c) <= cut {
+            assert!(
+                since.elapsed() < Duration::from_secs(15),
+                "not there after {i} entries and {} files",
+                served.len()
+            );
+            let _index = c.put("n", &format!("during {i}")).await;
+            i += 1;
+            let _new = served.insert(engine.snapshot_file(1).unwrap().unwrap().1);
+            if served.len() > 3 {
+                let _go = c.net.paused.lock().unwrap().remove(&4);
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(served.len() > 3, "replaced several times over");
+        adding.await.unwrap().unwrap();
+        let last = c.put("n", "last").await;
+        assert!(
+            c.groups[&4]
+                .wait_applied(last, Duration::from_secs(10))
+                .await
+        );
+    }
 }

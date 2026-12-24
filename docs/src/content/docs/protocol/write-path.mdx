@@ -145,7 +145,8 @@ call with that key, the stored answer is replayed and nothing is appended.
   a replay reads them back from the ring. Each event is then stored once, not
   twice, which halves what a burst of keyless writes holds for those 10 minutes.
   The ring keeps the newest 10 000 events, so a retry that comes after 10 000
-  later events answers without the ones the ring dropped. Its other limit, 8 MiB,
+  later events answers without the ones the ring dropped, and one that comes after a restore
+  answers without any from before it. Its other limit, 8 MiB,
   never drops an event a record still inside its 10 minutes points at
   ([Events](/protocol/reads/#events)). A client key's record
   keeps its copy: it lives 24 hours, past what the ring holds.
@@ -309,11 +310,26 @@ app's calls then follow the leader as above. Test:
 
 ### Runs leave the async workers
 
-Code: `node::off_workers`.
+Code: `node::off_workers`, `Node::run_logged`, `Engines::may_attempt`, `HostCore::with_attempt`.
 
 A logged WASM run (call, timer tick, init, a compute run's result method) happens inside the group's
 proposal lock, so it cannot move to `spawn_blocking`; it goes through `block_in_place`, which hands
 the worker's other tasks (Raft heartbeats, the system group, HTTP) to another worker meanwhile.
+
+That hand-off can cost more than a short run when processors are scarce, so a run is first attempted on the worker under a small cap: 10 million fuel (0.7 to 1.5 ms of plain guest code, measured on five server processors), no host call that does work begun after 1 ms (every call that costs fuel is checked), and a 20 ms clock on guest code that spends little fuel.
+The attempt also ends at any host call that waits, reaches outside the run, or costs much more than its fuel: outbound requests, synchronous xcalls, opening, making or joining a file, stream reads and writes (printing included), waiting on a pollable or a stream, creating a UDP socket, more than 64 KiB of random bytes at once, and storing a value over 64 KiB that holds file references, or any value over the 1 MiB a run may write.
+It ends before the call does anything, so running again never repeats an outside effect.
+
+An attempt that finishes, or that the app ends with its own error, is the run.
+One that traps for any reason is discarded, with its diff, events and log lines, and the run is made again in full off the workers, so a caller never sees the cap.
+The discarded attempt is not added to the app's usage; `calimero_wasm_run_phase_seconds` does count it.
+
+A method whose attempt was cut goes straight off the workers for its next run; each further cut in a row doubles that number, up to 1,024, and then one run is attempted again.
+An attempt that finished but held its worker for 4 ms or more is kept and counts as a cut too, so a method that is slow without being stopped also leaves the workers.
+An attempt that finishes sooner clears the count.
+Each node keeps it in memory, by app and method for the bundle the app runs, and drops it when the app leaves the node or the bundle is no longer prepared.
+
+A light host call that began in time is not interrupted, nor is the node reading the finished run's result, so an attempt can hold its worker past 1 ms by the length of either (a 4 MiB range batch, for example).
 
 ### Logged runs hold no read lock
 

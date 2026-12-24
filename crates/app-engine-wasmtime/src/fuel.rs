@@ -14,11 +14,15 @@
 //! Spec: [What host work costs](https://calimero-network.github.io/core/protocol/limits/#what-host-work-costs).
 
 use calimero_app_host::{FUEL_HOST_CALL, FUEL_PER_BYTE};
-use wasmtime::component::{Linker, LinkerInstance, Resource, ResourceTable};
+use wasmtime::component::{Linker, LinkerInstance, Resource, ResourceTable, ResourceType};
 use wasmtime::{StoreContextMut, Trap};
-use wasmtime_wasi::p2::bindings::sync::io::streams;
-use wasmtime_wasi::p2::{DynInputStream, DynOutputStream, StreamResult};
+use wasmtime_wasi::p2::bindings::sockets::network::IpAddressFamily;
+use wasmtime_wasi::p2::bindings::sync::io::{poll, streams};
+use wasmtime_wasi::p2::bindings::sync::sockets::udp_create_socket;
+use wasmtime_wasi::p2::{DynInputStream, DynOutputStream, DynPollable, StreamResult};
+use wasmtime_wasi::sockets::WasiSocketsView as _;
 
+use crate::errors::denied;
 use crate::store::StoreData;
 use crate::World;
 
@@ -33,6 +37,12 @@ pub(crate) fn pay(store: &mut Ctx<'_>, fuel: u64) -> wasmtime::Result<()> {
         return Err(wasmtime::Error::new(Trap::OutOfFuel));
     }
     store.set_fuel(left - fuel)
+}
+
+/// Starts a host call: refused once an attempt's time is up, then the base fuel.
+pub(crate) fn begin(store: &mut Ctx<'_>) -> wasmtime::Result<()> {
+    store.data().host.begin_call().map_err(denied)?;
+    pay(store, FUEL_HOST_CALL)
 }
 
 /// Pays what the host core says the run's calls owe.
@@ -53,7 +63,7 @@ macro_rules! charged {
         $inst.func_wrap(
             $name,
             |mut store: ::wasmtime::StoreContextMut<'_, $crate::store::StoreData>, ($($a,)*): ($($t,)*)| -> ::wasmtime::Result<()> {
-                $crate::fuel::pay(&mut store, ::calimero_app_host::FUEL_HOST_CALL)?;
+                $crate::fuel::begin(&mut store)?;
                 let out = {
                     let $d = store.data_mut();
                     $body
@@ -67,7 +77,7 @@ macro_rules! charged {
         $inst.func_wrap(
             $name,
             |mut store: ::wasmtime::StoreContextMut<'_, $crate::store::StoreData>, ($($a,)*): ($($t,)*)| {
-                $crate::fuel::pay(&mut store, ::calimero_app_host::FUEL_HOST_CALL)?;
+                $crate::fuel::begin(&mut store)?;
                 let out = {
                     let $d = store.data_mut();
                     $body
@@ -98,7 +108,8 @@ pub(crate) fn charge_calls(linker: &mut Linker<StoreData>, world: World) -> wasm
         World::Compute => crate::compute::charge_calls(linker)?,
     }
     crate::bindings::charge_files(linker)?;
-    charge_wasi(linker)
+    charge_wasi(linker)?;
+    keep_attempts_from_waiting(linker)
 }
 
 /// WASI: randomness through the host core, and stream writes and reads per byte (stdout and
@@ -190,6 +201,90 @@ fn charge_wasi(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
     Ok(())
 }
 
+/// The other WASI calls wasmtime-wasi waits on the runtime for, which panics on an async worker:
+/// each ends an attempt first, and dropping a stream no longer waits.
+fn keep_attempts_from_waiting(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
+    {
+        let mut i = linker.instance("wasi:io/poll@0.2.12")?;
+        i.func_wrap(
+            "poll",
+            |mut s: Ctx<'_>, (pollables,): (Vec<Resource<DynPollable>>,)| {
+                Ok((poll::Host::poll(waiting(&mut s)?, pollables)?,))
+            },
+        )?;
+        i.func_wrap(
+            "[method]pollable.ready",
+            |mut s: Ctx<'_>, (this,): (Resource<DynPollable>,)| {
+                Ok((poll::HostPollable::ready(waiting(&mut s)?, this)?,))
+            },
+        )?;
+        i.func_wrap(
+            "[method]pollable.block",
+            |mut s: Ctx<'_>, (this,): (Resource<DynPollable>,)| {
+                poll::HostPollable::block(waiting(&mut s)?, this)
+            },
+        )?;
+    }
+    {
+        let mut i = linker.instance("wasi:sockets/udp-create-socket@0.2.12")?;
+        i.func_wrap(
+            "create-udp-socket",
+            |mut s: Ctx<'_>, (family,): (IpAddressFamily,)| {
+                waiting(&mut s)?;
+                let made =
+                    udp_create_socket::Host::create_udp_socket(&mut s.data_mut().sockets(), family);
+                Ok((match made {
+                    Ok(socket) => Ok(socket),
+                    Err(e) => Err(e.downcast()?),
+                },))
+            },
+        )?;
+    }
+    let mut i = linker.instance("wasi:io/streams@0.2.12")?;
+    i.func_wrap(
+        "[method]output-stream.blocking-flush",
+        |mut s: Ctx<'_>, (this,): (Resource<DynOutputStream>,)| {
+            let table = waiting(&mut s)?;
+            let result = streams::HostOutputStream::blocking_flush(table, this);
+            Ok((stream(table, result)?,))
+        },
+    )?;
+    i.func_wrap(
+        "[method]input-stream.blocking-skip",
+        |mut s: Ctx<'_>, (this, len): (Resource<DynInputStream>, u64)| {
+            let table = waiting(&mut s)?;
+            let result = streams::HostInputStream::blocking_skip(table, this, len);
+            Ok((stream(table, result)?,))
+        },
+    )?;
+    // No stream a run holds has work to cancel, which is all wasmtime-wasi's drop waits for.
+    i.resource(
+        "output-stream",
+        ResourceType::host::<DynOutputStream>(),
+        |mut s, rep| {
+            let stream = Resource::<DynOutputStream>::new_own(rep);
+            let _dropped = s.data_mut().table.delete(stream)?;
+            Ok(())
+        },
+    )?;
+    i.resource(
+        "input-stream",
+        ResourceType::host::<DynInputStream>(),
+        |mut s, rep| {
+            let stream = Resource::<DynInputStream>::new_own(rep);
+            let _dropped = s.data_mut().table.delete(stream)?;
+            Ok(())
+        },
+    )
+}
+
+/// The resource table for a call that waits on the runtime, which ends an attempt.
+fn waiting<'a>(store: &'a mut Ctx<'_>) -> wasmtime::Result<&'a mut ResourceTable> {
+    let data = store.data_mut();
+    data.host.begin_heavy_call().map_err(denied)?;
+    Ok(&mut data.table)
+}
+
 /// The store a linked host function is handed.
 type Ctx<'a> = StoreContextMut<'a, StoreData>;
 
@@ -202,6 +297,8 @@ fn write<T>(
     bytes_fuel: u64,
     call: impl FnOnce(&mut ResourceTable) -> StreamResult<T>,
 ) -> StreamAnswer<T> {
+    // Its blocking forms wait on the runtime, which an async worker refuses with a panic.
+    store.data().host.begin_heavy_call().map_err(denied)?;
     pay(store, FUEL_HOST_CALL.saturating_add(bytes_fuel))?;
     let table = &mut store.data_mut().table;
     let result = call(table);
@@ -213,6 +310,7 @@ fn read(
     store: &mut Ctx<'_>,
     call: impl FnOnce(&mut ResourceTable) -> StreamResult<Vec<u8>>,
 ) -> StreamAnswer<Vec<u8>> {
+    store.data().host.begin_heavy_call().map_err(denied)?;
     pay(store, FUEL_HOST_CALL)?;
     let result = call(&mut store.data_mut().table);
     pay(
