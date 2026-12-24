@@ -1348,9 +1348,12 @@ async fn a_learner_that_caught_up_votes_while_a_removal_waits_for_another() {
     let (first, gone) = (leader % 3 + 1, (leader + 1) % 3 + 1);
     remove(&c, leader, first).await.unwrap();
     c.stop(first as usize - 1).await;
-    let _behind = c
+    // A group that chose the node behind as a voter would wait for it for good.
+    testing::never_place(&c.name, &[4]);
+    let behind = c
         .join_with(|cfg| testing::silence_raft(&cfg.public_url, SYSTEM_GROUP, true))
         .await;
+    assert_eq!(behind, 3, "node 4");
     drain(&c, leader, gone).await;
     let _ = strike(&c, leader, gone).await;
     let caught_up = c.join().await as u64 + 1;
