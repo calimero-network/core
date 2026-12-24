@@ -483,7 +483,10 @@ async fn main() -> eyre::Result<()> {
         return proxy::run(args, home, url, trust.policy(), cli.api_key.clone()).await;
     }
     let mut env = Env::connect(home, url, trust, cli.api_key.clone(), cli.ops_token.clone())?;
-    env.operator_key_file.clone_from(&cli.operator_key_file);
+    env.operator_key_file = cli
+        .operator_key_file
+        .clone()
+        .or_else(|| local::operator_key_file_for(&env.home, &env.url));
 
     if let Cmd::Ops(cmd) = cli.cmd {
         return print(&ops::run(cmd, &env).await?);

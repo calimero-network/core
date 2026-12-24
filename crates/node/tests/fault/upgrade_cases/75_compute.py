@@ -452,3 +452,6 @@ not_covered(AREA, "Pipelines of the in-node pipeline engine: their definitions, 
             "1.0.0-rc.46 removed the engine under a declared hard cutover: no release from it makes or reads them, "
             "and no roll from an earlier release runs across the cutover; what a key's pipeline scope still means "
             "is `pipeline-scoped-keys`")
+not_covered(AREA, "Compute you can test: `TestApp`'s compute runs (`take_compute_starts`, `deliver_compute`) and "
+            "`merod local --job-nodes` / `meroctl local up --job-nodes`",
+            "harness and local-cluster tooling: no stored data")
