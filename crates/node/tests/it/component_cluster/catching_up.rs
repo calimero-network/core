@@ -512,7 +512,7 @@ async fn a_backup_waits_for_no_replica_that_was_replaced() {
 }
 
 /// A change noticed as an install begins is not lost to a watched view: it runs once the install
-/// ends.
+/// ends. A watch added meanwhile is refused for now.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_watched_view_runs_after_the_install() {
     let w = World::start().await;
@@ -538,6 +538,13 @@ async fn a_watched_view_runs_after_the_install() {
     assert!(g.wait_applied(applied, EVENTUALLY).await);
     {
         let _installing = g.hold_state();
+        let other = through.add_watch(&w.app, &s.id, "get", json!({ "key": "o" }), None);
+        let e = other.await.expect_err("a watch of a state none can read");
+        assert_eq!(e.code(), Some("UNAVAILABLE"), "{e}");
+        assert!(
+            e.to_string().contains("no copy of the app to read now"),
+            "{e}"
+        );
         tokio::time::sleep(ROUNDS * 2).await;
     }
     assert_eq!(next().await, json!("second"));
