@@ -1112,8 +1112,8 @@ async fn internal_app_index(
     Ok(Json(json!({ "index": index })))
 }
 
-/// Whether this node's clock source is the CPU's own counter (`tsc`), whose rate its host
-/// cannot change: what a peer's `auto` read lease needs of every node (`Node::clocks_trusted`).
+/// Whether this node's clock source is `tsc`, whose rate its host cannot change: a peer's `auto`
+/// read lease needs it of every node that can vote in an app group (`Node::clocks_trusted`).
 async fn internal_clock(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,

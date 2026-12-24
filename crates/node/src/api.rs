@@ -2900,6 +2900,27 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
         "System group learners.",
         system.learners.len() as u64,
     );
+    let (allowed, on, blockers) = node.read_lease_state();
+    gauge(
+        "calimero_read_lease_allowed",
+        "0 when the operator switched the app groups' read lease off (--app-read-lease off), 1 otherwise.",
+        u64::from(allowed),
+    );
+    gauge(
+        "calimero_read_lease_on",
+        "1 while this node lets the app groups it leads serve strong reads from a lease, without a round to the followers.",
+        u64::from(on),
+    );
+    let _r = writeln!(
+        out,
+        "# HELP calimero_read_lease_blocked Always 1: a node that can vote in an app group and keeps this node's automatic read lease off, by why (other_clock_source: it answered with a clock source other than tsc; no_answer: it did not answer).\n# TYPE calimero_read_lease_blocked gauge"
+    );
+    for (peer, reason) in &blockers {
+        let _r = writeln!(
+            out,
+            "calimero_read_lease_blocked{{peer=\"{peer}\",reason=\"{reason}\"}} 1"
+        );
+    }
     let _r = writeln!(
         out,
         "# HELP calimero_build_conflicts_total Entries this node appended that applied as conflicts and ran again.\n# TYPE calimero_build_conflicts_total counter\ncalimero_build_conflicts_total {}",
