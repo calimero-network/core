@@ -64,6 +64,33 @@ pub struct SnapshotChunk {
 }
 
 impl RpcRequest {
+    /// Whether this append carries a membership that leaves its sender out.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn removes_sender(&self) -> bool {
+        let (Self::Append(r), Some(sender)) = (self, self.sender()) else {
+            return false;
+        };
+        r.entries.iter().any(|e| match &e.payload {
+            openraft::EntryPayload::Membership(m) => m.get_node(&sender).is_none(),
+            _ => false,
+        })
+    }
+
+    /// Whether this append carries a membership with one set of voters, as the last entry of a
+    /// voter change does.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn settles_voters(&self) -> bool {
+        let Self::Append(r) = self else {
+            return false;
+        };
+        r.entries.iter().any(|e| match &e.payload {
+            openraft::EntryPayload::Membership(m) => m.get_joint_config().len() == 1,
+            _ => false,
+        })
+    }
+
     /// The node the request says it comes from: the leader of an append or a
     /// snapshot, the candidate of a vote. openraft takes it on trust; a node
     /// that knows who is calling checks it against that (and against the
