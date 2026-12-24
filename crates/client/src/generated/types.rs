@@ -2372,6 +2372,8 @@ pub enum ConsentResultKind {
     RenameOrg,
     /// `deleteOrg`.
     DeleteOrg,
+    /// `addApps`.
+    AddApps,
     /// `setCapabilities`.
     SetCapabilities,
     /// `setAllApps`.
@@ -2415,6 +2417,7 @@ impl ConsentResultKind {
             Self::RevokeInvite => "revokeInvite",
             Self::RenameOrg => "renameOrg",
             Self::DeleteOrg => "deleteOrg",
+            Self::AddApps => "addApps",
             Self::SetCapabilities => "setCapabilities",
             Self::SetAllApps => "setAllApps",
             Self::SetEgress => "setEgress",
@@ -2454,6 +2457,7 @@ impl<'de> Deserialize<'de> for ConsentResultKind {
             "revokeInvite" => Self::RevokeInvite,
             "renameOrg" => Self::RenameOrg,
             "deleteOrg" => Self::DeleteOrg,
+            "addApps" => Self::AddApps,
             "setCapabilities" => Self::SetCapabilities,
             "setAllApps" => Self::SetAllApps,
             "setEgress" => Self::SetEgress,
@@ -2511,6 +2515,16 @@ impl<'de> Deserialize<'de> for ConsentResultStatus {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ConsentResultOutcomeTeamsItem {
+    pub package: String,
+    #[serde(rename = "teamId")]
+    pub team_id: String,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ConsentResultOutcome {
     #[serde(rename = "orgId")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2537,6 +2551,10 @@ pub struct ConsentResultOutcome {
     pub link: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub teams: Option<Vec<ConsentResultOutcomeTeamsItem>>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -8265,6 +8283,12 @@ pub struct ConsentPageCreateRequestDeleteOrgSubject {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ConsentPageCreateRequestAddAppsSubject {
+    pub org: String,
+    pub packages: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ConsentPageCreateRequestSetCapabilitiesSubject {
     pub org: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -8514,6 +8538,12 @@ pub enum ConsentPageCreateRequest {
         #[serde(rename = "returnTo")]
         return_to: String,
         subject: ConsentPageCreateRequestDeleteOrgSubject,
+    },
+    #[serde(rename = "addApps")]
+    AddApps {
+        #[serde(rename = "returnTo")]
+        return_to: String,
+        subject: ConsentPageCreateRequestAddAppsSubject,
     },
     #[serde(rename = "setCapabilities")]
     SetCapabilities {

@@ -707,14 +707,14 @@ async fn an_apps_frontend_adds_other_apps_on_the_page() {
     let mut s = Server::start().await;
     let (alice_app, back) = (&s.alice_app, s.back.clone());
     let (mail, tasks) = ("com.test.mail", "com.test.tasks");
-    let publisher = ed25519_dalek::SigningKey::from_bytes(&[13; 32]);
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[12; 32]);
     for (package, name) in [(mail, "Mail"), (tasks, "Tasks")] {
         let d = Declares {
             name: Some(name),
             ..Declares::default()
         };
         let (mpk, _) = release_of(package, "1.0.0", &kv_wasm(), &publisher, &d);
-        let _r = s.alice.packages().upload(mpk, None).await.unwrap();
+        let _r = s.alice.packages().upload(mpk, Some(&s.org)).await.unwrap();
     }
     let add = |org: &str, packages: &[&str]| json!({ "org": org, "packages": packages });
 
