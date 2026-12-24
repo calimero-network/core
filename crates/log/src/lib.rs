@@ -1605,6 +1605,13 @@ impl<M: Machine> Group<M> {
         }
     }
 
+    /// The voters, as the sets that each need a majority: two while a voter change is under way.
+    #[must_use]
+    pub fn voter_sets(&self) -> Vec<BTreeSet<NodeId>> {
+        let m = self.raft().metrics().borrow_watched().clone();
+        m.membership_config.membership().get_joint_config().clone()
+    }
+
     /// Add `id` as a learner and wait until it has caught up (its log within openraft's
     /// `replication_lag_threshold` of this leader's), until `deadline` ([`Deadline`]). Past it,
     /// [`WriteError::TimedOut`]: the learner may be added, and the leader replicates to it

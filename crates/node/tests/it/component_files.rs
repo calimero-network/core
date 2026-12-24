@@ -677,6 +677,28 @@ async fn a_call_fails_retryably_when_a_majority_cannot_take_the_files() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_replica_that_takes_no_file_in_time_fails_no_call_and_is_waited_for_once() {
+    // The silent replica's connections outlast the whole push.
+    let configure = |cfg: &mut calimero_node::Config| {
+        more_time(cfg);
+        calimero_node::testing::shared_http_timeout(&cfg.data_dir, Duration::from_secs(30));
+    };
+    let f = start_with(Cluster::start_with(3, configure).await).await;
+    let silent = (0..3).find(|i| *i != f.leader()).unwrap();
+    f.node(silent).set_peer_blobs(PeerBlobs::Delay(60_000));
+    let pushes = f.node(f.leader()).file_pushes();
+    let before = f.node(silent).blob_puts_seen();
+    let (id, _sha, _index) = f.put(40 * MIB, 5).await;
+    assert_eq!(f.segments_of(&id).len(), 3);
+    assert_eq!(f.node(f.leader()).file_pushes(), pushes + 1);
+    let sent = f.node(silent).blob_puts_seen() - before;
+    assert!(
+        sent <= 2,
+        "it was late with the first two, then sent {sent}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_forwarded_call_that_cannot_store_its_files_is_attempted_once() {
     let f = start().await;
     let leader = f.leader();

@@ -36,34 +36,50 @@ fn addr(id: NodeId) -> Option<String> {
     (id != 9).then(|| format!("http://node{id}/"))
 }
 
+fn targets(me: NodeId, voter_sets: &[&[NodeId]], learners: &[NodeId]) -> Targets {
+    let sets = voter_sets.iter().map(|s| s.iter().copied().collect());
+    Targets::of(me, sets.collect(), learners, addr)
+}
+
+fn majority(t: &Targets, taken: &[NodeId]) -> bool {
+    t.is_majority(&taken.iter().copied().collect())
+}
+
 #[test]
 fn a_majority_is_counted_over_the_voters_and_not_the_nodes_the_directory_lists() {
     // One voter (this node) and two learners: this node alone is the majority.
-    let t = Targets::of(1, &[1], &[2, 3], addr);
-    assert!(t.voters.is_empty() && t.learners.len() == 2);
-    assert!(t.is_majority(0));
-    // Three voters: this node and one more.
-    let t = Targets::of(1, &[1, 2, 3], &[], addr);
-    assert!(!t.is_majority(0));
-    assert!(t.is_majority(1));
+    let t = targets(1, &[&[1]], &[2, 3]);
+    assert_eq!(t.nodes.len(), 2);
+    assert!(majority(&t, &[]));
+    // Three voters: this node and one more, and a learner is none of them.
+    let t = targets(1, &[&[1, 2, 3]], &[4]);
+    assert!(!majority(&t, &[]) && !majority(&t, &[4]));
+    assert!(majority(&t, &[2]));
 }
 
 #[test]
 fn a_voter_with_no_address_still_counts_in_the_denominator() {
-    let t = Targets::of(1, &[1, 2, 9], &[], addr);
-    assert_eq!(t.voters, vec!["http://node2/".to_owned()]);
-    assert!(t.is_majority(1));
-    let t = Targets::of(1, &[1, 8, 9, 7], &[], addr);
-    assert!(!t.is_majority(1), "2 of 4 is not a majority");
-    assert!(t.is_majority(2));
+    let t = targets(1, &[&[1, 2, 9]], &[]);
+    assert_eq!(t.nodes, vec![(2, "http://node2/".to_owned())]);
+    assert!(majority(&t, &[2]));
+    let t = targets(1, &[&[1, 7, 8, 9]], &[]);
+    assert!(!majority(&t, &[7]), "2 of 4 is not a majority");
+    assert!(majority(&t, &[7, 8]));
 }
 
 #[test]
 fn this_node_counts_only_if_it_is_a_voter() {
-    let t = Targets::of(4, &[1, 2, 3], &[4], addr);
-    assert!(!t.self_voter);
-    assert!(!t.is_majority(1));
-    assert!(t.is_majority(2));
+    let t = targets(4, &[&[1, 2, 3]], &[4]);
+    assert!(!majority(&t, &[1]));
+    assert!(majority(&t, &[1, 2]));
+}
+
+#[test]
+fn during_a_voter_change_a_majority_of_the_old_and_of_the_new_voters_is_needed() {
+    let t = targets(1, &[&[1, 2, 3], &[4, 5, 6]], &[]);
+    assert!(!majority(&t, &[2, 3, 4]), "4 of 6, but 1 of the new 3");
+    assert!(!majority(&t, &[4, 5, 6]), "4 of 6, but 1 of the old 3");
+    assert!(majority(&t, &[2, 4, 5]));
 }
 
 #[test]
@@ -314,4 +330,114 @@ fn a_log_file_is_no_file_of_the_apps_and_neither_is_a_held_one() {
     assert!(files.info(&id).is_none(), "a log is no file of the app's");
     let (held, id) = files_with(true, 0);
     assert!(held.info(&id).is_none(), "a held file is not either");
+}
+
+/// What a replica does with the next segment.
+#[derive(Clone, Copy)]
+enum Replica {
+    Takes(Duration),
+    Refuses,
+    Silent,
+}
+
+/// Sends one segment to nodes 2 and 3, which do `then`, `left` before the deadline.
+async fn send(t: &Targets, left: Duration, then: [Replica; 2]) -> bool {
+    let deadline = Instant::now() + left;
+    let sent = t.send(deadline, |a| async move {
+        match then[if Some(a) == addr(2) { 0 } else { 1 }] {
+            Replica::Takes(after) => {
+                tokio::time::sleep(after).await;
+                true
+            }
+            Replica::Refuses => false,
+            Replica::Silent => std::future::pending().await,
+        }
+    });
+    tokio::time::timeout_at(deadline, sent)
+        .await
+        .unwrap_or(false)
+}
+
+const AT_ONCE: Replica = Replica::Takes(Duration::ZERO);
+
+#[tokio::test]
+async fn a_replica_late_once_is_asked_again_when_the_majority_needs_it() {
+    for other in [Replica::Refuses, Replica::Silent] {
+        let t = targets(1, &[&[1, 2, 3]], &[]);
+        assert!(send(&t, PUSH_WAIT, [AT_ONCE, Replica::Silent]).await);
+        assert_eq!(*t.late(), BTreeSet::from([3]));
+        assert!(send(&t, PUSH_WAIT, [other, AT_ONCE]).await);
+        assert!(!t.late().contains(&3), "it took one in time");
+    }
+}
+
+#[tokio::test]
+async fn replicas_each_late_with_another_segment_still_take_the_next() {
+    let t = targets(1, &[&[1, 2, 3]], &[]);
+    let (a, b) = tokio::join!(
+        send(&t, PUSH_WAIT, [AT_ONCE, Replica::Silent]),
+        send(&t, PUSH_WAIT, [Replica::Silent, AT_ONCE]),
+    );
+    assert!(a && b);
+    assert_eq!(*t.late(), BTreeSet::from([2, 3]));
+    assert!(send(&t, PUSH_WAIT, [AT_ONCE, AT_ONCE]).await);
+}
+
+#[tokio::test]
+async fn a_push_with_its_majority_does_not_wait_past_its_deadline_for_the_rest() {
+    let t = targets(1, &[&[1, 2, 3]], &[]);
+    let slow = Replica::Takes(Duration::from_millis(500));
+    assert!(send(&t, Duration::from_millis(1_000), [slow, Replica::Silent]).await);
+    assert_eq!(
+        *t.answers(),
+        [(2, answers(1, 0, 0)), (3, answers(0, 0, 1))].into()
+    );
+}
+
+/// A replica that takes every segment, only later than the majority, costs a push of many no more
+/// than one late replica does.
+#[tokio::test]
+async fn a_slow_replica_costs_a_push_of_many_segments_one_wait() {
+    let t = targets(1, &[&[1, 2, 3]], &[]);
+    let slow = || Replica::Takes(Duration::from_millis(90));
+    let started = Instant::now();
+    for _ in 0..50 {
+        let (a, b) = tokio::join!(
+            send(&t, PUSH_WAIT, [AT_ONCE, slow()]),
+            send(&t, PUSH_WAIT, [AT_ONCE, slow()]),
+        );
+        assert!(a && b);
+    }
+    assert!(started.elapsed() < LATE_WAIT * 2, "{:?}", started.elapsed());
+    assert!(t.answers()[&3].taken > 0, "{:?}", t.answers());
+}
+
+#[test]
+fn a_voter_a_push_cannot_reach_is_named() {
+    let t = Targets::of(1, vec![[1, 2, 3].into()], &[4], |id| {
+        (id == 2).then(String::new)
+    });
+    assert_eq!(t.left_out(), [3].into());
+}
+
+const fn answers(taken: usize, refused: usize, unanswered: usize) -> Answers {
+    Answers {
+        taken,
+        refused,
+        unanswered,
+    }
+}
+
+#[tokio::test]
+async fn no_majority_is_refused_though_a_late_replica_was_asked_again() {
+    let t = targets(1, &[&[1, 2, 3]], &[]);
+    t.late().extend([2, 3]);
+    assert!(!send(&t, PUSH_WAIT, [Replica::Refuses, Replica::Refuses]).await);
+    let refused = answers(0, 1, 0);
+    assert_eq!(*t.answers(), [(2, refused), (3, refused)].into());
+}
+
+#[test]
+fn no_voters_are_no_majority() {
+    assert!(!majority(&targets(1, &[], &[]), &[2]));
 }
