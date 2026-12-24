@@ -424,8 +424,8 @@ seeded by the receiving node), bundles, releases and the key, refused where any 
 `GET /ops/recovery-files` lists headers and signatures, never keys.
 App files: each segment an app's files list is written beside its files, sealed per app
 (`seg-<app>.<hash>`, `write_recovery_segment`, `seal_segment`: `FileSealer` under
-`backup::tag(file_key, "calimero.recovery.segment.v1|<hash>")`; unlisted ones go after
-`SEGMENT_KEEP`), and before a restore opened with the old cluster's file key (`AppMeta::file_key`,
+`backup::tag(file_key, "calimero.recovery.segment.v1|<hash>")`; one the node lacks is tried
+again on every pass; unlisted ones go after `SEGMENT_KEEP`), and before a restore opened with the old cluster's file key (`AppMeta::file_key`,
 `open_segment`), checked by hash and stored as it is (`Node::load_recovery_segments`,
 `409 RECOVERY_SEGMENTS_MISSING`).
 Every recovery file used is attested under the peer policy (`Node::check_recovery_attestation`, `400

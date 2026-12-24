@@ -371,6 +371,8 @@ pub struct AppMachine {
     pub changes_tx: broadcast::Sender<Arc<Changed>>,
     /// The stored keys the entry being applied wrote, for its [`Changed`].
     pub changed_keys: Vec<Vec<u8>>,
+    /// Where the segments an entry lists first are named to this node; none on a fork.
+    pub(crate) newly_listed: Option<Arc<crate::node::NewlyListed>>,
     /// A component's last applied ticks with their outcome, for tests (feature
     /// `testing`: the Rooms cluster runner checks a tick step's `expect`). Not
     /// part of the state, and not in a production build.
@@ -390,6 +392,7 @@ impl AppMachine {
             events_tx: watch::Sender::new(0),
             changes_tx,
             changed_keys: Vec::new(),
+            newly_listed: None,
             #[cfg(feature = "testing")]
             ticks: crate::component::Ticks::new(),
             idem_limits: crate::idempotency::Limits::default(),
@@ -783,6 +786,7 @@ impl Machine for AppMachine {
         // read or write fails it.
         self.state.component.tables.flush(tx);
         let keys = std::mem::take(&mut self.changed_keys);
+        let listed = std::mem::take(&mut self.state.component.blobs.newly_listed);
         // Every entry that applies moves the index (and maybe the clock) a view reads, so
         // each one is sent, once, with the keys it wrote; a new bundle changes every view.
         if self.changes_tx.receiver_count() > 0 && !tx.failed() {
@@ -795,6 +799,9 @@ impl Machine for AppMachine {
         if tx.failed() {
             // The group stops on this entry (`StateTx::fail`): it never applied.
             return out;
+        }
+        if let Some(node) = self.newly_listed.as_ref().filter(|_| !listed.is_empty()) {
+            node.add(&self.app_id, listed);
         }
         self.state.last_index = index;
         match crate::stored::row(&self.state.head()) {
@@ -857,6 +864,7 @@ impl Machine for AppMachine {
             events_tx: watch::Sender::new(0),
             changes_tx,
             changed_keys: Vec::new(),
+            newly_listed: None,
             #[cfg(feature = "testing")]
             ticks: crate::component::Ticks::new(),
             idem_limits: self.idem_limits,

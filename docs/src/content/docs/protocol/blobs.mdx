@@ -89,7 +89,11 @@ The joined file reads like any other: whole, by byte range across a part boundar
 
 The bytes live on the app's replicas, not on every node.
 Before the leader proposes the entry, the new files are stored on it and pushed to the app's other replicas.
-The call proceeds only once a majority of the app's voters hold every new file; otherwise it fails with a retryable `503`, nothing is logged, and its idempotency key is not spent.
+The call proceeds only once a majority of the app's voters hold every new file, of the old and of the new voters each while a replica move changes them; otherwise it fails with a retryable `503`, nothing is logged, and its idempotency key is not spent.
+The other replicas have about a second more (`LATE_WAIT`), once for the files of a call and once for each segment of a compute output.
+One that takes longer is asked again in that push only when the others give no majority, and fetches what it lacks once it applied the entry.
+A replica that does not answer and whose release this node has not learnt yet still fails the push: its release is asked for first.
+The files a call to another app carries are counted against the replicas that app's record names, which during a replica move are the old and the new ones together.
 A node holds at most 256 MiB of new files' bytes across all runs until their entries are proposed; a call that cannot get its share fails with a retryable `503`, is not logged, and does not spend its idempotency key.
 A file is stored as its segments, each under its own hash; a replica that misses a segment fetches it from the other replicas when a run opens the file.
 If no replica can serve it, a call, tick or `init` is aborted with a retryable `503` and not logged, while a view is told the bytes are not available.
@@ -462,7 +466,9 @@ A node that stops hosting an app deleted everywhere drops its segments that are 
 
 #### Who repairs segments
 
-A segment is copied to a majority of an app's replicas when it is written, and again only when a read misses it or the app's replicas move.
+A segment is copied to a majority of an app's replicas when it is written.
+A replica that applies an entry whose files list a segment it lacks fetches it at once (`Node::fetch_listed`), up to 5 times, half a second apart, and gives each replica it asks 5 s; one that takes longer is asked again only at the last try.
+A segment no replica gave it then, or one a snapshot listed, is left to the repair pass, a read that misses it or a replica move.
 `Node::repair_segments` (`node/segments.rs`) runs after each sweep, so every `SWEEP_EVERY` (10 min), and closes the rest of that gap.
 For each app this node hosts a replica of, it compares the segments the app's files list (`BlobTable::listed_segments`) with the segments stored here.
 It fetches up to `REPAIR_PER_PASS` (16) missing ones, one at a time, from the other replicas of that app through `segment_from`, which keeps a segment only if it is the hash asked for.
