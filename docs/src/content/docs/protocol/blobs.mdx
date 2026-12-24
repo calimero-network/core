@@ -520,6 +520,7 @@ Blocking on the runtime from a run needs a multi-thread runtime, else the run is
 #### Replica moves
 
 `hand_over_bytes` hands the files over segment by segment with the bundle, and again after the voters change for files made during the move.
+In the first, a put the joining node does not take is sent again for 10 s (`HAND_OVER_AGAIN_WITHIN`), then the move answers `503`; a `4xx` refusal ends it at once.
 The second hand-over is retried for 10 s and never abandons the move.
 
 ### Body sessions

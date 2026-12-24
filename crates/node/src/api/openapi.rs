@@ -625,7 +625,7 @@ const COMMON_CODES: &[(u16, &str, &str)] = &[
     (
         429,
         "RATE_LIMITED",
-        "a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`)",
+        "a node's limit on open streams, ceremonies, sign-ups or stream starts (all but a ceremony with `Retry-After` and its `details`)",
     ),
     (503, "UNAVAILABLE", "the cluster cannot answer now"),
 ];
@@ -666,8 +666,8 @@ one that is not base64url or not UTF-8, or one over 512 characters is `400 BAD_C
 `503` or a lost answer (`x-calimero-retry-requires` names the body field that makes it so, \
 an idempotency key). The sealed channel's own `503` (an `Error` with `error: \"busy\"`, \
 outside the envelope: too many sealed requests or sessions at once) carries `Retry-After: 1` on any sealed route, and so does \
-`GET /attestation`'s `503 BUSY` (too many quotes at once); the node's `503 UNAVAILABLE` \
-answers carry none. While the node is under load a handshake's `503` also carries \
+`GET /attestation`'s `503 BUSY` (too many quotes at once); a `503 UNAVAILABLE` of the node \
+may carry it, without `details`. While the node is under load a handshake's `503` also carries \
 `x-calimero-handshake-cookie`: send the same handshake again once with that header before \
 waiting out the `Retry-After`. \
 `x-calimero-step-up` (with `x-calimero-user-verification`, and `x-calimero-step-up-when` \
@@ -2140,8 +2140,8 @@ fn components() -> Vec<Component> {
         .of::<crate::types::NodeRecord>(),
         component(
             "Quotas",
-            "The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state. `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares, `maxExportStreamsPerNode`, `maxRefExportStreamsPerNode` (the single-file exports, at most `maxExportStreamsPerNode`) and `maxEgressStartsPerMinute` cap the byte bodies, view streams, export streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap is not its default).",
-            "{ maxAppsPerAccount: uint, maxBundleBytesPerAccount: uint, maxApiKeysPerAccount: uint, maxOrgsPerAccount: uint, maxAccounts: uint, maxFileBytesPerOrg: uint, maxConcurrentRunsPerOrg: uint, computeFuelPerOrg: uint, maxFuelPerDeveloperPerDay: u64, maxTeamsPerOrg: uint, maxMetadataBytesPerOrg: uint, maxMetadataBytesPerAccount: uint, maxBodiesPerAccount: uint, maxViewStreamsPerNode: uint, maxViewStreamsPerAccount: uint, maxViewStreamsPerApp: uint, maxAnonymousViewStreamsPerApp: uint, maxAnonymousViewStreamsPerNode: uint, maxEgressStartsPerMinute: uint, maxExportStreamsPerNode: uint, maxRefExportStreamsPerNode: uint }",
+            "The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state. `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares, `maxExportStreamsPerNode`, `maxRefExportStreamsPerNode` (the single-file exports, at most `maxExportStreamsPerNode`) and `maxEgressStartsPerMinute` cap the byte bodies, view streams, export streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap is not its default). `maxClientConnectionsPerNode` (1 to 12288) and `maxReservedConnectionsPerNode` (1024 to 8192, for the cluster's nodes and the operator) are the connections a node takes, each at most a quarter of the files the node may open; a change applies to the next connection, and a lower one closes only connections that have not asked for anything yet (in the reserve: whose caller has not proven to be a node or the operator), with the same `409`.",
+            "{ maxAppsPerAccount: uint, maxBundleBytesPerAccount: uint, maxApiKeysPerAccount: uint, maxOrgsPerAccount: uint, maxAccounts: uint, maxFileBytesPerOrg: uint, maxConcurrentRunsPerOrg: uint, computeFuelPerOrg: uint, maxFuelPerDeveloperPerDay: u64, maxTeamsPerOrg: uint, maxMetadataBytesPerOrg: uint, maxMetadataBytesPerAccount: uint, maxBodiesPerAccount: uint, maxViewStreamsPerNode: uint, maxViewStreamsPerAccount: uint, maxViewStreamsPerApp: uint, maxAnonymousViewStreamsPerApp: uint, maxAnonymousViewStreamsPerNode: uint, maxEgressStartsPerMinute: uint, maxExportStreamsPerNode: uint, maxRefExportStreamsPerNode: uint, maxClientConnectionsPerNode: uint, maxReservedConnectionsPerNode: uint }",
         )
         .of::<ApiQuotas>(),
         component(
@@ -2153,7 +2153,7 @@ fn components() -> Vec<Component> {
         component(
             "QuotaSettings",
             "`GET /ops/quotas`: the cluster's limits and, under `orgs`, each payer's overrides by payer id.",
-            "{ maxAppsPerAccount: uint, maxBundleBytesPerAccount: uint, maxApiKeysPerAccount: uint, maxOrgsPerAccount: uint, maxAccounts: uint, maxFileBytesPerOrg: uint, maxConcurrentRunsPerOrg: uint, computeFuelPerOrg: uint, maxFuelPerDeveloperPerDay: u64, maxTeamsPerOrg: uint, maxMetadataBytesPerOrg: uint, maxMetadataBytesPerAccount: uint, maxBodiesPerAccount: uint, maxViewStreamsPerNode: uint, maxViewStreamsPerAccount: uint, maxViewStreamsPerApp: uint, maxAnonymousViewStreamsPerApp: uint, maxAnonymousViewStreamsPerNode: uint, maxEgressStartsPerMinute: uint, maxExportStreamsPerNode: uint, maxRefExportStreamsPerNode: uint, orgs: { [string]: #OrgQuotas } }",
+            "{ maxAppsPerAccount: uint, maxBundleBytesPerAccount: uint, maxApiKeysPerAccount: uint, maxOrgsPerAccount: uint, maxAccounts: uint, maxFileBytesPerOrg: uint, maxConcurrentRunsPerOrg: uint, computeFuelPerOrg: uint, maxFuelPerDeveloperPerDay: u64, maxTeamsPerOrg: uint, maxMetadataBytesPerOrg: uint, maxMetadataBytesPerAccount: uint, maxBodiesPerAccount: uint, maxViewStreamsPerNode: uint, maxViewStreamsPerAccount: uint, maxViewStreamsPerApp: uint, maxAnonymousViewStreamsPerApp: uint, maxAnonymousViewStreamsPerNode: uint, maxEgressStartsPerMinute: uint, maxExportStreamsPerNode: uint, maxRefExportStreamsPerNode: uint, maxClientConnectionsPerNode: uint, maxReservedConnectionsPerNode: uint, orgs: { [string]: #OrgQuotas } }",
         )
         .of::<QuotaSettings>(),
         component(
@@ -2477,8 +2477,8 @@ fn components() -> Vec<Component> {
         ),
         component(
             "QuotaChanges",
-            "The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.",
-            "{ org?: string, operatorProof?: #OperatorProof, orgs?: any, maxAppsPerAccount?: uint, maxBundleBytesPerAccount?: uint, maxApiKeysPerAccount?: uint, maxOrgsPerAccount?: uint, maxAccounts?: uint, maxFileBytesPerOrg?: uint, maxConcurrentRunsPerOrg?: uint, computeFuelPerOrg?: uint, maxFuelPerDeveloperPerDay?: u64, maxTeamsPerOrg?: uint, maxMetadataBytesPerOrg?: uint, maxMetadataBytesPerAccount?: uint, maxBodiesPerAccount?: uint, maxViewStreamsPerNode?: uint, maxViewStreamsPerAccount?: uint, maxViewStreamsPerApp?: uint, maxAnonymousViewStreamsPerApp?: uint, maxAnonymousViewStreamsPerNode?: uint, maxEgressStartsPerMinute?: uint, maxExportStreamsPerNode?: uint, maxRefExportStreamsPerNode?: uint, maxConcurrentRuns?: uint | null, computeFuel?: u64 | null, maxFileBytes?: uint | null, maxOrgs?: uint | null }",
+            "The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte or connection cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.",
+            "{ org?: string, operatorProof?: #OperatorProof, orgs?: any, maxAppsPerAccount?: uint, maxBundleBytesPerAccount?: uint, maxApiKeysPerAccount?: uint, maxOrgsPerAccount?: uint, maxAccounts?: uint, maxFileBytesPerOrg?: uint, maxConcurrentRunsPerOrg?: uint, computeFuelPerOrg?: uint, maxFuelPerDeveloperPerDay?: u64, maxTeamsPerOrg?: uint, maxMetadataBytesPerOrg?: uint, maxMetadataBytesPerAccount?: uint, maxBodiesPerAccount?: uint, maxViewStreamsPerNode?: uint, maxViewStreamsPerAccount?: uint, maxViewStreamsPerApp?: uint, maxAnonymousViewStreamsPerApp?: uint, maxAnonymousViewStreamsPerNode?: uint, maxEgressStartsPerMinute?: uint, maxExportStreamsPerNode?: uint, maxRefExportStreamsPerNode?: uint, maxClientConnectionsPerNode?: uint, maxReservedConnectionsPerNode?: uint, maxConcurrentRuns?: uint | null, computeFuel?: u64 | null, maxFileBytes?: uint | null, maxOrgs?: uint | null }",
         )
         .closed_body(),
     ]
@@ -2526,7 +2526,7 @@ struct StallAnswer {
     after: String,
 }
 
-/// The cluster's limits as the API answers them: the export caps always shown.
+/// The cluster's limits as the API answers them: the export and connection caps always shown.
 #[derive(Serialize, serde::Deserialize)]
 #[serde(transparent)]
 struct ApiQuotas(

@@ -267,6 +267,15 @@ pub fn view_stream_limits(data_dir: &std::path::Path, idle: Duration, deadline: 
     VIEW_STREAM_LIMITS.set(data_dir, (idle, deadline));
 }
 
+/// The connections of nodes that take fewer than their files allow.
+pub(crate) static CONNECTION_SHARES: PerNode<crate::connections::Shares> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` take as many connections as `shares` says.
+/// Set it in `Cluster::start_with`'s `configure`.
+pub fn connection_shares(data_dir: &std::path::Path, shares: crate::connections::Shares) {
+    CONNECTION_SHARES.set(data_dir, shares);
+}
+
 /// The MiB of excess segment loads an app's streams may cost per minute.
 pub(crate) static VIEW_STREAM_LOAD_BUDGET: PerNode<u64> = PerNode::new();
 
@@ -473,6 +482,19 @@ fn toggle(list: &Mutex<Vec<std::path::PathBuf>>, data_dir: &std::path::Path, on:
 
 fn is_on(list: &Mutex<Vec<std::path::PathBuf>>, data_dir: &std::path::Path) -> bool {
     list.lock().is_ok_and(|l| l.iter().any(|d| d == data_dir))
+}
+
+/// Data directories whose node answers from an empty copy of an app as an earlier release does.
+static EARLIER_EMPTY_COPIES: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
+
+/// Make the node whose data directory is `data_dir` answer what a peer passes on to its empty
+/// copy of an app as an earlier release does: as an app of the removed engine.
+pub fn earlier_empty_copies(data_dir: &std::path::Path, on: bool) {
+    toggle(&EARLIER_EMPTY_COPIES, data_dir, on);
+}
+
+pub(crate) fn empty_copies_answer_as_earlier(data_dir: &std::path::Path) -> bool {
+    is_on(&EARLIER_EMPTY_COPIES, data_dir)
 }
 
 /// Data directories whose node keeps the app groups it is no longer meant to hold.

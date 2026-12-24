@@ -48,7 +48,14 @@ async fn sign_ins_move_a_passkeys_last_sign_in_and_refreshes_do_not() {
     let me = laptop.auth().me().await.map(wire).unwrap();
     let cred = me["passkeyId"].as_str().unwrap().to_owned();
     let added = passkey(&me, &cred)["addedAt"].as_u64().expect("addedAt");
-    assert_eq!(passkey(&me, &cred)["lastSignInAt"], json!(added), "{me}");
+    // The sign-up writes `addedAt` and `lastSignInAt` at two moments, which a second can part.
+    let signed_up = passkey(&me, &cred)["lastSignInAt"]
+        .as_u64()
+        .expect("lastSignInAt");
+    assert!(
+        (added..=calimero_node::types::now_secs()).contains(&signed_up),
+        "{me}"
+    );
 
     // A second sign-in, through another node, a second later.
     tokio::time::sleep(Duration::from_millis(1100)).await;
@@ -56,7 +63,7 @@ async fn sign_ins_move_a_passkeys_last_sign_in_and_refreshes_do_not() {
     let _s = phone.sign_in(&mut pk).await.unwrap();
     let me = phone.auth().me().await.map(wire).unwrap();
     let first = passkey(&me, &cred)["lastSignInAt"].as_u64().unwrap();
-    assert!(first > added, "{me}");
+    assert!(first > signed_up, "{me}");
     assert_eq!(passkey(&me, &cred)["addedAt"], json!(added));
 
     // A third: the last one wins, on every node.
@@ -79,7 +86,13 @@ async fn sign_ins_move_a_passkeys_last_sign_in_and_refreshes_do_not() {
             .unwrap(),
     )["openedAt"]
         .clone();
-    assert_eq!(opened, json!(added), "a sign-up opens its session");
+    // Opened by the same sign-up, in its session group: at or after the passkey was added.
+    assert!(
+        opened
+            .as_u64()
+            .is_some_and(|o| (added..=calimero_node::types::now_secs()).contains(&o)),
+        "a sign-up opens its session: {opened}"
+    );
     tokio::time::sleep(Duration::from_millis(1100)).await;
     let _s = laptop.refresh().await.unwrap();
     for i in 0..3 {

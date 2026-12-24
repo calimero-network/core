@@ -5,11 +5,7 @@
     reason = "the handlers moved here from `api.rs` read its items"
 )]
 use super::*;
-
-/// How long a replica move retries the second hand-over of files, and how long it pauses.
-const HAND_OVER_AGAIN_WITHIN: Duration = Duration::from_secs(10);
-
-const HAND_OVER_AGAIN_PAUSE: Duration = Duration::from_millis(500);
+use crate::node::{HAND_OVER_AGAIN_PAUSE, HAND_OVER_AGAIN_WITHIN};
 
 /// Prometheus metrics, behind the operator token: counts,
 /// this node's groups and its streams. Never names, state or credentials.
@@ -93,7 +89,7 @@ async fn ops_status(
         })
         .into_iter()
         .filter_map(|(app, _g)| {
-            node.hosted(&app).map(|g| HostedGroup {
+            node.hosted_even_empty(&app).map(|g| HostedGroup {
                 status: g.status(),
                 app,
             })
@@ -665,7 +661,7 @@ async fn ops_set_replicas(
     // Only the leader changes membership; others redirect before writing
     // anything. A node holding no replica names a current replica, which
     // redirects again if it does not lead.
-    let to = match node.hosted(&app_id).map(|g| g.status()) {
+    let to = match node.hosted_even_empty(&app_id).map(|g| g.status()) {
         Some(st) if st.is_leader => None,
         Some(st) => Some(st.leader),
         None => Some(app.replicas.first().copied()),
@@ -769,7 +765,13 @@ async fn move_replicas(
         .cloned()
         .collect();
     let handed = node
-        .hand_over_bytes(&app, &g, &joining, &std::collections::HashSet::new())
+        .hand_over_bytes(
+            &app,
+            &g,
+            &joining,
+            &std::collections::HashSet::new(),
+            HAND_OVER_AGAIN_WITHIN,
+        )
         .await?;
     // Bounded: a joining node that is down, or still catching up past `JOIN_WAIT`,
     // answers `503` and leaves it a learner, so a retry finds it further along; the voter
@@ -791,7 +793,7 @@ async fn move_replicas(
     // Files made while the move ran may have reached a majority that left the joining nodes
     // out: hand those over before the old nodes go, but never abandon the move for it.
     let again = crate::node::retry_within(HAND_OVER_AGAIN_WITHIN, HAND_OVER_AGAIN_PAUSE, || {
-        node.hand_over_bytes(&app, &g, &joining, &handed)
+        node.hand_over_bytes(&app, &g, &joining, &handed, Duration::ZERO)
     })
     .await;
     if let Err(e) = again {
@@ -1051,6 +1053,7 @@ async fn ops_quotas_set(
         .map_err(|e| ApiError::bad_request("BAD_REQUEST", &e.to_string()))?;
     quotas
         .check_byte_caps()
+        .and_then(|()| quotas.check_connection_caps())
         .map_err(|why| ApiError::bad_request("BAD_REQUEST", &why))?;
     // A fuel cap is written only once every node runs a release that knows it: an
     // older node drops the field, and its snapshots would bring the cap back to 0.
@@ -1061,6 +1064,10 @@ async fn ops_quotas_set(
     // An earlier release drops the byte caps, and would enforce today's.
     if !quotas.byte_caps_are_default() {
         node.require_current_release("byte caps").await?;
+    }
+    // An earlier release drops these too, and could not check the operator's signature over them.
+    if !quotas.connection_caps_are_default() {
+        node.require_current_release("connection caps").await?;
     }
     // Signed over the whole merged limits (`cluster / __set_quotas /
     // { quotas }`, 428 first), so a change made in between is not signed

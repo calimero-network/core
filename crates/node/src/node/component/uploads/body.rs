@@ -38,6 +38,8 @@ pub struct BodyHold {
     app: AppRecord,
     account: String,
     upload: String,
+    /// The peer that holds the session.
+    at: Option<String>,
 }
 
 impl Drop for BodyHold {
@@ -47,12 +49,12 @@ impl Drop for BodyHold {
             self.app.clone(),
             self.account.clone(),
         );
-        let upload = std::mem::take(&mut self.upload);
+        let (upload, mut at) = (std::mem::take(&mut self.upload), self.at.take());
         // Outside a runtime the session lapses on its own.
         if let Ok(rt) = tokio::runtime::Handle::try_current() {
             drop(rt.spawn(async move {
                 let _ended = node
-                    .upload_op(&app, &account, UploadOp::Abort { upload })
+                    .upload_op(&app, &account, UploadOp::Abort { upload }, &mut at)
                     .await;
             }));
         }
@@ -138,13 +140,15 @@ impl Node {
             size: bytes.len() as u64,
             content_type,
         };
-        let begun = self.upload_op(app, account, begin).await?;
+        let mut at = None;
+        let begun = self.upload_op(app, account, begin, &mut at).await?;
         let upload = begun["uploadId"].as_str().unwrap_or_default().to_owned();
-        let hold = BodyHold {
+        let mut hold = BodyHold {
             node: this.ok_or_else(|| ApiError::unavailable("the node is stopping"))?,
             app: app.clone(),
             account: account.to_owned(),
             upload: upload.clone(),
+            at,
         };
         let part = UploadOp::Part {
             upload: upload.clone(),
@@ -152,9 +156,9 @@ impl Node {
             bytes,
         };
         let sealed = async {
-            let _next = self.upload_op(app, account, part).await?;
-            self.upload_op(app, account, UploadOp::Complete { upload })
-                .await
+            let _next = self.upload_op(app, account, part, &mut hold.at).await?;
+            let complete = UploadOp::Complete { upload };
+            self.upload_op(app, account, complete, &mut hold.at).await
         }
         .await
         .map_err(|e| {

@@ -110,7 +110,7 @@ pub(super) fn local_stream(
     resume: Option<&str>,
     last: Option<u64>,
 ) -> Result<Option<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
-    let Some(g) = node.hosted(app_id) else {
+    let Some(g) = node.hosted_even_empty(app_id) else {
         return Ok(None);
     };
     let kept = resume
@@ -131,7 +131,7 @@ pub(super) fn local_stream(
                         ),
                         _ => "this node holds as many watch streams as it can".to_owned(),
                     };
-                    ApiError::new(429, "RATE_LIMITED", &what)
+                    ApiError::at_cap("RATE_LIMITED", &what)
                 })?;
             let changes = g.read_local(|m, _| m.changes_tx.subscribe());
             let system = node.system.read_local(|m, _| m.effects.subscribe());
@@ -997,10 +997,7 @@ pub(super) async fn watch_events(
     if let Some(last) = last {
         path.push_str(&format!("&last={last}"));
     }
-    let resp = node
-        .peer_stream(&addr, &path)
-        .await
-        .map_err(|e| ApiError::unavailable(&e.to_string()))?;
+    let resp = super::calls::relayed_events(node, &addr, &path).await?;
     let body = axum::body::Body::from_stream(resp.bytes_stream().map(move |b| {
         let _held = &slot;
         b

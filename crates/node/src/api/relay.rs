@@ -693,7 +693,7 @@ async fn send(
             }
         }
     }
-    Err(ApiError::unavailable(&format!(
+    Err(ApiError::unavailable_now(&format!(
         "no node that holds the organization answered: {}",
         last.unwrap_or_else(|| "none is known".into())
     )))

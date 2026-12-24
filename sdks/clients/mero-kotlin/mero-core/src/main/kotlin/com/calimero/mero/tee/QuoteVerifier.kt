@@ -435,6 +435,46 @@ private fun measurements(
         normalized
     }
 
+/** One `(mrtd, rtmr0)` firmware pair, as published. */
+data class FirmwarePair(
+    val mrtd: String,
+    val rtmr0: String,
+)
+
+/** Pairs one published list may carry; mirrors core's `MAX_FIRMWARE_PAIRS`. */
+private const val MAX_FIRMWARE_PAIRS = 32
+
+/** A present pair list, read strictly: null, a non-list or a pair with other than `mrtd` and `rtmr0` is refused. */
+internal fun firmwarePairsFromJson(element: JsonElement): List<FirmwarePair> {
+    val list = element as? JsonArray ?: refuse("The release's allowed_firmware is not a list")
+    return list.map { item ->
+        val o = item as? JsonObject
+        if (o == null || o.keys != setOf("mrtd", "rtmr0")) refuse("The release's allowed_firmware holds a pair that is not exactly mrtd and rtmr0")
+        FirmwarePair(
+            o.string("mrtd") ?: refuse("The release's allowed_firmware holds a non-string mrtd"),
+            o.string("rtmr0") ?: refuse("The release's allowed_firmware holds a non-string rtmr0"),
+        )
+    }
+}
+
+/**
+ * A present pair list, normalised. Empty, over the limit or malformed is refused, never a
+ * fallback to the legacy fields.
+ */
+internal fun firmwarePairs(
+    list: List<FirmwarePair>,
+    name: String,
+): List<FirmwarePair> {
+    if (list.isEmpty() || list.size > MAX_FIRMWARE_PAIRS) refuse("$name allowed_firmware must hold 1 to $MAX_FIRMWARE_PAIRS pairs")
+
+    fun value(raw: String): String {
+        val lowered = raw.lowercase()
+        if (!MEASUREMENT_HEX.matches(lowered)) refuse("$name allowed_firmware holds ${jsonString(raw)}, which is not 96 hex characters")
+        return lowered
+    }
+    return list.map { FirmwarePair(value(it.mrtd), value(it.rtmr0)) }
+}
+
 /** One profile of a release's image, as `published-mrtds.json` lists it. */
 data class PublishedProfile(
     val mrtd: String,
@@ -444,6 +484,8 @@ data class PublishedProfile(
     val rtmr3: String,
     /** The TCB statuses the release accepts for it, in any case; `uptodate` and `outofdate` when absent. */
     val allowedTcbStatuses: List<String>? = null,
+    /** `(mrtd, rtmr0)` pairs, replacing [mrtd] and [rtmr0]; null is absent. A file may omit those two: they then hold the first pair's. */
+    val allowedFirmware: List<FirmwarePair>? = null,
 )
 
 /**
@@ -462,13 +504,25 @@ data class PublishedMrtds(
             val profiles = LinkedHashMap<String, PublishedProfile>()
             (o["profiles"] as? JsonObject)?.forEach { (name, value) ->
                 val p = value as? JsonObject ?: return@forEach
-                val registers = listOf("mrtd", "rtmr0", "rtmr1", "rtmr2", "rtmr3").map { p.string(it) }
+                val firmware = if ("allowed_firmware" in p) firmwarePairsFromJson(p.getValue("allowed_firmware")) else null
+
+                // Pairs replace mrtd and rtmr0, so a file may omit them; a bad list is refused, not skipped.
+                fun replaced(
+                    key: String,
+                    fromPair: (FirmwarePair) -> String,
+                ): String? {
+                    val absent = p[key].let { it == null || it is JsonNull }
+                    return p.string(key) ?: firmware?.takeIf { absent }?.let { fromPair(firmwarePairs(it, "The release's").first()) }
+                }
+                val registers =
+                    listOf(replaced("mrtd") { it.mrtd }, replaced("rtmr0") { it.rtmr0 }) +
+                        listOf("rtmr1", "rtmr2", "rtmr3").map { p.string(it) }
                 if (registers.any { it == null }) return@forEach
                 val statuses =
                     (p["allowed_tcb_statuses"] as? JsonArray)?.map {
                         (it as? JsonPrimitive)?.takeIf { s -> s.isString }?.content ?: refuse("The release's allowed_tcb_statuses holds a non-string")
                     }
-                profiles[name] = PublishedProfile(registers[0]!!, registers[1]!!, registers[2]!!, registers[3]!!, registers[4]!!, statuses)
+                profiles[name] = PublishedProfile(registers[0]!!, registers[1]!!, registers[2]!!, registers[3]!!, registers[4]!!, statuses, firmware)
             }
             return PublishedMrtds(o.string("role"), o.string("tag"), profiles)
         }
@@ -538,7 +592,7 @@ fun trustedMeasurementsFromReleases(
     if (releases.isEmpty()) refuse("No release given, so no image would be trusted")
     var statuses: List<String>? = null
     val allowed =
-        releases.mapIndexed { index, release ->
+        releases.flatMapIndexed { index, release ->
             val name = release.tag ?: "releases[$index]"
             if (release.role != null && release.role != "node") {
                 refuse("$name lists the measurements of a ${release.role}, not of a node image")
@@ -556,7 +610,9 @@ fun trustedMeasurementsFromReleases(
             requireTcbList(listed, name)
             val accepted = listed.map { tcbStatus(it, name) }
             statuses = statuses?.filter { it in accepted } ?: accepted
-            TrustedMeasurements(image.mrtd, image.rtmr0, image.rtmr1, image.rtmr2, image.rtmr3)
+            image.allowedFirmware?.let { pairs ->
+                firmwarePairs(pairs, name).map { TrustedMeasurements(it.mrtd, it.rtmr0, image.rtmr1, image.rtmr2, image.rtmr3) }
+            } ?: listOf(TrustedMeasurements(image.mrtd, image.rtmr0, image.rtmr1, image.rtmr2, image.rtmr3))
         }
     val common = statuses
     if (common.isNullOrEmpty()) refuse("The releases given accept no TCB status in common")

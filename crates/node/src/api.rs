@@ -2526,7 +2526,7 @@ fn local_events(
     principal: Option<Principal>,
     peer_judged: bool,
 ) -> Option<impl Stream<Item = Result<Event, Infallible>>> {
-    let g = node.hosted(app_id)?;
+    let g = node.hosted_even_empty(app_id)?;
     let (backlog, rx) = g.read_local(|m, _| {
         let rx = m.events_tx.subscribe();
         (m.events_from(from), rx)
@@ -2846,7 +2846,7 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
     let hosted: Vec<(String, calimero_log::Status)> = node
         .sys(|s| s.apps.records.keys().cloned().collect::<Vec<_>>())
         .into_iter()
-        .filter_map(|a| node.hosted(&a).map(|g| (a, g.status())))
+        .filter_map(|a| node.hosted_even_empty(&a).map(|g| (a, g.status())))
         .collect();
     let mut out = String::new();
     let mut gauge = |name: &str, help: &str, value: u64| {
@@ -3008,7 +3008,7 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
         &node.system,
     )];
     for app in node.sys(|s| s.apps.records.keys().cloned().collect::<Vec<_>>()) {
-        if let Some(g) = node.hosted(&app) {
+        if let Some(g) = node.hosted_even_empty(&app) {
             samples.push(crate::metrics::raft_sample(
                 g.status().group.to_string(),
                 &g,
@@ -3653,12 +3653,22 @@ async fn admit(
         || path.starts_with("/ops")
         || path == "/health"
         || path == "/attestation";
+    if let Some(refusal) = crate::connections::turned_away(&req) {
+        return refusal;
+    }
+    if let Some(reserved) = req.extensions().get::<crate::connections::Reserved>() {
+        if internal::peer_only(&node, req.headers()).is_ok()
+            || operator(&node, req.headers()).is_ok()
+        {
+            reserved.proven();
+        }
+    }
     let Some(limit) = node.inflight.as_ref().filter(|_| !exempt) else {
         return next.run(req).await;
     };
     let Ok(_permit) = Arc::clone(limit).try_acquire_owned() else {
         crate::metrics::request_shed();
-        return ApiError::unavailable(
+        return ApiError::unavailable_now(
             "this node is serving as many requests as it takes; retry shortly",
         )
         .into_response();

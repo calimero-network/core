@@ -533,6 +533,19 @@ async fn an_identified_session_names_its_caller() {
         assert_eq!(v["peer"], hex::encode(me.public_key()));
     }
 
+    let unproven = || transport.metrics().unproven.load(Ordering::Relaxed);
+    assert_eq!(unproven(), 0);
+    let of_another_cluster = Client::identified_as(
+        url.clone(),
+        http.clone(),
+        Arc::new(Known(transport.public_key())),
+        me.static_key(),
+        PeerProofKey::new([8; 32]),
+    );
+    let req = http.get(url.join("caller").unwrap()).build().unwrap();
+    let _served = of_another_cluster.execute(req).await.unwrap();
+    assert_eq!(unproven(), 1);
+
     let anonymous = Client::with_key(url.clone(), http.clone(), transport.public_key());
     let req = http.get(url.join("caller").unwrap()).build().unwrap();
     let v: serde_json::Value = anonymous.execute(req).await.unwrap().json().await.unwrap();
