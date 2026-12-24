@@ -91,6 +91,15 @@ impl RpcRequest {
         })
     }
 
+    /// What Raft answers an append whose vote is less than `own`, this node's: `own`.
+    #[must_use]
+    pub fn outdated_append(&self, own: Vote) -> Option<RpcResponse> {
+        let Self::Append(r) = self else {
+            return None;
+        };
+        (r.vote < own).then_some(RpcResponse::Append(Err(StreamAppendError::HigherVote(own))))
+    }
+
     /// The node the request says it comes from: the leader of an append or a
     /// snapshot, the candidate of a vote. openraft takes it on trust; a node
     /// that knows who is calling checks it against that (and against the
@@ -695,7 +704,35 @@ impl RaftNetworkV2<TypeConfig> for Connection {
 mod tests {
     use std::time::Duration;
 
-    use super::{HeartbeatPacing, Queues};
+    use super::{
+        AppendEntriesRequest, HeartbeatPacing, Queues, RpcRequest, RpcResponse, StreamAppendError,
+        Vote,
+    };
+
+    /// Votes are ordered by term, then node id, then whether a majority granted them.
+    #[test]
+    fn an_append_is_outdated_by_a_greater_vote() {
+        let append = |vote| {
+            RpcRequest::Append(AppendEntriesRequest {
+                vote,
+                prev_log_id: None,
+                entries: Vec::new(),
+                leader_commit: None,
+            })
+        };
+        let leads = Vote::new_committed(2, 2);
+        for own in [Vote::new(3, 1), Vote::new(2, 3)] {
+            let answer = append(leads).outdated_append(own);
+            let Some(RpcResponse::Append(Err(StreamAppendError::HigherVote(newer)))) = answer
+            else {
+                panic!("{own}: {answer:?}");
+            };
+            assert_eq!(newer, own);
+        }
+        for own in [Vote::new(1, 3), Vote::new(2, 1), Vote::new(2, 2), leads] {
+            assert!(append(leads).outdated_append(own).is_none(), "{own}");
+        }
+    }
 
     #[test]
     fn a_confirm_between_bursts_does_not_wait() {

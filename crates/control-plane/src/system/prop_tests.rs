@@ -359,6 +359,7 @@ impl Log {
             }
             Op::RemoveNode { id, proof } => SystemCmd::RemoveNode {
                 id,
+                fleet_version: None,
                 proof: Self::signed(proof, "__remove_node", &json!({ "id": id })),
             },
             Op::CreateApiKey { actor, key, proof } => {

@@ -1236,7 +1236,10 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
 /// refuses ([`Node::leased`]): a key, session, passkey or origin made through another node
 /// a moment ago is never refused for the lease.
 async fn credential(node: &Node, headers: &HeaderMap) -> Result<Option<Principal>, ApiError> {
-    node.leased(|| credential_once(node, headers)).await
+    let judged = node.leased(|| credential_once(node, headers)).await;
+    // Judging it asks the system leader, which may say that this node was removed.
+    node.refuse_once_removed()?;
+    judged
 }
 
 /// [`credential`], judged once on the rounds the current lease allows.
@@ -1244,6 +1247,7 @@ async fn credential_once(node: &Node, headers: &HeaderMap) -> Result<Option<Prin
     let Some(token) = bearer(headers) else {
         return Ok(None);
     };
+    node.refuse_once_removed()?;
     if let Some(rest) = token.strip_prefix(public_links::VISITOR_PREFIX) {
         return public_links::visitor(node, rest).await.map(Some);
     }
@@ -2984,6 +2988,13 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
             s.group, s.applied
         );
     }
+    let _r = writeln!(
+        out,
+        "# HELP calimero_removed_node_still_member On the system group's leader: a node removed from the fleet that is still in the system group, or a voter of a tenant or session group; present only until it is in none. The log says why it waits.\n# TYPE calimero_removed_node_still_member gauge"
+    );
+    for id in node.uncommitted_removals() {
+        let _r = writeln!(out, "calimero_removed_node_still_member{{node=\"{id}\"}} 1");
+    }
     // Raft per group (the system group as `system`), disk, then requests.
     let mut samples = vec![crate::metrics::raft_sample(
         "system".to_owned(),
@@ -3628,12 +3639,8 @@ async fn admit(
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
-    let path = req.uri().path();
-    let exempt = path.starts_with("/internal")
-        || path.starts_with("/ops")
-        || path == "/health"
-        || path == "/attestation";
-    let Some(limit) = node.inflight.as_ref().filter(|_| !exempt) else {
+    let clients = is_a_clients(req.uri().path());
+    let Some(limit) = node.inflight.as_ref().filter(|_| clients) else {
         return next.run(req).await;
     };
     let Ok(_permit) = Arc::clone(limit).try_acquire_owned() else {
@@ -3644,6 +3651,14 @@ async fn admit(
         .into_response();
     };
     next.run(req).await
+}
+
+/// Whether `path` is a client's: not the cluster's own, the operator's, health or attestation.
+fn is_a_clients(path: &str) -> bool {
+    !(path.starts_with("/internal")
+        || path.starts_with("/ops")
+        || path == "/health"
+        || path == "/attestation")
 }
 
 /// A new id people type as an argument (accounts, apps, organizations, teams,

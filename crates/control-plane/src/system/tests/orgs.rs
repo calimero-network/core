@@ -3268,6 +3268,49 @@ fn a_formed_group_keeps_its_founding_voters_until_root_records_its_voters() {
     assert!(root.state.founding.get(&group).is_none());
 }
 
+/// A node's removal waits only for groups in use: that of a deleted organization keeps no node,
+/// whether its founding record is older than the deletion or newer.
+#[test]
+fn a_group_of_a_deleted_organization_keeps_no_node() {
+    use crate::system::cluster_version::Feature;
+    for older in [true, false] {
+        let (mut root, _tenant) = root_and_acme_tenant();
+        register(&mut root, 5, "replica");
+        let group = root.state.tenant_groups["acme"];
+        let found = SystemCmd::FoundGroup {
+            group,
+            voters: vec![5],
+        };
+        if older {
+            *root.state.cluster_version = Some("0.9.0".to_owned());
+            let _ok = root.run_unproven(found.clone()).unwrap();
+        }
+        let _deleted = root
+            .run_unproven(SystemCmd::DeleteOrg {
+                org: "acme".into(),
+                actor: "alice".into(),
+                consent: Value::Null,
+                at: 0,
+            })
+            .unwrap();
+        assert_eq!(root.state.founding.contains_key(&group), older);
+        *root.state.cluster_version = Some(Feature::RepeatedRemovals.since().to_owned());
+        if !older {
+            let _ok = root.run_unproven(found).unwrap();
+            assert!(!root.state.founding.contains_key(&group));
+        }
+        let checked = root.state.fleet.version();
+        let _ok = root
+            .run_authorized(SystemCmd::RemoveNode {
+                id: 5,
+                fleet_version: Some(checked),
+                proof: Value::Null,
+            })
+            .unwrap();
+        assert!(root.state.fleet.removed_nodes.contains(&5));
+    }
+}
+
 /// A cluster founded on 1.0.1 with node 1 registered and the operator's key; `accounts` signed up.
 fn orgs_cluster(accounts: &[&str]) -> SystemMachine {
     let mut m = SystemMachine::default();
