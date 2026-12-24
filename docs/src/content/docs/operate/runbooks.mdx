@@ -356,10 +356,13 @@ cluster (the cluster identity and every app's keys derive from K_c).
    `system/`, `session-*/`, `tenant-*/`, `cluster-key/`, `code/` and one directory
    per app. Where nodes were lost, add what `ops backup --all` writes on the survivors.
    Then copy what you want to found from into a fresh directory, `/backups` below: all of
-   `cluster-key/` and `code/`, and for each group one `.snap` file, the newest you want,
-   with its `.snap.manifest`, and for each app its whole `segments/` (the nodes' files of one
-   name are the same). One file per group leaves no doubt about which is taken, and
-   leaves out backups from before the cluster was last founded again. Do not found from one
+   `cluster-key/` and `code/`, and for the system and each session and tenant group one
+   `.snap` file, the newest you want, with its `.snap.manifest`. One file per group leaves
+   no doubt about which is taken, and
+   leaves out backups from before the cluster was last founded again. For each app take
+   several backups, all you have since then, and its whole `segments/` (the nodes' files of
+   one name are the same): the bytes of files follow the backup that lists them, so the
+   newest one may not be complete, least of all in a copy made while the nodes ran. Do not found from one
    node's directory: it holds only the groups that node backed up, and an organization's file
    there may be old or missing, which nothing refuses. That organization's pending invites and
    used proofs are then as of that file; its members, teams and roles are in the system backup.
@@ -426,6 +429,11 @@ cluster (the cluster identity and every app's keys derive from K_c).
      meroctl --operator-key-file operator.key ops restore "$app"
    done
    ```
+
+   Each app is restored or refused on its own. One refused `409
+   RECOVERY_SEGMENTS_MISSING` lacks bytes of its files in that backup, and nothing was
+   changed: restore it again with `--backup` and the complete backup the answer names. It
+   looks at the three nearest; where it names none, try an older one by name.
 
    Then check each app's nodes in `meroctl ops placement`, and [move](#move-an-apps-replicas) one that is not on the nodes it should be on.
 
