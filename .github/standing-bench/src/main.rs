@@ -108,11 +108,15 @@ async fn one(c: &Client, k: Kind, app: &str, target: &str, key: &str) -> Result<
 async fn placed(http: &reqwest::Client, urls: &[String], org: &str) -> (usize, Vec<usize>) {
     for _ in 0..200 {
         for u in urls {
-            let Some(t) = get(http, format!("{u}ops/groups?limit=1000")).await else { continue };
-            let v: Value = serde_json::from_str(&t).unwrap_or_default();
             let at = |g: &Value| Some((g["leader"].as_u64()? as usize - 1,
                 g["voters"].as_array()?.iter().map(|v| v.as_u64().unwrap() as usize - 1).collect::<Vec<_>>()));
-            let groups = v["items"].as_array().cloned().unwrap_or_default();
+            let (mut groups, mut page) = (Vec::new(), String::new());
+            while let Some(t) = get(http, format!("{u}ops/groups?limit=100{page}")).await {
+                let v: Value = serde_json::from_str(&t).unwrap_or_default();
+                groups.extend(v["items"].as_array().unwrap_or_else(|| panic!("no page of groups: {t}")).clone());
+                let Some(next) = v["next"].as_str() else { break };
+                page = format!("&cursor={next}");
+            }
             if let Some(p) = groups.iter().find(|g| g["key"] == org && g["family"] != "session").and_then(at) {
                 if p.1.len() >= 3 { return p; }
             }
