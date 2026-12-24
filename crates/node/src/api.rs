@@ -1670,7 +1670,7 @@ fn session_answer(
 // ---------------------------------------------------------------- public
 
 async fn health(State(node): State<Arc<Node>>) -> Json<Health> {
-    let s = node.system.status();
+    let s = node.system_status();
     Json(Health {
         ok: true,
         node: node.config.node_id,
@@ -2867,7 +2867,7 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
             s.packages.bundles.values().map(|b| b.size).sum::<u64>(),
         )
     });
-    let system = node.system.status();
+    let system = node.system_status();
     let hosted: Vec<(String, calimero_log::Status)> = node
         .sys(|s| s.apps.records.keys().cloned().collect::<Vec<_>>())
         .into_iter()
@@ -3059,12 +3059,14 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
     let mut samples = vec![crate::metrics::raft_sample(
         "system".to_owned(),
         &node.system,
+        &system,
     )];
     for app in node.sys(|s| s.apps.records.keys().cloned().collect::<Vec<_>>()) {
         if let Some(g) = node.hosted(&app) {
             samples.push(crate::metrics::raft_sample(
-                g.status().group.to_string(),
+                g.id().to_string(),
                 &g,
+                &g.status(),
             ));
         }
     }

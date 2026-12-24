@@ -2585,7 +2585,7 @@ impl Node {
         all.truncate(limit);
         let page = all
             .into_iter()
-            .map(|(family, key, g)| (family, key, g.status()))
+            .map(|(family, key, g)| (family, key, self.family_status(&g)))
             .collect();
         (page, next)
     }
@@ -4054,7 +4054,7 @@ impl Node {
         let Some(me) = self.this.lock().ok().and_then(|w| w.upgrade()) else {
             return;
         };
-        let status = self.system.status();
+        let status = self.system_status();
         let members: std::collections::BTreeSet<NodeId> = status
             .voters
             .iter()
@@ -4167,7 +4167,7 @@ impl Node {
         let Ok(turn) = Arc::clone(&self.members_turn).try_lock_owned() else {
             return;
         };
-        let status = self.system.status();
+        let status = self.system_status();
         if !status.is_leader || status.voters.len() >= SYSTEM_VOTERS {
             return;
         }
@@ -4233,7 +4233,7 @@ impl Node {
         };
         if let Some(voters) = self.system.voters_half_changed_to() {
             let me = self.this.lock().ok().and_then(|w| w.upgrade());
-            if let Some(me) = me.filter(|me| me.system.status().is_leader) {
+            if let Some(me) = me.filter(|me| me.system_status().is_leader) {
                 self.spawn_until_stopped(async move {
                     let deadline = system_write_deadline();
                     match me.system.change_voters(voters, deadline).await {
@@ -4284,7 +4284,7 @@ impl Node {
     pub(crate) fn unfinished_removals(&self) -> Vec<NodeId> {
         let mut left = self.half_removed();
         let none_removed = self.sys(|s| s.fleet.removed_nodes.is_empty());
-        if none_removed || !self.system.status().is_leader {
+        if none_removed || !self.system_status().is_leader {
             return left;
         }
         let voters = self.family_voters_seen();
@@ -4305,7 +4305,7 @@ impl Node {
     /// group by its committed membership, though a newer one that leaves it out is written.
     pub(crate) fn uncommitted_removals(&self) -> Vec<NodeId> {
         let mut left = self.unfinished_removals();
-        if self.system.status().is_leader {
+        if self.system_status().is_leader {
             let struck = self.sys(|s| s.fleet.removed_nodes.clone());
             let committed = |id: &NodeId| self.system.committed_member_addr(*id).is_some();
             left.extend(struck.into_iter().filter(committed));
@@ -4334,7 +4334,7 @@ impl Node {
 
     /// On the system leader: the nodes struck from the fleet that are in the system group still.
     fn half_removed(&self) -> Vec<NodeId> {
-        let status = self.system.status();
+        let status = self.system_status();
         if !status.is_leader {
             return Vec::new();
         }
@@ -4399,6 +4399,23 @@ impl Node {
     fn was_told_removed(&self) -> bool {
         let at = self.removed_at.load(std::sync::atomic::Ordering::Relaxed);
         at != 0 && at == self.system.applied() + 1
+    }
+
+    /// The status of `g`, the system group or one placed like it, as this node reports it and acts
+    /// on it: a node that was told it is removed leads the system group no more, whatever its own
+    /// Raft core says, which hears no newer term.
+    pub(crate) fn family_status(&self, g: &Group<SystemMachine>) -> calimero_log::Status {
+        let mut status = g.status();
+        if status.is_leader && g.id() == SYSTEM_GROUP && self.was_told_removed() {
+            status.is_leader = false;
+            status.leader = None;
+        }
+        status
+    }
+
+    /// [`Node::family_status`] of the system group.
+    pub(crate) fn system_status(&self) -> calimero_log::Status {
+        self.family_status(&self.system)
     }
 
     /// Ask two other nodes, the leader this node knows first and the rest in turn, whether it is in
@@ -4784,7 +4801,7 @@ impl Node {
         // configured peers, with genesis. Every later node joins only through
         // the operator's signed `/ops/nodes` (`RegisterNode` carries the
         // operator's signature, checked where it applies).
-        if self.system.status().is_leader {
+        if self.system_status().is_leader {
             let empty = self.sys(|s| s.governance.is_none() && s.accounts.records.is_empty());
             if empty && self.config.restore_from.is_some() {
                 if let Err(e) = self.refound().await {
@@ -7843,7 +7860,7 @@ impl Node {
     /// group: its snapshot is not the app's state, and is not backed up under the app.
     fn backup_groups(&self, everything: bool) -> Vec<Listed> {
         let mut listed = Vec::new();
-        if everything || self.system.status().is_leader {
+        if everything || self.system_status().is_leader {
             listed.push(Listed::Root);
             listed.extend(
                 self.hosted_sessions_by_shard()

@@ -43,6 +43,7 @@ async fn three_voters_and_a_learner_at(version: Option<&str>) -> (Cluster, u64) 
         testing::advertise_cluster_version(&cfg.public_url, version);
         let me = cfg.node_id;
         cfg.peers.retain(|id, _| *id == 1 || *id == me);
+        cfg.backup_dir = Some(cfg.data_dir.join("backups"));
     };
     // Dense, never sparse (`CALIMERO_TEST_SPARSE`): it names the three system voters by id.
     let mut c = Cluster::start_dense_with(1, configure).await;
@@ -279,6 +280,56 @@ async fn a_removed_leader_refuses_requests_at_once() {
     refuses_a_write_at_once(&c, gone).await;
     hold(false);
     testing::silence_raft(&at(&c, gone).config.public_url, SYSTEM_GROUP, false);
+}
+
+/// A removed node counts itself as no leader of the system group, though its own Raft core heard of
+/// no other: not in its metrics, its list of groups or its health, and it backs up nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_removed_leader_counts_itself_as_no_leader() {
+    let (c, gone, _) = a_leader_on_its_way_out(None).await;
+    let old = at(&c, gone);
+    testing::silence_raft(&old.config.public_url, SYSTEM_GROUP, true);
+    for n in others(&c, gone) {
+        testing::hold_raft_from(&n.config.public_url, gone, true);
+    }
+    goes_on_without(&c, gone).await;
+    let ops = ops_at(&c, gone as usize - 1).await;
+    let health = async || -> Value {
+        let answer = reqwest::get(format!("{}health", old.config.public_url)).await;
+        answer.unwrap().json().await.unwrap()
+    };
+    let asked = std::time::Instant::now();
+    while !health().await["systemLeader"].is_null() {
+        assert!(
+            asked.elapsed() < harness::poll::EVENTUALLY,
+            "it names a leader"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    assert!(old.system.status().is_leader, "its Raft core leads no more");
+    let metrics = ops.ops().metrics().await.unwrap();
+    assert!(
+        metrics.contains("\ncalimero_system_leader 0\n"),
+        "{metrics}"
+    );
+    let raft = "calimero_group_leader{group=\"system\"} ";
+    let leads = metrics.lines().find_map(|l| l.strip_prefix(raft));
+    assert_eq!(leads, Some("0"));
+    assert_eq!(waiting_removals(&c, gone).await, [0_u64; 0]);
+    let groups = ops.ops().groups(None, None).await.unwrap();
+    let root = groups.items.iter().find(|g| g.family == "root").unwrap();
+    assert_ne!(root.role, "leader");
+    assert_eq!(old.backup().await.unwrap().backed_up, [""; 0]);
+
+    let next = others(&c, gone);
+    let next = next.iter().find(|n| n.system.status().is_leader).unwrap();
+    let backed_up = next.backup().await.unwrap().backed_up;
+    assert!(backed_up.contains(&"system".to_owned()), "{backed_up:?}");
+    for n in others(&c, gone) {
+        testing::hold_raft_from(&n.config.public_url, gone, false);
+    }
+    testing::silence_raft(&old.config.public_url, SYSTEM_GROUP, false);
 }
 
 /// A node to remove: its part in the system group, whether the `--peers` of the others name it, and
