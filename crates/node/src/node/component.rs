@@ -3816,6 +3816,13 @@ impl Node {
         });
     }
 
+    /// Whether an action of app `app` runs on this node now. Tests only.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn runs_an_action(&self, app: &str) -> bool {
+        self.actions_running.lock().is_ok_and(|r| r.runs(app))
+    }
+
     /// The app's pending actions a worker may take now.
     fn due_actions(
         &self,
@@ -4713,6 +4720,7 @@ impl calimero_app_host::ActionHost for NodeAction {
         let args = parse_args(args)?;
         let req = ViewRequest {
             action: Some(self.key.clone()),
+            own_round: true,
             ..ViewRequest::new(
                 self.app_id.clone(),
                 method.to_owned(),
@@ -5336,6 +5344,7 @@ impl NodeXcall {
             method.to_owned(),
             self.ran.clone(),
         );
+        let own_round = self.of_action;
         Ok(Box::pin(async move {
             let declared = node.declared_by(&source, &target, &method, &ran);
             let (caller, via) = node
@@ -5344,6 +5353,7 @@ impl NodeXcall {
                 .map_err(|e| refusal_text(&e))?;
             let req = ViewRequest {
                 via,
+                own_round,
                 ..ViewRequest::new(target, method, args, caller)
             };
             match node.view(&req).await {

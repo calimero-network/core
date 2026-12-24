@@ -488,8 +488,9 @@ async fn package_capabilities(
     Ok(Json(card))
 }
 
-/// Refuses, as apply refuses a missing one, an uninstall of releases `account` may not use:
-/// `version`, or with none, every release of `package`.
+/// Refuses, as apply refuses a missing one, an uninstall of `version`, or with none of `package`,
+/// where the account may use no such release. With none, apply takes every release root's mirror
+/// shows the account: `503` while it may use only some of them.
 async fn refuse_unusable(
     node: &Node,
     p: &Principal,
@@ -497,19 +498,18 @@ async fn refuse_unusable(
     version: Option<&str>,
 ) -> Result<String, ApiError> {
     let account = p.account()?;
-    node.sys_fresh_from(p.sys_index).await;
-    let refusal = node.sys(|s| {
-        if s.package_used(package, &account, false).is_none() {
-            return Some("no such package");
-        }
-        version
-            .is_some_and(|v| s.release_used(package, v, &account).is_none())
-            .then_some("no such version")
-    });
-    match refusal {
-        Some(why) => Err(crate::node::rejected(why)),
-        None => Ok(account),
+    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
+    // No command carries this standing, so the node judges it on the organizations as of now.
+    let taken = version.map_or(Releases::Shown, Releases::Named);
+    if node.package_used_now(package, taken, &account).await? {
+        return Ok(account);
     }
+    let other = (node.package_used_now(package, Releases::Any, &account)).await?;
+    Err(match version {
+        _ if !other => crate::node::rejected("no such package"),
+        Some(_) => crate::node::rejected("no such version"),
+        None => crate::node::behind(),
+    })
 }
 
 async fn package_uninstall(
@@ -833,7 +833,17 @@ async fn package_handover(
         org.cloned()
     });
     let standing = match governing {
-        Some(org) => node.carried_standing(&org, &account, &[]).await?,
+        Some(org) => {
+            // Judged here too: the command carries the standing once every node applies it.
+            let now = node.standing(&org, &[&account]).await?;
+            if !node.sys(|s| s.holds_approve_releases_at(now.as_deref(), &account)) {
+                let refused = crate::system::HANDOVER_NEEDS_APPROVE_RELEASES;
+                return Err(crate::node::rejected(refused));
+            }
+            now.filter(|_| {
+                node.feature_logged(crate::system::cluster_version::Feature::CarriedStandings)
+            })
+        }
         None => None,
     };
     let _done = node

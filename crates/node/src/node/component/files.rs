@@ -192,6 +192,14 @@ pub(crate) struct Probes {
     pub replica_behind: std::sync::atomic::AtomicBool,
     /// While set, this node does not send the hand-over command after an app transfer.
     pub hand_over_lost: std::sync::atomic::AtomicBool,
+    /// The next read of an organization's standing answers `503`.
+    pub standings_lag: std::sync::atomic::AtomicBool,
+    /// While set, the upgrade runs this node drives begin no further pass (`Node::hold_runs`).
+    pub runs_held: std::sync::atomic::AtomicBool,
+    /// While set, this node seeds no organization's group it leads (`Node::hold_seeds`).
+    pub seeds_held: std::sync::atomic::AtomicBool,
+    /// The next `UpgradeApp` this node writes answers `503` once it committed.
+    pub upgrade_answer_lost: std::sync::atomic::AtomicBool,
     /// While set, this node's system reads fail.
     pub system_outage: std::sync::atomic::AtomicBool,
     /// While set, this node answers `internal/read-index` `404`, as a release before the route.
@@ -199,8 +207,8 @@ pub(crate) struct Probes {
     /// While set, this node's read-index requests to other groups' leaders wait in their
     /// queues unsent (`Node::hold_leader_indexes`).
     pub leader_indexes_held: std::sync::atomic::AtomicBool,
-    /// Fails an app an upgrade run finds behind at once (`Node::give_up_runs`).
-    pub runs_give_up: std::sync::atomic::AtomicBool,
+    /// How long an upgrade run retries (`Node::retry_runs_for`), in ms; as in production at `u64::MAX`.
+    pub run_retry_ms: std::sync::atomic::AtomicU64,
     /// Wakes the senders [`Probes::leader_indexes_held`] holds once it is lifted.
     pub leader_indexes_go: tokio::sync::Notify,
     /// While set, the leader's delivery round waits before each job delivery.
@@ -295,10 +303,14 @@ impl Default for Probes {
             limits: std::sync::Mutex::new(crate::node::ComputeLimits::default()),
             replica_behind: std::sync::atomic::AtomicBool::new(false),
             hand_over_lost: std::sync::atomic::AtomicBool::new(false),
+            standings_lag: std::sync::atomic::AtomicBool::new(false),
+            runs_held: std::sync::atomic::AtomicBool::new(false),
+            seeds_held: std::sync::atomic::AtomicBool::new(false),
+            upgrade_answer_lost: std::sync::atomic::AtomicBool::new(false),
             system_outage: std::sync::atomic::AtomicBool::new(false),
             read_index_route_gone: std::sync::atomic::AtomicBool::new(false),
             leader_indexes_held: std::sync::atomic::AtomicBool::new(false),
-            runs_give_up: std::sync::atomic::AtomicBool::new(false),
+            run_retry_ms: std::sync::atomic::AtomicU64::new(u64::MAX),
             leader_indexes_go: tokio::sync::Notify::new(),
             deliveries_held: std::sync::atomic::AtomicBool::new(false),
             deliveries_go: tokio::sync::Notify::new(),

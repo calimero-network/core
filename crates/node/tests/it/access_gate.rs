@@ -224,6 +224,30 @@ impl ProxiedCluster {
         .await;
         found.expect("a node that leads neither")
     }
+
+    /// Signs `client` in until node `held` does not lead the group its session lives in, now or
+    /// once each session group is with the voter it settles on (they take turns): a node that
+    /// waits for that leader refuses the session, so holding it holds back every request.
+    async fn sign_in_apart(&self, held: usize, client: &Client, pk: &mut SoftAuthenticator) {
+        let held_back = |shard: usize| {
+            let leads = self.nodes[held].node.session_leads();
+            shard % self.nodes.len() == held || leads.get(shard).is_some_and(|(_, leads)| *leads)
+        };
+        for _ in 0..64 {
+            let session = client.sign_in(pk).await.unwrap();
+            let shard = calimero_node::system::shard::refresh_shard(&session.refresh_token);
+            let shard = shard.expect("a session token names its group");
+            if !held_back(shard as usize) {
+                // The held node has the sign-ins too, or it would be behind from the start.
+                let at = self.client(held);
+                at.use_session(session).await;
+                assert!(self.nodes[held].node.sys_fresh().await);
+                let _me = at.auth().me().await.unwrap();
+                return;
+            }
+        }
+        panic!("every session landed in a group the held node leads");
+    }
 }
 
 pub(crate) async fn signed_up(
@@ -375,6 +399,7 @@ async fn a_grant_is_honoured_by_a_follower_that_has_not_applied_it_yet() {
 
     // Hold the leader's appends to the follower, then grant Bob through the
     // leader: the other follower's ack commits it.
+    c.sign_in_apart(follower, &alice, &mut a).await;
     c.hold[follower].send_replace(true);
     let _ok = alice
         .apps()
@@ -484,6 +509,7 @@ async fn a_revocation_holds_on_a_follower_that_has_not_applied_it_yet() {
     assert!(read.is_ok(), "granted: {:?}", read.err());
 
     // Hold the follower, revoke Bob through the leader, call through the follower.
+    c.sign_in_apart(follower, &alice, &mut a).await;
     c.hold[follower].send_replace(true);
     let _ok = alice.apps().access(&app, vec![]).await.unwrap();
     assert!(
@@ -513,6 +539,28 @@ async fn a_revocation_holds_on_a_follower_that_has_not_applied_it_yet() {
     let read = call.await.unwrap();
     let err = read.expect_err("a revocation committed before the request must hold");
     assert_eq!(err.code(), Some("NOT_FOUND"), "{err}");
+}
+
+/// A session ended through another node is never accepted by a node that has not applied that yet
+/// and cannot catch up: it answers `503`, not as the session it still holds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_node_that_is_behind_accepts_no_session_ended_elsewhere() {
+    let c = ProxiedCluster::start().await;
+    let leader = c.system_leader();
+    let follower = (leader + 1) % 3;
+    let (bob, mut b) = signed_up(&c, leader, "bob").await;
+    c.sign_in_apart(follower, &bob, &mut b).await;
+    let elsewhere = c.client(follower);
+    elsewhere.use_session(bob.session().await.unwrap()).await;
+    let me = elsewhere.auth().me().await;
+    assert!(me.is_ok(), "before it ends: {:?}", me.err());
+
+    c.hold[follower].send_replace(true);
+    let _ended = bob.auth().logout().await.unwrap();
+    let held = elsewhere.auth().me().await.map(wire);
+    c.hold[follower].send_replace(false);
+    let refused = held.expect_err("the session ended before this request");
+    assert!(refused.to_string().starts_with("503"), "{refused}");
 }
 
 /// A member removed from an organization through the leader no longer reaches the
@@ -716,6 +764,7 @@ async fn a_former_owner_does_not_manage_the_app_on_a_follower_behind_the_transfe
     let applied =
         |n: &calimero_node::Node| n.sys(|s| s.apps.records.get(&app).map(|r| r.owner.clone()));
     assert_eq!(applied(follower_node), Some(bob_account.clone()));
+    c.sign_in_apart(follower, &bob_on_leader, &mut b).await;
     c.hold[follower].send_replace(true);
     bob_on_leader
         .apps()
@@ -953,6 +1002,7 @@ async fn a_deployment_deleted_through_the_leader_is_gone_on_a_follower_behind() 
 
     // Hold the follower, delete through the leader, then read anonymously
     // on the follower.
+    c.sign_in_apart(follower, &alice, &mut alice_pk).await;
     c.hold[follower].send_replace(true);
     let _deleted = alice
         .deployments()
@@ -1152,6 +1202,7 @@ async fn a_revocation_committed_before_the_round_holds_on_a_leader_behind() {
 
     // Hold the app's leader, revoke Bob through the system leader, then make
     // the round a request would make now.
+    c.sign_in_apart(app_leader, &alice, &mut a).await;
     c.hold[app_leader].send_replace(true);
     let _ok = alice.apps().access(&app, vec![]).await.unwrap();
     let (index, _caught_up) = c.nodes[sys_leader].node.sys_fresh_index().await;
@@ -1545,6 +1596,7 @@ async fn under_a_lease_a_grant_committed_elsewhere_is_honoured_at_once() {
     // Hold the leader's appends to the follower; Bob's view of the app through
     // it now, refused before the grant, confirms root's and the organization's
     // rounds, which the lease lets the next checks reuse.
+    c.sign_in_apart(follower, &alice, &mut a).await;
     c.hold[follower].send_replace(true);
     let refused = bob
         .apps()
@@ -1633,6 +1685,7 @@ async fn under_a_lease_an_app_granted_elsewhere_is_readable_at_once() {
     // Hold the leader's appends to the follower; Bob's view of the app through
     // it now, refused before the grant, confirms root's and the organization's
     // rounds, which the lease lets the next checks reuse.
+    c.sign_in_apart(follower, &alice, &mut a).await;
     c.hold[follower].send_replace(true);
     let refused = bob
         .apps()
@@ -1709,6 +1762,7 @@ async fn under_a_lease_a_key_made_elsewhere_is_accepted_at_once() {
     let warm = c.client(follower);
     let _s = warm.sign_in(&mut pk).await.unwrap();
 
+    c.sign_in_apart(follower, &alice, &mut pk).await;
     c.hold[follower].send_replace(true);
     warm.auth().me().await.unwrap();
     let key = alice

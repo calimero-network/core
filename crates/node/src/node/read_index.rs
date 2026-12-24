@@ -158,7 +158,7 @@ impl LeaderIndexes {
 
     /// Whether group `of` is asked on its own, outside its leader's queue. One request at a time
     /// is open for it: its callers share their rounds (`ReadRounds`).
-    fn is_unheard(&self, of: &IndexOf) -> bool {
+    pub(super) fn is_unheard(&self, of: &IndexOf) -> bool {
         let unheard = self.unheard.lock().unwrap_or_else(PoisonError::into_inner);
         unheard.contains(of)
     }
@@ -208,22 +208,81 @@ impl Node {
         self.probes.hand_over_lost.store(lost, Ordering::SeqCst);
     }
 
-    /// Have the upgrade runs this node drives fail an app they find behind at once, as after
-    /// their last pass. Tests only.
+    /// Answer `503` to the next read of an organization's standing here, as on a node behind.
+    /// Tests only.
     #[cfg(feature = "testing")]
-    pub fn give_up_runs(&self, on: bool) {
-        self.probes.runs_give_up.store(on, Ordering::SeqCst);
+    pub fn lag_next_standing(&self) {
+        self.probes.standings_lag.store(true, Ordering::SeqCst);
     }
 
-    /// Whether [`Node::give_up_runs`] is on. Always false outside tests.
-    pub(crate) fn gives_up_runs(&self) -> bool {
+    /// Leave the organizations' groups this node leads without their organization's record while
+    /// `on`, as in the moment after such a group is formed. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn hold_seeds(&self, on: bool) {
+        self.probes.seeds_held.store(on, Ordering::SeqCst);
+    }
+
+    /// Whether [`Node::hold_seeds`] holds here; never outside tests.
+    #[cfg_attr(
+        not(feature = "testing"),
+        allow(clippy::unused_self, reason = "only tests hold it")
+    )]
+    pub(crate) fn seeds_held(&self) -> bool {
         #[cfg(feature = "testing")]
         {
-            self.probes.runs_give_up.load(Ordering::SeqCst)
+            self.probes.seeds_held.load(Ordering::SeqCst)
         }
         #[cfg(not(feature = "testing"))]
         {
             false
+        }
+    }
+
+    /// Lose the answer of the next app upgrade this node writes, once it committed. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn lose_next_upgrade_answer(&self) {
+        self.probes
+            .upgrade_answer_lost
+            .store(true, Ordering::SeqCst);
+    }
+
+    /// Have the upgrade runs this node drives go back to the apps they find behind for `limit`
+    /// after their first pass; zero fails such an app at once. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn retry_runs_for(&self, limit: Duration) {
+        let ms = u64::try_from(limit.as_millis()).unwrap_or(u64::MAX);
+        self.probes.run_retry_ms.store(ms, Ordering::SeqCst);
+    }
+
+    /// Have the upgrade runs this node drives begin no pass after their first while `on`. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn hold_runs(&self, on: bool) {
+        self.probes.runs_held.store(on, Ordering::SeqCst);
+    }
+
+    /// Returns once no [`Node::hold_runs`] is on. Tests only.
+    #[cfg(feature = "testing")]
+    pub(crate) async fn runs_let_go(&self) {
+        while self.probes.runs_held.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// `limit`, or what [`Node::retry_runs_for`] set.
+    #[cfg_attr(
+        not(feature = "testing"),
+        allow(clippy::unused_self, reason = "only tests set another")
+    )]
+    pub(crate) fn run_retry_for(&self, limit: Duration) -> Duration {
+        #[cfg(feature = "testing")]
+        {
+            limit.min(Duration::from_millis(
+                self.probes.run_retry_ms.load(Ordering::SeqCst),
+            ))
+        }
+        #[cfg(not(feature = "testing"))]
+        {
+            limit
         }
     }
 
@@ -339,7 +398,8 @@ impl Node {
         let indexes = futures_util::future::join_all(groups.iter().map(|of| async move {
             let (path, body) = of.route();
             let answer = in_time(of, self.peer_forward(addr, path, &body)).await;
-            // A leader that could not be reached says nothing of the group.
+            // A leader that refused the connection says nothing of the group. One that is slow or
+            // frozen reads as a stuck group: it goes on its own until it answers once.
             if answer
                 .as_ref()
                 .is_some_and(|a| a.as_ref().is_err_and(|e| !e.is::<ApiError>()))

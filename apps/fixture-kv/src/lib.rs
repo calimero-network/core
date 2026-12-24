@@ -89,12 +89,13 @@ fn caller_role() -> Option<String> {
     }
 }
 
-/// `{ app, account, key }`, as `startAskRoleTwice` passes them to its action.
+/// `{ app, account, key, viewed }`, as `startAskRoleTwice` passes them to its action.
 #[derive(serde::Serialize)]
 struct AskArgs<'a> {
     app: &'a str,
     account: &'a str,
     key: &'a str,
+    viewed: bool,
 }
 
 /// `{ app, key }`, as `startWho` passes them to its action.
@@ -723,6 +724,13 @@ impl Kv {
         Ok(role_of(&account).unwrap_or_else(|| "none".to_owned()))
     }
 
+    /// As `roleOf`, read, for another app or an action of its own.
+    #[app::view]
+    #[app::allow(app = "*")]
+    pub fn role_seen(&self, account: String) -> app::Result<String> {
+        Ok(role_of(&account).unwrap_or_else(|| "none".to_owned()))
+    }
+
     /// Asks app `app`'s `whoView` synchronously: whom it saw this run serve.
     pub async fn ask_who(&mut self, app: String) -> app::Result<String> {
         env::xcall_view(&app, "whoView", &NoArgs {}).await
@@ -1006,6 +1014,7 @@ impl Kv {
         app: String,
         account: String,
         key: String,
+        viewed: bool,
     ) -> app::Result<String> {
         env::start_action(
             "askRoleTwice",
@@ -1013,12 +1022,14 @@ impl Kv {
                 app: &app,
                 account: &account,
                 key: &key,
+                viewed,
             },
         )
     }
 
     /// An action: asks app `app`'s `roleOf` synchronously until it answers, then once again, and
-    /// writes the role it saw `account` hold that last time under `key`.
+    /// writes the role it saw `account` hold that last time under `key`. With `viewed` it asks
+    /// that last time through `roleSeen`, of its own app and of `app`: `<role>,<role>`.
     #[app::action(wall_secs = 120)]
     #[app::allow(app = "*")]
     pub fn ask_role_twice(
@@ -1026,11 +1037,18 @@ impl Kv {
         app: String,
         account: String,
         key: String,
+        viewed: bool,
     ) -> app::Result<()> {
         let ask = AccountArg { account: &account };
         // Each question without an answer took the node's whole wait for one.
         while app::block_on(env::xcall_call::<String, _>(&app, "roleOf", &ask)).is_err() {}
-        let role: String = app::block_on(env::xcall_call(&app, "roleOf", &ask))?;
+        let role: String = if viewed {
+            let own: String = ctx.view("roleSeen", &ask)?;
+            let theirs: String = app::block_on(env::xcall_view(&app, "roleSeen", &ask))?;
+            format!("{own},{theirs}")
+        } else {
+            app::block_on(env::xcall_call(&app, "roleOf", &ask))?
+        };
         ctx.call::<(), _>(
             "applyEnrichment",
             &SetArgs {

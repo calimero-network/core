@@ -19,7 +19,7 @@ use super::command_time;
 use super::{consent, holder, operator, ApiResult, ConfirmBody, PageQuery};
 use crate::app_host::label;
 use crate::error::ApiError;
-use crate::node::Node;
+use crate::node::{Node, Releases};
 use crate::origin_proof;
 use crate::origins::{
     add_args, covers_cluster, new_registration, origin_host, origin_json, resolve_rp_id,
@@ -68,6 +68,21 @@ fn publisher_of(node: &Node, package: &str) -> Option<String> {
     })
 }
 
+const MANAGERS_ONLY: &str = "only the package's manager handles its origins: its publisher's MANAGE_PACKAGE holders, or whoever installed it first";
+
+/// Whether `account` installed `package` first and may still use a release of it, its
+/// organizations asked as of now: no command carries this standing, so the node judges it.
+async fn installer_still_uses(node: &Node, account: &str, package: &str) -> Result<bool, ApiError> {
+    let first = node.sys(|s| {
+        let record = s.packages.records.get(package);
+        record.is_some_and(|p| p.owner == account)
+    });
+    Ok(first
+        && node
+            .package_used_now(package, Releases::Any, account)
+            .await?)
+}
+
 /// `account`'s standing there, for a command to carry ([`Node::carried_standing`]).
 async fn manager_standing(
     node: &Node,
@@ -76,7 +91,8 @@ async fn manager_standing(
 ) -> Result<Option<Box<Org>>, ApiError> {
     match publisher_of(node, package) {
         Some(org) => node.carried_standing(&org, account, &[]).await,
-        None => Ok(None),
+        None if installer_still_uses(node, account, package).await? => Ok(None),
+        None => Err(ApiError::forbidden(MANAGERS_ONLY)),
     }
 }
 
@@ -86,17 +102,33 @@ async fn managed(node: &Node, account: &str, package: &str) -> Result<(), ApiErr
     crate::node::require_caught_up(node.sys_fresh().await)?;
     // The route names no organization, so a node without a copy is asked too: it asks the leader.
     let judged = match publisher_of(node, package) {
-        Some(org) => node.standing(&org, &[account]).await?,
-        None => None,
+        Some(org) => node.standing(&org, &[account]).await.map(|o| (o, true)),
+        None => {
+            let uses = installer_still_uses(node, account, package).await;
+            uses.map(|uses| (None, uses))
+        }
+    };
+    let (standing, may) = match judged {
+        Ok(judged) => judged,
+        // Whom no copy here lets see the package is told what a missing one answers.
+        Err(e) => {
+            let known = node.sys(|s| {
+                s.manages_package(package, account, None)
+                    || s.package_used(package, account, false).is_some()
+            });
+            return Err(if known {
+                e
+            } else {
+                ApiError::not_found("no such package")
+            });
+        }
     };
     node.sys(|s| {
-        if s.manages_package(package, account, judged.as_deref()) {
+        if may && s.manages_package(package, account, standing.as_deref()) {
             return Ok(());
         }
         if s.package_used(package, account, false).is_some() {
-            return Err(ApiError::forbidden(
-                "only the package's manager handles its origins: its publisher's MANAGE_PACKAGE holders, or whoever installed it first",
-            ));
+            return Err(ApiError::forbidden(MANAGERS_ONLY));
         }
         Err(ApiError::not_found("no such package"))
     })

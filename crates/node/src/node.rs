@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::Duration;
 
 use calimero_log::{
-    BoxFuture, Engine, Group, GroupId, NodeId, RpcRequest, RpcResponse, SnapshotLease, Transport,
-    WriteError,
+    BoxFuture, Engine, Group, GroupId, NodeId, Proposal, RpcRequest, RpcResponse, SnapshotLease,
+    Transport, WriteError,
 };
 use futures_util::stream::{FuturesUnordered, StreamExt as _};
 use serde::{Deserialize, Serialize};
@@ -626,6 +626,10 @@ pub struct ViewRequest {
     /// As [`CallRequest::org_index`]: set when a node sends the view to another replica.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub org_index: Option<OrgIndex>,
+    /// Made by an action, which may outlive this node's keeping up: the replica that runs it
+    /// catches up on a round of its own, and is sent no index of this node's.
+    #[serde(skip)]
+    pub own_round: bool,
 }
 
 impl ViewRequest {
@@ -644,6 +648,7 @@ impl ViewRequest {
             public_view: false,
             sys_index: None,
             org_index: None,
+            own_round: false,
         }
     }
 }
@@ -1276,6 +1281,15 @@ pub(crate) fn behind() -> ApiError {
     ApiError::unavailable(BEHIND)
 }
 
+/// Which releases of a package [`Node::package_used_now`] judges: any one, the named one, or every
+/// one root's mirror shows the account.
+#[derive(Clone, Copy)]
+pub(crate) enum Releases<'a> {
+    Any,
+    Named(&'a str),
+    Shown,
+}
+
 /// A wait to catch up on a system-family group: an organization's (`tenant`), or root. One that
 /// fails, or is dropped by a caller that waits no longer, is counted and names its group in the log.
 struct CatchUp {
@@ -1748,7 +1762,11 @@ impl Node {
     /// `CreateOrg` commits on root), so a command routed to it finds it. Gives up
     /// at `deadline`; the write then falls back to the root group and the caller
     /// surfaces its refusal, as a system write that never found a leader does.
-    async fn await_tenant_ready(&self, org: &crate::types::OrgId, deadline: tokio::time::Instant) {
+    pub(crate) async fn await_tenant_ready(
+        &self,
+        org: &crate::types::OrgId,
+        deadline: tokio::time::Instant,
+    ) {
         // An organization root's directory does not name, once caught up, has no tenant group to
         // wait for: the command is refused as it stands, at once rather than after the deadline.
         if !self.sys(|s| s.orgs.records.contains_key(org)) {
@@ -1794,25 +1812,35 @@ impl Node {
         org: &str,
         accounts: &[&str],
     ) -> Result<Option<Box<crate::types::Org>>, ApiError> {
-        self.org_as_of_now(org, accounts, |o| o.standing_of(accounts.iter().copied()))
-            .await
+        let cut = |o: &crate::types::Org| o.standing_of(accounts.iter().copied());
+        self.org_as_of_now(org, accounts, true, cut).await
     }
 
     /// What `cut` keeps of organization `org`, which may hold only `accounts` of its rosters
-    /// ([`Self::standing`]).
+    /// ([`Self::standing`]). `waits`: for a leader its group does not have yet.
     async fn org_as_of_now(
         &self,
         org: &str,
         accounts: &[&str],
+        waits: bool,
         cut: impl Fn(&crate::types::Org) -> crate::types::Org,
     ) -> Result<Option<Box<crate::types::Org>>, ApiError> {
+        #[cfg(feature = "testing")]
+        if self
+            .probes
+            .standings_lag
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(not_caught_up());
+        }
         // A node that holds no copy of the organization asks its tenant group's leader, which
         // answers as of a round begun after the request arrived (`node/org_read.rs`), never
         // root's mirror.
         self.await_org_placed(org).await;
         if self.reads_org_remotely(org) {
-            let answered = self.org_from_leader(org, accounts).await;
-            require_caught_up(answered.is_some())?;
+            let wait = CatchUp::on(self.tenant_group_of(org));
+            let answered = self.org_from_leader(org, accounts, waits).await;
+            require_caught_up(wait.ended(answered.is_some()))?;
             return Ok(answered.flatten().map(|o| Box::new(cut(&o))));
         }
         // As of a round of the organization's tenant group: a demotion committed there
@@ -1833,7 +1861,7 @@ impl Node {
         if self.feature_logged(Feature::CarriedStandings) {
             let cut =
                 |o: &crate::types::Org| o.standing_on(account, teams.iter().map(|t| t.as_str()));
-            let standing = self.org_as_of_now(org, &[account], cut).await?;
+            let standing = self.org_as_of_now(org, &[account], true, cut).await?;
             let gone = || ApiError::not_found("no such organization");
             standing.map(Some).ok_or_else(gone)
         } else {
@@ -1930,6 +1958,122 @@ impl Node {
     pub fn package_used_fresh(&self, package: &str, who: &str, frontend: bool) -> bool {
         let extra = self.release_org_view(package);
         self.sys(|s| s.package_used_with(package, who, frontend, &extra))
+    }
+
+    /// Whether `who` may use `releases` of `package` as of now: of the organizations they serve,
+    /// those root's mirror has `who` in are asked ([`Node::standing`]), one that is gone or has
+    /// `who` no more granting nothing. `503` when the others do not settle it and one did not
+    /// answer.
+    pub(crate) async fn package_used_now(
+        &self,
+        package: &str,
+        releases: Releases<'_>,
+        who: &str,
+    ) -> Result<bool, ApiError> {
+        let mut orgs: BTreeMap<crate::types::OrgId, crate::types::Org> = self.sys(|s| {
+            let serves = match releases {
+                Releases::Named(v) => (s.packages.records.get(package))
+                    .and_then(|p| p.versions.get(v))
+                    .map_or_else(Default::default, |v| v.orgs.clone()),
+                Releases::Any | Releases::Shown => s.release_serving_orgs(package),
+            };
+            let of = |o| s.orgs.records.get(o).filter(|o| o.role(who).is_some());
+            let asked = serves.iter().filter_map(of);
+            asked
+                .map(|o| (o.org_id.clone(), o.standing_of([])))
+                .collect()
+        });
+        let used = |orgs: &_| {
+            self.sys(|s| match releases {
+                Releases::Any => s.package_used_with(package, who, false, orgs),
+                Releases::Named(v) => (s.packages.records.get(package))
+                    .and_then(|p| p.versions.get(v))
+                    .is_some_and(|v| s.sees_release_from_with(v, who, false, orgs)),
+                Releases::Shown => {
+                    let mut shown = s.releases_used(package, who, false).peekable();
+                    shown.peek().is_some()
+                        && shown.all(|v| s.sees_release_from_with(v, who, false, orgs))
+                }
+            })
+        };
+        if used(&orgs) {
+            return Ok(true);
+        }
+        let accounts = &[who];
+        let asked = orgs.keys().cloned().collect::<Vec<_>>().into_iter();
+        let mut answers: futures_util::stream::FuturesUnordered<_> = asked
+            .map(|org| async move {
+                let now = self.standing(&org, accounts).await;
+                (org, now)
+            })
+            .collect();
+        let mut behind = None;
+        while let Some((org, now)) = futures_util::StreamExt::next(&mut answers).await {
+            match now {
+                Ok(Some(now)) => {
+                    let _stale = orgs.insert(org, *now);
+                    if used(&orgs) {
+                        return Ok(true);
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => behind = Some(e),
+            }
+        }
+        behind.map_or(Ok(false), Err)
+    }
+
+    /// App `app_id`'s record and its organization as `accounts` see it, both as of a round of the
+    /// organization's group begun after the call: from this node's copy, or from the group's
+    /// leader where this node holds none. `503` when neither can say.
+    pub(crate) async fn app_now(
+        &self,
+        app_id: &str,
+        accounts: &[&str],
+    ) -> Result<(AppRecord, Option<Box<crate::types::Org>>), ApiError> {
+        self.app_now_asking(app_id, accounts, &mut None).await
+    }
+
+    /// [`Node::app_now`], leaving in `asked` the organization whose answer it ended waiting for:
+    /// none once each had answered, untouched where root itself did not. A run names one going
+    /// in: it comes back to an app, so it waits for no group's first leader.
+    pub(crate) async fn app_now_asking(
+        &self,
+        app_id: &str,
+        accounts: &[&str],
+        asked: &mut Option<crate::types::OrgId>,
+    ) -> Result<(AppRecord, Option<Box<crate::types::Org>>), ApiError> {
+        let waits = asked.is_none();
+        require_caught_up(self.sys_fresh().await)?;
+        let mut org = self.app(app_id).await?.org;
+        loop {
+            *asked = Some(org.clone());
+            let seen = |o: &crate::types::Org| o.as_seen_by(accounts.iter().copied());
+            let judged = self.org_as_of_now(&org, accounts, waits, seen).await?;
+            let app = if self.reads_org_remotely(&org) {
+                let answer = self.app_from_leader(&org, app_id, waits).await;
+                let answer = answer.ok_or_else(behind)?;
+                *asked = None;
+                match answer {
+                    Some(app) => app,
+                    // Gone from there, which root's mirror does not show yet.
+                    None if self.feature_logged(Feature::CarriedStandings) => return Err(behind()),
+                    // The leader named none: root's mirror answers.
+                    None => self.app(app_id).await?,
+                }
+            } else {
+                *asked = None;
+                if self.left_unseen(app_id) {
+                    return Err(behind());
+                }
+                self.app(app_id).await?
+            };
+            if app.org == org {
+                return Ok((app, judged));
+            }
+            // Moved meanwhile: the organization it is in now is asked.
+            org = app.org;
+        }
     }
 
     /// The organizations a deployment's serve check reads — its owner
@@ -2283,10 +2427,7 @@ impl Node {
         let org_now = || self.app_here(app_id).map(|a| a.org);
         let wait = async {
             let root = match sys_index {
-                Some(i) => {
-                    let wait = CatchUp::on(None);
-                    wait.ended(self.system.wait_applied(i, self.config.read_wait).await)
-                }
+                Some(_) => self.sys_fresh_from(sys_index).await,
                 None => self.sys_caught_up().await,
             };
             // Read after root's wait: the organization the app is in now.
@@ -2308,7 +2449,7 @@ impl Node {
                 // Moved during the wait: the new organization is waited for too.
                 org = org_now().filter(|now| *now != waited);
             }
-            root
+            root && !self.left_unseen(app_id)
         };
         tokio::time::timeout(self.config.read_wait, wait)
             .await
@@ -3080,9 +3221,14 @@ impl Node {
             let deadline = tokio::time::Instant::now() + SYSTEM_WRITE_TIMEOUT;
             let _through = self.sync_tenant(org, deadline, &named, true).await;
         }
-        self.system_shard(&shard)
-            .write(bytes, system_write_deadline())
-            .await
+        let group = self.system_shard(&shard);
+        match cmd {
+            Some(cmd) => {
+                self.write_shard(&group, &cmd, bytes, system_write_deadline())
+                    .await
+            }
+            None => group.write(bytes, system_write_deadline()).await,
+        }
     }
 
     /// Test hook: the tenant group's own view of its seeding — `None` when this
@@ -3123,7 +3269,18 @@ impl Node {
                 return self.sys_write_on_holder(&org, cmd).await;
             }
         }
-        self.sys_write_here(cmd).await
+        let out = self.sys_write_here(cmd).await;
+        #[cfg(feature = "testing")]
+        if out.is_ok()
+            && matches!(cmd, SystemCmd::UpgradeApp { .. })
+            && self
+                .probes
+                .upgrade_answer_lost
+                .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(ApiError::unavailable("the answer was lost"));
+        }
+        out
     }
 
     /// [`Node::sys_write`] on this node, whether or not it holds the organization the command
@@ -3314,6 +3471,36 @@ impl Node {
         self.sys(|s| cmd.shard_in(s))
     }
 
+    /// Write `cmd` (`bytes`) to `group`, the one that applies it, where this node leads it. A sync
+    /// of root's records and a run's move of an app are taken one at a time: the sync is written on
+    /// what the moves before it noted.
+    pub(crate) async fn write_shard(
+        &self,
+        group: &Group<SystemMachine>,
+        cmd: &SystemCmd,
+        bytes: Vec<u8>,
+        deadline: tokio::time::Instant,
+    ) -> Result<(u64, Vec<u8>), WriteError> {
+        let in_turn = matches!(
+            cmd,
+            SystemCmd::SyncTenantRoot { session: None, .. }
+                | SystemCmd::UpgradeApp { run: Some(_), .. }
+        );
+        if !in_turn {
+            return group.write(bytes, deadline).await;
+        }
+        let build = |m: &SystemMachine, _, _| {
+            let mut cmd = cmd.clone();
+            if let SystemCmd::SyncTenantRoot { records, .. } = &mut cmd {
+                crate::system::tenant_sync::keep_moved_since(records, &m.state);
+            }
+            let kept = crate::system::encode_cmd(&cmd).unwrap_or_else(|_| bytes.clone());
+            Proposal::Append(kept)
+        };
+        let written = group.propose_led(build, deadline).await?;
+        Ok((written.index, written.output))
+    }
+
     /// Wait, until `deadline`, for this node's replica of `shard` to apply what a forwarded
     /// write's leader answered it committed at (`applied`: its group and index). A replica that
     /// does not apply it in time is answered all the same: the write did commit. An index of
@@ -3400,7 +3587,7 @@ impl Node {
         for attempt in 0_u32.. {
             let Ok(written) = tokio::time::timeout_at(
                 deadline,
-                self.system_shard(&shard).write(bytes.clone(), deadline),
+                self.write_shard(&self.system_shard(&shard), cmd, bytes.clone(), deadline),
             )
             .await
             else {
@@ -3623,12 +3810,18 @@ impl Node {
     /// round of its own).
     pub(crate) async fn sys_fresh_with(&self, lease: Duration) -> (Option<u64>, bool) {
         let wait = CatchUp::on(None);
+        let (index, caught_up) = self.sys_round_applied(lease).await;
+        (index, wait.ended(caught_up))
+    }
+
+    /// [`Node::sys_fresh_with`], its failure not counted.
+    async fn sys_round_applied(&self, lease: Duration) -> (Option<u64>, bool) {
         let index = self.sys_round(lease).await;
         let caught_up = match index {
             Some(i) => self.system.wait_applied(i, self.config.read_wait).await,
             None => false,
         };
-        (index, wait.ended(caught_up))
+        (index, caught_up)
     }
 
     /// Fresh system state for a request whose read-index round already named
@@ -3651,7 +3844,10 @@ impl Node {
     /// either; the result says so, as `sys_fresh`'s does.
     pub async fn sys_fresh_from(&self, index: Option<u64>) -> bool {
         match index {
-            Some(i) => self.system.wait_applied(i, self.config.read_wait).await,
+            Some(i) => {
+                let wait = CatchUp::on(None);
+                wait.ended(self.system.wait_applied(i, self.config.read_wait).await)
+            }
             None => self.sys_fresh().await,
         }
     }
@@ -3663,10 +3859,12 @@ impl Node {
     /// judged with no request to answer, an event stream (`api::local_events`), which
     /// ends rather than judge on a state a removal may postdate.
     pub async fn sys_caught_up(&self) -> bool {
+        // One wait, however many rounds it takes.
+        let wait = CatchUp::on(None);
         let deadline = tokio::time::Instant::now() + self.config.read_wait;
         loop {
-            if let (Some(_), caught_up) = self.sys_fresh_index().await {
-                return caught_up;
+            if let (Some(_), caught_up) = self.sys_round_applied(access_lease()).await {
+                return wait.ended(caught_up);
             }
             if tokio::time::Instant::now() >= deadline {
                 return false;
@@ -3988,7 +4186,7 @@ impl Node {
         let caught_up = self.org_fresh_from(sys_index, &org).await;
         let app = self.app(app_id).await?;
         // Moved during the wait: the round was the former organization's.
-        let same = app.org == org;
+        let same = app.org == org && !self.left_unseen(app_id);
         Ok((app, caught_up && same))
     }
 
@@ -4846,7 +5044,7 @@ impl Node {
         if seeded && g.status().is_leader {
             self.lead_tenant(&g, &org).await;
         }
-        if !seeded && g.status().is_leader && !write_in_flight(&g) {
+        if !seeded && !self.seeds_held() && g.status().is_leader && !write_in_flight(&g) {
             if let Some((record, members)) = self.sys(|s| {
                 s.orgs.records.get(&org).map(|o| {
                     let members: Vec<crate::types::Account> = o
@@ -5238,6 +5436,12 @@ impl Node {
         })
     }
 
+    /// Whether app `app_id` left the organization root's mirror still names, as this node's copy
+    /// of that organization shows: where it is now, this node cannot say yet.
+    pub(crate) fn left_unseen(&self, app_id: &str) -> bool {
+        self.authoritative_app(app_id).is_none() && self.app_here(app_id).is_some()
+    }
+
     /// App `app_id`'s record from its organization's tenant group, when this
     /// node hosts that group: its organization as root's
     /// mirror names it, else any hosted tenant holding it (an app made a moment
@@ -5245,6 +5449,7 @@ impl Node {
     pub(crate) fn tenant_app(&self, app_id: &str) -> Option<AppRecord> {
         let named = self.sys(|s| s.apps.records.get(app_id).map(|a| a.org.clone()));
         if let Some(app) = named
+            .filter(|org| !self.told_to_read_remotely(org))
             .and_then(|org| self.hosted_tenant(&org))
             .and_then(|g| g.read_local(|m, _| m.state.apps.records.get(app_id).cloned()))
         {
@@ -5254,8 +5459,9 @@ impl Node {
             .tenants
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .values()
-            .cloned()
+            .iter()
+            .filter(|(org, _)| !self.told_to_read_remotely(org))
+            .map(|(_, g)| Arc::clone(g))
             .collect();
         // Only an organization root still names: a deleted one's group (until the reconcile
         // drops it) serves no app.
@@ -7194,6 +7400,9 @@ impl Node {
         g: &Group<AppMachine>,
         req: &ViewRequest,
     ) -> Result<ViewAnswer, ApiError> {
+        if req.own_round && !self.caught_up_for(&req.app_id, None, None).await {
+            return Err(not_caught_up());
+        }
         if g.read_local(|m, _| m.state.executor()) == Some(Kind::Component) {
             return self.view_local_component(g, req).await;
         }
@@ -7317,7 +7526,8 @@ impl Node {
     }
 
     /// Send `req` to the replica of `app` at `addr`, and, when that one could not catch up, to
-    /// the others in turn. A view already forwarded here goes to one replica only.
+    /// the others in turn. A view already forwarded here goes to one replica only, except an
+    /// action's: it names no index, so a node that no longer has the app may try each once more.
     async fn forward_view(
         &self,
         app: &AppRecord,
@@ -7350,9 +7560,10 @@ impl Node {
     /// `req` as another replica of `app` takes it: with how far this node, which admitted the
     /// caller, applied root and the app's organization, for that replica to be as far.
     fn view_to_forward(&self, app: &AppRecord, req: &ViewRequest) -> Value {
+        let admitted = !req.own_round;
         let req = ViewRequest {
-            sys_index: Some(self.system.applied()),
-            org_index: self.org_index(&app.org),
+            sys_index: admitted.then(|| self.system.applied()),
+            org_index: self.org_index(&app.org).filter(|_| admitted),
             ..req.clone()
         };
         serde_json::to_value(req).unwrap_or_default()

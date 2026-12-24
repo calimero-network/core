@@ -8,7 +8,7 @@ use super::*;
 
 const BEHIND: u16 = 503; // a node or group that is behind: passing, never the release's failure
 const MAX_RUN_WAIT: Duration = Duration::from_secs(30); // between two passes of a run
-const MAX_RUN_RETRIES: u32 = 9; // passes of a run after its first: some two minutes
+const RUN_RETRY_FOR: Duration = Duration::from_secs(120); // a pass begun later is a run's last
 
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -570,7 +570,7 @@ async fn run_upgrade(
         s.stalled_for_release(to, &a.org, begun)
             .map(|stall| crate::node::stalled(&stall))
     };
-    let judged = approved(node, &app_id, &who).await;
+    let judged = approved(node, &app_id, &who, &mut None).await;
     let unapproved = match &judged {
         // Behind, this node says nothing of the release: no failure is noted.
         Err(e) if e.status == BEHIND => return Err(e.clone()),
@@ -1015,19 +1015,42 @@ async fn start_run_with(
             let node = &node;
             async move { node.sys_write(&cmd).await }
         };
-        let retry_after = |tries| run_retry_after(tries).filter(|_| !node.gives_up_runs());
+        // Counted from the end of the first pass, however long that took.
+        let mut began: Option<std::time::Instant> = None;
         let mut left = apps;
         for tries in 0.. {
+            // Settled before the pass: an app it leaves for later is always tried again.
+            let spent = began.map_or(Duration::ZERO, |b| b.elapsed());
+            let again = run_retry_after(tries, spent, node.run_retry_for(RUN_RETRY_FOR));
             let mut behind = Vec::new();
+            // The organizations that did not answer in this pass: not asked again for their
+            // other apps.
+            let mut silent = BTreeMap::new();
             for app in left {
+                // A unit moves whole: the rest is judged on what its earlier apps did.
+                if !targets.is_empty() && !behind.is_empty() {
+                    behind.push(app);
+                    continue;
+                }
                 let app_id = app.app_id.clone();
-                // An app of another organization (a publisher's run) notes its outcome on its
-                // own tenant's copy of the run: the run's tenant learns it here.
-                let elsewhere = app.org != org;
+                let home = node.app_here(&app_id).map_or(app.org.clone(), |a| a.org);
+                let mut asked = Some(home.clone());
+                let now = match silent.get(&home) {
+                    Some(e) => Err(ApiError::clone(e)),
+                    None => approved(&node, &app_id, &who, &mut asked).await,
+                };
+                // An app of another organization (a publisher's run, or one that moved) notes its
+                // outcome on its own tenant's copy of the run: the run's tenant learns it here.
+                let elsewhere = now.as_ref().map_or(&home, |a| &a.org) != &org;
+                let behind_now = now.as_ref().err().filter(|e| e.status == BEHIND);
+                if let (Some(e), Some(org)) = (behind_now, asked) {
+                    let _known = silent.insert(org, e.clone());
+                }
                 let class = classes.get(&app_id).cloned();
                 let at = (&targets, class);
-                let ran = run_one(&node, &org, &run_id, &app, &body, &who, &migrate, at).await;
-                match (ran, retry_after(tries)) {
+                let app_now = (app_id.as_str(), now);
+                let ran = run_one(&node, &org, &run_id, app_now, &body, &who, &migrate, at).await;
+                match (ran, again) {
                     (Err(e), Some(_)) if e.status == BEHIND => behind.push(app),
                     // Never caught up: failed in this run, and no mark against the release.
                     (Err(e), None) if e.status == BEHIND => {
@@ -1040,10 +1063,13 @@ async fn start_run_with(
                 }
             }
             left = behind;
-            match retry_after(tries) {
+            let _since = began.get_or_insert_with(std::time::Instant::now);
+            match again {
                 Some(wait) if !left.is_empty() => tokio::time::sleep(wait).await,
                 _ => break,
             }
+            #[cfg(feature = "testing")]
+            node.runs_let_go().await;
         }
         let _r = node
             .sys_write(&SystemCmd::FinishUpgradeRun { org, run_id })
@@ -1127,24 +1153,16 @@ fn run_page(run: crate::types::UpgradeRun, after: Option<&str>, limit: usize) ->
 
 /// App `app_id`'s record, once `who` may upgrade it as its organization's own group has it now
 /// (asked of that group's leader where this node holds no copy): a route's round is as old as
-/// its step-up, a run's as old as the apps before this one.
+/// its step-up, a run's as old as the apps before this one. `asked` as [`Node::app_now_asking`]
+/// leaves it.
 async fn approved(
     node: &Node,
     app_id: &str,
     who: &Upgrader,
+    asked: &mut Option<crate::types::OrgId>,
 ) -> Result<crate::types::AppRecord, ApiError> {
-    crate::node::require_caught_up(node.sys_fresh().await)?;
-    let mut app = node.app(app_id).await?;
-    let standing = loop {
-        let standing = node.standing(&app.org, &[&who.actor]).await?;
-        let now = node.app(app_id).await?;
-        // Moved meanwhile: the organization it is in now is asked.
-        let same = now.org == app.org;
-        app = now;
-        if same {
-            break standing;
-        }
-    };
+    let now = node.app_now_asking(app_id, &[&who.actor], asked).await;
+    let (app, standing) = now?;
     let approves = who.auto
         || who.by_operator
         || node.sys(|s| s.approves_upgrades_at(standing.as_deref(), &who.actor));
@@ -1155,11 +1173,17 @@ async fn approved(
     }
 }
 
-/// How long a run waits before it goes over the apps it found behind again, after `tries`
-/// passes: half a second, doubling to 30 s; `None` once it tried for some two minutes.
-fn run_retry_after(tries: u32) -> Option<Duration> {
+/// Whether run `run` moved `app` already.
+fn moved_by(app: &crate::types::AppRecord, run: &str) -> bool {
+    let last = app.last_upgrade.as_ref();
+    last.is_some_and(|u| u.ok && u.run.as_deref() == Some(run))
+}
+
+/// How long a run waits after a pass, `tries` before it, to go over the apps it found behind
+/// again: half a second, doubling to 30 s; `None` for a pass begun `limit` in.
+fn run_retry_after(tries: u32, elapsed: Duration, limit: Duration) -> Option<Duration> {
     let wait = Duration::from_millis(500 << tries.min(6)).min(MAX_RUN_WAIT);
-    (tries < MAX_RUN_RETRIES).then_some(wait)
+    (elapsed < limit).then_some(wait)
 }
 
 /// `e` as an app's upgrade records it.
@@ -1167,7 +1191,7 @@ fn failure(e: &ApiError) -> Value {
     json!({ "code": e.code, "message": e.message })
 }
 
-/// One app of a run, judged and upgraded as the run's loop does
+/// One app of a run, as [`approved`] answered for it, judged and upgraded as the run's loop does
 /// ([`start_run_with`]). Every failure but `503` (behind: tried again) is noted on the app.
 #[allow(
     clippy::too_many_arguments,
@@ -1177,7 +1201,7 @@ async fn run_one(
     node: &Node,
     org: &str,
     run_id: &str,
-    app: &crate::types::AppRecord,
+    (app_id, now): (&str, Result<crate::types::AppRecord, ApiError>),
     body: &OrgUpgradeBody,
     who: &Upgrader,
     migrate: &Option<String>,
@@ -1186,41 +1210,46 @@ async fn run_one(
         Option<Option<crate::types::UpgradeClass>>,
     ),
 ) -> Result<(), ApiError> {
+    let noted = |bundle: String, release: Option<PackageRef>, e: ApiError| async move {
+        note_failed_upgrade(node, app_id, &bundle, release.as_ref(), who, failure(&e)).await;
+        Err(e)
+    };
+    // An earlier pass moved it, though its answer was lost; somebody may have moved it on since.
+    // The group it was moved in says so of the run, which a publisher's organization keeps.
+    let done = |at: &str| {
+        let run = |s: &crate::system::SystemState| {
+            let run = s.orgs.records.get(org)?.upgrade_runs.get(run_id)?;
+            Some(run.done.iter().any(|a| a == app_id))
+        };
+        node.sys_org(at, run).unwrap_or(false)
+    };
+    let seen = now.as_ref().ok().cloned();
+    let seen = seen.or_else(|| node.app_here(app_id));
+    if done(org) || seen.is_some_and(|app| moved_by(&app, run_id) || done(&app.org)) {
+        return Ok(());
+    }
+    // As it is now, not as it was when the run began: it may have moved or changed hands since.
+    let app = match now {
+        Ok(app) => app,
+        Err(e) if e.status == BEHIND => return Err(e),
+        Err(e) => return noted(String::new(), None, e).await,
+    };
     // Judged as `UpgradeApp { run }` judges it, before anything runs
     // on the app's group: an app on another package or a newer
     // release is noted as failed.
-    let judged = node.sys_with_org(org, |s, o| {
+    let refused = node.sys_with_org(org, |s, o| {
         o?; // membership gate on the tenant
         let r = s.orgs.records.get(org)?.upgrade_runs.get(run_id)?;
-        let app = s.apps.records.get(&app.app_id)?;
-        Some((r.done.contains(&app.app_id), s.run_may_move(r, app)))
+        s.run_may_move(r, &app).err()
     });
-    let refused = match judged {
-        // An earlier pass moved it, though its answer was lost.
-        Some((true, _)) => return Ok(()),
-        Some((false, may)) => may.err(),
-        None => None,
-    };
-    let noted = |bundle: String, release: Option<PackageRef>, e: ApiError| async move {
-        note_failed_upgrade(
-            node,
-            &app.app_id,
-            &bundle,
-            release.as_ref(),
-            who,
-            failure(&e),
-        )
-        .await;
-        Err(e)
-    };
     if let Some(why) = refused {
         let e = ApiError::new(409, "NOT_IN_RUN", why);
         return noted(String::new(), None, e).await;
     }
     let version = targets
-        .get(&app.app_id)
+        .get(app_id)
         .map_or(body.version.as_str(), |t| t.version.as_str());
-    let Some(t) = target_bundle(node, app, version, who) else {
+    let Some(t) = target_bundle(node, &app, version, who) else {
         let e = ApiError::new(
             409,
             "NOT_INSTALLED",
@@ -1230,15 +1259,14 @@ async fn run_one(
     };
     // Only the deployment's managers move its instances: an app from a
     // deployment the run would take off its offer is noted as failed.
-    let outside = node.sys(|s| s.within_deployment(app, t.release.as_ref(), who.run.as_deref()));
+    let outside = node.sys(|s| s.within_deployment(&app, t.release.as_ref(), who.run.as_deref()));
     if outside.is_err() {
         let e = crate::node::outside_deployment();
         return noted(t.bundle, t.release, e).await;
     }
+    let moves = |t: Target| run_upgrade(node, app_id.to_owned(), t, migrate.clone(), who.clone());
     if t.bundle != app.bundle {
-        let t = Target { class, ..t };
-        let ran = run_upgrade(node, app.app_id.clone(), t, migrate.clone(), who.clone()).await;
-        return ran.map(drop);
+        return moves(Target { class, ..t }).await.map(drop);
     }
     // Same app component: nothing to run on the app's group,
     // though its compute component and its release (a
@@ -1247,13 +1275,18 @@ async fn run_one(
     // refusal is noted on the app and the run.
     let class = match class {
         Some(class) => class,
-        None => run_class(node, &app.app_id, t.release.as_ref(), who.run.as_deref()).await,
+        None => run_class(node, app_id, t.release.as_ref(), who.run.as_deref()).await,
     };
-    let written = match approved(node, &app.app_id, who).await {
+    let written = match approved(node, app_id, who, &mut None).await {
         Err(e) => Err(e),
+        // Another bundle since: its group has code to run after all.
+        Ok(now) if now.bundle != t.bundle => {
+            let class = Some(class);
+            return moves(Target { class, ..t }).await.map(drop);
+        }
         Ok(_) => {
             node.sys_write(&SystemCmd::UpgradeApp {
-                app_id: app.app_id.clone(),
+                app_id: app_id.to_owned(),
                 bundle: t.bundle.clone(),
                 compute_bundle: t.compute_bundle,
                 by_operator: who.by_operator,
@@ -2471,15 +2504,20 @@ mod tests {
 
     #[test]
     fn a_run_comes_back_ever_later_and_gives_up() {
-        let waits: Vec<Duration> = (0..).map_while(run_retry_after).collect();
-        assert_eq!(waits.len(), MAX_RUN_RETRIES as usize);
+        let mut at = Duration::ZERO;
+        let mut waits = Vec::new();
+        for tries in 0.. {
+            let Some(wait) = run_retry_after(tries, at, RUN_RETRY_FOR) else {
+                break;
+            };
+            waits.push(wait);
+            at += wait;
+        }
         assert_eq!(waits[0], Duration::from_millis(500));
         assert!(waits.windows(2).all(|w| w[0] <= w[1]));
         assert!(waits.iter().all(|w| *w <= MAX_RUN_WAIT));
-        let all: Duration = waits.iter().sum();
-        assert!(
-            (90..150).contains(&all.as_secs()),
-            "some two minutes: {all:?}"
-        );
+        assert!(at < RUN_RETRY_FOR + MAX_RUN_WAIT, "{at:?}");
+        // Slow passes count toward the same deadline as the waits between them.
+        assert_eq!(run_retry_after(1, RUN_RETRY_FOR, RUN_RETRY_FOR), None);
     }
 }

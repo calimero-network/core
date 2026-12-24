@@ -129,6 +129,8 @@ pub(super) struct Watch {
     wall_capped: Option<u32>,
     /// A final is built or its outputs are staged and only the leader's own writes are pending.
     leader_wait: bool,
+    /// This round found the leader behind the app's organization ([`Landed::Behind`]).
+    behind: bool,
     /// The healthy and wall time at which this leader first saw the cancel.
     cancel_seen: Option<(Duration, Instant)>,
     /// The job node holds this attempt's assignment, as far as this leader knows.
@@ -168,6 +170,7 @@ impl Watch {
             held: None,
             wall_capped: None,
             leader_wait: false,
+            behind: false,
             cancel_seen: None,
             sent: false,
             progress: None,
@@ -195,6 +198,7 @@ impl Watch {
             self.healthy += now.saturating_duration_since(prev);
         }
         self.ticked = Some((now, fresh));
+        self.behind = false;
     }
 
     /// The time this watch has run without a healthy round, up to `cap`.
@@ -475,6 +479,9 @@ enum Landed {
     Committed,
     /// Nothing was decided: try again next round.
     Retry,
+    /// This leader is behind the app's organization: it proposes no other end this round, which
+    /// could land in place of this one.
+    Behind,
     /// The entry was built on state that moved: nothing applied, a rebuilt one may land.
     Conflict,
     /// The run moved on without this entry (another final, another attempt).
@@ -1330,7 +1337,10 @@ impl Drive<'_> {
             return;
         };
         if self.past_ceiling(attempt) {
-            self.end_timeout(watch).await;
+            // A report held while this leader could not commit it still ends the run its own way.
+            if !self.finish_held(attempt, watch).await {
+                self.end_timeout(watch).await;
+            }
             return;
         }
         if self.timed_out(attempt, watch) {
@@ -1370,6 +1380,15 @@ impl Drive<'_> {
                 }
             }
         }
+    }
+
+    /// Ends the run as the report held for `attempt`, if any, says; whether it did (or the attempt
+    /// was given up for it).
+    async fn finish_held(&self, attempt: &Attempt, watch: &mut Watch) -> bool {
+        if let Some((report, signature)) = watch.held_for(attempt.attempt) {
+            let _job_side = self.finish(attempt, report, signature, watch).await;
+        }
+        watch.finished || watch.attempt != attempt.attempt
     }
 
     /// The job node did not answer: the attempt is lost once it has been silent long enough,
@@ -1435,7 +1454,7 @@ impl Drive<'_> {
         if self.rec.cancel_requested {
             self.end_cancelled(watch).await;
         } else if self.rec.attempts.len() < usize::try_from(MAX_ATTEMPTS).unwrap_or(usize::MAX) {
-            if self.retry_affordable() {
+            if self.holds_place() && self.retry_affordable() {
                 let _placed = self.assign(&[attempt.node], watch).await;
             } else {
                 // Apply takes `lost` only once every attempt is used, so this ends as a timeout.
@@ -1547,21 +1566,14 @@ impl Drive<'_> {
     /// The job node does not say it stopped: the run ends as the report held for the attempt
     /// says, else cancelled with no usage. The job run is deleted once the final stands.
     async fn force_cancel(&self, attempt: &Attempt, watch: &mut Watch) {
-        if self.past_ceiling(attempt) {
-            self.end_cancelled(watch).await;
+        if self.finish_held(attempt, watch).await {
             return;
         }
-        if let Some((report, signature)) = watch.held_for(attempt.attempt) {
-            let _job_side = self.finish(attempt, report, signature, watch).await;
-            if watch.finished || watch.attempt != attempt.attempt {
-                return;
-            }
-            // Only the leader's own writes keep the held report from ending the run.
-            if watch.leader_wait {
-                return;
-            }
+        // Only the leader's own writes keep the held report from ending the run, up to the ceiling.
+        let waits = watch.leader_wait && watch.held_for(attempt.attempt).is_some();
+        if !waits || self.past_ceiling(attempt) {
+            self.end_cancelled(watch).await;
         }
-        self.end_cancelled(watch).await;
     }
 
     /// Ends the run as cancelled by the leader, with no usage in its final.
@@ -1574,17 +1586,23 @@ impl Drive<'_> {
     /// record ([`Node::settle_ledgers`]). Whether the attempt of a reported final the state
     /// refused for good must be given up as lost.
     async fn end(&self, plan: &FinalPlan, watch: &mut Watch) -> bool {
-        if watch.already_refused(plan, self.rec.cancel_requested) {
+        if watch.behind || watch.already_refused(plan, self.rec.cancel_requested) {
             return false;
         }
         let landed = self.commit_final(plan).await;
+        watch.behind = matches!(landed, Landed::Behind);
+        // Nothing computes for it any more: others need not wait until this leader can commit.
+        // Not a queued run's place: one released is never granted again.
+        if matches!(landed, Landed::Retry | Landed::Behind) && !self.rec.attempts.is_empty() {
+            self.free_place().await;
+        }
         match landed {
             Landed::Committed => self.after_final(plan, watch).await,
-            Landed::Retry | Landed::Conflict if plan.report.is_some() => {
+            Landed::Retry | Landed::Behind | Landed::Conflict if plan.report.is_some() => {
                 watch.leader_wait = true;
                 watch.saw();
             }
-            Landed::Retry | Landed::Conflict => {}
+            Landed::Retry | Landed::Behind | Landed::Conflict => {}
             Landed::Superseded => {
                 self.discard_staged(watch);
             }
@@ -1618,15 +1636,25 @@ impl Drive<'_> {
         (self.node).discard_unowned(self.g, &self.app.app_id, &marks, watch.charged);
     }
 
+    fn holds_place(&self) -> bool {
+        let (app_id, run) = (&self.app.app_id, &self.rec.run);
+        self.node.sys(|s| s.run_slot(app_id, run).is_some())
+    }
+
+    async fn free_place(&self) {
+        if self.holds_place() {
+            (self.node)
+                .release_slot(&self.app.app_id, &self.rec.run)
+                .await;
+        }
+    }
+
     async fn after_final(&self, plan: &FinalPlan, watch: &mut Watch) {
         watch.finished = true;
         if watch.staged.as_ref().is_some_and(|s| *s != plan.outputs) {
             self.discard_staged(watch);
         }
-        let (app_id, run) = (&self.app.app_id, &self.rec.run);
-        if self.node.sys(|s| s.run_slot(app_id, run).is_some()) {
-            self.node.release_slot(app_id, run).await;
-        }
+        self.free_place().await;
         if let Some(attempt) = self.rec.attempts.last() {
             // A job that ended after a leader's timeout or cancel still signs its usage, owed by
             // the payer. Not after a `lost` final: that attempt failed on its job node's side,
@@ -1699,7 +1727,7 @@ impl Drive<'_> {
         } else if let Ok(prepared) = node.prepared_for(&bundle).await {
             // The result method may read its organization's roles and teams.
             if !node.caught_up_for(app_id, None, None).await {
-                return Landed::Retry;
+                return Landed::Behind;
             }
             Some(prepared)
         } else {

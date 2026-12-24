@@ -25,6 +25,8 @@ use crate::access_gate::{rounds, shared_org, signed_up, ProxiedCluster};
 use crate::harness::poll::{eventually, found, until, EVENTUALLY};
 use crate::harness::{typed, wire};
 
+mod changes;
+
 const NOT_CAUGHT_UP: &str = "NOT_CAUGHT_UP";
 /// How long a replica is held before it catches up: well within its read wait.
 const HELD: Duration = Duration::from_millis(300);
@@ -70,7 +72,19 @@ fn id_of(v: &Value, field: &str) -> String {
 
 impl Placed {
     async fn start(lease_ms: u64, component: &str, reach: Reach, bob_role: &str) -> Self {
+        Self::start_at(None, lease_ms, component, reach, bob_role).await
+    }
+
+    /// [`Self::start`] on nodes that advertise cluster version `version`, as an earlier release's.
+    async fn start_at(
+        version: Option<&str>,
+        lease_ms: u64,
+        component: &str,
+        reach: Reach,
+        bob_role: &str,
+    ) -> Self {
         let c = ProxiedCluster::start_with(|cfg| {
+            calimero_node::testing::advertise_cluster_version(&cfg.public_url, version);
             cfg.sys_read_lease = Duration::from_millis(lease_ms);
             cfg.allow_unsigned_bundles = true;
         })
@@ -805,8 +819,7 @@ async fn runs_that_serve_nobody_wait_for_the_organization() {
 /// An action that has run for a while asks another app: the node it runs on may have stopped
 /// catching up since it started, so the other app's leader does not go by that node's copy.
 /// Started by an app: for a person the calling node waits for the organization on each call.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_synchronous_call_of_an_action_waits_for_the_organization_itself() {
+async fn an_actions_question_waits(viewed: bool, wrote: &str) {
     let mut p = Placed::start(0, "fixture-kv", Reach::Org, "admin").await;
     let target = p.app_led_by(p.entry, Reach::Org).await;
     let leader = Arc::clone(p.node(p.behind));
@@ -816,7 +829,7 @@ async fn a_synchronous_call_of_an_action_waits_for_the_organization_itself() {
     let before = logged();
     // Its first question is answered once the target's group is released.
     let first = Held::new(&asked, group(&target));
-    let late = json!({ "app": target, "account": p.bob_id, "key": "late" });
+    let late = json!({ "app": target, "account": p.bob_id, "key": "late", "viewed": viewed });
     let start = p.as_app("startAskRoleTwice", late);
     let started = leader.call_component(&start).await.unwrap();
     assert!(started.error.is_null(), "{:?}", started.error);
@@ -830,9 +843,20 @@ async fn a_synchronous_call_of_an_action_waits_for_the_organization_itself() {
     drop(first);
     tokio::time::sleep(Duration::from_millis(500)).await;
     let (caller, target) = (caller.release_soon(), target.release_soon());
-    assert_eq!(p.enriched("late").await, json!("member"));
+    assert_eq!(p.enriched("late").await, json!(wrote));
     caller.await.unwrap();
     target.await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_synchronous_call_of_an_action_waits_for_the_organization_itself() {
+    an_actions_question_waits(false, "member").await;
+}
+
+/// Its views too, of its own app and of another, where its node runs them itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_view_of_an_action_waits_for_the_organization_itself() {
+    an_actions_question_waits(true, "member,member").await;
 }
 
 /// A replica that does not lead the app sends a call on to its leader though it is itself
@@ -1057,7 +1081,7 @@ async fn a_run_comes_back_to_an_app_whose_organization_was_behind() {
     assert!(run.failed.is_empty(), "{run:?}");
     assert!(run.done.contains(&theirs), "{run:?}");
 
-    node.give_up_runs(true);
+    node.retry_runs_for(Duration::ZERO);
     let held = p.hold_org(p.behind);
     let _made = p
         .alice

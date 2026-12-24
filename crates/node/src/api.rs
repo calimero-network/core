@@ -38,7 +38,7 @@ use tracing::{info, warn};
 use crate::app::{AppMachine, Status};
 use crate::attest::{kms_report_data, report_data, AttestationDoc};
 use crate::error::ApiError;
-use crate::node::{CallRequest, EventPlace, Issuer, JobAttestError, Node, ViewRequest};
+use crate::node::{CallRequest, EventPlace, Issuer, JobAttestError, Node, Releases, ViewRequest};
 use crate::packages::Via;
 use crate::report::{self, Reader, MAX_REPORT_PAGE};
 use crate::system::{
@@ -2195,7 +2195,7 @@ async fn gate_once(
     // and a grant is seen at once. A copy that lags judges nothing (`credential` required root's).
     // Moved to another organization since the caller read it: that one was not waited for.
     let moved = node.app(&app.app_id).await?.org != app.org;
-    crate::node::require_caught_up(org_fresh && !moved)?;
+    crate::node::require_caught_up(org_fresh && !moved && !node.left_unseen(&app.app_id))?;
     // A visitor through a public link: its instance's methods only, whatever its access; the
     // ABI's `public` flag is judged where the call runs.
     if matches!(p.caller, Caller::Visitor { .. }) {
@@ -2792,13 +2792,18 @@ fn inside_app(
 
 /// Whether `account` may manage `app`'s data (its owner, of an organization's
 /// app while a member of it, or an admin of its organization): delete its
-/// blobs ([`crate::system::SystemState::manages_app`]). Judged on the record as applied
-/// now ([`fresh_record`]), not the one in hand.
-fn manages_app(node: &Node, app: &crate::types::AppRecord, account: Option<&str>) -> bool {
+/// blobs ([`crate::system::SystemState::manages_app`]). Judged on the app's and the
+/// organization's own records ([`Node::authoritative_app`]), not root's mirror of them.
+pub(crate) fn manages_app(
+    node: &Node,
+    app: &crate::types::AppRecord,
+    account: Option<&str>,
+) -> bool {
+    let Some(app) = node.authoritative_app(&app.app_id) else {
+        return false;
+    };
     let org = node.org_of(&app.org);
-    account.is_some_and(|a| {
-        node.sys(|s| fresh_record(s, app).is_some_and(|app| s.manages_app(app, a, org.as_ref())))
-    })
+    account.is_some_and(|a| node.sys(|s| s.manages_app(&app, a, org.as_ref())))
 }
 
 // ---------------------------------------------------------------- ops (mdma)

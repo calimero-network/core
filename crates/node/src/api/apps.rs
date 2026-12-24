@@ -5,6 +5,7 @@
     reason = "the handlers moved here from `api.rs` read its items"
 )]
 use super::*;
+use crate::node::require_caught_up;
 
 /// `GET /apps/{app}/attestation`'s query: only the nonce, since the app is the path's and
 /// the purpose is always `receipts`. Other parameters are ignored, as they always were.
@@ -1805,14 +1806,16 @@ async fn app_access(
 
 /// `refused`, or to an account that does not reach `app` the answer to an app
 /// that does not exist (`404 no such app`), as `GET /apps/{app}` answers it:
-/// a write refused on an instance it cannot see tells it nothing more.
+/// a write refused on an instance it cannot see tells it nothing more. A member of the app's
+/// organization is told `503`, as its access may be what this node does not have yet.
 pub(crate) fn hidden_from(
     node: &Node,
     app: &crate::types::AppRecord,
     account: Option<&str>,
     refused: ApiError,
 ) -> ApiError {
-    if reaches(node, app, account) {
+    let member = || account.is_some_and(|a| node.member_of_fresh(&app.org, a));
+    if reaches(node, app, account) || (refused.status == 503 && member()) {
         refused
     } else {
         ApiError::not_found("no such app")
@@ -1843,12 +1846,7 @@ async fn app_transfer(
     let actor = p.account()?;
     // As of a round of its organization's tenant group, the record read after it.
     let app = node.app_caught_up(&app_id, p.sys_index).await?;
-    if !{
-        let org = node.org_of(&app.org);
-        node.sys(|s| {
-            fresh_record(s, &app).is_some_and(|app| s.manages_app(app, &actor, org.as_ref()))
-        })
-    } {
+    if !manages_app(&node, &app, Some(&actor)) {
         let refused = ApiError::forbidden(crate::system::ONLY_MANAGERS_TRANSFER);
         return Err(hidden_from(&node, &app, Some(&actor), refused));
     }
@@ -1917,7 +1915,7 @@ async fn app_move(
     node.require_fresh(Some(&app.org)).await?;
     node.await_org_placed(&body.to_org).await;
     let to_org = if node.reads_org_remotely(&body.to_org) {
-        node.org_from_leader(&body.to_org, &[actor.as_str()])
+        node.org_from_leader(&body.to_org, &[actor.as_str()], true)
             .await
             .ok_or_else(|| {
                 ApiError::unavailable("the target organization's leader did not answer")
@@ -1926,12 +1924,11 @@ async fn app_move(
         node.require_fresh(Some(&body.to_org)).await?;
         node.org_of(&body.to_org)
     };
-    if !{
-        let org = node.org_of(&app.org);
-        node.sys(|s| {
-            fresh_record(s, &app).is_some_and(|app| s.manages_app(app, &actor, org.as_ref()))
-        })
-    } {
+    // Moved during the waits: the round was the former organization's.
+    let now = node.app(&app_id).await?;
+    require_caught_up(now.org == app.org && !node.left_unseen(&app_id))?;
+    let app = now;
+    if !manages_app(&node, &app, Some(&actor)) {
         let refused = ApiError::forbidden(crate::system::ONLY_MANAGERS_MOVE);
         return Err(hidden_from(&node, &app, Some(&actor), refused));
     }
@@ -2830,13 +2827,11 @@ async fn app_link(
     // As of a round of its organization's tenant group, the record read after it.
     let app = node.app_caught_up(&app_id, p.sys_index).await?;
     let target = node.app(&target_id).await?;
-    let aorg = node.org_of(&app.org);
-    let torg = node.org_of(&target.org);
-    if !node.sys(|s| {
-        fresh_record(s, &app).is_some_and(|app| s.manages_app(app, &actor, aorg.as_ref()))
-            && fresh_record(s, &target)
-                .is_some_and(|target| s.manages_app(target, &actor, torg.as_ref()))
-    }) {
+    require_caught_up(!node.left_unseen(&target_id))?;
+    if ![&app, &target]
+        .iter()
+        .all(|a| manages_app(&node, a, Some(&actor)))
+    {
         let refused = ApiError::forbidden(crate::system::ONLY_MANAGERS_LINK);
         let refused = hidden_from(&node, &target, Some(&actor), refused);
         return Err(hidden_from(&node, &app, Some(&actor), refused));
@@ -2903,12 +2898,7 @@ async fn app_unlink(
     let actor = p.account()?;
     // As of a round of its organization's tenant group, the record read after it.
     let app = node.app_caught_up(&app_id, p.sys_index).await?;
-    if !{
-        let org = node.org_of(&app.org);
-        node.sys(|s| {
-            fresh_record(s, &app).is_some_and(|app| s.manages_app(app, &actor, org.as_ref()))
-        })
-    } {
+    if !manages_app(&node, &app, Some(&actor)) {
         let refused = ApiError::forbidden(crate::system::ONLY_MANAGERS_LINK);
         return Err(hidden_from(&node, &app, Some(&actor), refused));
     }
@@ -2948,10 +2938,10 @@ pub(super) struct AddAppOriginBody {
 /// instance it does not reach, `403` for one it reaches.
 async fn manages_instance(node: &Node, account: &str, app_id: &str) -> Result<(), ApiError> {
     let app = node.app_caught_up(app_id, None).await?;
+    if manages_app(node, &app, Some(account)) {
+        return Ok(());
+    }
     node.sys_with_org(&app.org, |s, org| {
-        if s.manages_app(&app, account, org) {
-            return Ok(());
-        }
         if s.may_reach(&app, Some(account), org) {
             return Err(ApiError::forbidden(
                 "only whoever manages the instance handles its origins: its owner or an admin of its organization",

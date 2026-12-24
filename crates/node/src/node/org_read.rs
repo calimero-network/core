@@ -33,6 +33,9 @@ pub const MAX_ORG_READ_ACCOUNTS: usize = 16;
 /// group's three voters and one leader a voter named.
 pub const MAX_ORG_READ_TRIES: usize = 5;
 
+/// Between two passes over an organization's voters while its group has no leader yet.
+const LEADER_PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
+
 /// The body of `internal/org-read`.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct OrgReadRequest {
@@ -47,6 +50,9 @@ pub struct OrgReadRequest {
     /// does (`Node::unbind_if_spent`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub members: bool,
+    /// Answer this app's record as well, when it is one of the organization's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
 }
 
 /// The answer of `internal/org-read`: the organization as the accounts asked see it, at the
@@ -62,6 +68,9 @@ pub struct OrgReadAnswer {
     /// (`OrgReadRequest::members`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub members_digest: Option<String>,
+    /// The app asked for, when the organization's group holds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<crate::types::AppRecord>,
 }
 
 /// The node that last answered for each tenant group, asked first next time.
@@ -191,10 +200,42 @@ impl Node {
         standing.map(|s| s.is_some()).map_err(|e| e.status)
     }
 
+    /// [`Node::app_now`]: the organization the app is in and the role `account` holds there, or the
+    /// refusal's status. Tests only.
+    #[cfg(feature = "testing")]
+    pub async fn app_now_for_test(
+        &self,
+        app_id: &str,
+        account: &str,
+    ) -> Result<(String, Option<crate::types::OrgRole>), u16> {
+        let (app, org) = (self.app_now(app_id, &[account]).await).map_err(|e| e.status)?;
+        Ok((app.org, org.and_then(|o| o.role(account))))
+    }
+
+    /// Whether organization `org`'s group is asked apart from its leader's others once a leader at
+    /// `addr` was asked for its index. Tests only.
+    #[cfg(feature = "testing")]
+    pub async fn asked_apart_after(&self, addr: &str, org: &str) -> bool {
+        let of = super::read_index::IndexOf::Tenant {
+            org: org.to_owned(),
+        };
+        let _index = self.leader_index(addr, of.clone()).await;
+        self.leader_indexes.is_unheard(&of)
+    }
+
+    /// `req` as this node sends it to another replica of its app. Tests only.
+    #[cfg(feature = "testing")]
+    pub async fn forwarded_view_for_test(&self, req: &super::ViewRequest) -> serde_json::Value {
+        let app = self.app(&req.app_id).await;
+        app.map_or(serde_json::Value::Null, |app| {
+            self.view_to_forward(&app, req)
+        })
+    }
+
     /// [`Node::org_from_leader`], for a test to read the answer itself. Tests only.
     #[cfg(feature = "testing")]
     pub async fn ask_org_leader(&self, org: &str, accounts: &[&str]) -> Option<Option<Org>> {
-        self.org_from_leader(org, accounts).await
+        self.org_from_leader(org, accounts, true).await
     }
 
     /// How many organization reads a tenant group's leader answered this node since it started
@@ -359,15 +400,16 @@ impl Node {
         &self,
         org: &str,
         accounts: &[&str],
+        waits: bool,
     ) -> Option<Option<Org>> {
-        self.ask_org_leader_for(OrgReadRequest {
+        let body = OrgReadRequest {
             org: org.to_owned(),
             accounts: accounts.iter().map(|a| (*a).to_owned()).collect(),
             invite: None,
             members: false,
-        })
-        .await
-        .map(|a| a.org)
+            app: None,
+        };
+        self.ask_org_leader_for(body, waits).await.map(|a| a.org)
     }
 
     /// Organization `org`'s invite `key` (`proof::invite_key`), from its tenant group's leader
@@ -378,41 +420,85 @@ impl Node {
         org: &str,
         key: &str,
     ) -> Option<Option<crate::types::Invite>> {
-        self.ask_org_leader_for(OrgReadRequest {
+        let body = OrgReadRequest {
             org: org.to_owned(),
             accounts: Vec::new(),
             invite: Some(key.to_owned()),
             members: false,
-        })
-        .await
-        .map(|a| a.invite)
+            app: None,
+        };
+        self.ask_org_leader_for(body, true).await.map(|a| a.invite)
+    }
+
+    /// App `app_id`'s record, from its organization `org`'s tenant group's leader (the module doc):
+    /// `None` when no node answered, `Some(None)` when it names no such app of the organization.
+    pub(crate) async fn app_from_leader(
+        &self,
+        org: &str,
+        app_id: &str,
+        waits: bool,
+    ) -> Option<Option<crate::types::AppRecord>> {
+        let wait = super::CatchUp::on(self.tenant_group_of(org));
+        let body = OrgReadRequest {
+            org: org.to_owned(),
+            accounts: Vec::new(),
+            invite: None,
+            members: false,
+            app: Some(app_id.to_owned()),
+        };
+        let answer = self.ask_org_leader_for(body, waits).await;
+        let _heard = wait.ended(answer.is_some());
+        answer.map(|a| a.app)
     }
 
     /// Whether organization `org`'s invite `key` is spent (its group holds it no more), and if
     /// so the digest of its member ids (`Org::members_digest`), from its tenant group's
-    /// leader: `None` when no node answered or the invite is still held.
+    /// leader: `None` when no node answered or the invite is still held. Asked once: root's
+    /// leader comes back to it (`Node::settle_sign_ups`).
     pub(crate) async fn spent_invite_members(&self, org: &str, key: &str) -> Option<String> {
         let a = self
-            .ask_org_leader_for(OrgReadRequest {
-                org: org.to_owned(),
-                accounts: Vec::new(),
-                invite: Some(key.to_owned()),
-                members: true,
-            })
+            .ask_org_leader_for(
+                OrgReadRequest {
+                    org: org.to_owned(),
+                    accounts: Vec::new(),
+                    invite: Some(key.to_owned()),
+                    members: true,
+                    app: None,
+                },
+                false,
+            )
             .await?;
         a.invite
             .is_none()
             .then(|| a.members_digest.unwrap_or_default())
     }
 
-    /// `body` asked of its organization's tenant group's leader: the leader that last
-    /// answered, then the group's voters, following a `421` to the leader a voter names.
-    async fn ask_org_leader_for(&self, body: OrgReadRequest) -> Option<OrgReadAnswer> {
+    /// `body` asked of its organization's tenant group's leader ([`Self::ask_org_holders`]), and
+    /// asked again for up to `Config::read_wait` while the group has no leader yet, if the caller
+    /// `waits`.
+    async fn ask_org_leader_for(&self, body: OrgReadRequest, waits: bool) -> Option<OrgReadAnswer> {
+        let deadline = tokio::time::Instant::now() + self.config.read_wait;
+        let mut pass = self.ask_org_holders(&body).await;
+        while waits && matches!(pass, Err(true)) && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(LEADER_PAUSE).await;
+            let again = tokio::time::timeout_at(deadline, self.ask_org_holders(&body));
+            pass = again.await.unwrap_or(Err(false));
+        }
+        pass.ok()
+    }
+
+    /// One pass over the nodes that may lead `body`'s organization's tenant group: the leader that
+    /// last answered, then the group's voters, following a `421` to the leader a voter names.
+    /// With no answer, whether the group may have no leader yet: a node asked knows none, or root
+    /// names no voters.
+    async fn ask_org_holders(&self, body: &OrgReadRequest) -> Result<OrgReadAnswer, bool> {
         let org = body.org.as_str();
-        let (group, voters) = self.sys(|s| {
+        let named = self.sys(|s| {
             let g = *s.tenant_groups.get(org)?;
             Some((g, voters_of(s, g).unwrap_or_default()))
-        })?;
+        });
+        let (group, voters) = named.ok_or(false)?;
+        let mut leaderless = voters.is_empty();
         let mut order = ask_order(self.org_leaders.get(group), &voters, self.config.node_id);
         let mut asked: Vec<u64> = Vec::new();
         let mut next = 0;
@@ -428,7 +514,7 @@ impl Node {
             };
             let answer = tokio::time::timeout(
                 FORWARD_TIMEOUT,
-                self.peer_post_answer(&addr, "internal/org-read", &body),
+                self.peer_post_answer(&addr, "internal/org-read", body),
             )
             .await;
             match answer {
@@ -436,13 +522,14 @@ impl Node {
                     if let Ok(a) = serde_json::from_value::<OrgReadAnswer>(v) {
                         self.org_leaders.set(group, id);
                         let _prev = self.org_leaders.answered.fetch_add(1, Ordering::Relaxed);
-                        return Some(a);
+                        return Ok(a);
                     }
                     self.org_leaders.forget(group, id);
                 }
                 Ok(Ok((status, v))) if status.as_u16() == 421 => {
                     self.org_leaders.forget(group, id);
                     let named = v["details"]["leader"].as_u64();
+                    leaderless |= named.is_none();
                     if let Some(leader) = named.filter(|l| *l != self.config.node_id) {
                         order.insert(next, leader);
                     }
@@ -450,21 +537,19 @@ impl Node {
                 _ => self.org_leaders.forget(group, id),
             }
         }
-        None
+        Err(leaderless)
     }
 
-    /// What `internal/org-read` answers a peer: organization `org` as `accounts` see it, once
+    /// What `internal/org-read` answers a peer: the organization as the accounts asked see it, once
     /// this node confirmed it leads the organization's tenant group, from a round begun after
     /// the request arrived (shared with the others asking, `Node::tenant_read_index`) and
     /// applied here. `421 NOT_LEADER` naming the leader this node knows when it does not lead
     /// the group or holds no copy of it.
     pub(crate) async fn org_read_here(
         &self,
-        org: &str,
-        accounts: &[String],
-        invite: Option<&str>,
-        members: bool,
+        body: &OrgReadRequest,
     ) -> Result<OrgReadAnswer, ApiError> {
+        let org = body.org.as_str();
         let Some(g) = self.hosted_tenant(org) else {
             return Err(ApiError::new(
                 421,
@@ -481,6 +566,9 @@ impl Node {
             )
             .with_details(serde_json::json!({ "leader": status.leader })));
         }
+        // A group formed a moment ago holds no record yet, which is not one that is gone.
+        let deadline = tokio::time::Instant::now() + self.config.read_wait;
+        self.await_tenant_ready(&body.org, deadline).await;
         let index = self
             .tenant_read_index(org)
             .await
@@ -490,22 +578,31 @@ impl Node {
                 "the organization's group did not apply its read index in time",
             ));
         }
-        let (seen, invite, members_digest) = g.read_local(|m, _| {
+        let formed = g.read_local(|m, _| m.state.orgs.records.contains_key(org));
+        if !formed && self.sys(|s| s.orgs.records.contains_key(org)) {
+            return Err(ApiError::unavailable(
+                "the organization's group is not set up yet",
+            ));
+        }
+        Ok(g.read_local(|m, _| {
             let o = m.state.orgs.records.get(org);
-            let seen = o.map(|o| o.as_seen_by(accounts.iter().map(String::as_str)));
-            let digest = o.filter(|_| members).map(Org::members_digest);
-            let invite = invite
-                .and_then(|k| m.state.orgs.invites.get(k))
-                .filter(|i| i.org == org)
-                .cloned();
-            (seen, invite, digest)
-        });
-        Ok(OrgReadAnswer {
-            index,
-            org: seen,
-            invite,
-            members_digest,
-        })
+            let accounts = body.accounts.iter().map(String::as_str);
+            let invite = body.invite.as_ref();
+            let app = body.app.as_ref();
+            OrgReadAnswer {
+                index,
+                org: o.map(|o| o.as_seen_by(accounts)),
+                invite: invite
+                    .and_then(|k| m.state.orgs.invites.get(k))
+                    .filter(|i| i.org == org)
+                    .cloned(),
+                members_digest: o.filter(|_| body.members).map(Org::members_digest),
+                app: app
+                    .and_then(|a| m.state.apps.records.get(a))
+                    .filter(|a| a.org == org)
+                    .cloned(),
+            }
+        }))
     }
 }
 

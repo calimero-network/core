@@ -32,7 +32,7 @@ fn mpk(package: &str, version: &str, wasm: &[u8], frontend: &[(&str, &[u8])]) ->
 }
 
 /// [`mpk`], also declaring `uses` (the manifest's JSON for it) in the signed manifest.
-fn mpk_using(
+pub(crate) fn mpk_using(
     package: &str,
     version: &str,
     wasm: &[u8],

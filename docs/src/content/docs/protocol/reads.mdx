@@ -402,6 +402,7 @@ A node whose metrics say it does not lead answers from a round of its own before
 (`NotLeader` at once), so two nodes never wait on each other's rounds.
 A group a reached leader named no index for is asked outside the queue until it answers, one request
 at a time, so a group without a majority delays the groups sent with it once and not every round.
+A request that times out names no group, so none is set apart and the next one can wait as long.
 `Node::leader_index_counts` counts the requests, the groups they asked for, and the groups no index
 came back for.
 Regressions: `read_indexes::a_follower_asks_one_leader_about_several_groups_in_one_request`,
@@ -516,6 +517,7 @@ Regression: `an_access_check_lease_past_the_shortest_election_timeout_is_refused
 The owner, admin and read-only checks made after `gate` (`manages_app`, `may_handle_files`,
 `read_only_in`) read the app's record again from that state (`api::fresh_record`), never the one the
 handler read before the round, so a transfer or move committed elsewhere holds too.
+A session is judged at its session group's index too: a node that cannot catch up with that group within `read_wait` answers `503`, never as a session that may have ended.
 The replica that runs a call, a view handed to it, an action or a timer reads the organization no older than the node the request entered, or than a round of its own where no request came in (`Node::caught_up_for`), and a change that carries a standing (`Node::standing`) never reads it from a copy that is behind: either answers `503` instead.
 Regressions: `org_standing::*`.
 
@@ -532,7 +534,9 @@ round begun after the request arrived (`Node::tenant_read_index`), so the answer
 `org_fresh` is on a node with a copy. The asking node finds the leader without a round trip:
 root names the group and its voters (`group_voters`), and the node keeps the leader that last
 answered (`node/org_read.rs`); a voter that does not lead answers `421 NOT_LEADER` naming the
-leader it knows. No answer judges as no organization, never from root's mirror. It costs the one
+leader it knows.
+While a node asked knows no leader, as in the first moments of a new organization, the asking node asks again for up to `read_wait` before it answers `503`; an upgrade run and the unbinding of a spent invite come back later instead.
+No answer judges as no organization, never from root's mirror. It costs the one
 round trip a follower's access check already pays
 ([design](https://github.com/calimero-network/core/blob/master/docs/design/organizations-on-their-replicas.md)).
 Any other request naming such an organization (`{org}`) or one of its apps (`{app}`) is
@@ -555,7 +559,7 @@ the organization, or once the node chose it (the account's only or personal orga
 new one), with the organization it chose (`x-calimero-relay-org`, taken only from an identified
 peer). A sign-up with an organization invite keeps its passkey ceremony where it began and asks
 the organization's leader for the invite (`internal/org-read` with `invite`), as does unbinding a
-spent invite (with `members`). Moving an app (`POST /apps/{app}/move`) is relayed on the app and
+spent invite (with `members`), and an upgrade run reading an app's record (with `app`). Moving an app (`POST /apps/{app}/move`) is relayed on the app and
 names its target in the body: a node without a copy of the target asks its leader for the
 mover's standing there. An API key made with follow-ups (`POST /auth/apikeys { then }`) is
 judged as its first follow-up's app is, so it goes to a replica of that app. Every route that
@@ -582,6 +586,7 @@ stopped replica),
 `an_app_moves_through_its_replica_to_an_organization_the_replica_holds_no_copy_of`,
 `a_key_with_follow_ups_through_a_node_without_a_copy_is_made_on_a_replica` and
 `an_organization_is_held_by_its_voters_and_its_apps_replicas_only`.
+On a node without a copy, an organization made a moment ago can answer `404` until root's record of it reaches that node.
 
 The listings across an account's organizations name none, so they are answered on the node that receives them (`GET /apps`, `GET /auth/apps`, `GET /auth/me`, the updates page and private releases in `GET /packages`).
 `GET /apps` and `GET /auth/apps` read an organization from its tenant group on a node that holds a copy, and from root's mirror of it on a node that holds none.

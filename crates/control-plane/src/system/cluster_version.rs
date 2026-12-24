@@ -101,6 +101,7 @@ pub enum Feature {
     CallUnits,
     /// The actor's standing carried by `SetBackupKey`, `BindPublisher`, `HandOverPackage` and the
     /// commands that add and remove an origin, and every node applies them by it.
+    /// With it, a failure noted for an app its run moved already changes nothing.
     CarriedStandings,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]

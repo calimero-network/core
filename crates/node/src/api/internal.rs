@@ -433,10 +433,8 @@ async fn internal_system(
     let bytes = crate::system::encode_cmd(&cmd).map_err(|e| ApiError::internal(&e.to_string()))?;
     // Only the leader answers; a follower refuses rather than forwarding again.
     let group = node.system_shard(&shard);
-    match group
-        .write(bytes, crate::node::system_write_deadline())
-        .await
-    {
+    let deadline = crate::node::system_write_deadline();
+    match node.write_shard(&group, &cmd, bytes, deadline).await {
         Ok((index, out)) => {
             // This node leads the tenant group: mirror what the command changed
             // to root before answering, as the local propose path does.
@@ -1048,15 +1046,7 @@ async fn internal_org_read(
             ),
         ));
     }
-    let answer = node
-        .org_read_here(
-            &body.org,
-            &body.accounts,
-            body.invite.as_deref(),
-            body.members,
-        )
-        .await?;
-    Ok(Json(json!(answer)))
+    Ok(Json(json!(node.org_read_here(&body).await?)))
 }
 
 /// Several system-family groups' read indexes in one request, from a follower that asks this

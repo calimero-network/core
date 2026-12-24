@@ -167,7 +167,7 @@ async fn admit(
     what: &str,
     may: fn(&Node, &AppRecord, Option<&str>) -> bool,
 ) -> Result<AppRecord, ApiError> {
-    require_caught_up(node.org_fresh_from(p.sys_index, &app.org).await)?;
+    let app = node.app_caught_up(&app.app_id, p.sys_index).await?;
     if !may(node, &app, p.caller.account()) {
         let refused = ApiError::forbidden(&format!(
             "only the app's owner or an admin of its organization {what}"

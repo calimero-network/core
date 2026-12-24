@@ -292,14 +292,30 @@ impl Node {
         if actor == OPERATOR {
             return Ok(None);
         }
-        let _caught_up = self.sys_fresh().await;
-        let Some(org) = named else {
-            return crate::api::apps::only_org(self, actor).await;
+        // Before the name is looked at: behind, this node says so of any.
+        crate::node::require_caught_up(self.sys_fresh().await)?;
+        let org = match named {
+            Some(org) => Some(org.to_owned()),
+            None => crate::api::apps::only_org(self, actor).await?,
         };
-        if !self.member_of_fresh(org, actor) {
-            return Err(ApiError::not_found("no such organization"));
+        if let Some(org) = &org {
+            self.require_member(org, actor).await?;
         }
-        Ok(Some(org.to_owned()))
+        Ok(org)
+    }
+
+    /// Refused as a missing organization unless `actor` is a member of `org` as of now; `503` only
+    /// to one this node's copy has in it.
+    async fn require_member(&self, org: &str, actor: &str) -> Result<(), ApiError> {
+        let member = |o: &crate::types::Org| {
+            let role = o.role(actor);
+            role.is_some_and(|r| r >= crate::types::OrgRole::Member)
+        };
+        match self.standing(org, &[actor]).await {
+            Ok(now) if now.as_deref().is_some_and(member) => Ok(()),
+            Err(e) if self.member_of_fresh(org, actor) => Err(e),
+            _ => Err(ApiError::not_found("no such organization")),
+        }
     }
 
     /// Install `package@version` from the registry for `org` (named, else the installer's
@@ -358,7 +374,7 @@ impl Node {
     pub async fn refuse_undeployable(&self, actor: &str) -> Result<(), ApiError> {
         // A grant held by an organization is judged on the actor's standing in it,
         // read from its own shard (`Node::deployment_standings`).
-        let _caught_up = self.sys_fresh().await;
+        crate::node::require_caught_up(self.sys_fresh().await)?;
         let judged = crate::system::SystemState::judged_orgs(
             self.deployment_standings(&[actor], None, &[]).await?,
         );

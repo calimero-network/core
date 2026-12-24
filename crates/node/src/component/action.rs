@@ -200,6 +200,12 @@ impl Runner {
         admitted
     }
 
+    /// Whether an action of app `app` runs here now.
+    #[cfg(feature = "testing")]
+    pub(crate) fn runs(&self, app: &str) -> bool {
+        self.running.keys().any(|(a, _)| a == app)
+    }
+
     /// What [`Self::admit`] would answer, holding nothing.
     #[must_use]
     pub fn would_admit(&self, key: &RunKey, owner: &str, wall_secs: u32, now_ms: u64) -> Admit {

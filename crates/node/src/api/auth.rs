@@ -2011,17 +2011,28 @@ struct UpgradesBody {
 
 /// The scope an upgrade key asked for `body` gets, its proof key left for
 /// the key it is made with: the app (by id or context id), its package by
-/// default, and that package's pinned signer as the log holds it now.
+/// default, and that package's pinned signer as the log holds it now. Every refusal reads as a
+/// missing app to an account that does not reach it.
 async fn upgrade_scope(
     node: &Node,
     account: &str,
     body: &UpgradesBody,
 ) -> Result<crate::types::UpgradeScope, ApiError> {
     let app = node.app(&node.canonical_app_id(&body.app)).await?;
+    let scope = scope_of(node, account, body, &app).await;
+    scope.map_err(|e| super::apps::hidden_from(node, &app, Some(account), e))
+}
+
+async fn scope_of(
+    node: &Node,
+    account: &str,
+    body: &UpgradesBody,
+    app: &crate::types::AppRecord,
+) -> Result<crate::types::UpgradeScope, ApiError> {
     let package = body
         .package
         .clone()
-        .or_else(|| node.release_of_app(&app).map(|r| r.at.package))
+        .or_else(|| node.release_of_app(app).map(|r| r.at.package))
         .ok_or_else(|| {
             ApiError::bad_request(
                 "NOT_A_PACKAGE",
@@ -2042,7 +2053,7 @@ async fn upgrade_scope(
         ));
     }
     Ok(crate::types::UpgradeScope {
-        app: app.app_id,
+        app: app.app_id.clone(),
         package,
         signer,
         proof_key: String::new(),
@@ -2442,7 +2453,11 @@ async fn apikey_create_here(node: &Arc<Node>, headers: &HeaderMap, body: ApiKeyB
     // An upgrade key is made, and used, only by an owner or admin of the app's
     // organization, judged again where it applies.
     let upgrades = match &body.upgrades {
-        Some(u) => Some(upgrade_scope(&node, &account, u).await?),
+        Some(u) => {
+            // Before the app is looked at: behind, this node says so of any.
+            crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
+            Some(upgrade_scope(&node, &account, u).await?)
+        }
         None => None,
     };
     let with_key = |key: &str| {
@@ -2620,12 +2635,20 @@ async fn alias_set(
     let p = signed_in(&node, &headers).await?;
     p.settings_write()?;
     let account = p.account()?;
+    // Before the app is looked at: behind, this node says so of any.
+    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
     let app = node.canonical_app_id(&body.app);
     let rec = node.app(&app).await?;
     p.within(&node, &rec)?;
-    // An alias opens nothing, so this copy decides: the app itself judges who reaches it.
+    // An alias opens nothing, so this copy may allow it; it refuses only as of now, as the
+    // access may be a moment old.
     if !reaches(&node, &rec, Some(&account)) {
-        return Err(ApiError::not_found("no such app"));
+        let now = node.app_now(&app, &[&account]).await;
+        let (now, org) =
+            now.map_err(|e| super::apps::hidden_from(&node, &rec, Some(&account), e))?;
+        if !node.sys(|s| s.may_reach(&now, Some(&account), org.as_deref())) {
+            return Err(ApiError::not_found("no such app"));
+        }
     }
     let _ok = node
         .sys_write(&SystemCmd::SetAlias {

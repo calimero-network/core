@@ -4,7 +4,8 @@
 
 use std::collections::BTreeSet;
 
-use calimero_client::Client;
+use calimero_client::{Client, Error};
+use calimero_node::system::shard::TENANT_GROUP_BASE;
 use serde_json::json;
 
 use crate::harness;
@@ -92,6 +93,78 @@ fn system_voters(c: &Cluster) -> BTreeSet<u64> {
         .voters
         .into_iter()
         .collect()
+}
+
+/// An organization whose group is not set up yet is no missing one: through a node that holds no
+/// copy of the group, an install waits for it, and is told to try again when that takes too long.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_install_waits_for_an_organization_whose_group_is_not_set_up() {
+    let c = Cluster::start(5).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let hold = |on| c.nodes.iter().flatten().for_each(|r| r.node.hold_seeds(on));
+    hold(true);
+    let made = alice.orgs().create("Acme", None, None).await.unwrap();
+    let org = made.org_id;
+    let voters = voters_of(&c, &org, 3).await;
+    let mut outside = c.nodes.iter().flatten();
+    let outside = outside.position(|r| !voters.contains(&r.node.config.node_id));
+    let at = c.client(outside.unwrap());
+    at.use_session(alice.session().await.unwrap()).await;
+    let install = || async { at.packages().upload(release("0.1.0"), Some(&org)).await };
+    let early = install().await;
+    let (waited, ()) = tokio::join!(install(), async {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        hold(false);
+    });
+    assert!(
+        matches!(early, Err(Error::Api { status: 503, .. })),
+        "{early:?}"
+    );
+    assert!(waited.is_ok(), "{:?}", waited.err());
+}
+
+/// An upload for an organization whose group has no leader yet waits for one through a node that
+/// holds no copy of the group, and is told to try again when none comes in time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_upload_waits_for_an_organizations_first_leader() {
+    let c = Cluster::start(5).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    // The group the organization gets next. Its founder is no leader while no voter hears it.
+    let group = node.sys(|s| (*s.next_tenant_group).max(TENANT_GROUP_BASE));
+    let hold = |on| {
+        for url in &c.urls {
+            calimero_node::testing::hold_raft(url, group, on);
+        }
+    };
+    hold(true);
+    let made = alice.orgs().create("Acme", None, None).await.unwrap();
+    let org = made.org_id;
+    let of_org = node.sys(|s| s.tenant_groups.get(&org).copied());
+    assert_eq!(of_org, Some(group));
+    let voters = voters_of(&c, &org, 3).await;
+    let mut outside = c.nodes.iter().flatten();
+    let outside = outside.position(|r| !voters.contains(&r.node.config.node_id));
+    let at = c.client(outside.unwrap());
+    at.use_session(alice.session().await.unwrap()).await;
+    let upload = || async { at.packages().upload(release("0.1.0"), Some(&org)).await };
+    let asked = std::time::Instant::now();
+    let early = upload().await;
+    let took = asked.elapsed();
+    assert!(
+        matches!(early, Err(Error::Api { status: 503, .. })),
+        "{early:?}"
+    );
+    let wait = node.config.read_wait;
+    assert!(
+        took >= wait && took < wait * 2,
+        "answered after {took:?}, not at the deadline"
+    );
+    let (waited, ()) = tokio::join!(upload(), async {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        hold(false);
+    });
+    assert!(waited.is_ok(), "{:?}", waited.err());
 }
 
 /// On a 5-node cluster whose five nodes all vote in the system group, new organizations' groups
