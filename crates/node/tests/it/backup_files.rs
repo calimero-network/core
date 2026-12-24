@@ -55,20 +55,19 @@ fn copied(w: &World, at: usize) -> usize {
     })
 }
 
+/// One write of the app, applied on every node.
+async fn write(w: &World, method: &str, args: Value) {
+    let apps = w.alice.apps();
+    let done = apps.call(&w.app, method, Some(args), None, None, None);
+    applied_everywhere(&w.c, &w.app, done.await.unwrap().index).await;
+}
+
 /// Deletes the world's file, and waits until no node lists it. The entry that does so lists a
 /// file of its own, of eight bytes.
 async fn delete_file(w: &World) {
-    let call = |method: &'static str, args: Value| async move {
-        let done = w
-            .alice
-            .apps()
-            .call(&w.app, method, Some(args), None, None, None);
-        done.await.unwrap().index
-    };
-    let _forgot = call("forgetFile", json!({ "id": w.file })).await;
+    write(w, "forgetFile", json!({ "id": w.file })).await;
     w.c.advance_all(PAST_IDLE_MS);
-    let index = call("putUnkept", json!({ "len": "8", "seed": "99" })).await;
-    applied_everywhere(&w.c, &w.app, index).await;
+    write(w, "putUnkept", json!({ "len": "8", "seed": "99" })).await;
 }
 
 fn sweep_past_grace(node: &Node) {
@@ -170,14 +169,17 @@ async fn a_backup_whose_bytes_a_low_disk_took_refuses_and_names_the_next_complet
     assert_eq!(metric(&w, at, "calimero_backup_segments_held").await, 0);
     assert_eq!(metric(&w, at, "calimero_backup_segments_waiting").await, 2);
 
+    // A later backup, complete too, is not the one named.
+    write(&w, "putUnkept", json!({ "len": "8", "seed": "98" })).await;
     let _report = node.backup_everything().await.unwrap();
     assert_eq!(metric(&w, at, "calimero_backup_segments_waiting").await, 0);
     assert_eq!(
         metric(&w, at, "calimero_backup_segments_lost_total").await,
         1
     );
-    let next = backups(&w, at).pop().unwrap();
-    assert_ne!(next, name);
+    let mut later = backups(&w, at).into_iter().filter(|n| *n > name);
+    let next = later.next().unwrap();
+    assert!(later.next().is_some());
     let group = node.hosted(&w.app).unwrap().id();
     let e = restore(&w, at, &name).await.unwrap_err();
     assert_eq!(e.code(), Some("RECOVERY_SEGMENTS_MISSING"), "{e}");
