@@ -359,7 +359,8 @@ before writing anything. The leader:
 3. hands each new node the app's bundle and every blob the app's state
    marks (bytes that live outside the log, and that a cluster grown from one
    node holds only on that node), so the new replica can run and serve the app
-   without the old ones;
+   without the old ones; a node that is busy or does not answer is asked again
+   for 10 s, then the move answers `503`;
 4. adds each new node as a learner and waits for it to catch up;
 5. changes the voter set to the new replicas (joint consensus);
 6. records the new replica list (the replicas that stay first, in their

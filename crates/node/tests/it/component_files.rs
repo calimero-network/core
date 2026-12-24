@@ -1161,6 +1161,63 @@ async fn a_replica_move_hands_the_files_to_the_joining_node() {
     assert_eq!(joined.node.blob_puts_seen(), 3);
 }
 
+/// A replica set that swaps the app's leader for the node that holds no replica, and that node.
+fn swap_in_the_spare(f: &Fixture) -> (usize, Vec<u64>) {
+    let replicas = f.node(0).sys(|s| s.apps.records[&f.app].replicas.clone());
+    let spare = (1..=4).find(|n| !replicas.contains(n)).unwrap();
+    let leader = f.leader() as u64 + 1;
+    let staying = replicas.into_iter().filter(|r| *r != leader);
+    (spare as usize - 1, staying.chain([spare]).collect())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_replica_move_outlasts_a_joining_node_that_is_busy_at_first() {
+    let f = start_with(Cluster::start_with(4, more_fuel).await).await;
+    let (id, _sha, _index) = f.put(150_000, 30).await;
+    let (spare, target) = swap_in_the_spare(&f);
+    let ops = f.c.client(f.leader());
+    ops.use_api_key("ops-secret").await;
+    let joining = f.node(spare);
+    let puts = joining.blob_puts_seen();
+    joining.set_peer_blobs(PeerBlobs::Refuse);
+    let ops = ops.ops();
+    let (moved, ()) = tokio::join!(
+        ops.set_replicas(&f.app, typed(json!(target)), Some(&common::operator_sign)),
+        async {
+            f.until("the joining node refuses a put", || {
+                joining.blob_puts_seen() > puts
+            })
+            .await;
+            joining.set_peer_blobs(PeerBlobs::Accept);
+        }
+    );
+    let _moved = moved.unwrap();
+    for h in f.segments_of(&id) {
+        assert!(joining.engine.get_segment(&h).unwrap().is_some());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_replica_move_gives_up_on_a_joining_node_that_stays_busy() {
+    let f = start_with(Cluster::start_with(4, more_fuel).await).await;
+    let (spare, target) = swap_in_the_spare(&f);
+    let ops = f.c.client(f.leader());
+    ops.use_api_key("ops-secret").await;
+    let joining = f.node(spare);
+    let puts = joining.blob_puts_seen();
+    joining.set_peer_blobs(PeerBlobs::Refuse);
+    let ops = ops.ops();
+    let moving = ops.set_replicas(&f.app, typed(json!(target)), Some(&common::operator_sign));
+    let e = tokio::time::timeout(Duration::from_secs(25), moving)
+        .await
+        .expect("the move outlasted its hand-over limit")
+        .unwrap_err();
+    assert_eq!(e.code(), Some("UNAVAILABLE"), "{e}");
+    let refused = format!("node {} could not take the app's bytes", spare + 1);
+    assert!(e.to_string().contains(&refused), "{e}");
+    assert!(joining.blob_puts_seen() > puts + 1, "asked only once");
+}
+
 /// A replica move whose voter change answers `503` past its bound, and commits after, is retried:
 /// the retry still hands the app's files to the joining node before the leaving one is dropped
 /// from root's set. Root's set is the union by then, so it no longer tells the joining node apart;
