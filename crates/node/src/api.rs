@@ -911,6 +911,11 @@ impl Principal {
             || self.site().is_some_and(|site| s.site_reaches(app, &site))
     }
 
+    /// The session this principal came with, if any.
+    fn session_id(&self) -> Option<&str> {
+        self.session.as_ref().map(|c| c.session.as_str())
+    }
+
     /// The origin registration this session was opened under, if a registered origin opened it.
     pub(crate) fn site(&self) -> Option<crate::origins::SiteSession> {
         site_of(self.session.as_ref()?)
@@ -2444,50 +2449,79 @@ async fn step_up(
 }
 
 /// For a stream `gate` let open: whether `p` would still be admitted to `app_id`
-/// (`Principal::admitted_on`), judged on fresh system state: a read-index round begun
-/// now, applied here ([`Node::sys_caught_up`]), so it holds every system write committed
+/// ([`admitted_here`]), judged on fresh system state: read-index rounds begun
+/// now, applied here ([`Node::stream_caught_up`]), so it holds every system write committed
 /// before what the stream is about to send, a removal or revocation committed through
 /// another node included. False ends the stream, as does a replica that cannot catch up in
 /// `Config::read_wait`; the subscriber opens it again through `gate`. Every stream judges
-/// each batch it sends with it (`local_events` with the same round, the presence stream,
-/// an event stream proxied from another replica), never only
-/// when it opened. Regressions: `a_removed_member_stops_receiving_presence`,
+/// each batch it sends this way, never only when it opened: [`while_admitted`], or the same
+/// rounds in `local_events` and a live view's `holder_access`. Regressions: `a_removed_member_stops_receiving_presence`,
 /// `a_revoked_key_or_session_stops_its_event_and_presence_streams`,
 /// `a_removed_member_stops_receiving_a_runs_events`.
 pub(crate) async fn still_admitted(node: &Node, p: &Principal, app_id: &str) -> bool {
-    let org = node
-        .sys(|s| s.apps.records.get(app_id).map(|a| a.org.clone()))
-        .and_then(|o| node.org_of(&o));
-    node.sys_caught_up().await
-        && node.sys(|s| p.admitted_on(s, app_id, now_secs(), org.as_ref()))
-        && session_live(node, p).await
+    node.stream_caught_up(app_id, p.session_id())
+        .await
+        .is_some_and(|org| admitted_in(node, p, app_id, &org))
 }
 
-/// Whether `p`'s session (if it is one) is still unrevoked where its records
-/// live: its session group, at that group's read index (root's check is
-/// [`Principal::admitted_on`]'s).
-pub(crate) async fn session_live(node: &Node, p: &Principal) -> bool {
-    let Some(c) = p.session.as_ref() else {
-        return true;
-    };
-    let revoked = |s: &SystemState| s.sessions.is_revoked(&c.session);
-    node.session_fresh(&c.session).await
-        && !node.session_sys(&c.session, revoked)
-        && !node.sys(revoked)
+/// `items` while `p` still reaches `app_id`: those that arrived together (at most
+/// [`MAX_EVENT_BATCH`]) are judged by one [`still_admitted`] begun after them, and what arrives
+/// during it waits for the next, so a stream has one judgement at a time under way.
+fn while_admitted<T>(
+    node: Arc<Node>,
+    p: Principal,
+    app_id: String,
+    items: impl Stream<Item = T>,
+) -> impl Stream<Item = T> {
+    items
+        .ready_chunks(MAX_EVENT_BATCH)
+        .then(move |batch| {
+            let (node, p, app_id) = (Arc::clone(&node), p.clone(), app_id.clone());
+            async move { still_admitted(&node, &p, &app_id).await.then_some(batch) }
+        })
+        .take_while(|batch| std::future::ready(batch.is_some()))
+        .flat_map(|batch| futures_util::stream::iter(batch.unwrap_or_default()))
 }
 
-/// How many events that reached this replica together one freshness round
-/// ([`Node::sys_caught_up`]) in `local_events` covers.
+/// Whether this replica's system state, as applied now, still admits `p` to `app_id`
+/// (`Principal::admitted_on`), their session not revoked where it lives (its session group
+/// when this node hosts it, and root's copy).
+pub(crate) fn admitted_here(node: &Node, p: &Principal, app_id: &str) -> bool {
+    node.sys(|s| s.apps.records.get(app_id).map(|a| a.org.clone()))
+        .is_some_and(|org| admitted_in(node, p, app_id, &org))
+}
+
+/// [`admitted_here`] with the app in organization `org`, the one caught up
+/// ([`Node::stream_caught_up`]): not admitted once the app moved to another.
+pub(crate) fn admitted_in(
+    node: &Node,
+    p: &Principal,
+    app_id: &str,
+    org: &crate::types::OrgId,
+) -> bool {
+    let record = node.org_of(org);
+    let revoked = p
+        .session_id()
+        .is_some_and(|id| node.session_sys(id, |s| s.sessions.is_revoked(id)));
+    !revoked
+        && node.sys(|s| {
+            s.apps.records.get(app_id).is_some_and(|a| a.org == *org)
+                && p.admitted_on(s, app_id, now_secs(), record.as_ref())
+        })
+}
+
+/// How many events that reached this replica together one freshness check
+/// (`Node::stream_caught_up`) in `local_events` covers.
 pub const MAX_EVENT_BATCH: usize = 256;
 
 /// The app's events from `from`, then live. A component's event carries its
 /// audience and goes to `subscriber` (`None`: anonymous) only if the system
 /// state says it still reaches the app and is in the audience, so a member removed
 /// from the org or the team stops receiving at once. That state is fresh for each
-/// event: a read-index round begun after the event reached this replica, applied
-/// here ([`Node::sys_caught_up`]), so it holds every system write committed before
+/// event: read-index rounds begun after the event reached this replica, applied
+/// here ([`Node::stream_caught_up`]), so it holds every system write committed before
 /// the event's entry was, a removal committed on other nodes included, though this
-/// replica's system log lags its app log (the two are different logs). One round
+/// replica's system logs lag its app log (they are different logs). One check
 /// covers the backlog, and one each batch of live events that arrived together (at
 /// most [`MAX_EVENT_BATCH`]). When this replica cannot catch up in
 /// `Config::read_wait`, the stream ends: the subscriber resumes from the last id it
@@ -2497,6 +2531,7 @@ pub const MAX_EVENT_BATCH: usize = 256;
 /// app on wasmer has no audience and goes out as before. A subscriber whose `from` is older
 /// than the event ring gets an `events-reset` frame first. Regressions:
 /// `an_event_after_a_removal_never_reaches_the_removed_member_on_a_lagging_replica`,
+/// `an_event_after_a_removal_never_reaches_the_member_while_the_organizations_group_lags`,
 /// `a_revoked_key_or_session_stops_its_event_and_presence_streams`.
 fn local_events(
     node: &Arc<Node>,
@@ -2530,38 +2565,31 @@ fn local_events(
             }
             // Every event of the batch is here already: a round begun now names an
             // index at or past every system write committed before any of them.
-            if !node.sys_caught_up().await {
+            let session = principal.as_ref().and_then(Principal::session_id);
+            let org_id = node.stream_caught_up(&app, session).await?;
+            if principal
+                .as_ref()
+                .is_some_and(|p| !admitted_in(&node, p, &app, &org_id))
+            {
                 return None;
             }
-            if let Some(p) = principal.as_ref() {
-                if !session_live(&node, p).await {
-                    return None;
-                }
-            }
-            let org = node
-                .sys(|s| s.apps.records.get(&app).map(|a| a.org.clone()))
-                .and_then(|o| node.org_of(&o));
+            let org = node.org_of(&org_id);
             node.sys(|s| {
-                if principal
-                    .as_ref()
-                    .is_some_and(|p| !p.admitted_on(s, &app, now_secs(), org.as_ref()))
-                {
-                    return None;
-                }
+                let a = s.apps.records.get(&app).filter(|a| a.org == org_id)?;
                 Some(
                     batch
                         .into_iter()
                         .filter(|e| match &e.audience {
                             None => true,
                             // Reach is judged already: above, or by the peer that asked.
-                            Some(audience) => s.apps.records.get(&app).is_some_and(|a| {
+                            Some(audience) => {
                                 let (from, to) = (e.caller.as_deref(), subscriber.as_deref());
                                 if principal.is_some() || peer_judged {
                                     s.hears(a, audience, from, to, org.as_ref())
                                 } else {
                                     s.receives(a, audience, from, to, org.as_ref())
                                 }
-                            }),
+                            }
                         })
                         .collect::<Vec<_>>(),
                 )

@@ -27,7 +27,7 @@
 )]
 use super::*;
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use calimero_identity::{b64url, from_b64url, random};
 use tokio::sync::{broadcast, mpsc};
@@ -278,20 +278,6 @@ async fn session_effect(
     }
 }
 
-/// Whether this replica's system state still admits the holder to the app
-/// (`Principal::admitted_on`), their session not revoked where it lives (its session group
-/// when this node hosts it, and root's copy).
-fn admitted_here(node: &Node, stream: &WatchStream, principal: &Principal) -> bool {
-    let org = node
-        .sys(|s| s.apps.records.get(&stream.app).map(|a| a.org.clone()))
-        .and_then(|o| node.org_of(&o));
-    let revoked = principal.session.as_ref().is_some_and(|c| {
-        let revoked = |s: &SystemState| s.sessions.is_revoked(&c.session);
-        node.session_sys(&c.session, revoked)
-    });
-    !revoked && node.sys(|s| principal.admitted_on(s, &stream.app, now_secs(), org.as_ref()))
-}
-
 /// An applied system entry: unless it is [`SysEffect::Quiet`] (a token refreshed, a sign
 /// count), a holder this replica's system state no longer admits loses every watch at once
 /// (the next frame would judge it on fresh state anyway); the views that read a system fact
@@ -300,7 +286,7 @@ fn system_changed(node: &Node, stream: &WatchStream, effect: &SysEffect) {
     if *effect == SysEffect::Quiet {
         return;
     }
-    if !admitted_here(node, stream, &principal_of(&stream.holder)) {
+    if !admitted_here(node, &principal_of(&stream.holder), &stream.app) {
         if let Some(out) = stream.out() {
             for sub in stream.subs() {
                 end(node, stream, &out, sub, EndReason::AccessLost);
@@ -330,9 +316,8 @@ async fn flush(node: &Arc<Node>, stream: &Arc<WatchStream>) -> Option<std::time:
     if due.is_empty() {
         return stream.next_due();
     }
-    // The holder is judged once per flush; each view's gate once per view. Taken before
-    // the judgement, so an entry applied during it makes each frame judge again.
-    let judged_at = node.system.read_local(|_, applied| applied);
+    // Judged once per flush before any view runs, and again before each frame (`refresh`);
+    // each view's gate once per view.
     let app = match holder_access(node, stream).await {
         Ok(app) => app,
         Err(Access::Lost) => {
@@ -355,10 +340,12 @@ async fn flush(node: &Arc<Node>, stream: &Arc<WatchStream>) -> Option<std::time:
     }
     let out = &out;
     let gates = &gates;
+    let behind = &AtomicBool::new(false);
     futures_util::stream::iter(due)
         .for_each_concurrent(concurrent_reruns(), |d| async move {
             match gates.get(&d.view) {
-                Some(Access::Granted) => refresh(node, stream, out, d, judged_at).await,
+                _ if behind.load(Ordering::Relaxed) => stream.remark(&d.sub, d.index, false),
+                Some(Access::Granted) => refresh(node, stream, out, d, behind).await,
                 Some(Access::Lost) => end(node, stream, out, d.sub, EndReason::AccessLost),
                 _ => stream.remark(&d.sub, d.index, false),
             }
@@ -382,19 +369,19 @@ async fn holder_access(
     stream: &WatchStream,
 ) -> Result<crate::types::AppRecord, Access> {
     let principal = principal_of(&stream.holder);
-    if !node.sys_caught_up().await {
-        return Err(Access::Unknown);
+    let session = principal.session_id();
+    let org = node.stream_caught_up(&stream.app, session).await;
+    let admitted =
+        (org.as_ref()).is_some_and(|org| admitted_in(node, &principal, &stream.app, org));
+    let app = node
+        .sys(|s| s.apps.records.get(&stream.app).cloned())
+        .ok_or(Access::Lost)?;
+    match org {
+        Some(_) if admitted => Ok(app),
+        Some(org) if app.org == org => Err(Access::Lost),
+        // This replica is behind, or the app moved meanwhile.
+        _ => Err(Access::Unknown),
     }
-    let org = node
-        .sys(|s| s.apps.records.get(&stream.app).map(|a| a.org.clone()))
-        .and_then(|o| node.org_of(&o));
-    if !node.sys(|s| principal.admitted_on(s, &stream.app, now_secs(), org.as_ref()))
-        || !session_live(node, &principal).await
-    {
-        return Err(Access::Lost);
-    }
-    node.sys(|s| s.apps.records.get(&stream.app).cloned())
-        .ok_or(Access::Lost)
 }
 
 /// Whether the admitted holder may still call `view`: their API key's methods name it and
@@ -451,7 +438,7 @@ async fn refresh(
     stream: &WatchStream,
     out: &mpsc::Sender<Notice>,
     d: Due,
-    judged_at: u64,
+    behind: &AtomicBool,
 ) {
     let Some(g) = node.hosted(&stream.app) else {
         return;
@@ -488,8 +475,14 @@ async fn refresh(
                     crate::metrics::live_view(crate::metrics::LiveView::Deferred);
                     return stream.defer(&d.sub, d.index);
                 }
-                let Some(run) = run_view(node, &g, stream, out, &d, version).await else {
-                    return;
+                let run = match run_view(node, &g, stream, out, &d, version).await {
+                    Ok(run) => run,
+                    Err(None) => return,
+                    Err(Some(e)) => {
+                        // Judged with the slot free: a judgement may wait.
+                        drop(held);
+                        return refused_refresh(node, stream, out, &d, &e, behind).await;
+                    }
                 };
                 // An answer too large to push is not kept for others: each client reads
                 // it itself, and the node holds no copy of it.
@@ -517,13 +510,7 @@ async fn refresh(
         return;
     }
     let (index, seq) = (run.last_entry.max(d.index), stream.next_seq());
-    // The holder is judged again before each frame, on a system state at least as new as
-    // the one the run read, unless none applied since the flush judged them: a removal
-    // committed while the flush waited sends nothing.
-    if node.system.read_local(|_, applied| applied) != judged_at
-        && !admitted_here(node, stream, &principal_of(&stream.holder))
-    {
-        end(node, stream, out, d.sub.clone(), EndReason::AccessLost);
+    if !may_send(node, stream, out, &d.sub, index, behind).await {
         return;
     }
     let notice = if answer_bytes(&run.answer) > MAX_PUSHED_ANSWER_BYTES {
@@ -545,6 +532,32 @@ async fn refresh(
     }
 }
 
+/// Whether the holder, judged now that the run is over (it may have waited, and read a state
+/// newer than the flush's judgement), may be sent its answer; if not, the watch is ended or put
+/// back. `behind` is set once a judgement of this flush could not catch up: each later one would
+/// wait as long in vain, and hold up the stream's own `access-lost`.
+async fn may_send(
+    node: &Node,
+    stream: &WatchStream,
+    out: &mpsc::Sender<Notice>,
+    sub: &str,
+    index: u64,
+    behind: &AtomicBool,
+) -> bool {
+    if !behind.load(Ordering::Relaxed) {
+        match holder_access(node, stream).await {
+            Ok(_) => return true,
+            Err(Access::Lost) => {
+                end(node, stream, out, sub.to_owned(), EndReason::AccessLost);
+                return false;
+            }
+            Err(_) => behind.store(true, Ordering::Relaxed),
+        }
+    }
+    stream.remark(sub, index, true);
+    false
+}
+
 /// The bytes of an answer as a frame carries it.
 fn answer_bytes(answer: &Result<Value, Value>) -> usize {
     match answer {
@@ -552,8 +565,9 @@ fn answer_bytes(answer: &Result<Value, Value>) -> usize {
     }
 }
 
-/// Runs the view for watch `d` within the node's concurrent runs; `None` once it has dealt
-/// with an outcome no other watch may share (the watch ended or was marked again).
+/// Runs the view for watch `d` within the node's concurrent runs; the error the
+/// egress log refused it with, or none once it has dealt with an outcome no other watch may share
+/// (the watch ended or was marked again).
 async fn run_view(
     node: &Arc<Node>,
     g: &calimero_log::Group<AppMachine>,
@@ -561,7 +575,7 @@ async fn run_view(
     out: &mpsc::Sender<Notice>,
     d: &Due,
     version: (u64, u64),
-) -> Option<Arc<SharedRun>> {
+) -> Result<Arc<SharedRun>, Option<ApiError>> {
     let req = ViewRequest {
         strong: false,
         ..ViewRequest::new(
@@ -572,7 +586,13 @@ async fn run_view(
         )
     };
     let run = {
-        let _permit = node.watches.runs.permits.acquire().await.ok()?;
+        let _permit = node
+            .watches
+            .runs
+            .permits
+            .acquire()
+            .await
+            .map_err(|_| None)?;
         let _ = node
             .watches
             .runs
@@ -586,11 +606,11 @@ async fn run_view(
         Ok(run) => run,
         Err(e) if refuses(&e) => {
             end(node, stream, out, d.sub.clone(), EndReason::ViewRefused);
-            return None;
+            return Err(None);
         }
         Err(_) => {
             stream.remark(&d.sub, d.index, false);
-            return None;
+            return Err(None);
         }
     };
     let held = &stream.holder;
@@ -602,21 +622,18 @@ async fn run_view(
         true,
     ))
     .await;
-    if let Err(e) = logged {
-        refused_refresh(stream, out, d, &e);
-        return None;
-    }
+    logged.map_err(Some)?;
     let answer = match run.answer.status {
         Status::Ok => Ok(run.answer.result),
         Status::AppError => Err(run.answer.error),
         _ => {
             stream.remark(&d.sub, d.index, false);
-            return None;
+            return Err(None);
         }
     };
     let Some(read_set) = run.read_set else {
         stream.remark(&d.sub, d.index, false);
-        return None;
+        return Err(None);
     };
     if read_set.unbounded().is_some() {
         end(
@@ -626,9 +643,9 @@ async fn run_view(
             d.sub.clone(),
             EndReason::ReadSetUnbounded,
         );
-        return None;
+        return Err(None);
     }
-    Some(Arc::new(SharedRun {
+    Ok(Arc::new(SharedRun {
         version,
         answer,
         read_set,
@@ -645,7 +662,14 @@ fn told(e: &ApiError) -> bool {
 
 /// A refresh the egress log refused is told to the watcher as an error answer, once; the watch
 /// tries again after its interval.
-fn refused_refresh(stream: &WatchStream, out: &mpsc::Sender<Notice>, d: &Due, e: &ApiError) {
+async fn refused_refresh(
+    node: &Node,
+    stream: &WatchStream,
+    out: &mpsc::Sender<Notice>,
+    d: &Due,
+    e: &ApiError,
+    behind: &AtomicBool,
+) {
     stream.remark(&d.sub, d.index, false);
     if !told(e) {
         return;
@@ -654,9 +678,12 @@ fn refused_refresh(stream: &WatchStream, out: &mpsc::Sender<Notice>, d: &Due, e:
     if !stream.answer_changed(&d.sub, &answer) {
         return;
     }
-    let (sub, index, seq) = (d.sub.clone(), d.index, stream.next_seq());
+    let (index, seq) = (d.index, stream.next_seq());
+    if !may_send(node, stream, out, &d.sub, index, behind).await {
+        return;
+    }
     let notice = Notice::Result {
-        sub,
+        sub: d.sub.clone(),
         index,
         seq,
         answer,

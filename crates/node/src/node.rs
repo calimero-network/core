@@ -3397,6 +3397,14 @@ impl Node {
         Fut: std::future::Future<Output = Result<T, E>>,
     {
         let lease = self.config.sys_read_lease;
+        #[cfg(feature = "testing")]
+        let lease = if !lease.is_zero()
+            && (self.probes.read_leases_kept).load(std::sync::atomic::Ordering::SeqCst)
+        {
+            Duration::MAX
+        } else {
+            lease
+        };
         if lease.is_zero() || ACCESS_LEASE.try_with(|_| ()).is_ok() {
             return check().await;
         }
@@ -3404,6 +3412,27 @@ impl Node {
             Ok(t) => Ok(t),
             Err(_) => ACCESS_LEASE.scope(Duration::ZERO, check()).await,
         }
+    }
+
+    /// Keep every leased read-index round of this node reusable while `on`, whatever its age, so
+    /// a test asks within the lease however slow the runner is. A node with no lease keeps none.
+    /// Tests only.
+    #[cfg(feature = "testing")]
+    pub fn keep_read_leases(&self, on: bool) {
+        self.probes
+            .read_leases_kept
+            .store(on, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Whether a stream's groups catch up when judged inside an access check
+    /// ([`Node::leased`]), where a leased round may be at hand. Tests only.
+    #[cfg(feature = "testing")]
+    pub async fn stream_caught_up_in_a_check(&self, app_id: &str, session: Option<&str>) -> bool {
+        self.leased(|| async {
+            Ok::<_, std::convert::Infallible>(self.stream_caught_up(app_id, session).await)
+        })
+        .await
+        .is_ok_and(|org| org.is_some())
     }
 
     /// [`Node::sys_fresh_index`] with a read-index lease of `lease` (zero: a
@@ -3443,15 +3472,16 @@ impl Node {
     }
 
     /// [`Node::sys_fresh`] that never goes ahead on its own: true only once this
-    /// replica applied the index of a round begun after the call, so its state holds
-    /// every system write committed before; a round no leader answers is tried again
-    /// every [`SYS_FRESH_RETRY`] until `Config::read_wait` has passed. For what is
-    /// judged with no request to answer, an event stream (`api::local_events`), which
-    /// ends rather than judge on a state a removal may postdate.
+    /// replica applied the index of a round begun after the call (never a leased one, even
+    /// inside `Node::leased`), so its state holds every system write committed before; a
+    /// round no leader answers is tried again every [`SYS_FRESH_RETRY`] until
+    /// `Config::read_wait` has passed. For what is judged with no request to answer, an event
+    /// stream (`Node::stream_caught_up`), which ends rather than judge on a state a removal
+    /// may postdate.
     pub async fn sys_caught_up(&self) -> bool {
         let deadline = tokio::time::Instant::now() + self.config.read_wait;
         loop {
-            if let (Some(_), caught_up) = self.sys_fresh_index().await {
+            if let (Some(_), caught_up) = self.sys_fresh_with(Duration::ZERO).await {
                 return caught_up;
             }
             if tokio::time::Instant::now() >= deadline {
@@ -3459,6 +3489,33 @@ impl Node {
             }
             tokio::time::sleep(SYS_FRESH_RETRY).await;
         }
+    }
+
+    /// [`Node::sys_caught_up`] for every group that can end a stream on `app_id`: root, then
+    /// the tenant group of the organization root names for the app, and `session`'s group.
+    /// No round is a leased one, even inside [`Node::leased`]: an event made after a removal
+    /// must not be judged on a round from before it
+    /// ([Access is judged fresh](https://calimero-network.github.io/core/protocol/reads/#access-is-judged-fresh)).
+    /// Answers that organization, the only one to judge the app on: it may move meanwhile. `None`
+    /// when a group could not catch up, or the app is gone.
+    pub(crate) async fn stream_caught_up(
+        &self,
+        app_id: &str,
+        session: Option<&str>,
+    ) -> Option<crate::types::OrgId> {
+        if !self.sys_caught_up().await {
+            return None;
+        }
+        let org = self.sys(|s| s.apps.records.get(app_id).map(|a| a.org.clone()))?;
+        let (tenant, session) = tokio::join!(self.org_fresh_with(&org, Duration::ZERO), async {
+            match session.map(crate::system::shard::session_shard) {
+                Some(k) => self.session_group_fresh_with(k, Duration::ZERO).await,
+                None => true,
+            }
+        });
+        #[cfg(feature = "testing")]
+        crate::testing::park_stream_judgement(&self.config.data_dir).await;
+        (tenant && session).then_some(org)
     }
 
     /// The index of a read-index round begun after this caller arrived,

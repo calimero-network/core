@@ -288,10 +288,11 @@ An action whose request asks for a streamed answer (the header `calimero-stream:
 | `reset` | `{}` | A retry began: what came before is void. |
 | `end` | `{ failed }` | The action ended: `null`, or why it failed. The action's result stays the source of truth. |
 
-- **Who.** Only the account that started the action, on any credential of that account. Anyone else, a member of the app's organization or another account's API key, gets the `404` of an action that does not exist. The credential is judged again while the stream runs, so a revoked key or an ended session stops it within a second.
+- **Who.** Only the account that started the action, on any credential of that account. Anyone else, a member of the app's organization or another account's API key, gets the `404` of an action that does not exist. The credential is judged again on fresh state before each batch of text that arrived together, so a revoked key or an ended session gets no text made after it ([Access is judged fresh](/protocol/reads/#access-is-judged-fresh)).
 - **What.** Only redacted text: the one redaction that runs across the events releases each piece once no later piece can complete a secret in it, so a key split across events never reaches a subscriber. Several requests in one attempt add to the same stream.
 - **Where.** On the node running the action, in memory only: nothing is logged, stored or replicated. Another node forwards the subscription to the app's leader. A subscriber first gets everything sent so far.
 - **Bounds.** 1 MiB of text per action, 64 MiB and 256 streams per node. Past a byte cap the stream ends with `end { failed: "stream too large" }`; the app's answer stays whole. An ended stream stays 60 s for late subscribers. When the action moves to another leader its streams close without an `end`, and the subscriber opens them again: a retry's stream on the new leader begins with `reset`.
+- **Closed without an `end`.** A stream also closes this way when its credential is no longer admitted, or when the node cannot confirm that it is within `Config::read_wait`. The subscriber may open it again: a credential that lost access is refused, any other gets everything sent so far from the start, with no `reset` before it. So a client drops the text it holds whenever it opens the stream, as it does on `reset`; one that appends shows the text twice.
 
 ## Outbound HTTP from component calls
 
@@ -464,9 +465,9 @@ A component's `EventRecord` carries its `audience` and caller.
 The stream (`api::local_events`, or a peer's `internal/events`) and a call's answer check `SystemState::receives` when they send it.
 
 - The stream judges on fresh system state, since an event made after a removal committed can reach a replica that has not applied it.
-- A read-index round, applied here (`Node::sys_caught_up`), covers the backlog and then each batch of up to `api::MAX_EVENT_BATCH` live events.
+- Read-index rounds on root, the organization's tenant group and the session's group, applied here (`Node::stream_caught_up`), cover the backlog and then each batch of up to `api::MAX_EVENT_BATCH` live events; the access-check lease ([Access is judged fresh](/protocol/reads/#access-is-judged-fresh)) never applies to them.
 - A replica that cannot catch up within `Config::read_wait` ends the stream; the subscriber resumes from its last id.
-- Every stream `gate` lets open also re-judges its principal before each batch (`api::still_admitted`, `Principal::admitted_on`).
+- Every stream `gate` lets open also re-judges its principal before each batch, a presence stream's snapshot included (`api::while_admitted`, `Principal::admitted_on`).
   A session token's own expiry does not end a stream, as it is refreshed.
 
 ### The usage book

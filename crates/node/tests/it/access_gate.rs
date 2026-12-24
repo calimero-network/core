@@ -1425,6 +1425,192 @@ async fn the_read_index_lease_reuses_a_round_without_skipping_the_credential() {
     assert_eq!(e.code(), Some("UNAUTHENTICATED"), "{e}");
 }
 
+/// Under `ELECTION_MIN_MS`, past which a node refuses the lease; `Leased::prime` keeps it from
+/// lapsing, so no test races it.
+const LEASE: Duration = Duration::from_secs(1);
+
+/// Bob, a member of Alice's organization, and his API key, both using the organization's app
+/// through a follower whose access checks may reuse a round for [`LEASE`].
+struct Leased {
+    c: ProxiedCluster,
+    follower: usize,
+    alice: Client,
+    alice_pk: SoftAuthenticator,
+    /// Bob on the leader, where he revokes his key.
+    bob_at_leader: Client,
+    bob_pk: SoftAuthenticator,
+    bob: Client,
+    machine: Client,
+    bob_id: String,
+    key_id: String,
+    org: String,
+    app: String,
+}
+
+impl Leased {
+    async fn start() -> Self {
+        let c = ProxiedCluster::start_with(|cfg| {
+            cfg.sys_read_lease = LEASE;
+            // A check on the held follower waits for the release, never goes ahead without it.
+            cfg.read_wait = Duration::from_secs(20);
+        })
+        .await;
+        let leader = c.system_leader();
+        let (alice, mut alice_pk) = signed_up(&c, leader, "alice").await;
+        let (bob_at_leader, mut bob_pk) = signed_up(&c, leader, "bob").await;
+        let bob_id = bob_at_leader.auth().me().await.unwrap().account_id;
+        let org = shared_org(&alice, &mut alice_pk, &bob_at_leader).await;
+        let bundle = alice.packages().bundle_put(kv_wasm()).await.unwrap().hash;
+        let app = alice
+            .apps()
+            .create(typed(
+                json!({ "name": "kv", "bundle": bundle, "org": org, "grants": [{ "kind": "org" }] }),
+            ))
+            .await
+            .unwrap()
+            .app_id;
+        let made = bob_at_leader
+            .auth()
+            .apikey_create(typed(json!({ "label": "ci" })), Some(&mut bob_pk))
+            .await
+            .unwrap();
+        let follower = c.follower_of(&org).await;
+        let bob = c.client(follower);
+        let _s = bob.sign_in(&mut bob_pk).await.unwrap();
+        let machine = c.client(follower);
+        machine.use_api_key(&made.key).await;
+        Self {
+            c,
+            follower,
+            alice,
+            alice_pk,
+            bob_at_leader,
+            bob_pk,
+            bob,
+            machine,
+            bob_id,
+            key_id: made.key_id,
+            org,
+            app,
+        }
+    }
+
+    fn follower(&self) -> &calimero_node::Node {
+        &self.c.nodes[self.follower].node
+    }
+
+    /// Whether the follower's own state still holds Bob's membership and his key.
+    fn follower_holds(&self) -> (bool, bool) {
+        let node = self.follower();
+        let member = node
+            .org_of(&self.org)
+            .is_some_and(|o| o.members.contains_key(self.bob_id.as_str()));
+        let key = node.sys(|s| {
+            s.accounts
+                .api_keys
+                .values()
+                .any(|k| k.key_id == self.key_id)
+        });
+        (member, key)
+    }
+
+    /// Bob and his key are let in by rounds the follower may reuse until its leases are let go
+    /// (`Node::keep_read_leases`).
+    async fn prime(&self) {
+        assert!(self.follower().sys_caught_up().await);
+        let _p = self.bob.apps().presence_get(&self.app).await.unwrap();
+        let _me = self.machine.auth().me().await.unwrap();
+        self.follower().keep_read_leases(true);
+    }
+
+    /// Bob is removed from the organization, and his key revoked, through the leader.
+    async fn cut_off(&mut self) {
+        let _ok = self
+            .alice
+            .orgs()
+            .remove_member(&self.org, &self.bob_id, Some(&mut self.alice_pk))
+            .await
+            .unwrap();
+        let _ok = self
+            .bob_at_leader
+            .auth()
+            .apikey_revoke(&self.key_id, Some(&mut self.bob_pk))
+            .await
+            .unwrap();
+    }
+}
+
+/// The lease is the most a removal lags: on a follower that has not applied it, a removed
+/// member and a revoked API key may be let in on the round confirmed before, and once the
+/// lease has passed the next request waits for the removal and is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_removal_lags_no_longer_than_the_lease_on_a_follower_behind() {
+    let mut l = Leased::start().await;
+    let dir = l.follower().config.data_dir.clone();
+    let tenant = l.follower().sys(|s| s.tenant_groups[&l.org]);
+    let groups = [calimero_node::node::SYSTEM_GROUP, tenant];
+    l.prime().await;
+    for g in groups {
+        calimero_log::testing::hold_apply(&dir, g);
+    }
+    l.cut_off().await;
+    assert_eq!(l.follower_holds(), (true, true), "the follower is behind");
+
+    let member = l.bob.apps().presence_get(&l.app).await;
+    let key = l.machine.auth().me().await;
+    assert!(member.is_ok(), "within the lease: {member:?}");
+    assert!(key.is_ok(), "within the lease: {key:?}");
+
+    // Any round from before the removals is past its lease by then.
+    l.follower().keep_read_leases(false);
+    tokio::time::sleep(LEASE).await;
+    let rounds = || {
+        l.follower()
+            .sys_rounds
+            .load(std::sync::atomic::Ordering::SeqCst)
+    };
+    let before = rounds();
+    let release = async {
+        crate::harness::poll::until(
+            crate::harness::poll::EVENTUALLY,
+            "a check past the lease runs a round of its own",
+            || rounds() > before,
+        )
+        .await;
+        for g in groups {
+            calimero_log::testing::release_apply(&dir, g);
+        }
+    };
+    let presence = l.bob.apps();
+    let me = l.machine.auth();
+    let (member, key, ()) = tokio::join!(presence.presence_get(&l.app), me.me(), release);
+    let e = member.expect_err("a removed member is refused once the lease has passed");
+    assert_eq!(e.code(), Some("NOT_FOUND"), "{e}");
+    let e = key.expect_err("a revoked key is refused once the lease has passed");
+    assert_eq!(e.code(), Some("UNAUTHENTICATED"), "{e}");
+}
+
+/// The lease reuses an index, never an answer: a replica that applied the removal refuses at
+/// once, while the round that let the member and the key in is still leased.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_up_to_date_replica_refuses_a_removed_member_within_the_lease() {
+    let mut l = Leased::start().await;
+    l.prime().await;
+    l.cut_off().await;
+    crate::harness::poll::until(
+        crate::harness::poll::EVENTUALLY,
+        "the follower applies the removals",
+        || l.follower_holds() == (false, false),
+    )
+    .await;
+    let member = l.bob.apps().presence_get(&l.app).await;
+    let key = l.machine.auth().me().await;
+    let e = member.expect_err("a removed member is refused at once");
+    assert_eq!(e.code(), Some("NOT_FOUND"), "{e}");
+    let e = key.expect_err("a revoked key is refused at once");
+    assert_eq!(e.code(), Some("UNAUTHENTICATED"), "{e}");
+}
+
 /// A credential that cannot be valid is refused before the request costs a
 /// read-index round on the system group, and is not held open: junk, a
 /// malformed API key, a visitor credential whose signature does not hold and a

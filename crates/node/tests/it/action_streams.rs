@@ -11,6 +11,7 @@ use std::time::Duration;
 use calimero_client::types::OrgRole;
 use calimero_client::Client;
 use calimero_identity::testing::SoftAuthenticator;
+use calimero_node::action_streams::Frame;
 use futures_util::{Stream, StreamExt};
 use serde_json::{json, Value};
 
@@ -199,6 +200,41 @@ async fn only_the_starter_watches_and_a_revoked_credential_stops_watching() {
     assert!(
         rest.iter().all(|(k, _)| k != "end") && deltas + 10 < prompt.len(),
         "a revoked key went on watching: {seen:?} then {rest:?}"
+    );
+}
+
+/// A session ended right after its stream opened gets no text made after that: each batch is
+/// judged, however soon after the last judgement it comes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_session_ended_as_its_stream_opens_gets_no_text_made_after_that() {
+    let (c, alice, mut pk, _org, app) = streaming_app().await;
+    let leader = c.app_leader(&app).expect("a leader");
+    let laptop = c.client(leader);
+    let _s = laptop.sign_in(&mut pk).await.unwrap();
+    let elsewhere = c.client((leader + 1) % 3);
+    elsewhere.use_session(laptop.session().await.unwrap()).await;
+    let alice_id = elsewhere.auth().me().await.unwrap().account_id;
+    let id = start_stream(&alice, &app, &"w".repeat(60), 1, 100).await;
+    let mut witness = Box::pin(alice.action_stream(&app, &id).await.unwrap());
+    let first = tokio::time::timeout(Duration::from_secs(30), witness.next()).await;
+    assert_eq!(first.unwrap().expect("the answer begins").1, "delta");
+    let ended = Box::pin(laptop.action_stream(&app, &id).await.unwrap());
+    let _r = elsewhere.auth().logout().await.unwrap();
+    // The node's own buffer, read after the sign-out: all the text that may have been judged before.
+    let node = &c.nodes[leader].as_ref().unwrap().node;
+    let mut made = (node.action_streams)
+        .subscribe(&app, &id, &alice_id, || None)
+        .expect("the action streams here");
+    let next = tokio::time::timeout(Duration::from_secs(10), made.live.recv()).await;
+    assert!(matches!(next.unwrap(), Some(Frame::Text(_))), "it goes on");
+    let before: usize = (made.buffered.iter())
+        .map(|f| if let Frame::Text(t) = f { t.len() } else { 0 })
+        .sum();
+    let sent = texts(&read_all(ended).await, "delta").concat();
+    assert!(
+        sent.len() <= before,
+        "text made after the sign-out was sent: {} of {before}",
+        sent.len()
     );
 }
 
