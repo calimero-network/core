@@ -504,6 +504,9 @@ fn authorize_upgrade(
     // An upgrade key's signature, judged against the key as the log
     // holds it now: revoked or expired, it proves nothing.
     if let (false, Some(key_id)) = (by_operator, crate::proof::key_proof_id(consent)) {
+        if state.is_joint(actor) {
+            return Err(NO_SUCH_API_KEY);
+        }
         let key = state
             .accounts
             .api_keys
@@ -559,6 +562,10 @@ fn authorize_run_upgrade(
         .values()
         .find_map(|o| o.upgrade_runs.get(run))
         .ok_or(NO_SUCH_UPGRADE_RUN)?;
+    // A run is one person's consent, never a joint account's members'.
+    if state.is_joint(actor) {
+        return Err(NOT_IN_RUN.into());
+    }
     let by = if by_operator { OPERATOR } else { actor };
     let (package, version) = upgrade_run.target_of(app_id);
     let release = state
@@ -978,11 +985,27 @@ impl SystemState {
         check_new_package_installer(self, org, app)?;
         self.check_grants(&app.org, org, app.access.grants())?;
         check_team_writes(org, app)?;
+        check_unit_owned(self, app)?;
         if let Some(join) = join {
             check_unit_join(self, app, join)?;
         }
         Ok(())
     }
+}
+
+/// A new app names only apps of its own organization and owner: a unit shares its guest list. Older
+/// clusters took any, so what they logged still applies as it did.
+fn check_unit_owned(state: &SystemState, app: &AppRecord) -> Result<(), Rejection> {
+    let owned = |id: &AppId| {
+        let named = state.apps.records.get(id);
+        named.is_some_and(|m| m.org == app.org && m.owner == app.owner)
+    };
+    if state.cluster_brings(super::cluster_version::Feature::JointAccounts)
+        && !app.links.values().chain(app.attached.values()).all(owned)
+    {
+        return Err(JOIN_OTHER_OWNER);
+    }
+    Ok(())
 }
 
 /// A member joins an instance of its own organization and owner, under a reference's name

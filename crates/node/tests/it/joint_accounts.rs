@@ -6,13 +6,14 @@ use calimero_client::types::TeamJoin;
 use calimero_client::{Client, Error};
 use calimero_identity::recovery::recovery_public;
 use calimero_identity::testing::SoftAuthenticator;
+use calimero_node::system::SystemCmd;
 use calimero_node::types::caps;
 use reqwest::Method;
 use serde_json::{json, Value};
 
 use crate::common::egress::{join, post};
 use crate::common::{self, signed_up, typed, wire, Cluster};
-use crate::component_cluster::mpk_bound;
+use crate::component_cluster::{mpk_bound, mpk_using};
 use crate::harness::poll::{found, EVENTUALLY};
 
 const PACKAGE: &str = "com.test.joint";
@@ -697,6 +698,55 @@ async fn a_red_update_of_a_joint_accounts_app_needs_only_its_members_approvals()
     let done = w.dave.post(&upgrade, next).await.unwrap();
     assert_eq!(done["status"], json!("ok"), "{done}");
     assert_eq!(w.owner_and_version().await.1, V2);
+}
+
+/// No app of another organization is made that names the joint account's app as its member, not
+/// even in an entry a node made up, so it holds up no upgrade the members approve.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn nobody_makes_an_app_that_takes_a_joint_accounts_app_as_its_member() {
+    let (mut w, joint) = World::jointly_owned().await;
+    let key = ed25519_dalek::SigningKey::from_bytes(&[41; 32]);
+    let wasm = common::component_without_public_views("fixture-files");
+    let bobs = w.bob.client.orgs().create("Bob's", None, None).await;
+    let bobs = s(&wire(bobs.unwrap())["orgId"]);
+    let uses = json!({ "x": { "package": "com.test.part", "range": "^0.1", "version": "0.1.0" } });
+    for (package, uses) in [("com.test.part", Value::Null), ("com.test.whole", uses)] {
+        // A custom section named after the package: a module belongs to one signer.
+        let name = package.as_bytes();
+        let len = u8::try_from(name.len()).unwrap();
+        let wasm = [&wasm[..], &[0, len + 1, len], name].concat();
+        let mpk = mpk_using(package, "0.1.0", &wasm, &key, &[], uses);
+        let _ok = (w.bob.client.packages().upload(mpk, Some(&bobs)).await).unwrap();
+    }
+    let body =
+        json!({ "name": "whole", "org": bobs, "package": "com.test.whole", "version": "0.1.0" });
+    let made = wire(w.bob.client.apps().create(typed(body)).await.unwrap());
+    let node = &w.c.nodes[0].as_ref().unwrap().node;
+    let whole = s(&made["appId"]);
+    let mut forged = node.sys(|s| s.apps.records[&whole].clone());
+    forged.app_id = format!("{whole}-forged");
+    forged.name = "forged".to_owned();
+    forged.group = 0;
+    forged.links = [("x".to_owned(), w.app.clone())].into();
+    let org = node.org_of(&forged.org).map(Box::new);
+    let forge = SystemCmd::CreateApp {
+        app: Box::new(forged),
+        org,
+        unit_offer: None,
+        join: None,
+    };
+    let refused = node.sys_write(&forge).await.unwrap_err().to_string();
+    assert!(
+        refused.contains("its own organization and owner"),
+        "{refused}"
+    );
+
+    let upgrade = format!("apps/{}/upgrade", w.app);
+    let next = json!({ "version": V2, "jointAccount": joint });
+    one_of_two(w.alice.post(&upgrade, next.clone()).await, &w.alice.id);
+    let done = w.dave.post(&upgrade, next).await.unwrap();
+    assert_eq!(done["status"], json!("ok"), "{done}");
+    assert_eq!(w.owner_and_version().await, (joint, V2.to_owned()));
 }
 
 /// Stops the node that leads, waits until another does, and starts it again.

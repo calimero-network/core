@@ -1441,6 +1441,122 @@ fn nobodys_app_shares_its_guests_with_a_joint_accounts_app() {
 }
 
 #[test]
+fn no_new_app_takes_another_owners_app_as_its_member() {
+    let mut r = on_its_tenant();
+    let mut mine = r.m.state.apps.records["room"].clone();
+    (mine.app_id, mine.owner, mine.group) = ("mine".into(), "alice".into(), 0);
+    let bundle = json!({ "hash": mine.bundle, "size": 1, "uploadedBy": "alice" });
+    let bundle = serde_json::from_value(bundle).unwrap();
+    let bundles = &mut r.m.state.packages.bundles;
+    let _prev = bundles.insert(mine.bundle.clone(), bundle);
+    let _was = r.m.state.orgs.records.get_mut("org").map(|o| {
+        o.capabilities
+            .insert("alice".into(), crate::types::caps::CREATE_APP)
+    });
+    let create = |id: &str, links: &[&str], attached: &[&str]| {
+        let named = |ids: &[&str]| ids.iter().map(|a| ("x".into(), (*a).into())).collect();
+        SystemCmd::CreateApp {
+            app: Box::new(crate::types::AppRecord {
+                app_id: id.into(),
+                links: named(links),
+                attached: named(attached),
+                ..mine.clone()
+            }),
+            org: None,
+            unit_offer: None,
+            join: None,
+        }
+    };
+    *r.m.state.cluster_version = Some("1.0.3".into());
+    for cmd in [
+        create("mine", &["room"], &[]),
+        create("mine", &[], &["room"]),
+        create("mine", &["gone"], &[]),
+    ] {
+        let refused = r.m.run(cmd);
+        assert_eq!(refused, Err(crate::system::apps::JOIN_OTHER_OWNER));
+    }
+    let _ok = r.m.run(create("mine", &[], &[])).unwrap();
+    let _ok = r.m.run(create("whole", &["mine"], &[])).unwrap();
+    assert_eq!(r.m.state.unit_parent("mine"), Some("whole"));
+}
+
+/// An upgrade run or key is one person's consent, never a joint account's.
+#[test]
+fn no_run_or_key_upgrades_as_a_joint_account() {
+    let mut r = Room::owning();
+    let id = r.id.clone();
+    for hash in ["b1", "b2"] {
+        let bundle = json!({ "hash": hash, "size": 1, "uploadedBy": "alice" });
+        let bundle = serde_json::from_value(bundle).unwrap();
+        let _prev = r.m.state.packages.bundles.insert(hash.into(), bundle);
+    }
+    let version = |version: &str, bundle: &str| {
+        json!({
+            "version": version, "mpk": version, "mpkSize": 1, "source": "upload",
+            "services": { "": bundle }, "installedBy": "carol", "installedAt": 0,
+            "visibility": "public"
+        })
+    };
+    let package = json!({
+        "name": "good", "owner": "carol", "signerId": "did:key:good",
+        "versions": { "0.9.0": version("0.9.0", "b1"), "1.0.0": version("1.0.0", "b2") }
+    });
+    let package = serde_json::from_value(package).unwrap();
+    let _prev = r.m.state.packages.records.insert("good".into(), package);
+    let mut room = r.m.state.apps.records.remove("room").unwrap();
+    room.release = Some(PackageRef {
+        package: "good".into(),
+        version: "0.9.0".into(),
+        service: None,
+        compute: false,
+    });
+    let _prev = r.m.state.apps.records.insert("room".into(), room.clone());
+    let run = json!({
+        "runId": "r1", "package": "good", "version": "1.0.0", "by": id, "startedAt": 0,
+        "apps": ["room"], "done": [], "failed": {}, "finished": false
+    });
+    let run = serde_json::from_value(run).unwrap();
+    let org = r.m.state.orgs.records.get_mut("org").unwrap();
+    let _prev = org.upgrade_runs.insert("r1".into(), run);
+    let key = json!({
+        "keyId": "k1", "account": id, "label": "ci", "expiresAt": NOW,
+        "upgrades": {
+            "app": "room", "package": "good", "signer": "did:key:good",
+            "proofKey": crate::proof::api_key_public("cal_ci")
+        }
+    });
+    let key = serde_json::from_value(key).unwrap();
+    let _prev = r.m.state.accounts.api_keys.insert("h".into(), key);
+
+    let upgrade = |by_run: bool| {
+        let mut cmd = upgrade_to("room", &id, "b2", Some(("good", "1.0.0")));
+        if let SystemCmd::UpgradeApp { run, consent, .. } = &mut cmd {
+            if by_run {
+                *run = Some("r1".into());
+            } else {
+                let args = json!({ "bundle": "b2", "migrate": null });
+                let statement = Statement::new("room", "__upgrade", &args);
+                *consent = json!(crate::proof::sign_key_upgrade("cal_ci", "k1", statement));
+            }
+        }
+        cmd
+    };
+    for by_run in [true, false] {
+        let refused = r.m.run(upgrade(by_run));
+        assert!(refused.is_err(), "by a run: {by_run}");
+    }
+    // Both upgrade it once the account is a person's: they are refused for being a joint one's.
+    let mut account = r.m.state.accounts.records.remove(&id).unwrap();
+    account.joint = None;
+    let _prev = r.m.state.accounts.records.insert(id.clone(), account);
+    for by_run in [true, false] {
+        let _prev = r.m.state.apps.records.insert("room".into(), room.clone());
+        let _ok = r.m.run(upgrade(by_run)).unwrap();
+    }
+}
+
+#[test]
 fn proposing_an_approved_action_again_takes_nothing_from_it() {
     let mut r = Room::owning();
     let id = r.id.clone();
