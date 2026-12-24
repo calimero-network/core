@@ -6155,7 +6155,7 @@ impl Node {
             }
             None
         };
-        (tokio::time::timeout(STATS_WAIT, asked).await)
+        (tokio::time::timeout(STATS_WAIT.min(self.request_wait()), asked).await)
             .ok()
             .flatten()
             .ok_or_else(|| ApiError::unavailable("no replica answered"))
