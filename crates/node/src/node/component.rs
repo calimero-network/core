@@ -137,7 +137,8 @@ pub const TIMER_POLL: Duration = Duration::from_millis(100);
 pub const USAGE_REFRESH: Duration = Duration::from_secs(5);
 
 /// What each peer's replicas said its apps used on `day` ([`Node::refresh_usage`]).
-/// A peer that does not answer keeps its last figures; a new day starts empty.
+/// A peer that does not answer keeps its last figures, and so does an app its answer leaves out,
+/// as that of a replica that installs a snapshot; a new day starts empty.
 #[derive(Debug, Default)]
 pub struct PeerUsage {
     day: u64,
@@ -2891,7 +2892,7 @@ impl Node {
         }
         for (id, answer) in answers {
             if let Some(apps) = answer {
-                let _prev = known.peers.insert(id, apps);
+                known.peers.entry(id).or_default().extend(apps);
             }
         }
     }
@@ -3767,9 +3768,10 @@ impl Node {
             .usage
             .units(&meter.app, &meter.billed)
             .tapped(spend.tap());
-        // An action runs outside the machine's lock: the instance's own secrets as applied here.
+        // An action runs outside the machine's lock: the instance's own secrets as applied here,
+        // after an install that holds them, since without them the deployment's would be used.
         let own_secrets = self
-            .hosted(app_id)
+            .hosted_even_empty(app_id)
             .map(|g| g.read_local(|m, _| m.instance_secrets()))
             .unwrap_or_default();
         let texts =

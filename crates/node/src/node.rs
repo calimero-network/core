@@ -7212,7 +7212,8 @@ impl Node {
     /// group's, the code its state names (`backup::keep_code`). Answers what
     /// it did with each group ([`crate::backup::BackupReport`]).
     ///
-    /// It lists the groups first, then backs each up in turn. A group the node
+    /// It lists the groups first, then backs each up in turn, last the apps whose replica installs
+    /// a snapshot, each once that ended ([`Self::install_ended`]). A group the node
     /// stopped holding meanwhile (an organization's tenant group it is no longer
     /// meant to hold, an app deleted or moved off) fails its snapshot with the
     /// group stopped: that group is skipped and named, and the rest are backed
@@ -7245,6 +7246,7 @@ impl Node {
         #[cfg(feature = "testing")]
         crate::testing::backup_listed(&dir).await;
         let mut failed: Vec<(String, eyre::Report)> = Vec::new();
+        let mut until = None;
         for item in listed {
             let subject = item.subject();
             let done = match &item {
@@ -7269,10 +7271,11 @@ impl Node {
                 Listed::Tenant(_, g) => self.back_up_group(&dir, &subject, g).await,
                 // Checked again here: a restore or an undo may have moved the app to a new
                 // group since the list was taken, and this group's snapshot is not the app's.
-                Listed::App(_, g) if !self.serves_app(g) => {
-                    Err(eyre::eyre!("the app moved to another group"))
-                }
-                Listed::App(_, g) => self.back_up_group(&dir, &subject, g).await,
+                Listed::App(_, g) => match self.install_ended(g, &mut until).await {
+                    Ok(()) if self.serves_app(g) => self.back_up_group(&dir, &subject, g).await,
+                    Ok(()) => Err(eyre::eyre!("the app moved to another group")),
+                    Err(e) => Err(e),
+                },
             };
             match done {
                 Ok(b) => {
@@ -7354,28 +7357,52 @@ impl Node {
                     .map(|(o, g)| Listed::Tenant(o.clone(), Arc::clone(g))),
             );
         }
-        let groups: Vec<Arc<Group<AppMachine>>> = self
+        let mut groups: Vec<Arc<Group<AppMachine>>> = self
             .apps
             .read()
             .map(|a| a.values().cloned().collect())
             .unwrap_or_default();
+        groups.sort_by_key(|g| g.installing());
         for g in groups {
-            // A replica still getting its copy has nothing of the app to back up.
-            if (!everything && !g.status().is_leader) || !self.serves_app(&g) || !has_copy(&g) {
+            // A replica still getting its first copy has nothing of the app to back up.
+            let holds = has_copy(&g) || (g.installing() && g.applied() > 0);
+            if (!everything && !g.status().is_leader) || !holds {
                 continue;
             }
-            let app_id = g.read_local(|m, _| m.app_id.clone());
-            listed.push(Listed::App(app_id, g));
+            if let Some(app_id) = self.served_app(&g) {
+                listed.push(Listed::App(app_id, g));
+            }
         }
         listed
+    }
+
+    /// Wait until no install holds the state of `g`, so its backup is of the newer copy. All the
+    /// waits of one backup end at `until`, set by the first, within a client's own timeout.
+    async fn install_ended(
+        &self,
+        g: &Group<AppMachine>,
+        until: &mut Option<tokio::time::Instant>,
+    ) -> eyre::Result<()> {
+        while g.installing() {
+            let now = tokio::time::Instant::now();
+            let until = *until.get_or_insert(now + self.request_wait() * 2);
+            eyre::ensure!(now < until, "its replica still installs a snapshot");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        Ok(())
     }
 
     /// Whether app group `g` is the group its app is in, with this node one of its
     /// replicas: what keeps it held here (`Node::reconcile`).
     fn serves_app(&self, g: &Group<AppMachine>) -> bool {
+        self.served_app(g).is_some()
+    }
+
+    /// The app [`Self::serves_app`] says `g` is the group of.
+    fn served_app(&self, g: &Group<AppMachine>) -> Option<String> {
         self.sys_machine(|m| {
-            m.app_of_group(g.id())
-                .is_some_and(|a| a.replicas.contains(&self.config.node_id))
+            let app = m.app_of_group(g.id())?;
+            (app.replicas.contains(&self.config.node_id)).then(|| app.app_id.clone())
         })
     }
 

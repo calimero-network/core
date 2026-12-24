@@ -849,6 +849,11 @@ async fn an_upgrade_through_an_empty_replica_is_undone_to_the_apps_state() {
 async fn no_pass_over_a_nodes_apps_waits_for_an_install_to_end() {
     let m = moving_with_recovery_key().await;
     no_pass_waits(&m.c, m.new[0], &m.app).await;
+    let node = shared_node(&m.c, m.new[0]);
+    let g = node.hosted_even_empty(&m.app).unwrap();
+    let _installing = g.hold_state();
+    let backups = async move { node.backup_everything().await.unwrap() };
+    let _report = at_once("the backups", backups).await;
 }
 
 /// What `work` gives, which must not wait for an install that goes on.
@@ -874,6 +879,7 @@ pub(super) async fn no_pass_waits(c: &Cluster, i: usize, app: &str) {
 
     let n = Arc::clone(&node);
     at_once("tending the apps", async move { n.reconcile().await }).await;
+    node.track_run(app, "run", 1);
     let n = Arc::clone(&node);
     at_once("the timers and compute runs", async move {
         n.tick_timers();
@@ -902,11 +908,6 @@ pub(super) async fn no_pass_waits(c: &Cluster, i: usize, app: &str) {
         node.engine.list_segments().unwrap().contains(&hash),
         "deleted though the app that arrives may list it"
     );
-    let n = Arc::clone(&node);
-    at_once("the backups", async move {
-        let _report = n.backup_everything().await.unwrap();
-    })
-    .await;
     let n = Arc::clone(&node);
     at_once("the recovery disk", async move {
         let _pass = n.write_recovery().await.unwrap();

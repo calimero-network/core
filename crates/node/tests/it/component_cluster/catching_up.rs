@@ -8,6 +8,8 @@ use std::time::Instant;
 use calimero_node::app::Status;
 use calimero_node::error::ApiError;
 use calimero_node::node::{CallRequest, Node, ViewRequest};
+use calimero_node::recovery_disk;
+use calimero_node::system::BackupHolder;
 use calimero_node::types::Caller;
 use futures_util::StreamExt;
 
@@ -202,23 +204,94 @@ async fn no_pass_waits_for_a_replica_that_takes_a_newer_copy_over() {
     }
 }
 
-/// What a node keeps of an app's compute runs is not dropped, as that of an app it no longer
-/// hosts is, while the app's replica installs a newer copy: only once that copy names no such run.
+/// A segment on the recovery disk of an app whose replica installs a newer copy stays however old
+/// it is, when another app of the holder is written and the holder's directory is pruned.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn runs_a_node_accounts_for_outlast_an_install() {
-    let w = World::start().await;
-    let at = w.node(w.follower);
-    let g = w.group(w.follower);
-    {
-        let _installing = g.hold_state();
-        at.track_run(&w.app, "run");
-        tokio::time::sleep(ROUNDS).await;
-        assert_eq!(at.tracked_runs(), (1, 1));
-    }
-    poll::until(EVENTUALLY, "the runs are settled", || {
-        at.tracked_runs() == (0, 0)
+async fn an_installing_apps_old_segments_stay_on_the_recovery_disk() {
+    let c = Cluster::start_with(3, operator_upgrades).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let installing = create(&alice, json!({})).await;
+    set_recovery_key(&c).await;
+    let other = create(&alice, json!({})).await;
+    let w = World::of(c, vec![alice], installing).await;
+    set(&w.clients[0], &other, "v").await.unwrap();
+    let node = shared_node(&w.c, w.follower);
+    poll::until(EVENTUALLY, "the other app is here", || {
+        node.hosted(&other).is_some()
     })
     .await;
+
+    let disk = node.config.recovery_dir.clone().unwrap();
+    let at = recovery_disk::holder_dir(&disk, &BackupHolder::Operator);
+    std::fs::create_dir_all(&at).unwrap();
+    let name = |app: &str| at.join(format!("seg-{app}.{}", "0".repeat(64)));
+    let (kept, gone) = (name(&w.app), name("deleted"));
+    let old = std::time::SystemTime::now() - Duration::from_secs(30 * 24 * 3600);
+    for path in [&kept, &gone] {
+        std::fs::File::create(path)
+            .and_then(|f| f.set_modified(old))
+            .unwrap();
+    }
+    let g = w.group(w.follower);
+    let n = Arc::clone(&node);
+    {
+        let _installing = g.hold_state();
+        let pass = async move { n.write_recovery().await.unwrap() };
+        assert!(at_once("the recovery disk", pass).await.written > 0);
+        assert!(kept.exists(), "the app may still list it");
+    }
+    // With both apps read, the next write prunes what neither lists.
+    let _pass = node.write_recovery().await.unwrap();
+    assert!(!gone.exists(), "the pass prunes nothing");
+}
+
+/// A backup of everything takes an app whose replica installs a newer copy last, once that ended.
+/// When it does not end in time the backup fails naming the app, with every other app written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_backup_waits_for_an_install() {
+    let w = World::start().await;
+    let node = shared_node(&w.c, w.follower);
+    let mut others = Vec::new();
+    for _ in 0..3 {
+        let other = create(&w.clients[0], json!({})).await;
+        poll::until(EVENTUALLY, "the other app is here", || {
+            node.hosted(&other).is_some()
+        })
+        .await;
+        others.push(other);
+    }
+    let written = |app: &str| {
+        let dir = node.config.backup_dir.clone().unwrap().join(app);
+        std::fs::read_dir(dir).map_or(0, Iterator::count)
+    };
+    let g = w.group(w.follower);
+    let n = Arc::clone(&node);
+    let backup = {
+        let _installing = g.hold_state();
+        let backup = tokio::spawn(async move { n.backup_everything().await });
+        tokio::time::sleep(ROUNDS).await;
+        assert!(!backup.is_finished(), "it left the app out");
+        assert!(others.iter().all(|a| written(a) > 0), "others wait too");
+        backup
+    };
+    let report = backup.await.unwrap().unwrap();
+    assert!(report.backed_up.contains(&w.app), "{report:?}");
+
+    node.set_request_wait(Duration::from_millis(500));
+    let other = &others[0];
+    let before = written(other);
+    set(&w.clients[0], other, "later").await.unwrap();
+    let index = w.c.applied_on(w.c.app_leader(other).unwrap(), other);
+    poll::until(EVENTUALLY, "the other app's write is here", || {
+        w.c.applied_on(w.follower, other) >= index
+    })
+    .await;
+    let _installing = g.hold_state();
+    let n = Arc::clone(&node);
+    let backup = async move { n.backup_everything().await };
+    let failed = at_once("the backup", backup).await.unwrap_err();
+    assert!(failed.to_string().contains(&w.app), "{failed:#}");
+    assert!(written(other) > before, "the other app was not written");
 }
 
 /// A change noticed as an install begins is not lost to a watched view: it runs once the install
@@ -280,6 +353,10 @@ async fn a_leader_that_installs_keeps_its_moves_and_uploads() {
         let moved = wire(same.await.unwrap());
         assert_eq!(moved["unchanged"], true, "{moved}");
         tokio::time::sleep(ROUNDS).await;
+        // Whether the app holds the bodies its budget counts cannot be read now.
+        let another = from.peer_forward(url, &begin, &json!({})).await;
+        let e = another.unwrap_err().downcast::<ApiError>().unwrap();
+        assert_eq!((e.status, e.code.as_str()), (503, "UNAVAILABLE"));
     }
     let complete = format!("internal/upload/{}/{me}/{upload}/complete", w.app);
     let done = from.peer_forward(url, &complete, &json!({})).await;

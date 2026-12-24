@@ -210,10 +210,15 @@ impl Node {
         // listed after it off the recovery disk. Its holder's directory is not pruned this
         // pass, so the segments the failed app's earlier files name stay.
         let mut failed: Vec<(String, eyre::Report)> = Vec::new();
-        let mut unpruned: std::collections::HashSet<std::path::PathBuf> =
-            std::collections::HashSet::new();
-        // A replica still getting its copy has nothing of the app to write.
-        for g in groups.into_iter().filter(|g| has_copy(g)) {
+        // A replica still getting its copy, or a newer one, has nothing of the app to write: what
+        // the app's files list is not known.
+        let (groups, unread): (Vec<_>, Vec<_>) = groups.into_iter().partition(|g| has_copy(g));
+        let mut unpruned: std::collections::HashSet<std::path::PathBuf> = self.sys_machine(|m| {
+            (unread.iter().filter_map(|g| m.app_of_group(g.id())))
+                .map(|app| disk::holder_dir(&dir, &m.state.backup_holder(app)))
+                .collect()
+        });
+        for g in groups {
             let mut tried_at = None;
             let one = async {
                 let app_id = g.read_local(|m, _| m.app_id.clone());

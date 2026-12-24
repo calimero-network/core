@@ -1515,8 +1515,9 @@ impl<M: Machine> Group<M> {
         f(&st.machine, st.applied_index())
     }
 
-    /// Whether a snapshot this node received is taking the place of its applied state now: a
-    /// read of that state waits until the whole of it was read back from the disk.
+    /// Whether this node reads its whole applied state from the disk now, as a snapshot it
+    /// received takes that state's place or its core stopped: a read of the state waits until
+    /// then, and one that comes after a failure finds it half read until the core starts again.
     #[must_use]
     pub fn installing(&self) -> bool {
         self.state.installing.load(Ordering::Acquire)
@@ -1524,10 +1525,21 @@ impl<M: Machine> Group<M> {
 
     /// Holds this node's applied state as an install that reads it back does, until dropped.
     #[cfg(feature = "testing")]
-    pub fn hold_state(&self) -> impl Sized + '_ {
-        let installing = self.state.begin_install();
-        let st = (self.shared.write()).unwrap_or_else(std::sync::PoisonError::into_inner);
-        (st, installing)
+    pub fn hold_state(&self) -> impl Drop + '_ {
+        struct Held<'a, S>(&'a GroupState, S);
+        impl<S> Drop for Held<'_, S> {
+            fn drop(&mut self) {
+                self.0.end_install();
+            }
+        }
+        self.state.begin_install();
+        Held(&self.state, self.hold_apply())
+    }
+
+    /// Holds this node's applied state as an apply does, until dropped.
+    #[cfg(feature = "testing")]
+    pub fn hold_apply(&self) -> impl Drop + '_ {
+        (self.shared.write()).unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// The digests of this node's applied state ([`digest`]) to compare with

@@ -245,6 +245,10 @@ impl Node {
             held.map(|s| unused_cost(s.size)).sum()
         };
         let key = (app.app_id.clone(), owner.to_owned());
+        // Which bodies a file kept is the app's to say, which it cannot while a snapshot installs.
+        if self.hosted(&app.app_id).is_none() {
+            return Err(ApiError::unavailable("this replica installs a snapshot"));
+        }
         let (unused, app_unused) = self.unused_now(&key, now);
         unused_room(self.unused_cap(), unused, in_flight(&mut mine()), cost)?;
         let app_cap = self.unused_cap().saturating_mul(APP_UNUSED_BODY_CAPS);

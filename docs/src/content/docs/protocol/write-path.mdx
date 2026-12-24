@@ -243,9 +243,10 @@ its copy (`Group::installing`): until the whole state is read back, which takes 
 app, nothing can read it.
 A replica that is still getting its copy, or a newer one, refuses what a peer sent it with a `503`,
 and the peer tries the next one, so no request goes back and forth.
-A leader elected in the middle of its install refuses too, so the app's requests are tried again
-until the install ends, as in an election.
-The node's passes over its apps (timers, digests, sweeps, backups) leave the app out until then.
+A leader elected in the middle of its install refuses too: the app's requests are tried again as in
+an election, for about 4.5 s, then answered `503`.
+The node's passes over its apps (timers, digests, sweeps, recovery files) leave the app out until then;
+a backup waits for it ([Backups](/protocol/operator/#backups)).
 Backups, recovery files, exports and restore points are taken only from a replica that has its copy
 (`restore::holds_app`).
 System-log forwards keep the long timeout: some system commands are not idempotent yet.

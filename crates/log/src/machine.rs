@@ -498,9 +498,11 @@ pub(crate) fn reload<M: Machine>(
     st: &mut Applied<M>,
     applied_tx: &watch::Sender<u64>,
 ) -> eyre::Result<()> {
+    state.begin_install();
     let generation = load_generation(db, state.group())?;
     state.generation.store(generation, Ordering::Release);
     load(db, state, st)?;
+    state.end_install();
     let _previous = applied_tx.send_replace(st.applied_index());
     Ok(())
 }
@@ -927,7 +929,7 @@ impl<M: Machine> StateMachine<M> {
         // to record its file, and never records over the snapshot kept here.
         let _held = self.state.lock_snapshot_record();
         {
-            let _installing = self.state.begin_install();
+            self.state.begin_install();
             let mut st = self.shared.write().map_err(|e| eyre::eyre!("{e}"))?;
             let mut switch = Transaction::default();
             db.stage_meta(&mut switch, group, "generation", &next)?;
@@ -965,6 +967,7 @@ impl<M: Machine> StateMachine<M> {
             }
             st.last_applied = meta.last_log_id;
             st.membership = meta.last_membership.clone();
+            self.state.end_install();
         }
         db.drop_generation(group, old)?;
         let _served = self.keep_snapshot(SnapshotRecord {
@@ -1766,7 +1769,8 @@ mod large_rows {
         }
     }
 
-    /// An install says that it holds the state for as long as it does, also when it fails.
+    /// An install says that it holds the state for as long as it does. One that fails half way
+    /// says so until the state was read again.
     #[tokio::test]
     async fn an_install_says_so_until_it_ends() {
         let open = |dir: &std::path::Path, machine| {
@@ -1801,7 +1805,17 @@ mod large_rows {
             let installed = behind.install_snapshot(&built.meta, received).await;
             assert_eq!(installed.is_err(), fails);
             assert_eq!(*said.lock().unwrap(), [true]);
-            assert!(!behind.state.installing.load(Ordering::Acquire));
+            assert_eq!(behind.state.installing.load(Ordering::Acquire), fails);
+        }
+        for fails in [true, false] {
+            broken.store(fails, Ordering::Release);
+            said.lock().unwrap().clear();
+            behind.state.installing.store(fails, Ordering::Release);
+            let mut st = behind.shared.write().unwrap();
+            let read = reload(&behind.db, &behind.state, &mut st, &behind.applied_tx);
+            assert_eq!(read.is_err(), fails);
+            assert_eq!(*said.lock().unwrap(), [true]);
+            assert_eq!(behind.state.installing.load(Ordering::Acquire), fails);
         }
     }
 

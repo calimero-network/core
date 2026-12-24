@@ -703,11 +703,11 @@ pub struct ProgressView {
 /// Tests only.
 #[cfg(feature = "testing")]
 impl Node {
-    /// Notes `run` of `app` as one this node watches and owes the meter for.
-    pub fn track_run(&self, app: &str, run: &str) {
+    /// Notes `run` of `app` as one this node watches, and owes the meter the final of `id_term` for.
+    pub fn track_run(&self, app: &str, run: &str, id_term: u64) {
         let key = (app.to_owned(), run.to_owned());
         let _new = locked(&self.compute.watches).insert(key, Watch::new(1, 1));
-        self.compute.ledger(app, run, |l| l.assigned(1, ""));
+        self.compute.ledger(app, run, |l| l.final_built(id_term));
     }
 
     /// How many runs this node watches, and for how many it owes the meter.

@@ -339,7 +339,8 @@ async fn the_fuel_cap_counts_an_app_whose_copy_here_is_still_empty() {
 }
 
 /// The cap of an app's developer does not wait for a replica of another of their apps that takes a
-/// newer copy over: it counts what the other replicas say that app used.
+/// newer copy over: it counts what the other replicas last said that app used, though they
+/// install one too since.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn the_fuel_cap_waits_for_no_install() {
     let c = Cluster::start(3).await;
@@ -360,11 +361,47 @@ async fn the_fuel_cap_waits_for_no_install() {
     let caller = account(&alice).await;
     let args = json!({ "key": "k", "value": "v" });
     let call = CallRequest::new(a, "set".into(), args, caller);
-    let other = hosted_on(&c, leader, &b).await;
-    let _installing = other.hold_state();
+    let mut replicas = Vec::new();
+    for i in 0..3 {
+        replicas.push(hosted_on(&c, i, &b).await);
+    }
+    let _installing: Vec<_> = replicas.iter().map(|g| g.hold_state()).collect();
+    let n = Arc::clone(&asked);
+    at_once("the usage", async move { n.refresh_usage().await }).await;
     let refused = at_once("the call", async move { asked.call_component(&call).await });
     let e = refused.await.unwrap_err();
     assert_eq!(e.code, "QUOTA_EXCEEDED", "{}", e.message);
+}
+
+/// A call whose cap waits for the apply of another app of the developer does not hold up what the
+/// node learns of its peers' usage meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_cap_that_waits_for_an_apply_holds_up_no_other() {
+    let c = Cluster::start(3).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let a = create(&alice, json!({})).await;
+    let b = create(&alice, json!({})).await;
+    let ops = c.client(0);
+    ops.use_api_key("ops-secret").await;
+    let cap = 1_000_000_000_000;
+    set_fuel_limit(&ops, cap).await;
+    fuel_limit_everywhere(&c, cap).await;
+    let leader = c.app_leader(&a).unwrap();
+    let node = shared_node(&c, leader);
+    let args = json!({ "key": "k", "value": "v" });
+    let call = CallRequest::new(a, "set".into(), args, account(&alice).await);
+    let other = hosted_on(&c, leader, &b).await;
+    let n = Arc::clone(&node);
+    let called = {
+        let _applying = other.hold_apply();
+        let called = tokio::spawn(async move { n.call_component(&call).await });
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(!called.is_finished(), "the cap did not read the other app");
+        at_once("the usage", async move { node.refresh_usage().await }).await;
+        called
+    };
+    let ran = called.await.unwrap().unwrap();
+    assert_eq!(ran.status, calimero_node::app::Status::Ok);
 }
 
 /// Stops node `i` and leaves its port accepting connections that never answer: a
