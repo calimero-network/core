@@ -5,11 +5,7 @@
     reason = "the handlers moved here from `api.rs` read its items"
 )]
 use super::*;
-
-/// How long a replica move retries the second hand-over of files, and how long it pauses.
-const HAND_OVER_AGAIN_WITHIN: Duration = Duration::from_secs(10);
-
-const HAND_OVER_AGAIN_PAUSE: Duration = Duration::from_millis(500);
+use crate::node::{HAND_OVER_AGAIN_PAUSE, HAND_OVER_AGAIN_WITHIN};
 
 /// Prometheus metrics, behind the operator token: counts,
 /// this node's groups and its streams. Never names, state or credentials.
@@ -769,7 +765,13 @@ async fn move_replicas(
         .cloned()
         .collect();
     let handed = node
-        .hand_over_bytes(&app, &g, &joining, &std::collections::HashSet::new())
+        .hand_over_bytes(
+            &app,
+            &g,
+            &joining,
+            &std::collections::HashSet::new(),
+            HAND_OVER_AGAIN_WITHIN,
+        )
         .await?;
     // Bounded: a joining node that is down, or still catching up past `JOIN_WAIT`,
     // answers `503` and leaves it a learner, so a retry finds it further along; the voter
@@ -791,7 +793,7 @@ async fn move_replicas(
     // Files made while the move ran may have reached a majority that left the joining nodes
     // out: hand those over before the old nodes go, but never abandon the move for it.
     let again = crate::node::retry_within(HAND_OVER_AGAIN_WITHIN, HAND_OVER_AGAIN_PAUSE, || {
-        node.hand_over_bytes(&app, &g, &joining, &handed)
+        node.hand_over_bytes(&app, &g, &joining, &handed, Duration::ZERO)
     })
     .await;
     if let Err(e) = again {
