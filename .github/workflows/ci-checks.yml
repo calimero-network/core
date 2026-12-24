@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: ["master"]
+    branches: ["master", "test/rc48-candidate-ci"]
   merge_group:
   # Every PR, with no `paths:` filter: the `Rust` check is required, and `scope`
   # below skips what a change cannot reach (all of it, for docs). A filter would
@@ -413,7 +413,7 @@ jobs:
   rust-doc:
     name: Rust docs
     needs: [scope, rust-quick]
-    if: needs.scope.outputs.rust != 'false' && github.event_name != 'push'
+    if: needs.scope.outputs.rust != 'false'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -754,7 +754,7 @@ jobs:
   rust-compute-tools:
     name: Compute end to end (meroctl)
     needs: [scope, rust-quick]
-    if: needs.scope.outputs.rust != 'false' && github.event_name != 'push'
+    if: needs.scope.outputs.rust != 'false'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -809,7 +809,7 @@ jobs:
   rust-features:
     name: Rust feature-gated tests
     needs: [scope, rust-quick]
-    if: needs.scope.outputs.rust != 'false' && github.event_name != 'push'
+    if: needs.scope.outputs.rust != 'false'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -839,7 +839,7 @@ jobs:
   storage-cost:
     name: Storage cost
     needs: [scope, rust-quick]
-    if: needs.scope.outputs.rust != 'false' && github.event_name != 'push'
+    if: needs.scope.outputs.rust != 'false'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -865,7 +865,7 @@ jobs:
   compat:
     name: Compatibility
     needs: scope
-    if: needs.scope.outputs.rust != 'false' && github.event_name != 'push'
+    if: needs.scope.outputs.rust != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -894,7 +894,7 @@ jobs:
   app-lockfiles:
     name: App lockfiles
     needs: scope
-    if: needs.scope.outputs.rust != 'false' && github.event_name != 'push'
+    if: needs.scope.outputs.rust != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -919,7 +919,7 @@ jobs:
   rust-supply-chain:
     name: Rust supply chain
     needs: scope
-    if: needs.scope.outputs.rust != 'false' && github.event_name != 'push'
+    if: needs.scope.outputs.rust != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
