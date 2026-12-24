@@ -1987,12 +1987,9 @@ async fn refuse_off_unit_range(
         return Ok(());
     };
     let owner = node.sys(|s| {
-        s.apps.records.values().find_map(|root| {
-            root.links
-                .iter()
-                .find(|(_, m)| **m == app.app_id)
-                .map(|(name, _)| (root.clone(), name.clone()))
-        })
+        let root = s.apps.records.get(s.unit_parent(&app.app_id)?)?;
+        let (name, _) = root.links.iter().find(|(_, m)| **m == app.app_id)?;
+        Some((root.clone(), name.clone()))
     });
     let Some((root, name)) = owner else {
         return Ok(());
