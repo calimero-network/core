@@ -4,8 +4,8 @@
 // A test below names `super::apps::RELEASE_NOT_USABLE`, as it did in `system/tests.rs`; from here
 // `super::apps` is this module, which imports it.
 use super::super::apps::{
-    JOIN_NAME_TAKEN, JOIN_OTHER_OWNER, JOIN_TOO_DEEP, MOVE_NAMES_NO_STEP, NOT_A_REFERENCE_NAME,
-    RELEASE_NOT_USABLE,
+    JOIN_NAME_TAKEN, JOIN_OTHER_OWNER, JOIN_TOO_DEEP, MOVE_NAMES_NO_STEP, MOVE_STEPS_TOO_EARLY,
+    NOT_A_REFERENCE_NAME, RELEASE_NOT_USABLE,
 };
 use super::*;
 use crate::limits::MAX_UNIT_DEPTH;
@@ -1887,6 +1887,40 @@ fn a_move_without_its_step_is_refused_once_the_cluster_has_them() {
         proof,
     };
     assert_eq!(m.run(end).unwrap_err(), MOVE_NAMES_NO_STEP);
+}
+
+/// A group whose copy of the cluster version is behind takes no step, and a record under a move
+/// refuses a write without one whatever that copy says.
+#[test]
+fn a_group_behind_the_cluster_version_mixes_no_moves_with_and_without_steps() {
+    let mut m = cluster_with_move_steps();
+    let version = m.state.cluster_version.clone();
+    let to = |n: u64| signed("app", "__set_replicas", &json!({ "replicas": [n] }));
+    let (old, new) = (to(2), to(4));
+    let begin = || step(&[1, 2, 3, 4], None, MoveStep::Begin, &new);
+
+    *m.state.cluster_version = Some("1.0.0".to_owned());
+    assert_eq!(m.run(begin()).unwrap_err(), MOVE_STEPS_TOO_EARLY);
+
+    *m.state.cluster_version = version;
+    let _ok = m.run(begin()).unwrap();
+    let under_way = m.state.apps.records["app"].clone();
+    *m.state.cluster_version = Some("1.0.0".to_owned());
+    for replicas in [vec![2], vec![1, 2, 3, 4]] {
+        let end = SystemCmd::SetReplicas {
+            app_id: "app".into(),
+            replicas,
+            count: None,
+            step: None,
+            proof: old.clone(),
+        };
+        assert_eq!(m.run(end).unwrap_err(), MOVE_NAMES_NO_STEP);
+    }
+    let kept = &m.state.apps.records["app"];
+    assert_eq!(
+        (&kept.replicas, &kept.moving),
+        (&under_way.replicas, &under_way.moving)
+    );
 }
 
 /// A new app takes the replica count the operator set for its payer, whatever its entry says,

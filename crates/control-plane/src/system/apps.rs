@@ -100,6 +100,11 @@ pub(super) const MOVE_NAMES_NO_STEP: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "a replica move names its step from this cluster version on: send the move again",
 );
+/// A replica move's step where the log does not hold the cluster version that brings them.
+pub(super) const MOVE_STEPS_TOO_EARLY: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "the cluster version does not bring a replica move's steps yet: send the move again",
+);
 /// The end of a replica move another move or a restore took the place of.
 pub const MOVE_REPLACED: Rejection = Rejection::new(
     RejectionKind::Rejected,
@@ -671,10 +676,15 @@ fn authorize_replicas(
     proof: &Value,
 ) -> Result<Option<String>, Rejection> {
     let state = proofs.s;
-    if step.is_none() && state.cluster_brings(cluster_version::Feature::AppReplicaCount) {
-        return Err(MOVE_NAMES_NO_STEP);
+    let steps = state.cluster_brings(cluster_version::Feature::AppReplicaCount);
+    // So no write without a step applies after one with a step, in any log.
+    if step.is_some() && !steps {
+        return Err(MOVE_STEPS_TOO_EARLY);
     }
     let app = state.apps.records.get(app_id).ok_or(NO_SUCH_APP)?;
+    if step.is_none() && (steps || app.moving.is_some()) {
+        return Err(MOVE_NAMES_NO_STEP);
+    }
     let (statement, id) = proofs.operator(proof)?;
     // The move under way goes on with the signature it spent; nothing else does.
     let under_way = step.is_some() && app.moving.as_ref() == Some(&id);
