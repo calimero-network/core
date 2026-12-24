@@ -1159,7 +1159,7 @@ pub const LEADER_ANSWER_WAIT: Duration = Duration::from_secs(5);
 /// leader answered one.
 pub const SYS_FRESH_RETRY: Duration = Duration::from_millis(100);
 
-/// How often a node asks each other node of [`app_group_voters`] for its clock source.
+/// How often a node asks each other node of `app_group_voters` for its clock source.
 pub const CLOCK_ASK_EVERY: Duration = Duration::from_secs(60);
 
 /// How long a system write may take, election and forwarding included, before
