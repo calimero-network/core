@@ -1300,7 +1300,7 @@ impl Node {
             groups
                 .iter()
                 // A joining node's copy runs its bundle before it serves.
-                .filter(|g| g.applied() > 0)
+                .filter(|g| g.applied() > 0 && !g.installing())
                 .filter_map(|g| g.read_local(|m, _| m.state.bundle.clone())),
         );
         live
@@ -1908,7 +1908,7 @@ impl Node {
             .read()
             .map(|a| {
                 a.iter()
-                    .filter(|(_, g)| g.status().is_leader)
+                    .filter(|(_, g)| g.status().is_leader && !g.installing())
                     .filter(|(_, g)| {
                         g.read_local(|m, _| m.state.executor() == Some(Executor::Component))
                     })
@@ -2944,11 +2944,16 @@ impl Node {
     fn developer_fuel_cached(&self, developer: &str) -> u64 {
         let today = utc_day(self.clock.now_ms());
         let apps = self.developer_apps(developer);
+        // Read before the lock is taken: a read of a replica may wait for its apply.
+        let here: Vec<Option<u64>> = (apps.iter())
+            .map(|app| self.replica_group(app))
+            .map(|g| Some(g?.read_local(|m, _| m.state.component.head.usage.on(today).fuel)))
+            .collect();
         let known = self.peer_usage.lock().ok();
-        apps.iter()
-            .map(|app| match self.replica_group(app) {
-                Some(g) => g.read_local(|m, _| m.state.component.head.usage.on(today).fuel),
-                None => known.as_ref().map_or(0, |k| k.of(&app.app_id, today).fuel),
+        (apps.iter().zip(here))
+            .map(|(app, here)| {
+                let there = || (known.as_ref()).map_or(0, |k| k.of(&app.app_id, today).fuel);
+                here.unwrap_or_else(there)
             })
             .fold(0, u64::saturating_add)
     }

@@ -927,6 +927,7 @@ impl<M: Machine> StateMachine<M> {
         // to record its file, and never records over the snapshot kept here.
         let _held = self.state.lock_snapshot_record();
         {
+            let _installing = self.state.begin_install();
             let mut st = self.shared.write().map_err(|e| eyre::eyre!("{e}"))?;
             let mut switch = Transaction::default();
             db.stage_meta(&mut switch, group, "generation", &next)?;
@@ -1736,6 +1737,72 @@ mod large_rows {
             .map_err(|e| eyre::eyre!("{e}"))?;
         let held = joining.shared.read().unwrap().machine.0.clone();
         Ok((format, held))
+    }
+
+    /// A machine that notes, each time it reads its state back, whether an install was said to
+    /// hold it, and fails to on demand.
+    #[derive(Default)]
+    struct Watching {
+        state: Option<GroupState>,
+        said: Arc<std::sync::Mutex<Vec<bool>>>,
+        broken: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl Machine for Watching {
+        fn attach(&mut self, state: GroupState) {
+            self.state = Some(state);
+        }
+
+        fn apply(&mut self, _index: u64, _command: &[u8], state: &mut StateTx<'_>) -> Vec<u8> {
+            state.put(b"k".to_vec(), b"v".to_vec());
+            Vec::new()
+        }
+
+        fn restore(&mut self, _data: &[u8]) -> eyre::Result<()> {
+            let installing = &self.state.as_ref().unwrap().installing;
+            (self.said.lock().unwrap()).push(installing.load(Ordering::Acquire));
+            eyre::ensure!(!self.broken.load(Ordering::Acquire), "no state");
+            Ok(())
+        }
+    }
+
+    /// An install says that it holds the state for as long as it does, also when it fails.
+    #[tokio::test]
+    async fn an_install_says_so_until_it_ends() {
+        let open = |dir: &std::path::Path, machine| {
+            let db = Db::open(dir, &[5; 32]).unwrap();
+            StateMachine::open(1, db, machine, Arc::new(watch::channel(0).0)).unwrap()
+        };
+        let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let mut leader = open(a.path(), Watching::default());
+        let log_id = LogId::new(
+            CommittedLeaderId {
+                term: 1,
+                node_id: 1,
+            },
+            1,
+        );
+        let payload = EntryPayload::Normal(Bytes(Vec::new()));
+        leader
+            .apply_entries(vec![Entry { log_id, payload }])
+            .await
+            .unwrap();
+        let built = leader.build().unwrap();
+        let machine = Watching::default();
+        let (said, broken) = (Arc::clone(&machine.said), Arc::clone(&machine.broken));
+        let mut behind = open(b.path(), machine);
+        for fails in [false, true] {
+            broken.store(fails, Ordering::Release);
+            said.lock().unwrap().clear();
+            let path = receiving_path(&behind.db, 1);
+            let _bytes = std::fs::copy(&built.snapshot.path, &path).unwrap();
+            let id = built.snapshot.id.clone();
+            let received = SnapshotFile { id, path };
+            let installed = behind.install_snapshot(&built.meta, received).await;
+            assert_eq!(installed.is_err(), fails);
+            assert_eq!(*said.lock().unwrap(), [true]);
+            assert!(!behind.state.installing.load(Ordering::Acquire));
+        }
     }
 
     /// An in-memory machine's state is one row, and its snapshot wrote

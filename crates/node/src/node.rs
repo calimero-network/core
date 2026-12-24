@@ -1186,12 +1186,12 @@ fn from_empty_copy(a: &Applied) -> bool {
     matches!(a.status, Status::AppError) && a.error.as_str() == Some(crate::app::WASMER_GONE)
 }
 
-/// Whether `g`'s copy can answer: it is the leader's, or a voter's that holds the app's state. A
-/// node joining the group has part of it until it is made a voter.
+/// Whether `g`'s copy can answer now: it is the leader's, or a voter's that holds the app's state,
+/// and no install of a snapshot holds it. A node joining the group has part of it until it is made
+/// a voter.
 fn has_copy(g: &Group<AppMachine>) -> bool {
-    // An install holds the state while it reads all of it back, with nothing applied until then.
     let holds = || g.applied() > 0 && g.read_local(|m, _| m.component_bundle().is_some());
-    g.status().is_leader || (g.leads_or_applied_as_voter() && holds())
+    !g.installing() && (g.status().is_leader || (g.leads_or_applied_as_voter() && holds()))
 }
 
 /// `replicas` but `me`: the leader first, then the voters, each in the order listed.
@@ -3407,7 +3407,8 @@ impl Node {
     /// belongs to. So must a replica whose core stopped (a disk error, an entry
     /// it could not apply): its state stays where the disk left it until the
     /// group restarts (`calimero_log::RESTART_FIRST`), while the others go on.
-    /// Its copy may still be empty: only for what asks who the replicas or the leader are.
+    /// Its copy may be empty, or held by an install: only for what asks who the replicas or the
+    /// leader are.
     pub(crate) fn replica_group_even_empty(
         &self,
         app: &AppRecord,
@@ -3419,7 +3420,8 @@ impl Node {
     }
 
     /// [`Self::replica_group_even_empty`], unless this node is still getting its copy of the
-    /// app: then its requests go to another replica ([`Self::next_replica`]).
+    /// app or installs a newer one: then its requests go to another replica
+    /// ([`Self::next_replica`]).
     pub(crate) fn replica_group(&self, app: &AppRecord) -> Option<Arc<Group<AppMachine>>> {
         self.replica_group_even_empty(app).filter(|g| has_copy(g))
     }
@@ -4377,6 +4379,7 @@ impl Node {
             let needs_init = app.executor == Kind::Component
                 && app.restore.is_none()
                 && g.status().is_leader
+                && !g.installing()
                 && g.read_local(|m, _| {
                     !m.state.initialized
                         && (m.state.bundle.is_none()
@@ -6961,6 +6964,10 @@ impl Node {
         g: &Group<AppMachine>,
         req: &ViewRequest,
     ) -> Result<ViewAnswer, ApiError> {
+        // An install may have begun while the view waited for its index.
+        if g.installing() {
+            return Err(ApiError::unavailable("this replica installs a snapshot"));
+        }
         match g.read_local(|m, _| m.state.executor()) {
             Some(Kind::Component) => self.view_local_component(g, req).await,
             Some(Kind::Wasmer) => Err(ApiError::unsupported_engine()),
@@ -7122,14 +7129,15 @@ impl Node {
         serde_json::from_value(v).map_err(|e| ApiError::internal(&e.to_string()))
     }
 
-    /// The app's group, if this node holds a copy of the app; `None` while it is still getting it.
+    /// The app's group, if this node holds a copy of the app; `None` while it is still getting it
+    /// or installs a newer one.
     #[must_use]
     pub fn hosted(&self, app_id: &str) -> Option<Arc<Group<AppMachine>>> {
         self.hosted_even_empty(app_id).filter(|g| has_copy(g))
     }
 
-    /// The app's group on this node, though its copy may still be empty: only for what asks who
-    /// the replicas or the leader are.
+    /// The app's group on this node, though its copy may be empty or held by an install: only for
+    /// what asks who the replicas or the leader are.
     #[must_use]
     pub fn hosted_even_empty(&self, app_id: &str) -> Option<Arc<Group<AppMachine>>> {
         let group = self.sys(|s| s.apps.records.get(app_id).map(|a| a.group))?;

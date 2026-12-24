@@ -454,6 +454,7 @@ async fn refresh(
     judged_at: u64,
 ) {
     let Some(g) = node.hosted(&stream.app) else {
+        stream.remark(&d.sub, d.index, false);
         return;
     };
     let runs = &node.watches.runs;

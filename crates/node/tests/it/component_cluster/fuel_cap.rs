@@ -1,7 +1,9 @@
 //! Fuel caps and quotas: an account's, an organization's and a developer's daily
 //! fuel, and quota settings that wait for every node to run this release.
 
-use super::joining::{Held, Moving};
+use calimero_node::node::CallRequest;
+
+use super::joining::{account, at_once, create, shared_node, Held, Moving};
 use super::*;
 
 /// A developer at its daily fuel quota gets `429 QUOTA_EXCEEDED` on a call to
@@ -334,6 +336,35 @@ async fn the_fuel_cap_counts_an_app_whose_copy_here_is_still_empty() {
     asked.refresh_usage().await;
     let e = set(&alice, &a, "v").await.unwrap_err();
     assert_eq!(e.code(), Some("QUOTA_EXCEEDED"), "{e}");
+}
+
+/// The cap of an app's developer does not wait for a replica of another of their apps that takes a
+/// newer copy over: it counts what the other replicas say that app used.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_fuel_cap_waits_for_no_install() {
+    let c = Cluster::start(3).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let a = create(&alice, json!({})).await;
+    let b = create(&alice, json!({})).await;
+    for i in 0..20 {
+        set(&alice, &b, &format!("v{i}")).await.unwrap();
+    }
+    let b_fuel = figure(&app_usage(&alice, &b).await["today"]["fuel"]);
+    let ops = c.client(0);
+    ops.use_api_key("ops-secret").await;
+    set_fuel_limit(&ops, b_fuel).await;
+    fuel_limit_everywhere(&c, b_fuel).await;
+    let leader = c.app_leader(&a).unwrap();
+    let asked = shared_node(&c, leader);
+    asked.refresh_usage().await;
+    let caller = account(&alice).await;
+    let args = json!({ "key": "k", "value": "v" });
+    let call = CallRequest::new(a, "set".into(), args, caller);
+    let other = hosted_on(&c, leader, &b).await;
+    let _installing = other.hold_state();
+    let refused = at_once("the call", async move { asked.call_component(&call).await });
+    let e = refused.await.unwrap_err();
+    assert_eq!(e.code, "QUOTA_EXCEEDED", "{}", e.message);
 }
 
 /// Stops node `i` and leaves its port accepting connections that never answer: a

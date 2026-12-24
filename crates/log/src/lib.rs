@@ -1515,10 +1515,19 @@ impl<M: Machine> Group<M> {
         f(&st.machine, st.applied_index())
     }
 
+    /// Whether a snapshot this node received is taking the place of its applied state now: a
+    /// read of that state waits until the whole of it was read back from the disk.
+    #[must_use]
+    pub fn installing(&self) -> bool {
+        self.state.installing.load(Ordering::Acquire)
+    }
+
     /// Holds this node's applied state as an install that reads it back does, until dropped.
     #[cfg(feature = "testing")]
-    pub fn hold_state(&self) -> impl Drop + '_ {
-        (self.shared.write()).unwrap_or_else(std::sync::PoisonError::into_inner)
+    pub fn hold_state(&self) -> impl Sized + '_ {
+        let installing = self.state.begin_install();
+        let st = (self.shared.write()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        (st, installing)
     }
 
     /// The digests of this node's applied state ([`digest`]) to compare with

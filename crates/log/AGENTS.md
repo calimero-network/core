@@ -195,7 +195,9 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   installs the file whole on the last (`Raft::install_full_snapshot`); a piece out of
   order is refused and the leader starts again (`a_snapshot_of_several_pieces_reaches_a_new_node_whole`). Every node of a cluster shares K_r, so a follower opens a leader's file.
   Installing writes the next state generation (`group ‖ generation ‖ key`) and
-  switches in one batch: a crash mid-install keeps the old state. openraft runs
+  switches in one batch: a crash mid-install keeps the old state. From the switch until the
+  machine has read its state back, seconds for a large one, `Group::installing` is true and
+  a read waits: a caller that has another replica asks that one. openraft runs
   a build beside installs: a build reads its generation, index and view under
   the `shared` read lock, and records its file under `GroupState`'s
   snapshot-record lock only if the generation is unchanged (an install or
