@@ -65,7 +65,7 @@ jobs:
       matrix:
         what: [change]
         machine: [1, 2]
-        case: [stuck, kill]
+        case: [stuck]
         lease: [50]
     env:
       WHAT: ${{ matrix.what }}

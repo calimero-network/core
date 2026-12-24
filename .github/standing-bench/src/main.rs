@@ -104,21 +104,32 @@ async fn one(c: &Client, k: Kind, app: &str, target: &str, key: &str) -> Result<
     }
 }
 
+/// The groups node `u` holds: root's, the organizations' and the sessions'.
+async fn groups(http: &reqwest::Client, u: &str) -> Vec<Value> {
+    let (mut groups, mut page) = (Vec::new(), String::new());
+    while let Some(t) = get(http, format!("{u}ops/groups?limit=100{page}")).await {
+        let v: Value = serde_json::from_str(&t).unwrap_or_default();
+        groups.extend(v["items"].as_array().unwrap_or_else(|| panic!("no page of groups: {t}")).clone());
+        let Some(next) = v["next"].as_str() else { break };
+        page = format!("&cursor={next}");
+    }
+    groups
+}
+fn voters(g: &Value) -> Vec<usize> {
+    g["voters"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as usize - 1).collect()
+}
+fn majority_up(voters: &[usize], down: &[usize]) -> bool {
+    voters.iter().filter(|v| !down.contains(v)).count() * 2 > voters.len()
+}
+
 /// The leader and voters of organization `org`'s group (root's for none), as a node says that holds it.
 async fn placed(http: &reqwest::Client, urls: &[String], org: &str) -> (usize, Vec<usize>) {
     for _ in 0..200 {
         for u in urls {
-            let at = |g: &Value| Some((g["leader"].as_u64()? as usize - 1,
-                g["voters"].as_array()?.iter().map(|v| v.as_u64().unwrap() as usize - 1).collect::<Vec<_>>()));
-            let (mut groups, mut page) = (Vec::new(), String::new());
-            while let Some(t) = get(http, format!("{u}ops/groups?limit=100{page}")).await {
-                let v: Value = serde_json::from_str(&t).unwrap_or_default();
-                groups.extend(v["items"].as_array().unwrap_or_else(|| panic!("no page of groups: {t}")).clone());
-                let Some(next) = v["next"].as_str() else { break };
-                page = format!("&cursor={next}");
-            }
-            if let Some(p) = groups.iter().find(|g| g["key"] == org && g["family"] != "session").and_then(at) {
-                if p.1.len() >= 3 { return p; }
+            let groups = groups(http, u).await;
+            let Some(g) = groups.iter().find(|g| g["key"] == org && g["family"] != "session") else { continue };
+            if let (Some(leader), v) = (g["leader"].as_u64(), voters(g)) {
+                if v.len() >= 3 { return (leader as usize - 1, v); }
             }
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -203,11 +214,25 @@ async fn start(bin: &str, wasm: &str, dir: &str, port: u16, count: u16, lease: &
 /// One stuck organization beside healthy ones: calls of healthy apps, and the wait before one of
 /// their actions has run, before and while the two nodes are stopped.
 async fn stuck(c: &mut Cluster, secs: f64) -> Value {
-    let stuck = c.org("stuck").await;
-    let (_, voters) = placed(&c.http, &c.urls, &stuck).await;
-    let root = placed(&c.http, &c.urls, "").await.0;
-    let down: Vec<usize> = voters.iter().copied().filter(|v| *v != root && *v != 0).take(2).collect();
-    assert_eq!(down.len(), 2, "a majority of the stuck organization can stop");
+    // Two nodes that stop only this organization: root and the caller's session keep a majority.
+    let (root, root_voters) = placed(&c.http, &c.urls, "").await;
+    let sessions: Vec<(String, Vec<usize>)> = groups(&c.http, &c.urls[root]).await.iter().filter(|g| g["family"] == "session")
+        .map(|g| (g["key"].as_str().unwrap().to_owned(), voters(g))).collect();
+    let mut found = None;
+    for n in 0..20 {
+        let org = c.org(&format!("stuck{n}")).await;
+        let mut v = placed(&c.http, &c.urls, &org).await.1;
+        v.retain(|v| *v != root && *v != 0);
+        let mut pairs = v.iter().flat_map(|a| v.iter().filter(move |b| a < b).map(move |b| vec![*a, *b]));
+        let free = |d: &Vec<usize>| majority_up(&root_voters, d) && sessions.iter().any(|(_, v)| majority_up(v, d));
+        if let Some(down) = pairs.find(free) { found = Some((org, down)); break; }
+    }
+    let (stuck, down) = found.expect("two nodes that stop one organization");
+    for n in 0.. {
+        assert!(n < 64, "no session in a group that keeps a majority");
+        let token = c.alice.sign_in(&mut c.pk).await.unwrap().refresh_token;
+        if sessions.iter().any(|(k, v)| majority_up(v, &down) && token.starts_with(&format!("rt_s{k}."))) { break; }
+    }
     let stuck_app = c.app("stuck", &stuck).await;
     let mut healthy = Vec::new();
     for n in 0..40 {
@@ -244,11 +269,11 @@ async fn stuck(c: &mut Cluster, secs: f64) -> Value {
                 (t, refused)
             }));
         }
-        let (b, mut acts) = (Instant::now(), Vec::new());
+        let (b, mut acts, mut acts_refused) = (Instant::now(), Vec::new(), 0);
         while b.elapsed().as_secs_f64() < secs {
             let a = Instant::now();
-            one(&me, Kind::Action, &healthy[0], "", &format!("{phase}{}", acts.len())).await.unwrap();
-            acts.push(a.elapsed().as_secs_f64() * 1e3);
+            let done = one(&me, Kind::Action, &healthy[0], "", &format!("{phase}{}", acts.len() + acts_refused)).await;
+            if done.is_ok() { acts.push(a.elapsed().as_secs_f64() * 1e3); } else { acts_refused += 1; }
         }
         stop.store(true, Ordering::Relaxed);
         let (mut t, mut refused) = (Vec::new(), 0);
@@ -257,7 +282,7 @@ async fn stuck(c: &mut Cluster, secs: f64) -> Value {
         t.sort_by(f64::total_cmp);
         acts.sort_by(f64::total_cmp);
         rows.push(json!({"name":phase,"p50":pct(&t,0.5),"p99":pct(&t,0.99),"n":t.len(),"refused":refused,
-            "actionP50":pct(&acts,0.5),"actionP99":pct(&acts,0.99),"load":load()}));
+            "actionP50":pct(&acts,0.5),"actionP99":pct(&acts,0.99),"actions":acts.len(),"actionsRefused":acts_refused,"load":load()}));
     }
     for d in &down { c.nodes.signal(*d, "-CONT"); }
     json!(rows)
