@@ -1187,17 +1187,23 @@ async fn internal_app_index(
     Ok(Json(json!({ "group": group, "index": index })))
 }
 
-/// Whether this node's clock source is `tsc`, whose rate its host cannot change: a peer's `auto`
-/// read lease needs it of every node that can vote in an app group (`Node::clocks_trusted`).
+/// Which node this is and whether its clock source is `tsc`, whose rate its host cannot change: a
+/// peer's `auto` read lease needs it of every voter (`Node::clocks_trusted`).
 async fn internal_clock(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     key: Option<Extension<calimero_sealed::PeerKey>>,
 ) -> ApiResult {
-    let _caller = peer(&node, &headers, key).await?;
-    Ok(Json(
-        json!({ "tsc": crate::node::trusted_clock(&node.config.public_url) }),
-    ))
+    let caller = peer(&node, &headers, key).await?;
+    let id = node.config.node_id;
+    #[cfg(feature = "testing")]
+    let id = crate::testing::clock_answered_as(&node.config.public_url).unwrap_or(id);
+    let tsc = crate::node::trusted_clock(&node.config.public_url);
+    #[cfg(feature = "testing")]
+    crate::testing::clock_answer_goes(&node.config.public_url, caller.node).await;
+    #[cfg(not(feature = "testing"))]
+    let _ = caller;
+    Ok(Json(json!({ "node": id, "tsc": tsc })))
 }
 
 /// This node's state digests of the app groups a peer leads

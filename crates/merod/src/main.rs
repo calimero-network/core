@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 
 mod node_config;
 
-use node_config::NodeArgs;
+use node_config::{AppReadLease, NodeArgs};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -705,10 +705,10 @@ async fn start(home: Option<PathBuf>, args: NodeArgs, accept_rollback: bool) -> 
             calimero_node::node::DEFAULT_SYS_READ_LEASE,
             std::time::Duration::from_millis,
         ),
-        app_read_lease: match args.app_read_lease.as_deref() {
-            Some("on") => Some(true),
-            Some("off") => Some(false),
-            _ => None,
+        app_read_lease: match args.app_read_lease {
+            Some(AppReadLease::On) => Some(true),
+            Some(AppReadLease::Off) => Some(false),
+            Some(AppReadLease::Auto) | None => None,
         },
         refresh_rotate_after: calimero_node::api::REFRESH_ROTATE_AFTER,
         sign_ups_per_minute: args

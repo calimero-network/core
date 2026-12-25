@@ -283,6 +283,24 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
         }
     }));
 
+    // The read leases, apart from the pass above: it can take longer than a clock answer counts.
+    let weak = Arc::downgrade(&node);
+    let stop = shutdown.clone();
+    drop(tokio::spawn(async move {
+        loop {
+            let Some(node) = weak.upgrade() else { return };
+            tokio::select! {
+                () = stop.cancelled() => return,
+                () = node.tend_read_leases() => {}
+            }
+            drop(node);
+            tokio::select! {
+                () = stop.cancelled() => return,
+                () = tokio::time::sleep(Duration::from_millis(500)) => {}
+            }
+        }
+    }));
+
     // Every peer's session-signing key, attested ahead of the first token it
     // issued, so a session outlives the node that issued it (failover): at
     // start, as the directory is learned, on each registration or removal.

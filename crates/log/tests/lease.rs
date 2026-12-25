@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use calimero_log::{
-    testing, BoxFuture, Config, Engine, Group, GroupId, Machine, NodeId, Proposal, RpcRequest,
-    RpcResponse, StateTx, Transport, WriteError,
+    lease_clock, testing, BoxFuture, Config, Engine, Group, GroupId, Machine, NodeId, Proposal,
+    ReadLease, RpcRequest, RpcResponse, StateTx, Transport, WriteError,
 };
 
 /// `key=value` sets; the state is in memory.
@@ -57,6 +57,8 @@ struct Net {
     cut_after_transfer: AtomicBool,
     handing_on: Mutex<Option<NodeId>>,
     heard_transfer: Mutex<BTreeSet<NodeId>>,
+    /// How long the answer to an append takes to come back.
+    answers_take: Mutex<Duration>,
     /// No voter hears that a leader hands its lead on.
     lose_transfers: AtomicBool,
 }
@@ -91,7 +93,12 @@ impl Transport for Wire {
             if cuts {
                 *net.handing_on.lock().unwrap() = Some(me);
             }
+            let slow = matches!(request, RpcRequest::Append(_));
             let answer = engine.handle_rpc(group, request).await;
+            if slow {
+                let takes = *net.answers_take.lock().unwrap();
+                tokio::time::sleep(takes).await;
+            }
             if cuts {
                 let mut heard = net.heard_transfer.lock().unwrap();
                 let _new = heard.insert(target);
@@ -115,13 +122,18 @@ struct Cluster {
 }
 
 async fn cluster(lease: bool) -> Cluster {
-    cluster_with(lease, ELECTION_MIN, ELECTION_MAX).await
+    cluster_with(lease, 50, ELECTION_MIN, ELECTION_MAX).await
 }
 
-async fn cluster_with(lease: bool, election_min_ms: u64, election_max_ms: u64) -> Cluster {
+async fn cluster_with(
+    lease: bool,
+    heartbeat_ms: u64,
+    election_min_ms: u64,
+    election_max_ms: u64,
+) -> Cluster {
     let net = Arc::new(Net::default());
     let config = Config {
-        heartbeat_ms: 50,
+        heartbeat_ms,
         election_min_ms,
         election_max_ms,
         snapshot_every: 1_000,
@@ -241,34 +253,44 @@ async fn a_deposed_leader_never_answers_with_a_value_a_new_leader_overwrote() {
     assert_eq!(c.strong(new, "k").await.unwrap().as_deref(), Some("new"));
 }
 
-/// A read lease rests on this: a Raft core that just restarted still refuses to vote for a
-/// candidate while its leader's lease may run. openraft 0.10 reloads the stored vote with the
-/// time it loaded it (`storage::helper`), so a restarted follower that had acknowledged a
-/// leader holds its vote back as a running one does. Kept as a guard on that behaviour: an
-/// openraft that forgot it would let a new leader be elected while the old one still serves
-/// reads from its lease.
+/// A read lease rests on this: a Raft core that just restarted still refuses to vote for another
+/// candidate while its leader's lease may run. openraft renews the leader's hold on the stored
+/// vote when it starts; an openraft that did not would let a new leader be elected while the old
+/// one still serves reads from its lease.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_core_that_just_restarted_does_not_grant_a_vote_while_its_leader_lease_may_run() {
     let c = cluster(true).await;
     let l = c.leader(None).await;
     c.put(l, "k=1").await;
-    let other = (1..=3).find(|i| *i != l).unwrap();
+    let (other, third) = (l % 3 + 1, (l + 1) % 3 + 1);
+    // Nothing but the restart renews its leader's hold.
+    assert!(c.net.cut.lock().unwrap().insert(other));
+    let engine = &c.engines[&other];
+    let asked = |log| async move {
+        let vote = openraft::Vote::new(1_000, third);
+        let vote = RpcRequest::Vote(openraft::raft::VoteRequest::new(vote, log));
+        match engine.handle_rpc(1, vote).await {
+            RpcResponse::Vote(v) => v.vote_granted,
+            other => panic!("{other:?}"),
+        }
+    };
+    let log = loop {
+        let m = c.groups[&l].metrics();
+        if m.last_applied.map(|l| l.index) == m.last_log_index {
+            break m.last_applied;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    };
     let restarted = c.groups[&other].restart_for_test().await;
     assert!(restarted, "the core restarted");
-    let vote = RpcRequest::Vote(openraft::raft::VoteRequest::new(
-        openraft::Vote::new(1_000, l),
-        None,
-    ));
-    match c.engines[&other].handle_rpc(1, vote).await {
-        RpcResponse::Vote(v) => assert!(!v.vote_granted, "a restarted core granted a vote"),
-        RpcResponse::Error(_) => {}
-        other => panic!("{other:?}"),
-    }
+    assert!(!asked(log).await, "a restarted core granted a vote");
+    tokio::time::sleep(Duration::from_millis(ELECTION_MAX + 100)).await;
+    assert!(asked(log).await, "the same vote, after the hold");
 }
 
 /// Three nodes whose leases outlast the test, `k=old` written, and the leader.
 async fn long_leases() -> (Cluster, NodeId) {
-    let c = cluster_with(true, 5_000, 6_000).await;
+    let c = cluster_with(true, 50, 5_000, 6_000).await;
     let old = c.leader(None).await;
     c.put(old, "k=old").await;
     (c, old)
@@ -326,7 +348,7 @@ async fn a_round_begun_before_a_hand_over_gives_no_lease() {
 /// A hand-over that no voter hears of ends the lease all the same, and the group goes on after it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_hand_over_that_fails_leaves_no_lease_and_a_group_that_elects() {
-    let c = cluster_with(true, 2_000, 3_000).await;
+    let c = cluster_with(true, 50, 2_000, 3_000).await;
     let old = c.leader(None).await;
     c.put(old, "k=old").await;
     assert_eq!(c.strong(old, "k").await.unwrap().as_deref(), Some("old"));
@@ -360,4 +382,115 @@ async fn a_leader_voted_out_takes_no_lease() {
     assert_eq!(read.unwrap().as_deref(), Some("old"), "it leads still");
     c.net.cut_after_transfer.store(true, Ordering::Relaxed);
     answers_no_more(&c, old).await;
+}
+
+/// A lease among `ids`, each named for `lasts` from now.
+fn among(ids: impl IntoIterator<Item = NodeId>, lasts: Duration) -> ReadLease {
+    let until = lease_clock().unwrap() + lasts;
+    ReadLease::Among(Arc::new(ids.into_iter().map(|id| (id, until)).collect()))
+}
+
+const LONG: Duration = Duration::from_secs(60);
+
+/// How many majority rounds `n` strong reads of `at` cost, one after another.
+async fn rounds_of(c: &Cluster, at: NodeId, n: u64) -> u64 {
+    let before = c.groups[&at].confirmations();
+    for _ in 0..n {
+        assert_eq!(c.strong(at, "k").await.unwrap().as_deref(), Some("old"));
+    }
+    c.groups[&at].confirmations() - before
+}
+
+/// A lease among named nodes holds while every voter is one of them. With one that is not, each
+/// strong read costs its round, as without leases, and a lease already taken ends at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_voter_that_is_not_named_keeps_its_group_from_a_lease() {
+    let (c, old) = long_leases().await;
+    let other = old % 3 + 1;
+    c.groups[&old].set_read_lease(among([1, 2, 3], LONG));
+    assert!(c.groups[&old].read_lease());
+    let _first = rounds_of(&c, old, 1).await;
+    assert_eq!(rounds_of(&c, old, 10).await, 0, "from the lease");
+
+    c.groups[&old].set_read_lease(among([old, other], LONG));
+    assert!(!c.groups[&old].read_lease());
+    assert_eq!(rounds_of(&c, old, 10).await, 10, "a voter is not named");
+}
+
+/// A voter counts as named until its time and no longer, though nothing sets the lease again: a
+/// lease already taken ends then, and each strong read costs its round.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_voter_named_until_a_time_keeps_its_group_from_a_lease_after_it() {
+    let (c, old) = long_leases().await;
+    let lasts = Duration::from_secs(1);
+    let from = tokio::time::Instant::now();
+    c.groups[&old].set_read_lease(among([1, 2, 3], lasts));
+    let _first = rounds_of(&c, old, 1).await;
+    let rounds = rounds_of(&c, old, 10).await;
+    assert!(from.elapsed() < lasts, "the reads took too long");
+    assert_eq!(rounds, 0, "from the lease");
+    tokio::time::sleep_until(from + lasts + Duration::from_millis(50)).await;
+    assert!(!c.groups[&old].read_lease());
+    assert_eq!(
+        rounds_of(&c, old, 10).await,
+        10,
+        "a voter's time has passed"
+    );
+}
+
+/// A node that becomes a voter and is not named ends its group's lease with that change.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_voter_that_is_not_named_ends_the_lease() {
+    let (c, old) = long_leases().await;
+    let new = old % 3 + 1;
+    let two: BTreeSet<NodeId> = (1..=3).filter(|id| *id != new).collect();
+    let change = |voters| c.groups[&old].change_voters(voters, testing::soon());
+    change(two.clone()).await.unwrap();
+    c.groups[&old].set_read_lease(among(two, LONG));
+    let _first = rounds_of(&c, old, 1).await;
+    assert_eq!(rounds_of(&c, old, 10).await, 0, "from the lease");
+    c.groups[&old]
+        .add_learner(new, format!("node-{new}"), testing::soon())
+        .await
+        .unwrap();
+    change((1..=3).collect()).await.unwrap();
+    assert_eq!(rounds_of(&c, old, 10).await, 10, "a voter is not named");
+}
+
+/// A lease counts from the start of its round, not from the answers that end it: a leader whose
+/// round was answered late, and that is then cut off, refuses once a lease has passed since.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lease_counts_from_the_start_of_its_round() {
+    // An append is given up after a heartbeat, so the heartbeat is longer than the answers take.
+    let c = cluster_with(true, 1_500, 2_000, 3_000).await;
+    let old = c.leader(None).await;
+    c.put(old, "k=old").await;
+    // Any lease taken so far ends.
+    c.groups[&old].set_read_lease(false);
+    c.groups[&old].set_read_lease(true);
+    let (takes, lease) = (Duration::from_millis(1_200), Duration::from_millis(2_000));
+    *c.net.answers_take.lock().unwrap() = takes;
+    let began = tokio::time::Instant::now();
+    assert_eq!(rounds_of(&c, old, 1).await, 1);
+    assert!(began.elapsed() >= takes);
+    let _new = c.net.cut.lock().unwrap().insert(old);
+    assert_eq!(rounds_of(&c, old, 1).await, 0, "from the lease");
+    tokio::time::sleep_until(began + lease).await;
+    let read = c.strong(old, "k").await;
+    assert!(read.is_err(), "a lease after its round began: {read:?}");
+}
+
+/// A change of the voters ends the lease taken before it, though every voter is named before and
+/// after: the first read after it costs a round.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_change_of_voters_ends_the_lease() {
+    let (c, old) = long_leases().await;
+    c.groups[&old].set_read_lease(among([1, 2, 3], LONG));
+    let _first = rounds_of(&c, old, 1).await;
+    assert_eq!(rounds_of(&c, old, 10).await, 0, "from the lease");
+    let two = [old, old % 3 + 1].into();
+    let soon = testing::soon();
+    c.groups[&old].change_voters(two, soon).await.unwrap();
+    assert_eq!(rounds_of(&c, old, 1).await, 1, "the first after the change");
+    assert_eq!(rounds_of(&c, old, 10).await, 0, "from the next lease");
 }

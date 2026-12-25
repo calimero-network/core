@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::Duration;
 
 use calimero_log::{
-    BoxFuture, Engine, Group, GroupId, NodeId, Proposal, RpcRequest, RpcResponse, SnapshotLease,
-    Transport, WriteError,
+    lease_clock, BoxFuture, Engine, Group, GroupId, LeaseTime, Machine, NodeId, Proposal,
+    ReadLease, RpcRequest, RpcResponse, SnapshotLease, Transport, WriteError,
 };
 use futures_util::stream::{FuturesUnordered, StreamExt as _};
 use serde::{Deserialize, Serialize};
@@ -276,7 +276,8 @@ pub struct Config {
     pub sys_read_lease: Duration,
     /// Whether an app's leader serves strong reads from a read lease, without a majority round
     /// per read (`calimero_log::Group::set_read_lease`): `Some(on)` as set, `None` (auto)
-    /// only while the clock source of every node that can vote in an app group is `tsc`.
+    /// only while the clock source of every node that can vote in an app group is `tsc`. On auto
+    /// alone, a tenant or session group whose voters all run on `tsc` takes it too.
     /// <https://calimero-network.github.io/core/protocol/reads/#strong-views-use-a-lease>
     pub app_read_lease: Option<bool>,
     /// How long a refresh token serves the refreshes that present it before
@@ -960,8 +961,8 @@ pub struct Node {
     sys_reads: ReadRounds,
     /// The operator's choice of the app groups' read lease; `None` is `auto`.
     app_read_lease: Option<bool>,
-    /// Each asked node's answer to `internal/clock` (is it `tsc`; `None`: no answer), and when.
-    clock_sources: Mutex<HashMap<NodeId, (Option<bool>, tokio::time::Instant)>>,
+    /// Each asked node's last answer to `internal/clock`.
+    clock_sources: Mutex<HashMap<NodeId, ClockAnswer>>,
     /// The last pass's [`Node::untrusted_clocks`]; `None` before it, or if the operator decides.
     lease_blockers: Mutex<Option<BTreeMap<NodeId, &'static str>>>,
     /// Each app group's read-index rounds: strong views that arrive together share one
@@ -1018,8 +1019,9 @@ struct ReadRounds {
     /// Rounds begun so far.
     begun: std::sync::atomic::AtomicU64,
     /// The last round that finished, the index it named, and when it began: the lease
-    /// (`Config::sys_read_lease`) counts from there, as its index can be that old.
-    finished: Mutex<(u64, Option<u64>, Option<tokio::time::Instant>)>,
+    /// (`Config::sys_read_lease`) counts from there, as its index can be that old. `None`: the
+    /// clock could not be read, and the round gives no lease.
+    finished: Mutex<(u64, Option<u64>, Option<LeaseTime>)>,
     /// Held for the length of a round.
     turn: tokio::sync::Mutex<()>,
 }
@@ -1040,17 +1042,18 @@ impl ReadRounds {
             .finished
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let leased = index.is_some() && !lease.is_zero() && at.is_some_and(|t| t.elapsed() < lease);
+        let runs = |at| lease_clock().is_some_and(|now| now < at + lease);
+        let leased = index.is_some() && !lease.is_zero() && at.is_some_and(runs);
         if round > arrived || leased {
             return index;
         }
         let round = self.begun.fetch_add(1, Ordering::SeqCst) + 1;
-        let began = tokio::time::Instant::now();
+        let began = lease_clock();
         let index = read.await;
         *self
             .finished
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = (round, index, Some(began));
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = (round, index, began);
         index
     }
 }
@@ -1245,8 +1248,11 @@ pub const LEADER_ANSWER_WAIT: Duration = Duration::from_secs(5);
 /// leader answered one.
 pub const SYS_FRESH_RETRY: Duration = Duration::from_millis(100);
 
-/// How often a node asks each other node of `app_group_voters` for its clock source.
+/// How often a node asks each other node that can vote for its clock source.
 pub const CLOCK_ASK_EVERY: Duration = Duration::from_secs(60);
+
+/// How long an answer about a clock source counts, from when it was asked for.
+pub const CLOCK_ANSWER_LASTS: Duration = Duration::from_secs(90);
 
 /// How often a node asks two others whether it is still in the cluster.
 pub const REMOVED_ASK_EVERY: Duration = Duration::from_secs(10);
@@ -2769,6 +2775,13 @@ impl Node {
             v.sort_unstable();
             v
         })
+    }
+
+    /// Test hook: this node's replica of organization `org`'s tenant group.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn tenant_replica(&self, org: &str) -> Option<Arc<Group<SystemMachine>>> {
+        self.hosted_tenant(org)
     }
 
     /// Test hook: the status of organization `org`'s tenant group on this node.
@@ -5065,9 +5078,76 @@ impl Node {
     }
 
     /// Whether this node's app groups serve strong reads from a lease now: as the operator set
-    /// it, or on `auto` while [`Node::clocks_trusted`].
-    fn app_read_lease_now(&self) -> bool {
-        self.app_read_lease.unwrap_or_else(|| self.clocks_trusted())
+    /// it, or on `auto` while [`Node::clocks_trusted`] and the group's own voters are too.
+    fn app_read_lease_now(&self) -> ReadLease {
+        match self.app_read_lease {
+            Some(on) => on.into(),
+            None if self.clocks_trusted() => self.lease_among_trusted(),
+            None => ReadLease::Off,
+        }
+    }
+
+    /// Whether the tenant and session groups serve their read index from a lease now: on `auto`
+    /// only, since an operator's `on` accepts the clocks for app data, not for who has access.
+    fn family_read_lease_now(&self) -> ReadLease {
+        match self.app_read_lease {
+            Some(_) => ReadLease::Off,
+            None => self.lease_among_trusted(),
+        }
+    }
+
+    /// A lease for each group whose voters all run on `tsc`, by an answer that still counts.
+    fn lease_among_trusted(&self) -> ReadLease {
+        let lasts = self.clock_answer_lasts();
+        let known = self
+            .clock_sources
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let peers = known.iter().filter(|(_, a)| a.tsc == Some(true));
+        let mut trusted: BTreeMap<NodeId, LeaseTime> =
+            peers.map(|(id, a)| (*id, a.asked + lasts)).collect();
+        let now = lease_clock().filter(|_| trusted_clock(&self.config.public_url));
+        if let Some(now) = now {
+            let _new = trusted.insert(self.config.node_id, now + lasts);
+        }
+        ReadLease::Among(Arc::new(trusted))
+    }
+
+    fn clock_answer_lasts(&self) -> Duration {
+        #[cfg(feature = "testing")]
+        if let Some(lasts) = crate::testing::clock_answer_lasts(&self.config.public_url) {
+            return lasts;
+        }
+        CLOCK_ANSWER_LASTS
+    }
+
+    /// The other nodes whose clocks count, each as it is registered and reached now:
+    /// [`app_group_voters`], and every voter of a group led here, which a node removed from the
+    /// fleet can still be.
+    fn clock_peers(&self) -> BTreeMap<NodeId, ClockPeer> {
+        fn voters<M: Machine>(groups: &[Arc<Group<M>>], ids: &mut BTreeSet<NodeId>) {
+            for g in groups.iter().filter(|g| g.status().is_leader) {
+                ids.extend(g.counted_voters());
+            }
+        }
+        let mut ids: BTreeSet<NodeId> =
+            self.sys_machine(|m| app_group_voters(m).map(|n| n.id).collect());
+        voters(&self.family_groups(), &mut ids);
+        voters(&self.app_groups(), &mut ids);
+        let _me = ids.remove(&self.config.node_id);
+        let reached = ids.into_iter().filter_map(|id| {
+            let epoch = self.sys(|s| s.fleet.node_epoch.get(&id).copied());
+            let addr = self.replica_addr(id)?;
+            Some((id, ClockPeer { addr, epoch }))
+        });
+        reached.collect()
+    }
+
+    fn app_groups(&self) -> Vec<Arc<Group<AppMachine>>> {
+        self.apps
+            .read()
+            .map(|a| a.values().cloned().collect())
+            .unwrap_or_default()
     }
 
     /// Whether this node and all of [`app_group_voters`] run on `tsc`, whose rate no host sets:
@@ -5081,6 +5161,7 @@ impl Node {
     fn untrusted_clocks(&self) -> BTreeMap<NodeId, &'static str> {
         let me = self.config.node_id;
         let nodes: Vec<NodeId> = self.sys_machine(|m| app_group_voters(m).map(|n| n.id).collect());
+        let (now, lasts) = (lease_clock(), self.clock_answer_lasts());
         let known = self
             .clock_sources
             .lock()
@@ -5088,7 +5169,12 @@ impl Node {
         let mut untrusted: BTreeMap<NodeId, &'static str> = nodes
             .into_iter()
             .filter(|id| *id != me)
-            .filter_map(|id| match known.get(&id).and_then(|(tsc, _)| *tsc) {
+            .map(|id| {
+                let answer = known.get(&id);
+                let answer = answer.filter(|a| now.is_some_and(|now| now < a.asked + lasts));
+                (id, answer.and_then(|a| a.tsc))
+            })
+            .filter_map(|(id, tsc)| match tsc {
                 Some(true) => None,
                 Some(false) => Some((id, "other_clock_source")),
                 None => Some((id, "no_answer")),
@@ -5100,9 +5186,9 @@ impl Node {
         untrusted
     }
 
-    /// Whether `auto` leases are on now, kept with what blocks them for `/metrics`; logged
-    /// when it differs from the last pass.
-    fn note_lease_blockers(&self) -> bool {
+    /// Keep what blocks the `auto` leases of app groups now for `/metrics`; logged when whether
+    /// they are on differs from the last pass.
+    fn note_lease_blockers(&self) {
         let blockers = self.untrusted_clocks();
         let on = blockers.is_empty();
         let before = self
@@ -5111,7 +5197,7 @@ impl Node {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .replace(blockers.clone());
         if before.as_ref().map(BTreeMap::is_empty) == Some(on) {
-            return on;
+            return;
         }
         if on {
             let nodes: Vec<NodeId> = before.unwrap_or_default().into_keys().collect();
@@ -5119,7 +5205,6 @@ impl Node {
         } else {
             warn!(blocked_by = ?blockers, "app groups' read lease is off: every strong read costs a round to the followers");
         }
-        on
     }
 
     /// The app groups' read lease, for `/metrics`: whether the operator allows it, whether it
@@ -5140,52 +5225,77 @@ impl Node {
         )
     }
 
-    /// Ask each of [`app_group_voters`] whose answer is older than `CLOCK_ASK_EVERY` for its
+    /// Forget the answers of nodes that vote no more, or are registered or reached differently now.
+    fn drop_old_clock_answers(&self) {
+        let peers = self.clock_peers();
+        self.clock_sources
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|id, a| peers.get(id) == Some(&a.of));
+    }
+
+    /// Ask each of [`Node::clock_peers`] whose answer is older than `CLOCK_ASK_EVERY` for its
     /// clock source (`internal/clock`), all at once; one that does not answer is untrusted.
     async fn ask_clock_sources(&self) {
-        let me = self.config.node_id;
         #[cfg(feature = "testing")]
         let every =
             crate::testing::clock_ask_every(&self.config.public_url).unwrap_or(CLOCK_ASK_EVERY);
         #[cfg(not(feature = "testing"))]
         let every = CLOCK_ASK_EVERY;
-        let now = tokio::time::Instant::now();
-        let due: Vec<(NodeId, String)> = {
+        let Some(asked) = lease_clock() else {
+            return;
+        };
+        let mut due = self.clock_peers();
+        due.retain(|id, of| {
             let known = self
                 .clock_sources
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            self.sys_machine(|m| {
-                app_group_voters(m)
-                    .filter(|n| n.id != me)
-                    .filter(|n| {
-                        known
-                            .get(&n.id)
-                            .is_none_or(|(_, at)| now.duration_since(*at) >= every)
-                    })
-                    .map(|n| (n.id, n.addr.clone()))
-                    .collect()
-            })
-        };
-        let answers =
-            futures_util::future::join_all(due.into_iter().map(|(id, addr)| async move {
-                let tsc = tokio::time::timeout(
-                    Duration::from_secs(2),
-                    self.peer_post(&addr, "internal/clock", &json!({})),
-                )
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .and_then(|v| v["tsc"].as_bool());
-                (id, tsc)
-            }))
-            .await;
-        let mut known = self
-            .clock_sources
+            let known = known.get(id).filter(|a| a.of == *of);
+            known.is_none_or(|a| asked >= a.asked + every)
+        });
+        let answers = futures_util::future::join_all(due.into_iter().map(|(id, of)| async move {
+            let tsc = tokio::time::timeout(
+                Duration::from_secs(2),
+                self.peer_post(&of.addr, "internal/clock", &json!({})),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .filter(|v| v["node"].as_u64() == Some(id))
+            .and_then(|v| v["tsc"].as_bool());
+            (id, ClockAnswer { of, tsc, asked })
+        }))
+        .await;
+        self.clock_sources
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (id, tsc) in answers {
-            let _prev = known.insert(id, (tsc, now));
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend(answers);
+        // A node may have been registered again while its answer was on the way.
+        self.drop_old_clock_answers();
+    }
+
+    /// Give every group hosted here the read lease the operator and the voters' clocks allow now.
+    /// Apart from [`Node::reconcile`], whose passes can outlast an answer.
+    pub(crate) async fn tend_read_leases(&self) {
+        if self.app_read_lease.is_none() {
+            self.drop_old_clock_answers();
+            // Before the asks too: a lease ends without waiting for them.
+            self.set_read_leases();
+            self.ask_clock_sources().await;
+            self.note_lease_blockers();
+        }
+        self.set_read_leases();
+    }
+
+    fn set_read_leases(&self) {
+        let lease = self.app_read_lease_now();
+        for g in self.app_groups() {
+            g.set_read_lease(lease.clone());
+        }
+        let lease = self.family_read_lease_now();
+        for g in self.family_groups() {
+            g.set_read_lease(lease.clone());
         }
     }
 
@@ -5196,23 +5306,6 @@ impl Node {
         self.ask_whether_removed();
         // A leader voted out of a group hands it on.
         self.engine.set_transfer_leader(true);
-        // App groups take the read lease (and drop it if the operator, or a node's clock, no
-        // longer allows it).
-        let lease = match self.app_read_lease {
-            Some(on) => on,
-            None => {
-                self.ask_clock_sources().await;
-                self.note_lease_blockers()
-            }
-        };
-        let groups: Vec<Arc<Group<AppMachine>>> = self
-            .apps
-            .read()
-            .map(|a| a.values().cloned().collect())
-            .unwrap_or_default();
-        for g in groups {
-            g.set_read_lease(lease);
-        }
         // The cluster's first leader fixes its governance and registers the
         // configured peers, with genesis. Every later node joins only through
         // the operator's signed `/ops/nodes` (`RegisterNode` carries the
@@ -8898,6 +8991,20 @@ pub struct OutboundLog {
     pub partial: bool,
 }
 
+/// A node asked for its clock source, as it was registered and reached then.
+#[derive(Debug, PartialEq, Eq)]
+struct ClockPeer {
+    addr: String,
+    epoch: Option<u64>, // a node registered again may be another machine
+}
+
+#[derive(Debug)]
+struct ClockAnswer {
+    of: ClockPeer,
+    tsc: Option<bool>, // `None`: it did not answer
+    asked: LeaseTime,
+}
+
 /// The registered nodes that can vote in an app group: the replica nodes, and any an app names.
 fn app_group_voters(m: &SystemMachine) -> impl Iterator<Item = &NodeRecord> {
     (m.state.fleet.nodes.values())
@@ -9078,29 +9185,46 @@ mod stats_wire_tests {
 
 #[cfg(test)]
 mod read_round_tests {
+    use calimero_log::testing::move_lease_clock;
+
     use super::*;
 
-    /// A lease counts from the start of its round: the index a slow answer names is reused for
-    /// no longer than the lease after the leader could have named it.
-    #[tokio::test(start_paused = true)]
+    const LEASE: Duration = Duration::from_secs(60);
+    const SECOND: Duration = Duration::from_secs(1);
+
+    /// The index a caller gets with the lease clock `ahead`: 8 when it costs a round.
+    async fn index_at(rounds: &ReadRounds, ahead: Option<Duration>) -> Option<u64> {
+        move_lease_clock(ahead);
+        rounds.round(LEASE, async { Some(8) }).await
+    }
+
+    /// A lease counts from the start of its round, on the clock that counts suspended time: the
+    /// index a slow answer names is reused for no longer than the lease after the leader could
+    /// have named it.
+    #[tokio::test]
     async fn a_lease_counts_from_the_start_of_its_round() {
         let rounds = ReadRounds::default();
-        let lease = Duration::from_millis(50);
-        let began = tokio::time::Instant::now();
         let slow = async {
-            tokio::time::sleep(Duration::from_millis(40)).await;
+            move_lease_clock(Some(LEASE - 2 * SECOND));
             Some(7)
         };
-        assert_eq!(rounds.round(lease, slow).await, Some(7));
-        let mut last = Duration::ZERO;
-        while rounds.round(lease, async { Some(8) }).await == Some(7) {
-            last = began.elapsed();
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
-        assert!(
-            last <= lease,
-            "index 7 answered {last:?} after its round began"
-        );
+        assert_eq!(rounds.round(LEASE, slow).await, Some(7));
+        let within = index_at(&rounds, Some(LEASE - SECOND)).await;
+        assert_eq!(within, Some(7), "within the lease");
+        assert_eq!(index_at(&rounds, Some(LEASE)).await, Some(8), "past it");
+    }
+
+    /// Without the clock, no index is reused: neither one read before nor one read meanwhile.
+    #[tokio::test]
+    async fn a_lease_clock_that_cannot_be_read_costs_each_caller_a_round() {
+        let rounds = ReadRounds::default();
+        assert_eq!(rounds.round(LEASE, async { Some(7) }).await, Some(7));
+        assert_eq!(index_at(&rounds, None).await, Some(8));
+        let next = rounds.round(LEASE, async { Some(9) }).await;
+        assert_eq!(next, Some(9), "the clock is still unreadable");
+        move_lease_clock(Some(Duration::ZERO));
+        let next = rounds.round(LEASE, async { Some(10) }).await;
+        assert_eq!(next, Some(10), "the last round has no start");
     }
 
     /// Peers on either side of an upgrade read each other's requests: a field neither carries

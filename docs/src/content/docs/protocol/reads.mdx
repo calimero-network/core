@@ -443,7 +443,8 @@ A leader that confirmed its leadership with a majority at time T serves strong r
 further round until T + lease: it reads at its own commit index (taken from its Raft core then, so
 every write committed before the read arrived is in it) once it applied that far.
 The lease is the shortest election timeout less a margin (a tenth of it, at least 50 ms), measured
-from before the round began on the leader's monotonic clock.
+from before the round began.
+On Linux it is timed on a clock that counts suspended time (`CLOCK_BOOTTIME`).
 It holds because openraft's followers refuse to vote while they heard from their leader within the
 longest election timeout (its leader lease), so no other leader can be elected before T + lease,
 and a leader cut off stops serving from its lease before a new one can commit anything.
@@ -470,9 +471,19 @@ Two things it rests on, and how each is kept:
   each node's clock set by `testing::report_clock_source`). `calimero_read_lease_blocked` and a log
   line name the nodes that keep it off ([What to watch](/operate/observability/#what-to-watch)).
 
-`Node::app_read_lease_now` decides it, applied as each app group starts and on every reconcile.
-Only app groups use it: the system family keeps a round per read (the access check's own
-`--sys-read-lease-ms` is a separate, unbounded trade-off).
+`Node::app_read_lease_now` decides it, applied as each app group starts and by `Node::tend_read_leases`, a loop of its own.
+On `auto`, each group's own voters count too, those of a node already removed from the fleet included: the leader compares them with the nodes that report `tsc` each time it takes or uses a lease (`ReadLease::Among`), so a new voter whose clock is not known ends the lease at once.
+
+An organization's group and the session groups take the lease on `auto` alone (`Node::family_read_lease_now`): `on` accepts the clocks for app data, not for who has access.
+The clocks of a group's own voters decide for that group, whatever the rest of the fleet reports.
+A request is then judged on the leader's newest committed index without a round to the voters, so a removal committed before the request arrived counts as it does with a round.
+The system group keeps a round per read (the access check's own `--sys-read-lease-ms` is a separate, unbounded trade-off).
+
+A lease is taken and used only while every voter's recent report says `tsc`; without one, each read takes a round.
+A report names the node that gave it, and counts only for that node as it is registered and reached now.
+It counts for at most 90 s from when it was asked for, also when the node restarts on another clock source without being registered again.
+Leases need this to hold throughout: no voter's clock runs twice as fast as the leader's.
+
 A follower's strong view still asks the leader for a read index, which a leader with a lease
 answers at once.
 Regressions (`crates/log/tests/lease.rs`): `a_cut_off_leader_serves_strong_reads_only_while_its_lease_holds`
@@ -494,7 +505,7 @@ A node may run every newly-arrived request's own read-index round (requests wait
 moment share one, `ReadRounds`), so a removal, revocation or demotion is enforced the moment its
 write commits: `--sys-read-lease-ms 0`. By default `merod` gives it a **read-index lease** instead
 (`Config::sys_read_lease`, `--sys-read-lease-ms`, 50 ms, `node::DEFAULT_SYS_READ_LEASE`): within
-the lease, counted from the start of a round, a check serves access from the last confirmed index rather than running a round of its
+the lease, counted from the start of a round (on Linux, on a clock that counts suspended time), a check serves access from the last confirmed index rather than running a round of its
 own (`Node::sys_round`). The lease is the **maximum a revocation may lag on a replica that has not
 yet applied it** — a write committed during the lease is enforced once the lease lapses and a fresh
 round runs, or sooner once the write has replicated and applied to that node (a check reads the

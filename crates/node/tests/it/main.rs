@@ -65,6 +65,7 @@ mod leader_hints;
 mod lineage;
 mod move_app;
 mod org_app_teams;
+mod org_leases;
 mod org_member_security;
 mod org_recovery;
 mod org_rename;

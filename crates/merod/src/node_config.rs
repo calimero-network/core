@@ -9,7 +9,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use calimero_node::system::{Authority, Deployers, Deployments, SignUp};
-use clap::Args;
+use clap::{Args, ValueEnum};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -78,6 +78,14 @@ fn at_least_one<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AppReadLease {
+    Auto,
+    On,
+    Off,
+}
+
 #[derive(Clone, Debug, Default, Args, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct NodeArgs {
@@ -141,11 +149,12 @@ pub struct NodeArgs {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sys_read_lease_ms: Option<u64>,
     /// Whether an app's leader serves strong reads from a read lease instead of a majority
-    /// round per read: `on`, `off`, or `auto` (on only where the clock source is `tsc`)
+    /// round per read: `on`, `off`, or `auto` (on only where the clock source is `tsc`; then the
+    /// organizations' and session groups take it too)
     /// [default: auto].
-    #[arg(long, env = "MEROD_APP_READ_LEASE", value_parser = ["auto", "on", "off"])]
+    #[arg(long, env = "MEROD_APP_READ_LEASE")]
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub app_read_lease: Option<String>,
+    pub app_read_lease: Option<AppReadLease>,
     /// How many applied entries a group's log grows between snapshots
     /// [default: 1000]: the fixed cadence, or with a size-aware one
     /// (`--snapshot-scale-bytes`) the cadence of a state within one scale unit.
@@ -721,6 +730,30 @@ mod tests {
             assert!(stored(1).is_ok(), "{name}");
             let e = stored(0).expect_err(name).to_string();
             assert!(e.contains(name) && e.contains("at least 1"), "{e}");
+        }
+    }
+
+    #[test]
+    fn a_read_lease_is_auto_on_or_off_from_the_flag_and_from_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = path(dir.path());
+        let given = |v: &str| Flags::try_parse_from(["merod", &format!("--app-read-lease={v}")]);
+        let stored = |v: &str| {
+            std::fs::write(&file, format!("app-read-lease = \"{v}\"\n")).unwrap();
+            read(&file)
+        };
+        for (v, want) in [
+            ("auto", AppReadLease::Auto),
+            ("on", AppReadLease::On),
+            ("off", AppReadLease::Off),
+        ] {
+            assert!(given(v).is_ok(), "{v}");
+            assert_eq!(stored(v).unwrap().app_read_lease, Some(want));
+        }
+        for v in ["of", "Off", "false", ""] {
+            assert!(given(v).is_err(), "--app-read-lease={v} is refused");
+            let e = stored(v).expect_err(v).to_string();
+            assert!(e.contains("app-read-lease"), "{e}");
         }
     }
 
