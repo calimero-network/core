@@ -87,6 +87,7 @@ async fn ops_status(
 ) -> ApiResult<Json<OpsStatus>> {
     let (limit, after) = (q.limit()?, q.after()?);
     operator(&node, &headers)?;
+    let checked = node.backups_checked();
     let groups: Vec<HostedGroup> = node
         .sys(|s| {
             s.apps
@@ -99,6 +100,7 @@ async fn ops_status(
         .filter_map(|(app, _g)| {
             node.hosted(&app).map(|g| HostedGroup {
                 status: g.status(),
+                backup: checked.as_ref().and_then(|c| c.group(&app)),
                 app,
             })
         })
@@ -134,6 +136,11 @@ async fn ops_status(
                     hosts: o.host_count() as u64,
                 }),
         ),
+        backups: node
+            .config
+            .backup_dir
+            .is_some()
+            .then(|| checked.map_or_else(BackupsStatus::default, |c| BackupsStatus::of(&c))),
     }))
 }
 
@@ -287,6 +294,7 @@ async fn ops_groups(
         ),
     };
     let me = node.config.node_id;
+    let checked = node.backups_checked();
     let (page, next) = node.control_groups(after, limit);
     let groups = page
         .into_iter()
@@ -300,7 +308,12 @@ async fn ops_groups(
             } else {
                 "none"
             };
+            let subject = match family {
+                "root" => crate::backup::SYSTEM.to_owned(),
+                family => format!("{family}-{key}"),
+            };
             ControlGroup {
+                backup: checked.as_ref().and_then(|c| c.group(&subject)),
                 state_bytes: crate::metrics::family_state_bytes_of(family, &key),
                 family: family.to_owned(),
                 key,
@@ -866,14 +879,9 @@ async fn move_replicas(
             .filter_map(|r| s.fleet.nodes.get(r).map(|n| (*r, n.addr.clone())))
             .collect()
     });
-    // The new replicas get the bundle and blobs before they can vote. A move cut short
-    // (its voter change answered `503` past its bound, and may have committed since) leaves
-    // root's set at the union and the group's voters elsewhere, so a retry cannot tell from
-    // `current` which nodes joined: it hands everything to every target node but this one.
-    // Otherwise a file that reached a majority without a joining node during the cut-short
-    // move would be lost with the nodes that leave. So would one a node that stays never got,
-    // where the move leaves the app on fewer nodes than hold its files now.
-    // And a move cut short may have left every set at the target already.
+    // The new replicas get the bundle and blobs before they can vote. Every target node is handed
+    // everything where the sets differ, where the app ends on fewer nodes, or where a move was cut
+    // short.
     let hand_to_all = voters != current || target.len() < current.len() || app.moving.is_some();
     let joining: Vec<(u64, String)> = addrs
         .iter()
@@ -1273,13 +1281,28 @@ async fn ops_backup(
     Query(q): Query<BackupQuery>,
 ) -> ApiResult {
     operator(&node, &headers)?;
-    let report = if q.all {
-        node.backup_everything().await
-    } else {
-        node.backup().await
-    }
-    // The whole chain: the group it failed on and why.
-    .map_err(|e| ApiError::internal(&format!("{e:#}")))?;
+    // In a task of its own: a caller that disconnects, or waits no longer, does not end it.
+    let report = tokio::spawn(async move {
+        let Ok(_asked) = node.backup_asked.try_lock() else {
+            return Err(ApiError::new(
+                409,
+                "BACKUP_IN_PROGRESS",
+                "a backup asked of this node still runs; ask again once it ends",
+            ));
+        };
+        let done = if q.all {
+            node.backup_everything().await
+        } else {
+            node.backup().await
+        };
+        done.map_err(|e| {
+            tracing::warn!(error = %e, "a backup the operator asked for failed");
+            // The whole chain: the group it failed on and why.
+            ApiError::internal(&format!("{e:#}"))
+        })
+    })
+    .await
+    .map_err(|e| ApiError::internal(&e.to_string()))??;
     Ok(Json(json!(BackupWritten {
         written: report.written as u64,
         backed_up: report.backed_up,
@@ -1643,7 +1666,8 @@ pub(super) enum JobNodeVerdict {
 
 /// `GET /ops/status`: this node's view of the cluster: its system group, governance, the app
 /// groups it hosts (a page, by app id), the registered nodes, counts, its rollback counter (`null`: unprotected)
-/// and its outbound service (absent on a node of an earlier release).
+/// and its outbound service (absent on a node of an earlier release), and its backups (absent
+/// without `--backup-dir` too).
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct OpsStatus {
     node: u64,
@@ -1658,6 +1682,30 @@ pub(super) struct OpsStatus {
     rollback: Option<crate::rollback::Status>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     outbound: Option<OutboundStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    backups: Option<BackupsStatus>,
+}
+
+/// This node's `--backup-dir` as its last backup pass found it (`null` before the first).
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct BackupsStatus {
+    checked_at: Option<u64>,
+    key_copy: Option<crate::backup::KeyCopy>,
+    groups: u64,
+    good: u64,
+}
+
+impl BackupsStatus {
+    fn of(c: &crate::backup::Checked) -> Self {
+        let (groups, good) = c.counts();
+        Self {
+            checked_at: Some(c.at),
+            key_copy: Some(c.key_copy.clone()),
+            groups: groups as u64,
+            good: good as u64,
+        }
+    }
 }
 
 /// This node's outbound HTTPS service (`[outbound]`): on or off and how many hosts it allows,
@@ -1675,6 +1723,9 @@ pub(super) struct OutboundStatus {
 pub(super) struct HostedGroup {
     app: String,
     status: calimero_log::Status,
+    /// Its newest backup, while this node backs it up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    backup: Option<crate::backup::GroupBackup>,
 }
 
 /// `GET /ops/placement`: where every app's replicas are, and each node's zone, role, attested
@@ -1760,6 +1811,9 @@ pub(super) struct ControlGroup {
     state_bytes: Option<u64>,
     /// Its Raft core here stopped (it restarts from the disk).
     stopped: bool,
+    /// Its newest backup, while this node backs it up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    backup: Option<crate::backup::GroupBackup>,
 }
 
 /// An organization and the releases approved to hold its apps (`null`: unrestricted).
@@ -1869,8 +1923,8 @@ pub(super) struct OpsPools {
 }
 
 /// What `POST /ops/backup` answers: how many backups were written, and which groups it
-/// backed up, skipped (the node stopped holding them meanwhile) and backed up behind what
-/// the node applied ([`crate::backup::BackupReport`]).
+/// backed up, skipped (the node stopped holding them meanwhile, or holds nothing of them yet)
+/// and backed up behind what the node applied ([`crate::backup::BackupReport`]).
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct BackupWritten {

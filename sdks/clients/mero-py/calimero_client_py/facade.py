@@ -3867,7 +3867,7 @@ class Ops(Group):
     def backup(self, *, all_=UNSET):
         """Snapshot the apps this node leads (`POST /ops/backup`, `ops_backup`).
 
-        Into `--backup-dir`. With `all=true`, every group this node holds, leader or not: what a node of a cluster that lost a majority still has, to found the cluster again from (`merod --bootstrap --restore-from`). `written`: how many snapshots it wrote; `backedUp`, `skipped` and `behind` name the groups it backed up, the ones the node stopped holding while it ran (skipped, not an error) and the ones backed up from a snapshot behind what the node applied. Any other group's failure fails the backup.
+        Into `--backup-dir`. With `all=true`, every group this node holds, leader or not: what a node of a cluster that lost a majority still has, to found the cluster again from (`merod --bootstrap --restore-from`). `written`: how many snapshots it wrote; `backedUp`, `skipped` and `behind` name the groups it backed up, the ones the node stopped holding or leading while it ran or holds nothing of yet (skipped, not an error) and the ones backed up from a snapshot behind what the node applied. Any other group's failure fails the backup. One asked for while an earlier one asked for still runs is refused.
 
         **Who:** the ops token.
 
@@ -4004,7 +4004,7 @@ class Ops(Group):
     def groups(self, *, cursor=UNSET, limit=UNSET):
         """The control-plane groups on this node (`GET /ops/groups`, `ops_groups`).
 
-        Root, every tenant group (`key`: its organization) and every session group (`key`: its shard) this node hosts, by group id: this node's `role` in each (`leader`, `voter`, `learner`, `none`), the leader, members, `lastLog`, `applied`, `lag` (entries logged here and not yet applied) and `stateBytes` (what its state's rows take here). Ids and counts only, as this node sees them now. Two reads' `applied` give a group's entries per second; `after` is a group id.
+        Root, every tenant group (`key`: its organization) and every session group (`key`: its shard) this node hosts, by group id: this node's `role` in each (`leader`, `voter`, `learner`, `none`), the leader, members, `lastLog`, `applied`, `lag` (entries logged here and not yet applied) and `stateBytes` (what its state's rows take here) and `backup` (its newest backup, while this node backs it up). Ids and counts only, as this node sees them now. Two reads' `applied` give a group's entries per second; `after` is a group id.
 
         **Who:** the ops token.
 

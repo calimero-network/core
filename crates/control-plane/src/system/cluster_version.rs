@@ -104,6 +104,10 @@ pub enum Feature {
     /// A replica move's steps and its id in the app's record (`MoveStep`, `AppRecord::moving`): an
     /// older node would let a move end that a newer one took the place of.
     ReplicaMoveSteps,
+    /// An organization's tenant group is backed up by the node that leads it; below it the system
+    /// group's leader backs up every one it holds. Nothing is refused for it: it keeps an old and
+    /// a new node from both backing a group up, or neither.
+    TenantLeaderBackups,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -132,6 +136,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::CallUnits,
     Feature::RepeatedRemovals,
     Feature::ReplicaMoveSteps,
+    Feature::TenantLeaderBackups,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -166,6 +171,7 @@ impl Feature {
             Self::CallUnits => "callUnits",
             Self::RepeatedRemovals => "repeatedRemovals",
             Self::ReplicaMoveSteps => "replicaMoveSteps",
+            Self::TenantLeaderBackups => "tenantLeaderBackups",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -200,7 +206,7 @@ impl Feature {
             // Above 1.0.4, which builds without `RepeatedRemovals` advertise.
             Self::RepeatedRemovals => "1.0.5",
             // Above 1.0.5, which builds with `RepeatedRemovals` alone advertise.
-            Self::ReplicaMoveSteps => "1.0.6",
+            Self::ReplicaMoveSteps | Self::TenantLeaderBackups => "1.0.6",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }

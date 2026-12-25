@@ -200,7 +200,9 @@ pub(crate) fn backup_code(
     cluster_key: &[u8; 32],
     found: &Found,
 ) -> Result<(String, Option<String>), crate::backup::BackupError> {
-    let bad = |e: &dyn std::fmt::Display| crate::backup::BackupError::Bad(e.to_string());
+    let bad = |e: &dyn std::fmt::Display| {
+        crate::backup::BackupError::Bad(format!("{}/{}: {e}", found.subject, found.name))
+    };
     let mut head = None;
     calimero_log::read_snapshot_file(
         cluster_key,
@@ -225,11 +227,6 @@ pub(crate) fn backup_code(
 /// at its old address, before founding the cluster again.
 pub const OLD_NODE_PROBE: Duration = Duration::from_secs(3);
 
-/// The system state a system backup holds: its rows, read into a state held whole.
-fn system_state_of(cluster_key: &[u8; 32], found: &Found) -> eyre::Result<SystemState> {
-    state_of_group(cluster_key, found, SYSTEM_GROUP)
-}
-
 /// The state a backup of system-family group `group` (the system group, or a
 /// session group) holds: its rows, read into a state held whole.
 fn state_of_group(cluster_key: &[u8; 32], found: &Found, group: u64) -> eyre::Result<SystemState> {
@@ -247,10 +244,55 @@ fn state_of_group(cluster_key: &[u8; 32], found: &Found, group: u64) -> eyre::Re
             Ok(())
         },
     )?;
-    if rows.is_empty() {
+    if rows.is_empty() && group == SYSTEM_GROUP {
         eyre::bail!("{} holds no system state", found.name);
     }
     SystemState::from_rows(rows.iter().map(|(k, v)| (k.as_slice(), v.as_slice())))
+}
+
+/// The state to found group `group` of the system family from: its newest backup in `dir`; `None`
+/// when its directory is not there or lists none of it. With it, when that was written (Unix
+/// seconds). Anything else stops the founding, before
+/// anything is seeded.
+fn founding_state(
+    dir: &std::path::Path,
+    cluster_key: &[u8; 32],
+    subject: &str,
+    group: u64,
+) -> eyre::Result<Option<(SystemState, u64)>> {
+    let refused = |e: crate::backup::BackupError| eyre::eyre!("{}: {e}", e.code());
+    let found = match crate::backup::find_newest(dir, cluster_key, subject, Some(group)) {
+        Err(crate::backup::BackupError::NotFound(_)) => {
+            warn!(group, subject = %subject, "a cluster founded again has no backup of a group");
+            return Ok(None);
+        }
+        found => found.map_err(refused)?,
+    };
+    found
+        .check_release(crate::RELEASE_VERSION)
+        .map_err(refused)?;
+    let state = state_of_group(cluster_key, &found, group)
+        .map_err(|e| eyre::eyre!("BAD_BACKUP: {subject}/{} does not open: {e:#}", found.name))?;
+    let written_at = found.manifest.as_ref().map_or(0, |m| m.written_at);
+    info!(
+        group,
+        index = found.index,
+        written_at,
+        "founding a group again from its backup"
+    );
+    Ok(Some((state, written_at)))
+}
+
+/// Say how current the organizations' own backups are, of which `written` holds when each was
+/// written (`None`: it has none): a node's directory holds only those it backed up.
+fn log_tenant_backups(written: &[Option<u64>], now: u64) {
+    let oldest = written.iter().flatten().min();
+    warn!(
+        organizations = written.len(),
+        without_backup = written.iter().filter(|w| w.is_none()).count(),
+        oldest_backup_secs = oldest.map(|at| now.saturating_sub(*at)),
+        "each organization's pending invites and used proofs are as of its own backup"
+    );
 }
 
 /// Refuse a system backup an earlier release than the sharded system group wrote: it holds
@@ -281,8 +323,8 @@ impl Node {
     /// `DIR`, made the state of this fleet (`system::refound`), and make that
     /// the only way the other nodes catch up.
     ///
-    /// Refused, leaving the state empty, when the backup is not this
-    /// release's to read, when it names another governance or operator key
+    /// Refused, leaving the state empty, when a backup of the system group, a session group or a
+    /// tenant group is not good ([`founding_state`]), when the system's names another governance or operator key
     /// than this node's configuration (the node attests its governance), or
     /// while a replica node of the cluster backed up still answers at an
     /// address the new fleet does not reuse: two live clusters must never
@@ -292,21 +334,18 @@ impl Node {
             return Ok(());
         };
         let key = self.cluster_key;
-        let found =
-            super::off_workers(|| crate::backup::find(&dir, &key, crate::backup::SYSTEM, None))?;
-        found.check_release(crate::RELEASE_VERSION)?;
-        let mut state = super::off_workers(|| system_state_of(&key, &found))?;
+        let (mut state, _) =
+            super::off_workers(|| founding_state(&dir, &key, crate::backup::SYSTEM, SYSTEM_GROUP))?
+                .ok_or_else(|| eyre::eyre!("{} holds no system backup", dir.display()))?;
         refuse_unsharded(&state)?;
         // The sessions the session groups held, folded into root's state: each
         // moves back into its group on its first refresh.
         for k in 0..crate::system::shard::SESSION_SHARDS {
             let subject = crate::backup::session_subject(k);
             let group = crate::system::shard::session_group(k);
-            let Ok(session) = super::off_workers(|| {
-                crate::backup::find(&dir, &key, &subject, None)
-                    .map_err(|e| eyre::eyre!("{e}"))
-                    .and_then(|f| state_of_group(&key, &f, group))
-            }) else {
+            let Some((session, _)) =
+                super::off_workers(|| founding_state(&dir, &key, &subject, group))?
+            else {
                 continue;
             };
             crate::system::fold_sessions(&mut state, &session);
@@ -318,13 +357,22 @@ impl Node {
             .iter()
             .map(|(o, g)| (o.clone(), *g))
             .collect();
+        let unknown = super::off_workers(|| {
+            crate::backup::tenants_beside(&dir, |org| state.tenant_groups.contains_key(org))
+        });
+        if unknown > 0 {
+            warn!(
+                organizations = unknown,
+                "the directory holds backups of organizations the system backup does not name; \
+                 they are left out"
+            );
+        }
+        let mut written = Vec::new();
         for (org, group) in tenants {
             let subject = crate::backup::tenant_subject(&org);
-            let Ok(tenant) = super::off_workers(|| {
-                crate::backup::find(&dir, &key, &subject, None)
-                    .map_err(|e| eyre::eyre!("{e}"))
-                    .and_then(|f| state_of_group(&key, &f, group))
-            }) else {
+            let found = super::off_workers(|| founding_state(&dir, &key, &subject, group))?;
+            written.push(found.as_ref().map(|(_, at)| *at));
+            let Some((tenant, _)) = found else {
                 continue;
             };
             let invites: Vec<(String, crate::types::Invite)> = tenant
@@ -343,6 +391,9 @@ impl Node {
                     .insert(org, (invites, used));
             }
         }
+        if !written.is_empty() {
+            log_tenant_backups(&written, crate::types::now_secs());
+        }
         self.check_same_deployment(&state)?;
         self.refuse_while_old_nodes_answer(&state).await?;
         let code = super::off_workers(|| crate::backup::code(&dir, &key))?;
@@ -351,8 +402,6 @@ impl Node {
         }
         let (apps, accounts) = self.seed_system(state).await?;
         info!(
-            backup = %found.name,
-            index = found.index,
             apps,
             accounts,
             "founded the cluster again from its system backup; restore each app from its own"
@@ -439,7 +488,7 @@ impl Node {
                 "this node was not started with --bootstrap --recover-from",
             ));
         };
-        if !self.sys(|s| s.governance.is_none() && s.accounts.records.is_empty()) {
+        if !self.holds_no_cluster() {
             return Err(ApiError::new(
                 409,
                 "NOT_RECOVERING",
@@ -799,7 +848,7 @@ impl Node {
         ];
         let found = super::off_workers(|| {
             dirs.iter().flatten().find_map(|dir| {
-                crate::backup::find(dir, &key, &app.app_id, Some(&source.name))
+                crate::backup::find(dir, &key, &app.app_id, &source.name)
                     .ok()
                     .filter(|f| f.sha256 == source.sha256)
             })
@@ -959,5 +1008,148 @@ mod unsharded_tests {
         assert!(e.to_string().contains("1.0.0-rc.40"), "{e}");
         let _prev = state.tenant_groups.insert("acme".into(), 1 << 32);
         refuse_unsharded(&state).unwrap();
+    }
+}
+
+#[cfg(test)]
+#[cfg(unix)]
+mod founding_tests {
+    use std::os::unix::fs::{symlink, PermissionsExt as _};
+    use std::path::{Path, PathBuf};
+
+    use super::*;
+    use crate::log_safe::tests::logged;
+
+    const KEY: [u8; 32] = [7; 32];
+    const GROUP: u64 = 5;
+
+    /// A directory with one good backup of `subject`, written by merod `merod`, and its file.
+    fn backed_up(subject: &str, merod: &str) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = back_up(dir.path(), subject, merod, 9);
+        (dir, file)
+    }
+
+    /// The newest backup of `subject` in `dir`, once it has one at `index` by merod `merod`.
+    fn back_up(dir: &Path, subject: &str, merod: &str, index: u64) -> PathBuf {
+        let source = dir.join("source");
+        let id = &format!("{index}-1-a");
+        let rows = SystemState::default().to_rows().unwrap();
+        calimero_log::write_snapshot_file(&KEY, GROUP, id, &source, &rows).unwrap();
+        let manifest = crate::backup::Manifest {
+            format: crate::backup::FORMAT,
+            merod: merod.to_owned(),
+            release: "test".to_owned(),
+            app: subject.to_owned(),
+            group: GROUP,
+            index,
+            snapshot_id: id.to_owned(),
+            sha256: String::new(),
+            written_at: index,
+            node: 1,
+        };
+        assert!(crate::backup::write(dir, &KEY, &source, &manifest).unwrap());
+        let found = crate::backup::find_newest(dir, &KEY, subject, Some(GROUP));
+        found.unwrap().path
+    }
+
+    #[test]
+    fn a_founding_says_which_organizations_have_an_old_backup_or_none() {
+        let ((), log) = logged(|| log_tenant_backups(&[Some(900), None, Some(400)], 1000));
+        for part in [
+            "organizations=3",
+            "without_backup=1",
+            "oldest_backup_secs=600",
+        ] {
+            assert!(log.contains(part), "{part}: {log}");
+        }
+    }
+
+    fn found(dir: &Path, subject: &str) -> eyre::Result<Option<(SystemState, u64)>> {
+        founding_state(dir, &KEY, subject, GROUP)
+    }
+
+    /// `subject`'s backup is there, so a founding stops at it with `code`, naming `file`.
+    fn stops(dir: &Path, subject: &str, code: &str, file: &str) {
+        let e = found(dir, subject).expect_err("stops").to_string();
+        assert!(e.starts_with(code), "{e}");
+        assert!(e.contains(file), "{file}: {e}");
+    }
+
+    #[test]
+    fn only_a_group_never_backed_up_is_founded_without_its_backup() {
+        let (dir, _file) = backed_up("session-0", crate::RELEASE_VERSION);
+        assert!(found(dir.path(), "session-0").unwrap().is_some());
+        let other_group = founding_state(dir.path(), &KEY, "session-0", GROUP + 1);
+        assert!(other_group.unwrap().is_none());
+        std::fs::create_dir(dir.path().join("tenant-acme")).unwrap();
+        assert!(found(dir.path(), "tenant-acme").unwrap().is_none());
+        let (none, log) = logged(|| found(dir.path(), "session-1").unwrap());
+        assert!(none.is_none());
+        assert!(log.contains("session-1"), "{log}");
+    }
+
+    #[test]
+    fn a_directory_that_does_not_list_stops_a_founding() {
+        let (dir, file) = backed_up("session-0", crate::RELEASE_VERSION);
+        let at = file.parent().unwrap();
+        let mode = |m| std::fs::set_permissions(at, std::fs::Permissions::from_mode(m)).unwrap();
+        mode(0o000);
+        let refused = found(dir.path(), "session-0");
+        mode(0o700);
+        let e = refused.expect_err("stops").to_string();
+        assert!(e.starts_with("BAD_BACKUP: session-0: "), "{e}");
+
+        std::fs::write(dir.path().join("session-1"), b"no directory").unwrap();
+        stops(dir.path(), "session-1", "BAD_BACKUP", "session-1");
+        symlink(dir.path().join("gone"), dir.path().join("session-2")).unwrap();
+        stops(dir.path(), "session-2", "BAD_BACKUP", "session-2");
+    }
+
+    #[test]
+    fn a_backup_whose_file_is_a_dangling_link_stops_a_founding() {
+        let (dir, file) = backed_up("session-0", crate::RELEASE_VERSION);
+        std::fs::remove_file(&file).unwrap();
+        symlink(dir.path().join("gone"), &file).unwrap();
+        let name = file.strip_prefix(dir.path()).unwrap().to_str().unwrap();
+        stops(dir.path(), "session-0", "BAD_BACKUP", name);
+    }
+
+    #[test]
+    fn a_manifest_left_without_its_file_stops_a_founding() {
+        let (dir, file) = backed_up("session-0", crate::RELEASE_VERSION);
+        std::fs::remove_file(&file).unwrap();
+        let name = file.strip_prefix(dir.path()).unwrap().to_str().unwrap();
+        stops(dir.path(), "session-0", "BAD_BACKUP", name);
+    }
+
+    #[test]
+    fn a_damaged_backup_stops_a_founding_and_is_named() {
+        let (dir, file) = backed_up("session-0", crate::RELEASE_VERSION);
+        std::fs::write(&file, b"damaged").unwrap();
+        let name = file.strip_prefix(dir.path()).unwrap().to_str().unwrap();
+        stops(dir.path(), "session-0", "BAD_BACKUP", name);
+        std::fs::write(file.with_extension("snap.manifest"), b"damaged").unwrap();
+        stops(dir.path(), "session-0", "BAD_BACKUP", name);
+    }
+
+    #[test]
+    fn a_founding_takes_no_older_backup_in_place_of_a_newer_releases() {
+        let (dir, older) = backed_up("session-0", crate::RELEASE_VERSION);
+        let newest = back_up(dir.path(), "session-0", "99.0.0", 10);
+        assert_ne!(older, newest);
+        let name = newest.strip_prefix(dir.path()).unwrap().to_str().unwrap();
+        let code = "BACKUP_FROM_NEWER_RELEASE";
+        stops(dir.path(), "session-0", code, name);
+        stops(dir.path(), "session-0", code, "99.0.0");
+    }
+
+    #[test]
+    fn a_session_or_organization_backup_from_a_newer_release_stops_a_founding() {
+        for subject in ["session-0", "tenant-acme"] {
+            let (dir, file) = backed_up(subject, "99.0.0");
+            let name = file.strip_prefix(dir.path()).unwrap().to_str().unwrap();
+            stops(dir.path(), subject, "BACKUP_FROM_NEWER_RELEASE", name);
+        }
     }
 }
