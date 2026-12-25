@@ -3548,12 +3548,16 @@ pub async fn layer(State(node): State<Arc<Node>>, req: Request, next: Next) -> R
     let id = id.to_owned();
     let answer = match route {
         PageRoute::Page => return page(&node, &id),
-        PageRoute::Model => page_model(&node, &id).await,
+        PageRoute::Model => boxed(|| page_model(&node, &id)).await,
         PageRoute::Approve | PageRoute::Decline | PageRoute::Open => {
             match page_post(&node, req, MAX_CONSENT_BODY_BYTES).await {
                 Err(e) => Err(e),
-                Ok(body) if matches!(route, PageRoute::Approve) => approve(&node, &id, &body).await,
-                Ok(body) if matches!(route, PageRoute::Open) => open(&node, &id, &body).await,
+                Ok(body) if matches!(route, PageRoute::Approve) => {
+                    boxed(|| approve(&node, &id, &body)).await
+                }
+                Ok(body) if matches!(route, PageRoute::Open) => {
+                    boxed(|| open(&node, &id, &body)).await
+                }
                 Ok(_) => decline(&node, &id),
             }
         }
