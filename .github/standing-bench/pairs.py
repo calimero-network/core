@@ -4,15 +4,16 @@
     pairs.py judge RESULTS_DIR
     pairs.py demo
 
+Each run prints the machine's clock source.
 WHAT is `change` (the base's merod against the branch's), `wait` (the branch's with a gate wait of 2 s
 against that of 5 s) or `control` (the base's against itself).
 A run is a new cluster of its own. The two runs of a pair follow each other, in turned order from
 pair to pair. Both sides run the same load client and app.
 
-The rule for the case `calls`, fixed before the first run: over the pairs, the median change is at
+The rule for the cases `calls` and `clients`, fixed before the first run: over the pairs, the median change is at
 most 3 % worse for calls/s and for CPU per call, and at most 10 % worse for p99. Every worse figure
 is printed, inside the rule or not. A machine whose CPU steal averages over 2 % is left out. The
-control says how far two equal sides are apart. The other cases have no rule: their figures are shown.
+control says how far two equal sides are apart; where it breaks the rule, there is no verdict. The other cases have no rule: their figures are shown.
 """
 
 import json
@@ -30,6 +31,10 @@ SHOWN = (("p50", "p50 ms"), ("rounds", "system group rounds per call"))
 
 def ticks():
     return [int(x) for x in Path("/proc/stat").read_text().splitlines()[0].split()[1:9]]
+
+
+def clock():
+    return Path("/sys/devices/system/clocksource/clocksource0/current_clocksource").read_text().strip()
 
 
 def once(bin_dir, merod, case, lease, secs, port):
@@ -54,10 +59,10 @@ def run(bin_dir, what, case, lease, pairs, secs, out):
         pair = {}
         for side in ("base", "other") if i % 2 == 0 else ("other", "base"):
             pair[side] = once(bin_dir, base if side == "base" else other, case, lease, secs, 7640)
-            print(what, case, lease, i, side, json.dumps(pair[side]), flush=True)
+            print(what, case, lease, i, side, clock(), json.dumps(pair[side]), flush=True)
         kept.append(pair)
         spent = [b - a for a, b in zip(before, ticks())]
-        report = {"what": what, "case": case, "lease": lease, "steal": 100 * spent[7] / sum(spent), "pairs": kept}
+        report = {"clock": clock(), "what": what, "case": case, "lease": lease, "steal": 100 * spent[7] / sum(spent), "pairs": kept}
         (out / "report.json").write_text(json.dumps(report))
 
 
@@ -90,17 +95,18 @@ def judged(pairs):
 
 
 def verdict(reports):
-    kinds = sorted({(r["case"], str(r["lease"]), r["what"]) for r in reports})
+    kind_of = lambda r: (r["case"], str(r["lease"]), r["what"], r.get("clock", ""))
+    kinds = sorted({kind_of(r) for r in reports})
     results = {}
     for kind in kinds:
-        mine = [r for r in reports if (r["case"], str(r["lease"]), r["what"]) == kind]
+        mine = [r for r in reports if kind_of(r) == kind]
         kept = [r for r in mine if r["steal"] <= 2]
         pairs = [p for r in kept for p in r["pairs"]]
-        case, lease, what = kind
-        print(f"\n### {case}, lease {lease} ms, {what}: {len(pairs)} pairs, {len(kept)} of {len(mine)} machines kept\n")
+        case, lease, what, source = kind
+        print(f"\n### {case}, lease {lease} ms, {what}, clock {source}: {len(pairs)} pairs, {len(kept)} of {len(mine)} machines kept\n")
         if not pairs:
             continue
-        if case != "calls":
+        if case not in ("calls", "clients"):
             for side in ("base", "other"):
                 for p in pairs:
                     print(f"- {side}: `{json.dumps(p[side]['rows'])}`")
@@ -108,7 +114,12 @@ def verdict(reports):
         lines, results[kind] = judged(pairs)
         print("| load | figure | base | branch | median change | 95 % interval | |\n|---|---|---|---|---|---|---|")
         print("\n".join(lines))
-        print(f"\n**{'PASS' if results[kind] else 'FAIL'}**")
+        print(f"\n{'inside' if results[kind] else 'breaks'} the rule")
+    for (case, lease, what, source), passes in results.items():
+        if what != "control":
+            sane = results.get((case, lease, "control", source))
+            told = "no verdict: no control" if sane is None else "no verdict: the control breaks the rule" if not sane else "PASS" if passes else "FAIL"
+            print(f"\n**{case}, {what}, clock {source}: {told}**")
     return results
 
 
@@ -116,8 +127,8 @@ def demo():
     """The rule on made-up pairs: equal sides pass, 5 % fewer calls fail."""
     side = lambda f: {"rows": [{"name": "w", "rate": 100 * f, "cpuMs": 1, "p99": 5, "p50": 2, "rounds": 1, "errors": 0}]}
     for factor, want in ((1, True), (0.98, True), (0.95, False)):
-        report = {"what": "change", "case": "calls", "lease": 50, "steal": 0, "pairs": [{"base": side(1), "other": side(factor)}] * 5}
-        assert verdict([report]) == {("calls", "50", "change"): want}, factor
+        report = {"what": "change", "case": "calls", "lease": 50, "clock": "tsc", "steal": 0, "pairs": [{"base": side(1), "other": side(factor)}] * 5}
+        assert verdict([report]) == {("calls", "50", "change", "tsc"): want}, factor
 
 
 if __name__ == "__main__":

@@ -1,4 +1,5 @@
 //! bench BIN KV_WASM WORKDIR PORT SECS OUT.json LEASE_MS CASE : merod processes, one run of a case.
+//! CASE clients: 3 nodes, reads and writes by 1 and by 64 clients, `--app-read-lease auto`.
 //! CASE: calls (3 nodes, every kind of call) | stuck (5 nodes, one organization without a majority
 //! beside healthy ones) | kill (3 nodes, the leader of an organization killed under load) |
 //! timers1, timersN (3 nodes, 1,000 apps whose timers are due together, in one organization or in
@@ -192,7 +193,7 @@ async fn start(bin: &str, wasm: &str, dir: &str, port: u16, count: u16, lease: &
         let mut c = Command::new(bin);
         c.args(["run", "--node-id", &i.to_string(), "--listen", &format!("127.0.0.1:{}", port + i), "--public-url", &urls[i as usize - 1],
             "--data-dir", &d, "--peers", &peers.join(","), "--cluster", "standing", "--dev", "--origins", "http://localhost:5173",
-            "--ops-token", OPS, "--operator-key", &key, "--sys-read-lease-ms", lease]);
+            "--ops-token", OPS, "--operator-key", &key, "--sys-read-lease-ms", lease, "--app-read-lease", "auto"]);
         if i == 1 { c.arg("--bootstrap"); }
         nodes.0.push(c.stdout(Stdio::null()).stderr(log).spawn().unwrap());
     }
@@ -413,20 +414,41 @@ async fn main() {
     let (port, secs, out, case) = (a[4].parse::<u16>().unwrap(), a[5].parse::<f64>().unwrap(), &a[6], a[8].as_str());
     let count = if case == "stuck" { 5 } else { 3 };
     let mut c = start(&a[1], &a[2], &a[3], port, count, &a[7]).await;
+    let lease = if case == "clients" { lease_settled(&c).await } else { Value::Null };
     let load0 = load();
     let rows = match case {
-        "calls" => calls(&c, secs).await,
+        "calls" => calls(&c, secs, false).await,
+        "clients" => calls(&c, secs, true).await,
         "stuck" => stuck(&mut c, secs).await,
         "kill" => kill(&mut c).await,
         "timers1" => timers(&mut c, 1, secs).await,
         "timersN" => timers(&mut c, 1_000, secs).await,
         other => panic!("no case {other}"),
     };
-    std::fs::write(out, json!({"case":case,"lease":a[7],"rows":rows,"loadBefore":load0,"loadAfter":load()}).to_string()).unwrap();
+    std::fs::write(out, json!({"case":case,"lease":a[7],"readLease":lease,"rows":rows,"loadBefore":load0,"loadAfter":load()}).to_string()).unwrap();
 }
 
 /// Every kind of call, at the leader and through a follower.
-async fn calls(c: &Cluster, secs: f64) -> Value {
+/// Waits until the automatic lease is on at every node, or stays off at all of them where the clock is another.
+async fn lease_settled(c: &Cluster) -> Value {
+    let source = std::fs::read_to_string("/sys/devices/system/clocksource/clocksource0/current_clocksource").unwrap_or_else(|_| "none".into());
+    let (source, began) = (source.trim().to_owned(), Instant::now());
+    loop {
+        let mut on = 0;
+        for u in &c.urls {
+            let t = get(&c.http, format!("{u}ops/metrics")).await.unwrap();
+            on += t.lines().filter(|l| *l == "calimero_read_lease_on 1").count();
+        }
+        let waited = began.elapsed().as_secs();
+        if source == "tsc" && on == c.urls.len() || source != "tsc" && on == 0 && waited >= 10 {
+            return json!({"clockSource":source,"leaseOn":on});
+        }
+        assert!(waited < 90, "clock source {source}, the lease is on at {on} nodes");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+async fn calls(c: &Cluster, secs: f64, clients: bool) -> Value {
     let Cluster { nodes, urls, http, alice, bundle, .. } = c;
     let mut target = String::new();
     let mut org = Value::Null;
@@ -450,12 +472,14 @@ async fn calls(c: &Cluster, secs: f64) -> Value {
     let mut plan = Vec::new();
     for (k, kn) in [(Kind::Read, "read"), (Kind::Write, "write")] {
         for (at, an) in [(lead, "leader"), (follower, "follower")] {
-            for n in [1, 16] { plan.push((format!("{kn}, {an}, {n}"), k, at, n, target.clone(), source.clone())); }
+            for n in if clients { [1, 64] } else { [1, 16] } { plan.push((format!("{kn}, {an}, {n}"), k, at, n, target.clone(), source.clone())); }
         }
     }
-    plan.push(("synchronous call, 1".into(), Kind::Sync, lead, 1, source.clone(), target.clone()));
-    plan.push(("synchronous call, 16".into(), Kind::Sync, lead, 16, source.clone(), target.clone()));
-    plan.push(("action, 1".into(), Kind::Action, lead, 1, target.clone(), source.clone()));
+    if !clients {
+        plan.push(("synchronous call, 1".into(), Kind::Sync, lead, 1, source.clone(), target.clone()));
+        plan.push(("synchronous call, 16".into(), Kind::Sync, lead, 16, source.clone(), target.clone()));
+        plan.push(("action, 1".into(), Kind::Action, lead, 1, target.clone(), source.clone()));
+    }
     let mut rows = Vec::new();
     for (name, k, at, n, app, other) in plan {
         let (go, stop) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
