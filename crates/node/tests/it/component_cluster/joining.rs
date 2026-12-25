@@ -80,7 +80,7 @@ impl Moving {
 
     pub(super) async fn of(
         c: Cluster,
-        clients: Vec<Client>,
+        mut clients: Vec<Client>,
         app: String,
         held: Held,
         to: impl Fn(&[u64], u64) -> Vec<u64>,
@@ -93,6 +93,12 @@ impl Moving {
             .map(|n| *n as usize - 1)
             .collect();
         for i in &new {
+            // A client that learnt which node holds the app asks that one, not its own.
+            if let Some(client) = clients.get_mut(*i) {
+                let session = client.session().await.unwrap();
+                *client = c.client(*i);
+                client.use_session(session).await;
+            }
             match held {
                 Held::Messages => {
                     calimero_node::testing::hold_raft(&c.urls[*i], record.group, true);
