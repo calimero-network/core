@@ -2,7 +2,7 @@ from enum import Enum
 
 
 class ConsentPageCreateBodyType20Kind(str, Enum):
-    UPDATEPOLICY = "updatePolicy"
+    INSTALL = "install"
 
     def __str__(self) -> str:
         return str(self.value)

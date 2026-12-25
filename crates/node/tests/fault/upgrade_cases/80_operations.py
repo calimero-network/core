@@ -382,6 +382,32 @@ class OperatorSecretCeiling(DeepCase):
         self.check(w, s)
 
 
+ORG_CEILING = {"requests": 1000, "perOrg": {"requests": 10, "units": {"tokens_in:*": 500}}}
+
+
+@case
+class OperatorSecretOrgCeiling(DeepCase):
+    name = "ops-operator-secret-org-ceiling"
+    area = "Ops"
+    since = "1.0.3"
+    seeds = "the cluster operator's secret `ORG_CAPPED_KEY` with a monthly ceiling for each organization it reaches"
+    verifies = ("`GET /ops/secrets/ORG_CAPPED_KEY` answers `limits.perOrg`; set again without it, it has none")
+
+    def populate(self, w):
+        signed_ops(w, "PUT", "ops/secrets/ORG_CAPPED_KEY",
+                   {"value": "org-capped-key-1", **OPERATOR_SCOPE, "limits": ORG_CEILING})
+        return {"limits": ORG_CEILING}
+
+    def check(self, w, s):
+        eq(ops(w, "GET", "ops/secrets/ORG_CAPPED_KEY").get("limits"), s["limits"], "each organization's ceiling")
+
+    def exercise(self, w, s):
+        signed_ops(w, "PUT", "ops/secrets/ORG_CAPPED_KEY",
+                   {"value": "org-capped-key-1", **OPERATOR_SCOPE, "limits": {"requests": 1000}})
+        s["limits"] = {"requests": 1000}
+        self.check(w, s)
+
+
 @case
 class ManagedPackages(DeepCase):
     name = "ops-managed-packages"
@@ -425,6 +451,33 @@ class ManagedPackages(DeepCase):
         eq(s["managed"], {"managedPackages": {}}, "no package managed")
         moe.raw("delete", f"deployments/{s['deployment']}")
         s["grants"] = []
+        self.check(w, s)
+
+
+@case
+class AppNames(DeepCase):
+    name = "ops-app-names"
+    area = "Ops"
+    since = "1.0.3"
+    seeds = "names the operator gives packages (`PUT /ops/app-names`)"
+    verifies = ("`GET /ops/app-names` answers the names on every node; the operator replaces them whole")
+
+    def populate(self, w):
+        nox = person(w, "nox")
+        package, _ = install(nox, w, "kv-c-1.0.0.mpk")
+        names = {"kv": package, "later": "com.calimero.later"}
+        return {"package": package, "names": self.set(w, names)}
+
+    def set(self, w, names):
+        eq(signed_ops(w, "PUT", "ops/app-names", {"names": names}), {"names": names}, "the names as set")
+        return names
+
+    def check(self, w, s):
+        for n in w.members():
+            eq(ops(w, "GET", "ops/app-names", node=n), {"names": s["names"]}, f"the app names on node {n}")
+
+    def exercise(self, w, s):
+        s["names"] = self.set(w, {"store": s["package"]})
         self.check(w, s)
 
 

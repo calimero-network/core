@@ -34,6 +34,7 @@ import kotlinx.serialization.Contextual
  *
  * @param origin 
  * @param holderKey 
+ * @param opens 
  * @param then 
  */
 @Serializable
@@ -45,6 +46,9 @@ data class LoginBeginRequest (
 
     @SerialName(value = "holderKey")
     val holderKey: kotlin.String? = null,
+
+    @SerialName(value = "opens")
+    val opens: kotlin.collections.List<kotlin.String>? = null,
 
     @SerialName(value = "then")
     val then: kotlin.collections.List<LoginBeginRequestThenInner>? = null

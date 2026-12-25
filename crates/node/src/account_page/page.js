@@ -69,16 +69,14 @@
   }
   function create(b) {
     var o = b.options;
-    return passkeyPrompt(function () {
-      return navigator.credentials.create({ publicKey: {
-        challenge: b64urlToBytes(o.challenge),
-        rp: o.rp,
-        user: { id: b64urlToBytes(o.user.id), name: o.user.name, displayName: o.user.displayName },
-        pubKeyCredParams: o.pubKeyCredParams,
-        timeout: o.timeout,
-        attestation: o.attestation,
-        authenticatorSelection: o.authenticatorSelection,
-      } });
+    return passkeyPrompt("create", {
+      challenge: b64urlToBytes(o.challenge),
+      rp: o.rp,
+      user: { id: b64urlToBytes(o.user.id), name: o.user.name, displayName: o.user.displayName },
+      pubKeyCredParams: es256First(o.pubKeyCredParams),
+      timeout: o.timeout,
+      attestation: o.attestation,
+      authenticatorSelection: o.authenticatorSelection,
     }).then(function (cred) {
       var finish = { challengeId: b.challengeId, registration: {
         attestationObject: bytesToB64url(cred.response.attestationObject),

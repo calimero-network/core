@@ -112,6 +112,17 @@ pub enum Feature {
     /// app's leader refuse until the logged cluster version brings it
     /// ([Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors)).
     VisitorBodies,
+    /// `SetAppNames`: names the operator gives packages under the apps domain.
+    AppNames,
+    /// `RefreshRecord::opens` and `OpenAppSession`: an older node would drop the packages a
+    /// session may open and skip the sessions it opens
+    /// ([Sessions that open other apps](https://calimero-network.github.io/core/protocol/identities/#sessions-that-open-other-apps)).
+    OpenApps,
+    /// A ceiling on what each organization's instances spend with an operator's secret,
+    /// whatever grant reached them (`limits.perOrg`).
+    ///
+    /// Spec: [The operator's ceiling](https://calimero-network.github.io/core/protocol/secrets/#the-operators-ceiling)
+    SecretLimitsPerOrg,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -140,6 +151,9 @@ pub const FEATURES: &[Feature] = &[
     Feature::VisitorPresence,
     Feature::VisitorEvents,
     Feature::VisitorBodies,
+    Feature::AppNames,
+    Feature::OpenApps,
+    Feature::SecretLimitsPerOrg,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -174,6 +188,9 @@ impl Feature {
             Self::VisitorPresence => "visitorPresence",
             Self::VisitorEvents => "visitorEvents",
             Self::VisitorBodies => "visitorBodies",
+            Self::AppNames => "appNames",
+            Self::OpenApps => "openApps",
+            Self::SecretLimitsPerOrg => "secretLimitsPerOrg",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -206,7 +223,10 @@ impl Feature {
             | Self::JointAccounts
             | Self::VisitorPresence
             | Self::VisitorEvents
-            | Self::VisitorBodies => "1.0.3",
+            | Self::VisitorBodies
+            | Self::AppNames
+            | Self::OpenApps
+            | Self::SecretLimitsPerOrg => "1.0.3",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
@@ -428,7 +448,10 @@ impl SystemCmd {
         match self {
             Self::SetClusterVersion { .. } => vec![Feature::ClusterVersion],
             Self::SetOperatorSecret { limits, .. } if !limits.is_empty() => {
-                vec![Feature::OperatorSecretLimits]
+                [Feature::OperatorSecretLimits]
+                    .into_iter()
+                    .chain((!limits.per_org.is_empty()).then_some(Feature::SecretLimitsPerOrg))
+                    .collect()
             }
             Self::NoteOperatorSecretUse { .. } => vec![Feature::OperatorSecretLimits],
             Self::SetManagedPackage { .. } => vec![Feature::ManagedPackages],
@@ -479,9 +502,28 @@ impl SystemCmd {
                 ..
             }
             | Self::SetDeploymentSignUp { .. } => vec![Feature::DeploymentSignUp],
-            Self::CreateAccount { account, .. } if account.deployment.is_some() => {
-                vec![Feature::DeploymentSignUp]
+            Self::CreateAccount {
+                account, refresh, ..
+            } => {
+                let through = account.deployment.is_some();
+                let opens = refresh
+                    .as_ref()
+                    .is_some_and(|grant| !grant.record.opens.is_empty());
+                through
+                    .then_some(Feature::DeploymentSignUp)
+                    .into_iter()
+                    .chain(opens.then_some(Feature::OpenApps))
+                    .collect()
             }
+            Self::CreateRefresh { record, .. }
+            | Self::UseRefresh { record, .. }
+            | Self::PutSession { record, .. }
+            | Self::NoteSignIn { record }
+                if !record.opens.is_empty() =>
+            {
+                vec![Feature::OpenApps]
+            }
+            Self::OpenAppSession { .. } => vec![Feature::OpenApps],
             Self::CreateApp { join: Some(_), .. } => vec![Feature::UnitJoin],
             Self::CreatePublicLink { link, .. } if link.max_body_bytes > 0 => {
                 vec![Feature::VisitorBodies]
@@ -493,6 +535,7 @@ impl SystemCmd {
             | Self::WithdrawJointApproval { .. }
             | Self::SpendJointExport { .. }
             | Self::SetJointAccounts { .. } => vec![Feature::JointAccounts],
+            Self::SetAppNames { .. } => vec![Feature::AppNames],
             _ => Vec::new(),
         }
     }

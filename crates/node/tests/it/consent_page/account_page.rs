@@ -2,6 +2,7 @@
 //! consent page, where one made on the app's own page is refused.
 
 use calimero_client::Session;
+use calimero_node::system::SystemCmd;
 use ring::agreement;
 
 use super::*;
@@ -1281,4 +1282,221 @@ async fn the_account_screens_change_what_is_the_persons_with_a_passkey() {
     assert_eq!(code, 200);
     let (code, _) = screens.post("model", k(json!({}))).await;
     assert_eq!(code, 401);
+}
+
+/// Release `1.0.0` of `package`, signed with the key `seed`, into the operator's catalog.
+async fn publish_as(c: &Cluster, package: &str, seed: u8) {
+    let key = ed25519_dalek::SigningKey::from_bytes(&[seed; 32]);
+    let wasm = variant(&kv_wasm(), package);
+    let (mpk, _) = release_of(package, "1.0.0", &wasm, &key, &Declares::default());
+    crate::package_origins::into_catalog(c, mpk).await;
+}
+
+/// The page of `package` under the cluster's apps domain, as node 1 serves it.
+fn page_of(c: &Cluster, package: &str) -> String {
+    let port = url::Url::parse(&c.urls[1]).unwrap().port().unwrap();
+    let label = calimero_node::app_host::label(package);
+    format!("http://{label}.localhost:{port}/1.0.0/")
+}
+
+/// The open of a new sign-in request of `package`'s page (node 1's), asked of node `at` with
+/// `token` and the proof `proof` makes: the answer, or the refusal and the request's id.
+async fn open(
+    c: &Cluster,
+    at: usize,
+    package: &str,
+    keys: &HandoffKeys,
+    token: &str,
+    proof: Option<&HandoffKeys>,
+) -> Result<Value, (String, String)> {
+    let back = page_of(c, package);
+    let made = request(c, keys, &back, "signIn", json!({ "package": package }))
+        .await
+        .unwrap();
+    let id = made["requestId"].as_str().unwrap().to_owned();
+    let mut body = json!({ "refreshToken": token });
+    if let Some(keys) = proof {
+        body["holderProof"] = keys.proof(token);
+    }
+    post(&c.client(at), &format!("account/requests/{id}/open"), body)
+        .await
+        .map_err(|e| (e.to_string(), id))
+}
+
+/// A passkey's approval at sign-in opens the publisher's other apps in the same browser session
+/// without asking again: each gets a session of its own, sealed to it. Nothing else opens them,
+/// a sign-out of the first ends them, and the person can turn it off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn one_approval_opens_the_publishers_other_apps() {
+    const SISTER: &str = "com.example.sister";
+    const UNNAMED: &str = "com.example.unnamed";
+    const STRANGER: &str = "com.stranger.app";
+    let (c, _alice, _alice_pk, _app_origin, back) = served().await;
+    publish_as(&c, SISTER, 41).await;
+    publish_as(&c, UNNAMED, 41).await;
+    publish_as(&c, STRANGER, 42).await;
+
+    let mut keys = HandoffKeys::new();
+    let made = request(
+        &c,
+        &keys,
+        &back,
+        "signUp",
+        json!({ "name": "carol", "opens": [SISTER, STRANGER] }),
+    )
+    .await
+    .unwrap();
+    let url = made["url"].as_str().unwrap().to_owned();
+    let mut pk = SoftAuthenticator::new("localhost", &origin(&url));
+    let (code, done) = sign_up_on_page(&Page::new(&url), &mut pk).await;
+    assert_eq!(code, 200, "{done}");
+    let first = session_of(&keys.open(done["redirect"].as_str().unwrap()).unwrap());
+    let token = first.refresh_token.clone();
+
+    // Through another node than the one that holds the request.
+    let mut sister = HandoffKeys::new();
+    let opened = open(&c, 2, SISTER, &sister, &token, Some(&keys))
+        .await
+        .unwrap();
+    let redirect = opened["redirect"].as_str().unwrap();
+    assert!(redirect.starts_with(&page_of(&c, SISTER)), "{redirect}");
+    assert_eq!(
+        HandoffKeys::new().open(redirect),
+        None,
+        "sealed to the app that asked"
+    );
+    let in_sister = session_of(&sister.open(redirect).unwrap());
+    let claims = calimero_identity::peek_session(&in_sister.session_token).unwrap();
+    assert_eq!(claims.app.as_deref(), Some(SISTER));
+    assert_eq!(in_sister.account_id, first.account_id);
+    let client = c.client(0);
+    client.use_session(in_sister.clone()).await;
+    assert_eq!(account_of(&client).await, first.account_id);
+
+    // The holder's proof, the packages approved and one publisher: each is needed.
+    let app = HandoffKeys::new();
+    for (package, token, proof, why) in [
+        (SISTER, &token, None, "401 HOLDER_PROOF_REQUIRED"),
+        (SISTER, &token, Some(&app), "401 BAD_HOLDER_PROOF"),
+        (UNNAMED, &token, Some(&keys), "403 APP_NOT_APPROVED"),
+        (STRANGER, &token, Some(&keys), "403 APP_NOT_APPROVED"),
+        // An opened app opens none in turn.
+        (
+            SISTER,
+            &in_sister.refresh_token,
+            Some(&sister),
+            "403 APP_NOT_APPROVED",
+        ),
+    ] {
+        let (e, id) = open(&c, 1, package, &app, token, proof).await.unwrap_err();
+        assert!(e.starts_with(why), "{package}: {e}");
+        // Used up, whatever it answered.
+        let again = json!({ "refreshToken": token, "holderProof": keys.proof(token) });
+        let e = post(&c.client(1), &format!("account/requests/{id}/open"), again)
+            .await
+            .unwrap_err();
+        assert!(e.to_string().starts_with("404"), "{e}");
+    }
+
+    // Turned off: the session goes on and opens nothing more, for good.
+    let mut token = token;
+    for opens in [json!([]), json!([SISTER])] {
+        let kept = json!({
+            "refreshToken": token, "holderProof": keys.proof(&token), "opens": opens,
+        });
+        let next = post(&c.client(2), "auth/refresh", kept).await.unwrap();
+        token = next["refreshToken"].as_str().unwrap().to_owned();
+        let (e, _) = open(&c, 1, SISTER, &app, &token, Some(&keys))
+            .await
+            .unwrap_err();
+        assert!(e.starts_with("403 APP_NOT_APPROVED"), "{e}");
+    }
+
+    // The app opened before keeps its own session until the first signs out.
+    let refresh =
+        |token: &str| json!({ "refreshToken": token, "holderProof": sister.proof(token) });
+    let next = post(
+        &c.client(1),
+        "auth/refresh",
+        refresh(&in_sister.refresh_token),
+    )
+    .await
+    .unwrap();
+    let _ok = {
+        let client = c.client(1);
+        client.use_session(first).await;
+        post(&client, "auth/logout", json!({})).await.unwrap()
+    };
+    let e = post(
+        &c.client(2),
+        "auth/refresh",
+        refresh(next["refreshToken"].as_str().unwrap()),
+    )
+    .await
+    .unwrap_err();
+    assert!(e.to_string().starts_with("401"), "{e}");
+}
+
+/// A passkey removed from the account opens no app any more: its removal ends the sessions it
+/// opened, on every node, and one that a session group still holds is refused for its passkey.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_removed_passkey_opens_no_other_app() {
+    const SISTER: &str = "com.example.sister";
+    let (c, alice, mut alice_pk, _app_origin, back) = served().await;
+    publish_as(&c, SISTER, 41).await;
+    let mut extra = SoftAuthenticator::new("localhost", ORIGIN);
+    let cred = alice.add_passkey(&mut extra, &mut alice_pk).await.unwrap();
+
+    let mut keys = HandoffKeys::new();
+    let made = request(&c, &keys, &back, "signIn", json!({ "opens": [SISTER] }))
+        .await
+        .unwrap();
+    let url = made["url"].as_str().unwrap().to_owned();
+    let mut on_page = SoftAuthenticator::with_key(&extra, "localhost", &origin(&url));
+    let (code, done) = sign_in_on_page(&Page::new(&url), &mut on_page).await;
+    assert_eq!(code, 200, "{done}");
+    let token = session_of(&keys.open(done["redirect"].as_str().unwrap()).unwrap()).refresh_token;
+    let app = HandoffKeys::new();
+    let _opened = open(&c, 0, SISTER, &app, &token, Some(&keys))
+        .await
+        .unwrap();
+
+    let hash =
+        |token: &str| calimero_identity::b64url(&calimero_identity::sha256(token.as_bytes()));
+    let node = c.nodes[0].as_ref().unwrap().node.clone();
+    let record = node
+        .refresh_sys(&token, |s| s.sessions.refresh.get(&hash(&token)))
+        .unwrap();
+    let _ok = alice
+        .auth()
+        .passkey_remove(&cred, Some(&mut alice_pk))
+        .await
+        .unwrap();
+    for at in 0..3 {
+        let (e, _) = open(&c, at, SISTER, &app, &token, Some(&keys))
+            .await
+            .unwrap_err();
+        assert!(e.starts_with("401"), "node {at}: {e}");
+    }
+
+    // A session of that passkey which its session group was not told to end.
+    let session = "left-behind".to_owned();
+    let shard = calimero_node::system::shard::session_shard(&session);
+    let prefix = calimero_node::system::shard::refresh_prefix(shard);
+    let token = format!("{prefix}left-behind");
+    let left = SystemCmd::PutSession {
+        hash: hash(&token),
+        record: calimero_node::types::RefreshRecord {
+            session,
+            key: calimero_node::proof::refresh_key(&token),
+            ..record
+        },
+        exchanged: false,
+    };
+    let _put = node.sys_write(&left).await.unwrap();
+    let (e, _) = open(&c, 0, SISTER, &app, &token, Some(&keys))
+        .await
+        .unwrap_err();
+    assert!(e.starts_with("401"), "{e}");
+    assert!(e.contains("passkey this session used was removed"), "{e}");
 }

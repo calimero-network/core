@@ -55,6 +55,11 @@ def _parse_response(
 
         return response_404
 
+    if response.status_code == 409:
+        response_409 = Error.from_dict(response.json())
+
+        return response_409
+
     if response.status_code == 413:
         response_413 = Error.from_dict(response.json())
 
@@ -105,8 +110,9 @@ def sync_detailed(
     cluster's sign-up policy (with `invite`) and this node's pace of sign-ups first (`403
     SIGN_UP_REFUSED`, `429 RATE_LIMITED`); `name` is the account's name the page starts with.
     `deployment` is the deployment the page comes through: on a deployment's host, that deployment (one
-    named must be it); elsewhere one that offers `package` (`400 DEPLOYMENT_NOT_FOR_PACKAGE`). The
-    request lives 10 minutes in this node's memory and is used once. 64 KiB at most.
+    named must be it); elsewhere one that offers `package` (`400 DEPLOYMENT_NOT_FOR_PACKAGE`). `opens`
+    names the packages the session may open, as on `login/begin`. The request lives 10 minutes in this
+    node's memory and is used once. 64 KiB at most.
 
     **Who:** anyone.
 
@@ -155,8 +161,9 @@ def sync(
     cluster's sign-up policy (with `invite`) and this node's pace of sign-ups first (`403
     SIGN_UP_REFUSED`, `429 RATE_LIMITED`); `name` is the account's name the page starts with.
     `deployment` is the deployment the page comes through: on a deployment's host, that deployment (one
-    named must be it); elsewhere one that offers `package` (`400 DEPLOYMENT_NOT_FOR_PACKAGE`). The
-    request lives 10 minutes in this node's memory and is used once. 64 KiB at most.
+    named must be it); elsewhere one that offers `package` (`400 DEPLOYMENT_NOT_FOR_PACKAGE`). `opens`
+    names the packages the session may open, as on `login/begin`. The request lives 10 minutes in this
+    node's memory and is used once. 64 KiB at most.
 
     **Who:** anyone.
 
@@ -200,8 +207,9 @@ async def asyncio_detailed(
     cluster's sign-up policy (with `invite`) and this node's pace of sign-ups first (`403
     SIGN_UP_REFUSED`, `429 RATE_LIMITED`); `name` is the account's name the page starts with.
     `deployment` is the deployment the page comes through: on a deployment's host, that deployment (one
-    named must be it); elsewhere one that offers `package` (`400 DEPLOYMENT_NOT_FOR_PACKAGE`). The
-    request lives 10 minutes in this node's memory and is used once. 64 KiB at most.
+    named must be it); elsewhere one that offers `package` (`400 DEPLOYMENT_NOT_FOR_PACKAGE`). `opens`
+    names the packages the session may open, as on `login/begin`. The request lives 10 minutes in this
+    node's memory and is used once. 64 KiB at most.
 
     **Who:** anyone.
 
@@ -248,8 +256,9 @@ async def asyncio(
     cluster's sign-up policy (with `invite`) and this node's pace of sign-ups first (`403
     SIGN_UP_REFUSED`, `429 RATE_LIMITED`); `name` is the account's name the page starts with.
     `deployment` is the deployment the page comes through: on a deployment's host, that deployment (one
-    named must be it); elsewhere one that offers `package` (`400 DEPLOYMENT_NOT_FOR_PACKAGE`). The
-    request lives 10 minutes in this node's memory and is used once. 64 KiB at most.
+    named must be it); elsewhere one that offers `package` (`400 DEPLOYMENT_NOT_FOR_PACKAGE`). `opens`
+    names the packages the session may open, as on `login/begin`. The request lives 10 minutes in this
+    node's memory and is used once. 64 KiB at most.
 
     **Who:** anyone.
 

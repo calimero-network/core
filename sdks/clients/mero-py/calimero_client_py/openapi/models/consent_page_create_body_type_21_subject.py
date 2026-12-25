@@ -6,7 +6,15 @@ from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
 
+from typing import cast
+from typing import cast, Union
 from typing import Union
+
+if TYPE_CHECKING:
+    from ..models.consent_page_create_body_type_21_subject_policy_type_0 import (
+        ConsentPageCreateBodyType21SubjectPolicyType0,
+    )
+
 
 T = TypeVar("T", bound="ConsentPageCreateBodyType21Subject")
 
@@ -16,29 +24,83 @@ class ConsentPageCreateBodyType21Subject:
     """
     Attributes:
         org (Union[Unset, str]):
+        app (Union[Unset, str]):
+        policy (Union['ConsentPageCreateBodyType21SubjectPolicyType0', None, Unset]):
     """
 
     org: Union[Unset, str] = UNSET
+    app: Union[Unset, str] = UNSET
+    policy: Union["ConsentPageCreateBodyType21SubjectPolicyType0", None, Unset] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
+        from ..models.consent_page_create_body_type_21_subject_policy_type_0 import (
+            ConsentPageCreateBodyType21SubjectPolicyType0,
+        )
+
         org = self.org
+
+        app = self.app
+
+        policy: Union[None, Unset, dict[str, Any]]
+        if isinstance(self.policy, Unset):
+            policy = UNSET
+        elif isinstance(self.policy, ConsentPageCreateBodyType21SubjectPolicyType0):
+            policy = self.policy.to_dict()
+        else:
+            policy = self.policy
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update({})
         if org is not UNSET:
             field_dict["org"] = org
+        if app is not UNSET:
+            field_dict["app"] = app
+        if policy is not UNSET:
+            field_dict["policy"] = policy
 
         return field_dict
 
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
+        from ..models.consent_page_create_body_type_21_subject_policy_type_0 import (
+            ConsentPageCreateBodyType21SubjectPolicyType0,
+        )
+
         d = dict(src_dict)
         org = d.pop("org", UNSET)
 
+        app = d.pop("app", UNSET)
+
+        def _parse_policy(
+            data: object,
+        ) -> Union["ConsentPageCreateBodyType21SubjectPolicyType0", None, Unset]:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            try:
+                if not isinstance(data, dict):
+                    raise TypeError()
+                policy_type_0 = ConsentPageCreateBodyType21SubjectPolicyType0.from_dict(
+                    data
+                )
+
+                return policy_type_0
+            except:  # noqa: E722
+                pass
+            return cast(
+                Union["ConsentPageCreateBodyType21SubjectPolicyType0", None, Unset],
+                data,
+            )
+
+        policy = _parse_policy(d.pop("policy", UNSET))
+
         consent_page_create_body_type_21_subject = cls(
             org=org,
+            app=app,
+            policy=policy,
         )
 
         consent_page_create_body_type_21_subject.additional_properties = d

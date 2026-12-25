@@ -792,7 +792,12 @@ async fn forged_sessions_counters_key_revocations_and_accounts_are_refused() {
     // The leader's tokens open nothing; alice's own still refreshes, her
     // passkey still signs in, and the victim's sign-up goes through.
     for token in [theirs, also_theirs] {
-        let e = c.client(0).auth().refresh(token, None).await.unwrap_err();
+        let e = c
+            .client(0)
+            .auth()
+            .refresh(token, None, None)
+            .await
+            .unwrap_err();
         assert_eq!(e.code(), Some("UNAUTHENTICATED"), "{e}");
     }
     let _s = alice_client.refresh().await.unwrap();
@@ -1153,7 +1158,7 @@ async fn sessions_signed_by_an_unapproved_node_reach_nothing() {
     // the same ceremony then finishes on an approved node.
     let begin = on3
         .auth()
-        .login_begin(None, None, None)
+        .login_begin(None, None, None, None)
         .await
         .map(wire)
         .unwrap();

@@ -105,6 +105,9 @@ pub struct ClusterRecords {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub managed_packages: BTreeMap<String, String>,
     pub unbound_publishers: BTreeMap<String, u64>,
+    /// Left out when empty, so the records of a cluster naming no app write as before.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub app_names: BTreeMap<String, String>,
     pub deployers: BTreeMap<String, DeployerGrant>,
     pub cluster_owner: Option<Deployer>,
 }
@@ -124,6 +127,7 @@ impl ClusterRecords {
             release_deadlines: s.approvals.release_deadlines.clone().into_inner(),
             managed_packages: s.approvals.managed_packages.clone().into_inner(),
             unbound_publishers: s.packages.unbound_publishers.clone().into_inner(),
+            app_names: s.packages.app_names.clone().into_inner(),
             deployers: s.deployments.deployers.clone().into_inner(),
             cluster_owner: s.deployments.cluster_owner.clone(),
         }
@@ -151,6 +155,7 @@ impl ClusterRecords {
             .packages
             .unbound_publishers
             .replace(self.unbound_publishers);
+        let _old = s.packages.app_names.replace(self.app_names);
         let _old = s.deployments.deployers.replace(self.deployers);
         *s.deployments.cluster_owner = self.cluster_owner;
     }
@@ -779,6 +784,7 @@ mod tests {
         root.packages
             .unbound_publishers
             .insert("did:key:x".into(), 1);
+        root.packages.app_names.insert("chat".into(), "p".into());
         let mut tenant = SystemState::default();
         let diff = root_diff(&tenant, &root, "acme", &BTreeSet::new(), true, None);
         assert!(!diff.is_empty());
@@ -789,6 +795,7 @@ mod tests {
             tenant.operator_manages("p", "did:key:x"),
             "an org's approval is judged there"
         );
+        assert_eq!(tenant.packages.app_names.get("chat"), Some(&"p".into()));
         assert!(root_diff(&tenant, &root, "acme", &BTreeSet::new(), true, None).is_empty());
         // Computed against the replica before that sync: refused.
         root.packages.unbound_publishers.clear();

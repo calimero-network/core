@@ -23,6 +23,7 @@
 
 package com.calimero.mero.api.models
 
+import com.calimero.mero.api.models.ConsentResultOutcomeTeamsInner
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
@@ -42,6 +43,8 @@ import kotlinx.serialization.Contextual
  * @param app 
  * @param link 
  * @param on 
+ * @param mode 
+ * @param teams 
  */
 @Serializable
 
@@ -78,7 +81,13 @@ data class ConsentResultOutcome (
     val link: kotlin.String? = null,
 
     @SerialName(value = "on")
-    val on: kotlin.Boolean? = null
+    val on: kotlin.Boolean? = null,
+
+    @SerialName(value = "mode")
+    val mode: kotlin.String? = null,
+
+    @SerialName(value = "teams")
+    val teams: kotlin.collections.List<ConsentResultOutcomeTeamsInner>? = null
 
 ) {
 

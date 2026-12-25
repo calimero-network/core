@@ -57,6 +57,11 @@
 //! opens a session bound to that package, as from the package's host
 //! (`Node::app_origin_package` answers for both).
 //!
+//! A cluster that is one product may give its packages names a person can read,
+//! `chat.{apps_domain}` (`PUT /ops/app-names`): the same site and the same package
+//! origin as `{label}`
+//! ([Named hosts](https://calimero-network.github.io/core/protocol/packages/#named-hosts)).
+//!
 //! A package's manager may also have the cluster serve its frontend on a
 //! domain of their own (a custom domain, `kv.example.com`): an origin they
 //! registered with `served: true` (`crate::origins`). The node serves the
@@ -81,7 +86,7 @@ use tokio::sync::Semaphore;
 pub use calimero_control_plane::origins::{deployment_package, Site};
 
 use crate::node::Node;
-use crate::system::{compare_versions, SystemState};
+use crate::system::{compare_versions, SystemState, HOST_LABEL_CHARS};
 
 /// v1's content security policy; [`page_csp`] completes its `connect-src`.
 const CSP_HEAD: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'; connect-src 'self'";
@@ -374,7 +379,17 @@ impl Node {
         let domain = self.config.apps_domain.as_deref()?;
         let (name, _port) = host_parts(host);
         let label = name.strip_suffix(domain)?.strip_suffix('.')?;
-        if label.len() != 52 || label.contains('.') {
+        if let Some(package) = s.packages.app_names.get(label) {
+            // A node's own address may be under the domain, and stays the node's.
+            if self.is_api_host(&name) {
+                return None;
+            }
+            return s.packages.records.contains_key(package).then(|| Site {
+                package: package.clone(),
+                deployment: None,
+            });
+        }
+        if label.len() != HOST_LABEL_CHARS || label.contains('.') {
             return None;
         }
         {
@@ -613,19 +628,16 @@ pub async fn layer(State(node): State<Arc<Node>>, req: Request, next: Next) -> R
 }
 
 /// A host under the apps domain that is no package's: answered 404 here, so
-/// it never reaches the node's routes either.
+/// it never reaches the node's routes either. A node's own API host may be
+/// under it, and is the node's.
 fn looks_like_app_host(node: &Node, host: &str) -> bool {
     let Some(domain) = node.config.apps_domain.as_deref() else {
         return false;
     };
-    let name = host
-        .rsplit_once(':')
-        .map_or(host, |(h, _)| h)
-        .to_ascii_lowercase();
-    name.strip_suffix('.')
-        .unwrap_or(&name)
-        .strip_suffix(domain)
+    let (name, _port) = host_parts(host);
+    name.strip_suffix(domain)
         .is_some_and(|rest| rest.ends_with('.'))
+        && !node.is_api_host(&name)
 }
 
 async fn serve(node: &Node, site: &Site, req: Request) -> Response {

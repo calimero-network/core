@@ -215,7 +215,7 @@ the sealed `/result`, as `outcome`: `{ "orgId" }` for `createOrg` (with
 `teamId`, see below),
 `{ "token" }` for `createInvite` (the page's own answer, which travels in the
 clear, never carries it), `{ "org" }` for `acceptInvite` (`{ "app", "org" }` for an instance invite), `{ "orgId", "name" }`
-for `renameOrg`, `{ "apps" }` (the apps deleted) for `deleteOrg`, `{ "link", "token" }`
+for `renameOrg`, `{ "apps" }` (the apps deleted) for `deleteOrg`, `{ "mode", "teams" }` for `addApps`, `{ "link", "token" }`
 for `createPublicLink` (the token is minted on the node and, like an invite's, never
 reaches the page's answer or the redirect) and `{ "app", "link" }` for
 `revokePublicLink`, `{ "app", "on" }` for `setBytesEgress`; the other
@@ -257,6 +257,7 @@ feature gate is new:
 | `revokeInvite` | `DELETE /orgs/{org}/invites/{key}` | whoever sees the invite (`SystemState::sees_invite`; else `404`) |
 | `renameOrg` | `POST /orgs/{org}/name` | the owner or an admin (`403`); a name that fits (`400`) |
 | `deleteOrg` | `DELETE /orgs/{org}` | the owner (`403`); not while it owns a deployment (`409`) |
+| `addApps` | `POST /orgs/{org}/app-teams` | an admin (`403`), for 1 to 32 packages the person may use (`404`), the asking app's own or others; an organization that has app teams, and at least one package without its own there (`409 ALREADY_ADDED`). Each package gets its app team, so its page works in the organization; the asking app gains nothing in them. Packages that have one are left out, and open teams stay open |
 | `setCapabilities` | `POST /orgs/{org}/capabilities` | with `team`: its managers or `MANAGE_MEMBERS` there; without: an admin (`403`); a team the asker sees, a member with a row there (`404`) |
 | `setAllApps` | `POST /orgs/{org}/all-apps` | an admin (`403`); a member (`404`), and a change (`409`) |
 | `setEgress` | `POST /orgs/{org}/egress`, or `POST /apps/{app}/egress` with `app` | an admin (`403`); a member (`404`), the app in the organization (`404`), and a change (`409`). Turning egress back on (`egress: true`) is made only here: the routes refuse it elsewhere `403 CONSENT_PAGE_REQUIRED` |
@@ -683,6 +684,7 @@ text only.
 | `revokeInvite` | `org:<org> / __revoke_invite / { inviteKey }` |
 | `renameOrg` | `org:<org> / __rename_org / { name }` |
 | `deleteOrg` | `org:<org> / __delete_org / { org }` |
+| `addApps` | `org:<org> / __scope_apps / { apps, shared }` |
 | `setCapabilities` | a member's: `org:<org> / __set_capabilities / { team, account, capabilities }`; a default: `__set_default_capabilities / { capabilities }` or `{ team, capabilities }` |
 | `setAllApps` | `org:<org> / __set_all_apps / { account, allApps }` |
 | `setEgress` | `org:<org> / __set_egress / { app, egress }` (`app: null` for the organization) |
@@ -764,7 +766,7 @@ unless another crate is named. The design and its reasons are above; a module's 
 Code: `consent_page.rs`; docs: protocol "The consent page".
 
 An app (any session of the account, package-bound included) asks `POST /consent/requests { kind:
-release|upgrade|upgradeUnit|delegate|outbound|createOrg|createInvite|acceptInvite|leaveOrg|removeMember|setMemberRole|setMemberTeams|removeMemberTeams|revokeInvite|renameOrg|deleteOrg|setCapabilities|setAllApps|install|updatePolicy|updates,
+release|upgrade|upgradeUnit|delegate|outbound|createOrg|createInvite|acceptInvite|leaveOrg|removeMember|setMemberRole|setMemberTeams|removeMemberTeams|revokeInvite|renameOrg|deleteOrg|addApps|setCapabilities|setAllApps|install|updatePolicy|updates,
 scope?, subject, returnTo }` (sealed; a release subject is `{ version, withdraw? }`, `withdraw:
 true` withdrawing its approval) and gets `{ requestId, url, expiresAt, code }`
 (`consent_page::confirmation_code`, shown on the page and by the console); `returnTo` is the
@@ -812,18 +814,18 @@ refused above the creator's own bits (`Org::may_grant`, in
 Moderation and settings (`consent_page/orgs.rs`): `leaveOrg { org }`, `removeMember { org, account
 }`, `setMemberRole { org, account, role }`, `setMemberTeams { org, account, teams: [TeamRow] }`,
 `removeMemberTeams { org, account, teams }`, `revokeInvite { org, inviteKey }`, `renameOrg { org,
-name }`, `deleteOrg { org }`, `setCapabilities { org, account?, team?, capabilities }` (both shapes)
+name }`, `deleteOrg { org }`, `addApps { org, packages }`, `setCapabilities { org, account?, team?, capabilities }` (both shapes)
 and `setAllApps { org, account, allApps }`.
 Each is judged at request time with the log's predicates (role, a team's lead or `MANAGE_MEMBERS`,
 `sees_invite`; `system::judge_team_rows` and `judge_remove_team_rows` run the batch rules on a copy
 of the org) and the routes' feature gates, and `act` runs the route's `pub(crate)` function
 (`api::remove_member`, `set_member_role`, `set_member_teams`, `remove_member_teams`,
-`revoke_invite`, `rename_org`, `delete_org`, `set_capabilities`, `set_all_apps`), so consent and log
+`revoke_invite`, `rename_org`, `delete_org`, `scope_apps`, `set_capabilities`, `set_all_apps`), so consent and log
 entry are the API's.
 `still_current` refuses a page whose role, name, deletion counts, capabilities or all-apps grant
 changed (`409 CONSENT_STALE`).
 People are named as the approver sees them (`Org::member_metadata` name, else the account's).
-The route's non-empty answer is the `outcome` (`renameOrg`, `deleteOrg`).
+The route's non-empty answer is the `outcome` (`renameOrg`, `deleteOrg`, `addApps`).
 With `Config::attestation_verifier_url` (`merod --attestation-verifier-url`, checked by
 `consent_page::verifier_base`) `model` adds `verifier { url, host, release, mock }` for every kind
 (`null` without it): mdma's link

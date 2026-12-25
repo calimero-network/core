@@ -3,6 +3,7 @@ from enum import Enum
 
 class ConsentResultKind(str, Enum):
     ACCEPTINVITE = "acceptInvite"
+    ADDAPPS = "addApps"
     CREATEINVITE = "createInvite"
     CREATEORG = "createOrg"
     CREATEPUBLICLINK = "createPublicLink"

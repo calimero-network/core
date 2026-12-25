@@ -112,7 +112,7 @@ the same route as that person.
 | Rename or delete an organization | ✓ | `403` | `renameOrg`, `deleteOrg` |
 | Capabilities, a member's or a default | ✓ | `403` | `setCapabilities` |
 | Every app added later (`/orgs/{org}/all-apps`) | ✓ | `403` | `setAllApps` |
-| Give packages app teams (`POST /orgs/{org}/app-teams`) | ✓ | `403` | none for an existing organization (an admin, on an unbound session); a new one made with `createOrg` comes with the asking app's team |
+| Give packages app teams (`POST /orgs/{org}/app-teams`) | ✓ | `403` | `addApps`, for an organization that has app teams; a new one made with `createOrg` comes with the asking app's team |
 | A top-level team, or moving a team to the top | ✓ | `403` | none |
 | A team below its package's app team: create, rename, move within, members, delete | ✓ | ✓ (`within_team`) | — |
 | Delete, transfer or move an app | ✓ | `403` | none |
@@ -241,8 +241,13 @@ then cannot make channels: `POST /orgs/{org}/teams` without a parent is `403`,
 and there is no app team of `chat`'s to put one under. An admin gives Chat its
 app team from an unbound session (the cluster's own page, or any client signed
 in on a cluster origin) with `POST /orgs/{org}/app-teams` (`ScopeApps`, passkey
-`__scope_apps`). The same holds for an organization made before, or from an
-unbound session: no consent kind adds an app team to an existing organization.
+`__scope_apps`). The same holds for any organization with no app team yet.
+
+An organization that has app teams gets more with `addApps`, which any app's
+frontend may ask of an admin, for its own package or others': Hyperfeed asks
+once for Chat and CRM in Ann's organization, she approves on the node's page,
+and each app's own page then finds the organization and works in it. Hyperfeed
+gains nothing in either.
 
 ## Worked example: Bob joins with an invite
 

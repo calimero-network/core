@@ -80,7 +80,7 @@ pub use orgs::{
     InviteRedeemed, OrgCreated, OrgDeleted, OrgRenamed, OrgSettingsSet, TeamCreated, TeamDeleted,
 };
 pub use packages::Packages;
-pub use packages::{PublisherBound, Uninstalled};
+pub use packages::{AppNames, PublisherBound, Uninstalled, HOST_LABEL_CHARS, MAX_APP_NAMES};
 pub use prejudge::{prejudge, refused_without_role};
 pub use recovery::Recovery;
 pub use recovery::{RecoveryFinished, RecoveryStarted};
@@ -6678,6 +6678,7 @@ impl SystemCmd {
             Self::ImportHolder { .. } => Area::Recovery,
             Self::CreateRefresh { .. } => Area::Sessions,
             Self::UseRefresh { .. } => Area::Sessions,
+            Self::OpenAppSession { .. } => Area::Sessions,
             Self::RevokeSession { .. } => Area::Sessions,
             Self::SetQuotas { .. } => Area::Fleet,
             Self::SetOrgQuotas { .. } => Area::Fleet,
@@ -6690,7 +6691,9 @@ impl SystemCmd {
             Self::SetClusterVersion { .. } => Area::Fleet,
             Self::SetOperatorRelease { .. } => Area::Approvals,
             Self::SetReleaseApproval { .. } => Area::Approvals,
-            Self::BindPublisher { .. } | Self::HandOverPackage { .. } => Area::Packages,
+            Self::BindPublisher { .. }
+            | Self::HandOverPackage { .. }
+            | Self::SetAppNames { .. } => Area::Packages,
             Self::SetReleaseDeadline { .. } => Area::Approvals,
             Self::GrantDeployer { .. } => Area::Deployments,
             Self::RevokeDeployer { .. } => Area::Deployments,
@@ -6820,6 +6823,7 @@ impl SystemCmd {
         match self {
             Self::CreateRefresh { record, .. }
             | Self::UseRefresh { record, .. }
+            | Self::OpenAppSession { record, .. }
             | Self::PutSession { record, .. } => Some(shard::session_shard(&record.session)),
             Self::RevokeSession { session, .. }
             | Self::RefreshReused {
@@ -7058,6 +7062,10 @@ pub fn sign_in_args(
     // Likewise the step-ups the same passkey approves with it.
     if !then.is_empty() {
         args["then"] = json!(then);
+    }
+    // And the packages the session may open.
+    if !record.opens.is_empty() {
+        args["opens"] = json!(record.opens);
     }
     args
 }
@@ -8005,6 +8013,18 @@ pub enum SystemCmd {
         #[serde(default)]
         signature: String,
     },
+    /// A session's holder opens another app of its publisher in the same browser: a token of its
+    /// own, `hash`, in the same session, bound to that app and its holder key. Judged by the
+    /// packages the session's passkey approved ([`RefreshRecord::opens`]) and signed with the
+    /// key of `from`, the session's live token ([`crate::proof::open_app_message`]).
+    /// Spec: [Sessions that open other apps](https://calimero-network.github.io/core/protocol/identities/#sessions-that-open-other-apps)
+    OpenAppSession {
+        from: String,
+        hash: String,
+        record: RefreshRecord,
+        now: u64,
+        signature: String,
+    },
     RevokeSession {
         session: String,
         actor: AccountId,
@@ -8698,6 +8718,14 @@ pub enum SystemCmd {
         signer: String,
         managed: bool,
         /// The operator's signature over it ([`crate::proof`]).
+        #[serde(default)]
+        proof: Value,
+    },
+    /// The operator sets every name packages are served at under the apps domain
+    /// ([`Packages::app_names`], name -> package), signed over `cluster / __app_names /
+    /// { names }`: the whole map, so a name left out is gone.
+    SetAppNames {
+        names: BTreeMap<String, String>,
         #[serde(default)]
         proof: Value,
     },

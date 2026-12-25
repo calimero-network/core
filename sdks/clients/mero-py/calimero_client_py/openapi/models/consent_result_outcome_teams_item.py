@@ -6,27 +6,32 @@ from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
 
-T = TypeVar("T", bound="ConsentPageCreateBodyType19SubjectNewOrg")
+T = TypeVar("T", bound="ConsentResultOutcomeTeamsItem")
 
 
 @_attrs_define
-class ConsentPageCreateBodyType19SubjectNewOrg:
+class ConsentResultOutcomeTeamsItem:
     """
     Attributes:
-        name (str):
+        package (str):
+        team_id (str):
     """
 
-    name: str
+    package: str
+    team_id: str
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        name = self.name
+        package = self.package
+
+        team_id = self.team_id
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
             {
-                "name": name,
+                "package": package,
+                "teamId": team_id,
             }
         )
 
@@ -35,14 +40,17 @@ class ConsentPageCreateBodyType19SubjectNewOrg:
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
         d = dict(src_dict)
-        name = d.pop("name")
+        package = d.pop("package")
 
-        consent_page_create_body_type_19_subject_new_org = cls(
-            name=name,
+        team_id = d.pop("teamId")
+
+        consent_result_outcome_teams_item = cls(
+            package=package,
+            team_id=team_id,
         )
 
-        consent_page_create_body_type_19_subject_new_org.additional_properties = d
-        return consent_page_create_body_type_19_subject_new_org
+        consent_result_outcome_teams_item.additional_properties = d
+        return consent_result_outcome_teams_item
 
     @property
     def additional_keys(self) -> list[str]:

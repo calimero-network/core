@@ -324,6 +324,37 @@ path above, `/d/{deployment}/` included), and an origin of the package: CORS
 admits it, and a passkey ceremony from it opens a session bound to the package.
 A cluster label made for another cluster answers `404`.
 
+### Named hosts
+
+A cluster that is one product can give its packages names a person can read:
+with `{ "chat": "com.example.chat" }` set, every node serves `com.example.chat`
+at `chat.D` as well. It is the package's own site under another name, exactly
+as a cluster host is: every path above, the same package origin, sessions bound
+to the package, and the same site for a passkey made there, so a passkey made
+on `chat.D` answers on `{label}.D` too. With `--rp-id` set to D, a passkey the
+cluster's own pages made answers on every app of the product.
+
+- **Whose decision.** The operator's: `PUT /ops/app-names { names }` over the
+  [Ops API](/protocol/operator/), signed over `cluster / __app_names /
+  { names }`. It is logged, so every node serves a name once it applied the
+  entry, with none restarted. The map is set whole: a name left out is gone.
+  `GET /ops/app-names` reads it. A custom domain is the package manager's
+  instead, and a separate relying party.
+- **What a name can be.** One lowercase DNS label, at most 64 of them
+  (`MAX_APP_NAMES`). Never 52 characters, the length of a generated label, so a
+  name cannot stand for another package's or a deployment's host. A node's own
+  address stays the node's, whatever is named after it.
+- **A package the cluster lacks** has no site: its name answers `404` until the
+  package is installed.
+- **What it trusts.** Who may install a release of the package is unchanged. A
+  name pointed at another package opens that package's site, with sessions bound
+  to that package.
+- **When.** From cluster version 1.0.3 (the `appNames` feature); before it, and
+  on a cluster without `--apps-domain` (`400 NOT_SERVING`), it is refused.
+
+A node's own address may be under D (`n1.D`): it answers its API there, and its
+[consent page](/protocol/consent-page/), which needs a host the rp-id covers.
+
 ### Deployment hosts
 
 Every deployment has a host of its own too, `{dlabel}.D`, where the dlabel is
@@ -633,6 +664,7 @@ Code: `app_host.rs`.
 - `/d/{deployment}/` is looked up again on fresh state when nothing matches.
 - Every redirect keeps the request's query, after any `deployment` it adds, so `/?invite=...` reaches the page.
 - The mirror in `connect-src` is `attestation_mirror(host)`: `STAGING_ATTESTATION_MIRROR` under `STAGING_APPS_DOMAIN`, `ATTESTATION_MIRROR` on any other host, copies of mero-js's `CLOUD_ENVIRONMENTS` kept equal by `the_mirrors_match_mero_js`.
+- Named hosts are `Packages::app_names`, set by `SystemCmd::SetAppNames` (`system/packages.rs`, gated by `Feature::AppNames`), mirrored to tenant groups in `ClusterRecords` and looked up before the labels; `looks_like_app_host` leaves a node's own API host under the domain to the node.
 - Cluster hosts are `cluster_label(config.cluster, package)`; deployment hosts are `deployment_label(id)`, served as an `app_host::Site`.
 
 #### Package-bound sessions

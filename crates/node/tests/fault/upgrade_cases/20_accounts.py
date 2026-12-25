@@ -393,7 +393,7 @@ not_covered("Accounts", "Finishing a sign-up with a cluster sign-up invite (`reg
 not_covered("Accounts", ("Consent-page approvals (`/consent/requests`: release, upgrade and outbound approvals; the "
                          "organization kinds `createOrg`, `createInvite`, `acceptInvite`, `leaveOrg`, `removeMember`, "
                          "`setMemberRole`, `setMemberTeams`, `removeMemberTeams`, `revokeInvite`, `renameOrg`, "
-                         "`deleteOrg`, `setCapabilities`, `setAllApps`, `setEgress`) and the page's verifier link"),
+                         "`deleteOrg`, `addApps`, `setCapabilities`, `setAllApps`, `setEgress`) and the page's verifier link"),
             "a consent request is approved in a browser on the node's consent page; the cluster tests "
             "in `consent_page/` cover every kind on one build. What an approval writes is the same log entry as "
             "the API's route, which the organization and team cases cover; a `createOrg` asked from an app's "
@@ -426,6 +426,12 @@ not_covered("Accounts", "Signing up or in on the node's account page (`POST /acc
             "`a_passkey_made_on_the_account_page_approves_on_the_consent_page` and "
             "`the_account_page_offers_a_recovery_code_and_a_second_passkey_after_sign_up` (`consent_page/account_page.rs`) "
             "cover it on one build")
+
+not_covered("Accounts", "A session that opens its publisher's other apps without the passkey (`opens` on `login/begin` and "
+            "`/account/requests`, `POST /account/requests/{request}/open`, `RefreshRecord::opens`, `OpenAppSession`)",
+            "both sessions are bound to browsers' P-256 holder keys, which the suite's standard-library Python cannot make. "
+            "`one_approval_opens_the_publishers_other_apps` (`consent_page/account_page.rs`) and "
+            "`a_session_opens_only_the_apps_its_passkey_approved` (control-plane) cover it on one build")
 
 not_covered("Accounts", "The account screens on the node (`GET /account`, `POST /account/manage/*`): passkeys, the "
             "recovery code, organizations and apps, and an instance's export, each change approved with a passkey there",

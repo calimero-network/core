@@ -5,11 +5,11 @@
 //! A sign-up through a deployment that names a sign-up gate goes to the gate before any passkey
 //! is made, and goes on with the gate's signed admission for its request (`check_admission`).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 use axum::body::Bytes;
-use axum::extract::{Request, State};
+use axum::extract::{Path, Request, State};
 use axum::http::Method;
 use axum::middleware::Next;
 use axum::response::Response;
@@ -31,7 +31,7 @@ use crate::proof::{
     admission_message, check_holder_key, verify_admission_signature, HOLDER_PROOF_SKEW_SECS,
 };
 use crate::system::SignUpGate;
-use crate::types::now_secs;
+use crate::types::{now_secs, HolderProof};
 
 mod manage;
 pub use manage::ManageGrants;
@@ -86,6 +86,28 @@ pub struct AccountRequestBody {
     /// host `returnTo` is, when it is a deployment's host.
     #[serde(default)]
     deployment: Option<String>,
+    /// The packages the session may open in the same browser without the passkey again
+    /// (`RefreshRecord::opens`).
+    #[serde(default)]
+    opens: BTreeSet<String>,
+}
+
+/// `POST /account/requests/{request}/open`: the session that opens the request's app.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OpenBody {
+    refresh_token: String,
+    /// The proof by that session's holder key, as a refresh carries.
+    #[serde(default)]
+    holder_proof: Option<HolderProof>,
+}
+
+/// `POST /account/requests/{request}/open`: where to send the person, the app's session sealed
+/// in its fragment.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountRequestOpened {
+    redirect: String,
 }
 
 /// `POST /account/requests`: the request, the page to send the person to and when it lapses.
@@ -100,6 +122,8 @@ pub struct AccountRequestMade {
 /// A request this node holds. It names an invite token, so it never shows in a `Debug` print.
 #[derive(Clone)]
 struct AccountRequest {
+    /// The packages the session may open ([`crate::api::opens_for`]).
+    opens: BTreeSet<String>,
     mode: Mode,
     /// The package and origin the session is bound to, and the app's holder key.
     from: AppOrigin,
@@ -140,6 +164,7 @@ impl AccountRequest {
         PageBinding {
             from: self.from.clone(),
             holder: self.holder.clone(),
+            opens: self.opens.clone(),
         }
     }
 }
@@ -377,6 +402,7 @@ pub async fn create(
             "a sign-in takes no invite or name",
         ));
     }
+    let opens = crate::api::opens_for(&node, body.opens, true).await?;
     let known = |node: &Node| node.sys(|s| s.packages.records.contains_key(&body.package));
     if !known(&node) {
         let _caught_up = node.sys_fresh().await;
@@ -398,6 +424,7 @@ pub async fn create(
     let id = node.account_requests.insert(
         node.config.node_id,
         AccountRequest {
+            opens,
             mode: body.mode,
             from,
             holder: body.holder_key,
@@ -424,6 +451,108 @@ pub async fn create(
         url: url.into(),
         expires_at,
     }))
+}
+
+/// What opening a request's app needs of it, wherever the request is held: its app's page, the
+/// app's holder key and the key the answer is sealed to.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Opening {
+    package: String,
+    return_to: String,
+    holder: String,
+    seal_key: Vec<u8>,
+}
+
+/// The sign-in request `id` this node holds, gone from it: a request opens one session, on the
+/// page or by [`open_app`]. A sign-up's is refused, and stays.
+pub fn take_opening(node: &Node, id: &str) -> Result<Opening, ApiError> {
+    let now = now_secs();
+    if node.account_requests.get(id, now)?.mode != Mode::SignIn {
+        return Err(ApiError::bad_request(
+            "BAD_REQUEST",
+            "only a sign-in request is opened by a session",
+        ));
+    }
+    let r = node.account_requests.take(id, now)?;
+    if let Some(challenge) = &r.challenge {
+        crate::api::drop_pending(node, challenge);
+    }
+    Ok(Opening {
+        package: r.from.package,
+        return_to: r.return_to.into(),
+        holder: r.holder,
+        seal_key: r.seal_key,
+    })
+}
+
+/// `POST /account/requests/{request}/open`: a session whose passkey approved the request's app
+/// opens it, with no page and no passkey (`api::open_app_session`). The app's session
+/// is sealed to the app's key, so the page that asks never reads it.
+///
+/// Spec: [Sessions that open other apps](https://calimero-network.github.io/core/protocol/identities/#sessions-that-open-other-apps)
+pub async fn open_app(
+    State(node): State<Arc<Node>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Result<Json<AccountRequestOpened>, ApiError> {
+    if body.len() > MAX_ACCOUNT_BODY_BYTES {
+        return Err(ApiError::new(413, "TOO_LARGE", "account request too large"));
+    }
+    let body: OpenBody = serde_json::from_slice(&body)
+        .map_err(|e| ApiError::bad_request("BAD_REQUEST", &e.to_string()))?;
+    if !is_request_id(&id) {
+        return Err(unknown_request());
+    }
+    // The node a request's id names holds it, as a ceremony's does.
+    let held_by = id
+        .split_once('.')
+        .and_then(|(n, _)| n.parse::<u64>().ok())
+        .ok_or_else(unknown_request)?;
+    let o = if held_by == node.config.node_id {
+        take_opening(&node, &id)?
+    } else {
+        let addr = node
+            .sys(|s| s.replica_node(&held_by).map(|n| n.addr.clone()))
+            .ok_or_else(unknown_request)?;
+        let v = node
+            .peer_post(&addr, "internal/account/take", &json!({ "id": id }))
+            .await
+            .map_err(|e| match e.downcast::<ApiError>() {
+                Ok(api) => api,
+                Err(e) => ApiError::unavailable(&format!(
+                    "the node that holds this request did not answer: {e}"
+                )),
+            })?;
+        serde_json::from_value(v).map_err(|e| ApiError::internal(&e.to_string()))?
+    };
+    // Judged here again: the origin may have gone since the request was made.
+    let (return_to, from) =
+        crate::consent_page::package_return_to(&node, &o.package, &o.return_to).await?;
+    let page = PageBinding {
+        from,
+        holder: o.holder,
+        opens: BTreeSet::new(),
+    };
+    let answer = crate::api::open_app_session(
+        &node,
+        &body.refresh_token,
+        body.holder_proof.as_ref(),
+        &page,
+    )
+    .await?;
+    let redirect = handoff(
+        &node,
+        &id,
+        &Handoff {
+            package: &page.from.package,
+            mode: Mode::SignIn,
+            seal_key: &o.seal_key,
+            return_to: &return_to,
+        },
+        &answer,
+    )?;
+    Ok(Json(AccountRequestOpened { redirect }))
 }
 
 /// The deployment a request comes through: the one whose host `from` is, and a deployment it
@@ -678,16 +807,24 @@ pub fn open(ours: agreement::EphemeralPrivateKey, state: &str, sealed: &str) -> 
     Some(plain.to_vec())
 }
 
-/// Where the page sends the person: `returnTo` with `fragment`, which no server sees.
-fn back(r: &AccountRequest, fragment: &str) -> String {
-    let mut u = r.return_to.clone();
+/// `return_to` with `fragment`, which no server sees: where the person goes.
+fn back(return_to: &Url, fragment: &str) -> String {
+    let mut u = return_to.clone();
     u.set_fragment(Some(fragment));
     u.into()
 }
 
-/// The session `answer` (as `/auth/passkey/*` answers it) sealed for the app, and where the
-/// page goes with it.
-fn handoff(node: &Node, id: &str, r: &AccountRequest, answer: &Value) -> Result<Value, ApiError> {
+/// What a session is handed to an app by: its package, the key it is sealed to and its page.
+struct Handoff<'a> {
+    package: &'a str,
+    mode: Mode,
+    seal_key: &'a [u8],
+    return_to: &'a Url,
+}
+
+/// The session `answer` (as `/auth/passkey/*` answers it) sealed for the app, on the address the
+/// person goes to with it.
+fn handoff(node: &Node, id: &str, to: &Handoff<'_>, answer: &Value) -> Result<String, ApiError> {
     let plain = json!({
         "v": SEALED_VERSION,
         "accountId": answer["accountId"],
@@ -696,11 +833,11 @@ fn handoff(node: &Node, id: &str, r: &AccountRequest, answer: &Value) -> Result<
         "refreshToken": answer["refreshToken"],
         "nodeUrl": node.config.public_url.trim_end_matches('/'),
         "nodes": node.api_origins(),
-        "package": r.from.package,
-        "mode": r.mode,
+        "package": to.package,
+        "mode": to.mode,
     });
-    let sealed = seal(&r.seal_key, id, plain.to_string().as_bytes())?;
-    Ok(json!({ "redirect": back(r, &format!("state={id}&box={sealed}")) }))
+    let sealed = seal(to.seal_key, id, plain.to_string().as_bytes())?;
+    Ok(back(to.return_to, &format!("state={id}&box={sealed}")))
 }
 
 // ---------------------------------------------------------------- the page
@@ -854,7 +991,9 @@ async fn begin(node: &Node, id: &str, body: &[u8]) -> Result<Value, ApiError> {
             let name = body.name.unwrap_or(r.name);
             crate::api::account_page_register_begin(node, name, r.invite.as_deref()).await?
         }
-        Mode::SignIn => crate::api::account_page_login_begin(node, r.holder.clone()).await?,
+        Mode::SignIn => {
+            crate::api::account_page_login_begin(node, r.holder.clone(), r.opens.clone()).await?
+        }
     };
     let challenge = begun["challengeId"]
         .as_str()
@@ -929,21 +1068,27 @@ async fn finish(node: &Node, id: &str, body: &[u8]) -> Result<Value, ApiError> {
             return Err(e);
         }
     };
-    let handed = handoff(node, id, &r, &answer)?;
+    let redirect = handoff(
+        node,
+        id,
+        &Handoff {
+            package: &r.from.package,
+            mode: r.mode,
+            seal_key: &r.seal_key,
+            return_to: &r.return_to,
+        },
+        &answer,
+    )?;
     if r.mode == Mode::SignIn {
         node.account_requests.done(id, now_secs());
         held.settle();
-        return Ok(handed);
+        return Ok(json!({ "redirect": redirect }));
     }
     // A new account: the page offers its setup before it hands back, with a key only the
     // page holds (the app knows the request's id, never this).
     let account = answer["accountId"]
         .as_str()
         .ok_or_else(|| ApiError::internal("a sign-up without its account"))?
-        .to_owned();
-    let redirect = handed["redirect"]
-        .as_str()
-        .ok_or_else(|| ApiError::internal("a handoff without its redirect"))?
         .to_owned();
     let key = random::<32>();
     let now = now_secs();
@@ -1019,7 +1164,7 @@ fn cancel(node: &Node, id: &str) -> Result<Value, ApiError> {
     if let Some(challenge) = &r.challenge {
         crate::api::drop_pending(node, challenge);
     }
-    Ok(json!({ "redirect": back(&r, &format!("state={id}&cancelled=1")) }))
+    Ok(json!({ "redirect": back(&r.return_to, &format!("state={id}&cancelled=1")) }))
 }
 
 #[cfg(test)]
@@ -1052,6 +1197,7 @@ mod tests {
 
     fn request(expires_at: u64) -> AccountRequest {
         AccountRequest {
+            opens: BTreeSet::new(),
             mode: Mode::SignIn,
             from: AppOrigin {
                 package: "com.example.app".into(),

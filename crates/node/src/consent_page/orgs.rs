@@ -5,6 +5,9 @@
 //!
 //! - Membership: `leaveOrg`, `removeMember`, `setMemberRole`,
 //!   `setMemberTeams`, `removeMemberTeams`, `revokeInvite`.
+//! - Apps: `addApps`, an app team for each package named, so one approval gives
+//!   an organization several apps ([Organization kinds](https://calimero-network.github.io/core/protocol/consent-page/#moderation-and-settings)).
+//!   The asking app may name others: it gains nothing in them.
 //! - Settings: `renameOrg`, `deleteOrg`, `setCapabilities` (a member's or a
 //!   default), `setAllApps`, `setEgress` (the organization's or one instance's
 //!   egress switch; on again is a red change, shown as one, and this page is the
@@ -24,18 +27,21 @@ use serde_json::{json, Value};
 
 use super::{attention, phrase, plain_date, role_words, stale, Acted};
 use crate::api::{
-    delete_org, remove_member, remove_member_teams, rename_org, revoke_invite, set_all_apps,
-    set_capabilities, set_egress, set_member_role, set_member_teams, CapabilitiesBody, ConfirmBody,
-    EgressBody, Principal,
+    delete_org, remove_member, remove_member_teams, rename_org, revoke_invite, scope_apps,
+    set_all_apps, set_capabilities, set_egress, set_member_role, set_member_teams,
+    CapabilitiesBody, ConfirmBody, EgressBody, Principal,
 };
 use crate::error::ApiError;
 use crate::node::Node;
-use crate::system::{SystemState, TeamRow};
-use crate::types::{caps, Org, OrgRole, TeamRole};
+use crate::system::{ScopeApp, SystemState, TeamRow};
+use crate::types::{caps, Org, OrgMode, OrgRole, TeamRole};
 
 /// The longest organization, account, team or invite id an organization
 /// request may name (ids are base64url of 16 bytes, invite keys 64 hex).
 pub const MAX_SUBJECT_ID_BYTES: usize = 128;
+
+/// The most packages one `addApps` names: a page lists every one.
+pub const MAX_ADD_APPS: usize = 32;
 
 // ---------------------------------------------------------------- subjects
 
@@ -97,6 +103,14 @@ pub struct RenameOrgSubject {
     name: String,
 }
 
+/// `addApps`: packages the organization's people get, as `POST /orgs/{org}/app-teams` adds them.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AddAppsSubject {
+    org: String,
+    packages: Vec<String>,
+}
+
 /// `setCapabilities`, both of `POST /orgs/{org}/capabilities`'s shapes: a
 /// member's (`account`; organization-wide, or in `team`), or without an
 /// account a default (the organization's, or `team`'s).
@@ -140,6 +154,7 @@ pub(super) enum OrgAsk {
     RevokeInvite(RevokeInviteSubject),
     Rename(RenameOrgSubject),
     Delete(OrgSubject),
+    AddApps(AddAppsSubject),
     SetCapabilities(SetCapabilitiesSubject),
     SetAllApps(SetAllAppsSubject),
     SetEgress(EgressSubject),
@@ -188,6 +203,13 @@ pub(super) enum OrgAction {
         /// What the page said goes with it.
         holds: Holds,
     },
+    AddApps {
+        org: String,
+        /// The packages to add, each with the team name the page showed.
+        apps: Vec<ScopeApp>,
+        /// Whether the page said each app is only its own people's.
+        shared: bool,
+    },
     SetCapabilities {
         org: String,
         account: Option<String>,
@@ -224,6 +246,7 @@ impl OrgAction {
             | Self::RevokeInvite { org, .. }
             | Self::Rename { org, .. }
             | Self::Delete { org, .. }
+            | Self::AddApps { org, .. }
             | Self::SetCapabilities { org, .. }
             | Self::SetAllApps { org, .. }
             | Self::SetEgress { org, .. } => org,
@@ -469,6 +492,7 @@ pub(super) async fn request(
         OrgAsk::RevokeInvite(sub) => revoke(s, account, sub, crate::api::command_time(node)),
         OrgAsk::Rename(sub) => rename(s, account, sub),
         OrgAsk::Delete(sub) => delete(s, account, sub),
+        OrgAsk::AddApps(sub) => add_apps(s, account, sub),
         OrgAsk::SetCapabilities(sub) => capabilities(s, account, sub),
         OrgAsk::SetAllApps(sub) => all_apps(s, account, sub),
         OrgAsk::SetEgress(sub) => egress(s, account, sub),
@@ -1061,6 +1085,114 @@ fn delete(s: &SystemState, actor: &str, sub: OrgSubject) -> Result<(OrgAction, V
     Ok((OrgAction::Delete { org, holds: h }, model))
 }
 
+/// `ScopeApps`' rules, for packages without an app team yet. Refused in an organization
+/// with no app teams at all: the first one changes what its guests reach
+/// (<https://calimero-network.github.io/core/protocol/organizations/>), which this page does not say.
+fn add_apps(
+    s: &SystemState,
+    actor: &str,
+    sub: AddAppsSubject,
+) -> Result<(OrgAction, Value), ApiError> {
+    let AddAppsSubject { org, packages } = sub;
+    id_fits("org", &org)?;
+    if packages.is_empty() || packages.len() > MAX_ADD_APPS {
+        return Err(ApiError::bad_request(
+            "BAD_REQUEST",
+            &format!("subject.packages names 1 to {MAX_ADD_APPS} packages"),
+        ));
+    }
+    for (i, p) in packages.iter().enumerate() {
+        id_fits("packages", p)?;
+        if packages[..i].contains(p) {
+            return Err(ApiError::bad_request(
+                "BAD_REQUEST",
+                "a package is named twice",
+            ));
+        }
+    }
+    let (o, role) = org_for(s, &org, actor)?;
+    if role < OrgRole::Admin {
+        return Err(ApiError::forbidden(crate::system::ONLY_ADMINS_INSTALL));
+    }
+    let shared = match o.mode() {
+        OrgMode::Legacy => return Err(ApiError::conflict(
+            "this organization does not keep a list of its apps yet; an admin sets that up first",
+        )),
+        OrgMode::Standalone => false,
+        OrgMode::Shared => true,
+    };
+    let mut apps = Vec::new();
+    for package in packages {
+        let used = s
+            .package_used(&package, actor, false)
+            .ok_or_else(|| ApiError::not_found("no such package"))?;
+        if o.app_team(&package).is_some() {
+            continue;
+        }
+        let name = used
+            .latest_where(|v| s.sees_release(v, actor))
+            .and_then(|v| v.metadata.get("name"))
+            .and_then(Value::as_str)
+            .filter(|n| crate::system::org_name_fits(n).is_ok())
+            .unwrap_or(&package)
+            .to_owned();
+        apps.push(ScopeApp {
+            package,
+            name: Some(name),
+            instances: None,
+            join: None,
+            keep: None,
+            child_teams: None,
+        });
+    }
+    if apps.is_empty() {
+        return Err(ApiError::new(
+            409,
+            "ALREADY_ADDED",
+            "the organization has these apps already",
+        ));
+    }
+    let name = o.name.clone();
+    // Every package in full: what a person consents to is never shortened.
+    let listed: Vec<String> = apps
+        .iter()
+        .map(|a| format!("{} ({})", a.name.as_deref().unwrap_or_default(), a.package))
+        .collect();
+    let what = count(apps.len(), "app", "apps");
+    let title = match apps.as_slice() {
+        [one] => format!("Add {} to {name}", one.name.as_deref().unwrap_or_default()),
+        _ => format!("Add {what} to {name}"),
+    };
+    // The page's main view shows the first two points: every app, and who can use them.
+    let mut points = vec![format!("{name} gets {}.", listed.join(", "))];
+    points.push(if shared {
+        "You can use each one, and choose who else does.".to_owned()
+    } else {
+        format!("Everyone in {name} can use them, except its guests.")
+    });
+    points.push("The apps it has now stay as they are.".to_owned());
+    let model = json!({
+        "kind": "addApps",
+        "scope": scope(&org, &name),
+        "headline": title,
+        "title": title,
+        "points": points,
+        "attention": [],
+        "before": format!("Until you approve, {name} has the apps it has now."),
+        "after": format!("Once you approve, {name} has {what} more."),
+        "notes": [],
+        "addApps": {
+            "org": org,
+            "packages": apps
+                .iter()
+                .map(|a| json!({ "package": a.package, "name": a.name }))
+                .collect::<Vec<_>>(),
+            "shared": shared,
+        },
+    });
+    Ok((OrgAction::AddApps { org, apps, shared }, model))
+}
+
 fn capabilities(
     s: &SystemState,
     actor: &str,
@@ -1450,6 +1582,18 @@ pub(super) fn still_current(node: &Node, action: &OrgAction) -> Result<(), ApiEr
                 Err(stale("what the organization holds"))
             }
         }
+        OrgAction::AddApps { org, apps, shared } => {
+            let now = s.orgs.records.get(org);
+            let same = now.is_some_and(|o| {
+                (o.mode() == OrgMode::Shared) == *shared
+                    && apps.iter().all(|a| o.app_team(&a.package).is_none())
+            });
+            if same {
+                Ok(())
+            } else {
+                Err(stale("the organization's apps"))
+            }
+        }
         OrgAction::SetCapabilities {
             org,
             account,
@@ -1531,6 +1675,9 @@ pub(super) async fn act(
         }
         OrgAction::Rename { org, name, .. } => rename_org(node, p, org, name, confirm).await?,
         OrgAction::Delete { org, .. } => delete_org(node, p, org, confirm).await?,
+        OrgAction::AddApps { org, apps, shared } => {
+            scope_apps(node, p, org, Some(apps), Some(shared), confirm).await?
+        }
         OrgAction::SetCapabilities {
             org,
             account,

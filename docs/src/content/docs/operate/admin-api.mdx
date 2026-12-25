@@ -154,7 +154,7 @@ field or variant, bytes that are no JSON) or a query or path parameter that does
 | `POST /auth/recovery/begin`, `POST /auth/recovery/start` | signed out | `begin { code }` → a passkey registration; `start { challengeId, code, registration }` spends the code and logs the new passkey as pending → `{ accountId, credentialId, startedAt, readyAt }`. `401` wrong or spent code, `409 RECOVERY_PENDING` | - |
 | `POST /auth/recovery/cancel` | account holder | Cancel the recovery under way with a passkey the account has; `412` first | - |
 | `POST /auth/recovery/finish` | signed out | `{ accountId? }`, `412` first, approved by the new passkey once `readyAt` passed (72 h): adds it, ends every session of the account → a session. `409 RECOVERY_NOT_READY` before | - |
-| `POST /auth/refresh` | anyone with a refresh token | `{ refreshToken, holderProof? }` → a new session and the refresh token to use next (the same one until it is an hour old) | (automatic) |
+| `POST /auth/refresh` | anyone with a refresh token | `{ refreshToken, holderProof?, opens? }` → a new session and the refresh token to use next (the same one until it is an hour old); `opens` keeps only the packages it names of those the session [may open](/protocol/identities/#sessions-that-open-other-apps) | (automatic) |
 | `POST /auth/logout` | session | End this session | |
 | `POST /auth/logout-all` | account holder | End every session of the account | `logout --all` |
 | `GET /auth/sessions` | account holder | The account's live sessions, newest opened first (at most 256): `{ items: [{ session, passkey, app, origin, openedAt, lastActiveAt, current }], next }` ([Sessions](/operate/auth/#sessions)) | `account session list` |
@@ -330,7 +330,7 @@ passkey.
 
 | Route | Who | What | meroctl |
 | --- | --- | --- | --- |
-| `POST /consent/requests` | session (an app's frontend included) | `{ kind, scope?, subject, returnTo }` → `{ requestId, url, expiresAt, code }`. `kind`: `release`, `upgrade`, `outbound`, `createOrg`, `createInvite`, `acceptInvite`, `leaveOrg`, `removeMember`, `setMemberRole`, `setMemberTeams`, `removeMemberTeams`, `revokeInvite`, `renameOrg`, `deleteOrg`, `setCapabilities`, `setAllApps`. One undecided request per account per node: a new one replaces the older, whose page then answers `404` | |
+| `POST /consent/requests` | session (an app's frontend included) | `{ kind, scope?, subject, returnTo }` → `{ requestId, url, expiresAt, code }`. `kind`: `release`, `upgrade`, `outbound`, `createOrg`, `createInvite`, `acceptInvite`, `leaveOrg`, `removeMember`, `setMemberRole`, `setMemberTeams`, `removeMemberTeams`, `revokeInvite`, `renameOrg`, `deleteOrg`, `addApps`, `setCapabilities`, `setAllApps`. One undecided request per account per node: a new one replaces the older, whose page then answers `404` | |
 | `GET /consent/{request}/result` | session (the asking account) | `{ decidedAt, ... , outcome? }`: `decidedAt` `null` while pending; `outcome` what the approval made (`{ orgId }`, `{ token }`, `{ org }`, `{ orgId, name }`, `{ apps }`) | |
 | `GET /consent/{id}`, `GET /consent/{id}/model` | anyone, in the clear | The page (static HTML, hash-only CSP, no framing) and the frozen model it shows; with `--attestation-verifier-url`, `verifier` links to the independent verifier | |
 | `POST /consent/{id}/approve`, `POST /consent/{id}/decline` | the page, same origin | Approve with the person's passkey (`412` first, over the frozen arguments; `409 CONSENT_STALE` when the facts changed), or decline | |
@@ -343,7 +343,8 @@ that belongs to the account rather than to the app's site
 
 | Route | Who | What | meroctl |
 | --- | --- | --- | --- |
-| `POST /account/requests` | anyone (sealed) | `{ package, returnTo, holderKey, sealKey, mode: signUp \| signIn, invite?, name?, deployment? }` → `{ requestId, url, expiresAt }`. `deployment`: on a deployment's host that deployment, elsewhere one offering the package (`400 DEPLOYMENT_NOT_FOR_PACKAGE`). `returnTo` must be an origin the cluster serves the package on (package or deployment host, served custom domain) or registered for it (`400 RETURN_TO_NOT_ALLOWED`); a sign-up meets the sign-up policy and this node's pace first (`403 SIGN_UP_REFUSED`, `429 RATE_LIMITED`). Held 10 minutes on this node, used once | |
+| `POST /account/requests` | anyone (sealed) | `{ package, returnTo, holderKey, sealKey, mode: signUp \| signIn, invite?, name?, deployment?, opens? }` → `{ requestId, url, expiresAt }`. `deployment`: on a deployment's host that deployment, elsewhere one offering the package (`400 DEPLOYMENT_NOT_FOR_PACKAGE`). `returnTo` must be an origin the cluster serves the package on (package or deployment host, served custom domain) or registered for it (`400 RETURN_TO_NOT_ALLOWED`); a sign-up meets the sign-up policy and this node's pace first (`403 SIGN_UP_REFUSED`, `429 RATE_LIMITED`). Held 10 minutes on this node, used once | |
+| `POST /account/requests/{request}/open` | anyone with a refresh token (sealed) | `{ refreshToken, holderProof? }` → `{ redirect }`: opens the `signIn` request's app for a session whose passkey approved it, with no prompt; the app's session is sealed to the app ([Sessions that open other apps](/protocol/identities/#sessions-that-open-other-apps)). `403 APP_NOT_APPROVED` otherwise | (the clients) |
 | `GET /account/{id}`, `GET /account/{id}/model` | anyone, in the clear | The page (static HTML, the consent page's headers) and what it shows: the app that sent the person (`app`: package, display name, publisher, return origin, deployment), the sign-up gate if the deployment names one (`gate: { url, admitted }`), the cluster, `mode` | |
 | `POST /account/{id}/begin`, `POST /account/{id}/finish`, `POST /account/{id}/cancel` | the page, same origin | The passkey ceremony under the cluster's rp-id with no origin (a sign-up's `finish` answers `412` first, confirmed on the same page), then `{ redirect }`: `returnTo#state={id}&box={sealed}`, the session bound to the package and `holderKey`, sealed to `sealKey`; `cancel` answers `returnTo#state={id}&cancelled=1`. A sign-up's `finish` also answers `setup: { key, expiresAt }`, to the page alone | |
 | `POST /account/{id}/setup/recovery`, `/setup/passkey/begin`, `/setup/passkey/finish`, `/setup/done` | the page, same origin, `setupKey` | Right after a sign-up: a recovery code (`412`, then `{ code }` once) and a second passkey (`412`, then `{ credentialId }`), each approved with the new passkey; `done` ends the request (`{ redirect }`). A wrong key is `403`, an ended request `404` | |
@@ -427,6 +428,7 @@ there.
 | `POST /ops/deployments/granted` | From now on only granted deployers install; once, never back. Signed | |
 | `POST /ops/outbound` | `{ package, prefixes, replace }`, where the operator holds outbound approvals, or for a package it manages whoever holds them | `ops outbound` |
 | `GET /ops/managed-packages`, `POST /ops/managed-packages` | The packages the operator manages ([Packages the operator manages](/protocol/governance/#packages-the-operator-manages)): read `{ items: [{ package, signer }], next }`; manage one (the answer of the `POST` is `{ managedPackages: { package: signer } }`) (`{ package, signer, managed }`, `managed: false` stops, signed over `cluster / __manage_package / { package, signer, managed }`, `428` first). `400 REJECTED` for a package not installed, signed by another signer, or past 64 | |
+| `GET /ops/app-names`, `PUT /ops/app-names` | The names packages are served at under the apps domain ([Named hosts](/protocol/packages/#named-hosts)): `{ names: { name: package } }`, set whole. Signed (`cluster / __app_names / { names }`, `428` first); `400 REJECTED` for a name that is no plain label, `400 NOT_SERVING` without an apps domain, `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.3 | |
 | `POST /ops/packages`, `POST /ops/packages/install`, `GET /ops/packages` | Install (upload or registry) and list the releases the operator upgrades to | `ops install`, `ops packages` |
 | `GET /ops/packages/{package}` | `?cursor&limit`: one package's releases the operator installed, oldest first, each with its digest and outbound prefixes (`{ package, signerId, owner, latest, items, next }`, as `GET /packages/{package}`); `404` when it installed none | |
 | `DELETE /ops/packages/{package}`, `DELETE /ops/packages/{package}/{version}` | Uninstall what the operator installed | `ops uninstall` |
@@ -453,7 +455,7 @@ its value):
 
 `/internal/raft`, `/internal/system`, `/internal/system/index`,
 `/internal/call`, `/internal/view`, `/internal/challenge/take`,
-`/internal/consent/result`, `/internal/runtime`, `/internal/digests`, `/internal/blob`,
+`/internal/consent/result`, `/internal/account/take`, `/internal/runtime`, `/internal/digests`, `/internal/blob`,
 `/internal/blob/get`, `/internal/blob/held`,
 `/internal/blob/delete`, `/internal/segment/{hash}` (`GET`, `PUT`),
 `/internal/upload-begin-body/...` and `/internal/upload/...` (a call's byte

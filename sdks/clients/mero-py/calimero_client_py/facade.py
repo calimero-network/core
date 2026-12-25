@@ -116,6 +116,8 @@ from .openapi.api.apps import watch_add as _watch_add
 from .openapi.api.apps import watch_remove as _watch_remove
 from .openapi.api.consent import consent_page_create as _consent_page_create
 from .openapi.api.consent import consent_page_result as _consent_page_result
+from .openapi.api.ops import ops_app_names_get as _ops_app_names_get
+from .openapi.api.ops import ops_app_names_set as _ops_app_names_set
 from .openapi.api.ops import ops_apps as _ops_apps
 from .openapi.api.ops import ops_backup as _ops_backup
 from .openapi.api.ops import ops_backup_key as _ops_backup_key
@@ -255,6 +257,9 @@ from .openapi.api.public import restore_recover_holder as _restore_recover_holde
 from .openapi.api.sign_up_and_deployments import (
     account_page_create as _account_page_create,
 )
+from .openapi.api.sign_up_and_deployments import (
+    account_page_open_app as _account_page_open_app,
+)
 from .openapi.api.sign_up_and_deployments import deployer_grant as _deployer_grant
 from .openapi.api.sign_up_and_deployments import deployer_list as _deployer_list
 from .openapi.api.sign_up_and_deployments import deployer_revoke as _deployer_revoke
@@ -303,6 +308,7 @@ from .openapi.api.sign_up_and_deployments import (
 from .openapi.api.sign_up_and_deployments import sign_up_public as _sign_up_public
 from .openapi.api.sign_up_and_deployments import sign_up_set as _sign_up_set
 from .openapi.models import AccountPageCreateBody
+from .openapi.models import AccountPageOpenAppBody
 from .openapi.models import AccountProofProveBody
 from .openapi.models import AccountRecoveryBeginBody
 from .openapi.models import AccountRecoveryFinishBody
@@ -354,6 +360,7 @@ from .openapi.models import ConsentPageCreateBodyType21
 from .openapi.models import ConsentPageCreateBodyType22
 from .openapi.models import ConsentPageCreateBodyType23
 from .openapi.models import ConsentPageCreateBodyType24
+from .openapi.models import ConsentPageCreateBodyType25
 from .openapi.models import ConsentPageCreateBodyType3
 from .openapi.models import ConsentPageCreateBodyType4
 from .openapi.models import ConsentPageCreateBodyType5
@@ -380,6 +387,7 @@ from .openapi.models import MemberBody
 from .openapi.models import MetadataBody
 from .openapi.models import OfferBody
 from .openapi.models import OperatorSecretChange
+from .openapi.models import OpsAppNamesSetBody
 from .openapi.models import OpsClusterOwnerBody
 from .openapi.models import OpsInstanceCapSetBody
 from .openapi.models import OpsJointAccountsSetBody
@@ -2700,16 +2708,17 @@ class Auth(Group):
             _JOINT_WITHDRAW, (account,), {}, {"action": action}, confirm=confirm
         )
 
-    def login_begin(self, *, origin=UNSET, holder_key=UNSET, then=UNSET):
+    def login_begin(self, *, origin=UNSET, holder_key=UNSET, opens=UNSET, then=UNSET):
         """Start a sign-in (`POST /auth/passkey/login/begin`, `login_begin`).
 
-        A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `then` names outbound approvals the same passkey makes with the sign-in (in `org`, or in a new organization `newOrg` the sign-in creates): the challenge states them, the ceremony asks for a verified user, and each runs once the session opens. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
+        A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `opens` (with `holderKey` only, at most 32) names the packages that session may open in the same browser without the passkey again (`POST /account/requests/{request}/open`): the challenge states them. `then` names outbound approvals the same passkey makes with the sign-in (in `org`, or in a new organization `newOrg` the sign-in creates): the challenge states them, the ceremony asks for a verified user, and each runs once the session opens. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
 
         **Who:** anyone.
 
         Args:
             origin: body `origin`
             holder_key: body `holderKey`
+            opens: body `opens`
             then: body `then`
 
         Returns: PasskeyChallenge
@@ -2718,7 +2727,7 @@ class Auth(Group):
             _LOGIN_BEGIN,
             (),
             {},
-            {"origin": origin, "holderKey": holder_key, "then": then},
+            {"origin": origin, "holderKey": holder_key, "opens": opens, "then": then},
         )
 
     def login_finish(self, *, challenge_id, assertion):
@@ -2856,16 +2865,17 @@ class Auth(Group):
         """
         return self._run(_RECOVERY_REMOVE, (), {}, {}, confirm=confirm)
 
-    def refresh(self, *, refresh_token, holder_proof=UNSET):
+    def refresh(self, *, refresh_token, holder_proof=UNSET, opens=UNSET):
         """Refresh a session (`POST /auth/refresh`, `refresh`).
 
-        A new session and the refresh token to use next (the same one until it is an hour old). A reused, superseded token ends the sessions it opened. A token bound to a holder key needs `holderProof`: `signature` (base64url, the 64-byte `r ‖ s` of ECDSA P-256 with SHA-256) by that key over `"calimero.refresh-holder.v1\\0" ‖ b64url(SHA-256(refreshToken)) ‖ "\\0" ‖ at ‖ "\\0"`, `at` being Unix seconds within 120 of the node's clock; `401 HOLDER_PROOF_REQUIRED` without it, `401 BAD_HOLDER_PROOF` when it does not verify. Neither spends the token. A superseded token bound to a holder key ends its sessions only with that key's `holderProof` for it, so a copy without one is refused the same way and ends nothing.
+        A new session and the refresh token to use next (the same one until it is an hour old). A reused, superseded token ends the sessions it opened. A token bound to a holder key needs `holderProof`: `signature` (base64url, the 64-byte `r ‖ s` of ECDSA P-256 with SHA-256) by that key over `"calimero.refresh-holder.v1\\0" ‖ b64url(SHA-256(refreshToken)) ‖ "\\0" ‖ at ‖ "\\0"`, `at` being Unix seconds within 120 of the node's clock; `401 HOLDER_PROOF_REQUIRED` without it, `401 BAD_HOLDER_PROOF` when it does not verify. Neither spends the token. A superseded token bound to a holder key ends its sessions only with that key's `holderProof` for it, so a copy without one is refused the same way and ends nothing. `opens` keeps only the packages it names of those the session may open (`login/begin { opens }`), for good; absent, all of them.
 
         **Who:** anyone.
 
         Args:
             refresh_token: body `refreshToken`
             holder_proof: body `holderProof`
+            opens: body `opens`
 
         Returns: Session
         """
@@ -2873,7 +2883,11 @@ class Auth(Group):
             _REFRESH,
             (),
             {},
-            {"refreshToken": refresh_token, "holderProof": holder_proof},
+            {
+                "refreshToken": refresh_token,
+                "holderProof": holder_proof,
+                "opens": opens,
+            },
         )
 
     def register_begin(
@@ -3008,6 +3022,7 @@ _CONSENT_PAGE_CREATE = Operation(
         ConsentPageCreateBodyType22,
         ConsentPageCreateBodyType23,
         ConsentPageCreateBodyType24,
+        ConsentPageCreateBodyType25,
         ConsentPageCreateBodyType3,
         ConsentPageCreateBodyType4,
         ConsentPageCreateBodyType5,
@@ -3032,12 +3047,12 @@ class Consent(Group):
     def page_create(self, *, body):
         """Ask the account's owner to approve (`POST /consent/requests`, `consent_page_create`).
 
-        From an app's frontend: an instance of a release or a deployment's offer (`install`: the install sheet, what gets created, where data can go and that updates wait for an approval; `outcome` names the `appId` and its `links`), an update policy (`updatePolicy`, an owner or admin of the organization), the node's updates page (`updates`, at `/updates/{request}`: the person unlocks it with their passkey, then it lists the updates waiting across the apps they approve and their organizations' policies), a release approval, an upgrade of its instance, outbound prefixes, a new organization, a new invite or joining with one, leaving an organization, a member's removal, role, teams or capabilities, an invite's revocation, an organization's name, its deletion, defaults or all-apps grants, approved on the node's own consent page (`url`), which takes the passkey. What the approval made (`orgId`, an invite's `token`, the `org` joined, a rename's `{ orgId, name }`, a deletion's `apps`) is in `/consent/{request}/result`'s `outcome`. 64 KiB at most. The node's updates page reads root's mirror of each organization on every node, one that holds a copy included, so it can trail a membership change by the mirror's lag.
+        From an app's frontend: an instance of a release or a deployment's offer (`install`: the install sheet, what gets created, where data can go and that updates wait for an approval; `outcome` names the `appId` and its `links`), an update policy (`updatePolicy`, an owner or admin of the organization), the node's updates page (`updates`, at `/updates/{request}`: the person unlocks it with their passkey, then it lists the updates waiting across the apps they approve and their organizations' policies), a release approval, an upgrade of its instance, outbound prefixes, a new organization, a new invite or joining with one, leaving an organization, a member's removal, role, teams or capabilities, an invite's revocation, an organization's name, its deletion, apps added to it (`addApps`, an admin's, of any packages the person may use, for an organization that has app teams: one approval gives each package its app team), defaults or all-apps grants, approved on the node's own consent page (`url`), which takes the passkey. What the approval made (`orgId`, an invite's `token`, the `org` joined, a rename's `{ orgId, name }`, a deletion's `apps`) is in `/consent/{request}/result`'s `outcome`. 64 KiB at most. The node's updates page reads root's mirror of each organization on every node, one that holds a copy included, so it can trail a membership change by the mirror's lag.
 
         **Who:** a passkey session (an API key is refused).
 
         Args:
-            body: the body, one of ConsentPageCreateBodyType0, ConsentPageCreateBodyType1, ConsentPageCreateBodyType10, ConsentPageCreateBodyType11, ConsentPageCreateBodyType12, ConsentPageCreateBodyType13, ConsentPageCreateBodyType14, ConsentPageCreateBodyType15, ConsentPageCreateBodyType16, ConsentPageCreateBodyType17, ConsentPageCreateBodyType18, ConsentPageCreateBodyType19, ConsentPageCreateBodyType2, ConsentPageCreateBodyType20, ConsentPageCreateBodyType21, ConsentPageCreateBodyType22, ConsentPageCreateBodyType23, ConsentPageCreateBodyType24, ConsentPageCreateBodyType3, ConsentPageCreateBodyType4, ConsentPageCreateBodyType5, ConsentPageCreateBodyType6, ConsentPageCreateBodyType7, ConsentPageCreateBodyType8, ConsentPageCreateBodyType9
+            body: the body, one of ConsentPageCreateBodyType0, ConsentPageCreateBodyType1, ConsentPageCreateBodyType10, ConsentPageCreateBodyType11, ConsentPageCreateBodyType12, ConsentPageCreateBodyType13, ConsentPageCreateBodyType14, ConsentPageCreateBodyType15, ConsentPageCreateBodyType16, ConsentPageCreateBodyType17, ConsentPageCreateBodyType18, ConsentPageCreateBodyType19, ConsentPageCreateBodyType2, ConsentPageCreateBodyType20, ConsentPageCreateBodyType21, ConsentPageCreateBodyType22, ConsentPageCreateBodyType23, ConsentPageCreateBodyType24, ConsentPageCreateBodyType25, ConsentPageCreateBodyType3, ConsentPageCreateBodyType4, ConsentPageCreateBodyType5, ConsentPageCreateBodyType6, ConsentPageCreateBodyType7, ConsentPageCreateBodyType8, ConsentPageCreateBodyType9
 
         Returns: ConsentRequestMade
         """
@@ -3046,7 +3061,7 @@ class Consent(Group):
     def page_result(self, *, request):
         """What became of a consent request (`GET /consent/{request}/result`, `consent_page_result`).
 
-        `decidedAt` (Unix seconds) is `null` while it is pending. `outcome`, once approved, is what the approval made: `{ orgId }` for `createOrg` (with `teamId`, the asking app's own team the organization starts with, when an app's frontend asked on a cluster that makes it), `{ token }` for `createInvite`, `{ org }` for `acceptInvite`, `{ orgId, name }` for `renameOrg`, `{ apps }` (the apps deleted) for `deleteOrg`; absent for the other kinds.
+        `decidedAt` (Unix seconds) is `null` while it is pending. `outcome`, once approved, is what the approval made: `{ orgId }` for `createOrg` (with `teamId`, the asking app's own team the organization starts with, when an app's frontend asked on a cluster that makes it), `{ token }` for `createInvite`, `{ org }` for `acceptInvite`, `{ orgId, name }` for `renameOrg`, `{ apps }` (the apps deleted) for `deleteOrg`, `{ mode, teams }` (what `POST /orgs/{org}/app-teams` answers) for `addApps`; absent for the other kinds.
 
         **Who:** a passkey session (an API key is refused).
 
@@ -3062,6 +3077,12 @@ _ACCOUNT_PAGE_CREATE = Operation(
     _account_page_create,
     "account_page_create",
     body=AccountPageCreateBody,
+    answer="json",
+)
+_ACCOUNT_PAGE_OPEN_APP = Operation(
+    _account_page_open_app,
+    "account_page_open_app",
+    body=AccountPageOpenAppBody,
     answer="json",
 )
 _DEPLOYMENT_CREATE = Operation(
@@ -3218,10 +3239,11 @@ class Deployments(Group):
         invite=UNSET,
         name=UNSET,
         deployment=UNSET,
+        opens=UNSET,
     ):
         """Send a person to the account page (`POST /account/requests`, `account_page_create`).
 
-        An app's page, with no session, asks the node to sign its user up (`signUp`) or in (`signIn`) on the node's own account page (`url`, at `/account/{request}`), where the passkey is made or used under the cluster's rp-id and held to no site, so it also approves on the consent page. `returnTo` must be an origin the cluster serves `package` on (its package or deployment host, a served custom domain) or one registered for it: no other site collects the session, an origin its manifest merely names included (`400 RETURN_TO_NOT_ALLOWED`). `holderKey` (base64url of an uncompressed P-256 point, the app's non-extractable key) binds the session the page opens, which is bound to `package` (and to `returnTo`'s origin when it is a registered one), as a sign-in on the app's own page is. `sealKey` (the same shape, a one-time key) is what the page seals the answer to: it sends the person to `returnTo#state={requestId}&box={sealed}`, where `sealed` is `base64url(epk ‖ iv ‖ ciphertext)` of `{ v: 1, accountId, sessionToken, expiresAt, refreshToken, nodeUrl, nodes, package, mode }`, ECDH P-256, HKDF-SHA256 (empty salt, info `calimero.account-page.v1`), AES-256-GCM with the request id as additional data; a cancel sends `returnTo#state={requestId}&cancelled=1`. A sign-up is judged by the cluster's sign-up policy (with `invite`) and this node's pace of sign-ups first (`403 SIGN_UP_REFUSED`, `429 RATE_LIMITED`); `name` is the account's name the page starts with. `deployment` is the deployment the page comes through: on a deployment's host, that deployment (one named must be it); elsewhere one that offers `package` (`400 DEPLOYMENT_NOT_FOR_PACKAGE`). The request lives 10 minutes in this node's memory and is used once. 64 KiB at most.
+        An app's page, with no session, asks the node to sign its user up (`signUp`) or in (`signIn`) on the node's own account page (`url`, at `/account/{request}`), where the passkey is made or used under the cluster's rp-id and held to no site, so it also approves on the consent page. `returnTo` must be an origin the cluster serves `package` on (its package or deployment host, a served custom domain) or one registered for it: no other site collects the session, an origin its manifest merely names included (`400 RETURN_TO_NOT_ALLOWED`). `holderKey` (base64url of an uncompressed P-256 point, the app's non-extractable key) binds the session the page opens, which is bound to `package` (and to `returnTo`'s origin when it is a registered one), as a sign-in on the app's own page is. `sealKey` (the same shape, a one-time key) is what the page seals the answer to: it sends the person to `returnTo#state={requestId}&box={sealed}`, where `sealed` is `base64url(epk ‖ iv ‖ ciphertext)` of `{ v: 1, accountId, sessionToken, expiresAt, refreshToken, nodeUrl, nodes, package, mode }`, ECDH P-256, HKDF-SHA256 (empty salt, info `calimero.account-page.v1`), AES-256-GCM with the request id as additional data; a cancel sends `returnTo#state={requestId}&cancelled=1`. A sign-up is judged by the cluster's sign-up policy (with `invite`) and this node's pace of sign-ups first (`403 SIGN_UP_REFUSED`, `429 RATE_LIMITED`); `name` is the account's name the page starts with. `deployment` is the deployment the page comes through: on a deployment's host, that deployment (one named must be it); elsewhere one that offers `package` (`400 DEPLOYMENT_NOT_FOR_PACKAGE`). `opens` names the packages the session may open, as on `login/begin`. The request lives 10 minutes in this node's memory and is used once. 64 KiB at most.
 
         **Who:** anyone.
 
@@ -3234,6 +3256,7 @@ class Deployments(Group):
             invite: body `invite`
             name: body `name`
             deployment: body `deployment`
+            opens: body `opens`
 
         Returns: AccountRequestMade
         """
@@ -3250,7 +3273,29 @@ class Deployments(Group):
                 "invite": invite,
                 "name": name,
                 "deployment": deployment,
+                "opens": opens,
             },
+        )
+
+    def account_page_open_app(self, *, request, refresh_token, holder_proof=UNSET):
+        """Open an app from a session that may (`POST /account/requests/{request}/open`, `account_page_open_app`).
+
+        Signs the person in to the app of a `signIn` account request with no page and no passkey, for a session whose passkey approved it (`login/begin { opens }`): `refreshToken` is that session's, with its `holderProof` as on `/auth/refresh`, and it is not spent (a superseded one is `401`: refresh first). Answers `redirect`, the request's `returnTo` with the app's session sealed to the app's `sealKey` in its fragment, as the account page answers, so the caller never reads that session. The app's session is bound to its package and its own holder key and belongs to the same browser session: signing out, or removing the passkey, ends both. `403 APP_NOT_APPROVED`: the passkey did not approve the package, another publisher signs it, or the passkey was made for another site; the app then signs in itself. Any node takes it. The request is used up whatever this answers, except by one that names no sign-in request.
+
+        **Who:** anyone.
+
+        Args:
+            request: path
+            refresh_token: body `refreshToken`
+            holder_proof: body `holderProof`
+
+        Returns: AccountRequestOpened
+        """
+        return self._run(
+            _ACCOUNT_PAGE_OPEN_APP,
+            (request,),
+            {},
+            {"refreshToken": refresh_token, "holderProof": holder_proof},
         )
 
     def create(self, *, name, owner, confirm=None):
@@ -3661,6 +3706,19 @@ class Deployments(Group):
         )
 
 
+_OPS_APP_NAMES_GET = Operation(
+    _ops_app_names_get,
+    "ops_app_names_get",
+    body="none",
+    answer="json",
+)
+_OPS_APP_NAMES_SET = Operation(
+    _ops_app_names_set,
+    "ops_app_names_set",
+    body=OpsAppNamesSetBody,
+    answer="json",
+    operator=True,
+)
 _OPS_APPS = Operation(
     _ops_apps,
     "ops_apps",
@@ -4051,6 +4109,34 @@ _OPS_UPGRADE = Operation(
 
 class Ops(Group):
     """`client.ops`: the operations core's document groups as `ops`."""
+
+    def app_names_get(self):
+        """The names packages are served at (`GET /ops/app-names`, `ops_app_names_get`).
+
+        On fresh state. At most 64, so not paged.
+
+        **Who:** the ops token.
+
+        Returns: AppNames
+        """
+        return self._run(_OPS_APP_NAMES_GET, (), {}, None)
+
+    def app_names_set(self, *, names, operator_proof=None):
+        """Set the names packages are served at (`PUT /ops/app-names`, `ops_app_names_set`).
+
+        Every name at once: `{name}.{apps domain}` serves its package's frontend, and a name left out is gone. A name is lowercase letters, digits and inner hyphens, at most 63 characters and not 52; the package need not be installed yet (its name answers `404` until it is). Signed over `cluster / __app_names / { names }`; `400 REJECTED` for a name that is none of these or past 64 names; `400 NOT_SERVING` on a cluster that serves no frontends; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.3.
+
+        **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+
+        Args:
+            names: body `names`
+            operator_proof: an operator seed (hex), a signer, a ready `operatorProof`, or False
+
+        Returns: AppNames
+        """
+        return self._run(
+            _OPS_APP_NAMES_SET, (), {}, {"names": names}, operator_proof=operator_proof
+        )
 
     def apps(self, *, cursor=UNSET, limit=UNSET):
         """What each app runs (`GET /ops/apps`, `ops_apps`).
