@@ -1216,6 +1216,10 @@ struct InternalEvents {
     /// (`still_admitted`), as for a site's session: only the audience is judged here.
     #[serde(default)]
     reached: bool,
+    /// The public link visitor (its key) a component's events are filtered for, in place of
+    /// `subscriber`; empty: none. Sent only once the cluster version brings `visitorEvents`.
+    #[serde(default)]
+    visitor: String,
     /// A watch stream for `holder` (base64url JSON of `watch::Holder`), resuming `stream`
     /// after the entry `last` (`api::watches`).
     #[serde(default)]
@@ -1246,7 +1250,8 @@ async fn internal_events(
             .into_response());
     }
     let subscriber = Some(q.subscriber).filter(|s| !s.is_empty());
-    let stream = local_events(&node, &q.app, q.from, subscriber, None, q.reached)
+    let visitor = Some(q.visitor).filter(|v| !v.is_empty());
+    let stream = local_events(&node, &q.app, q.from, subscriber, visitor, None, q.reached)
         .ok_or_else(|| ApiError::unavailable("app not hosted here"))?;
     Ok(Sse::new(stream)
         .keep_alive(KeepAlive::default())

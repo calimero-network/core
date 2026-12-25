@@ -1212,8 +1212,8 @@ pub fn pack(a: &PackArgs) -> eyre::Result<Value> {
     if bytes_egress_of(&meta.table)? {
         let _ = manifest.insert("bytes".into(), json!({ "egress": true }));
     }
-    if visitors_presence_of(&meta.table)? {
-        let _ = manifest.insert("visitors".into(), json!({ "presence": true }));
+    if let Some(visitors) = visitors_of(&meta.table)? {
+        let _ = manifest.insert("visitors".into(), visitors);
     }
 
     let key = signing_key(a.key.as_deref())?;
@@ -1508,21 +1508,35 @@ fn bytes_egress_of(t: &toml::Table) -> eyre::Result<bool> {
     }
 }
 
-/// Whether the crate lets its visitors use presence (`[package.metadata.calimero.visitors]`,
-/// `presence = true`); left out of the manifest when false.
-fn visitors_presence_of(t: &toml::Table) -> eyre::Result<bool> {
+/// `[package.metadata.calimero.visitors]`: what a public link's visitors may use beyond the
+/// instance's public methods, `presence` and `events`, each `true` or `false`; the manifest's
+/// `visitors` names those set to true, and is left out when none is
+/// ([Visitors](https://calimero-network.github.io/core/protocol/presence/#visitors),
+/// [Events addressed to visitors](https://calimero-network.github.io/core/protocol/reads/#events-addressed-to-visitors)).
+fn visitors_of(t: &toml::Table) -> eyre::Result<Option<serde_json::Value>> {
     let Some(visitors) = t.get("visitors") else {
-        return Ok(false);
+        return Ok(None);
     };
-    let presence = visitors
+    let refused = || {
+        eyre::eyre!(
+            "[package.metadata.calimero.visitors] takes only presence and events, each true or false"
+        )
+    };
+    let table = visitors
         .as_table()
-        .filter(|v| v.keys().all(|k| k == "presence"))
-        .and_then(|v| v.get("presence"))
-        .and_then(toml::Value::as_bool);
-    match presence {
-        Some(declared) => Ok(declared),
-        None => bail!("[package.metadata.calimero.visitors] takes only presence = true or false"),
+        .filter(|v| !v.is_empty())
+        .ok_or_else(refused)?;
+    let mut declared = serde_json::Map::new();
+    for (key, value) in table {
+        let on = (key == "presence" || key == "events")
+            .then(|| value.as_bool())
+            .flatten()
+            .ok_or_else(refused)?;
+        if on {
+            let _ = declared.insert(key.clone(), serde_json::Value::Bool(true));
+        }
     }
+    Ok((!declared.is_empty()).then_some(serde_json::Value::Object(declared)))
 }
 
 #[cfg(test)]
@@ -1558,18 +1572,32 @@ mod lineage_tests {
 
     /// `visitors.presence` is read as a bool; anything else under `visitors` is refused.
     #[test]
-    fn visitors_presence_is_a_bool() {
+    fn visitors_presence_and_events_are_bools() {
+        use serde_json::json;
         let table = |s: &str| -> toml::Table { s.parse().unwrap() };
-        assert!(!super::visitors_presence_of(&table("")).unwrap());
-        assert!(super::visitors_presence_of(&table("[visitors]\npresence = true")).unwrap());
-        assert!(!super::visitors_presence_of(&table("[visitors]\npresence = false")).unwrap());
+        let of = |s: &str| super::visitors_of(&table(s)).unwrap();
+        assert_eq!(of(""), None);
+        assert_eq!(
+            of("[visitors]\npresence = true"),
+            Some(json!({ "presence": true }))
+        );
+        assert_eq!(of("[visitors]\npresence = false"), None);
+        assert_eq!(
+            of("[visitors]\nevents = true"),
+            Some(json!({ "events": true }))
+        );
+        assert_eq!(
+            of("[visitors]\npresence = true\nevents = true"),
+            Some(json!({ "presence": true, "events": true }))
+        );
         for bad in [
             "[visitors]\npresence = \"yes\"",
+            "[visitors]\nevents = 1",
             "[visitors]\npresence = true\nmore = 1",
             "visitors = 1",
             "[visitors]",
         ] {
-            assert!(super::visitors_presence_of(&table(bad)).is_err(), "{bad}");
+            assert!(super::visitors_of(&table(bad)).is_err(), "{bad}");
         }
     }
 

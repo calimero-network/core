@@ -181,10 +181,12 @@ The core adds to what the run owes; the engine takes it with `take_host_fuel()` 
 | `EMIT_TOO_MANY` | "too many events" | more than `MAX_EVENTS` (1,000) per run |
 | `EMIT_NAME_TOO_LONG` | "event name too long" | name over `MAX_EVENT_NAME_BYTES` (100) |
 | `EMIT_DATA_TOO_LARGE` | "event data too large" | data over `MAX_EVENT_DATA_BYTES` (16 KiB) |
-| `EMIT_BAD_AUDIENCE` | "malformed audience" | an empty `accounts` list or account id, or an empty team or org id |
+| `EMIT_BAD_AUDIENCE` | "malformed audience" | an empty `accounts` or `visitors` list, an empty account id, a visitor key that is not 64 lowercase hex, or an empty team or org id |
 | `EMIT_UNKNOWN_TEAM` | "unknown team" | `Directory::team_exists` is false |
 | `EMIT_FOREIGN_ORG` | "audience names another org" | `org-members`/`org-admins` naming an org other than the app's own |
 | `EMIT_TOO_MANY_ACCOUNTS` | "too many audience accounts" | an `accounts` audience naming more than `MAX_AUDIENCE_ACCOUNTS` (1,000) |
+| `EMIT_TOO_MANY_VISITORS` | "too many audience visitors" | a `visitors` audience (WIT `events.emit-to-visitors`) naming more than `MAX_AUDIENCE_VISITORS` (1,000) |
+| `EMIT_VISITORS_NOT_ACTIVE` | "events to visitors need a cluster version that brings visitorEvents" | a `visitors` audience on a core not made `with_visitor_audience(true)`: the node makes it so only once the logged cluster version brings `visitorEvents` ([Events addressed to visitors](https://calimero-network.github.io/core/protocol/reads/#events-addressed-to-visitors)) |
 
 ### Cross-app calls
 

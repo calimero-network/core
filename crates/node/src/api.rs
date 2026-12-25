@@ -869,7 +869,8 @@ impl Principal {
     /// would on `s`, the facts that can change since judged again: the session not ended
     /// and its passkey, origin and issuing release still holding; the API key not revoked
     /// or expired; the account still reaching the app. What cannot change (a signature, the
-    /// key's own scope) is not. A visitor opens no stream (`*` refuses it). A session token's
+    /// key's own scope) is not. A visitor opens only an event stream ([`EVENTS_GATE`]), and is
+    /// still admitted while its public link admits visitors to `app_id`. A session token's
     /// own expiry does not end a stream: it is a refresh, not a revocation. For a stream,
     /// through [`still_admitted`].
     fn admitted_on(
@@ -882,6 +883,11 @@ impl Principal {
         let Some(app) = s.apps.records.get(app_id) else {
             return false;
         };
+        if let Caller::Visitor { link, .. } = &self.caller {
+            return s
+                .public_link_admits(link, now)
+                .is_some_and(|(a, _)| a.app_id == app_id);
+        }
         let credential = match (&self.session, &self.api_key) {
             (Some(c), _) => {
                 !s.sessions.is_revoked(&c.session)
@@ -2165,6 +2171,11 @@ async fn gate(
     gate_for(node, headers, app, method, write).await
 }
 
+/// The method `GET /apps/{app}/events` is gated as: `*` for anyone but a visitor, whom
+/// [`public_links::visitor_gate`] admits where the release declares `visitors.events`
+/// ([Events addressed to visitors](https://calimero-network.github.io/core/protocol/reads/#events-addressed-to-visitors)).
+pub(crate) const EVENTS_GATE: &str = "*events";
+
 /// [`gate`] for the presence routes: a member as [`gate`] judges any route (`*`), a visitor
 /// through [`public_links::visitor_presence_gate`].
 async fn presence_gate(
@@ -2224,6 +2235,7 @@ async fn gate_once(
     if let Some(p) = &p {
         p.within(node, app)?;
     }
+    let method = if method == EVENTS_GATE { "*" } else { method };
     let account = p.as_ref().and_then(|p| p.caller.account());
     // Access is judged on the cluster's latest system state (a read index): a
     // removal or revocation committed through another node holds before the
@@ -2541,6 +2553,7 @@ fn local_events(
     app_id: &str,
     from: u64,
     subscriber: Option<String>,
+    visitor: Option<String>,
     principal: Option<Principal>,
     peer_judged: bool,
 ) -> Option<impl Stream<Item = Result<Event, Infallible>>> {
@@ -2561,9 +2574,12 @@ fn local_events(
     let (node, app) = (Arc::clone(node), app_id.to_owned());
     let judged = batches.then(move |batch| {
         let (node, app, subscriber) = (Arc::clone(&node), app.clone(), subscriber.clone());
-        let principal = principal.clone();
+        let (principal, visitor) = (principal.clone(), visitor.clone());
         async move {
-            if principal.is_none() && batch.iter().all(|e| e.audience.is_none()) {
+            if principal.is_none()
+                && visitor.is_none()
+                && batch.iter().all(|e| e.audience.is_none())
+            {
                 return Some(batch);
             }
             // Every event of the batch is here already: a round begun now names an
@@ -2589,10 +2605,17 @@ fn local_events(
                 Some(
                     batch
                         .into_iter()
-                        .filter(|e| match &e.audience {
-                            None => true,
+                        .filter(|e| match (&e.audience, visitor.as_deref()) {
+                            // A visitor hears only what is addressed to it, or its own run's
+                            // `caller` events; its link is judged above, or by the peer that
+                            // asked.
+                            (None, Some(_)) => false,
+                            (Some(audience), Some(key)) => {
+                                SystemState::visitor_hears(audience, e.visitor.as_deref(), key)
+                            }
+                            (None, None) => true,
                             // Reach is judged already: above, or by the peer that asked.
-                            Some(audience) => s.apps.records.get(&app).is_some_and(|a| {
+                            (Some(audience), None) => s.apps.records.get(&app).is_some_and(|a| {
                                 let (from, to) = (e.caller.as_deref(), subscriber.as_deref());
                                 if principal.is_some() || peer_judged {
                                     s.hears(a, audience, from, to, org.as_ref())

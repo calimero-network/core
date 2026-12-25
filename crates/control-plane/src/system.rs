@@ -6311,6 +6311,21 @@ impl SystemState {
             (Audience::OrgAdmins { org: id }, Some(a)) => {
                 org(id).is_some_and(|o| o.role(a).is_some_and(|r| r >= OrgRole::Admin))
             }
+            // Visitors only: no account is one.
+            (Audience::Visitors { .. }, Some(_)) => false,
+        }
+    }
+
+    /// Whether the public link visitor with `key` hears an event sent to `audience`, whose run a
+    /// visitor with key `emitter` ran (if one did): one addressed to its key, or a `caller` event
+    /// of its own run. A visitor never hears `all` or any account's audience
+    /// ([Events addressed to visitors](https://calimero-network.github.io/core/protocol/reads/#events-addressed-to-visitors)).
+    #[must_use]
+    pub fn visitor_hears(audience: &Audience, emitter: Option<&str>, key: &str) -> bool {
+        match audience {
+            Audience::Visitors { keys } => keys.iter().any(|k| k == key),
+            Audience::Caller => emitter == Some(key),
+            _ => false,
         }
     }
 

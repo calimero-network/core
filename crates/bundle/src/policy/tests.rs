@@ -161,10 +161,21 @@ fn visitors_presence_is_a_declared_bool() {
     assert_absent_stays_absent("visitors");
     assert!(presence(json!({ "presence": true })));
     assert!(!presence(json!({ "presence": false })));
+    assert!(!presence(json!({ "events": true })));
+    let events = |block: Value| {
+        parse(json!({ "visitors": block }))
+            .unwrap()
+            .visitors
+            .unwrap()
+            .events
+    };
+    assert!(events(json!({ "events": true })));
+    assert!(events(json!({ "presence": true, "events": true })));
+    assert!(!events(json!({ "presence": true })));
     for bad in [
         json!({ "presence": "yes" }),
+        json!({ "events": 1 }),
         json!({ "presence": true, "more": 1 }),
-        json!({}),
     ] {
         assert!(parse(json!({ "visitors": bad })).is_err(), "{bad}");
     }
@@ -175,5 +186,13 @@ fn visitors_presence_is_a_declared_bool() {
         ),
         "visitors",
         json!({ "presence": true }),
+    );
+    assert_signature_covers(
+        manifest_json(
+            "com.example.policy",
+            json!({ "visitors": { "presence": true } }),
+        ),
+        "visitors",
+        json!({ "presence": true, "events": true }),
     );
 }

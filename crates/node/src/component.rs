@@ -75,6 +75,12 @@ pub struct EventOut {
     pub kind: String,
     pub data: Value,
     pub audience: Audience,
+    /// The key of the public link visitor whose run emitted a `caller` event: the leader sets
+    /// it only once the cluster version brings `visitorEvents`, so an older replica never
+    /// meets it
+    /// ([Events addressed to visitors](https://calimero-network.github.io/core/protocol/reads/#events-addressed-to-visitors)).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visitor: Option<String>,
 }
 
 /// What running an invocation produced, as the log stores it.
@@ -481,6 +487,7 @@ impl Outcome {
                 kind: e.name,
                 data,
                 audience: crate::types::audience_of(e.audience),
+                visitor: None,
             });
         }
         let mut sent = Vec::with_capacity(xcalls.len());
@@ -1415,6 +1422,7 @@ impl AppMachine {
                     kind: rec.kind,
                     data: rec.data,
                     audience: rec.audience.unwrap_or(Audience::All),
+                    visitor: rec.visitor,
                 })
                 .collect();
         }
@@ -1499,6 +1507,7 @@ impl AppMachine {
                     accounts: vec![account.to_owned()],
                 }),
                 caller: Some(account.to_owned()),
+                visitor: None,
             },
         );
     }
@@ -1700,6 +1709,7 @@ impl AppMachine {
                         data: e.data.clone(),
                         audience: Some(e.audience.clone()),
                         caller: caller.map(str::to_owned),
+                        visitor: e.visitor.clone(),
                     },
                 );
             }
@@ -4725,6 +4735,7 @@ mod tests {
                     kind: format!("Set{n}"),
                     data: json!({ "value": "v".repeat(bytes) }),
                     audience: Audience::All,
+                    visitor: None,
                 })
                 .collect();
         }

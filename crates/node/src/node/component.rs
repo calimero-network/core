@@ -1410,6 +1410,13 @@ impl Node {
             })
             .unwrap_or_default();
         let (kind, method) = (invocation.kind, invocation.method.clone());
+        // Events to visitors, and a visitor emitter on a `caller` event, enter entries only once
+        // every replica decodes them.
+        let visitor_events = self.feature_logged(Feature::VisitorEvents);
+        let visitor = match &invocation.caller {
+            calimero_app_host::Caller::Visitor { key, .. } if visitor_events => Some(key.clone()),
+            _ => None,
+        };
         match HostCore::new(app_id, state, applied, invocation, directory)
             .and_then(|host| host.with_via(via))
             .map(|host| {
@@ -1423,7 +1430,8 @@ impl Node {
                     .with_deadline(deadline)
                     .with_mac_key(crate::backup::app_mac_key(&self.cluster_key, app_id))
                     .with_files(files.clone())
-                    .with_logs(self.config.app_logs);
+                    .with_logs(self.config.app_logs)
+                    .with_visitor_audience(visitor_events);
                 let host = match extras.runs {
                     Some(runs) => host
                         .with_compute(prepared.abi.clone(), runs)
@@ -1457,6 +1465,11 @@ impl Node {
                 files.forget_made(&blobs);
                 let mut outcome = Outcome::from_host(out);
                 outcome.name_app(&owner, &release);
+                for e in (outcome.events.iter_mut())
+                    .filter(|e| e.audience == crate::types::Audience::Caller)
+                {
+                    e.visitor.clone_from(&visitor);
+                }
                 // An outbox row names the person its run served, and carries its chain's
                 // budget.
                 let judged = forward.is_some() && self.feature_logged(Feature::DeclaredXcalls);

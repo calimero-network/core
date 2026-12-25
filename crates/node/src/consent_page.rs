@@ -968,18 +968,14 @@ pub(crate) async fn declared_min_runtime(
         .clone())
 }
 
-/// Whether release `v` of `package` lets visitors use presence (`visitors.presence` in its
-/// verified manifest, cached with its other facts; absent is no).
-pub(crate) async fn declared_visitor_presence(
+/// What release `v` of `package` lets visitors use beyond its public methods (`visitors` in
+/// its verified manifest, cached with its other facts; absent is nothing).
+pub(crate) async fn declared_visitors(
     node: &Node,
     package: &str,
     v: &PackageVersion,
-) -> Result<bool, ApiError> {
-    Ok(release_facts(node, package, v)
-        .await?
-        .manifest
-        .visitors
-        .is_some_and(|visitors| visitors.presence))
+) -> Result<Option<calimero_bundle::BundleVisitors>, ApiError> {
+    Ok(release_facts(node, package, v).await?.manifest.visitors)
 }
 
 /// The instance mode release `v` of `package` declares in its verified manifest

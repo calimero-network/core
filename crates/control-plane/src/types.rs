@@ -2365,6 +2365,12 @@ pub enum Audience {
     OrgAdmins {
         org: OrgId,
     },
+    /// These public link visitors, by key; no account hears it. Logged only once the cluster
+    /// version brings `visitorEvents`
+    /// ([Events addressed to visitors](https://calimero-network.github.io/core/protocol/reads/#events-addressed-to-visitors)).
+    Visitors {
+        keys: Vec<String>,
+    },
 }
 
 /// One event committed with a call.
@@ -2383,6 +2389,10 @@ pub struct EventRecord {
     /// The calling account, for [`Audience::Caller`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caller: Option<AccountId>,
+    /// The calling visitor's key, for [`Audience::Caller`] when a public link visitor ran the
+    /// call; set only once the cluster version brings `visitorEvents`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visitor: Option<String>,
 }
 
 /// For an `Option<Option<T>>` field: absent is `None`, `null` is `Some(None)`
