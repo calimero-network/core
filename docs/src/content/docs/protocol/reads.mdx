@@ -447,6 +447,9 @@ from before the round began on the leader's monotonic clock.
 It holds because openraft's followers refuse to vote while they heard from their leader within the
 longest election timeout (its leader lease), so no other leader can be elected before T + lease,
 and a leader cut off stops serving from its lease before a new one can commit anything.
+Voters asked to take a lead do not wait for that lease.
+So a leader ends its lease before it hands its lead on and takes none for the rest of that term
+(`LeaseSlot`), and only a leader that is still a voter takes one.
 It is dropped at once on a new term, on losing the lead or on a membership change.
 Two things it rests on, and how each is kept:
 
@@ -475,7 +478,10 @@ answers at once.
 Regressions (`crates/log/tests/lease.rs`): `a_cut_off_leader_serves_strong_reads_only_while_its_lease_holds`
 (and refuses at once with leases off), `a_deposed_leader_never_answers_with_a_value_a_new_leader_overwrote`
 (red with a lease ten times the election timeout: the old leader answered the overwritten value),
-`a_core_that_just_restarted_does_not_grant_a_vote_while_its_leader_lease_may_run`.
+`a_core_that_just_restarted_does_not_grant_a_vote_while_its_leader_lease_may_run`,
+`a_leader_that_handed_its_lead_on_answers_no_strong_read`,
+`a_round_begun_before_a_hand_over_gives_no_lease`,
+`a_hand_over_that_fails_leaves_no_lease_and_a_group_that_elects`, `a_leader_voted_out_takes_no_lease`.
 
 ### Access is judged fresh
 

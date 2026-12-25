@@ -518,6 +518,24 @@ struct Lease {
     until: tokio::time::Instant,
 }
 
+/// A leader's lease, and the terms it takes none in: a voter asked to take the lead is elected
+/// without waiting for the lease to end.
+#[derive(Debug, Default)]
+struct LeaseSlot {
+    lease: Option<Lease>,
+    /// Transfers on their way to the core, which names the term it takes each in.
+    asking: u32,
+    /// The newest term a transfer was asked in; openraft takes none back within its term.
+    given_up: Option<u64>,
+}
+
+impl LeaseSlot {
+    /// Whether a leader of `term` may hold a lease.
+    fn open_in(&self, term: u64) -> bool {
+        self.asking == 0 && self.given_up.is_none_or(|t| term > t)
+    }
+}
+
 /// How long a read lease lasts after the majority round that confirmed leadership began:
 /// the shortest election timeout less a margin for clock-rate differences and timer slack
 /// (a tenth of it, at least 50 ms). A follower that answered the round refuses to vote for
@@ -574,7 +592,7 @@ pub struct Group<M: Machine> {
     spec: std::sync::Mutex<Option<Spec<M>>>,
     pipeline: Arc<Pipeline>,
     /// This leader's read lease, while it has one ([`Lease`]).
-    lease: std::sync::Mutex<Option<Lease>>,
+    lease: Arc<std::sync::Mutex<LeaseSlot>>,
     /// The term this node last caught up in ([`Group::propose_led`]): it applied
     /// its whole log once after taking the lead in that term. 0: never.
     caught_up: std::sync::atomic::AtomicU64,
@@ -737,10 +755,7 @@ impl<M: Machine> Group<M> {
             return Ok(false);
         }
         // A new core holds no lease.
-        *self
-            .lease
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        self.lease_slot().lease = None;
         // A new core is a new leadership: catch up again before proposing.
         self.caught_up.store(0, Ordering::Release);
         Ok(true)
@@ -844,11 +859,14 @@ impl<M: Machine> Group<M> {
     pub fn set_read_lease(&self, on: bool) {
         self.reopen.read_lease.store(on, Ordering::Release);
         if !on {
-            *self
-                .lease
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            self.lease_slot().lease = None;
         }
+    }
+
+    fn lease_slot(&self) -> std::sync::MutexGuard<'_, LeaseSlot> {
+        self.lease
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Whether this group's leader may serve strong reads from a lease
@@ -858,14 +876,16 @@ impl<M: Machine> Group<M> {
         self.reopen.read_lease.load(Ordering::Acquire)
     }
 
-    /// This node's leadership as its Raft core holds it now: whether it leads, its term, its
-    /// commit index and the log index of its effective membership. Asks the local core, no
-    /// round to the followers.
+    /// This node's leadership as its Raft core holds it now: whether it leads as a voter (a leader
+    /// voted out hands the lead on, and takes no lease), its term, its commit index and the log
+    /// index of its effective membership. Asks the local core, no round to the followers.
     async fn leadership_now(&self) -> Option<(bool, u64, u64, Option<u64>)> {
+        let me = self.node;
         self.raft()
-            .with_raft_state(|st| {
+            .with_raft_state(move |st| {
+                let votes = st.membership_state.effective().voter_ids().any(|v| v == me);
                 (
-                    st.server_state == ServerState::Leader,
+                    votes && st.server_state == ServerState::Leader,
                     st.vote_ref().leader_id().term,
                     st.cluster_committed().map_or(0, |l| l.index),
                     st.membership_state.effective().log_id().map(|l| l.index),
@@ -894,12 +914,9 @@ impl<M: Machine> Group<M> {
         if term != term_now || membership != membership_now {
             return;
         }
-        let mut lease = self
-            .lease
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if lease.is_none_or(|l| l.until < until) {
-            *lease = Some(Lease {
+        let mut slot = self.lease_slot();
+        if slot.open_in(term) && slot.lease.is_none_or(|l| l.until < until) {
+            slot.lease = Some(Lease {
                 term,
                 membership,
                 until,
@@ -914,23 +931,18 @@ impl<M: Machine> Group<M> {
         if !self.reopen.read_lease.load(Ordering::Acquire) {
             return None;
         }
-        let lease = (*self
-            .lease
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner))?;
+        let lease = self.lease_slot().lease?;
         if tokio::time::Instant::now() >= lease.until {
             return None;
         }
         let (leads, term, committed, membership) = self.leadership_now().await?;
+        let mut slot = self.lease_slot();
         if !leads || term != lease.term || membership != lease.membership {
-            *self
-                .lease
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            slot.lease = None;
             return None;
         }
-        // Checked again after asking the core, which may have waited.
-        (tokio::time::Instant::now() < lease.until).then_some(committed)
+        // Checked again after asking the core, which may have waited, or taken a transfer.
+        (slot.open_in(term) && tokio::time::Instant::now() < lease.until).then_some(committed)
     }
 
     /// Whether this node leads, without a majority round when its metrics
@@ -1655,9 +1667,31 @@ impl<M: Machine> Group<M> {
     }
 
     /// Ask voter `to` to take the lead from this leader now. Asked, not done: a voter that is
-    /// down or behind does not take it, and this node can win again.
+    /// down or behind does not take it, and this node can win again. From
+    /// here on this node holds no read lease in this term.
     pub async fn hand_lead_to(&self, to: NodeId) -> Result<(), WriteError> {
-        let asked = self.raft().trigger().transfer_leader(to).await;
+        {
+            let mut slot = self.lease_slot();
+            slot.asking += 1;
+            slot.lease = None;
+        }
+        let (raft, slot) = (self.raft(), Arc::clone(&self.lease));
+        // In its own task: a caller that gives up leaves no transfer counted as on its way.
+        let asked = tokio::spawn(async move {
+            let asked = raft.trigger().transfer_leader(to).await;
+            // Queued behind the transfer, so the core answers the term it took it in or a later one.
+            let term = raft.with_raft_state(|st| st.vote_ref().leader_id().term);
+            let term = term.await;
+            let term = term.unwrap_or_else(|_| raft.metrics().borrow_watched().current_term);
+            let mut slot = slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            slot.asking -= 1;
+            slot.given_up = slot.given_up.max(Some(term));
+            asked
+        });
+        let asked = asked.await;
+        let asked = asked.map_err(|e| WriteError::Unavailable(e.to_string()))?;
         asked.map_err(|e| WriteError::Unavailable(e.to_string()))
     }
 
@@ -2656,7 +2690,7 @@ impl Engine {
                 inflight: watch::channel(0).0,
                 broken: AtomicBool::new(false),
             }),
-            lease: std::sync::Mutex::new(None),
+            lease: Arc::default(),
             caught_up: std::sync::atomic::AtomicU64::new(0),
             receiving: Arc::new(Mutex::new(None)),
         });
