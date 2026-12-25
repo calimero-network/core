@@ -79,9 +79,10 @@ where
     F: Future<Output = Option<Option<T>>>,
 {
     let asked = async {
-        match ask().await {
+        // Boxed: every request waits in here, on top of its own stack.
+        match Box::pin(ask()).await {
             Some(answer) => answer,
-            None => ask().await.flatten(),
+            None => Box::pin(ask()).await.flatten(),
         }
     };
     tokio::time::timeout(FORWARD_TIMEOUT, asked)
