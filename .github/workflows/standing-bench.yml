@@ -1,26 +1,26 @@
-# Reads and writes with two builds of merod: .github/standing-bench/pairs.py. Never merged.
+# The time of one public view with two builds: .github/standing-bench/public_view.py. Never merged.
 name: Standing bench
 
 permissions:
   contents: read
-  actions: read
 
 on:
   push:
     branches: ["test/bench-merge-cost"]
 
 env:
-  KV_RUN: 51651744732 # the run that built the kv app
-  BIN_RUN: 51809526187 # the run that built the programs
-  BASE: 630ea0ffd8 # storage-perf
-  CHANGE: 8ad9cce07d5bef9baba4705ceeb6455bbfe132ae # the branch, with that merged in
+  BASE: ee236c357c0ff7ed73fb8dc151d7e2b6d39aed53
+  CHANGE: 7204ec0b3996eac28c853d1f0697e9577f2e2805
 
 jobs:
-  build:
-    name: Build
-    if: false # BIN_RUN has them
+  public-view:
+    name: Public view, machine ${{ matrix.machine }}
     runs-on: ubuntu-24.04
     timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2]
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -36,155 +36,27 @@ jobs:
           rust-cache: false
           targets: wasm32-wasip2
 
-      - name: Download the kv app
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: bin
-          path: ${{ runner.temp }}/bin
-          run-id: ${{ env.KV_RUN }}
-          github-token: ${{ github.token }}
-
-      - name: Build the load client
+      - name: Build the tests of both commits
         run: |
           set -euo pipefail
-          python3 .github/standing-bench/pairs.py demo > /dev/null
           mkdir -p "$RUNNER_TEMP/bin"
-          cp Cargo.lock .github/standing-bench/Cargo.lock
-          cargo build --release --manifest-path .github/standing-bench/Cargo.toml --target-dir "$RUNNER_TEMP/client"
-          cp "$RUNNER_TEMP/client/release/standing-bench" "$RUNNER_TEMP/bin/"
-
-      - name: Build both merods
-        run: |
-          set -euo pipefail
-          rm -f "$RUNNER_TEMP"/bin/merod-*
-          export CARGO_TARGET_DIR="$RUNNER_TEMP/target"
-          git worktree add --detach "$RUNNER_TEMP/tree" "$BASE"
-          cd "$RUNNER_TEMP/tree"
           for side in base change; do
-            [ "$side" = base ] || git checkout --force --detach "$CHANGE"
-            python3 "$GITHUB_WORKSPACE/.github/standing-bench/show-leases.py"
-            cargo build --release -p merod
-            cp "$CARGO_TARGET_DIR/release/merod" "$RUNNER_TEMP/bin/merod-$side"
+            [ "$side" = base ] && commit=$BASE || commit=$CHANGE
+            git worktree add --detach "$RUNNER_TEMP/$side" "$commit"
+            cd "$RUNNER_TEMP/$side"
+            cat "$GITHUB_WORKSPACE/.github/standing-bench/public_view.rs" >> crates/node/tests/it/public_views.rs
+            cargo test --release -p calimero-node --test it --no-run --message-format json \
+              | jq -r 'select(.target.name? == "it" and .executable != null) | .executable' | tail -1 > "$RUNNER_TEMP/bin/$side"
+            [ -x "$(cat "$RUNNER_TEMP/bin/$side")" ]
+            # Builds the app the test installs, outside the measured runs.
+            (cd crates/node && ACCESS=50 "$(cat "$RUNNER_TEMP/bin/$side")" public_views::the_time_of_one_public_view --exact --nocapture)
+            cd "$GITHUB_WORKSPACE"
           done
-
-      - name: Upload them
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: bin
-          path: ${{ runner.temp }}/bin/
-          retention-days: 7
-
-  measure:
-    name: synchronous calls, ${{ matrix.clients }}, ${{ matrix.what }}, machine ${{ matrix.machine }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 180
-    strategy:
-      fail-fast: false
-      matrix:
-        what: [change, control]
-        clock: [tsc]
-        machine: [1, 2, 3]
-        case: [calls]
-        clients: [16]
-        access: [50] # --sys-read-lease-ms, the default
-    env:
-      WHAT: ${{ matrix.what }}
-      CLOCK: ${{ matrix.clock }}
-      CASE: ${{ matrix.case }}
-      ACCESS: ${{ matrix.access }}
-      ONLY: synchronous call, ${{ matrix.clients }}
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Download the programs
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: bin
-          path: ${{ runner.temp }}/bin
-          run-id: ${{ env.BIN_RUN }}
-          github-token: ${{ github.token }}
-
-      - name: Set the clock source
-        run: |
-          set -euo pipefail
-          cd /sys/devices/system/clocksource/clocksource0
-          echo "in use: $(cat current_clocksource), known: $(cat available_clocksource)"
-          if [ "$CLOCK" = other ]; then
-            tr ' ' '\n' < available_clocksource | grep -v '^tsc$' | grep -m1 . | sudo tee current_clocksource
-            [ "$(cat current_clocksource)" != tsc ]
-          else
-            [ "$(cat current_clocksource)" = tsc ]
-          fi
 
       - name: Measure
         run: |
-          chmod +x "$RUNNER_TEMP"/bin/*
-          ulimit -n 65536
-          case "$CASE" in calls) n=8 ;; *) n=3 ;; esac
-          python3 .github/standing-bench/pairs.py run "$RUNNER_TEMP/bin" "$WHAT" "$CASE" "$ACCESS" "$n" 10 "$RUNNER_TEMP/out"
-
-      - name: Upload the figures
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: result-${{ matrix.clients }}-${{ matrix.what }}-${{ matrix.access }}-${{ matrix.clock }}-${{ matrix.machine }}
-          path: ${{ runner.temp }}/out/report.json
-          retention-days: 30
-
-  disk:
-    name: Disk work of a write, machine ${{ matrix.machine }}
-    if: false # run 51827521962 has it
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        machine: [1, 2, 3]
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Download the programs
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: bin
-          path: ${{ runner.temp }}/bin
-          run-id: ${{ env.BIN_RUN }}
-          github-token: ${{ github.token }}
-
-      - name: Count
-        run: |
           set -o pipefail
-          chmod +x "$RUNNER_TEMP"/bin/*
-          ulimit -n 65536
-          python3 .github/standing-bench/disk.py "$RUNNER_TEMP/bin" 8 | tee -a "$GITHUB_STEP_SUMMARY"
-
-  judge:
-    name: Judge
-    needs: measure
-    if: always()
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Download the figures
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: result-*
-          path: results
-
-      - name: Apply the rule
-        run: |
-          set -o pipefail
-          for clients in 16; do
-            mkdir "of-$clients" && mv results/result-"$clients"-* "of-$clients"/
-            python3 .github/standing-bench/pairs.py judge "of-$clients" | tee -a "$GITHUB_STEP_SUMMARY"
-          done
+          echo "clock source: $(cat /sys/devices/system/clocksource/clocksource0/current_clocksource)" | tee -a "$GITHUB_STEP_SUMMARY"
+          cd "$RUNNER_TEMP/change/crates/node"
+          python3 "$GITHUB_WORKSPACE/.github/standing-bench/public_view.py" \
+            "$(cat "$RUNNER_TEMP/bin/base")" "$(cat "$RUNNER_TEMP/bin/change")" 10 | tee -a "$GITHUB_STEP_SUMMARY"
