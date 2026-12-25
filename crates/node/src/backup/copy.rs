@@ -363,6 +363,17 @@ pub(crate) fn write_proof_file(dir: &Path, key: &[u8; 32], name: &str, json: &se
     std::fs::write(dir.join("app").join(&file), sealed).unwrap();
 }
 
+/// Seals the manifest of the copy `name` in `dir` anew, for the file as it is now, after `edit`.
+#[cfg(test)]
+pub(crate) fn reseal(dir: &Path, key: &[u8; 32], name: &str, edit: impl FnOnce(&mut CopyManifest)) {
+    let looked = Copy::look(dir, key, "app", name, "99.0.0").unwrap();
+    let mut m = looked.unwrap();
+    m.sha256 = file_sha256(&dir.join("app").join(name)).unwrap();
+    edit(&mut m);
+    let at = manifest_path(&dir.join("app"), name);
+    std::fs::write(at, m.seal(key, name).unwrap()).unwrap();
+}
+
 #[cfg(test)]
 mod tests {
     use calimero_log::testing::entry;

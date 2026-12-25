@@ -560,6 +560,23 @@ fn by_hand(frames: &[(u8, Vec<u8>)], table: impl FnOnce(FrameAt, u64) -> Vec<Vec
     out.finish(&context, Some(at)).unwrap()
 }
 
+/// The pack `name` whose one row, of the idle app `of`, needs a later release to read it.
+pub(crate) fn with_a_later_row(key: &[u8; 32], name: &str, of: History) -> Vec<u8> {
+    let mut out = FrameSink::new(Vec::new(), key, (PACK_FORMAT, PACK), MAX_FRAME_BYTES).unwrap();
+    let (at, context) = (out.at(), of_table(name));
+    let row = Row {
+        of,
+        committed: None,
+        complete: false,
+        proof: None,
+        needed_to_read: vec!["x".into()],
+        pieces: Vec::new(),
+    };
+    let items = [head(&[], 1), calimero_cbor::to_vec(&row).unwrap()];
+    out.frame(TABLE, &context, &list(&items)).unwrap();
+    out.finish(&context, Some(at)).unwrap()
+}
+
 fn list(items: &[Vec<u8>]) -> Vec<u8> {
     let mut list = ListFrames::default();
     for item in items {

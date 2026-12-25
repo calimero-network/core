@@ -74,6 +74,7 @@ impl<M: Machine> Replay<M> {
 
     /// Start from the snapshot file at `path`, sealed as `snapshot_id`: the group's state once
     /// `last` was applied, whose digest was `digest`.
+    #[cfg(any(test, feature = "testing"))]
     pub fn load(
         &mut self,
         snapshot_id: &str,
@@ -105,7 +106,8 @@ impl<M: Machine> Replay<M> {
         Ok(())
     }
 
-    /// [`Self::load`] from the full copy `from`, bound to `context`.
+    /// Start from the full copy `from`, bound to `context`: the group's state once `last` was
+    /// applied, whose digest was `digest`.
     pub fn load_copy(
         &mut self,
         from: impl Read + Seek,
@@ -202,7 +204,7 @@ impl<M: Machine> Replay<M> {
         Ok(std::mem::take(&mut self.recorded))
     }
 
-    /// The last entry applied, or the one [`Self::load`] started from, and the state's digest there.
+    /// The last entry applied, or the one the replay started from, and the state's digest there.
     pub fn stands_at(&self) -> eyre::Result<(Option<LogId>, StateDigest)> {
         self.usable()?;
         self.standing()
