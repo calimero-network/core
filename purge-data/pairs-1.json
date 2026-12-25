@@ -1,0 +1,1717 @@
+[
+{
+"test": "nans_are_canonical_and_identical_across_compute_runs",
+"bin": "calimero-app-engine-wasmtime::engine",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 15,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    prepare compute_probe: forbidden import: calimero:app/types@0.5.8\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "each_engine_refuses_an_abi_of_the_other_world",
+"bin": "calimero-app-engine-wasmtime::engine",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 15,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    ForbiddenImport(\"calimero:app/types@0.5.8\")\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "stubbed_imports_refuse",
+"bin": "calimero-app-engine-wasmtime::engine",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 15,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    prepare stubs: forbidden import: calimero:app/types@0.5.8\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "a_compute_run_past_its_wall_is_a_timeout",
+"bin": "calimero-app-engine-wasmtime::engine",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 15,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    prepare compute_probe: forbidden import: calimero:app/types@0.5.8\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "compute_runs_see_the_start_entry_clock",
+"bin": "calimero-app-engine-wasmtime::engine",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 15,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    prepare compute_probe: forbidden import: calimero:app/types@0.5.8\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "a_node_without_files_gives_the_guest_a_soft_error",
+"bin": "calimero-app-engine-wasmtime::engine",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 15,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    prepare files: forbidden import: calimero:app/types@0.5.8\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "infinite_loop_runs_out_of_fuel",
+"bin": "calimero-app-engine-wasmtime::engine",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 15,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    prepare spin: forbidden import: calimero:app/types@0.5.8\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "wall_clock_is_the_entry_timestamp",
+"bin": "calimero-app-engine-wasmtime::engine",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 15,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    prepare clock_reader: forbidden import: calimero:app/types@0.5.8\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "refused_xcall_arguments_cost_fuel",
+"bin": "calimero-app-engine-wasmtime::engine",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 15,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    prepare host_work: forbidden import: calimero:app/storage@0.5.8\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "component_cluster::an_app_whose_init_has_not_applied_is_upgraded_by_its_recorded_executor",
+"bin": "calimero-node::it",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 15,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    called `Result::unwrap()` on an `Err` value: Api { status: 400, code: \"BAD_BUNDLE\", message: \"forbidden import: calimero:app/types@0.5.8\", details: Null }\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "a_compute_run_may_hold_more_than_a_pool_slot_and_reports_the_peak",
+"bin": "calimero-app-engine-wasmtime::engine",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 15,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    prepare compute_probe: forbidden import: calimero:app/types@0.5.8\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "an_engine_without_the_address_space_falls_back_to_bounds_checked_slots",
+"bin": "calimero-app-engine-wasmtime::address_space",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 15,
+"branches_ever": 2,
+"known_flaky": false,
+"timeout": false,
+"panic": "    called `Result::unwrap()` on an `Err` value: ForbiddenImport(\"calimero:app/types@0.5.8\")\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "a_compute_run_of_the_fixture_writes_its_input_xor_the_seeded_stream",
+"bin": "calimero-app-engine-wasmtime::engine",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 15,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    prepare files: forbidden import: calimero:app/types@0.5.8\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "an_older_wasi_patch_of_a_stubbed_interface_is_accepted",
+"bin": "calimero-app-engine-wasmtime::engine",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 15,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    accepted: ForbiddenImport(\"calimero:app/types@0.5.8\")\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "a_component_without_an_abi_is_refused",
+"bin": "calimero-app-engine-wasmtime::engine",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 15,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    assertion failed: matches!(fx.engine.prepare(\"no-abi\", &stripped), Err(PrepareError::NoAbi))\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "sweeping_keeps_the_artifacts_of_live_components_only",
+"bin": "calimero-app-engine-wasmtime::engine",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 15,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    prepare: ForbiddenImport(\"calimero:app/types@0.5.8\")\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "outgoing_http_traps_in_views_and_is_recorded_in_calls",
+"bin": "calimero-app-engine-wasmtime::engine",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 15,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    prepare clock_reader: forbidden import: calimero:app/types@0.5.8\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "a_read_costs_what_the_fuel_table_says",
+"bin": "calimero-app-engine-wasmtime::engine",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 15,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    prepare host_work: forbidden import: calimero:app/storage@0.5.8\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "a_compute_run_reads_its_run_id_through_the_job_interface",
+"bin": "calimero-app-engine-wasmtime::engine",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 15,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    prepare compute_probe: forbidden import: calimero:app/types@0.5.8\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "abi_of_reads_a_compute_components_abi_without_compiling_it",
+"bin": "calimero-app-engine-wasmtime::engine",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 15,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    abi: ForbiddenImport(\"calimero:app/types@0.5.8\")\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "compute_runs_with_the_same_seed_draw_the_same_bytes_and_other_seeds_differ",
+"bin": "calimero-app-engine-wasmtime::engine",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 15,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    prepare compute_probe: forbidden import: calimero:app/types@0.5.8\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "logged_randomness_follows_the_seed",
+"bin": "calimero-app-engine-wasmtime::engine",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 15,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    prepare clock_reader: forbidden import: calimero:app/types@0.5.8\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "stdout_and_stderr_lines_are_dropped_unless_the_host_keeps_logs",
+"bin": "calimero-app-engine-wasmtime::engine",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 15,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    prepare clock_reader: forbidden import: calimero:app/types@0.5.8\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "writes_past_the_run_cap_trap_host_denied_at_the_call",
+"bin": "calimero-app-engine-wasmtime::engine",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 15,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    prepare view_writer: forbidden import: calimero:app/storage@0.5.8\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "a_guest_writes_a_file_in_a_call_and_cannot_read_it_back_outside_a_compute_run",
+"bin": "calimero-app-engine-wasmtime::engine",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 15,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    prepare files: forbidden import: calimero:app/types@0.5.8\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "epoch_deadline_times_out",
+"bin": "calimero-app-engine-wasmtime::engine",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 15,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    prepare spin: forbidden import: calimero:app/types@0.5.8\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "creating_a_file_in_a_view_traps_host_denied",
+"bin": "calimero-app-engine-wasmtime::engine",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 15,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    prepare files: forbidden import: calimero:app/types@0.5.8\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "memory_bomb_is_out_of_memory",
+"bin": "calimero-app-engine-wasmtime::engine",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 15,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    prepare membomb: forbidden import: calimero:app/types@0.5.8\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "random_requests_over_the_per_call_limit_are_denied_in_every_engine",
+"bin": "calimero-app-engine-wasmtime::engine",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 15,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    prepare compute_probe: forbidden import: calimero:app/types@0.5.8\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "a_compute_run_is_cancelled_from_another_thread",
+"bin": "calimero-app-engine-wasmtime::engine",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 15,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    prepare compute_probe: forbidden import: calimero:app/types@0.5.8\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "tampered_cache_is_recompiled",
+"bin": "calimero-app-engine-wasmtime::engine",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 15,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    first prepare: ForbiddenImport(\"calimero:app/types@0.5.8\")\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "stdout_and_stderr_lines_go_to_the_log",
+"bin": "calimero-app-engine-wasmtime::engine",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 15,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    prepare clock_reader: forbidden import: calimero:app/types@0.5.8\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "a_guest_cannot_spend_fuel_its_host_calls_already_owe",
+"bin": "calimero-app-engine-wasmtime::engine",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 15,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    prepare host_work: forbidden import: calimero:app/storage@0.5.8\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "unlisted_import_is_refused_at_prepare",
+"bin": "calimero-app-engine-wasmtime::engine",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 15,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    calimero:app/types@0.5.8\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "globals_do_not_survive_calls",
+"bin": "calimero-app-engine-wasmtime::engine",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 15,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    prepare global_counter: forbidden import: calimero:app/types@0.5.8\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "an_undrained_http_body_cannot_wedge_a_node_thread",
+"bin": "calimero-app-engine-wasmtime::engine",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 15,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    prepare clock_reader: forbidden import: calimero:app/types@0.5.8\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "a_host_panic_is_a_fault",
+"bin": "calimero-app-engine-wasmtime::engine",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 15,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    prepare clock_reader: forbidden import: calimero:app/types@0.5.8\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "a_compute_run_past_its_fuel_is_out_of_fuel",
+"bin": "calimero-app-engine-wasmtime::engine",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 15,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    prepare compute_probe: forbidden import: calimero:app/types@0.5.8\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "an_artifact_rewritten_with_its_check_file_is_not_loaded",
+"bin": "calimero-app-engine-wasmtime::engine",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 15,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    prepare gc: ForbiddenImport(\"calimero:app/types@0.5.8\")\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "ten_thousand_and_one_writes_trap",
+"bin": "calimero-app-engine-wasmtime::engine",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 16,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    prepare view_writer: forbidden import: calimero:app/storage@0.5.8\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "stdout_costs_fuel_after_the_log_is_full",
+"bin": "calimero-app-engine-wasmtime::engine",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 16,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    prepare host_work: forbidden import: calimero:app/storage@0.5.8\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "artifacts_are_only_loaded_under_the_key_they_were_written_with",
+"bin": "calimero-app-engine-wasmtime::engine",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 16,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    prepare: ForbiddenImport(\"calimero:app/types@0.5.8\")\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "monotonic_clock_is_fixed_and_sleep_does_not_wait",
+"bin": "calimero-app-engine-wasmtime::engine",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 16,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    prepare clock_reader: forbidden import: calimero:app/types@0.5.8\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "hash_map_iteration_follows_the_seed_in_every_engine",
+"bin": "calimero-app-engine-wasmtime::engine",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 16,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    prepare compute_probe: forbidden import: calimero:app/types@0.5.8\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "a_compute_component_prepares_on_the_compute_engine_and_is_refused_by_the_replica_engine",
+"bin": "calimero-app-engine-wasmtime::engine",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 16,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    prepare compute_probe: forbidden import: calimero:app/types@0.5.8\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "reading_megabytes_of_state_costs_fuel",
+"bin": "calimero-app-engine-wasmtime::engine",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 16,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    prepare host_work: forbidden import: calimero:app/storage@0.5.8\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "view_writes_trap_host_denied",
+"bin": "calimero-app-engine-wasmtime::engine",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 16,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    prepare view_writer: forbidden import: calimero:app/storage@0.5.8\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "a_compute_run_may_grow_to_four_gib",
+"bin": "calimero-app-engine-wasmtime::engine",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 16,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    prepare compute_probe: forbidden import: calimero:app/types@0.5.8\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "a_store_cannot_hold_unbounded_host_resources",
+"bin": "calimero-app-engine-wasmtime::engine",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 16,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    prepare clock_reader: forbidden import: calimero:app/types@0.5.8\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "an_exhausted_instance_pool_is_a_retryable_timeout",
+"bin": "calimero-app-engine-wasmtime::engine",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 16,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    spin: ForbiddenImport(\"calimero:app/types@0.5.8\")\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "a_new_engine_deletes_artifacts_of_another_wasmtime_or_config",
+"bin": "calimero-app-engine-wasmtime::engine",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 16,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    prepare: ForbiddenImport(\"calimero:app/types@0.5.8\")\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "deep_recursion_is_stack_overflow",
+"bin": "calimero-app-engine-wasmtime::engine",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 16,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    prepare deep: forbidden import: calimero:app/types@0.5.8\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "a_compute_run_past_its_memory_is_out_of_memory_and_reports_its_peak",
+"bin": "calimero-app-engine-wasmtime::engine",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"8c93a5c067",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 16,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    prepare compute_probe: forbidden import: calimero:app/types@0.5.8\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "tests::the_checked_in_client_is_what_the_document_generates",
+"bin": "calimero-client-gen",
+"branch": "feat/node-live-views",
+"on_master": true,
+"failed_shas": [
+"54746bc5b9",
+"7346b5e66c",
+"cb9dfcd0f5"
+],
+"next_green": "9b94b8dc85",
+"same_sha_green": false,
+"others_failed_same_job": 15,
+"branches_ever": 4,
+"known_flaky": false,
+"timeout": false,
+"panic": "    crates/client/src/generated/{routes.rs,types.rs} is not what docs/public/openapi.json generates: run `cargo run -p calimero-client-gen` and commit the result\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "approval_bypasses::forged_credentials_memberships_and_redemptions_are_refused",
+"bin": "calimero-node::it",
+"branch": "claude/files-a1-plaintext",
+"on_master": true,
+"failed_shas": [
+"d17a8a5780"
+],
+"next_green": "2596a15cd1",
+"same_sha_green": false,
+"others_failed_same_job": 2,
+"branches_ever": 7,
+"known_flaky": true,
+"timeout": false,
+"panic": "    the log keeps the token's public key\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "cluster::a_reused_refresh_token_revokes_the_session_on_a_lagging_node",
+"bin": "calimero-node::it",
+"branch": "claude/files-a1-plaintext",
+"on_master": true,
+"failed_shas": [
+"d52c4fe06d"
+],
+"next_green": "2596a15cd1",
+"same_sha_green": false,
+"others_failed_same_job": 1,
+"branches_ever": 9,
+"known_flaky": true,
+"timeout": false,
+"panic": "    called `Result::unwrap()` on an `Err` value: Api { status: 503, code: \"UNAVAILABLE\", message: \"this node is behind the cluster; retry the refresh\", details: Null }\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "component_cluster::prices_wait_until_every_node_runs_this_release",
+"bin": "calimero-node::it",
+"branch": "claude/files-a1-plaintext",
+"on_master": true,
+"failed_shas": [
+"ce6f6ca5cb"
+],
+"next_green": "241395ebc3",
+"same_sha_green": false,
+"others_failed_same_job": 1,
+"branches_ever": 2,
+"known_flaky": false,
+"timeout": false,
+"panic": "    node 2 did not restart: IO error: lock hold by current process, acquire time 1796141163 acquiring thread 17136: /tmp/.tmp3OkGac/store/LOCK: No locks available\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "restore::a_cluster_founded_again_keeps_invites_and_ends_a_reused_session",
+"bin": "calimero-node::it",
+"branch": "feat/release-version-metadata",
+"on_master": true,
+"failed_shas": [
+"b139962b5e"
+],
+"next_green": "ad01b70bca",
+"same_sha_green": false,
+"others_failed_same_job": 1,
+"branches_ever": 4,
+"known_flaky": true,
+"timeout": true,
+"panic": null
+},
+{
+"test": "cluster::upgrades::org_upgrades_run_report_and_retry_and_aliases_name_apps",
+"bin": "calimero-node::it",
+"branch": "feat/release-version-metadata",
+"on_master": true,
+"failed_shas": [
+"b139962b5e"
+],
+"next_green": "ad01b70bca",
+"same_sha_green": false,
+"others_failed_same_job": 2,
+"branches_ever": 1,
+"known_flaky": true,
+"timeout": true,
+"panic": null
+},
+{
+"test": "cluster::cluster_version::nodes_on_the_next_release_keep_the_data_of_the_ones_before",
+"bin": "calimero-node::it",
+"branch": "feat/release-version-metadata",
+"on_master": true,
+"failed_shas": [
+"b139962b5e"
+],
+"next_green": "ad01b70bca",
+"same_sha_green": false,
+"others_failed_same_job": 2,
+"branches_ever": 17,
+"known_flaky": true,
+"timeout": true,
+"panic": null
+},
+{
+"test": "an_undo_is_refused_to_a_release_that_was_uninstalled",
+"bin": "calimero-node::auto_updates",
+"branch": "feat/pinned-lineage-restore",
+"on_master": true,
+"failed_shas": [
+"00e355c59d"
+],
+"next_green": "f9dfcb47af",
+"same_sha_green": false,
+"others_failed_same_job": 1,
+"branches_ever": 4,
+"known_flaky": false,
+"timeout": false,
+"panic": "    assertion `left == right` failed: {\"app\":\"D0WIs5Eo0bmnMHwvDyTmpA\",\"available\":false,\"reason\":{\"code\":\"NO_RESTORE_POINT\",\"message\":\"NO_RESTORE_POINT: this app has no upgrade to undo\"},\"apps\":[]}\n      left: Bool(false)"
+},
+{
+"test": "component_cluster::an_org_apps_runs_count_toward_the_org_not_its_owner",
+"bin": "calimero-node::it",
+"branch": "feat/pinned-lineage-restore",
+"on_master": true,
+"failed_shas": [
+"bace928e4c"
+],
+"next_green": "690378aa36",
+"same_sha_green": false,
+"others_failed_same_job": 1,
+"branches_ever": 6,
+"known_flaky": true,
+"timeout": false,
+"panic": "    assertion `left == right` failed: {\"apps\":1,\"developerFuelToday\":\"99600\",\"developerWritesToday\":\"4\",\"quotas\":{\"maxAppsPerAccount\":100,\"maxBundleBytesPerAccount\":1073741824,\"maxApiKeysPerAccount\":50,\"maxOrgsPerAccount\":20,\"maxAccounts\":100000,\"maxFileBytesPerOrg\":50000000000,\"maxConcurrentRunsPer"
+},
+{
+"test": "refused_declarations",
+"bin": "calimero-sdk::compile_fail",
+"branch": "claude/judge-before-propose",
+"on_master": true,
+"failed_shas": [
+"3a6809ab36",
+"50b9997266",
+"f8fbbaad47"
+],
+"next_green": "64961de4b5",
+"same_sha_green": false,
+"others_failed_same_job": 2,
+"branches_ever": 45,
+"known_flaky": true,
+"timeout": false,
+"panic": "    7 of 13 tests failed\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "echo_guest_builds_into_a_component_with_only_world_imports",
+"bin": "calimero-app-build::build",
+"branch": "claude/judge-before-propose",
+"on_master": true,
+"failed_shas": [
+"3a6809ab36"
+],
+"next_green": "64961de4b5",
+"same_sha_green": false,
+"others_failed_same_job": 2,
+"branches_ever": 15,
+"known_flaky": false,
+"timeout": false,
+"panic": "    unexpected import calimero:app/types@0.5.7\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "access_gate::a_revocation_committed_before_the_round_holds_on_a_leader_behind",
+"bin": "calimero-node::it",
+"branch": "claude/hopeful-lovelace-wq6yrz-lease",
+"on_master": true,
+"failed_shas": [
+"5affaa2916"
+],
+"next_green": "b5d22a0f04",
+"same_sha_green": false,
+"others_failed_same_job": 1,
+"branches_ever": 2,
+"known_flaky": false,
+"timeout": true,
+"panic": null
+},
+{
+"test": "job_nodes::a_job_node_is_listed_but_never_a_member_a_replica_or_a_key_holder",
+"bin": "calimero-node::it",
+"branch": "claude/hopeful-lovelace-wq6yrz-lease",
+"on_master": true,
+"failed_shas": [
+"34d63a0ca1"
+],
+"next_green": "289996b9c5",
+"same_sha_green": false,
+"others_failed_same_job": 1,
+"branches_ever": 2,
+"known_flaky": false,
+"timeout": false,
+"panic": "    called `Result::unwrap()` on an `Err` value: Api { status: 503, code: \"UNAVAILABLE\", message: \"the system group did not commit this write in 10 s (leader 1, voters [1, 2, 3], learners [], behind the leader: []); it may still apply once the group can commit\", details: Null }\n    note: run with `R"
+},
+{
+"test": "cluster::a_reused_refresh_token_revokes_the_session_on_a_lagging_node",
+"bin": "calimero-node::it",
+"branch": "claude/files-a3-switch",
+"on_master": true,
+"failed_shas": [
+"c05d9dcefd"
+],
+"next_green": "904f495f5b",
+"same_sha_green": false,
+"others_failed_same_job": 1,
+"branches_ever": 9,
+"known_flaky": true,
+"timeout": false,
+"panic": "    called `Result::unwrap_err()` on an `Ok` value: AccountView { account_id: \"tV8Fxmjp-3Wew9lp4PPtFMb6BonuikymqfSD-W2Lf-8\", name: \"owner3\", passkeys: [AccountPasskey { id: \"pXYrS989i3pIzhWDMwobmw\", sign_count: 0, label: None, added_at: Some(1796103682), last_sign_in_at: Some(1796103682), extra: {} "
+},
+{
+"test": "generated_documents_and_clients_match_the_golden_files",
+"bin": "calimero-app-abi::golden",
+"branch": "claude/files-a3-switch",
+"on_master": true,
+"failed_shas": [
+"c05d9dcefd"
+],
+"next_green": "904f495f5b",
+"same_sha_green": false,
+"others_failed_same_job": 1,
+"branches_ever": 4,
+"known_flaky": false,
+"timeout": false,
+"panic": "    generated output differs from [\"/home/runner/work/core/core/crates/app-abi/tests/golden/kv-store.swift\", \"/home/runner/work/core/core/crates/app-abi/tests/golden/kv-store.kt\", \"/home/runner/work/core/core/crates/app-abi/tests/golden/rooms.swift\", \"/home/runner/work/core/core/crates/app-abi/tests"
+},
+{
+"test": "release_lookups::routes_read_releases_through_the_rule",
+"bin": "calimero-node::it",
+"branch": "feat/bytes-egress",
+"on_master": true,
+"failed_shas": [
+"74c6eae849",
+"bc7cb99bcd"
+],
+"next_green": "8bb7f85fde",
+"same_sha_green": false,
+"others_failed_same_job": 2,
+"branches_ever": 12,
+"known_flaky": false,
+"timeout": false,
+"panic": "    read a release a client names through SystemState::release_used and its kin, or name the line in READS_ALLOWED with why no client names it:\n    api/bytes_egress.rs:184: s.packages.get(&at.package)?.versions.get(&at.version)?.bytes_egress,"
+},
+{
+"test": "consent_page::page::an_app_asks_and_the_person_approves_on_the_nodes_page",
+"bin": "calimero-node::it",
+"branch": "feat/bytes-egress",
+"on_master": true,
+"failed_shas": [
+"2e51757cde"
+],
+"next_green": "282de172ae",
+"same_sha_green": false,
+"others_failed_same_job": 1,
+"branches_ever": 8,
+"known_flaky": false,
+"timeout": false,
+"panic": "    assertion `left == right` failed: {\n      \"kind\": \"upgrade\","
+},
+{
+"test": "component_packages::placement_and_moves_keep_an_app_off_nodes_below_its_runtime",
+"bin": "calimero-node::it",
+"branch": "feat/rungroup-blind-open",
+"on_master": true,
+"failed_shas": [
+"63dfbd89b5",
+"e49afa4242"
+],
+"next_green": "c8a9bba51c",
+"same_sha_green": false,
+"others_failed_same_job": 1,
+"branches_ever": 6,
+"known_flaky": true,
+"timeout": false,
+"panic": "    assertion `left == right` failed\n      left: [1, 3, 4]"
+},
+{
+"test": "component_packages::an_upgrade_needing_a_newer_runtime_than_a_replica_has_is_refused_and_reported",
+"bin": "calimero-node::it",
+"branch": "feat/rungroup-blind-open",
+"on_master": true,
+"failed_shas": [
+"63dfbd89b5",
+"e49afa4242"
+],
+"next_green": "c8a9bba51c",
+"same_sha_green": false,
+"others_failed_same_job": 1,
+"branches_ever": 4,
+"known_flaky": false,
+"timeout": false,
+"panic": "    assertion `left == right` failed: {\"app\":\"wpzYYNAcHLjYPngmLIxEDw\",\"group\":1099511627778,\"scope\":{\"kind\":\"org\",\"org\":\"37oKcOmN-qRRu8URy_57QA\"},\"bundle\":\"6e377f60639cb6ea5be6602384dab9e5f2682670173bc771cffa3a26dadd2aef\",\"package\":{\"package\":\"com.test.runtime\",\"version\":\"1.0.0\",\"service\":null},\"pub"
+},
+{
+"test": "component_cluster::fuel_cap::pools_wait_until_every_node_runs_this_release",
+"bin": "calimero-node::it",
+"branch": "dependabot/cargo/cargo-6dfcb46dda",
+"on_master": true,
+"failed_shas": [
+"0e74118c6e"
+],
+"next_green": "4612b8ac9a",
+"same_sha_green": false,
+"others_failed_same_job": 1,
+"branches_ever": 6,
+"known_flaky": true,
+"timeout": false,
+"panic": "    node 2 did not restart: IO error: lock hold by current process, acquire time 1796789576 acquiring thread 19229: /tmp/.tmpTNCWXc/store/LOCK: No locks available\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "org_app_teams::an_admin_gives_a_member_every_app_in_one_step",
+"bin": "calimero-node::it",
+"branch": "dependabot/cargo/cargo-6dfcb46dda",
+"on_master": true,
+"failed_shas": [
+"0e74118c6e"
+],
+"next_green": "4612b8ac9a",
+"same_sha_green": false,
+"others_failed_same_job": 1,
+"branches_ever": 3,
+"known_flaky": true,
+"timeout": false,
+"panic": "    assertion `left == right` failed\n      left: [\"7dOHxoWTiaMpNq7e_sWzLQ\", \"Yk2qAFo7-flNd2OkHu9C5g\", \"ZXWTLdlXhf8r7KcFLt5XbQ\"]"
+},
+{
+"test": "component_cluster::xcalls::an_app_calls_another_as_the_person_only_with_their_grant",
+"bin": "calimero-node::it",
+"branch": "feat/developer-pool-follows-customers",
+"on_master": true,
+"failed_shas": [
+"ea43fbd24d"
+],
+"next_green": "b2cde3217f",
+"same_sha_green": false,
+"others_failed_same_job": 1,
+"branches_ever": 2,
+"known_flaky": true,
+"timeout": false,
+"panic": "    the dead letters: not within 10s; last: [Object {\"seq\": Number(1), \"app\": String(\"eOBeQh-73kG08BqGkmGc8g\"), \"method\": String(\"recordWho\"), \"reason\": String(\"DELEGATION_REQUIRED: 0VgOiwB_rBr5tG9C2JDwxA calls recordWho of eOBeQh-73kG08BqGkmGc8g as the person it serves, and the person has not grant"
+},
+{
+"test": "cluster::cluster_version::nodes_on_the_next_release_keep_the_data_of_the_ones_before",
+"bin": "calimero-node::it",
+"branch": "feat/developer-pool-follows-customers",
+"on_master": true,
+"failed_shas": [
+"ca4d348de7"
+],
+"next_green": "0620e021f4",
+"same_sha_green": false,
+"others_failed_same_job": 1,
+"branches_ever": 17,
+"known_flaky": true,
+"timeout": true,
+"panic": null
+},
+{
+"test": "consent_page::public_links::an_apps_frontend_makes_and_revokes_a_public_link_on_the_page",
+"bin": "calimero-node::it",
+"branch": "feat/log-cut-by-size",
+"on_master": true,
+"failed_shas": [
+"e802ceef7a"
+],
+"next_green": "1a092fa353",
+"same_sha_green": false,
+"others_failed_same_job": 1,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    the page's clear answer carries no token: {\"status\":\"approved\",\"redirect\":\"http://skpsxs4unbx6mzy5s2sukhbsq7l5w4hojomj4arp5iz2zawyjvhq.localhost:13021/1.0.0/?request_id=2.XT8yY7xkEjFOqL77LHR78A&result=approved\",\"result\":{\"app\":\"kzOvOSF7pl_FyvfJ4BzI_A\"}}\n    note: run with `RUST_BACKTRACE=1` envi"
+},
+{
+"test": "cluster::system_group::a_restarted_node_reads_its_system_state_from_its_rows_without_replaying",
+"bin": "calimero-node::it",
+"branch": "feat/log-cut-by-size",
+"on_master": true,
+"failed_shas": [
+"e32ee36998"
+],
+"next_green": "4abe9097c2",
+"same_sha_green": false,
+"others_failed_same_job": 1,
+"branches_ever": 11,
+"known_flaky": true,
+"timeout": false,
+"panic": "    assertion `left == right` failed: the session groups did not all open in 10 s of the restart: open [(\"root\", 0)] (group, refresh rows), expected 4 session groups; root applied 17, session groups root does not record formed: 0\n      left: 0"
+},
+{
+"test": "cluster::calls::the_first_call_after_a_leader_change_commits_without_a_rerun",
+"bin": "calimero-node::it",
+"branch": "fix/joining-node-passes-calls-on",
+"on_master": true,
+"failed_shas": [
+"e5d9c2b1b2"
+],
+"next_green": "9aac7fb92d",
+"same_sha_green": false,
+"others_failed_same_job": 1,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    called `Result::unwrap()` on an `Err` value: Api { status: 403, code: \"FORBIDDEN\", message: \"peers only\", details: Null }\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "cluster::membership::a_replica_move_onto_lower_id_nodes_never_forms_a_second_group",
+"bin": "calimero-node::it",
+"branch": "fix/joining-node-passes-calls-on",
+"on_master": true,
+"failed_shas": [
+"e5d9c2b1b2"
+],
+"next_green": "9aac7fb92d",
+"same_sha_green": false,
+"others_failed_same_job": 1,
+"branches_ever": 2,
+"known_flaky": false,
+"timeout": false,
+"panic": "    nodes 1 and 2 formed a group of their own while node 3 was down: [(1, 2, Some(1)), (2, 2, Some(1))]\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "component_files::a_file_kept_by_a_blob_ref_survives_the_idle_time",
+"bin": "calimero-node::it",
+"branch": "claude/calimero-fuzzing-testing-kdqgrz-o1",
+"on_master": true,
+"failed_shas": [
+"1f8223f3f0"
+],
+"next_green": "bc92435b4e",
+"same_sha_green": false,
+"others_failed_same_job": 1,
+"branches_ever": 3,
+"known_flaky": false,
+"timeout": false,
+"panic": "    node 1 forgot a referenced file\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "refused_declarations",
+"bin": "calimero-sdk::compile_fail",
+"branch": "claude/issue-5548-fix-o9m76s",
+"on_master": true,
+"failed_shas": [
+"9c1767091b"
+],
+"next_green": "e94da34c5a",
+"same_sha_green": false,
+"others_failed_same_job": 1,
+"branches_ever": 45,
+"known_flaky": true,
+"timeout": true,
+"panic": null
+},
+{
+"test": "refused_declarations",
+"bin": "calimero-sdk::compile_fail",
+"branch": "fix/pipeline-retry-inputs",
+"on_master": true,
+"failed_shas": [
+"d72449be51"
+],
+"next_green": "2d3aefa40d",
+"same_sha_green": false,
+"others_failed_same_job": 1,
+"branches_ever": 45,
+"known_flaky": true,
+"timeout": false,
+"panic": "    7 of 13 tests failed\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "job_nodes::the_leader_attests_a_job_node_and_asks_its_load",
+"bin": "calimero-node::it",
+"branch": "fix/job-load-signed",
+"on_master": true,
+"failed_shas": [
+"4cb824d841"
+],
+"next_green": "d2148bf073",
+"same_sha_green": false,
+"others_failed_same_job": 1,
+"branches_ever": 2,
+"known_flaky": false,
+"timeout": false,
+"panic": "    assertion `left == right` failed: the leader signs the load request for this job node\n      left: [None]"
+},
+{
+"test": "sessions::a_second_session_is_listed_and_ended_on_its_own",
+"bin": "calimero-node::it",
+"branch": "feat/pipeline-run-keys",
+"on_master": true,
+"failed_shas": [
+"b5b29b0a27"
+],
+"next_green": "0c26c86800",
+"same_sha_green": false,
+"others_failed_same_job": 5,
+"branches_ever": 1,
+"known_flaky": false,
+"timeout": false,
+"panic": "    assertion `left == right` failed: {\"sessions\":[{\"session\":\"BVyIhYOfkjBbwpNq9A-e8g\",\"passkey\":\"55rF7MBfCSXOTmv3dfzW0Q\",\"app\":null,\"origin\":null,\"openedAt\":1796075895,\"lastActiveAt\":1796075895,\"current\":true},{\"session\":\"9GUAlEmZ1JXquW0EaSxJrQ\",\"passkey\":\"55rF7MBfCSXOTmv3dfzW0Q\",\"app\":null,\"origin"
+},
+{
+"test": "generated_documents_and_clients_match_the_golden_files",
+"bin": "calimero-app-abi::golden",
+"branch": "claude/files-b-no-blobs",
+"on_master": true,
+"failed_shas": [
+"7616453f5d",
+"7f95fbc462"
+],
+"next_green": "e66e110226",
+"same_sha_green": false,
+"others_failed_same_job": 1,
+"branches_ever": 4,
+"known_flaky": false,
+"timeout": false,
+"panic": "    generated output differs from [\"/home/runner/work/core/core/crates/app-abi/tests/golden/kv-store.swift\", \"/home/runner/work/core/core/crates/app-abi/tests/golden/kv-store.kt\", \"/home/runner/work/core/core/crates/app-abi/tests/golden/rooms.swift\", \"/home/runner/work/core/core/crates/app-abi/tests"
+},
+{
+"test": "an_entry_from_elsewhere_between_pipelined_ones_loses_no_increment",
+"bin": "calimero-log::pipeline",
+"branch": "claude/land-release-rc40-5vav5x-upgrade-from",
+"on_master": true,
+"failed_shas": [
+"9d71c1af33"
+],
+"next_green": "d920f44f98",
+"same_sha_green": false,
+"others_failed_same_job": 1,
+"branches_ever": 2,
+"known_flaky": true,
+"timeout": false,
+"panic": "    called `Result::unwrap()` on an `Err` value: JoinError::Panic(Id(73), \"called `Result::unwrap()` on an `Err` value: NotLeader { leader: None }\", ...)\n"
+},
+{
+"test": "echo_guest_builds_into_a_component_with_only_world_imports",
+"bin": "calimero-app-build::build",
+"branch": "claude/god-objects-core-8x0ju4",
+"on_master": true,
+"failed_shas": [
+"00183f1205"
+],
+"next_green": "e697f2e4d9",
+"same_sha_green": false,
+"others_failed_same_job": 1,
+"branches_ever": 15,
+"known_flaky": false,
+"timeout": false,
+"panic": "    unexpected import calimero:app/types@0.5.7\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "approval_bypasses::forged_decisions_are_refused_where_they_apply_on_every_node",
+"bin": "calimero-node::it",
+"branch": "feat/streamed-views",
+"on_master": true,
+"failed_shas": [
+"7b2e64c0ae"
+],
+"next_green": "1e2feddc81",
+"same_sha_green": false,
+"others_failed_same_job": 1,
+"branches_ever": 3,
+"known_flaky": false,
+"timeout": false,
+"panic": "    [(Array [String(\"1.0.0\")], \"NBIiTpaHEr3uR5_r0hf2PS5cTM3NvleXsBu7B4v8YDE\"), (Array [String(\"1.0.0\")], \"NBIiTpaHEr3uR5_r0hf2PS5cTM3NvleXsBu7B4v8YDE\"), (Array [String(\"1.0.0\")], \"NBIiTpaHEr3uR5_r0hf2PS5cTM3NvleXsBu7B4v8YDE\")]\n    note: run with `RUST_BACKTRACE=1` environment variable to display a b"
+},
+{
+"test": "cluster::cluster_version::nodes_on_the_next_release_keep_the_data_of_the_ones_before",
+"bin": "calimero-node::it",
+"branch": "claude/control-plane-crate",
+"on_master": true,
+"failed_shas": [
+"f523e39971"
+],
+"next_green": "bbc84322fb",
+"same_sha_green": false,
+"others_failed_same_job": 1,
+"branches_ever": 17,
+"known_flaky": true,
+"timeout": true,
+"panic": null
+},
+{
+"test": "system_placement::new_groups_vote_on_nodes_across_the_fleet",
+"bin": "calimero-node::it",
+"branch": "claude/upgrade-from-rc42",
+"on_master": true,
+"failed_shas": [
+"4d0163d63a",
+"f1fddccbb4"
+],
+"next_green": "c6cf980851",
+"same_sha_green": false,
+"others_failed_same_job": 1,
+"branches_ever": 11,
+"known_flaky": true,
+"timeout": false,
+"panic": "    assertion `left == right` failed: some node votes in no group: {2, 3, 4, 5}\n      left: 4"
+},
+{
+"test": "cluster::system_group::a_restarted_node_reads_its_system_state_from_its_rows_without_replaying",
+"bin": "calimero-node::it",
+"branch": "claude/restore-non-replica",
+"on_master": true,
+"failed_shas": [
+"62b53fd088"
+],
+"next_green": "b6e4a5314c",
+"same_sha_green": false,
+"others_failed_same_job": 1,
+"branches_ever": 11,
+"known_flaky": true,
+"timeout": false,
+"panic": "    node 1 did not restart: Some(IO error: lock hold by current process, acquire time 1796575718 acquiring thread 33565: /tmp/.tmpjAyib8/store/LOCK: No locks available\n"
+},
+{
+"test": "component_cluster::fuel_cap::org_quotas_wait_for_the_release_then_merge_and_clear",
+"bin": "calimero-node::it",
+"branch": "feat/jobs-retry",
+"on_master": true,
+"failed_shas": [
+"701e9b56dd"
+],
+"next_green": "b6fb2ab09e",
+"same_sha_green": false,
+"others_failed_same_job": 1,
+"branches_ever": 3,
+"known_flaky": true,
+"timeout": false,
+"panic": "    node 2 did not restart: IO error: lock hold by current process, acquire time 1796820942 acquiring thread 21096: /tmp/.tmpDNRSah/store/LOCK: No locks available\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "component_cluster::fuel_cap::pools_wait_until_every_node_runs_this_release",
+"bin": "calimero-node::it",
+"branch": "ci/release-promotion-entry",
+"on_master": true,
+"failed_shas": [
+"99f1133d1d"
+],
+"next_green": "83a2363d23",
+"same_sha_green": false,
+"others_failed_same_job": 1,
+"branches_ever": 6,
+"known_flaky": true,
+"timeout": false,
+"panic": "    node 2 did not restart: IO error: lock hold by current process, acquire time 1796894497 acquiring thread 20323: /tmp/.tmpGCMvqG/store/LOCK: No locks available\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "cluster::cluster_version::nodes_on_the_next_release_keep_the_data_of_the_ones_before",
+"bin": "calimero-node::it",
+"branch": "t3/rename-manage-package-glossary",
+"on_master": true,
+"failed_shas": [
+"6236b30269"
+],
+"next_green": "532fb701ec",
+"same_sha_green": false,
+"others_failed_same_job": 1,
+"branches_ever": 17,
+"known_flaky": true,
+"timeout": true,
+"panic": null
+},
+{
+"test": "a_restarted_follower_does_not_start_elections_in_quiet_groups",
+"bin": "calimero-log::quiet",
+"branch": "feat/clients-open-app",
+"on_master": true,
+"failed_shas": [
+"3e1a5a738b"
+],
+"next_green": "ca9b908c85",
+"same_sha_green": false,
+"others_failed_same_job": 1,
+"branches_ever": 4,
+"known_flaky": true,
+"timeout": false,
+"panic": "    assertion `left == right` failed: group 1 changed leader or term\n      left: Some((3, 2))"
+},
+{
+"test": "deployments::an_offer_outlives_no_offerer_who_may_no_longer_use_its_release",
+"bin": "calimero-node::it",
+"branch": "feat/orgs-per-account",
+"on_master": true,
+"failed_shas": [
+"6abd25d248"
+],
+"next_green": "3a32d4506f",
+"same_sha_green": false,
+"others_failed_same_job": 1,
+"branches_ever": 2,
+"known_flaky": true,
+"timeout": false,
+"panic": "    called `Result::unwrap_err()` on an `Ok` value: \"65BcSzAuh7B_a0DuMJIPJw\"\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "component_cluster::xcalls::a_grant_revoked_while_the_leader_lags_stops_the_message_it_delivers",
+"bin": "calimero-node::it",
+"branch": "feat/upgrade-creates-members",
+"on_master": true,
+"failed_shas": [
+"1a6c26ecdb"
+],
+"next_green": "3561b34fa0",
+"same_sha_green": false,
+"others_failed_same_job": 1,
+"branches_ever": 13,
+"known_flaky": true,
+"timeout": false,
+"panic": "    the dead letters: not within 10s; last: []\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+},
+{
+"test": "consent_page::units::an_upgrades_page_names_the_apps_it_creates",
+"bin": "calimero-node::it",
+"branch": "feat/snapshot-file-leases",
+"on_master": true,
+"failed_shas": [
+"ebeffc16a8"
+],
+"next_green": "bfdfe4d521",
+"same_sha_green": false,
+"others_failed_same_job": 1,
+"branches_ever": 5,
+"known_flaky": false,
+"timeout": false,
+"panic": null
+},
+{
+"test": "component_cluster::joining::an_empty_replica_refuses_what_a_peer_passed_on",
+"bin": "calimero-node::it",
+"branch": "claude/visitor-events",
+"on_master": true,
+"failed_shas": [
+"f119210517"
+],
+"next_green": "9e63ded683",
+"same_sha_green": false,
+"others_failed_same_job": 1,
+"branches_ever": 6,
+"known_flaky": true,
+"timeout": false,
+"panic": "    internal/view\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+}
+]
