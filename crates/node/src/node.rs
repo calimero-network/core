@@ -7467,7 +7467,7 @@ impl Node {
         };
         let manifest = crate::backup::Manifest {
             format: crate::backup::FORMAT,
-            merod: env!("CARGO_PKG_VERSION").to_owned(),
+            merod: crate::RELEASE_VERSION.to_owned(),
             release: self.own_release(),
             app: subject.to_owned(),
             group: g.id(),

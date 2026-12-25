@@ -564,7 +564,7 @@ pub(super) async fn ops_restore(
     let found = off_workers(|| crate::backup::find(&dir, &key, &app_id, wanted.as_deref()))
         .map_err(|e| refused(&e))?;
     found
-        .check_release(env!("CARGO_PKG_VERSION"))
+        .check_release(crate::RELEASE_VERSION)
         .map_err(|e| refused(&e))?;
     // A backup from before manifests names its group only in its file name,
     // which nothing seals: it is taken only for the group the app is in now.

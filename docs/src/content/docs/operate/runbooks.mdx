@@ -246,6 +246,11 @@ manifests (format 0, a lone `.snap` file) restores only into the group it
 was taken from, since nothing seals its file name: take a new backup once
 the cluster runs a release that writes manifests.
 
+So a cluster that went back to an older release refuses the backups the newer one
+wrote (`409 BACKUP_FROM_NEWER_RELEASE`, which names that release). Either run
+the newer release again and restore there, or name a backup from before it:
+`ops restore <app> --backup NAME`. What the app wrote after that backup is lost.
+
 **Trust.** A backup is sealed under the cluster key K_c, so only a node of
 the same cluster opens it, whatever its release; the operator holding the
 files reads nothing in them. What the operator can do is choose which

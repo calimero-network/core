@@ -293,7 +293,7 @@ impl Node {
         let key = self.cluster_key;
         let found =
             super::off_workers(|| crate::backup::find(&dir, &key, crate::backup::SYSTEM, None))?;
-        found.check_release(env!("CARGO_PKG_VERSION"))?;
+        found.check_release(crate::RELEASE_VERSION)?;
         let mut state = super::off_workers(|| system_state_of(&key, &found))?;
         refuse_unsharded(&state)?;
         // The sessions the session groups held, folded into root's state: each
