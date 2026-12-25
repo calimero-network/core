@@ -435,15 +435,15 @@ It reads the root group, and the organization's own group too where it is meant 
 It keeps the group, whatever the record says, while it leads it as a voter or is its only voter.
 An end whose first answer was lost is no refusal: the leader reads the record again, and one that names the move's target with no move under way is success.
 
-The id is written from cluster version 1.0.6 on. Below it a move records both
+The id is written from cluster version 1.0.7 on. Below it a move records both
 sets without one: two moves of one app sent to two leaders at about the same
 time can still end on the older one's nodes, so send the next move once the one
 before has answered.
-A move under way as the cluster version rises to 1.0.6 is refused `400 REJECTED` at its end, since it began without an id, and keeps every old node: send it again.
+A move under way as the cluster version rises to 1.0.7 is refused `400 REJECTED` at its end, since it began without an id, and keeps every old node: send it again.
 
 **A move cut short.**
 It answers an error, leaves the voters as they were or already changed, and keeps every old node and its copies.
-Nothing resumes it: until the move is sent again and ends, or a restore or an undo takes its place, `GET /ops/placement` shows `moving: true` on the app (from cluster version 1.0.6 on).
+Nothing resumes it: until the move is sent again and ends, or a restore or an undo takes its place, `GET /ops/placement` shows `moving: true` on the app (from cluster version 1.0.7 on).
 A restore or an undo puts the app on every node its record names then, the old ones and the new ones.
 
 **Files after a move.**

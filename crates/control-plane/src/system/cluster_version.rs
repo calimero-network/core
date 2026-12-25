@@ -205,8 +205,10 @@ impl Feature {
             Self::EventByteBudget | Self::CallUnits => "1.0.4",
             // Above 1.0.4, which builds without `RepeatedRemovals` advertise.
             Self::RepeatedRemovals => "1.0.5",
-            // Above 1.0.5, which builds with `RepeatedRemovals` alone advertise.
-            Self::ReplicaMoveSteps | Self::TenantLeaderBackups => "1.0.6",
+            // Above 1.0.5, which builds without `TenantLeaderBackups` advertise.
+            Self::TenantLeaderBackups => "1.0.6",
+            // Above 1.0.6, which builds without `ReplicaMoveSteps` advertise.
+            Self::ReplicaMoveSteps => "1.0.7",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }

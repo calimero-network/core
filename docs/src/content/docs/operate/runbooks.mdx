@@ -301,8 +301,8 @@ up: `503`), the app stays in `APP_RESTORING` until the seed takes it up again,
 the new group, from the backup the restore logged (its log warns `a restore
 that had stopped did not end`). Sending the restore again also starts it
 over, in a newer group: name the backup (`--backup <name>`), since the app is in a
-new group by then, and without a name the node looks for a backup of that one.
-If it waits for a node that does not come back,
+new group by then, and without a name the node may take another backup, or find none.
+If the restore waits for a node that does not come back,
 [move the app](#move-an-apps-replicas) onto running nodes, the seed among them:
 the restore then ends there. One move or restore of an app runs at a
 time (`409 MOVE_IN_PROGRESS`).

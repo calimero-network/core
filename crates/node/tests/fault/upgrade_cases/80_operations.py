@@ -617,7 +617,7 @@ class StateDigests(DeepCase):
         self.check(w, s)
 
 
-MOVE_STEPS = "1.0.6"  # the cluster version that brings `Feature::ReplicaMoveSteps`
+MOVE_STEPS = "1.0.7"  # the cluster version that brings `Feature::ReplicaMoveSteps`
 
 
 @case
