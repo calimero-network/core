@@ -98,12 +98,6 @@ fn away(f: &Fixture) -> (usize, Vec<usize>) {
     (on[0], vec![on[1], on[2], off[0]])
 }
 
-/// A node's configuration for apps on one replica, as one made while the cluster had one node.
-fn alone(cfg: &mut calimero_node::Config) {
-    more_fuel(cfg);
-    cfg.replicas = 1;
-}
-
 /// A move still at its end when the app was moved again elsewhere changes nothing: its last
 /// write would name the nodes it left the app on, and one that took writes since would drop its
 /// copy.

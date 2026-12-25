@@ -1117,6 +1117,44 @@ async fn a_staged_output_is_committed_when_its_job_node_vanishes_after_reporting
     assert_eq!(counted, 2 * INPUT_LEN as u64, "the output is charged once");
 }
 
+/// An output stored for the voters of then is stored again for those of now, before the run ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_output_stored_before_a_raise_needs_a_majority_of_the_new_voters() {
+    let rig = Rig::start_configured(&[JOB_A], json!({}), |cfg| cfg.replicas = 1).await;
+    let at = rig.c.app_leader(&rig.app).unwrap();
+    let others: Vec<usize> = (0..3).filter(|i| *i != at).collect();
+    let ops = rig.c.client(at);
+    ops.use_api_key("ops-secret").await;
+    let (ops, app) = (&ops, &rig.app);
+    let place = |on: Vec<usize>| async move {
+        let nodes: Vec<u64> = on.iter().map(|i| *i as u64 + 1).collect();
+        (ops.ops())
+            .set_replicas(app, nodes, Some(&common::operator_sign))
+            .await
+            .unwrap()
+    };
+    let node = |i: usize| &rig.c.nodes[i].as_ref().unwrap().node;
+    let file = rig.upload(&input()).await;
+    node(at).conflict_finals(true);
+    let run = rig.begin("startDigest", json!({ "inputs": [file] })).await;
+    rig.until("the final conflicted after its outputs were staged", || {
+        (node(at).conflicts).load(std::sync::atomic::Ordering::Relaxed) > 0
+    })
+    .await;
+    let _raised = place(vec![at, others[0], others[1]]).await;
+    for i in &others {
+        node(*i).set_peer_blobs(PeerBlobs::Refuse);
+    }
+    node(at).conflict_finals(false);
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert!(rig.record(&run).final_.is_none(), "one node has the output");
+    for i in &others {
+        node(*i).set_peer_blobs(PeerBlobs::Accept);
+    }
+    let outcome = rig.outcome(&run).await;
+    assert_eq!(outcome["status"], "done", "{outcome}");
+}
+
 fn series(metrics: &str, name: &str) -> f64 {
     metrics
         .lines()
