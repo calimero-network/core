@@ -8471,6 +8471,7 @@ impl Node {
                 }
                 // Checked again here: a restore or an undo may have moved the app to a new
                 // group since the list was taken, and this group's snapshot is not the app's.
+                Listed::App(..) if !ours() => Ok(None),
                 Listed::App(_, g) => match self.copy_to_back_up(item, g, &mut until).await {
                     Ok(true) => self.back_up_group(&dir, &subject, g, ours).await,
                     Ok(false) => Ok(Some(GroupBackedUp {
