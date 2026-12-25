@@ -258,12 +258,15 @@ pub struct OrgQuotas {
 
 /// Which write of a replica move a `SetReplicas` is
 /// ([Replica moves](https://calimero-network.github.io/core/protocol/replication/#replica-moves)).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum MoveStep {
-    /// Records the old and new nodes together and the move ([`AppRecord::moving`]), in place of
-    /// any other; spends the signature, which only this move can use from then on.
-    Begin,
+    /// Records the old and new nodes together and the move ([`AppRecord::moving`]), on the record
+    /// its writer read; spends the signature, which only this move can use from then on.
+    Begin {
+        org: OrgId, // a move to another organization can carry an older epoch there
+        epoch: u64, // [`AppRecord::replicas_epoch`]
+    },
     /// Records the target; refused once another move or a restore took this one's place.
     Finish,
 }

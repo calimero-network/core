@@ -46,6 +46,9 @@ crates/node/src/node.rs | "a registered node could not join yet" | openraft memb
 crates/node/src/node.rs | "could not promote learners to system voters yet" | openraft membership errors: node ids
 crates/node/src/node.rs | "the cluster was not founded again from its backups" | the operator's own backup files: paths, formats, io
 crates/node/src/node.rs | "could not start app group" | RocksDB/openraft errors opening the group; ids and paths
+crates/node/src/node.rs | "could not start a kept app group" | RocksDB/openraft errors opening the group; ids and paths
+crates/node/src/node.rs | "an app group stays: that it was left is not recorded" | RocksDB errors writing the node's own row
+crates/node/src/api/ops.rs | "a replaced move's new nodes stay learners" | openraft membership errors: node ids and addresses
 crates/node/src/node.rs | "system write timed out" | `why` is built from node ids and log indexes (Node::system_write)
 crates/node/src/node.rs | "a voter change of the leader before is not finished yet" | a membership change's WriteError: node ids and addresses, fixed texts, openraft errors
 crates/node/src/node.rs | "a removed node still counts in a group: its removal waits" | StillMember: fixed texts and node ids, or a membership change's WriteError

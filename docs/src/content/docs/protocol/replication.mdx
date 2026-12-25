@@ -432,10 +432,41 @@ leader, and a restore or an undo take its place; the older move then ends `400
 REJECTED` and records nothing, since the app may have left the nodes it names.
 A node drops the group only on a record it has just read fresh, once more for each group it drops: a node that is behind keeps it, since the app may be back on it.
 It reads the root group, and the organization's own group too where it is meant to hold that one; a node that is not judges by root's copy of the record alone, which can be a moment older.
-It keeps the group, whatever the record says, while it leads it as a voter or is its only voter.
+It also asks the group first: a node keeps its copy, whatever the record says, until the group's leader answers that the node is out.
+The leader answers only once a majority confirmed that it leads, and a node is out when neither the last committed membership nor one written since names it, as a voter or as a learner.
+It asks itself too, so a leader its majority confirms keeps its copy, an only voter among them.
+Without an answer, or with two that differ, the node keeps its copy and asks again 5 seconds later; it asks once more right before it deletes one.
+An answer counts only where it names a node this copy knows as a member, so another group under the same id never speaks for this one.
+A copy that is still starting, and cannot say yet whom it knows, is kept.
+One whose members were all replaced while its node was away stays, and the node warns once a minute ([Remove a copy left behind](/operate/runbooks/#remove-a-copy-left-behind)).
+So a voter never comes back without the writes it acknowledged.
+A copy kept over a restart is started again though the app's record does not name the node, and asks the same way.
+
+Before a node deletes its copy of a group an app still uses, it records on its disk that it left the group.
+From then on it starts that group only to join it: it never forms the group, and gives no vote in it before the group's leader sent it the log.
+So whatever nodes the app's record names, no second group starts under the same id.
+A running group no app uses any more (its app was deleted, or restored into a new group) is dropped without asking; the copy of an app deleted while the node was down stays on its disk, not running.
+Step 2 applies only on the record its writer read: the record counts every accepted step of a move, every restore, undo and move to another organization (`replicasEpoch`), and step 2 names the organization and that count.
+So a move never begins over one that began, or ended, since.
+
+A move of the app to another organization can carry the record from before a replica move that began meanwhile.
+A replica move still running then records itself again in the new organization and ends on its target: from step 2 on where no voter changed yet, else only steps 2 and 6.
+Where the replica move had ended, or its leader stopped, the older record stays: the app can be unreachable, its copies stay where its group has them, and the node that leads the group warns once a minute.
+Sending the replica move again records where the app is.
+The leader may hold no copy of the organization then, so the node that takes the request asks the others who leads the group, whichever nodes the record names: where exactly the move's target votes, it writes steps 2 and 6 itself.
+Where other nodes do, it refuses the move `409 APP_ELSEWHERE` and names them.
+Where the group's voters change, or the app is being restored, the move is left to the leader.
+A leader that no majority confirmed in time begins no move and answers `503`.
+A node that holds no copy of the organization passes the request to the nodes the record names, then to the voters of the organization's group.
+Leaders that name different members, still after an election, lead two groups under one id: the move is refused `409 APP_GROUP_SPLIT`, also by a node that leads one of them.
 An end whose first answer was lost is no refusal: the leader reads the record again, and one that names the move's target with no move under way is success.
 
-The id is written from cluster version 1.0.7 on. Below it a move records both
+A restore of the app holds the leader's guard too while it seeds and grows the new group, and one that stopped is taken up again only once no move holds it.
+A move sent before the restore's seed holds the backup is refused `409 MOVE_IN_PROGRESS`.
+A restore that is taken up again adds the app's replicas only while one node votes alone in the new group, and not while a move is under way there; a group with more voters keeps them, since an earlier try or a move chose them.
+The wait before a restore is taken up starts anew when the node's pass over its apps finds that it does not lead the group.
+
+The id is written from cluster version 1.0.9 on. Below it a move records both
 sets without one: two moves of one app sent to two leaders at about the same
 time can still end on the older one's nodes, so send the next move once the one
 before has answered.
@@ -610,7 +641,9 @@ It hands over again under `Group::hold_proposals`, just before the voter change,
 writes were held (`replica move changed the voters`, `held_ms`).
 The hold has one deadline over all it covers (`HOLD_WRITES_WITHIN`, 10 s): the writes in flight, the last hand-over, the check that the move is still the app's, the voter change and the old leader stepping down.
 A call waits meanwhile, inside its own deadline.
-Dropping an app group is `Node::app_groups_left`.
+Dropping an app group is `Node::app_groups_left` (the records), then `Node::out_of` (the group's leader, `internal/app-members` over `Group::confirmed_members`: one ask a node for at most `MEMBERS_PER_ASK` groups, again after `ASK_AGAIN`), then `Engine::mark_left` before `Engine::remove_group`.
+`Node::start_stored_groups` starts the copies found on disk whose apps' records name other nodes, and `Node::app_group_leader` finds the leader a move is sent on to (`record_where_it_is` writes the record of one its group made already).
+Whether the app went to another organization with the older record is `carried_away`, read twice in `move_replicas`.
 Every replica set a move records keeps the current replicas first, in their order, then the new ones
 (`move_replicas`): `replicas[0]` is the node that initializes the group (`Node::ensure_app_group`),
 and a sorted union made a newcomer with a lower id form an empty group of its own, which a majority

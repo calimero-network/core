@@ -2323,6 +2323,70 @@ async fn a_dropped_voter_change_still_leaves_a_uniform_membership() {
     panic!("the group's membership stayed joint");
 }
 
+/// A leader names its group's members, a learner among them, only once a majority confirmed that it
+/// leads; a follower names none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn only_a_confirmed_leader_names_the_groups_members() {
+    let c = cluster(3).await;
+    let _first = put(&c, "a", "1").await;
+    let lid = leader(&c).await;
+    let g = Arc::clone(&c.groups[&lid]);
+    let _index = g
+        .add_learner_unwaited(4, "node-4".into(), calimero_log::testing::soon())
+        .await
+        .unwrap();
+    let all: BTreeMap<NodeId, bool> = (1..=4).map(|id| (id, id != 4)).collect();
+    assert_eq!(g.confirmed_members().await.unwrap(), all);
+    let others: Vec<NodeId> = c.groups.keys().copied().filter(|id| *id != lid).collect();
+    assert!(c.groups[&others[0]].confirmed_members().await.is_err());
+    c.net.down.lock().unwrap().extend(others);
+    let cut = tokio::time::timeout(Duration::from_secs(10), g.confirmed_members()).await;
+    assert!(!matches!(cut, Ok(Ok(_))), "a leader that was cut off");
+}
+
+/// A node that left a group and starts it again neither forms it nor votes until the group gave it
+/// the log; then it votes as any other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_that_left_a_group_joins_it_again_only_through_the_group() {
+    let mut c = cluster(3).await;
+    let first = put(&c, "a", "1").await;
+    let lid = leader(&c).await;
+    let others: Vec<NodeId> = c.groups.keys().copied().filter(|id| *id != lid).collect();
+    let (left, stays) = (others[0], others[1]);
+    assert!(
+        c.groups[&stays]
+            .wait_applied(first, Duration::from_secs(5))
+            .await
+    );
+    let engine = c.net.engines.read().unwrap()[&left].clone();
+    engine.put_segment("00", b"bytes").unwrap();
+    assert_eq!(engine.stored_groups().unwrap(), BTreeSet::from([1]));
+    let _kept = c.net.down.lock().unwrap().insert(lid);
+    let _old = c.groups.remove(&left);
+    engine.mark_left(1).await.unwrap();
+    engine.remove_group(1).await.unwrap();
+    assert!(engine.stored_groups().unwrap().is_empty());
+
+    let again = engine.start_group(1, Kv::default()).await.unwrap();
+    let alone = BTreeMap::from([(left, format!("node-{left}"))]);
+    again.initialize(alone).await.unwrap();
+    // Several elections of the one voter left, which this node's vote would let win.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(
+        !c.groups[&stays].status().is_leader,
+        "led by an empty node's vote"
+    );
+    assert!(again.status().voters.is_empty(), "it formed the group");
+
+    let _back = c.net.down.lock().unwrap().remove(&lid);
+    let _old = c.groups.insert(left, Arc::clone(&again));
+    let second = put(&c, "b", "2").await;
+    assert!(again.wait_applied(second, Duration::from_secs(5)).await);
+    assert_eq!(get(&again, "a"), Some("1".into()));
+    let _cut = c.net.down.lock().unwrap().insert(lid);
+    let _third = put(&c, "c", "3").await;
+}
+
 /// A write a leader appended just before it lost its quorum never commits while the quorum is
 /// gone, and openraft 0.10 keeps that leader leading, so with no deadline the write (and every
 /// proposal behind it in the proposal lock) waited for as long as the fault lasted.

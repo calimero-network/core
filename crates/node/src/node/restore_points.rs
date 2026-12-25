@@ -266,9 +266,13 @@ impl Node {
         let me = self
             .shared()
             .ok_or_else(|| ApiError::unavailable("the node is shutting down"))?;
+        // Held by a move or another try: `Node::resume_restore` seeds the undo after it.
+        let Some(moving) = me.begin_move(app_id) else {
+            return Ok(());
+        };
         let app_id = app_id.to_owned();
         self.spawn_until_stopped(async move {
-            match me.seed_restore(&app_id, group, &found).await {
+            match me.seed_restore(&app_id, group, &found, &moving).await {
                 Ok(_) => info!(app = %app_id, group, "undid an upgrade from its restore point"),
                 Err(e) => {
                     warn!(app = %app_id, group, status = e.status, code = %e.code, "the undo's restore did not finish; send the undo again")

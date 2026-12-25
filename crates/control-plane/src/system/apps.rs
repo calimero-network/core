@@ -477,7 +477,7 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             replicas,
             step,
             proof,
-        } => authorize_replicas(proofs, app_id, replicas, *step, proof),
+        } => authorize_replicas(proofs, app_id, replicas, step.as_ref(), proof),
         SystemCmd::RestoreApp {
             app_id,
             source,
@@ -670,7 +670,7 @@ fn authorize_replicas(
     proofs: &Proofs<'_>,
     app_id: &str,
     replicas: &[u64],
-    step: Option<MoveStep>,
+    step: Option<&MoveStep>,
     proof: &Value,
 ) -> Result<Option<String>, Rejection> {
     let state = proofs.s;
@@ -686,7 +686,7 @@ fn authorize_replicas(
     let (statement, id) = proofs.operator(proof)?;
     // The move under way goes on with the signature it spent; nothing else does.
     let under_way = step.is_some() && app.moving.as_ref() == Some(&id);
-    if step == Some(MoveStep::Finish) && !under_way {
+    if step == Some(&MoveStep::Finish) && !under_way {
         return Err(MOVE_REPLACED);
     }
     let (statement, used) = if under_way {
@@ -694,6 +694,11 @@ fn authorize_replicas(
     } else {
         proofs.fresh((statement, id))?
     };
+    if let Some(MoveStep::Begin { org, epoch }) = step {
+        if !under_way && (app.org != *org || app.replicas_epoch != *epoch) {
+            return Err(MOVE_REPLACED);
+        }
+    }
     let target: BTreeSet<u64> = serde_json::from_value(statement.args()["replicas"].clone())
         .map_err(|_| CONSENT_FOR_ANOTHER_CHANGE)?;
     let args = json!({ "replicas": target });
@@ -704,7 +709,7 @@ fn authorize_replicas(
     }
     let union: BTreeSet<u64> = app.replicas.iter().chain(&target).copied().collect();
     match step {
-        Some(MoveStep::Begin) if wanted == union => Ok(Some(used)),
+        Some(MoveStep::Begin { .. }) if wanted == union => Ok(Some(used)),
         Some(MoveStep::Finish) | None if wanted == target => Ok(Some(used)),
         None if wanted == union => Ok(None),
         _ => Err(CONSENT_FOR_ANOTHER_CHANGE),
@@ -948,6 +953,7 @@ fn create_app(
     app.group = *state.apps.next_group;
     app.restore = None;
     app.moving = None;
+    app.replicas_epoch = 0;
     app.lineage = state.lineage_of(app.release.as_ref(), &app.bundle, app.created_at);
     let out = json!({ "appId": app.app_id, "group": app.group, "replicas": app.replicas });
     // Made where root applies it: the instance counts itself against its deployment's cap
@@ -1710,10 +1716,12 @@ fn set_replicas(
     proof: &Value,
 ) -> Result<Value, Rejection> {
     let begins = match step {
-        Some(MoveStep::Begin) => Some(Proofs { s: state }.operator(proof)?.1),
+        Some(MoveStep::Begin { .. }) => Some(Proofs { s: state }.operator(proof)?.1),
         Some(MoveStep::Finish) | None => None,
     };
+    let counts = state.cluster_brings(cluster_version::Feature::ReplicaMoveSteps);
     let app = state.apps.records.get_mut(&app_id).ok_or(NO_SUCH_APP)?;
+    app.replicas_epoch += u64::from(counts);
     app.replicas = replicas;
     app.moving.clone_from(&begins);
     Ok(begins.map_or(Value::Null, |id| json!({ "move": id })))
@@ -1754,7 +1762,9 @@ fn restore_app(
         .and_then(|l| state.lineage_shipping(l, &bundle, compute_bundle.as_deref()));
     let group = state.apps.next_group.max(1) + 1;
     *state.apps.next_group = group;
+    let counts = state.cluster_brings(cluster_version::Feature::ReplicaMoveSteps);
     let app = state.apps.records.get_mut(&app_id).ok_or(NO_SUCH_APP)?;
+    app.replicas_epoch += u64::from(counts);
     if let (Some(l), Some(r)) = (app.lineage.as_mut(), restored) {
         l.raise_floor(&r);
     }
@@ -2668,7 +2678,9 @@ impl SystemState {
             }
         }
         self.set_app_file_bytes(app_id, 0);
+        let counts = self.cluster_brings(cluster_version::Feature::ReplicaMoveSteps);
         if let Some(a) = self.apps.records.get_mut(app_id) {
+            a.replicas_epoch += u64::from(counts);
             a.org = to_org.to_owned();
             a.access = access.clone();
             a.egress_epoch += 1;

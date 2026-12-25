@@ -19154,7 +19154,7 @@
             ]
           },
           "409": {
-            "description": "`MOVE_IN_PROGRESS`; `RUNTIME_TOO_OLD`. `details` of `RUNTIME_TOO_OLD`: a `RuntimeTooOld`.",
+            "description": "`APP_ELSEWHERE`; `APP_GROUP_SPLIT`; `MOVE_IN_PROGRESS`; `RUNTIME_TOO_OLD`. `details` of `RUNTIME_TOO_OLD`: a `RuntimeTooOld`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -19163,6 +19163,8 @@
               }
             },
             "x-calimero-codes": [
+              "APP_ELSEWHERE",
+              "APP_GROUP_SPLIT",
               "MOVE_IN_PROGRESS",
               "RUNTIME_TOO_OLD"
             ],
@@ -45608,6 +45610,11 @@
           },
           "moving": {
             "type": "string"
+          },
+          "replicasEpoch": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         },
         "required": [

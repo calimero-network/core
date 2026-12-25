@@ -24,6 +24,17 @@ pub fn release_apply(dir: &Path, group: GroupId) {
     }
 }
 
+/// Hold back every write of `group`'s vote on the node at `dir`, as a slow disk does, until
+/// `hold` is `false`: a leader that starts again saves its vote before its Raft core answers.
+pub fn hold_votes(dir: &Path, group: GroupId, hold: bool) {
+    if let Ok(mut h) = crate::store::HELD_VOTES.lock() {
+        h.retain(|(d, g)| !(*g == group && d == dir));
+        if hold {
+            h.push((dir.to_owned(), group));
+        }
+    }
+}
+
 /// Whether an apply of `group` on the node at `dir` is waiting at a hold
 /// ([`hold_apply`]) now: openraft hands a batch to the state machine only after it
 /// saved the commit index, so every write before the apply has been made.

@@ -1776,6 +1776,15 @@ fn step(replicas: &[u64], step: MoveStep, proof: &Value) -> SystemCmd {
     }
 }
 
+/// The beginning of a move whose writer read the app's record in `m`.
+fn begins(m: &SystemMachine) -> MoveStep {
+    let app = &m.state.apps.records["app"];
+    MoveStep::Begin {
+        org: app.org.clone(),
+        epoch: app.replicas_epoch,
+    }
+}
+
 /// Only the move the record names may end. One that a newer move, or a restore into a new
 /// group, took the place of is refused, and cannot begin again; the one under way may begin
 /// again (a caller's retry) and ends once.
@@ -1787,13 +1796,13 @@ fn a_move_another_took_the_place_of_never_ends() {
     let (old, new) = (to(2), to(4));
     let app = |m: &SystemMachine| m.state.apps.records["app"].clone();
 
-    let began = m.run(step(&[1, 2, 3], MoveStep::Begin, &old)).unwrap();
+    let began = m.run(step(&[1, 2, 3], begins(&m), &old)).unwrap();
     assert_eq!(began["move"], json!(app(&m).moving));
-    let _again = m.run(step(&[1, 2, 3], MoveStep::Begin, &old)).unwrap();
-    let _ok = m.run(step(&[1, 2, 3, 4], MoveStep::Begin, &new)).unwrap();
+    let _again = m.run(step(&[1, 2, 3], begins(&m), &old)).unwrap();
+    let _ok = m.run(step(&[1, 2, 3, 4], begins(&m), &new)).unwrap();
     let late = m.run(step(&[2], MoveStep::Finish, &old)).unwrap_err();
     assert_eq!(late, MOVE_REPLACED);
-    let again = m.run(step(&[1, 2, 3, 4], MoveStep::Begin, &old));
+    let again = m.run(step(&[1, 2, 3, 4], begins(&m), &old));
     assert_eq!(again.unwrap_err(), "that consent was used already");
     let _ok = m.run(step(&[4], MoveStep::Finish, &new)).unwrap();
     assert_eq!((app(&m).replicas, app(&m).moving), (vec![4], None));
@@ -1801,7 +1810,7 @@ fn a_move_another_took_the_place_of_never_ends() {
 
     // Nor may a move end in the group a restore put the app in.
     let back = to(1);
-    let _ok = m.run(step(&[4, 1], MoveStep::Begin, &back)).unwrap();
+    let _ok = m.run(step(&[4, 1], begins(&m), &back)).unwrap();
     let source = crate::types::RestoreSource {
         name: "b".into(),
         sha256: String::new(),
@@ -1820,6 +1829,93 @@ fn a_move_another_took_the_place_of_never_ends() {
     let late = m.run(step(&[1], MoveStep::Finish, &back));
     assert_eq!(late.unwrap_err(), MOVE_REPLACED);
     assert_eq!(app(&m).replicas, [4]);
+}
+
+/// A move begins only on the record its writer read: not in the group a restore put the app in, and
+/// not over a move that began since, or ended, though the nodes of both make the same set.
+#[test]
+fn a_move_begins_only_on_the_record_it_read() {
+    let mut m = cluster_with_move_steps();
+    let _ok = m.run_unproven(raw_bundle("alice", "b1", 5)).unwrap();
+    *m.state.apps.next_group = m.state.apps.records["app"].group;
+    let to = |ids: &[u64]| signed("app", "__set_replicas", &json!({ "replicas": ids }));
+    let all = [1, 2, 3, 4];
+
+    let read = begins(&m);
+    let newer = to(&[1, 3, 4]);
+    let _ok = m.run(step(&all, begins(&m), &newer)).unwrap();
+    let late = m.run(step(&all, read.clone(), &to(&[1, 2, 4])));
+    assert_eq!(late.unwrap_err(), MOVE_REPLACED);
+    let _ok = m.run(step(&[1, 3, 4], MoveStep::Finish, &newer)).unwrap();
+    let late = m.run(step(&all, read, &to(&[1, 2, 4])));
+    assert_eq!(late.unwrap_err(), MOVE_REPLACED);
+
+    // Nor where the newer move ended on the nodes the record named before it.
+    let read = begins(&m);
+    let same = to(&[1, 3, 4]);
+    let _ok = m.run(step(&[1, 3, 4], begins(&m), &same)).unwrap();
+    let _ok = m.run(step(&[1, 3, 4], MoveStep::Finish, &same)).unwrap();
+    let late = m.run(step(&all, read, &to(&[1, 2, 4])));
+    assert_eq!(late.unwrap_err(), MOVE_REPLACED);
+
+    let read = begins(&m);
+    let _ok = m
+        .run_unproven(SystemCmd::RestoreApp {
+            app_id: "app".into(),
+            replicas: vec![3, 1, 4],
+            bundle: "b1".into(),
+            compute_bundle: None,
+            source: crate::types::RestoreSource {
+                name: "b".into(),
+                sha256: String::new(),
+                index: 1,
+            },
+            proof: Value::Null,
+        })
+        .unwrap();
+    let late = m.run(step(&all, read, &to(&[1, 2, 4])));
+    assert_eq!(late.unwrap_err(), MOVE_REPLACED);
+    assert_eq!(m.state.apps.records["app"].replicas, [3, 1, 4]);
+}
+
+/// A move to another organization counts too, and a move begins only in the organization its writer
+/// read the app in, whatever epoch the record it carried has. Below the cluster version of a move's
+/// steps nothing counts, so every node's record stays the same.
+#[test]
+fn a_move_begins_only_in_the_organization_it_read_the_app_in() {
+    let epoch = |m: &SystemMachine| m.state.apps.records["oa"].replicas_epoch;
+    let bring = || move_app("oa", "new", "alice", true, Value::Null);
+    let begin = |org: &str, epoch| SystemCmd::SetReplicas {
+        app_id: "oa".into(),
+        replicas: vec![1, 2, 3],
+        step: Some(MoveStep::Begin {
+            org: org.into(),
+            epoch,
+        }),
+        proof: signed("oa", "__set_replicas", &json!({ "replicas": [2] })),
+    };
+    let (mut m, ..) = moving();
+    *m.state.cluster_version = Some(cluster_version::supported().to_owned());
+    let _ok = m.run_unproven(bring()).unwrap();
+    assert_eq!(epoch(&m), 1);
+    for (org, epoch) in [("org", 1), ("new", 0)] {
+        let late = m.run(begin(org, epoch)).unwrap_err();
+        assert_eq!(late, MOVE_REPLACED, "{org} {epoch}");
+    }
+    let _ok = m.run(begin("new", 1)).unwrap();
+    assert_eq!(epoch(&m), 2);
+
+    let (mut m, ..) = moving();
+    *m.state.cluster_version = Some("1.0.3".into());
+    let _ok = m.run_unproven(bring()).unwrap();
+    let end = SystemCmd::SetReplicas {
+        app_id: "oa".into(),
+        replicas: vec![2],
+        step: None,
+        proof: Value::Null,
+    };
+    let _ok = m.run_unproven(end).unwrap();
+    assert_eq!(epoch(&m), 0);
 }
 
 /// A leader on a release before the steps writes none: refused once the cluster has them, or
@@ -1845,13 +1941,13 @@ fn a_group_behind_the_cluster_version_mixes_no_moves_with_and_without_steps() {
     let version = m.state.cluster_version.clone();
     let to = |n: u64| signed("app", "__set_replicas", &json!({ "replicas": [n] }));
     let (old, new) = (to(2), to(4));
-    let begin = || step(&[1, 2, 3, 4], MoveStep::Begin, &new);
+    let begin = step(&[1, 2, 3, 4], begins(&m), &new);
 
     *m.state.cluster_version = Some("1.0.0".to_owned());
-    assert_eq!(m.run(begin()).unwrap_err(), MOVE_STEPS_TOO_EARLY);
+    assert_eq!(m.run(begin.clone()).unwrap_err(), MOVE_STEPS_TOO_EARLY);
 
     *m.state.cluster_version = version;
-    let _ok = m.run(begin()).unwrap();
+    let _ok = m.run(begin).unwrap();
     let under_way = m.state.apps.records["app"].clone();
     *m.state.cluster_version = Some("1.0.0".to_owned());
     for replicas in [vec![2], vec![1, 2, 3, 4]] {

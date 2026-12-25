@@ -824,7 +824,14 @@ fn an_undo_never_returns_to_a_release_that_is_no_longer_installed() {
         consent: Value::Null,
         standing: None,
     };
+    *m.state.cluster_version = Some(crate::system::cluster_version::supported().to_owned());
+    let epoch = m.state.apps.records["inst"].replicas_epoch;
     let _ok = m.run_unproven(seeded()).unwrap();
+    assert_eq!(
+        m.state.apps.records["inst"].replicas_epoch,
+        epoch + 1,
+        "a move whose writer read the app before the undo begins no more"
+    );
     let _ok = m
         .run_unproven(SystemCmd::UninstallPackage {
             package: "p".into(),

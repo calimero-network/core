@@ -734,7 +734,10 @@ mod tests {
             proof: Value::Null,
         };
         for step in [
-            crate::system::MoveStep::Begin,
+            crate::system::MoveStep::Begin {
+                org: "o".into(),
+                epoch: 0,
+            },
             crate::system::MoveStep::Finish,
         ] {
             assert_gated(&moved(Some(step)), Feature::ReplicaMoveSteps);

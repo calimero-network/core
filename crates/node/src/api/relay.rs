@@ -404,7 +404,7 @@ pub(super) async fn relay(
             app = Some(value.to_owned());
         }
     }
-    let Some(holders) = placed_holders_for(&node, org.as_deref(), app.as_deref()).await else {
+    let Some(mut holders) = placed_holders_for(&node, org.as_deref(), app.as_deref()).await else {
         return next.run(req).await;
     };
     if req.headers().contains_key(RELAYED_HEADER) {
@@ -416,6 +416,16 @@ pub(super) async fn relay(
     let vouch = ops && super::operator(&node, req.headers()).is_ok();
     if ops && !vouch {
         return next.run(req).await;
+    }
+    // The record of a moved app can name only nodes that are gone: its organization's voters
+    // take the operator's request too.
+    if let Some(app) = app.filter(|_| ops && org.is_none()) {
+        let of = node.sys(|s| s.apps.records.get(&app).map(|a| a.org.clone()));
+        for id in of.map(|org| node.org_holders(&org)).unwrap_or_default() {
+            if !holders.contains(&id) {
+                holders.push(id);
+            }
+        }
     }
     match pass_on(&node, &holders, &route, req, vouch).await {
         Ok(resp) => resp,

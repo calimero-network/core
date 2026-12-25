@@ -5,6 +5,8 @@
 use std::collections::BTreeSet;
 
 use calimero_client::Client;
+use calimero_node::proof::{OperatorProof, Statement};
+use calimero_node::system::{MoveStep, SystemCmd};
 use serde_json::json;
 
 use crate::harness;
@@ -1189,6 +1191,82 @@ async fn an_app_moves_through_its_replica_to_an_organization_the_replica_holds_n
         without_copy,
         "no fresh read without a copy"
     );
+}
+
+/// The operator's request for an app whose only recorded node is down reaches a voter of the app's
+/// organization through a node that holds no copy of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_operators_request_reaches_the_organizations_voters_when_the_named_node_is_down() {
+    let mut c = Cluster::start(5).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let bundle = (alice.packages().bundle_put(harness::kv_wasm()).await)
+        .map(|b| b.hash)
+        .unwrap();
+    let app = (alice.apps())
+        .create(harness::typed(json!({ "name": "kv", "bundle": &bundle })))
+        .await
+        .map(|a| a.app_id)
+        .unwrap();
+    let org = (c.nodes[0].as_ref().unwrap().node)
+        .sys(|s| s.apps.records.get(&app).map(|a| a.org.clone()))
+        .unwrap();
+    let voters = voters_of(&c, &org, 3).await;
+    let out: Vec<u64> = (1..=5).filter(|id| !voters.contains(id)).collect();
+    let (named, via) = (out[0], (out[1] - 1) as usize);
+    let moved = |c: &Cluster, on: usize| {
+        let (ops, app, voters) = (c.client(on), app.clone(), voters.clone());
+        async move {
+            ops.use_api_key("ops-secret").await;
+            (ops.ops())
+                .set_replicas(&app, voters, Some(&harness::operator_sign))
+                .await
+        }
+    };
+    harness::poll::eventually(FOUNDED, "the app is on the voters", || async {
+        let on = c.app_leader(&app).ok_or("no leader")?;
+        moved(&c, on).await.map(drop).map_err(|_| "refused")
+    })
+    .await;
+    harness::poll::until(FOUNDED, "the nodes it left drop it", || {
+        let hosts = (c.nodes.iter().flatten()).filter(|r| r.node.hosted(&app).is_some());
+        hosts.count() == 3
+    })
+    .await;
+    c.stop((named - 1) as usize).await;
+    // The record names a node the app is not on, which is down.
+    let voter = &c.nodes[(voters[0] - 1) as usize].as_ref().unwrap().node;
+    let statement = Statement::new(&app, "__set_replicas", &json!({ "replicas": [named] }));
+    let signature = harness::operator_sign(&statement.operator_message(&voter.config.cluster));
+    let proof = json!(OperatorProof {
+        statement,
+        signature: hex::encode(signature),
+    });
+    let begins = voter.sys(|s| MoveStep::Begin {
+        org: org.clone(),
+        epoch: s.apps.records[&app].replicas_epoch,
+    });
+    let every: Vec<u64> = voters.iter().copied().chain([named]).collect();
+    for (replicas, step) in [(every, begins), (vec![named], MoveStep::Finish)] {
+        let write = SystemCmd::SetReplicas {
+            app_id: app.clone(),
+            replicas,
+            step: Some(step),
+            proof: proof.clone(),
+        };
+        let _written = voter.sys_write(&write).await.unwrap();
+    }
+
+    let node = &c.nodes[via].as_ref().unwrap().node;
+    node.read_org_remotely(&org, true);
+    let before = node.relayed_requests();
+    // Taken by the group's leader, or by another voter, which records where the app is.
+    if let Err(e) = moved(&c, via).await {
+        assert_eq!(e.code(), Some("NOT_LEADER"), "{e}");
+    }
+    assert!(node.relayed_requests() > before);
+    let recorded: std::collections::BTreeSet<u64> =
+        voter.sys(|s| s.apps.records[&app].replicas.iter().copied().collect());
+    assert_eq!(recorded, voters.iter().copied().collect());
 }
 
 /// Root's record of a tenant group's voters follows its voters once they are settled, even when

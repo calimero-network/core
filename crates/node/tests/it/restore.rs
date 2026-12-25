@@ -20,7 +20,7 @@ use std::time::Duration;
 use calimero_client::types::ViewsRequestConsistency;
 use calimero_client::{Client, Request};
 use calimero_control_plane::system::shard::TENANT_GROUP_BASE;
-use calimero_control_plane::system::SystemCmd;
+use calimero_control_plane::system::{MoveStep, SystemCmd};
 use calimero_node::testing;
 use serde_json::{json, Value};
 
@@ -418,19 +418,17 @@ async fn a_restore_sent_to_a_node_without_a_replica_finishes() {
     }
 }
 
-/// A restore that stops after it was logged (a replica refuses the bytes the seed hands it) leaves
-/// the app answering `409 APP_RESTORING` only until the seed takes it up again
-/// (`node::restore::RESUME_AFTER`, shortened to a second): once the replica
-/// takes bytes again, the restore ends with no new request, and the restored file streams on
-/// every node. Before, nothing but a new restore ended it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_restore_that_stopped_part_way_is_ended_by_its_seed() {
-    use crate::common::egress::{file_bytes, open_with, stream};
+/// An app on a cluster of `nodes` whose restore stopped once its seed held the backup, as every
+/// other node refuses the bytes the seed hands it, and the seed's index. The restore is taken up
+/// again a second after each stop.
+async fn stopped_restore(nodes: u64) -> (crate::common::egress::World, usize) {
+    use crate::common::egress::open_in;
     use calimero_node::node::PeerBlobs;
-    let w = open_with(false, |cfg| {
+    let c = crate::common::Cluster::start_with(nodes, |cfg| {
         calimero_node::testing::restore_resume_after(&cfg.data_dir, Duration::from_secs(1));
     })
     .await;
+    let w = open_in(c, false).await;
     let node = |i: usize| &w.c.nodes[i].as_ref().unwrap().node;
     let at = crate::harness::poll::found(
         crate::harness::poll::EVENTUALLY,
@@ -448,9 +446,8 @@ async fn a_restore_that_stopped_part_way_is_ended_by_its_seed() {
             .collect();
     names.sort();
     let name = names.pop().expect("a backup of the app");
-    let others: Vec<usize> = (0..3).filter(|i| *i != at).collect();
-    for i in &others {
-        node(*i).set_peer_blobs(PeerBlobs::Refuse);
+    for i in (0..w.c.nodes.len()).filter(|i| *i != at) {
+        node(i).set_peer_blobs(PeerBlobs::Refuse);
     }
     let ops = w.c.client(at);
     ops.use_api_key("ops-secret").await;
@@ -465,11 +462,25 @@ async fn a_restore_that_stopped_part_way_is_ended_by_its_seed() {
         .await
         .expect_err("a replica refuses the restored app's bytes");
     assert!(e.is_unavailable(), "{e}");
+    (w, at)
+}
+
+/// A restore that stops after it was logged (a replica refuses the bytes the seed hands it) leaves
+/// the app answering `409 APP_RESTORING` only until the seed takes it up again
+/// (`node::restore::RESUME_AFTER`, shortened to a second): once the replica
+/// takes bytes again, the restore ends with no new request, and the restored file streams on
+/// every node.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_restore_that_stopped_part_way_is_ended_by_its_seed() {
+    use crate::common::egress::{file_bytes, stream};
+    use calimero_node::node::PeerBlobs;
+    let (w, _seed) = stopped_restore(3).await;
+    let node = |i: usize| &w.c.nodes[i].as_ref().unwrap().node;
     let stuck = stream(&w, &w.alice).await.unwrap_err();
     assert_eq!(stuck.code(), Some("APP_RESTORING"), "{stuck}");
 
-    for i in &others {
-        node(*i).set_peer_blobs(PeerBlobs::Accept);
+    for i in 0..3 {
+        node(i).set_peer_blobs(PeerBlobs::Accept);
     }
     // The seed takes a stopped restore up again after `RESUME_AFTER`, a second here.
     for i in 0..3 {
@@ -1474,4 +1485,524 @@ async fn a_cluster_founded_again_forms_every_group_on_its_own_nodes() {
         std::future::ready(if left.is_empty() { Ok(()) } else { Err(left) })
     })
     .await;
+}
+
+/// `method` of `app` with `args`, signed by the operator of `node`'s cluster.
+fn signed(node: &calimero_node::node::Node, app: &str, method: &str, args: &Value) -> Value {
+    let statement = calimero_node::proof::Statement::new(app, method, args);
+    let signature = harness::operator_sign(&statement.operator_message(&node.config.cluster));
+    json!(calimero_node::proof::OperatorProof {
+        statement,
+        signature: hex::encode(signature),
+    })
+}
+
+/// A move of an app whose stopped restore is being ended is refused `409 MOVE_IN_PROGRESS`; sent
+/// again after the restore, it runs, and the app's record names its group's voters.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_move_waits_for_a_resumed_restore() {
+    use calimero_node::node::PeerBlobs;
+    use calimero_node::testing::hold_raft;
+    use harness::poll::{until, EVENTUALLY};
+    let (w, at) = stopped_restore(4).await;
+    let node = &w.c.nodes[at].as_ref().unwrap().node;
+    let record = || node.sys(|s| s.apps.records[&w.app].clone());
+    let (group, replicas) = (record().group, record().replicas);
+    let url = w.c.configs[usize::try_from(replicas[2]).unwrap() - 1]
+        .public_url
+        .clone();
+    hold_raft(&url, group, true);
+    for r in w.c.nodes.iter().flatten() {
+        r.node.set_peer_blobs(PeerBlobs::Accept);
+    }
+    until(EVENTUALLY, "the restore waits on its last replica", || {
+        let learners = node.hosted(&w.app).unwrap().status().learners;
+        learners.contains(&replicas[2])
+    })
+    .await;
+
+    let fourth = (1..=4).find(|id| !replicas.contains(id)).unwrap();
+    let target = vec![replicas[0], replicas[1], fourth];
+    let ops = w.c.client(at);
+    ops.use_api_key("ops-secret").await;
+    let e = ops
+        .ops()
+        .set_replicas(&w.app, target.clone(), Some(&harness::operator_sign))
+        .await
+        .expect_err("the restore holds the app");
+    assert_eq!(e.code(), Some("MOVE_IN_PROGRESS"), "{e}");
+
+    hold_raft(&url, group, false);
+    until(EVENTUALLY, "the restore ended", || {
+        record().restore.is_none() && node.begin_move(&w.app).is_some()
+    })
+    .await;
+    let _moved = ops
+        .ops()
+        .set_replicas(&w.app, target.clone(), Some(&harness::operator_sign))
+        .await
+        .unwrap();
+    until(
+        EVENTUALLY,
+        "the record and the group name the target",
+        || {
+            record().replicas == target
+                && sorted(node.hosted(&w.app).unwrap().status().voters) == sorted(target.clone())
+        },
+    )
+    .await;
+
+    // The restore is over: one more try writes nothing to the group.
+    let last = node.hosted(&w.app).unwrap().status().last_log;
+    let e = node.resume_restore_now(&w.app).await.unwrap_err();
+    assert_eq!(e.status, 409, "{}", e.message);
+    assert_eq!(node.hosted(&w.app).unwrap().status().last_log, last);
+}
+
+fn sorted(mut ids: Vec<u64>) -> Vec<u64> {
+    ids.sort_unstable();
+    ids
+}
+
+/// Log `step` of the move of `app` that `proof` signs through `node`, as the move's leader does.
+async fn move_write(
+    node: &calimero_node::node::Node,
+    app: &str,
+    replicas: &[u64],
+    step: MoveStep,
+    proof: &Value,
+) {
+    let write = calimero_node::system::SystemCmd::SetReplicas {
+        app_id: app.to_owned(),
+        replicas: replicas.to_vec(),
+        step: Some(step),
+        proof: proof.clone(),
+    };
+    let _out = node.sys_write(&write).await.unwrap();
+}
+
+/// A move of `w`'s app to `target` on its leader `at`, up to its last write, which is left:
+/// answers the operator's signature it is sent under.
+async fn move_but_its_last_write(
+    w: &crate::common::egress::World,
+    at: usize,
+    target: &[u64],
+) -> Value {
+    let node = &w.c.nodes[at].as_ref().unwrap().node;
+    let mut union = node.sys(|s| s.apps.records[&w.app].replicas.clone());
+    let joining: Vec<u64> = (target.iter().copied())
+        .filter(|id| !union.contains(id))
+        .collect();
+    union.extend(joining);
+    let args = json!({ "replicas": target });
+    let proof = signed(node, &w.app, "__set_replicas", &args);
+    let begins = node.sys(|s| MoveStep::Begin {
+        org: s.apps.records[&w.app].org.clone(),
+        epoch: s.apps.records[&w.app].replicas_epoch,
+    });
+    move_write(node, &w.app, &union, begins, &proof).await;
+    let g = node.hosted(&w.app).unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    for id in target {
+        let addr = w.c.configs[usize::try_from(*id).unwrap() - 1]
+            .public_url
+            .clone();
+        if !g.status().voters.contains(id) {
+            g.add_learner(*id, addr, deadline).await.unwrap();
+        }
+    }
+    g.change_voters(target.iter().copied().collect(), deadline)
+        .await
+        .unwrap();
+    proof
+}
+
+/// A stopped restore stays as it is while a move holds the app, and ends after it on the voters
+/// the move chose, also where the move voted the restore's seed out. The move's last write,
+/// applied after that, names those voters.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_stopped_restore_ends_on_the_voters_a_move_chose() {
+    use calimero_node::node::PeerBlobs;
+    use harness::poll::{found, until, EVENTUALLY};
+    let (w, at) = stopped_restore(4).await;
+    let node = |i: usize| &w.c.nodes[i].as_ref().unwrap().node;
+    let seed = node(at).config.node_id;
+    let moving = found(EVENTUALLY, "the app is free to move", || {
+        node(at).begin_move(&w.app)
+    })
+    .await;
+    for i in 0..4 {
+        node(i).set_peer_blobs(PeerBlobs::Accept);
+    }
+    // Three times what a stopped restore waits here before it is taken up again.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let st = node(at).hosted(&w.app).unwrap().status();
+    assert_eq!((st.voters, st.learners), (vec![seed], vec![]));
+
+    let target: Vec<u64> = (1..=4).filter(|id| *id != seed).collect();
+    let proof = move_but_its_last_write(&w, at, &target).await;
+    drop(moving);
+
+    let voters = || {
+        let lead = w.c.app_leader(&w.app)?;
+        Some(sorted(node(lead).hosted(&w.app)?.status().voters))
+    };
+    until(EVENTUALLY, "the restore ended", || {
+        node(at).sys(|s| s.apps.records[&w.app].restore.is_none())
+    })
+    .await;
+    until(EVENTUALLY, "the move's target votes", || {
+        voters() == Some(target.clone())
+    })
+    .await;
+    move_write(node(at), &w.app, &target, MoveStep::Finish, &proof).await;
+    until(EVENTUALLY, "the seed drops its copy", || {
+        node(at).hosted(&w.app).is_none()
+    })
+    .await;
+    assert_eq!(voters(), Some(target));
+}
+
+/// A stopped restore waits while a move under way left one voter, which the record does not name
+/// alone yet: grown to the record's nodes, the group would lose them at the move's last write.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_stopped_restore_waits_while_a_move_left_one_voter() {
+    use calimero_node::node::PeerBlobs;
+    use harness::poll::{found, until, EVENTUALLY};
+    let (w, at) = stopped_restore(4).await;
+    let node = |i: usize| &w.c.nodes[i].as_ref().unwrap().node;
+    let moving = found(EVENTUALLY, "the app is free to move", || {
+        node(at).begin_move(&w.app)
+    })
+    .await;
+    for i in 0..4 {
+        node(i).set_peer_blobs(PeerBlobs::Accept);
+    }
+    let on = (0..4).find(|i| *i != at).unwrap();
+    let target = vec![node(on).config.node_id];
+    let proof = move_but_its_last_write(&w, at, &target).await;
+    drop(moving);
+    until(EVENTUALLY, "the voter leads", || {
+        node(on)
+            .hosted(&w.app)
+            .is_some_and(|g| g.status().is_leader)
+    })
+    .await;
+    let voters = || node(on).hosted(&w.app).unwrap().status().voters;
+    // Four times what a stopped restore waits here before it is taken up again.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(voters(), target);
+    assert!(node(on).sys(|s| s.apps.records[&w.app].restore.is_some()));
+
+    move_write(node(on), &w.app, &target, MoveStep::Finish, &proof).await;
+    until(EVENTUALLY, "the restore ended", || {
+        node(on).sys(|s| s.apps.records[&w.app].restore.is_none())
+    })
+    .await;
+    assert_eq!(voters(), target);
+}
+
+/// No other node records where an app is while its restore is under way; its leader takes the
+/// move, and the restore ends there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn where_an_app_is_is_not_recorded_while_its_restore_is_under_way() {
+    use calimero_node::node::PeerBlobs;
+    use harness::poll::{found, until, EVENTUALLY};
+    let (w, at) = stopped_restore(4).await;
+    let node = |i: usize| &w.c.nodes[i].as_ref().unwrap().node;
+    let seed = node(at).config.node_id;
+    let moving = found(EVENTUALLY, "the app is free to move", || {
+        node(at).begin_move(&w.app)
+    })
+    .await;
+    // A replica that follows the restored group already: it never forms one.
+    let record = || node(at).sys(|s| s.apps.records[&w.app].clone());
+    let named = *record().replicas.iter().find(|id| **id != seed).unwrap();
+    let third = (1..=4).find(|id| ![seed, named].contains(id)).unwrap();
+    let target = vec![seed, named, third];
+    let args = json!({ "replicas": [named] });
+    let proof = signed(node(at), &w.app, "__set_replicas", &args);
+    let begins = MoveStep::Begin {
+        org: record().org,
+        epoch: record().replicas_epoch,
+    };
+    let union = record().replicas;
+    move_write(node(at), &w.app, &union, begins, &proof).await;
+    move_write(node(at), &w.app, &[named], MoveStep::Finish, &proof).await;
+
+    let ops = w.c.client(usize::try_from(named).unwrap() - 1);
+    ops.use_api_key("ops-secret").await;
+    let e = ops
+        .ops()
+        .set_replicas(&w.app, target.clone(), Some(&harness::operator_sign))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("NOT_LEADER"), "{e}");
+    assert_eq!(record().replicas, [named]);
+    assert!(record().restore.is_some());
+
+    for i in 0..4 {
+        node(i).set_peer_blobs(PeerBlobs::Accept);
+    }
+    drop(moving);
+    let ops = w.c.client(at);
+    ops.use_api_key("ops-secret").await;
+    let _moved = (ops.ops())
+        .set_replicas(&w.app, target.clone(), Some(&harness::operator_sign))
+        .await
+        .unwrap();
+    assert_eq!(sorted(record().replicas), sorted(target.clone()));
+    until(EVENTUALLY, "the restore ended", || {
+        record().restore.is_none()
+    })
+    .await;
+    let voters = node(at).hosted(&w.app).unwrap().status().voters;
+    assert_eq!(sorted(voters), sorted(target));
+}
+
+/// A restore whose seed votes with others ends though the app's record names a node that is gone:
+/// one a move voted out before it stopped short of its last write.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_stopped_restore_ends_while_the_record_names_a_node_that_is_gone() {
+    use calimero_node::node::PeerBlobs;
+    use harness::poll::{found, until, EVENTUALLY};
+    let (mut w, at) = stopped_restore(4).await;
+    let node = |w: &crate::common::egress::World| w.c.nodes[at].as_ref().unwrap().node.clone();
+    let seed = node(&w).config.node_id;
+    let moving = found(EVENTUALLY, "the app is free to move", || {
+        node(&w).begin_move(&w.app)
+    })
+    .await;
+    for r in w.c.nodes.iter().flatten() {
+        r.node.set_peer_blobs(PeerBlobs::Accept);
+    }
+    let replicas = node(&w).sys(|s| s.apps.records[&w.app].replicas.clone());
+    let gone = *replicas.iter().find(|id| **id != seed).unwrap();
+    let target: Vec<u64> = (1..=4).filter(|id| *id != gone).collect();
+    let _proof = move_but_its_last_write(&w, at, &target).await;
+    w.c.stop(usize::try_from(gone).unwrap() - 1).await;
+    drop(moving);
+
+    until(EVENTUALLY, "the restore ended", || {
+        node(&w).sys(|s| s.apps.records[&w.app].restore.is_none())
+    })
+    .await;
+    let record = node(&w).sys(|s| s.apps.records[&w.app].replicas.clone());
+    assert!(record.contains(&gone), "{record:?}");
+    let voters = node(&w).hosted(&w.app).unwrap().status().voters;
+    assert_eq!(sorted(voters), target);
+}
+
+/// A move of an app under restore is refused while the restore's seed does not hold the backup
+/// yet, and adds no node to the group, so the restore still loads the backup and ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_move_waits_until_a_restores_seed_holds_the_backup() {
+    use harness::poll::{until, EVENTUALLY};
+    let c = Cluster::start_with(4, |cfg| {
+        calimero_node::testing::restore_resume_after(&cfg.data_dir, Duration::from_secs(3600));
+    })
+    .await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let kv = deploy(&alice, "kv").await;
+    let _i = set(&alice, &kv, "a", "1").await;
+    let (at, name) = back_up(&c, &kv).await;
+    let node = &c.nodes[at].as_ref().unwrap().node;
+    let me = node.config.node_id;
+    let backup =
+        calimero_node::backup::find(&backup_dir(&c, at), node.cluster_key(), &kv, Some(&name))
+            .unwrap();
+    let app = node.sys(|s| s.apps.records[&kv].clone());
+    let mut replicas = vec![me];
+    replicas.extend(app.replicas.iter().filter(|id| **id != me));
+    let source = calimero_node::types::RestoreSource {
+        name,
+        sha256: backup.sha256,
+        index: backup.index,
+    };
+    let args = node.sys(|s| s.restore_args(&kv, &source, &app.bundle, None));
+    // Logged as a restore logs it, by a seed that stops there.
+    let out = node
+        .sys_write(&calimero_node::system::SystemCmd::RestoreApp {
+            app_id: kv.clone(),
+            replicas: replicas.clone(),
+            bundle: app.bundle,
+            compute_bundle: None,
+            source,
+            proof: signed(node, &kv, "__restore_app", &args),
+        })
+        .await
+        .unwrap();
+    let status = || node.hosted(&kv).map(|g| g.status());
+    until(EVENTUALLY, "the seed leads the new group", || {
+        status().is_some_and(|st| json!(st.group) == out["group"] && st.is_leader)
+    })
+    .await;
+
+    let fourth = (1..=4).find(|id| !replicas.contains(id)).unwrap();
+    let target = vec![me, replicas[1], fourth];
+    let e = ops_at(&c, at)
+        .await
+        .ops()
+        .set_replicas(&kv, target, Some(&harness::operator_sign))
+        .await
+        .expect_err("the seed does not hold the backup yet");
+    assert_eq!(e.code(), Some("MOVE_IN_PROGRESS"), "{e}");
+    let st = status().unwrap();
+    assert_eq!((st.voters, st.learners), (vec![me], vec![]));
+
+    calimero_node::testing::restore_resume_after(&node.config.data_dir, Duration::from_secs(1));
+    until(EVENTUALLY, "the restore ended", || {
+        node.sys(|s| s.apps.records[&kv].restore.is_none())
+    })
+    .await;
+    assert_eq!(sorted(status().unwrap().voters), sorted(replicas));
+    let index = set(&alice, &kv, "after", "1").await;
+    assert_eq!(
+        on_replica(&c, at, &alice, &kv, "a", index).await,
+        json!("1")
+    );
+}
+
+/// The voters of `app`'s group and its record's replicas, as node `i` holds them.
+fn voters_and_record(c: &Cluster, i: usize, app: &str) -> (Vec<u64>, Vec<u64>) {
+    let node = &c.nodes[i].as_ref().unwrap().node;
+    let voters = node
+        .hosted(app)
+        .map_or_else(Vec::new, |g| g.status().voters);
+    let named = node.sys(|s| s.apps.records[app].replicas.clone());
+    (sorted(voters), sorted(named))
+}
+
+/// What a held replica move does with the app's nodes besides adding one.
+#[derive(Clone, Copy, PartialEq)]
+enum Leaves {
+    Nobody,
+    AFollower,
+    ItsLeader,
+}
+
+/// Hold a replica move at `point`, one that adds a node and takes `leaves` out, and let its app go
+/// to another organization with the record from before the move: the node that joins keeps its
+/// copy, and the move ends on its target.
+async fn a_move_whose_app_leaves_ends(point: &'static str, leaves: Leaves, version: Option<&str>) {
+    use calimero_node::testing::{advertise_cluster_version, hold_org_moves, parked_org_moves};
+    use harness::poll::{until, EVENTUALLY};
+    let c = Cluster::start_with(4, |cfg| {
+        advertise_cluster_version(&cfg.public_url, version);
+    })
+    .await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let kv = deploy(&alice, "kv").await;
+    let _i = set(&alice, &kv, "a", "1").await;
+    let at = leader_of(&c, &kv).await;
+    let node = |i: usize| &c.nodes[i].as_ref().unwrap().node;
+    let me = node(at).config.node_id;
+    let mut target = node(at).sys(|s| s.apps.records[&kv].replicas.clone());
+    let joins = (1..=4).find(|id| !target.contains(id)).unwrap();
+    if leaves != Leaves::Nobody {
+        let out = (target.iter()).position(|id| (*id == me) == (leaves == Leaves::ItsLeader));
+        let _out = target.remove(out.unwrap());
+    }
+    target.push(joins);
+    let acme = alice
+        .orgs()
+        .create("Acme", None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    let acme = acme["orgId"].as_str().unwrap().to_owned();
+    until(EVENTUALLY, "Acme's group leads and holds Acme", || {
+        (0..4).any(|i| {
+            node(i).tenant_status(&acme).is_some_and(|st| st.is_leader)
+                && node(i).tenant_seed(&acme, "").is_some_and(|(held, _)| held)
+        })
+    })
+    .await;
+    let dirs: Vec<PathBuf> = (0..4).map(|i| node(i).config.data_dir.clone()).collect();
+    for dir in &dirs {
+        hold_org_moves(dir, true);
+    }
+    let mover = c.client(0);
+    mover.use_session(alice.session().await.unwrap()).await;
+    let leaving = tokio::spawn({
+        let (kv, acme) = (kv.clone(), acme.clone());
+        async move { mover.apps().app_move(&kv, &acme, None, Some(&mut pk)).await }
+    });
+    until(EVENTUALLY, "the organization move read the record", || {
+        leaving.is_finished() || dirs.iter().any(|dir| parked_org_moves(dir) == 1)
+    })
+    .await;
+    assert!(!leaving.is_finished(), "{:?}", leaving.await);
+
+    node(at).set_move_hold_limit(Duration::from_secs(60));
+    node(at).stop_move_at(Some(point), false);
+    let ops = ops_at(&c, at).await;
+    let moving = tokio::spawn({
+        let (kv, target) = (kv.clone(), target.clone());
+        async move {
+            ops.ops()
+                .set_replicas(&kv, target, Some(&harness::operator_sign))
+                .await
+        }
+    });
+    until(EVENTUALLY, point, || node(at).move_held_at() == Some(point)).await;
+    for dir in &dirs {
+        hold_org_moves(dir, false);
+    }
+    let _left = leaving.await.unwrap().unwrap();
+    let joined = usize::try_from(joins).unwrap() - 1;
+    until(EVENTUALLY, "the older record is Acme's", || {
+        [at, joined].iter().all(|i| {
+            node(*i).sys(|s| {
+                let app = &s.apps.records[&kv];
+                app.org == acme && !app.replicas.contains(&joins)
+            })
+        })
+    })
+    .await;
+    // Several passes of a node that drops what it holds no more.
+    for _ in 0..20 {
+        assert!(node(joined).hosted(&kv).is_some(), "a member's copy");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    node(at).stop_move_at(None, false);
+    let _moved = moving.await.unwrap().unwrap();
+    let both = (sorted(target.clone()), sorted(target.clone()));
+    until(EVENTUALLY, "the move's replicas hold the app", || {
+        voters_and_record(&c, joined, &kv) == both
+    })
+    .await;
+    assert!(node(joined).sys(|s| s.apps.records[&kv].moving.is_none()));
+    let index = set(&alice, &kv, "after", "1").await;
+    for id in &target {
+        let i = usize::try_from(*id).unwrap() - 1;
+        let got = on_replica(&c, i, &alice, &kv, "a", index).await;
+        assert_eq!(got, json!("1"), "node {id}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_move_ends_though_its_app_went_to_another_organization_after_its_voter_change() {
+    a_move_whose_app_leaves_ends("voted", Leaves::AFollower, None).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_move_ends_though_its_app_went_to_another_organization_before_its_voter_change() {
+    a_move_whose_app_leaves_ends("voting", Leaves::AFollower, None).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_move_that_adds_a_node_ends_though_its_app_went_to_another_organization() {
+    a_move_whose_app_leaves_ends("voted", Leaves::Nobody, None).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_move_that_votes_its_leader_out_ends_though_its_app_went_to_another_organization() {
+    a_move_whose_app_leaves_ends("voted", Leaves::ItsLeader, None).await;
+}
+
+/// Below the cluster version that names moves too, where such a move writes the record once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_move_without_steps_that_adds_a_node_ends_though_its_app_went_to_another_organization() {
+    a_move_whose_app_leaves_ends("voted", Leaves::Nobody, Some("1.0.0")).await;
 }

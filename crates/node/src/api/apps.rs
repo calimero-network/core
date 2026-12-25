@@ -790,6 +790,7 @@ async fn create_instance(
                 egress_off: false,
                 lineage: None,
                 moving: None,
+                replicas_epoch: 0,
             }),
             org: baked_org,
             unit_offer: body.unit_offer,
@@ -2011,6 +2012,8 @@ async fn app_move(
                 .collect(),
         })
     }));
+    #[cfg(feature = "testing")]
+    crate::testing::park_org_move(&node.config.data_dir).await;
     let moved = node
         .sys_write(&SystemCmd::MoveApp {
             app_id: app_id.clone(),

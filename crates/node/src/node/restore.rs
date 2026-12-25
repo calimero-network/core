@@ -59,7 +59,7 @@ use serde_json::Value;
 use tracing::{info, warn};
 use zeroize::Zeroizing;
 
-use super::{Node, SYSTEM_GROUP};
+use super::{MoveGuard, Node, SYSTEM_GROUP};
 use crate::app::AppMachine;
 use crate::backup::Found;
 use crate::component::ComponentCmd;
@@ -104,10 +104,15 @@ impl Seeding {
 
     /// Whether `app`'s restore is due to be taken up again: no try runs and none ended,
     /// nor was it first seen, within `after`. A first sighting only starts the
-    /// wait, so the try that logged the restore seeds it.
-    fn due(&self, app: &str, after: Duration) -> bool {
+    /// wait, so the try that logged the restore seeds it. A node that does not lead the group
+    /// (`leads`) waits anew once it does: another leader's move may have its last write left.
+    fn due(&self, app: &str, leads: bool, after: Duration) -> bool {
         let now = tokio::time::Instant::now();
         let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if !leads {
+            all.retain(|id, tried| id != app || tried.is_none());
+            return false;
+        }
         match all.get(app) {
             None => {
                 let _prev = all.insert(app.to_owned(), Some(now));
@@ -680,12 +685,13 @@ impl Node {
     }
 
     /// On the seed, once `RestoreApp` put `app_id` in `group`: seed the group
-    /// from `found` and grow it to the app's replicas (see the module docs).
+    /// from `found` and grow it to the app's replicas (see the module docs), under `moving`.
     pub(crate) async fn seed_restore(
         &self,
         app_id: &str,
         group: GroupId,
         found: &Found,
+        moving: &MoveGuard,
     ) -> Result<AppRestored, ApiError> {
         let backup = RestoredFrom {
             name: Some(found.name.clone()),
@@ -695,7 +701,7 @@ impl Node {
             release: found.manifest.as_ref().map(|m| m.release.clone()),
         };
         let budget = self.seeded_event_budget();
-        self.seed_with(app_id, group, found.index, backup, |g| {
+        self.seed_with(app_id, group, found.index, backup, moving, |g| {
             g.replace_state(
                 found.group,
                 &found.snapshot_id,
@@ -715,6 +721,7 @@ impl Node {
         group: GroupId,
         from_index: u64,
         backup: RestoredFrom,
+        moving: &MoveGuard,
         fill: impl FnOnce(&Group<AppMachine>) -> eyre::Result<u64>,
     ) -> Result<AppRestored, ApiError> {
         let _seeding = self.seeding.begin(app_id);
@@ -744,7 +751,7 @@ impl Node {
         }
         let rows = super::off_workers(|| fill(&g))
             .map_err(|e| ApiError::internal(&format!("cannot seed the new group: {e:#}")))?;
-        let index = self.end_seeding(&app, &g, from_index).await?;
+        let index = self.end_seeding(&app, &g, from_index, moving).await?;
         info!(app = %app_id, group, index, rows, from_index, "restored an app from its backup");
         Ok(AppRestored {
             app: app_id.to_owned(),
@@ -758,12 +765,14 @@ impl Node {
     /// Steps 3 to 6 of a restore (see the module docs), on the seed leading `g`, which holds
     /// the backup's state at `from_index`: mark the restore, snapshot and purge through the
     /// mark, add the other replicas and record the end. Taken again from the start, each step
-    /// keeps what an earlier try did. Answers the mark's index.
+    /// keeps what an earlier try did. Answers the mark's index. `_moving` is the app's guard:
+    /// no move changes the voters or the record meanwhile.
     async fn end_seeding(
         &self,
         app: &AppRecord,
         g: &Group<AppMachine>,
         from_index: u64,
+        _moving: &MoveGuard,
     ) -> Result<u64, ApiError> {
         let marker = crate::component::encode_entry(&ComponentCmd::Restored { from_index });
         // Bounded: on a resumed restore whose group already has more voters, the mark waits on
@@ -794,28 +803,31 @@ impl Node {
     /// restarted), take it up again in a task of its own, while this node leads `g`. A group
     /// that holds the backup's state ends its seeding; on the seed, one that does not is
     /// seeded from the backup the restore logged, in this node's `--backup-dir` or among
-    /// its restore points.
+    /// its restore points. While a move or another try holds the app, a later pass takes it up.
     pub(crate) fn resume_restore(&self, app: &AppRecord, g: &Arc<Group<AppMachine>>) {
         #[cfg(feature = "testing")]
         let after =
             (crate::testing::RESTORE_RESUME.get(&self.config.data_dir)).unwrap_or(RESUME_AFTER);
         #[cfg(not(feature = "testing"))]
         let after = RESUME_AFTER;
-        if !g.status().is_leader || !self.seeding.due(&app.app_id, after) {
+        if !(self.seeding).due(&app.app_id, g.status().is_leader, after) {
             return;
         }
         let Some(me) = self.shared() else {
             return;
         };
-        let (app, g) = (app.clone(), Arc::clone(g));
+        let Some(moving) = me.begin_move(&app.app_id) else {
+            return;
+        };
+        let (app_id, g) = (app.app_id.clone(), Arc::clone(g));
         self.spawn_until_stopped(async move {
-            match me.resume_restore_here(&app, &g).await {
+            match me.resume_restore_here(&app_id, &g, &moving).await {
                 Ok(()) => {
-                    info!(app = %app.app_id, group = app.group, "ended a restore that had stopped")
+                    info!(app = %app_id, group = g.id(), "ended a restore that had stopped")
                 }
                 Err(e) => warn!(
-                    app = %app.app_id,
-                    group = app.group,
+                    app = %app_id,
+                    group = g.id(),
                     status = e.status,
                     code = %e.code,
                     "a restore that had stopped did not end; it is taken up again later"
@@ -824,16 +836,41 @@ impl Node {
         });
     }
 
+    /// One try at ending `app`'s restore now, as [`Self::resume_restore`] makes it. Tests only.
+    #[cfg(feature = "testing")]
+    pub async fn resume_restore_now(self: &Arc<Self>, app: &str) -> Result<(), ApiError> {
+        let (Some(g), Some(moving)) = (self.hosted(app), self.begin_move(app)) else {
+            return Err(ApiError::unavailable("not hosted here, or held"));
+        };
+        self.resume_restore_here(app, &g, &moving).await
+    }
+
     async fn resume_restore_here(
         &self,
-        app: &AppRecord,
+        app_id: &str,
         g: &Group<AppMachine>,
+        moving: &MoveGuard,
     ) -> Result<(), ApiError> {
+        // The record as of now, not as of before the guard.
+        super::require_caught_up(self.sys_fresh().await)?;
+        let app = self
+            .sys(|s| s.apps.records.get(app_id).cloned())
+            .filter(|a| a.group == g.id() && a.restore.is_some())
+            .ok_or_else(|| ApiError::conflict("no restore into this group is under way"))?;
+        // One voter may be the node a move chose alone: growing the group would undo it.
+        if app.moving.is_some() && g.status().voters.len() == 1 {
+            return Err(ApiError::conflict(
+                "a move of the app is under way; it ends when it is sent again",
+            ));
+        }
         let source = app.restore.as_ref().and_then(|r| r.source.clone());
         if g.read_local(|m, _| m.state.bundle.is_some()) {
             let _seeding = self.seeding.begin(&app.app_id);
             let from_index = source.map_or(0, |s| s.index);
-            return self.end_seeding(app, g, from_index).await.map(|_index| ());
+            return self
+                .end_seeding(&app, g, from_index, moving)
+                .await
+                .map(|_index| ());
         }
         let seed = app.restore.as_ref().and_then(|r| r.seed);
         let source = source
@@ -858,7 +895,7 @@ impl Node {
                 "this node no longer holds the backup the restore logged; send the restore again",
             )
         })?;
-        self.seed_restore(&app.app_id, app.group, &found)
+        self.seed_restore(app_id, app.group, &found, moving)
             .await
             .map(|_restored| ())
     }
@@ -916,13 +953,26 @@ impl Node {
         Ok(())
     }
 
-    /// Add the restored app's other replicas to its new group, from the
-    /// seed's snapshot, and make every replica a voter.
+    /// While the seed votes alone in the restored app's new group, add the app's other replicas
+    /// from its snapshot and make every replica a voter. A group with more voters keeps them,
+    /// and a change of them that stopped half way is completed.
     async fn grow_restored(&self, app: &AppRecord, g: &Group<AppMachine>) -> Result<(), ApiError> {
+        let voters = g.status().voters;
+        // An earlier try or a move chose them. The record may name more: nodes a move voted out,
+        // which drop their copies at its last write.
+        if voters.len() > 1 {
+            return g
+                .change_voters(
+                    voters.into_iter().collect(),
+                    tokio::time::Instant::now() + SEED_WAIT,
+                )
+                .await
+                .map_err(|e| ApiError::unavailable(&e.to_string()));
+        }
         let others: Vec<(NodeId, String)> = self.sys(|s| {
             app.replicas
                 .iter()
-                .skip(1)
+                .filter(|id| !voters.contains(id))
                 .filter_map(|id| s.fleet.nodes.get(id).map(|n| (*id, n.addr.clone())))
                 .collect()
         });
@@ -992,6 +1042,24 @@ pub struct RestoredFrom {
 #[cfg(test)]
 mod unsharded_tests {
     use super::*;
+
+    /// A stopped restore is due once this node led its group for the whole wait: one that lost
+    /// the lead and leads again waits anew, and a try under way stays one.
+    #[test]
+    fn a_restore_waits_anew_each_time_its_node_leads() {
+        let seeding = Seeding::default();
+        let due = |leads| seeding.due("app", leads, Duration::ZERO);
+        assert!(!due(true), "first seen");
+        assert!(!due(false), "another node leads");
+        assert!(!due(true), "leads again");
+        assert!(due(true), "led for the whole wait");
+
+        let trying = seeding.begin("app");
+        assert!(!due(false) && !due(true), "a try runs");
+        assert!(!due(true), "it still does");
+        drop(trying);
+        assert!(due(true));
+    }
 
     /// A system backup from before the sharded system group (an organization no tenant group
     /// holds) is refused, naming the cutover; one where every organization has its group is
