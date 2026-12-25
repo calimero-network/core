@@ -270,3 +270,18 @@ pub fn entry(term: u64, index: u64, command: Option<Vec<u8>>) -> crate::types::E
         }),
     }
 }
+
+/// A log entry of `term` at `index` that sets the members: one set of voters, or both during a
+/// change.
+#[must_use]
+pub fn members(
+    term: u64,
+    index: u64,
+    voters: Vec<std::collections::BTreeSet<u64>>,
+) -> crate::types::Entry {
+    let members = openraft::Membership::new_with_defaults(voters, []);
+    crate::types::Entry {
+        payload: openraft::EntryPayload::Membership(members),
+        ..entry(term, index, None)
+    }
+}

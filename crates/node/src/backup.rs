@@ -22,6 +22,9 @@ use ring::hmac;
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
+pub mod copy;
+pub mod pack;
+
 /// The app's TEE key: what values sealed to the app's TEE (`TeeSecret`, an
 /// `#[app::tee]` run's own state) open with. The cluster is the app's TEE, so
 /// every node derives the same key from K_c, and nothing outside it can.
@@ -392,12 +395,21 @@ pub fn keep_code(
     #[cfg(feature = "testing")]
     crate::testing::backup_file_write(dir);
     std::fs::create_dir_all(&path)?;
-    let tmp = path.join(format!(".{hash}.tmp"));
-    std::fs::write(&tmp, code_sealer(cluster_key).seal(hash.as_bytes(), bytes)?)?;
-    std::fs::File::open(&tmp)?.sync_all()?;
-    std::fs::rename(&tmp, path.join(hash))?;
-    sync_dir(&path)?;
+    put_file(
+        &path,
+        hash,
+        &code_sealer(cluster_key).seal(hash.as_bytes(), bytes)?,
+    )?;
     Ok(true)
+}
+
+/// Write `name` in `dir` whole or not at all: under a temporary name, made durable, then renamed.
+fn put_file(dir: &Path, name: &str, bytes: &[u8]) -> eyre::Result<()> {
+    let tmp = dir.join(format!(".{name}.tmp"));
+    std::fs::write(&tmp, bytes)?;
+    std::fs::File::open(&tmp)?.sync_all()?;
+    std::fs::rename(&tmp, dir.join(name))?;
+    sync_dir(dir)
 }
 
 /// Make the names in `dir` (a file renamed or written into it) durable: a
@@ -663,23 +675,26 @@ impl Found {
         let Some(m) = &self.manifest else {
             return Ok(());
         };
-        let newer = match (
-            semver::Version::parse(&m.merod),
-            semver::Version::parse(own),
-        ) {
-            // Build metadata orders nothing: `1.0.0+rc.48` is `1.0.0`.
-            (Ok(backup), Ok(own)) => backup.cmp_precedence(&own).is_gt(),
-            _ => m.merod != own,
-        };
-        if newer {
-            return Err(BackupError::NewerRelease {
-                file: format!("{}/{}", self.subject, self.name),
-                backup: m.merod.clone(),
-                own: own.to_owned(),
-            });
-        }
-        Ok(())
+        check_release(&format!("{}/{}", self.subject, self.name), &m.merod, own)
     }
+}
+
+/// Refuses `file`, which merod `backup` wrote, when that is newer than `own`.
+fn check_release(file: &str, backup: &str, own: &str) -> Result<(), BackupError> {
+    let versions = semver::Version::parse(backup).ok();
+    let newer = match versions.zip(semver::Version::parse(own).ok()) {
+        // Build metadata orders nothing: `1.0.0+rc.48` is `1.0.0`.
+        Some((backup, own)) => backup.cmp_precedence(&own).is_gt(),
+        None => backup != own,
+    };
+    if newer {
+        return Err(BackupError::NewerRelease {
+            file: file.to_owned(),
+            backup: backup.to_owned(),
+            own: own.to_owned(),
+        });
+    }
+    Ok(())
 }
 
 /// The index, group and snapshot id a backup file's name says ([`file_name`]'s form, no path);
@@ -699,8 +714,11 @@ fn parse_name(name: &str) -> Option<(u64, u64, &str)> {
 
 /// SHA-256 of a file, hex, read in pieces.
 pub fn file_sha256(path: &Path) -> eyre::Result<String> {
+    sha256_of(std::fs::File::open(path)?)
+}
+
+fn sha256_of(mut file: impl Read) -> eyre::Result<String> {
     let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
-    let mut file = std::fs::File::open(path)?;
     let mut buf = vec![0_u8; 1024 * 1024];
     loop {
         let n = file.read(&mut buf)?;
@@ -863,6 +881,7 @@ pub fn find_newest(
         .unwrap_or_default()
         .iter()
         .filter(|n| !n.starts_with('.') && n.contains(".snap") && parse_name(n).is_none())
+        .filter(|n| !n.ends_with(copy::PROOF_SUFFIX))
         .count();
     if misnamed > 0 {
         warn!(
@@ -1100,11 +1119,43 @@ pub fn open_manifest(
     name: &str,
     bytes: &[u8],
 ) -> Result<Manifest, BackupError> {
+    let plain = open_plain(cluster_key, app_id, name, bytes, FORMAT)?;
+    serde_json::from_slice(&plain).map_err(|e| bad(&format!("{app_id}/{name}"), e))
+}
+
+/// The bytes of the manifest `name` of `app_id`, if it is of a format up to `reads`.
+fn open_plain(
+    cluster_key: &[u8; 32],
+    app_id: &str,
+    name: &str,
+    bytes: &[u8],
+    reads: u32,
+) -> Result<Vec<u8>, BackupError> {
+    let file = format!("{app_id}/{name}");
+    let plain = open_sealed(cluster_key, app_id, name, bytes)?;
+    let head: ManifestHead = serde_json::from_slice(&plain).map_err(|e| bad(&file, e))?;
+    if head.format > reads {
+        return Err(BackupError::UnknownFormat {
+            file,
+            format: head.format,
+            merod: head.merod,
+        });
+    }
+    Ok(plain)
+}
+
+/// What was sealed beside a backup of `app_id` as `name`.
+fn open_sealed(
+    cluster_key: &[u8; 32],
+    app_id: &str,
+    name: &str,
+    bytes: &[u8],
+) -> Result<Vec<u8>, BackupError> {
     let file = format!("{app_id}/{name}");
     let sealed = bytes
         .strip_prefix(MANIFEST_MAGIC)
         .ok_or_else(|| bad(&file, "its manifest is not one"))?;
-    let plain = manifest_sealer(cluster_key)
+    manifest_sealer(cluster_key)
         .open(&manifest_aad(app_id, name), sealed)
         .map_err(|_| {
             bad(
@@ -1112,16 +1163,7 @@ pub fn open_manifest(
                 "its manifest does not open: another cluster wrote it, or it belongs to another \
                  app or file",
             )
-        })?;
-    let head: ManifestHead = serde_json::from_slice(&plain).map_err(|e| bad(&file, e))?;
-    if head.format > FORMAT {
-        return Err(BackupError::UnknownFormat {
-            file,
-            format: head.format,
-            merod: head.merod,
-        });
-    }
-    serde_json::from_slice(&plain).map_err(|e| bad(&file, e))
+        })
 }
 
 /// The snapshot id an app's backup carries for the live snapshot `id`: the backup is that
