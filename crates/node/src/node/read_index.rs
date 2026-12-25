@@ -369,28 +369,40 @@ impl Node {
 
     /// The applied index of `g`, the group `of`, once its leader confirmed it leads, asked of the
     /// leader when that is another node. One leader that follows during the question is asked
-    /// instead, within what is left of [`FORWARD_TIMEOUT`].
+    /// instead. All of it within [`FORWARD_TIMEOUT`], which starts before this node's own read: a
+    /// leader found after a slow election has less of it left to answer in.
     pub(super) async fn index_of_leader(
         &self,
         g: &Group<SystemMachine>,
         of: IndexOf,
     ) -> Option<u64> {
-        let until = tokio::time::Instant::now() + FORWARD_TIMEOUT;
-        for _leader in 0..2 {
-            let term = g.status().term;
-            let (id, addr) = match g.read_strong(|_, applied| applied).await {
-                Ok(index) => return Some(index),
-                Err(WriteError::NotLeader {
-                    leader: Some((id, addr)),
-                }) if id != self.config.node_id && !addr.is_empty() => (id, addr),
-                Err(_) => return None,
-            };
-            let asked = tokio::time::timeout_at(until, self.leader_index(&addr, of.clone()));
-            if let Some(index) = unless(g.led_anew(id, term), asked).await {
-                return index.ok().flatten();
+        let followed = async {
+            for _leader in 0..2 {
+                let term = g.status().term;
+                let (id, addr) = match g.read_strong(|_, applied| applied).await {
+                    Ok(index) => return Some(index),
+                    Err(WriteError::NotLeader {
+                        leader: Some((id, addr)),
+                    }) if id != self.config.node_id && !addr.is_empty() => (id, addr),
+                    Err(_) => return None,
+                };
+                let asked = self.leader_index(&addr, of.clone());
+                if let Some(index) = unless(g.led_anew(id, term), asked).await {
+                    return index;
+                }
             }
-        }
-        None
+            None
+        };
+        tokio::time::timeout(FORWARD_TIMEOUT, followed)
+            .await
+            .ok()
+            .flatten()
+    }
+
+    /// [`Node::index_of_leader`] of root, in no round shared with others. Tests only.
+    #[cfg(feature = "testing")]
+    pub async fn root_index_for_test(&self) -> Option<u64> {
+        self.index_of_leader(&self.system, IndexOf::Root).await
     }
 
     /// Group `of`'s read index as its leader at `addr` names it once it confirmed it leads,

@@ -1,6 +1,8 @@
 """Time from freezing an app's leader to the first served call, for several builds in turn on one machine.
 
 python3 time.py BIN ROUNDS OUT: BIN holds merod-NAME, meroctl-NAME and kv.wasm.
+Then, in clusters of their own, how many requests sent in the 10 s after the freeze are refused: every
+100 ms a call and two reads outside an app (the account's apps, the account itself), each sent once.
 """
 
 import json
@@ -8,6 +10,7 @@ import os
 import shutil
 import statistics
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -18,9 +21,10 @@ import suite  # noqa: E402
 
 BUILDS = ["perf", "head", "fix", "fix-no-lease"]
 GIVE_UP_S = 40
+STREAM_S = 10
 
 
-def once(bins, build, wd):
+def once(bins, build, wd, after=None):
     source = build.removesuffix("-no-lease")
     merod = bins / f"merod-{build}"
     if build != source:
@@ -38,6 +42,8 @@ def once(bins, build, wd):
         leader, follower = suite.find_leader(cl, app)
         system = cl.health(follower).get("systemLeader")
         cl.pause(leader)
+        if after:
+            return {"build": build, "leader": leader, "systemLeader": system, **after(cl, alice, app, follower)}
         start, tries, first = time.monotonic(), 0, None
         while True:
             tries += 1
@@ -57,6 +63,37 @@ def once(bins, build, wd):
         cl.stop()
 
 
+def stream(cl, alice, app, node):
+    """What the requests sent in the time after the freeze are answered, by kind."""
+    head = {"authorization": f"Bearer {alice.key}"}
+    kinds = {
+        "call": lambda i: alice.call(app, "set", {"key": f"s{i}", "value": "1"}, node=node),
+        "apps": lambda i: rv2.http("GET", cl.url(node) + "apps", None, head, 30),
+        "me": lambda i: rv2.http("GET", cl.url(node) + "auth/me", None, head, 30),
+    }
+    seen, lock = {k: {} for k in kinds}, threading.Lock()
+
+    def send(kind, i):
+        try:
+            kinds[kind](i)
+            answer = "200"
+        except Exception as e:  # noqa: BLE001
+            answer = f"{e}"[:120]
+            answer = next((c for c in ("NOT_CAUGHT_UP", "UNAVAILABLE", "UNAUTHENTICATED") if c in answer), answer)
+        with lock:
+            seen[kind][answer] = seen[kind].get(answer, 0) + 1
+
+    ws = []
+    for i in range(STREAM_S * 10):
+        for kind in kinds:
+            ws.append(threading.Thread(target=send, args=(kind, i)))
+            ws[-1].start()
+        time.sleep(0.1)
+    for w in ws:
+        w.join()
+    return {"stream": seen}
+
+
 def main():
     bins, rounds, out = Path(sys.argv[1]).resolve(), int(sys.argv[2]), Path(sys.argv[3]).resolve()
     clock = Path("/sys/devices/system/clocksource/clocksource0/current_clocksource")
@@ -74,7 +111,22 @@ def main():
         ok = sum(x["first"] == "200" for x in mine)
         spread = lambda k: f"{min(x[k] for x in mine):.2f} / {statistics.median(x[k] for x in mine):.2f} / {max(x[k] for x in mine):.2f}"  # noqa: E731
         print(f"{b:14} {f'{ok} of {len(mine)}':>18} {spread('first_s'):>32} {spread('served_s'):>32}")
-    (out / "rows.json").write_text(json.dumps(rows))
+    streams = []
+    for r in range(rounds):
+        for i in range(3):
+            build = BUILDS[(r + i) % 3]
+            row = once(bins, build, out / f"stream-{build}-{r}", stream)
+            streams.append(row)
+            print(json.dumps(row), flush=True)
+    for b in BUILDS[:3]:
+        for kind in ("call", "apps", "me"):
+            total = {}
+            for x in streams:
+                if x["build"] == b:
+                    for answer, n in x["stream"][kind].items():
+                        total[answer] = total.get(answer, 0) + n
+            print(f"{b:14} {kind:6} {json.dumps(total)}")
+    (out / "rows.json").write_text(json.dumps(rows + streams))
 
 
 main()
