@@ -2321,6 +2321,9 @@ impl Node {
         // index) runs the call again and burns fuel again, and does not give back what the run
         // before it burned, so every run is kept.
         let mut timed_out = Vec::new();
+        // Whether the last build's reply logs them: in its own turn, so its answer does not wait
+        // for the runs queued behind it.
+        let mut usage_logged = false;
         let egress_fenced = self.egress_fenced(&req.app_id, &bundle).await;
         let gates = self.call_entry_gates(req);
         let mut build = |stage: Stage<'_, AppMachine, LoggedRun>, basis: Basis| {
@@ -2522,10 +2525,12 @@ impl Node {
                         if outcome.timed_out() {
                             timed_out.push(outcome.usage);
                         }
+                        usage_logged = true;
                         let a = Applied::unlogged(applied, outcome);
-                        return Staged::Done(Proposal::Reply(crate::app::applied_bytes(
-                            a.index, &a,
-                        )));
+                        return Staged::Done(Proposal::ReplyAfter {
+                            output: crate::app::applied_bytes(a.index, &a),
+                            entries: unlogged_runs(ts_ms, &timed_out),
+                        });
                     }
                     answered = true;
                     moved_runs = moves_runs(&outcome);
@@ -2591,6 +2596,7 @@ impl Node {
                     });
                 }
             };
+            usage_logged = false;
             refused = None;
             answered = false;
             replayed = false;
@@ -2723,8 +2729,10 @@ impl Node {
         let proposed = g
             .propose_pipelined(&mut build, crate::node::app_write_deadline())
             .await;
-        for usage in timed_out {
-            self.log_unlogged_run(g, &req.app_id, usage).await;
+        if !(usage_logged && proposed.is_ok()) {
+            for usage in timed_out {
+                self.log_unlogged_run(g, &req.app_id, usage).await;
+            }
         }
         let p = proposed
             .inspect_err(|e| self.discard_failed(&req.app_id, std::mem::take(&mut persisted), e))?;
@@ -4555,6 +4563,19 @@ fn forwarded(caller: &calimero_app_host::Caller) -> Option<Caller> {
     }
 }
 
+/// The entry that logs what a run that timed out used.
+fn unlogged_run(ts_ms: u64, usage: RunUsage) -> Vec<u8> {
+    crate::component::encode_entry(&ComponentCmd::UnloggedRun { ts_ms, usage })
+}
+
+/// [`unlogged_run`] for each of `runs` that used anything.
+fn unlogged_runs(ts_ms: u64, runs: &[RunUsage]) -> Vec<Vec<u8>> {
+    (runs.iter())
+        .filter(|usage| **usage != RunUsage::default())
+        .map(|usage| unlogged_run(ts_ms, *usage))
+        .collect()
+}
+
 /// [`forwarded`] for the caller an action's record names.
 fn served(caller: &Caller) -> Option<Caller> {
     match caller {
@@ -4576,12 +4597,7 @@ impl Node {
         }
         let logged = g
             .propose_led(
-                |m, _, _| {
-                    Proposal::Append(crate::component::encode_entry(&ComponentCmd::UnloggedRun {
-                        ts_ms: self.stamp(m),
-                        usage,
-                    }))
-                },
+                |m, _, _| Proposal::Append(unlogged_run(self.stamp(m), usage)),
                 crate::node::app_write_deadline(),
             )
             .await;

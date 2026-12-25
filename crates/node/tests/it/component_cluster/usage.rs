@@ -300,6 +300,55 @@ async fn a_timed_out_call_built_again_is_metered_for_every_run() {
     );
 }
 
+/// A call that times out logs what it used in its own turn, so it is answered while the calls
+/// queued behind it on the app still wait for theirs, each of which may take its whole budget.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_timed_out_call_is_answered_before_the_calls_queued_behind_it_run() {
+    const CALLS: u64 = 4;
+    let c = Cluster::start_with(1, |cfg| {
+        cfg.budget = Some(calimero_app_host::Budget {
+            fuel: u64::MAX,
+            wall_clock: Duration::from_millis(600),
+            ..calimero_app_host::Budget::call()
+        });
+    })
+    .await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let bundle = alice
+        .packages()
+        .bundle_put(kv_wasm())
+        .await
+        .map(|b| b.hash)
+        .unwrap();
+    let app = alice
+        .apps()
+        .create(typed(json!({ "name": "kv", "bundle": &bundle })))
+        .await
+        .map(|a| a.app_id)
+        .unwrap();
+    set(&alice, &app, "warm").await.unwrap();
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let (runs0, _) = usage_totals(&app_usage(&alice, &app).await);
+    let before = node.logged_runs();
+    let keys: Vec<String> = (0..CALLS).map(|i| format!("spin-{i}")).collect();
+    let mut calls: futures_util::stream::FuturesUnordered<_> = keys
+        .iter()
+        .map(|key| call_once(&alice, &app, "spin", key))
+        .collect();
+    let first = calls.next().await.unwrap();
+    let started = node.logged_runs() - before;
+    assert_eq!(first.unwrap_err().code(), Some("TIMEOUT"));
+    assert!(
+        started < CALLS,
+        "the first answer came once all {started} calls had started"
+    );
+    while let Some(answer) = calls.next().await {
+        assert_eq!(answer.unwrap_err().code(), Some("TIMEOUT"));
+    }
+    let (runs1, _) = usage_totals(&app_usage(&alice, &app).await);
+    assert_eq!(runs1, runs0 + CALLS, "each call is in the book once");
+}
+
 /// Waits until every running node has applied what the app's leader has: a
 /// replica's own applied state then holds every run that committed.
 async fn applied_everywhere(c: &Cluster, app: &str) {
