@@ -496,6 +496,10 @@ async fn calls(c: &Cluster, secs: f64, clients: bool) -> Value {
         plan.push(("synchronous call, 16".into(), Kind::Sync, lead, 16, source.clone(), target.clone()));
         plan.push(("action, 1".into(), Kind::Action, lead, 1, target.clone(), source.clone()));
     }
+    if let Ok(only) = std::env::var("ONLY").map(|o| o.trim().to_owned()) {
+        plan.retain(|p| only.is_empty() || p.0 == only);
+        assert!(!plan.is_empty(), "no load is named {only}");
+    }
     let mut rows = Vec::new();
     for (name, k, at, n, app, other) in plan {
         let (go, stop) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));

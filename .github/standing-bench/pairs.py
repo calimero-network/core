@@ -2,6 +2,7 @@
 
     pairs.py run BIN_DIR WHAT CASE LEASE_MS PAIRS SECS OUT_DIR
     pairs.py judge RESULTS_DIR
+    pairs.py pool LOAD LEASE_MS CLOCK RESULTS_DIR...
     pairs.py demo
 
 Each run prints the machine's clock source and, before and after the load, how many organization and
@@ -141,6 +142,20 @@ def verdict(reports):
     return results
 
 
+def pool(name, lease, source, dirs):
+    """The counted pairs of every run of one load together, by the figures of the rule."""
+    reports = [json.loads(f.read_text()) for d in dirs for f in sorted(Path(d).glob("*/report.json"))]
+    print(f"\n### {name}, access {lease} ms, clock {source}, the runs pooled\n")
+    print("| load | figure | base | branch | median change | 95 % interval | |\n|---|---|---|---|---|---|---|")
+    for what in ("change", "control"):
+        mine = [r for r in reports if (r["case"], str(r["lease"]), r["what"], r["clock"]) == ("clients", lease, what, source) and r["steal"] <= 2]
+        pairs = [p for r in mine for p in r["pairs"] if counts(p, source)]
+        only = [{side: {"rows": [x for x in p[side]["rows"] if x["name"] == name]} for side in ("base", "other")} for p in pairs]
+        lines, passes = judged(only)
+        print("\n".join(f"| {what}, {len(only)} pairs {line}" for line in lines if any(f[1] in line for f in FIGURES)))
+        print(f"| {what}: {'inside' if passes else 'breaks'} the rule | | | | | | |")
+
+
 def demo():
     """The rule on made-up pairs: equal sides pass, 5 % fewer calls fail."""
     side = lambda f: {"rows": [{"name": "w", "rate": 100 * f, "cpuMs": 1, "p99": 5, "p50": 2, "rounds": 1, "errors": 0}]}
@@ -162,5 +177,7 @@ if __name__ == "__main__":
         run(Path(b).resolve(), what, case, lease, int(pairs), float(secs), Path(out))
     elif sys.argv[1] == "judge":
         verdict([json.loads(f.read_text()) for f in sorted(Path(sys.argv[2]).glob("*/report.json"))])
+    elif sys.argv[1] == "pool":
+        pool(*sys.argv[2:5], sys.argv[5:])
     else:
         demo()
