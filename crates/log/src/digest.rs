@@ -51,7 +51,8 @@ impl StateDigest {
     }
 
     /// From 32 bytes, little-endian (a shorter slice reads as zeros past its end).
-    fn from_bytes(b: &[u8]) -> Self {
+    #[must_use]
+    pub fn from_bytes(b: &[u8]) -> Self {
         let mut limbs = [0_u64; 4];
         for (i, limb) in limbs.iter_mut().enumerate() {
             let mut w = [0_u8; 8];

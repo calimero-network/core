@@ -296,6 +296,26 @@ async fn a_wedged_tenant_group_holds_up_no_other_reconcile_work_and_no_stop() {
     stop_releases_the_store(&mut c, leader).await;
 }
 
+/// Every node of `c` supports this build's version again, and each holds root's record of it.
+pub(crate) async fn raise_cluster_version(c: &Cluster) {
+    for url in &c.urls {
+        calimero_node::testing::advertise_cluster_version(url, None);
+    }
+    let supported = calimero_node::system::cluster_version::supported();
+    let nodes = || c.nodes.iter().flatten().map(|r| &r.node);
+    let raised = || nodes().all(|n| n.sys(|s| s.cluster_version.as_deref() == Some(supported)));
+    for _ in 0..200 {
+        if raised() {
+            break;
+        }
+        for node in nodes() {
+            let _pass = node.raise_cluster_version_once().await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(raised(), "root never logged the cluster version");
+}
+
 /// The session family: a session group's leader whose followers refuse its Raft messages is
 /// handed a write by the reconcile pass (root's cluster version rose, as in a rolling upgrade,
 /// so the group's marks lag), which cannot commit. The pass joins every session group's
@@ -328,21 +348,7 @@ async fn a_wedged_session_group_holds_up_no_other_reconcile_work_and_no_stop() {
     let before = node(&c, leader).session_status(k).unwrap().last_log;
     // Every node supports this build's version again: root logs it, and the session group's
     // marks now lag root's.
-    for url in &c.urls {
-        calimero_node::testing::advertise_cluster_version(url, None);
-    }
-    let supported = calimero_node::system::cluster_version::supported();
-    let raised = |c: &Cluster| node(c, 0).sys(|s| s.cluster_version.as_deref() == Some(supported));
-    for _ in 0..200 {
-        if raised(&c) {
-            break;
-        }
-        for i in 0..3 {
-            let _pass = node(&c, i).raise_cluster_version_once().await;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    assert!(raised(&c), "root never logged the cluster version");
+    raise_cluster_version(&c).await;
     poll_eventually(
         EVENTUALLY,
         "the session leader's marks write is proposed and stuck",

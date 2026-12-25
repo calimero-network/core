@@ -101,6 +101,9 @@ pub enum Feature {
     CallUnits,
     /// Removing a node the fleet already removed succeeds and changes nothing.
     RepeatedRemovals,
+    /// A replica move's steps and its id in the app's record (`MoveStep`, `AppRecord::moving`): an
+    /// older node would let a move end that a newer one took the place of.
+    ReplicaMoveSteps,
     /// An organization's tenant group is backed up by the node that leads it; below it the system
     /// group's leader backs up every one it holds. Nothing is refused for it: it keeps an old and
     /// a new node from both backing a group up, or neither.
@@ -132,6 +135,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::EventByteBudget,
     Feature::CallUnits,
     Feature::RepeatedRemovals,
+    Feature::ReplicaMoveSteps,
     Feature::TenantLeaderBackups,
 ];
 
@@ -166,6 +170,7 @@ impl Feature {
             Self::EventByteBudget => "eventByteBudget",
             Self::CallUnits => "callUnits",
             Self::RepeatedRemovals => "repeatedRemovals",
+            Self::ReplicaMoveSteps => "replicaMoveSteps",
             Self::TenantLeaderBackups => "tenantLeaderBackups",
             #[cfg(test)]
             Self::Later => "later",
@@ -202,6 +207,8 @@ impl Feature {
             Self::RepeatedRemovals => "1.0.5",
             // Above 1.0.5, which builds without `TenantLeaderBackups` advertise.
             Self::TenantLeaderBackups => "1.0.6",
+            // Above 1.0.6, which builds without `ReplicaMoveSteps` advertise.
+            Self::ReplicaMoveSteps => "1.0.7",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
@@ -436,6 +443,7 @@ impl SystemCmd {
             {
                 vec![Feature::PackageHandover]
             }
+            Self::SetReplicas { step: Some(_), .. } => vec![Feature::ReplicaMoveSteps],
             Self::UpgradeApp {
                 class: Some(class), ..
             }
@@ -713,6 +721,25 @@ mod tests {
         };
         assert_eq!(create(Some(join)).features(), vec![Feature::UnitJoin]);
         assert!(create(None).features().is_empty());
+    }
+
+    /// An older node would end a move without asking whether it is still the app's, so each step is
+    /// refused below its version; a move that names none is not.
+    #[test]
+    fn a_replica_moves_step_needs_its_cluster_version() {
+        let moved = |step| SystemCmd::SetReplicas {
+            app_id: "a".into(),
+            replicas: vec![1],
+            step,
+            proof: Value::Null,
+        };
+        for step in [
+            crate::system::MoveStep::Begin,
+            crate::system::MoveStep::Finish,
+        ] {
+            assert_gated(&moved(Some(step)), Feature::ReplicaMoveSteps);
+        }
+        assert!(moved(None).features().is_empty());
     }
 
     /// A later feature's entry is proposed only after the version that brings it

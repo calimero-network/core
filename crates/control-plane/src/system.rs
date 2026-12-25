@@ -51,7 +51,7 @@ pub use approvals::{
     egress_args, managed_package_args, ApprovedReleases, Deadlines, EgressSet, ManagedPackages,
     OutboundApproved, VersionDeadline,
 };
-pub use apps::Apps;
+pub use apps::{Apps, MOVE_REPLACED};
 pub use byte_caps::ByteCaps;
 pub use compute::Compute;
 pub use deployments::DeploymentTables;
@@ -84,7 +84,7 @@ pub use recovery::Recovery;
 pub use recovery::{RecoveryFinished, RecoveryStarted};
 pub use sessions::{
     RefreshRows, RevokedAtRows, Rotated, RotatedRows, Sessions, SessionsRevoked,
-    MAX_ROTATED_PER_SESSION, REVOKED_SESSION_KEEP_SECS,
+    MAX_ROTATED_PER_SESSION, REFRESH_EXCHANGED, REVOKED_SESSION_KEEP_SECS,
 };
 
 /// What `ScopeApps` answers: the organization's mode after, and each package's app team.
@@ -254,6 +254,18 @@ pub struct OrgQuotas {
     pub max_file_bytes: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_orgs: Option<u32>,
+}
+
+/// Which write of a replica move a `SetReplicas` is
+/// ([Replica moves](https://calimero-network.github.io/core/protocol/replication/#replica-moves)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MoveStep {
+    /// Records the old and new nodes together and the move ([`AppRecord::moving`]), in place of
+    /// any other; spends the signature, which only this move can use from then on.
+    Begin,
+    /// Records the target; refused once another move or a restore took this one's place.
+    Finish,
 }
 
 /// The runs, fuel and file bytes `payer` may hold: its override, else the cluster's.
@@ -974,6 +986,7 @@ pub fn refound(s: &mut SystemState, founders: &[NodeRecord], replicas: usize) {
                 app.replicas.push(*id);
             }
         }
+        app.moving = None;
         app.restore = Some(crate::types::PendingRestore::AWAITING_BACKUP);
     }
 }
@@ -7561,10 +7574,13 @@ pub enum SystemCmd {
     },
     /// The operator moves an app (`<app> / __set_replicas / { replicas }`,
     /// the sorted target): one signature covers the move's two writes
-    /// ([`authorize`]).
+    /// ([`MoveStep`], [`authorize`]).
     SetReplicas {
         app_id: AppId,
         replicas: Vec<u64>,
+        /// Which of the move's writes this is; `None` below [`cluster_version::Feature::ReplicaMoveSteps`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        step: Option<MoveStep>,
         /// The operator's signature over it ([`crate::proof`]).
         #[serde(default)]
         proof: Value,
@@ -7687,10 +7703,8 @@ pub enum SystemCmd {
     PutSession {
         hash: String,
         record: RefreshRecord,
-        /// The token was exchanged already (root holds it among its exchanged
-        /// tokens, after a cluster was founded again from its backups): it goes
-        /// to the group's exchanged tokens, so a copy presented again is a
-        /// reuse there (`RefreshReused`), as it was before the backup.
+        /// It goes to the group's exchanged tokens: with it the group remembers a session root
+        /// still holds a copy of, for as long as that copy lasts.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         exchanged: bool,
     },

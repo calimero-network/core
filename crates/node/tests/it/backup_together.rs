@@ -140,7 +140,8 @@ async fn idle_backups(node: Arc<calimero_node::Node>) {
     assert_eq!(second.written, 0, "{second:?}");
     assert_eq!(second.backed_up, first.backed_up);
 
-    let newest = || calimero_node::backup::find_newest(&dir, node.cluster_key(), "system", None);
+    let newest =
+        || calimero_node::backup::find_newest(&dir, node.cluster_key(), "system", |_, _| true);
     let path = newest().unwrap().path;
     std::fs::write(format!("{}.manifest", path.display()), "torn").unwrap();
     let again = node.backup_everything().await.unwrap();

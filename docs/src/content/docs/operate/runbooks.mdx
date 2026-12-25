@@ -145,7 +145,19 @@ and grow:
 
 3. The leader hands the new nodes the app's bundle and blobs, adds them as
    learners, waits, switches the voters to the new set, and records it. The
-   answer is the group's new status.
+   answer is the group's new status. A large app takes minutes: meroctl may stop
+   waiting while the move goes on.
+
+4. Check that it ended: `meroctl ops placement` shows the app on the nodes you named, without `moving`.
+   If it names others, a restore or an undo took the move's place: send the move again.
+   While it shows `moving: true`, send the same move again: `409
+   MOVE_IN_PROGRESS` means it still runs; otherwise it was cut short, and this
+   finishes it. An unfinished move does not go on by itself.
+   A `503` means the same: send it again.
+
+5. If it runs for hours, a new node takes entries more slowly than the app writes
+   them. Stop `merod` on that node: the move ends `503` after 120 s, with the
+   voters unchanged. Then send a move onto other nodes.
 
 </Steps>
 
@@ -183,6 +195,8 @@ backup --all` backs up every group the node holds, leader or not.
   up by their own leaders, the system group's leader still backs up those it holds. Never mix in backups from before the cluster was last founded again:
   its log indexes start over, and which file is the newest is then not clear
   ([Found a cluster again](#found-a-cluster-again-from-its-backups)).
+  Each restore moves an app to a new group, whose log starts over too: the second number in a
+  file's name is its group, and indexes compare only within one.
   Copy the manifest with its file: a backup without one is taken only as a
   pre-manifest backup (below). Keep `cluster-key/` and `code/` with them:
   without a kept cluster key no new node can open any of it.
@@ -237,6 +251,9 @@ the app wrote after the backup is gone, and it runs the bundle the backup's
 state ran (an upgrade made since is undone with it). Use it for an app whose
 state a bad release or a bad write corrupted, or one whose replicas were lost.
 
+A restore waits for every node the app's record names.
+If a move of the app is unfinished (`moving` in `meroctl ops placement`), [end it](#move-an-apps-replicas) first, or move the app onto running nodes while it still has a leader.
+
 <Steps>
 
 1. Pick the backup: `{backup-dir}/{app}/{name}` and its `.manifest`, the
@@ -251,9 +268,14 @@ state a bad release or a bad write corrupted, or one whose replicas were lost.
    meroctl --operator-key-file operator.key ops restore <app> [--backup <name>]
    ```
 
-   Without `--backup` the node takes its newest backup of the app's current group,
-   and refuses (`400 BAD_BACKUP`) where the backup written last is not the one at
-   the highest log index: name one then. A restore
+   Without `--backup` the node takes its newest backup of the app's present group:
+   the one at the highest log index. It refuses (`400 BAD_BACKUP`, with the file)
+   where that one has no manifest that opens, or another was written later: name one
+   then. Right after a restore, or an undo that moved the app, the present group has none yet (`404
+   BACKUP_NOT_FOUND`): name one of an earlier group. While an earlier restore of the
+   app is not done, or after the cluster was founded again, it takes the newest of
+   the group backed up last, never one of the group that restore fills. The answer
+   names the backup taken. A restore
    is an operator decision: the node answers `428 OPERATOR_SIGNATURE_REQUIRED`
    over `<app> / __restore_app / { backup, sha256 }` and meroctl signs it.
 
@@ -277,16 +299,25 @@ state a bad release or a bad write corrupted, or one whose replicas were lost.
    index, format, merod, release }, status }`. The old group is dropped on
    every node. Calls and views answer `409 APP_RESTORING` until then.
 
+6. If the restore took the place of an unfinished move, the app is on the old
+   nodes and the new ones: check its nodes in `GET /ops/placement` and
+   [move it](#move-an-apps-replicas) onto the nodes it should be on (three by
+   default).
+
 </Steps>
 
 If the restore stops half way (the seed restarts, a replica never catches
 up: `503`), the app stays in `APP_RESTORING` until the seed takes it up again,
 30 seconds after it stopped and every 30 seconds after that, while it leads
 the new group, from the backup the restore logged (its log warns `a restore
-that had stopped did not end`). Sending the restore again also starts it
-over, in a newer group: name the backup (`--backup <name>`), since the app is in a
-new group by then, and without a name the node looks for a backup of that one. One move or restore of an app runs at a
-time (`409 MOVE_IN_PROGRESS`).
+that had stopped did not end`).
+Sending the restore again also starts it over, in a newer group.
+Name the same backup again (`--backup <name>`): without a name the node takes the newest
+backup of the group backed up last, which may be another one.
+If the restore waits for a node that does not come back,
+[move the app](#move-an-apps-replicas) onto running nodes, the seed among them:
+the restore then ends there.
+One move or restore of an app runs at a time (`409 MOVE_IN_PROGRESS`).
 
 **Versions.** A backup restores on the release that wrote it or any later
 one: a later release reads every earlier backup format and state, and
@@ -379,6 +410,7 @@ cluster (the cluster identity and every app's keys derive from K_c).
    signed answer `401` once. A sign-out made after the session backup used was
    written (its `written_at` in the founder's log) is undone: ask the people it
    concerns to sign in and sign out everywhere.
+   Found a cluster with every node on one release: finish an upgrade first.
 
 5. Every app waits for its own backup (`409 APP_RESTORING`, hosted nowhere).
    Restore each one as in [Restore an app](#restore-an-app), on the founder or
@@ -390,6 +422,15 @@ cluster (the cluster identity and every app's keys derive from K_c).
      meroctl --operator-key-file operator.key ops restore "$app"
    done
    ```
+
+   Compare `backup.name` in each answer with the backups you collected: the first
+   number is the log index, the second the group.
+   Of an app that was in several groups the one backed up last is taken, by the clocks of
+   the nodes that wrote the backups.
+   Where those clocks differ, or a node that was behind wrote the last one, that may be an
+   earlier group: if another holds the state you want, restore again with its name.
+
+   Then check each app's nodes in `meroctl ops placement`, and [move](#move-an-apps-replicas) one that is not on the nodes it should be on.
 
 </Steps>
 

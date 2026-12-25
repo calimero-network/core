@@ -2375,7 +2375,7 @@ export interface paths {
         put?: never;
         /**
          * Snapshot the apps this node leads
-         * @description Into `--backup-dir`. With `all=true`, every group this node holds, leader or not: what a node of a cluster that lost a majority still has, to found the cluster again from (`merod --bootstrap --restore-from`). `written`: how many snapshots it wrote; `backedUp`, `skipped` and `behind` name the groups it backed up, the ones the node stopped holding or leading while it ran or holds nothing of yet (skipped, not an error) and the ones backed up from a snapshot behind what the node applied. Any other group's failure fails the backup. One asked for while an earlier one asked for still runs is refused.
+         * @description Into `--backup-dir`. With `all=true`, every group this node holds, leader or not: what a node of a cluster that lost a majority still has, to found the cluster again from (`merod --bootstrap --restore-from`). `written`: how many snapshots it wrote; `backedUp`, `skipped` and `behind` name the groups it backed up, the ones the node stopped holding or leading while it ran, holds nothing of yet, or left to their leader, which answered while this node's copy was behind (skipped, not an error), and the ones backed up from a snapshot behind what the node applied. Any other group's failure fails the backup. One asked for while an earlier one asked for still runs is refused.
          *
          *     **Who:** the ops token.
          */
@@ -4957,7 +4957,7 @@ export interface components {
             items: components["schemas"]["ReportApp"][];
             next: string | null;
         };
-        /** @description What `POST /ops/backup` answers: how many backups were written (`written`), the subjects (an app id, `system`, a session or tenant group's subject) whose backup the directory now holds (`backedUp`), the groups it skipped because the node stopped holding or leading them while the backup ran, or holds nothing of them yet (`skipped`), and the groups backed up from a snapshot behind what the node applied, or with none, or that no leader confirmed as current (`behind`). Each list is left out when empty, as a node before 1.0.0-rc.43 leaves all three. */
+        /** @description What `POST /ops/backup` answers: how many backups were written (`written`), the subjects (an app id, `system`, a session or tenant group's subject) whose backup the directory now holds (`backedUp`), the groups it skipped because the node stopped holding or leading them while the backup ran, holds nothing of them yet, or left them to their leader, which answered while this node's copy was behind (`skipped`), and the groups backed up from a snapshot behind what the node applied, or with none, or that no leader confirmed as current (`behind`). Each list is left out when empty, as a node before 1.0.0-rc.43 leaves all three. */
         BackupWritten: {
             /** Format: int64 */
             written: number;
@@ -5304,12 +5304,13 @@ export interface components {
         JobCancelled: {
             job: string;
         };
-        /** @description An app's group and replica nodes. */
+        /** @description An app's group and replica nodes; `moving` says a move of it began and has not ended, so `replicas` names the old nodes and the new ones. */
         PlacedApp: {
             app: string;
             /** Format: int64 */
             group: number;
             replicas: number[];
+            moving?: boolean;
         };
         /** @description A node's zone, role, attested release (`null`: unknown) and how many apps it holds. */
         PlacedNode: {
@@ -7250,6 +7251,7 @@ export interface components {
                 signerId: string;
                 floor: string;
             };
+            moving?: string;
         };
         /** @description An app as `GET /apps` lists it: `package` and `version` name the release it runs where the caller may read it (`null` otherwise, and for a raw upload); `?package=` keeps the instances whose row names that package, `deployment` the deployment it was created from (`null` for none). */
         AppEntry: {

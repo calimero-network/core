@@ -26,6 +26,7 @@ use serde_json::{json, Value};
 
 mod bytes_bodies;
 mod joins;
+mod replica_moves;
 mod streamed_views;
 mod xcall_bytes;
 
@@ -1181,6 +1182,81 @@ async fn a_replica_move_hands_the_files_to_the_joining_node() {
     // The bundle at upload, then the bundle and the file handed over once: the second
     // hand-over sends nothing the node already holds.
     assert_eq!(joined.node.blob_puts_seen(), 3);
+}
+
+/// A move onto fewer nodes leaves every file on each of them, one it never got included: files
+/// reach a majority of the replicas, not all of them, and the nodes that leave delete theirs.
+/// Here the leader and a follower that stay both lack it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_move_onto_fewer_nodes_brings_each_the_files_it_lacks() {
+    let five = |cfg: &mut calimero_node::Config| {
+        more_fuel(cfg);
+        cfg.replicas = 5;
+    };
+    let f = start_with(Cluster::start_with(5, five).await).await;
+    let (id, _sha, _index) = f.put(150_000, 30).await;
+    let segments = f.segments_of(&id);
+    f.until("every replica holds the file", || f.holders(&id).len() == 5)
+        .await;
+    let leader = f.leader();
+    let stay = [leader, (leader + 1) % 5, (leader + 2) % 5];
+    for i in &stay[..2] {
+        for h in &segments {
+            f.node(*i).engine.delete_segment(h).unwrap();
+        }
+    }
+    let ops = f.c.client(leader);
+    ops.use_api_key("ops-secret").await;
+    let to = stay.iter().map(|i| *i as u64 + 1).collect();
+    let _moved = ops
+        .ops()
+        .set_replicas(&f.app, to, Some(&common::operator_sign))
+        .await
+        .unwrap();
+    let holders = f.holders(&id);
+    assert!(stay.iter().all(|i| holders.contains(i)), "{holders:?}");
+}
+
+/// A move whose last hand-over fails is refused with the node that leaves still in the app's set
+/// and voting, so its copies stay; the retry ends it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_move_keeps_the_old_replicas_until_every_file_is_handed_over() {
+    let f = start_with(Cluster::start_with(4, more_fuel).await).await;
+    let (id, _sha, _index) = f.put(150_000, 30).await;
+    let leader = f.leader();
+    let on = (f.node(leader)).sys(|s| s.apps.records[&f.app].replicas.clone());
+    let joins = (1..=4).find(|n| !on.contains(n)).unwrap();
+    let target: Vec<u64> = (1..=4).filter(|n| *n != leader as u64 + 1).collect();
+    let ops = f.c.client(leader);
+    ops.use_api_key("ops-secret").await;
+    let set = || {
+        let ops = ops.ops();
+        let (app, target) = (&f.app, target.clone());
+        async move {
+            ops.set_replicas(app, target, Some(&common::operator_sign))
+                .await
+        }
+    };
+    let replicas = || {
+        f.node(leader)
+            .sys(|s| s.apps.records[&f.app].replicas.len())
+    };
+    f.node(leader).stop_move_at(Some("handing over"), true);
+    let e = set().await.unwrap_err();
+    assert_eq!(e.code(), Some("UNAVAILABLE"), "{e}");
+    assert_eq!(replicas(), 4, "the old nodes are still the app's");
+    let voters = f.node(leader).hosted(&f.app).unwrap().status().voters;
+    assert!(voters.contains(&(leader as u64 + 1)), "and still vote");
+    for h in f.segments_of(&id) {
+        f.node(joins as usize - 1)
+            .engine
+            .delete_segment(&h)
+            .unwrap();
+    }
+    f.node(leader).stop_move_at(None, false);
+    let _moved = set().await.unwrap();
+    assert_eq!(replicas(), 3);
+    assert!(f.holders(&id).contains(&(joins as usize - 1)));
 }
 
 /// A replica move whose voter change answers `503` past its bound, and commits after, is retried:

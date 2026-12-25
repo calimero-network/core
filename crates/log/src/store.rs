@@ -462,10 +462,21 @@ pub(crate) static FAILING: std::sync::Mutex<Vec<(PathBuf, GroupId, u32)>> =
 pub(crate) static HELD_BUILDS: std::sync::Mutex<Vec<crate::testing::HeldBuild>> =
     std::sync::Mutex::new(Vec::new());
 
+/// Groups whose next replace fails (see [`crate::testing::fail_replace`]).
+#[cfg(feature = "testing")]
+pub(crate) static FAILING_REPLACES: std::sync::Mutex<Vec<(PathBuf, GroupId)>> =
+    std::sync::Mutex::new(Vec::new());
+
 /// Groups whose state reads fail, by the directory their node opened
 /// (feature `testing`; see [`crate::testing::fail_state_reads`]).
 #[cfg(feature = "testing")]
 pub(crate) static FAILING_READS: std::sync::Mutex<Vec<(PathBuf, GroupId)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Groups whose messages a node refuses, by the directory it opened
+/// (feature `testing`; see [`crate::testing::cut_off`]).
+#[cfg(feature = "testing")]
+pub(crate) static CUT_OFF: std::sync::Mutex<Vec<(PathBuf, GroupId)>> =
     std::sync::Mutex::new(Vec::new());
 
 /// Groups whose synced writes take longer, by the directory their node opened
@@ -633,6 +644,15 @@ impl Db {
         true
     }
 
+    /// Whether a replace of `group`'s state fails now ([`crate::testing::fail_replace`]).
+    #[cfg(feature = "testing")]
+    pub(crate) fn replace_fails(&self, group: GroupId) -> bool {
+        FAILING_REPLACES.lock().is_ok_and(|mut f| {
+            let i = f.iter().position(|(d, g)| *g == group && *d == self.dir);
+            i.map(|i| f.remove(i)).is_some()
+        })
+    }
+
     /// Wait here while a build of `group` is held at `at` on this node
     /// (feature `testing`; see [`crate::testing::hold_build`]). Blocks the
     /// calling thread, as the build itself does.
@@ -702,6 +722,14 @@ impl Db {
             self.note_synced(covers);
         }
         synced
+    }
+
+    /// Whether a test has this node refuse `group`'s messages.
+    #[cfg(feature = "testing")]
+    pub(crate) fn cut_off(&self, group: GroupId) -> bool {
+        CUT_OFF
+            .lock()
+            .is_ok_and(|c| c.iter().any(|(d, g)| *g == group && *d == self.dir))
     }
 
     /// Note that a sync covered the write-ahead log's newest file this far (feature `testing`).
@@ -1680,6 +1708,8 @@ pub struct StateTx<'a> {
     staged: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
     /// The first fault recorded; set through `&self` too, by a read.
     error: Mutex<Option<String>>,
+    /// Whether the store could not read a row.
+    unreadable: AtomicBool,
     /// How the batch's writes so far move the group's state digest
     /// ([`crate::digest`]): each row it writes less the row that write replaces.
     delta: crate::digest::StateDigest,
@@ -1696,6 +1726,7 @@ impl<'a> StateTx<'a> {
             state,
             staged: BTreeMap::new(),
             error: Mutex::new(None),
+            unreadable: AtomicBool::new(false),
             delta: crate::digest::StateDigest::default(),
             grown: 0,
             base: crate::digest::StateDigest::default(),
@@ -1751,6 +1782,7 @@ impl<'a> StateTx<'a> {
             Ok(v) => v,
             Err(e) => {
                 self.fail(format_args!("state read failed: {e}"));
+                self.unreadable.store(true, Ordering::Relaxed);
                 None
             }
         }
@@ -1772,6 +1804,7 @@ impl<'a> StateTx<'a> {
                 Ok(v) => v,
                 Err(e) => {
                     self.fail(format_args!("state read failed: {e}"));
+                    self.unreadable.store(true, Ordering::Relaxed);
                     None
                 }
             },
@@ -1848,6 +1881,11 @@ impl<'a> StateTx<'a> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .is_some()
+    }
+
+    /// Whether a row could not be read from the store.
+    pub(crate) fn store_failed(&self) -> bool {
+        self.unreadable.load(Ordering::Relaxed)
     }
 
     /// Write the batch now, outside any group's apply: for tools and tests

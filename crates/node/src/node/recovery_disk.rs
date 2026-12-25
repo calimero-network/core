@@ -10,7 +10,8 @@
 //! or for the operator the whole system state. Nothing is written for a
 //! holder with no key ([`Recovery::backup_keys`](calimero_control_plane::system::Recovery::backup_keys)); a subject whose state
 //! did not move since the last file is not written again; the newest
-//! [`crate::recovery_disk::KEEP`] files of each subject are kept.
+//! [`crate::recovery_disk::KEEP`] files of each subject are kept, and the newest of its
+//! present group.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -287,7 +288,7 @@ impl Node {
                             let files = vec![path.clone()];
                             self.recovery.apps.note(written, g.id(), index, files);
                         }
-                        let _pruned = disk::prune(&at, &prefix, wrote.as_deref())?;
+                        let _pruned = disk::prune(&at, &prefix, g.id(), wrote.as_deref())?;
                     }
                 }
                 // On every pass: a segment this node lacked at the last one may be here now.
@@ -371,7 +372,8 @@ impl Node {
             if wrote.is_some() {
                 pass.written += 1;
             }
-            let _pruned = disk::prune(&at, &format!("{}.", kind.name()), wrote.as_deref())?;
+            let prefix = format!("{}.", kind.name());
+            let _pruned = disk::prune(&at, &prefix, self.system.id(), wrote.as_deref())?;
             if let Ok(mut l) = self.recovery.last.lock() {
                 let _prev = l.insert(name.clone(), digest);
             }

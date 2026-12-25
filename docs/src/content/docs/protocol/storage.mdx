@@ -196,8 +196,11 @@ and switches generations in one batch ([Replication](/protocol/replication/#stat
 A backup is a copy of a snapshot file of what the node has applied of a group, under
 `{backup-dir}/{app}/{index:020}.{group}.{snapshot}.snap`, with its sealed
 manifest beside it (`….snap.manifest`, backup format 1; a lone snapshot file is
-format 0, which a founding does not take: `backup::find_newest`) ([The operator](/protocol/operator/#backups)). `backup::find` checks a
-backup against its manifest; `backup::latest` opens the newest one with K_c and
+format 0) ([The operator](/protocol/operator/#backups)). `backup::find` checks a
+backup against its manifest; `backup::find_newest` picks the newest (in a group the
+highest index, and none where its manifest is missing or another was written later;
+between the groups of an app the one backed up last, as a restored app's new group
+starts its log again); `backup::latest` opens it with K_c and
 returns its index and rows. A restore writes a backup's rows into a new group
 (`Group::replace_state`): each row is opened and sealed again for that group,
 and a hidden key is hidden again under it.

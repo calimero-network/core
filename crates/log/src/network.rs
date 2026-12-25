@@ -5,7 +5,7 @@
     reason = "openraft's trait signatures fix these error types"
 )]
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -484,7 +484,11 @@ pub struct Network {
     pub(crate) node: NodeId,
     pub(crate) group: GroupId,
     pub(crate) batcher: Arc<Batcher>,
+    pub(crate) sent: SnapshotsSent,
 }
+
+/// How many bytes of the group's snapshot each peer has taken of the send it is on.
+pub(crate) type SnapshotsSent = Arc<Mutex<BTreeMap<NodeId, u64>>>;
 
 /// One group's RPCs to one peer. Each RPC is given the time openraft names for it
 /// (`RPCOption::hard_ttl`: one heartbeat interval for an append, `install_snapshot_timeout`
@@ -498,6 +502,7 @@ pub struct Connection {
     target: NodeId,
     addr: String,
     batcher: Arc<Batcher>,
+    sent: SnapshotsSent,
     /// Steps down to a shorter append with more time; openraft keeps the connection over retries.
     steps: u32,
 }
@@ -512,6 +517,7 @@ impl RaftNetworkFactory<TypeConfig> for Network {
             target,
             addr: node.addr.clone(),
             batcher: Arc::clone(&self.batcher),
+            sent: Arc::clone(&self.sent),
             steps: 0,
         }
     }
@@ -585,6 +591,9 @@ impl Connection {
                 return Ok(r);
             }
             offset += piece;
+            let _was = (self.sent.lock())
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(self.target, offset);
         }
     }
 }
@@ -644,6 +653,7 @@ impl Connection {
             target: 2,
             addr: String::new(),
             batcher: Arc::new(Batcher::new(transport, Arc::default())),
+            sent: SnapshotsSent::default(),
             steps: 0,
         }
     }
@@ -1003,6 +1013,7 @@ mod append_time {
                 Arc::clone(&transport) as Arc<dyn Transport>,
                 Arc::new(HeartbeatPacing::new()),
             )),
+            sent: SnapshotsSent::default(),
             steps: 0,
         };
         for n in carried {
@@ -1127,6 +1138,7 @@ mod append_room {
             target,
             addr: String::new(),
             batcher: Arc::clone(batcher),
+            sent: SnapshotsSent::default(),
             steps: 0,
         }
     }

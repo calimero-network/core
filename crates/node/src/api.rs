@@ -111,7 +111,7 @@ mod jobs;
 mod limits;
 #[cfg(test)]
 mod openapi;
-mod ops;
+pub(crate) mod ops;
 mod orgs;
 mod origins;
 mod packages;
@@ -1260,6 +1260,13 @@ async fn credential_once(node: &Node, headers: &HeaderMap) -> Result<Option<Prin
     let ((sys_index, _sys_caught_up), _session_caught_up) =
         futures_util::future::join(node.sys_fresh_index(), node.session_fresh(&claims.session))
             .await;
+    // Root's copy, read while the session's group is not open here, knows no end of it.
+    let home = crate::system::shard::ShardId::Session(crate::system::shard::session_shard(
+        &claims.session,
+    ));
+    if node.writes_to(&home).is_none() {
+        return Err(auth::behind());
+    }
     let issuer_release = session_issuer_serves(node, &claims, issuer)?;
     // Root's too: a cluster founded again from its backups holds the sessions
     // revoked before it on root (`system::fold_sessions`).
@@ -1977,9 +1984,20 @@ fn session_use(node: &Node, now: u64) -> BTreeMap<String, (usize, u64)> {
     // wherever it is revoked.
     let mut seen: BTreeMap<String, (String, u64)> = BTreeMap::new();
     let mut revoked: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-    let mut take = |s: &SystemState| {
+    let live = |s: &SystemState| {
+        let tokens = s.sessions.refresh.values();
+        tokens.filter(|r| r.expires_at > now).collect::<Vec<_>>()
+    };
+    // Judged with root's lock released: a session group's writer takes the two the other way round.
+    let mut moved: std::collections::BTreeSet<String> =
+        node.sys(|s| live(s).into_iter().map(|r| r.session).collect());
+    moved.retain(|session| node.session_moved(session));
+    let mut take = |s: &SystemState, root: bool| {
         revoked.extend(s.sessions.revoked_sessions.iter().cloned());
-        for r in s.sessions.refresh.values().filter(|r| r.expires_at > now) {
+        for r in live(s) {
+            if root && moved.contains(&r.session) {
+                continue;
+            }
             let at = r.issued_at();
             let _prev = seen
                 .entry(r.session.clone())
@@ -1987,9 +2005,9 @@ fn session_use(node: &Node, now: u64) -> BTreeMap<String, (usize, u64)> {
                 .or_insert((r.account.clone(), at));
         }
     };
-    node.sys(&mut take);
+    node.sys(|s| take(s, true));
     for g in node.hosted_sessions() {
-        g.read_local(|m, _| take(&m.state));
+        g.read_local(|m, _| take(&m.state, false));
     }
     let mut out: BTreeMap<String, (usize, u64)> = BTreeMap::new();
     for (session, (account, at)) in seen {

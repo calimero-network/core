@@ -1001,7 +1001,7 @@ fn where_the_operator_upgrades_apps_it_holds_the_backup_key() {
 /// An organization's slice comes in whole, admitted by the operator's
 /// signature over exactly its files, and only where nothing of it is here:
 /// its org, people (with their passkeys, which sign in as them) and apps, each
-/// app waiting in a new group for its file on the seed; its backup key is the
+/// app waiting in a new group for its file on the seed, with no move under way; its backup key is the
 /// one its files were sealed to.
 #[test]
 fn an_organizations_slice_is_imported_once_with_the_operators_signature() {
@@ -1011,6 +1011,8 @@ fn an_organizations_slice_is_imported_once_with_the_operators_signature() {
     let mut org_app = old.state.apps.records["app"].clone();
     org_app.app_id = "oa".into();
     org_app.org = "org".into();
+    org_app.replicas = vec![1, 2, 3, 4];
+    org_app.moving = Some("cut short".into());
     let _prev = old.state.apps.records.insert("oa".into(), org_app);
     let _prev = old.state.packages.bundles.insert(
         "b1".into(),
@@ -1073,7 +1075,7 @@ fn an_organizations_slice_is_imported_once_with_the_operators_signature() {
         import,
     );
     let app = &m.state.apps.records["oa"];
-    assert_eq!(app.replicas, [2, 1, 3]);
+    assert_eq!((&app.replicas[..], &app.moving), (&[2, 1, 3][..], &None));
     let restore = app.restore.as_ref().unwrap();
     assert_eq!(restore.seed, Some(2));
     assert_eq!(restore.source.as_ref().unwrap().index, 9);
