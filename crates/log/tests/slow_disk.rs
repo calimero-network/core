@@ -749,16 +749,18 @@ async fn a_follower_on_a_slow_disk_catches_up_in_every_group_at_once() {
     for (g, _) in (1..).zip(&groups) {
         testing::slow_synced_writes(dirs[2].path(), g, SYNC_DELAY);
     }
+    // Every group written at once, so the follower has appends of all of them to sync together.
     let from = Instant::now();
-    let mut last = Vec::new();
-    for group in &groups {
+    let last = futures_util::future::join_all(groups.iter().map(|group| async move {
+        let mut index = 0;
         for n in 0..20 {
-            let index = put(group, &format!("k{n}")).await;
-            if n == 19 {
-                last.push(index);
-            }
+            index = put(group, &format!("k{n}")).await;
         }
-    }
+        index
+    }))
+    .await;
+    // Timed from the last write: how long the writes take is the healthy disks' speed.
+    let written = Instant::now();
     // What a leader counts as synced on the follower; it applies an entry before that.
     for (group, last) in groups.iter().zip(last) {
         let lead = &group[&leader(group).await];
@@ -767,14 +769,21 @@ async fn a_follower_on_a_slow_disk_catches_up_in_every_group_at_once() {
             by_node.get(&3)?.as_ref().map(|id| id.index)
         };
         while synced() < Some(last) {
-            assert!(from.elapsed() < SYNC_DELAY * GROUPS * 8, "{:?}", synced());
+            assert!(
+                written.elapsed() < SYNC_DELAY * GROUPS * 8,
+                "{:?}",
+                synced()
+            );
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     }
-    let took = from.elapsed();
-    eprintln!("caught up in {took:?}");
+    let took = written.elapsed();
+    eprintln!(
+        "caught up {took:?} after the writes, which took {:?}",
+        written - from
+    );
     assert!(
-        took < SYNC_DELAY * GROUPS * 3 / 2,
+        took < SYNC_DELAY * GROUPS / 2,
         "{took:?}: a sync for each group's append"
     );
 }
