@@ -7,7 +7,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::SystemTime;
+
+use crate::backup::{stamp, FileStamp};
 
 /// By directory and subject.
 #[derive(Default)]
@@ -17,15 +18,7 @@ pub(crate) struct LastWritten(Mutex<HashMap<PathBuf, Written>>);
 struct Written {
     group: u64,
     index: u64,
-    files: Vec<(PathBuf, Seen)>,
-}
-
-/// A file's length and the time it was last written.
-type Seen = (u64, Option<SystemTime>);
-
-fn seen(path: &Path) -> Option<Seen> {
-    let meta = std::fs::metadata(path).ok()?;
-    Some((meta.len(), meta.modified().ok()))
+    files: Vec<FileStamp>,
 }
 
 impl LastWritten {
@@ -35,13 +28,13 @@ impl LastWritten {
         // Not under the lock: a disk that hangs here holds up no other group's note.
         let last = self.lock().get(subject).cloned();
         last.is_some_and(|w| {
-            let as_written = |(path, was): &(PathBuf, Seen)| seen(path).as_ref() == Some(was);
+            let as_written = |f: &FileStamp| stamp(f.0.clone()).as_ref() == Some(f);
             w.group == group && w.index == index && w.files.iter().all(as_written)
         })
     }
 
     pub(crate) fn note(&self, subject: PathBuf, group: u64, index: u64, files: Vec<PathBuf>) {
-        let files = files.into_iter().map(|p| seen(&p).map(|s| (p, s)));
+        let files = files.into_iter().map(stamp);
         // One that is gone already: the next pass writes it again.
         let Some(files) = files.collect() else {
             return;
@@ -54,7 +47,7 @@ impl LastWritten {
         let _earlier = self.lock().insert(subject, written);
     }
 
-    /// Its state was replaced, maybe at the same index.
+    /// What was stored does not open.
     pub(crate) fn forget(&self, subject: &Path) {
         let _last = self.lock().remove(subject);
     }

@@ -458,10 +458,6 @@ impl Node {
                 Ok(())
             })
         })?;
-        if let Some(dir) = &self.config.backup_dir {
-            self.backups_written
-                .forget(&dir.join(crate::backup::SYSTEM));
-        }
         let index = self.system.applied();
         self.system.snapshot_through(index, SEED_WAIT).await?;
         self.system.purge_log_through(index, SEED_WAIT).await?;

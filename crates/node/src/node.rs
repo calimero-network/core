@@ -7919,6 +7919,10 @@ impl Node {
                 let last = last.as_ref().and_then(|l| l.groups.get(&c.subject));
                 crate::backup::check_newest(&dir, &self.cluster_key, &c, last)
             });
+            if newest.newest_is_damaged() {
+                // The next pass writes it again, though the group has not moved.
+                self.backups_written.forget(&dir.join(&c.subject));
+            }
             let _none = checked.groups.insert(c.subject, newest);
         }
         checked.at = crate::types::now_secs();

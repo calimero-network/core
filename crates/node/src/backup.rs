@@ -167,6 +167,11 @@ pub(crate) struct CheckedGroup {
 }
 
 impl CheckedGroup {
+    /// Known to be the newest, but it does not open.
+    pub(crate) fn newest_is_damaged(&self) -> bool {
+        self.found.index.is_some() && self.found.reason.as_deref() == Some(reason::UNREADABLE)
+    }
+
     fn judge(mut self, wrong: Option<&str>) -> Self {
         self.found.good = wrong.is_none();
         self.found.reason = wrong.map(str::to_owned);
@@ -200,7 +205,7 @@ pub(crate) struct Covered {
 }
 
 /// A file as its directory lists it: path, size and modification time.
-type FileStamp = (PathBuf, u64, std::time::SystemTime);
+pub(crate) type FileStamp = (PathBuf, u64, std::time::SystemTime);
 
 /// When each manifest that opened before says its backup was written, by a hash of the manifest's
 /// [`FileStamp`]: a directory keeps one per backup.
@@ -1009,7 +1014,7 @@ impl Read for Hashed {
     }
 }
 
-fn stamp(path: PathBuf) -> Option<FileStamp> {
+pub(crate) fn stamp(path: PathBuf) -> Option<FileStamp> {
     let m = std::fs::metadata(&path).ok()?;
     Some((path, m.len(), m.modified().ok()?))
 }

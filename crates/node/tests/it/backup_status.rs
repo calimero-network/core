@@ -120,6 +120,80 @@ async fn the_status_says_whether_the_backups_and_the_key_copy_open() {
     );
 }
 
+/// Backs up every group of `node` until a pass writes nothing.
+async fn back_up_until_idle(node: &calimero_node::Node) {
+    while node.backup_everything().await.unwrap().written > 0 {}
+}
+
+/// What the operator is told of the system group's newest backup.
+async fn system_backup(ops: &Client) -> Value {
+    let groups = control_groups(ops).await;
+    let root = groups.iter().find(|g| g["family"] == "root");
+    root.unwrap()["backup"].clone()
+}
+
+/// An idle group's backup that no longer opens is written again, though its file has the size and
+/// time it was written with and the group has not moved.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_idle_group_s_backup_that_does_not_open_is_written_again() {
+    let c = Cluster::start_dense(1).await;
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let subject = node.config.backup_dir.clone().unwrap().join("system");
+    let ops = c.client(0);
+    ops.use_api_key("ops-secret").await;
+    back_up_until_idle(node).await;
+    assert_eq!(system_backup(&ops).await["good"], true);
+
+    let file = newest_file(&subject);
+    let as_written = std::fs::metadata(&file).unwrap().modified().unwrap();
+    let mut bytes = std::fs::read(&file).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    std::fs::write(&file, bytes).unwrap();
+    let opened = std::fs::File::options().write(true).open(&file).unwrap();
+    opened.set_modified(as_written).unwrap();
+    // While another file may be the newest none is read; then this one is, as if for the first time.
+    let above = without_manifest_above(&file);
+    let _report = node.backup_everything().await.unwrap();
+    std::fs::remove_file(&above).unwrap();
+    let report = node.backup_everything().await.unwrap();
+    assert_eq!(report.written, 0, "the group has not moved");
+    let backup = system_backup(&ops).await;
+    assert_eq!(backup["reason"], "unreadable", "{backup}");
+
+    let report = node.backup_everything().await.unwrap();
+    assert_eq!(report.written, 1, "{report:?}");
+    assert_eq!(system_backup(&ops).await["good"], true);
+}
+
+/// A follower seals a new file for each backup: one more of an idle group would not help while
+/// the directory does not say which is the newest.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_idle_group_is_not_written_again_for_a_file_that_is_not_its_newest() {
+    let c = Cluster::start_dense(3).await;
+    let first = &c.nodes[0].as_ref().unwrap().node;
+    let (leader, _addr) = first.system.leader().await.unwrap();
+    let follower = usize::try_from(leader).unwrap() % 3;
+    let node = &c.nodes[follower].as_ref().unwrap().node;
+    let subject = node.config.backup_dir.clone().unwrap().join("system");
+    let ops = c.client(follower);
+    ops.use_api_key("ops-secret").await;
+    back_up_until_idle(node).await;
+
+    let _above = without_manifest_above(&newest_file(&subject));
+    for _ in 0..3 {
+        let _report = node.backup_everything().await.unwrap();
+        assert_eq!(system_backup(&ops).await["reason"], "unreadable");
+    }
+    let files = std::fs::read_dir(&subject).unwrap().flatten();
+    let names = files.map(|f| f.file_name().into_string().unwrap());
+    let snapshots = names.filter(|n| n.ends_with(".snap"));
+    let mut at: Vec<String> = snapshots.map(|n| n[..20].to_owned()).collect();
+    at.sort();
+    let all = at.clone();
+    at.dedup();
+    assert_eq!(all, at, "two backups at one index");
+}
+
 /// A group whose backup fails is not reported good on the strength of an earlier one.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
