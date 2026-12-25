@@ -2454,6 +2454,24 @@ async fn a_voter_change_that_cannot_commit_ends_at_its_deadline() {
     );
 }
 
+/// A member that stops answering counts as answering for one election timeout, no longer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_counts_as_answering_for_one_election_timeout() {
+    use openraft::Instant as _;
+    let c = cluster(3).await;
+    let lead = &c.groups[&leader(&c).await];
+    wait_for("both followers answer", || lead.answering().len() == 3).await;
+    let gone = lead.node_id() % 3 + 1;
+    let _cut = c.net.down.lock().unwrap().insert(gone);
+    let timeout = Duration::from_millis(config().election_max_ms);
+    wait_for("its last answer to be a timeout old", || {
+        let heard = lead.metrics().heartbeat.unwrap();
+        heard[&gone].as_ref().unwrap().elapsed() > timeout
+    })
+    .await;
+    assert_eq!(lead.answering().len(), 2);
+}
+
 /// Snapshot files are leased: one is sealed when a follower needs it, shared, and never deleted
 /// under a reader.
 mod snapshot_leases {

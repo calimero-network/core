@@ -957,9 +957,11 @@ pub fn refound(s: &mut SystemState, founders: &[NodeRecord], replicas: usize) {
         let _prev = s.fleet.nodes.insert(node.id, node.clone());
     }
     // The new fleet forms the tenant and session groups afresh (each tenant is
-    // seeded from root's mirror, `SeedTenant`); root's record that the old
-    // fleet formed them would keep it from founding any.
+    // seeded from root's mirror, `SeedTenant`), on voters of its own; root's record that the
+    // old fleet formed them would keep it from founding any.
     s.formed_groups.clear();
+    s.founding.clear();
+    s.group_voters.clear();
     let fleet: Vec<u64> = s.replica_nodes().map(|n| n.id).collect();
     let want = replicas.min(fleet.len()).max(1);
     for app in s.apps.records.values_mut() {
@@ -5154,6 +5156,13 @@ impl SystemState {
             .is_some_and(|v| compare_versions(v, feature.since()) != std::cmp::Ordering::Less)
     }
 
+    /// Whether `group` is a session group, or the tenant group of an organization that exists.
+    #[must_use]
+    pub(crate) fn is_family_group(&self, group: u64) -> bool {
+        shard::is_session_group(group)
+            || (shard::is_tenant_group(group) && self.tenant_groups.values().any(|g| *g == group))
+    }
+
     /// Whether `app` takes guests: the release it runs allows them (`guests: allowed` in
     /// its signed manifest, recorded on the release; a release recorded without it, a raw
     /// bundle, or none, does not) and its organization does not turn them off
@@ -7231,6 +7240,11 @@ pub enum SystemCmd {
     /// Out of the directory; refused while an app keeps a replica on it.
     RemoveNode {
         id: u64,
+        /// [`Fleet::version`] as the leader read it when it found no node struck earlier among
+        /// the system group's voters: refused once the fleet changed since. `None` below
+        /// [`cluster_version::Feature::RepeatedRemovals`], and for a node struck already.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fleet_version: Option<u64>,
         /// The operator's signature over it ([`crate::proof`]).
         #[serde(default)]
         proof: Value,

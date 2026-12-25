@@ -633,6 +633,19 @@ impl<M: Machine> Group<M> {
         self.metrics().last_quorum_acked.map(|at| at.elapsed())
     }
 
+    /// On the leader: itself and the members that answered it within an election timeout.
+    #[must_use]
+    pub fn answering(&self) -> BTreeSet<NodeId> {
+        use openraft::Instant as _;
+        let within = Duration::from_millis(self.raft().config().election_timeout_max);
+        let heard = self.metrics().heartbeat.into_iter().flatten();
+        heard
+            .filter(|(_, at)| at.as_ref().is_some_and(|at| at.elapsed() < within))
+            .map(|(id, _)| id)
+            .chain([self.node])
+            .collect()
+    }
+
     /// Why this node's Raft core of the group stopped, while it is stopped.
     #[must_use]
     pub fn stopped(&self) -> Option<String> {
@@ -1586,6 +1599,70 @@ impl<M: Machine> Group<M> {
             .membership()
             .get_node(&id)
             .map(|n| n.addr.clone())
+    }
+
+    /// The addresses the voters and learners of this group were added with.
+    #[must_use]
+    pub fn member_addrs(&self) -> Vec<String> {
+        let m = self.raft().metrics().borrow_watched().clone();
+        let members = m.membership_config.membership().nodes();
+        members.map(|(_, n)| n.addr.clone()).collect()
+    }
+
+    /// [`Group::member_addr`] by the membership this node knows to be committed: a member being
+    /// removed stays until then, though this node may have written the entry that removes it.
+    #[must_use]
+    pub fn committed_member_addr(&self, id: NodeId) -> Option<String> {
+        let m = self.raft().metrics().borrow_watched().clone();
+        let members = m.committed_membership_config.membership();
+        members.get_node(&id).map(|n| n.addr.clone())
+    }
+
+    /// The voters by the newest membership this node has written and by the one it knows to be
+    /// committed: a voter counts until the change that drops it can no longer be taken back.
+    #[must_use]
+    pub fn counted_voters(&self) -> BTreeSet<NodeId> {
+        let m = self.metrics();
+        let memberships = [&m.membership_config, &m.committed_membership_config];
+        let voters = memberships.iter().flat_map(|c| c.membership().voter_ids());
+        voters.collect()
+    }
+
+    /// The voters that a committed change of the group's voters ends with, while its second step is
+    /// not written.
+    #[must_use]
+    pub fn voters_half_changed_to(&self) -> Option<BTreeSet<NodeId>> {
+        let m = self.metrics();
+        if m.membership_config != m.committed_membership_config {
+            return None;
+        }
+        let steps = m.membership_config.membership().get_joint_config();
+        steps.last().filter(|_| steps.len() > 1).cloned()
+    }
+
+    /// Ask voter `to` to take the lead from this leader now. Asked, not done: a voter that is
+    /// down or behind does not take it, and this node can win again.
+    pub async fn hand_lead_to(&self, to: NodeId) -> Result<(), WriteError> {
+        let asked = self.raft().trigger().transfer_leader(to).await;
+        asked.map_err(|e| WriteError::Unavailable(e.to_string()))
+    }
+
+    /// Wait until the membership this node knows to be committed names `id` no more, until
+    /// `deadline` ([`Deadline`]; [`WriteError::TimedOut`] past it).
+    pub async fn wait_left(&self, id: NodeId, deadline: Deadline) -> Result<(), WriteError> {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let gone = |m: &types::Metrics| {
+            let members = m.committed_membership_config.membership();
+            members.get_node(&id).is_none()
+        };
+        match self.raft().wait(Some(left)).metrics(gone, MEMBERSHIP).await {
+            Ok(_) => Ok(()),
+            Err(openraft::metrics::WaitError::Timeout(..)) => Err(WriteError::TimedOut {
+                waiting: MEMBERSHIP,
+                late: Late::unknown(),
+            }),
+            Err(e) => Err(WriteError::Unavailable(e.to_string())),
+        }
     }
 
     #[must_use]

@@ -9,6 +9,7 @@
 //!
 //! Design: [Areas own their tables](https://github.com/calimero-network/core/blob/master/docs/design/control-plane-code.md#3-areas-own-their-tables)
 
+use super::cluster_version::Feature;
 #[allow(
     clippy::wildcard_imports,
     reason = "the arms moved here from `system.rs` read its items"
@@ -116,6 +117,12 @@ where
 }
 
 impl Fleet {
+    /// Goes up with every registration and removal of a node.
+    #[must_use]
+    pub fn version(&self) -> u64 {
+        self.node_epoch.values().sum()
+    }
+
     /// Read `store`: each field as it holds it ([`SystemState::attach`]).
     pub(super) fn attach(&mut self, store: &rows::Store) {
         self.org_quotas = TrackedMap::load(store, "org_quotas");
@@ -172,6 +179,16 @@ const NODE_KEEPS_A_REPLICA: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "an app still keeps a replica on that node; move it first",
 );
+/// A node removed on a check of the other nodes that a later registration or removal outdated.
+const FLEET_CHANGED: Rejection = Rejection::new(
+    RejectionKind::FleetChanged,
+    "FLEET_CHANGED: another node was registered or removed meanwhile; try again",
+);
+/// A node removed while a group founded with its vote is not formed.
+const GROUP_NOT_FORMED: Rejection = Rejection::new(
+    RejectionKind::FleetChanged,
+    "FLEET_CHANGED: a group that starts with that node's vote is not formed yet; try again",
+);
 /// A node removed that the fleet does not hold.
 const NO_SUCH_NODE: Rejection = Rejection::new(RejectionKind::Rejected, "no such node");
 /// A job node's slots outside 1 to [`MAX_JOB_SLOTS`].
@@ -211,7 +228,7 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
                 *a == register_node_args(node)
             })
         }
-        SystemCmd::RemoveNode { id, proof } => {
+        SystemCmd::RemoveNode { id, proof, .. } => {
             proofs.operator_signed(proof, "__remove_node", &|a| *a == json!({ "id": id }))
         }
         // The removal's own signature, judged as `RemoveNode` judges it but not spent: the
@@ -267,7 +284,9 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
     match cmd {
         SystemCmd::RegisterNode { node, .. } => register_node(state, node),
         SystemCmd::SetPriceTable { table, .. } => set_price_table(state, table),
-        SystemCmd::RemoveNode { id, .. } => remove_node(state, id),
+        SystemCmd::RemoveNode {
+            id, fleet_version, ..
+        } => remove_node(state, id, fleet_version),
         SystemCmd::DrainNode { id, .. } => drain_node(state, id),
         SystemCmd::SetJobNodeSlots { id, epoch, slots } => {
             set_job_node_slots(state, id, epoch, slots)
@@ -366,8 +385,10 @@ fn set_price_table(state: &mut SystemState, table: PriceTable) -> Result<Value, 
     Ok(Value::Null)
 }
 
-/// Remove a node no app keeps a replica on; a new epoch for its id.
-fn remove_node(state: &mut SystemState, id: u64) -> Result<Value, Rejection> {
+/// Remove a node no app keeps a replica on; a new epoch for its id. One removed already stays
+/// as it is, once the cluster version brings [`Feature::RepeatedRemovals`]; from then on any
+/// other goes only on a check made on this very fleet (`checked`).
+fn remove_node(state: &mut SystemState, id: u64, checked: Option<u64>) -> Result<Value, Rejection> {
     if state
         .apps
         .records
@@ -376,7 +397,25 @@ fn remove_node(state: &mut SystemState, id: u64) -> Result<Value, Rejection> {
     {
         return Err(NODE_KEEPS_A_REPLICA);
     }
-    let _gone = state.fleet.nodes.remove(&id).ok_or(NO_SUCH_NODE)?;
+    let judged = state.cluster_brings(Feature::RepeatedRemovals);
+    if judged && state.fleet.removed_nodes.contains(&id) {
+        return Ok(Value::Null);
+    }
+    if !state.fleet.nodes.contains_key(&id) {
+        return Err(NO_SUCH_NODE);
+    }
+    if judged && checked != Some(state.fleet.version()) {
+        return Err(FLEET_CHANGED);
+    }
+    let founds = |(group, voters): (&u64, &Vec<u64>)| {
+        voters.contains(&id)
+            && !state.formed_groups.contains(group)
+            && state.is_family_group(*group)
+    };
+    if judged && state.founding.iter().any(founds) {
+        return Err(GROUP_NOT_FORMED);
+    }
+    let _gone = state.fleet.nodes.remove(&id);
     *state.fleet.node_epoch.entry(id).or_default() += 1;
     let _new = state.fleet.removed_nodes.insert(id);
     let _drained = state.fleet.draining_nodes.remove(&id);
