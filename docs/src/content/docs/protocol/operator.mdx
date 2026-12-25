@@ -335,7 +335,7 @@ sealed under a key derived from the app's file key and
 the segment's hash, for at most `SEGMENT_COPY_PER_PASS` (20 seconds), each app in turn,
 from the one after the last of the pass before. After each segment the pass rests three times as
 long as copying it took (`COPY_REST`), so that the apps keep most of the node: where a copy
-runs at 130 MB a second, the first of 100 GiB of files takes about three hours. While less than 15 % of the directory's
+runs at 130 MB a second, the first of 100 GiB of files takes about four hours. While less than 15 % of the directory's
 disk is free it copies none, so that the backups of the states have the room.
 The name is a MAC of the segment's hash under the app's file key; the directory shows the
 sizes of the segments and how many there are. A segment the

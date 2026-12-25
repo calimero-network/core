@@ -214,7 +214,7 @@ files the node's backups still lack: its own pass, once a minute, copies them. A
   `segments/.waiting`, which the log line `does not read` names), and
   `unclear` for moving older backups away. `files` means some bytes of the app's
   files are not in the directory yet: a pass copies them for 20 seconds at most and
-  rests between them, so an app with many takes several passes, and 100 GiB about three hours. The metric
+  rests between them, so an app with many takes several passes, and 100 GiB about four hours. The metric
   `calimero_backup_segments_waiting` counts what is still to be copied, for older
   backups too. One that does not fall has one of three causes, while state backups go on:
   less than 15 % of the directory's disk is free (log line `the backup directory's disk is low`);
