@@ -798,7 +798,37 @@ fn a_refresh_token_is_exchanged_with_its_own_key() {
         .run(exchange(next_record.clone(), signed.clone()))
         .unwrap();
     assert!(m.state.sessions.refresh.contains_key(&next_hash));
-    assert!(m.run(exchange(next_record, signed)).is_err(), "replayed");
+    let before = serde_json::to_value(&m.state).unwrap();
+    let again = m.run(exchange(next_record.clone(), signed.clone()));
+    assert_eq!(again, Err(crate::system::REFRESH_EXCHANGED), "sent again");
+    for elsewhere in [
+        crate::types::RefreshRecord {
+            session: "s2".into(),
+            ..next_record.clone()
+        },
+        crate::types::RefreshRecord {
+            key: "another".into(),
+            ..next_record.clone()
+        },
+    ] {
+        let named = m.run(exchange(elsewhere, signed.clone()));
+        assert_eq!(named.unwrap_err(), *"unknown refresh token");
+    }
+    let (_other, other_hash, _) = refresh_token("alice", &alice.credential_id(), "s1");
+    let SystemCmd::UseRefresh { old_hash, now, .. } = exchange(next_record.clone(), String::new())
+    else {
+        unreachable!()
+    };
+    let another = m.run(SystemCmd::UseRefresh {
+        old_hash,
+        new_hash: other_hash,
+        record: next_record,
+        now,
+        signature: signed,
+    });
+    assert_eq!(another.unwrap_err(), *"unknown refresh token");
+    let after = serde_json::to_value(&m.state).unwrap();
+    assert_eq!(after, before, "neither changes anything");
 
     // A holder-bound session stays bound: an exchange that drops the key, or names
     // another, is refused, so no node can turn the token into one usable off the device.

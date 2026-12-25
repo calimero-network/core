@@ -20,8 +20,8 @@ pub struct SessionsRevoked {
     pub revoked: usize,
 }
 
-// This area's refusals. Each is `400 REJECTED`, the kind the bare message it
-// names was answered with; the message is what a client reads.
+// This area's refusals. Each but `REFRESH_EXCHANGED` is `400 REJECTED`, the kind the bare
+// message it names was answered with; the message is what a client reads.
 
 /// An exchange of a refresh token the cluster does not hold.
 const UNKNOWN_REFRESH_TOKEN: Rejection =
@@ -31,6 +31,11 @@ const UNKNOWN_REFRESH_TOKEN: Rejection =
 const NO_HOLDER_PROOF: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "this refresh token is bound to a device key: a reuse ends its session only with that key's proof",
+);
+/// An exchange the log took already, sent again because its answer was lost.
+pub const REFRESH_EXCHANGED: Rejection = Rejection::new(
+    RejectionKind::RefreshExchanged,
+    "this exchange was made already",
 );
 /// An exchange of a refresh token recorded without a key.
 const REFRESH_WITHOUT_KEY: Rejection = Rejection::new(
@@ -233,12 +238,18 @@ fn authorize_exchange(
     now: u64,
     signature: &str,
 ) -> Result<Option<String>, Rejection> {
-    let old = proofs
-        .s
-        .sessions
-        .refresh
-        .get(old_hash)
-        .ok_or(UNKNOWN_REFRESH_TOKEN)?;
+    let live = &proofs.s.sessions.refresh;
+    let Some(old) = live.get(old_hash) else {
+        // Only the node that made the new token can name it: this very exchange, sent again.
+        let made = live
+            .get(new_hash)
+            .is_some_and(|new| new.session == record.session && new.key == record.key);
+        return Err(if made {
+            REFRESH_EXCHANGED
+        } else {
+            UNKNOWN_REFRESH_TOKEN
+        });
+    };
     if old.key.is_empty() {
         return Err(REFRESH_WITHOUT_KEY);
     }
@@ -499,6 +510,29 @@ impl Sessions {
             .into_iter()
             .map(|(_, r)| r)
             .collect()
+    }
+
+    /// The exchanged tokens of `session` still remembered (their records), by the session index.
+    #[must_use]
+    pub fn exchanged_of(&self, session: &str) -> Vec<RefreshRecord> {
+        self.rotated_refresh
+            .find(
+                "session",
+                &rows::owned(shard::Family::Sessions, session),
+                None,
+                None,
+            )
+            .into_iter()
+            .map(|(_, r)| r.record)
+            .collect()
+    }
+
+    /// Whether these hold anything of `session`: a live token, an exchanged one or its end.
+    #[must_use]
+    pub fn holds(&self, session: &str) -> bool {
+        self.is_revoked(session)
+            || !self.tokens_of(session).is_empty()
+            || !self.exchanged_of(session).is_empty()
     }
 
     /// Put live refresh token `hash` (the table indexes it by account and session).
