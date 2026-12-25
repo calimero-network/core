@@ -509,7 +509,9 @@ jobs:
       # builds but keeps their dependencies' (a cold build of those is over
       # refused_declarations' time limit), and target/tmp starts fresh: its guests are
       # crates of their own, outside the workspace's names. app-components keys its built
-      # apps by source hash, but its cargo target dir is judged by mtime like trybuild's.
+      # apps by source hash, but its cargo target dir is judged by mtime like trybuild's,
+      # and a guest there need not depend on any workspace crate. So every crate outside
+      # the workspace is touched: cargo builds it from this checkout.
       - name: Mark what changed since the cached test apps
         shell: bash
         env:
@@ -526,16 +528,22 @@ jobs:
             printf '%s\n' "$changed" | grep -v '^$' | while IFS= read -r f; do touch -c -h -- "$f"; done
             echo "test apps built from $base; $(printf '%s\n' "$changed" | grep -c . || true) files changed since"
           else
-            names=$(cargo metadata --no-deps --format-version 1 \
-              | python3 -c 'import json, sys; print("\n".join(p["name"] for p in json.load(sys.stdin)["packages"]))')
+            members=$(cargo metadata --no-deps --format-version 1 \
+              | python3 -c 'import json, sys; print("\n".join(p["name"] + " " + p["manifest_path"] for p in json.load(sys.stdin)["packages"]))')
+            names=$(cut -d' ' -f1 <<< "$members")
+            manifests=$(cut -d' ' -f2- <<< "$members")
             find target/tests/trybuild target/app-components -type d -name .fingerprint -prune 2>/dev/null \
               | while IFS= read -r fp; do
                   for name in $names; do rm -rf -- "${fp:?}/${name:?}"-????????????????; done
                 done
+            git ls-files '*/Cargo.toml' | while IFS= read -r manifest; do
+              grep -qxF -- "$PWD/$manifest" <<< "$manifests" \
+                || git ls-files -z -- "${manifest%Cargo.toml}" | xargs -0 touch -c -h --
+            done
             rm -rf target/tmp
             # The entry's marker no longer describes these dirs; the save step writes one.
             rm -f -- "$marker"
-            echo "test apps not from this exact key (exact: ${EXACT:-false}, commit: ${base:-none}): the workspace crates and target/tmp rebuild"
+            echo "test apps not from this exact key (exact: ${EXACT:-false}, commit: ${base:-none}): the workspace crates, the crates outside it and target/tmp rebuild"
           fi
 
       # Every test app the tests build, compiled before them into the component cache, so a
