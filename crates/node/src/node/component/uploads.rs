@@ -815,7 +815,7 @@ impl Node {
             .collect();
         for session in &held {
             let leads = self
-                .hosted(&session.app_id)
+                .hosted_even_empty(&session.app_id)
                 .is_some_and(|g| g.status().is_leader);
             if !leads
                 || lapsed(

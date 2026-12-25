@@ -455,6 +455,7 @@ async fn refresh(
     judged_at: u64,
 ) {
     let Some(g) = node.hosted(&stream.app) else {
+        stream.remark(&d.sub, d.index, false);
         return;
     };
     let runs = &node.watches.runs;
@@ -846,9 +847,9 @@ async fn add_local(node: &Arc<Node>, add: AddWatch) -> Result<Value, ApiError> {
         .stream(&add.stream)
         .filter(|s| s.app == add.app && s.holder.same_credential(&add.holder))
         .ok_or_else(no_stream)?;
-    let g = node
-        .hosted(&add.app)
-        .ok_or_else(|| ApiError::unavailable("the app is no longer hosted here"))?;
+    let g = node.hosted(&add.app).ok_or_else(|| {
+        ApiError::unavailable("this node has no copy of the app to read now; retry")
+    })?;
     let app = node.app(&add.app).await?;
     let prepared = node.prepared_for(&node.running_bundle(&app)).await?;
     let Some(method) = prepared.abi.methods.get(&add.view) else {

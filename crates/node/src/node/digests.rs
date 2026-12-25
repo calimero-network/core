@@ -58,9 +58,11 @@ pub struct Compared {
 /// A group's status and digests, whatever its machine.
 type GroupDigests = (calimero_log::Status, Option<Digests>);
 
-/// `g`'s digests, once it applied anything: its first install holds the state until it ends.
+/// `g`'s digests, once it applied anything and while no install holds its state.
 fn app_digests(g: &Group<AppMachine>) -> Option<Digests> {
-    (g.applied() > 0).then(|| g.digests()).flatten()
+    (g.applied() > 0 && !g.installing())
+        .then(|| g.digests())
+        .flatten()
 }
 
 impl Node {

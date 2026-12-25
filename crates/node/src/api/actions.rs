@@ -38,7 +38,8 @@ pub(super) async fn stream(
     let p = gate(&node, &headers, &app, "*", false).await?;
     let account = p.account()?;
     let slot = stream_slot(&node, &p, &app_id)?;
-    match open(&node, &app_id, &id, &account) {
+    let copy = node.hosted(&app_id);
+    match open(&node, copy.as_deref(), &app_id, &id, &account) {
         Ok(sub) => {
             let events = judged(node, p, app_id, events(sub)).map(move |e| {
                 let _held = &slot;
@@ -49,7 +50,7 @@ pub(super) async fn stream(
                 .into_response())
         }
         Err(Refused::Absent) => {
-            let relayed = relay_any(&node, &app, &id, &account).await?;
+            let relayed = relay_any(&node, copy.is_some(), &app, &id, &account).await?;
             let body =
                 axum::body::Body::from_stream(judged(node, p, app_id, relayed).map(move |b| {
                     let _held = &slot;
@@ -74,7 +75,8 @@ pub(super) struct InternalStream {
 /// A peer's forwarded subscription: served here, or once more forwarded to the leader. The
 /// peer judged the credential and keeps judging it; this node judges the starter.
 pub(super) async fn internal(node: &Arc<Node>, q: InternalStream) -> Result<Response, ApiError> {
-    match open(node, &q.app, &q.id, &q.account) {
+    let copy = node.hosted(&q.app);
+    match open(node, copy.as_deref(), &q.app, &q.id, &q.account) {
         Ok(sub) => Ok(Sse::new(events(sub).map(Ok::<_, Infallible>))
             .keep_alive(KeepAlive::default())
             .into_response()),
@@ -82,7 +84,8 @@ pub(super) async fn internal(node: &Arc<Node>, q: InternalStream) -> Result<Resp
             let app = node.app(&q.app).await?;
             // Without a copy this node cannot say: the one asking goes on to another replica.
             let g = node
-                .replica_group(&app)
+                .replica_group_even_empty(&app)
+                .filter(|_| copy.is_some())
                 .ok_or_else(|| ApiError::unavailable("app not hosted here"))?;
             if q.last {
                 return Err(refusal(&Refused::Absent));
@@ -96,10 +99,16 @@ pub(super) async fn internal(node: &Arc<Node>, q: InternalStream) -> Result<Resp
 }
 
 /// `account`'s subscription to `app_id`'s action `id` on this node: its stream, or, when
-/// none is here yet, one opened for an action pending here, where this node leads.
-fn open(node: &Node, app_id: &str, id: &str, account: &str) -> Result<Subscription, Refused> {
+/// none is here yet, one opened for an action pending in this node's `copy`, where it leads.
+fn open(
+    node: &Node,
+    copy: Option<&Group<AppMachine>>,
+    app_id: &str,
+    id: &str,
+    account: &str,
+) -> Result<Subscription, Refused> {
     node.action_streams.subscribe(app_id, id, account, || {
-        let g = node.hosted(app_id)?;
+        let g = copy?;
         if !g.status().is_leader {
             return None;
         }
@@ -129,15 +138,16 @@ fn leader_of(node: &Node, g: &Group<AppMachine>) -> Result<String, ApiError> {
     }
 }
 
-/// The subscription's stream from the app's leader or, with no copy here, from the first other
-/// replica that answers, which asks its leader.
+/// The subscription's stream from the app's leader or, with no copy here as [`open`] looked for
+/// one, from the first other replica that answers, which asks its leader.
 async fn relay_any(
     node: &Node,
+    has_copy: bool,
     app: &AppRecord,
     id: &str,
     account: &str,
 ) -> Result<impl Stream<Item = reqwest::Result<axum::body::Bytes>>, ApiError> {
-    if let Some(g) = node.replica_group(app) {
+    if let Some(g) = node.replica_group_even_empty(app).filter(|_| has_copy) {
         return relay(node, &leader_of(node, &g)?, &app.app_id, id, account, false).await;
     }
     let (mut tried, mut last) = (Vec::new(), ApiError::unavailable("no replica known"));

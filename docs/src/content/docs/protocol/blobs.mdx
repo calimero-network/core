@@ -469,6 +469,7 @@ Code: `node/component/files.rs`.
 - A file's record is `BlobRecord::file`, a `FileSeal` in `rows::CBLOB`, so snapshots and `restore` carry it.
 - Each segment is stored in the `blobs` column under `seg.<hex hash>`, with an empty index row `seg/<hash>` in `meta` in the same batch (`Engine::put_segment`, `list_segments`); there is no whole-file row.
 - Segments travel raw: `PUT /internal/segment/{hash}` (checked: the body's SHA-256, at most `SEGMENT_BYTES`) and `GET /internal/segment/{hash}`.
+  A replica that installs a snapshot answers a `GET` once its state can be read, or `503` after 20 s (`may_have`).
 - A fetch is served only to a node approved for an app hosted here whose files list the hash (`caller_may_hold`), else `404`.
 - A job transfer still sends the joined segments in one request.
 - `Outcome::files` carries marks only; `apply` records them as unreferenced blobs before the diff, for status `Ok` only.
