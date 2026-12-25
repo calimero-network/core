@@ -557,6 +557,9 @@ async fn the_system_leader_leaves_an_organization_it_learns_slowly_to_the_groups
     let leads = |n: &&Arc<calimero_node::Node>| n.tenant_status(&org).is_some_and(|s| s.is_leader);
     let leader = nodes.iter().find(leads).unwrap();
     assert_eq!(backed_up_by(&nodes, &org).await, [leader.config.node_id]);
+    let report = system.backup().await.unwrap();
+    let subject = calimero_node::backup::tenant_subject(&org);
+    assert!(report.skipped.contains(&subject), "{report:?}");
     let applied = |n: &calimero_node::Node| n.tenant_status(&org).unwrap().applied;
     assert!(applied(system) < applied(leader), "its copy was not behind");
     assert!(system.system.status().is_leader, "the system leader moved");

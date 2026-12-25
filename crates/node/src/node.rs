@@ -2284,7 +2284,7 @@ impl Node {
 
     /// [`Node::tenant_group_fresh`] with a read-index lease of `lease` (zero: a round begun
     /// after the call): whether this node caught up with the group's leader, `None` when no
-    /// leader answered.
+    /// leader answered, this node does not host the group or its own copy is stopped.
     async fn tenant_fresh_with(&self, org: &str, lease: Duration) -> Option<bool> {
         let g = self.hosted_tenant(org)?;
         let rounds = self.tenant_round(org);
@@ -8026,7 +8026,8 @@ impl Node {
     /// stopped holding meanwhile (an organization's tenant group it is no longer
     /// meant to hold, an app deleted or moved off) fails its snapshot with the
     /// group stopped: that group is skipped and named, as is one another node leads
-    /// by then ([`Self::still_ours`]), and the rest are backed up. Any other group's
+    /// by then ([`Self::still_ours`]) or whose leader answered while this node's copy was
+    /// behind, and the rest are backed up. Any other group's
     /// failure fails the backup, once the rest have been tried: a group that fails every
     /// time (its Raft core stopped on an entry this release cannot decode) did not keep
     /// every group listed after it from being backed up
@@ -8097,6 +8098,10 @@ impl Node {
             // Its leader answered, and is another node: that one backs it up.
             if fresh.is_some() && !everything && self.led_elsewhere(item) {
                 if !caught_up {
+                    info!(
+                        group = item.group(),
+                        "skipped backing up a group left to its leader, which this node is behind"
+                    );
                     report.skipped.push(subject);
                 }
                 continue;
