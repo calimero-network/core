@@ -79,14 +79,12 @@ async fn carol(p: &Placed, i: usize) -> (Client, SoftAuthenticator, String) {
 }
 
 /// A run judges and moves each app as it is when its turn comes, not as it was when the run
-/// began: one undone meanwhile runs the release's code again, and one whose new owner may not
-/// use the release never runs it.
+/// began: one undone meanwhile runs the release's code again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_run_takes_an_app_as_it_is_when_its_turn_comes() {
-    let mut p = Placed::start(0, "fixture-kv", Reach::Org, "member").await;
+async fn a_run_moves_an_app_undone_before_its_turn_again() {
+    let brief = |cfg: &mut calimero_node::Config| cfg.read_wait = Duration::from_secs(1);
+    let mut p = Placed::start_with(brief, 0, "fixture-kv", Reach::Org, "member").await;
     let publisher = shared_org(&p.alice, &mut p.a, &p.bob).await;
-    let (carol, _pk, carol_id) = carol(&p, p.entry).await;
-    let elsewhere = shared_org(&p.alice, &mut p.a, &carol).await;
     for (version, org) in [
         ("0.1.0", &p.org),
         ("0.2.0", &p.org),
@@ -98,7 +96,6 @@ async fn a_run_takes_an_app_as_it_is_when_its_turn_comes() {
         let _package = up.await.unwrap();
     }
     let undone = p.app_of("0.1.0", &p.org).await;
-    let given_away = p.app_of("0.1.0", &p.org).await;
     let old = p.runs_code(&undone);
     let to = typed(json!({ "version": "0.2.0" }));
     let up = p.alice.apps().upgrade(&undone, to, Some(&mut p.a)).await;
@@ -122,21 +119,39 @@ async fn a_run_takes_an_app_as_it_is_when_its_turn_comes() {
         p.runs_code(&undone) == old
     })
     .await;
-    let apps = p.alice.apps();
-    let _moved = apps
-        .app_move(&given_away, &elsewhere, Some(false), Some(&mut p.a))
-        .await
-        .unwrap();
-    (p.alice.apps())
-        .transfer(&given_away, &carol_id, Some(&mut p.a))
-        .await
-        .unwrap();
     drop(held);
     let run = run_when(&p, &publisher, &run, "the run finished", |r| r.finished).await;
     assert!(run.done.contains(&undone), "{run:?}");
     assert_eq!(p.runs_code(&undone), new, "moved in the directory alone");
-    assert!(run.failed.contains_key(&given_away), "{run:?}");
-    assert_eq!(p.runs_code(&given_away), old, "ran before it was refused");
+}
+
+/// The same of an app given away meanwhile: one whose new owner may not use the release never
+/// runs it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_run_leaves_an_app_given_away_before_its_turn() {
+    let brief = |cfg: &mut calimero_node::Config| cfg.read_wait = Duration::from_secs(1);
+    let mut p = Placed::start_with(brief, 0, "fixture-kv", Reach::Org, "member").await;
+    let (carol, _pk, carol_id) = carol(&p, p.entry).await;
+    let elsewhere = shared_org(&p.alice, &mut p.a, &carol).await;
+    let (apps, publisher, run, held) = run_behind(&mut p, 1, Duration::from_secs(60)).await;
+    let given_away = &apps[0];
+    until(EVENTUALLY, "a pass found this node behind", || {
+        p.node(p.behind).run_passes() > 0
+    })
+    .await;
+    let old = p.runs_code(given_away);
+    let at = p.alice.apps();
+    let _moved = at
+        .app_move(given_away, &elsewhere, Some(false), Some(&mut p.a))
+        .await
+        .unwrap();
+    at.transfer(given_away, &carol_id, Some(&mut p.a))
+        .await
+        .unwrap();
+    drop(held);
+    let run = run_when(&p, &publisher, &run, "the run finished", |r| r.finished).await;
+    assert!(run.failed.contains_key(given_away), "{run:?}");
+    assert_eq!(p.runs_code(given_away), old, "ran before it was refused");
 }
 
 /// Whoever installed a package first manages its origins only while an organization the package
