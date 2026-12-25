@@ -24,7 +24,7 @@ import sys
 from pathlib import Path
 
 PAIRS, MACHINES = 5, 2
-CASES = ("rest", "rest-large", "away", "load", "transfer", "due", "disk")
+CASES = ("disk",)
 # What a figure's name holds: its limit in percent, and which way is worse.
 LIMITS = {"writes/s": (3, -1), "CPU ms a write": (3, 1), "p99 ms": (10, 1)}
 

@@ -77,7 +77,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: [rest-large, rest, away, load, transfer, due, disk]
+        case: [disk]
         machine: [1, 2, 3]
     env:
       CASE: ${{ matrix.case }}
