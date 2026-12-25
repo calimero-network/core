@@ -27,8 +27,10 @@ const BOUNDED: Duration = Duration::from_secs(SHORT_WAIT.as_secs() + FORWARD_TIM
 /// What a new replica of a move is kept from, so that its copy stays empty.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Held {
-    /// The group's Raft messages: it knows no leader.
+    /// The group's Raft messages, not the heartbeats of a batch: it may learn the leader.
     Messages,
+    /// Every message of the group: it knows no leader.
+    Everything,
     /// Applying the log it receives: it knows the leader.
     Applies,
 }
@@ -103,6 +105,9 @@ impl Moving {
                 Held::Messages => {
                     calimero_node::testing::hold_raft(&c.urls[*i], record.group, true);
                 }
+                Held::Everything => {
+                    calimero_node::testing::silence_raft(&c.urls[*i], record.group, true);
+                }
                 Held::Applies => {
                     calimero_log::testing::hold_apply(&c.configs[*i].data_dir, record.group);
                 }
@@ -158,6 +163,9 @@ impl Drop for Moving {
             match self.held {
                 Held::Messages => {
                     calimero_node::testing::hold_raft(&self.c.urls[*i], self.group, false);
+                }
+                Held::Everything => {
+                    calimero_node::testing::silence_raft(&self.c.urls[*i], self.group, false);
                 }
                 Held::Applies => {
                     calimero_log::testing::release_apply(&self.c.configs[*i].data_dir, self.group);
@@ -243,30 +251,54 @@ async fn a_replica_without_a_copy_passes_requests_on() {
     m.still_empty();
 }
 
+/// An app moving to three new nodes, none of them one of its old ones.
+async fn all_exchanged(held: Held) -> Moving {
+    let (c, clients, _pk) = signed_in(6).await;
+    let app = create(&clients[0], json!({})).await;
+    let m = Moving::of(c, clients, app, held, |old, _| {
+        (1..=6).filter(|n| !old.contains(n)).collect()
+    })
+    .await;
+    assert_eq!(m.new.len(), 3);
+    m
+}
+
+/// A write and a strong read through each new node of `m` are answered.
+async fn answers_through_each(m: &Moving) {
+    for i in &m.new {
+        let through = &m.clients[*i];
+        let value = format!("through {i}");
+        set(through, &m.app, &value).await.unwrap();
+        let read = get(through, &m.app, ViewsRequestConsistency::Strong, None).await;
+        assert_eq!(read.unwrap(), json!(value));
+    }
+    m.still_empty();
+}
+
 /// Every new node of a move is still empty: a request through one of them, which knows no
 /// leader, is answered by a replica that stays until the move ends.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_request_through_one_of_several_empty_replicas_reaches_an_old_one() {
-    let m = Moving::start(6, |old, _| {
-        (1..=6).filter(|n| !old.contains(n)).collect::<Vec<u64>>()
-    })
-    .await;
-    assert_eq!(m.new.len(), 3);
+    let m = all_exchanged(Held::Everything).await;
+    answers_through_each(&m).await;
     for i in &m.new {
         let status = m.node(*i).hosted_even_empty(&m.app).unwrap().status();
-        assert_eq!(status.leader, None);
-        let value = format!("through {i}");
-        set(&m.clients[*i], &m.app, &value).await.unwrap();
-        let read = get(
-            &m.clients[*i],
-            &m.app,
-            ViewsRequestConsistency::Strong,
-            None,
-        )
-        .await;
-        assert_eq!(read.unwrap(), json!(value));
+        assert_eq!(status.leader, None, "node {i}");
     }
-    m.still_empty();
+}
+
+/// The same once each of them has learnt from a heartbeat which old replica leads.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_request_through_one_of_several_empty_replicas_that_know_the_leader_is_answered() {
+    let m = all_exchanged(Held::Messages).await;
+    poll::until(EVENTUALLY, "every empty replica knows the leader", || {
+        m.new.iter().all(|i| {
+            let g = m.node(*i).hosted_even_empty(&m.app).unwrap();
+            g.status().leader.is_some()
+        })
+    })
+    .await;
+    answers_through_each(&m).await;
 }
 
 /// The first replica listed is stopped: requests through a replica with an empty copy, and
