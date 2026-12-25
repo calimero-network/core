@@ -106,10 +106,12 @@ pub(crate) struct Cut {
 }
 
 /// The cut `log` needs now, if any. openraft cuts no further than `covered`, its last snapshot.
-/// Every reason to keep entries longer is one of `holds`.
+/// Every reason to keep entries longer is one of `holds`. `file_bytes` is what a snapshot writes
+/// here: nothing on a replica that only records one.
 pub(crate) fn decide(
     log: Extent,
     state_bytes: u64,
+    file_bytes: u64,
     covered: u64,
     budget: LogBudget,
     holds: impl IntoIterator<Item = Hold>,
@@ -131,7 +133,7 @@ pub(crate) fn decide(
     let cut = through.min(covered);
     Some(Cut {
         through: cut,
-        snapshot: through > covered && log.applied_after(covered) > budget,
+        snapshot: through > covered && log.applied_after(covered) > budget.max(file_bytes),
         broken: hold.filter(|h| h.after < cut),
     })
 }
@@ -188,7 +190,14 @@ mod tests {
     fn cut(log: Extent, state_mib: u64, covered: u64, holds: &[u64]) -> Option<Cut> {
         let why = "a test";
         let holds = holds.iter().map(|&after| Hold { after, why });
-        decide(log, state_mib * MIB, covered, LogBudget::default(), holds)
+        decide(
+            log,
+            state_mib * MIB,
+            0,
+            covered,
+            LogBudget::default(),
+            holds,
+        )
     }
 
     #[test]
@@ -204,13 +213,23 @@ mod tests {
         assert_eq!((c.through, c.snapshot, c.broken), (1563, false, None));
     }
 
-    // The leader writes a file for every snapshot: one more a budget's worth of log, not a cut.
     #[test]
     fn a_snapshot_is_asked_for_once_the_log_after_the_last_is_over_the_budget() {
         let old = cut(log(0, 1000, 8), 0, 400, &[]).unwrap();
         assert_eq!((old.through, old.snapshot), (400, true));
         let recent = cut(log(0, 1000, 8), 0, 600, &[]).unwrap();
         assert_eq!((recent.through, recent.snapshot), (563, false));
+    }
+
+    #[test]
+    fn a_snapshot_that_writes_a_file_is_asked_for_once_the_log_outgrew_the_file() {
+        let asked = |mib| {
+            let (state, budget) = (100 * MIB, LogBudget::default());
+            let c = decide(log(0, 1000, mib), state, state, 0, budget, []).unwrap();
+            c.snapshot
+        };
+        assert_eq!([asked(30), asked(100), asked(101)], [false, false, true]);
+        assert!(cut(log(0, 1000, 30), 100, 0, &[]).unwrap().snapshot);
     }
 
     /// They are in the log's bytes, but neither a cut nor a snapshot rids the log of them.

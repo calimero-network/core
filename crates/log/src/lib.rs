@@ -749,7 +749,9 @@ impl<M: Machine> Group<M> {
         let holds = sent
             .into_iter()
             .chain(entries_needed(&m, self.node, within));
-        let cut = cut::decide(log, state_bytes, covered, budget, holds)?;
+        let follows = self.state.flags.led_elsewhere.load(Ordering::Acquire);
+        let file_bytes = if follows { 0 } else { state_bytes };
+        let cut = cut::decide(log, state_bytes, file_bytes, covered, budget, holds)?;
         Some((purged, cut))
     }
 
