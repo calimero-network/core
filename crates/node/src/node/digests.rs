@@ -71,7 +71,7 @@ impl Node {
             })
             .unwrap_or_default();
         for g in self.system_family() {
-            out.push((g.id(), g.status(), g.digests()));
+            out.push((g.id(), self.family_status(&g), g.digests()));
         }
         out
     }

@@ -459,6 +459,45 @@ async fn replica_moves_are_idempotent_and_one_at_a_time() {
     );
 }
 
+/// A move to a node that does not answer changes no voters, and is done once it answers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_replica_move_waits_for_a_node_that_does_not_answer() {
+    // Dense, never sparse (`CALIMERO_TEST_SPARSE`): it moves replicas between nodes it names by
+    // index.
+    let c = Cluster::start_dense_with(4, |cfg| cfg.replicas = 3).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let (app, _) = deploy(&alice, "kv", kv_wasm(), json!({})).await;
+    let leader = c.app_leader(&app).unwrap();
+    let group = c.nodes[leader].as_ref().unwrap().node.hosted(&app).unwrap();
+    let before = group.status().voters;
+    let new = (1..=4).find(|id| !before.contains(id)).unwrap();
+    let me = leader as u64 + 1;
+    let stays = *before.iter().find(|id| **id != me).unwrap();
+    let to = vec![me, stays, new];
+    let url = &c.urls[new as usize - 1];
+    calimero_node::testing::silence_raft(url, group.status().group, true);
+    let ops = ops_at(&c, leader).await;
+    let ops = ops.ops();
+    let moving = ops.set_replicas(&app, to, Some(&harness::operator_sign));
+    let watched = async {
+        harness::poll::until(harness::poll::EVENTUALLY, "it is a member", || {
+            group.member_addr(new).is_some()
+        })
+        .await;
+        let held = std::time::Instant::now();
+        while held.elapsed() < Duration::from_secs(3) {
+            assert_eq!(group.voter_sets().len(), 1, "a voter change is under way");
+            assert_eq!(group.status().voters, before);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        calimero_node::testing::silence_raft(url, group.status().group, false);
+    };
+    let (moved, ()) = tokio::join!(moving, watched);
+    let moved = moved.map(wire).unwrap();
+    let voters = moved["status"]["voters"].as_array().unwrap();
+    assert!(voters.contains(&json!(new)), "{moved}");
+}
+
 /// A move must not let a node that has not joined the app's group form one of
 /// its own. Growing an app on node 3 to nodes 1, 2 and 3 first records the
 /// union of the replica sets, and every node of it starts the group; the
@@ -525,7 +564,9 @@ async fn a_replica_move_onto_lower_id_nodes_never_forms_a_second_group() {
     // move finish first).
     c.nodes[2].as_ref().unwrap().node.engine.shutdown().await;
     c.stop(2).await;
-    let _ = moving.await;
+    let _moved = tokio::time::timeout(Duration::from_secs(10), moving)
+        .await
+        .expect("the stopped node must end the move it was asked for");
     // An empty group of nodes 1 and 2 would elect within a few election
     // timeouts; nodes that only joined node 3's group as learners never do.
     tokio::time::sleep(Duration::from_secs(3)).await;

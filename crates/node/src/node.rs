@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::Duration;
 
@@ -21,7 +22,7 @@ use crate::app::{AppMachine, Applied, Status};
 use crate::attest::{HttpAttestor, Mode, Policy};
 use crate::backup::{reason, Covered};
 use crate::error::ApiError;
-use crate::membership::{grow_voters, PROMOTE_MAX_LAG, SYSTEM_VOTERS};
+use crate::membership::{caught_up, grow_voters, SYSTEM_VOTERS};
 use crate::system::{output, Rejection, SystemCmd, SystemMachine, SystemState};
 use crate::types::{AppRecord, Caller, Executor as Kind, NodeRecord, NodeRole};
 use crate::usage::{Meter, Usage};
@@ -1341,6 +1342,10 @@ pub(crate) enum StillMember {
     #[error(transparent)]
     NotChanged(WriteError),
 }
+
+/// How long one reconcile pass waits for a placed group's new voters to catch up. They stay
+/// learners after it, and the next pass looks again.
+const PLACED_CATCH_UP: Duration = Duration::from_secs(1);
 
 /// The deadline of a system-family write made now ([`SYSTEM_WRITE_TIMEOUT`]).
 pub(crate) fn system_write_deadline() -> calimero_log::Deadline {
@@ -2732,7 +2737,7 @@ impl Node {
         all.truncate(limit);
         let page = all
             .into_iter()
-            .map(|(family, key, g)| (family, key, g.status()))
+            .map(|(family, key, g)| (family, key, self.family_status(&g)))
             .collect();
         (page, next)
     }
@@ -2901,10 +2906,13 @@ impl Node {
         if self.sys(|s| s.formed_groups.contains(&group)) {
             return;
         }
-        // Initialized here already, its mark not on root yet: record it (tried on every pass
-        // until it lands).
-        if !g.status().voters.is_empty() {
-            self.mark_formed(group).await;
+        // Initialized already: marked (tried on every pass until it lands) once this node applied a
+        // leader's entry, so most voters have the membership and the group outlives its founder.
+        let st = g.status();
+        if !st.voters.is_empty() {
+            if st.applied >= 1 {
+                self.mark_formed(group).await;
+            }
             return;
         }
         let me = self.config.node_id;
@@ -2959,9 +2967,8 @@ impl Node {
         if voters.len() != members.len() {
             return;
         }
-        match g.initialize(voters).await {
-            Ok(()) => self.mark_formed(group).await,
-            Err(e) => debug!(error = %e, "system-family group not initialized yet"),
+        if let Err(e) = g.initialize(voters).await {
+            debug!(error = %e, "system-family group not initialized yet");
         }
     }
 
@@ -2969,6 +2976,10 @@ impl Node {
     /// write that does not land is made again on the next pass, which finds the group
     /// initialized and not yet marked.
     async fn mark_formed(&self, group: GroupId) {
+        #[cfg(feature = "testing")]
+        if crate::testing::formed_marks_held(&self.config.cluster) {
+            return;
+        }
         let marked = Box::pin(self.sys_write(&SystemCmd::MarkGroupsFormed {
             groups: vec![group],
         }))
@@ -3203,7 +3214,17 @@ impl Node {
     /// FEATURE_NOT_ACTIVE` for one that uses a feature above the cluster
     /// version ([`Node::require_features`]), and the refusal `apply` would
     /// answer for one it judges refused already (`Node::sys_prejudge`).
-    pub async fn sys_write(&self, cmd: &SystemCmd) -> Result<Value, ApiError> {
+    ///
+    /// On the heap: so many handlers write that its state would fill their frames in a debug build.
+    pub fn sys_write<'a>(
+        &'a self,
+        cmd: &'a SystemCmd,
+    ) -> Pin<Box<dyn Future<Output = Result<Value, ApiError>> + Send + 'a>> {
+        Box::pin(self.sys_write_routed(cmd))
+    }
+
+    /// [`Node::sys_write`], on this node or on one that holds the organization it is about.
+    async fn sys_write_routed(&self, cmd: &SystemCmd) -> Result<Value, ApiError> {
         self.refuse_once_removed()?;
         // An organization's command, on a node that holds no copy of it, is written by a node
         // that does: judging it and bringing the tenant's replica of root in step need the
@@ -4361,7 +4382,7 @@ impl Node {
         let Some(me) = self.this.lock().ok().and_then(|w| w.upgrade()) else {
             return;
         };
-        let status = self.system.status();
+        let status = self.system_status();
         let members: std::collections::BTreeSet<NodeId> = status
             .voters
             .iter()
@@ -4474,7 +4495,7 @@ impl Node {
         let Ok(turn) = Arc::clone(&self.members_turn).try_lock_owned() else {
             return;
         };
-        let status = self.system.status();
+        let status = self.system_status();
         if !status.is_leader || status.voters.len() >= SYSTEM_VOTERS {
             return;
         }
@@ -4483,11 +4504,12 @@ impl Node {
         };
         let metrics = self.system.metrics();
         let last = metrics.last_log_index.unwrap_or(0);
-        let matched: BTreeMap<NodeId, u64> = metrics
+        let members = metrics.membership_config.log_id().map(|l| l.index);
+        let matched: BTreeMap<NodeId, Option<u64>> = metrics
             .replication
             .iter()
             .flatten()
-            .map(|(peer, log)| (*peer, log.map_or(0, |l| l.index)))
+            .map(|(peer, log)| (*peer, log.map(|l| l.index)))
             .collect();
         let (voter_zones, candidates) = self.sys(|s| {
             let zone = |id: &NodeId| {
@@ -4503,9 +4525,8 @@ impl Node {
                 .iter()
                 .filter(|l| s.replica_node(l).is_some() && !s.fleet.removed_nodes.contains(l))
                 .filter(|l| {
-                    matched
-                        .get(l)
-                        .is_some_and(|m| last.saturating_sub(*m) <= PROMOTE_MAX_LAG)
+                    let held = matched.get(l).copied().flatten();
+                    caught_up(held, members, last)
                 })
                 .map(|l| (*l, zone(l)))
                 .collect();
@@ -4540,7 +4561,7 @@ impl Node {
         };
         if let Some(voters) = self.system.voters_half_changed_to() {
             let me = self.this.lock().ok().and_then(|w| w.upgrade());
-            if let Some(me) = me.filter(|me| me.system.status().is_leader) {
+            if let Some(me) = me.filter(|me| me.system_status().is_leader) {
                 self.spawn_until_stopped(async move {
                     let deadline = system_write_deadline();
                     match me.system.change_voters(voters, deadline).await {
@@ -4591,7 +4612,7 @@ impl Node {
     pub(crate) fn unfinished_removals(&self) -> Vec<NodeId> {
         let mut left = self.half_removed();
         let none_removed = self.sys(|s| s.fleet.removed_nodes.is_empty());
-        if none_removed || !self.system.status().is_leader {
+        if none_removed || !self.system_status().is_leader {
             return left;
         }
         let voters = self.family_voters_seen();
@@ -4612,7 +4633,7 @@ impl Node {
     /// group by its committed membership, though a newer one that leaves it out is written.
     pub(crate) fn uncommitted_removals(&self) -> Vec<NodeId> {
         let mut left = self.unfinished_removals();
-        if self.system.status().is_leader {
+        if self.system_status().is_leader {
             let struck = self.sys(|s| s.fleet.removed_nodes.clone());
             let committed = |id: &NodeId| self.system.committed_member_addr(*id).is_some();
             left.extend(struck.into_iter().filter(committed));
@@ -4641,7 +4662,7 @@ impl Node {
 
     /// On the system leader: the nodes struck from the fleet that are in the system group still.
     fn half_removed(&self) -> Vec<NodeId> {
-        let status = self.system.status();
+        let status = self.system_status();
         if !status.is_leader {
             return Vec::new();
         }
@@ -4706,6 +4727,23 @@ impl Node {
     fn was_told_removed(&self) -> bool {
         let at = self.removed_at.load(std::sync::atomic::Ordering::Relaxed);
         at != 0 && at == self.system.applied() + 1
+    }
+
+    /// The status of `g`, the system group or one placed like it, as this node reports it and acts
+    /// on it: a node that was told it is removed leads the system group no more, whatever its own
+    /// Raft core says, which hears no newer term.
+    pub(crate) fn family_status(&self, g: &Group<SystemMachine>) -> calimero_log::Status {
+        let mut status = g.status();
+        if status.is_leader && g.id() == SYSTEM_GROUP && self.was_told_removed() {
+            status.is_leader = false;
+            status.leader = None;
+        }
+        status
+    }
+
+    /// [`Node::family_status`] of the system group.
+    pub(crate) fn system_status(&self) -> calimero_log::Status {
+        self.family_status(&self.system)
     }
 
     /// Ask two other nodes, the leader this node knows first and the rest in turn, whether it is in
@@ -4878,24 +4916,57 @@ impl Node {
         Ok(voters)
     }
 
-    /// Refused unless most of `voters` answer. Looked at again after each of two heartbeats: a
-    /// quiet group's voters answer only the round just made, each in its own time.
+    /// The members of `g` that answer this leader, itself among them. While `enough` do not, they
+    /// are asked, as a quiet group's leader does not by itself, and given two heartbeats.
+    async fn answering(
+        &self,
+        g: &Group<SystemMachine>,
+        enough: impl Fn(&BTreeSet<NodeId>) -> bool,
+    ) -> BTreeSet<NodeId> {
+        for _ in 0..2 {
+            let answering = g.answering();
+            if enough(&answering) {
+                return answering;
+            }
+            // A stopped core has no members that answer.
+            let _asked = g.raft().trigger().heartbeat().await;
+            tokio::time::sleep(Duration::from_millis(self.config.raft.heartbeat_ms)).await;
+        }
+        g.answering()
+    }
+
+    /// The system group's members that do not answer this leader ([`Node::answering`]).
+    pub(crate) async fn silent_members(&self) -> Vec<NodeId> {
+        if !self.sys_caught_up().await {
+            return Vec::new();
+        }
+        let members: BTreeSet<NodeId> = self.system_members().into_iter().collect();
+        let answering = self.answering(&self.system, |a| members.is_subset(a)).await;
+        members.difference(&answering).copied().collect()
+    }
+
+    /// Refused unless most of `voters` answer in the system group ([`Node::most_answer`]).
     pub(crate) async fn can_go_on_with(
         &self,
         voters: &BTreeSet<NodeId>,
     ) -> Result<(), StillMember> {
-        let mut looks_left = 2;
-        loop {
-            let answering = self.system.answering();
-            if crate::membership::live_majority(voters, &answering) {
-                return Ok(());
-            }
-            if looks_left == 0 {
-                let silent: Vec<NodeId> = voters.difference(&answering).copied().collect();
-                return Err(StillMember::VotersSilent(silent));
-            }
-            looks_left -= 1;
-            tokio::time::sleep(Duration::from_millis(self.config.raft.heartbeat_ms)).await;
+        let most = self.most_answer(&self.system, voters).await;
+        most.map_err(StillMember::VotersSilent)
+    }
+
+    /// Whether most of `voters` answer this leader of `g` ([`Node::answering`]); else those that
+    /// do not.
+    async fn most_answer(
+        &self,
+        g: &Group<SystemMachine>,
+        voters: &BTreeSet<NodeId>,
+    ) -> Result<(), Vec<NodeId>> {
+        let most = |a: &BTreeSet<NodeId>| crate::membership::live_majority(voters, a);
+        let answering = self.answering(g, most).await;
+        if most(&answering) {
+            Ok(())
+        } else {
+            Err(voters.difference(&answering).copied().collect())
         }
     }
 
@@ -5091,7 +5162,7 @@ impl Node {
         // configured peers, with genesis. Every later node joins only through
         // the operator's signed `/ops/nodes` (`RegisterNode` carries the
         // operator's signature, checked where it applies).
-        if self.system.status().is_leader {
+        if self.system_status().is_leader {
             let empty = self.holds_no_cluster();
             if empty && self.config.restore_from.is_some() {
                 if let Err(e) = self.refound().await {
@@ -6057,7 +6128,7 @@ impl Node {
         if !st.is_leader || !st.voters.contains(&self.config.node_id) {
             return;
         }
-        let voters = Vec::from_iter(g.counted_voters());
+        let mut voters = g.counted_voters();
         let group = g.id();
         let recorded = self.sys(|s| {
             s.formed_groups
@@ -6067,35 +6138,28 @@ impl Node {
         let Some(recorded) = recorded else {
             return;
         };
-        if voters.is_empty() || recorded.as_ref() == Some(&voters) {
+        if voters.is_empty() {
             return;
         }
         // A move of the group's voters names the new ones on root before they join
         // (`Node::tend_placed_voters`), so they hold the group; root keeps naming them while
         // one is still a learner catching up, that is while the move is under way: a voter
-        // still has to go (unregistered or draining) or the group is short of voters. Once
-        // the voters are settled, a learner root still names is left from a move that chose
-        // another node (it re-picks by load, which its own naming raised, and names nothing
-        // when the node it picks is a learner already): kept, root would name it, and the node
-        // being drained, for good, and that node's removal would wait forever
+        // still has to go (unregistered or draining) or the group is short of voters. One of
+        // them that has to go itself is named no more, or its removal would wait for the move.
+        // Once the voters are settled, a learner root still names is left from a move that passed
+        // it over because it did not answer: kept, root would name it for good
         // ([placement design](https://github.com/calimero-network/core/blob/master/docs/design/system-group-placement.md)).
-        let settled = voters.len() >= crate::placement::FAMILY_VOTERS
-            && self.sys(|s| {
-                voters
-                    .iter()
-                    .all(|v| s.replica_node(v).is_some() && !s.fleet.draining_nodes.contains(v))
-            });
-        let moving = !settled
-            && recorded.as_ref().is_some_and(|r| {
-                self.sys(|s| {
-                    r.iter().any(|v| {
-                        st.learners.contains(v)
-                            && s.replica_node(v).is_some()
-                            && !s.fleet.draining_nodes.contains(v)
-                    })
-                })
-            });
-        if moving {
+        let stays = |v: &NodeId| {
+            self.sys(|s| s.replica_node(v).is_some() && !s.fleet.draining_nodes.contains(v))
+        };
+        let settled = voters.len() >= crate::placement::FAMILY_VOTERS && voters.iter().all(stays);
+        let mut named = recorded.clone().unwrap_or_default();
+        named.retain(stays);
+        if !settled && named.iter().any(|v| st.learners.contains(v)) {
+            voters.extend(named);
+        }
+        let voters = Vec::from_iter(voters);
+        if recorded.as_ref() == Some(&voters) {
             return;
         }
         let cmd = SystemCmd::NoteGroupVoters { group, voters };
@@ -6111,8 +6175,8 @@ impl Node {
     /// `placement::family_voters` (zones the kept voters do not cover first, then the least
     /// loaded). A voter that is down but registered stays, as an app's replica does: three
     /// voters keep their quorum through one failure, and only a removal moves one. The new
-    /// voters join as learners first (every system member is one already) and are caught up by
-    /// the voter change.
+    /// voters join as learners first and vote once they caught up; one that root names for the
+    /// move is not exchanged for another while it answers.
     async fn tend_placed_voters(&self, g: &Group<SystemMachine>) {
         let st = g.status();
         // A leader that voted itself out leads only until the group elects another: it changes
@@ -6122,6 +6186,10 @@ impl Node {
         }
         #[cfg(feature = "testing")]
         if crate::testing::placed_voters_held(&self.config.cluster) {
+            return;
+        }
+        // Until root has it as formed, any founding voter may found it again on those voters.
+        if !self.sys(|s| s.formed_groups.contains(&g.id())) {
             return;
         }
         let mut keep: Vec<NodeId> = self.sys(|s| {
@@ -6144,9 +6212,32 @@ impl Node {
         if keep.len() == st.voters.len() && need == 0 {
             return;
         }
-        let members = self.placeable_members();
-        let added =
-            self.sys(|s| crate::placement::family_voters(s, &members, &keep, &load, need, g.id()));
+        let mut members = self.placeable_members();
+        let recorded = self.sys(|s| s.group_voters.get(&g.id()).cloned());
+        let learns = |id: &NodeId| st.learners.contains(id);
+        // The nodes that this move, on an earlier pass, chose.
+        let mut moving = recorded.clone().unwrap_or_default();
+        moving.retain(|id| learns(id) && members.contains(id));
+        let choose = |members: &[NodeId], keep: &[NodeId]| {
+            let count = crate::placement::FAMILY_VOTERS.saturating_sub(keep.len());
+            self.sys(|s| crate::placement::family_voters(s, members, keep, &load, count, g.id()))
+        };
+        let mut added = choose(&members, &keep);
+        // A learner that does not answer is passed over while enough other members can vote.
+        let answering = self
+            .answering(g, |a| {
+                let asked = added.iter().filter(|id| learns(id)).chain(&moving);
+                asked.copied().all(|id| a.contains(&id))
+            })
+            .await;
+        members.retain(|id| !learns(id) || answering.contains(id));
+        // One chosen earlier goes first: this move raised its load, and it is catching up.
+        let going = Vec::from_iter(moving.iter().copied().filter(|id| answering.contains(id)));
+        let mut heard = choose(&going, &keep);
+        heard.extend(choose(&members, &[&keep[..], &heard].concat()));
+        if heard.len() == added.len() {
+            added = heard;
+        }
         let want: std::collections::BTreeSet<NodeId> = keep.iter().chain(&added).copied().collect();
         let have: std::collections::BTreeSet<NodeId> = st.voters.iter().copied().collect();
         // Never to no voters, and only for a change: a group whose voters all drain with no
@@ -6160,12 +6251,14 @@ impl Node {
             .filter_map(|id| self.sys(|s| s.fleet.nodes.get(id).map(|n| (*id, n.addr.clone()))))
             .collect();
         // The new voters hold the group only once root names them (`Node::meant_to_hold`):
-        // name the old and new voters together first.
+        // name the old and new voters together first. One passed over stays named, and so a learner
+        // known not to answer, until the move ends (`Node::record_group_voters`).
         if !joining.is_empty() {
-            let named: Vec<NodeId> = have.union(&want).copied().collect();
+            let mut named = &have | &want;
+            named.extend(moving);
+            let named = Vec::from_iter(named);
             let group = g.id();
-            let recorded = self.sys(|s| s.group_voters.get(&group).cloned());
-            if recorded.as_ref() != Some(&named) && self.sys(|s| s.formed_groups.contains(&group)) {
+            if recorded.as_ref() != Some(&named) {
                 let cmd = SystemCmd::NoteGroupVoters {
                     group,
                     voters: named,
@@ -6177,8 +6270,8 @@ impl Node {
             }
         }
         // Bounded: a new voter that is down, or slow to catch up, holds this pass no
-        // longer than the deadline, and is made a voter on a later pass once it has caught up,
-        // never before (a learner added on an earlier pass is checked as well).
+        // longer than `PLACED_CATCH_UP`, and is made a voter on a later pass once it has caught
+        // up, never before (a learner added on an earlier pass is checked as well).
         let deadline = system_write_deadline();
         let joined = futures_util::future::join_all(
             joining
@@ -6190,12 +6283,28 @@ impl Node {
             debug!(error = %e, "placed group voters not yet added as learners");
             return;
         }
+        let caught_up_by = tokio::time::Instant::now() + PLACED_CATCH_UP;
         let caught_up = futures_util::future::join_all(
-            added.iter().map(|id| g.wait_caught_up(*id, None, deadline)),
+            added
+                .iter()
+                .map(|id| g.wait_caught_up(*id, None, caught_up_by)),
         )
         .await;
         if let Some(Err(e)) = caught_up.into_iter().find(Result::is_err) {
             debug!(error = %e, "placed group voters not caught up yet");
+            return;
+        }
+        // Only a leader that a majority follows changes the voters.
+        if let Err(e) = g.read_strong(|_, _| ()).await {
+            debug!(error = %e, "placed group did not confirm its leader");
+            return;
+        }
+        if let Err(silent) = self.most_answer(g, &want).await {
+            debug!(
+                group = g.id(),
+                ?silent,
+                "most of the placed group's new voters do not answer"
+            );
             return;
         }
         if let Err(e) = g.change_voters(want, deadline).await {
@@ -8302,11 +8411,13 @@ impl Node {
             .unwrap_or_default();
         listed.retain(|item| everything || self.backs_up(item));
         for g in groups {
-            if (!everything && !g.status().is_leader) || !self.serves_app(&g) {
+            if !self.serves_app(&g) {
                 continue;
             }
-            let app_id = g.read_local(|m, _| m.app_id.clone());
-            listed.push(Listed::App(app_id, g));
+            let item = Listed::App(g.read_local(|m, _| m.app_id.clone()), g);
+            if everything || self.backs_up(&item) {
+                listed.push(item);
+            }
         }
         listed
     }
@@ -8315,9 +8426,13 @@ impl Node {
     /// tenant group's own leader, the system group's for that group and the session groups. The
     /// system group's leader also stands in for a tenant group it is meant to hold, unless
     /// another leader answers ([`Self::led_elsewhere`]); below
-    /// [`Self::tenant_leaders_back_up`] it alone backs up tenant groups, every one it holds.
+    /// [`Self::tenant_leaders_back_up`] it alone backs up tenant groups, every one it holds. A node
+    /// that was told it is removed backs up none.
     fn backs_up(&self, item: &Listed) -> bool {
-        let leads_system = self.system.status().is_leader;
+        if self.was_told_removed() {
+            return false;
+        }
+        let leads_system = self.system_status().is_leader;
         match item {
             Listed::Root | Listed::Session(..) => leads_system,
             Listed::Tenant(..) if !self.tenant_leaders_back_up() => leads_system,

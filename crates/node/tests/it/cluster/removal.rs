@@ -5,10 +5,12 @@
 use std::sync::Arc;
 
 use super::*;
+use crate::backup_dropped_groups::{nodes, tenant_leaders_back_up};
 use calimero_control_plane::system::cluster_version::Feature;
 use calimero_control_plane::system::SystemCmd;
 use calimero_node::error::ApiError;
 use calimero_node::node::{Node, SYSTEM_GROUP};
+use calimero_node::system::SystemMachine;
 use calimero_node::testing::{self, RemovalStep};
 use reqwest::StatusCode;
 use serde_json::to_value;
@@ -43,6 +45,7 @@ async fn three_voters_and_a_learner_at(version: Option<&str>) -> (Cluster, u64) 
         testing::advertise_cluster_version(&cfg.public_url, version);
         let me = cfg.node_id;
         cfg.peers.retain(|id, _| *id == 1 || *id == me);
+        cfg.backup_dir = Some(cfg.data_dir.join("backups"));
     };
     // Dense, never sparse (`CALIMERO_TEST_SPARSE`): it names the three system voters by id.
     let mut c = Cluster::start_dense_with(1, configure).await;
@@ -97,7 +100,7 @@ async fn leads_with(c: &Cluster, voters: usize, learners: usize) -> u64 {
 }
 
 /// Ask the system leader to remove `id`, again while tenant and session groups move off it.
-async fn remove(c: &Cluster, leader: u64, id: u64) -> Result<(), String> {
+pub(super) async fn remove(c: &Cluster, leader: u64, id: u64) -> Result<(), String> {
     let ops = ops_at(c, leader as usize - 1).await;
     let asked = std::time::Instant::now();
     loop {
@@ -129,7 +132,7 @@ async fn ask(c: &Cluster, leader: u64, id: u64, signed: &Value) -> Result<(), St
 }
 
 /// The nodes left agree that `gone` is out, elect, commit a write, and refuse its messages.
-async fn goes_on_without(c: &Cluster, gone: u64) {
+pub(super) async fn goes_on_without(c: &Cluster, gone: u64) {
     let left = others(c, gone);
     harness::poll::until(
         harness::poll::EVENTUALLY,
@@ -172,7 +175,7 @@ async fn sends(
 async fn a_leader_is_removed_though_the_answers_to_it_are_lost_once() {
     let (c, gone) = three_voters_and_a_learner().await;
     for n in others(&c, gone) {
-        calimero_node::testing::lose_removal_answers(&n.config.public_url, 1);
+        calimero_node::testing::lose_removal_answers(&n.config.public_url, gone, 1);
     }
     remove(&c, gone, gone).await.unwrap();
     goes_on_without(&c, gone).await;
@@ -194,15 +197,21 @@ async fn a_leader_is_removed_though_the_answers_to_it_are_lost_once() {
 /// it.
 async fn a_leader_on_its_way_out(version: Option<&str>) -> (Cluster, u64, Vec<Arc<Node>>) {
     let (c, gone) = three_voters_and_a_learner_at(version).await;
-    for n in others(&c, gone) {
-        testing::lose_removal_answers(&n.config.public_url, u32::MAX);
+    let wrote = leaves_its_removal_open(&c, gone).await;
+    (c, gone, wrote)
+}
+
+/// Have leader `gone` write its removal and not commit it; the nodes that wrote it.
+async fn leaves_its_removal_open(c: &Cluster, gone: u64) -> Vec<Arc<Node>> {
+    for n in others(c, gone) {
+        testing::lose_removal_answers(&n.config.public_url, gone, u32::MAX);
     }
-    let late = remove(&c, gone, gone).await.unwrap_err();
+    let late = remove(c, gone, gone).await.unwrap_err();
     assert!(late.contains("did not commit"), "{late}");
-    let mut wrote = others(&c, gone);
+    let mut wrote = others(c, gone);
     wrote.retain(|n| !is_member(n, gone));
     assert!(!wrote.is_empty());
-    (c, gone, wrote)
+    wrote
 }
 
 /// The others elect once a leader on its way out stops; until then it sends them its log and
@@ -279,6 +288,150 @@ async fn a_removed_leader_refuses_requests_at_once() {
     refuses_a_write_at_once(&c, gone).await;
     hold(false);
     testing::silence_raft(&at(&c, gone).config.public_url, SYSTEM_GROUP, false);
+}
+
+/// A removed node counts itself as no leader of the system group, though its own Raft core heard of
+/// no other: not in its metrics, its list of groups, its status or its health. It backs up nothing,
+/// though it still leads an organization's group and an app's by their Raft cores.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_removed_leader_counts_itself_as_no_leader() {
+    let (c, gone) = three_voters_and_a_learner().await;
+    let old = at(&c, gone);
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    tenant_leaders_back_up(&nodes(&c)).await;
+    let org = org_led_by(&c, &alice, gone).await;
+    let app = app_led_by(&c, &alice, &org, gone).await;
+    let backed_up = old.backup().await.unwrap().backed_up;
+    let tenant = calimero_node::backup::tenant_subject(&org);
+    assert!(
+        backed_up.contains(&tenant) && backed_up.contains(&app),
+        "{backed_up:?}"
+    );
+
+    let groups = [
+        SYSTEM_GROUP,
+        old.tenant_status(&org).unwrap().group,
+        old.hosted(&app).unwrap().id(),
+    ];
+    let cut_off = |cut| {
+        for group in groups {
+            testing::silence_raft(&old.config.public_url, group, cut);
+        }
+        for n in others(&c, gone) {
+            testing::hold_raft_from(&n.config.public_url, gone, cut);
+        }
+    };
+    cut_off(true);
+    let next = harness::poll::found(harness::poll::EVENTUALLY, "the others elect", || {
+        let mut left = others(&c, gone).into_iter();
+        left.find(|n| n.system.status().is_leader)
+    })
+    .await;
+    // An app keeps a node from being removed until it has moved off it.
+    let app_leads = harness::poll::found(harness::poll::EVENTUALLY, "the others lead it", || {
+        let leads = |n: &Arc<Node>| n.hosted(&app).is_some_and(|g| g.status().is_leader);
+        others(&c, gone).into_iter().find(leads)
+    })
+    .await;
+    // A node that still takes the old leader for the leader asks it, which cannot confirm it leads.
+    harness::poll::eventually(
+        harness::poll::EVENTUALLY,
+        "all know the new leaders",
+        || {
+            let known = |s: calimero_log::Status| s.leader.is_some_and(|l| l != gone);
+            let on = |n: &Arc<Node>| {
+                let app = n.hosted(&app).map(|g| g.status());
+                [Some(n.system.status()), n.tenant_status(&org), app]
+            };
+            let states: Vec<_> = others(&c, gone).iter().flat_map(on).flatten().collect();
+            let all = states.iter().cloned().all(known);
+            std::future::ready(if all { Ok(()) } else { Err(states) })
+        },
+    )
+    .await;
+    let left: Vec<u64> = (others(&c, gone).iter().map(|n| n.config.node_id)).collect();
+    let _moved = ops_at(&c, app_leads.config.node_id as usize - 1)
+        .await
+        .ops()
+        .set_replicas(&app, left, Some(&harness::operator_sign))
+        .await
+        .unwrap();
+    remove(&c, next.config.node_id, gone).await.unwrap();
+    goes_on_without(&c, gone).await;
+    let ops = ops_at(&c, gone as usize - 1).await;
+    let health = async || -> Value {
+        let answer = reqwest::get(format!("{}health", old.config.public_url)).await;
+        answer.unwrap().json().await.unwrap()
+    };
+    let asked = std::time::Instant::now();
+    while !health().await["systemLeader"].is_null() {
+        assert!(
+            asked.elapsed() < harness::poll::EVENTUALLY,
+            "it names a leader"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    assert!(old.system.status().is_leader, "its Raft core leads no more");
+    assert!(old.tenant_status(&org).unwrap().is_leader);
+    assert!(old.hosted(&app).unwrap().status().is_leader);
+    let metrics = ops.ops().metrics().await.unwrap();
+    assert!(
+        metrics.contains("\ncalimero_system_leader 0\n"),
+        "{metrics}"
+    );
+    let raft = "calimero_group_leader{group=\"system\"} ";
+    let leads = metrics.lines().find_map(|l| l.strip_prefix(raft));
+    assert_eq!(leads, Some("0"));
+    assert_eq!(waiting_removals(&c, gone).await, [0_u64; 0]);
+    let groups = ops.ops().groups(None, None).await.unwrap();
+    let root = groups.items.iter().find(|g| g.family == "root").unwrap();
+    assert_ne!(root.role, "leader");
+    let status = ops.ops().status(None, None).await.unwrap();
+    assert!(!status.system.is_leader, "{:?}", status.system);
+    let report = old.backup().await.unwrap();
+    assert_eq!(report.backed_up, [""; 0]);
+    assert_eq!(report.skipped, [""; 0], "it took a group for its own");
+
+    let next = others(&c, gone);
+    let next = next.iter().find(|n| n.system.status().is_leader).unwrap();
+    let backed_up = next.backup().await.unwrap().backed_up;
+    assert!(backed_up.contains(&"system".to_owned()), "{backed_up:?}");
+    cut_off(false);
+}
+
+/// A new organization whose group node `id` leads.
+async fn org_led_by(c: &Cluster, alice: &Client, id: u64) -> String {
+    let nodes = others(c, 0);
+    for i in 0..20 {
+        let name = format!("Org {i}");
+        let org = alice.orgs().create(&name, None, None).await.unwrap().org_id;
+        let leads = |n: &Arc<Node>| n.tenant_status(&org).is_some_and(|s| s.is_leader);
+        let leader = harness::poll::found(harness::poll::EVENTUALLY, "it has a leader", || {
+            nodes.iter().find(|n| leads(n))
+        })
+        .await;
+        if leader.config.node_id == id {
+            return org;
+        }
+    }
+    panic!("no organization led by node {id}");
+}
+
+/// A new app in `org` whose group node `id` leads.
+async fn app_led_by(c: &Cluster, alice: &Client, org: &str, id: u64) -> String {
+    for i in 0..8 {
+        let options = json!({ "org": org });
+        let (app, _) = deploy(alice, &format!("kv {i}"), harness::kv_wasm(), options).await;
+        let leader = harness::poll::found(harness::poll::EVENTUALLY, "it has a leader", || {
+            c.app_leader(&app)
+        })
+        .await;
+        if leader as u64 + 1 == id {
+            return app;
+        }
+    }
+    panic!("no app led by node {id}");
 }
 
 /// A node to remove: its part in the system group, whether the `--peers` of the others name it, and
@@ -690,10 +843,17 @@ async fn stands_for_election<'a>(c: &Cluster, gone: u64, wrote: &'a [Arc<Node>])
 }
 
 /// A leader on its way out leads no more once a node answers it with a newer term, and the others
-/// elect.
+/// elect; a voter that had not taken the removal gets it from the next leader.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_leader_on_its_way_out_steps_down_for_a_newer_term() {
-    let (c, gone, wrote) = a_leader_on_its_way_out(None).await;
+    let (c, gone) = three_voters_and_a_learner().await;
+    let voters = at(&c, gone).system.status().voters;
+    let mut behind = others(&c, gone);
+    behind.retain(|n| voters.contains(&n.config.node_id));
+    let behind = behind.pop().unwrap();
+    testing::hold_raft(&behind.config.public_url, SYSTEM_GROUP, true);
+    let wrote = leaves_its_removal_open(&c, gone).await;
+    assert!(is_member(&behind, gone));
     let n = stands_for_election(&c, gone, &wrote).await;
     // Its vote would elect another node, and the old leader is told nothing once its removal commits.
     hears_only(&c, n, gone, true);
@@ -721,14 +881,14 @@ async fn a_leader_is_removed_though_one_of_two_voters_left_is_cut_off_once() {
     let old = at(&c, gone);
     let rest = others(&c, gone);
     let cut = &rest[0];
-    testing::lose_removal_answers(&cut.config.public_url, u32::MAX);
+    testing::lose_removal_answers(&cut.config.public_url, gone, u32::MAX);
     let cut_off = async {
         harness::poll::until(harness::poll::EVENTUALLY, "it wrote the removal", || {
             !is_member(cut, gone)
         })
         .await;
         testing::silence_raft(&cut.config.public_url, SYSTEM_GROUP, true);
-        testing::lose_removal_answers(&cut.config.public_url, 0);
+        testing::lose_removal_answers(&cut.config.public_url, gone, 0);
         let term = old.system.metrics().current_term;
         harness::poll::until(harness::poll::EVENTUALLY, "it stands for election", || {
             cut.system.metrics().current_term > term
@@ -884,7 +1044,7 @@ async fn a_node_removed_while_the_leader_admits_it_stays_out() {
 }
 
 /// The operator's signature for a removal of `id`.
-fn proof(c: &Cluster, id: u64) -> serde_json::Value {
+pub(super) fn proof(c: &Cluster, id: u64) -> serde_json::Value {
     let args = json!({ "id": id });
     let statement =
         calimero_control_plane::proof::Statement::new("cluster", "__remove_node", &args);
@@ -897,11 +1057,15 @@ fn proof(c: &Cluster, id: u64) -> serde_json::Value {
     .unwrap()
 }
 
-async fn drain(c: &Cluster, leader: u64, id: u64) {
-    let node = at(c, leader);
+async fn start_draining(c: &Cluster, leader: u64, id: u64) {
     let proof = proof(c, id);
-    let drained = node.sys_write(&SystemCmd::DrainNode { id, proof }).await;
-    let _ = drained.unwrap();
+    let drain = SystemCmd::DrainNode { id, proof };
+    let _drained = at(c, leader).sys_write(&drain).await.unwrap();
+}
+
+async fn drain(c: &Cluster, leader: u64, id: u64) {
+    start_draining(c, leader, id).await;
+    let node = at(c, leader);
     harness::poll::until(harness::poll::EVENTUALLY, "no group votes on it", || {
         node.family_groups_voting_on(id).is_empty()
     })
@@ -1378,6 +1542,436 @@ async fn a_learner_that_caught_up_votes_while_a_removal_waits_for_another() {
     })
     .await;
     assert!(is_member(&lead, gone));
+}
+
+/// The session groups as their leaders see them.
+fn session_groups(c: &Cluster) -> Vec<calimero_log::Status> {
+    let nodes = others(c, 0);
+    let copies = (0..4).flat_map(|k| nodes.iter().map(move |n| n.session_status(k)));
+    copies.flatten().filter(|st| st.is_leader).collect()
+}
+
+/// `node` hears nothing of the session groups while `hold`.
+fn silence_sessions(node: &Node, hold: bool) {
+    for group in Node::session_group_ids() {
+        testing::silence_raft(&node.config.public_url, group, hold);
+    }
+}
+
+/// A drain moves no vote to a node that has not answered the group, and goes on once it does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_drain_moves_votes_only_to_a_node_that_answers() {
+    // Dense, never sparse (`CALIMERO_TEST_SPARSE`): it names the voters by id.
+    let mut c = Cluster::start_dense(3).await;
+    let leader = leads_with(&c, 3, 0).await;
+    let gone = leader % 3 + 1;
+    let joined = c
+        .join_with(|cfg| {
+            for group in Node::session_group_ids() {
+                testing::silence_raft(&cfg.public_url, group, true);
+            }
+        })
+        .await as u64
+        + 1;
+    let learns = || {
+        session_groups(&c)
+            .iter()
+            .filter(|st| st.learners.contains(&joined))
+            .count()
+    };
+    harness::poll::until(harness::poll::EVENTUALLY, "it is a learner", || {
+        learns() == 4
+    })
+    .await;
+    start_draining(&c, leader, gone).await;
+    // Longer than a pass of the leader takes when nothing holds it.
+    let held = std::time::Instant::now();
+    while held.elapsed() < Duration::from_secs(4) {
+        for st in session_groups(&c) {
+            assert!(!st.voters.contains(&joined), "{st:?}");
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    silence_sessions(&at(&c, joined), false);
+    harness::poll::until(harness::poll::EVENTUALLY, "the votes moved", || {
+        let groups = session_groups(&c);
+        groups.len() == 4
+            && groups
+                .iter()
+                .all(|st| st.voters.contains(&joined) && !st.voters.contains(&gone))
+    })
+    .await;
+}
+
+/// The session groups' copies on the nodes that lead them.
+fn session_leaders(c: &Cluster) -> Vec<Arc<calimero_log::Group<SystemMachine>>> {
+    let nodes = others(c, 0);
+    let copies = (0..4).flat_map(|k| nodes.iter().map(move |n| n.session_replica(k)));
+    copies.flatten().filter(|g| g.status().is_leader).collect()
+}
+
+/// Three voters and two learners, of which the one with the lower id does not answer the session
+/// groups, though it did if `heard_before`. Answers the system leader, that learner and the other.
+async fn a_silent_learner_and_one_that_answers(heard_before: bool) -> (Cluster, u64, u64, u64) {
+    // Dense, never sparse (`CALIMERO_TEST_SPARSE`): it names the voters by id.
+    let mut c = Cluster::start_dense(3).await;
+    let _ = leads_with(&c, 3, 0).await;
+    let silent = c
+        .join_with(|cfg| {
+            for group in Node::session_group_ids() {
+                testing::silence_raft(&cfg.public_url, group, !heard_before);
+            }
+        })
+        .await as u64
+        + 1;
+    let answers = c.join().await as u64 + 1;
+    let leader = leads_with(&c, 3, 2).await;
+    let learners_in = |heard: &[u64]| {
+        let groups = session_leaders(&c);
+        groups.len() == 4
+            && groups.iter().all(|g| {
+                let answering = g.answering();
+                g.status().learners.len() == 2 && heard.iter().all(|id| answering.contains(id))
+            })
+    };
+    let heard = [answers, silent];
+    let heard = &heard[..if heard_before { 2 } else { 1 }];
+    harness::poll::until(harness::poll::EVENTUALLY, "the learners are in", || {
+        learners_in(heard)
+    })
+    .await;
+    silence_sessions(&at(&c, silent), true);
+    harness::poll::until(harness::poll::EVENTUALLY, "it is silent", || {
+        let mut groups = session_leaders(&c).into_iter();
+        groups.all(|g| !g.answering().contains(&silent))
+    })
+    .await;
+    (c, leader, silent, answers)
+}
+
+/// A drain moves the votes to a learner that answers, past one with a lower id that does not.
+async fn a_drain_passes_over_a_silent_learner(heard_before: bool) {
+    let (c, leader, silent, answers) = a_silent_learner_and_one_that_answers(heard_before).await;
+    let gone = leader % 3 + 1;
+    start_draining(&c, leader, gone).await;
+    harness::poll::until(harness::poll::EVENTUALLY, "the votes moved", || {
+        let groups = session_groups(&c);
+        for st in &groups {
+            assert!(!st.voters.contains(&silent), "{st:?}");
+        }
+        groups.len() == 4
+            && groups
+                .iter()
+                .all(|st| st.voters.contains(&answers) && !st.voters.contains(&gone))
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_drain_passes_over_a_learner_that_never_answered() {
+    a_drain_passes_over_a_silent_learner(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_drain_passes_over_a_learner_that_answers_no_more() {
+    a_drain_passes_over_a_silent_learner(true).await;
+}
+
+/// The status of organization `org`'s group where a node leads it.
+fn org_group(c: &Cluster, org: &str) -> Option<calimero_log::Status> {
+    let copies = others(c, 0)
+        .into_iter()
+        .filter_map(|n| n.tenant_status(org));
+    copies.into_iter().find(|st| st.is_leader)
+}
+
+/// An organization on three of five nodes, one of them draining. The other two are equally loaded,
+/// answer its group and catch up with nothing. Answers its group's id, the learner chosen to take
+/// the vote and the last node.
+async fn a_vote_that_waits_for_a_learner() -> (Cluster, String, u64, u64, u64) {
+    // Dense, never sparse (`CALIMERO_TEST_SPARSE`): it needs two nodes with no copy, by id.
+    let c = Cluster::start_dense(5).await;
+    let leader = leads_with(&c, 5, 0).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let org = alice.orgs().create("Acme", None, None).await;
+    let org = org.unwrap().org_id;
+    let mut placed = None;
+    harness::poll::until(harness::poll::EVENTUALLY, "it has three voters", || {
+        placed = org_group(&c, &org).filter(|st| st.voters.len() == 3 && st.learners.is_empty());
+        placed.is_some()
+    })
+    .await;
+    let placed = placed.unwrap();
+    let spare: Vec<u64> = (1..=5).filter(|id| !placed.voters.contains(id)).collect();
+    for id in &spare {
+        testing::hold_raft(&c.urls[*id as usize - 1], placed.group, true);
+    }
+    let mut gone = placed.voters.iter().filter(|v| Some(**v) != placed.leader);
+    let gone = *gone.next().unwrap();
+    start_draining(&c, leader, gone).await;
+    // Both vote in as many other groups, or the lower id, which wins a tie, in one more: this
+    // move's own count makes the other one the better choice each time.
+    let others_on = |id: u64| {
+        let voting = at(&c, leader).family_groups_voting_on(id);
+        voting.iter().filter(|g| **g != placed.group).count()
+    };
+    for i in 0.. {
+        harness::poll::until(
+            harness::poll::EVENTUALLY,
+            "the other groups are placed",
+            || others_on(gone) == 0,
+        )
+        .await;
+        let ahead = others_on(spare[0]).checked_sub(others_on(spare[1]));
+        if ahead.is_some_and(|more| more <= 1) {
+            break;
+        }
+        assert!(i < 12, "the load never evens out");
+        let more = alice.orgs().create(&format!("More {i}"), None, None).await;
+        let _more = more.unwrap();
+    }
+    let chosen = learner_among(&c, &org, &spare).await;
+    let other = spare.into_iter().find(|id| *id != chosen).unwrap();
+    (c, org, placed.group, chosen, other)
+}
+
+/// Waits until one of `ids` is a learner of `org`'s group, and answers it.
+async fn learner_among(c: &Cluster, org: &str, ids: &[u64]) -> u64 {
+    let mut found = None;
+    harness::poll::until(harness::poll::EVENTUALLY, "a learner is chosen", || {
+        let learners = org_group(c, org).map(|st| st.learners).unwrap_or_default();
+        found = ids.iter().copied().find(|id| learners.contains(id));
+        found.is_some()
+    })
+    .await;
+    found.unwrap()
+}
+
+/// `chosen` stays a learner of the group for longer than several passes, with root naming it (and
+/// `also`) all the while, and votes once it can catch up.
+async fn stays_until_it_votes(c: &Cluster, org: &str, group: u64, chosen: u64, also: Option<u64>) {
+    let root = &others(c, 0)[0];
+    let named = || {
+        let voters = root.sys(|s| s.group_voters.get(&group).cloned());
+        voters.unwrap_or_default()
+    };
+    let held =
+        |voters: &[u64]| voters.contains(&chosen) && also.is_none_or(|id| voters.contains(&id));
+    harness::poll::until(
+        harness::poll::EVENTUALLY,
+        "root names it",
+        || held(&named()),
+    )
+    .await;
+    let since = std::time::Instant::now();
+    while since.elapsed() < Duration::from_secs(5) {
+        let voters = named();
+        assert!(held(&voters), "{chosen}, {also:?} not in {voters:?}");
+        if let Some(st) = org_group(c, org) {
+            assert!(st.learners.contains(&chosen), "{chosen} left: {st:?}");
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    testing::hold_raft(&c.urls[chosen as usize - 1], group, false);
+    harness::poll::until(harness::poll::EVENTUALLY, "it votes, alone", || {
+        org_group(c, org).is_some_and(|st| st.voters.contains(&chosen) && st.learners.is_empty())
+    })
+    .await;
+}
+
+/// Its own move counts toward a chosen node's load, and an equally good node does not replace it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_learner_that_catches_up_slowly_keeps_its_place() {
+    let (c, org, group, chosen, _) = a_vote_that_waits_for_a_learner().await;
+    stays_until_it_votes(&c, &org, group, chosen, None).await;
+}
+
+/// A learner that stops answering loses its place to the other node, and does not take it back
+/// until it answers again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_learner_that_answers_no_more_is_passed_over_until_it_answers_again() {
+    let (c, org, group, silent, other) = a_vote_that_waits_for_a_learner().await;
+    testing::silence_raft(&c.urls[silent as usize - 1], group, true);
+    let _chosen = learner_among(&c, &org, &[other]).await;
+    stays_until_it_votes(&c, &org, group, other, Some(silent)).await;
+}
+
+/// A node that was passed over can leave while the vote still waits for the other one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_learner_passed_over_is_free_to_go_while_the_other_catches_up() {
+    let (c, org, group, silent, other) = a_vote_that_waits_for_a_learner().await;
+    testing::silence_raft(&c.urls[silent as usize - 1], group, true);
+    let _chosen = learner_among(&c, &org, &[other]).await;
+    let leader = system_leader(&c).await as u64 + 1;
+    let root = at(&c, leader);
+    start_draining(&c, leader, silent).await;
+    harness::poll::until(harness::poll::EVENTUALLY, "no group votes on it", || {
+        root.family_groups_voting_on(silent).is_empty()
+    })
+    .await;
+    let named = root.sys(|s| s.group_voters.get(&group).cloned()).unwrap();
+    let st = org_group(&c, &org).unwrap();
+    assert!(st.learners.contains(&other), "{st:?}");
+    assert!(named.contains(&other), "{named:?}");
+    assert!(
+        st.voters.iter().all(|v| named.contains(v)),
+        "{named:?} {st:?}"
+    );
+}
+
+/// While a drain waits for the one node that can take the votes, the nodes go on with the rest: a
+/// new app is hosted at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_drain_that_waits_holds_up_nothing_else() {
+    // Dense, never sparse (`CALIMERO_TEST_SPARSE`): it names the voters by id.
+    let mut c = Cluster::start_dense(3).await;
+    let _ = leads_with(&c, 3, 0).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let _silent = c
+        .join_with(|cfg| {
+            for group in Node::session_group_ids() {
+                testing::silence_raft(&cfg.public_url, group, true);
+            }
+        })
+        .await;
+    let leader = leads_with(&c, 3, 1).await;
+    start_draining(&c, leader, leader % 3 + 1).await;
+    // The passes that meet the drain have begun.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    for i in 0..3 {
+        let (app, _) = deploy(&alice, &format!("kv{i}"), kv_wasm(), json!({})).await;
+        let replicas: Vec<u64> = at(&c, leader).sys(|s| s.apps.records[&app].replicas.clone());
+        harness::poll::until(Duration::from_secs(5), "every replica hosts it", || {
+            replicas.iter().all(|id| at(&c, *id).hosted(&app).is_some())
+        })
+        .await;
+    }
+}
+
+/// A group with one voter, idle since before the vote moves, takes a node that answers as a voter.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_quiet_group_of_one_voter_takes_a_node_that_is_back() {
+    // Dense, never sparse (`CALIMERO_TEST_SPARSE`): it starts one node alone.
+    let mut c = Cluster::start_dense(1).await;
+    testing::hold_placed_voters(&c.name, true);
+    let joined = c
+        .join_with(|cfg| {
+            for group in Node::session_group_ids() {
+                testing::silence_raft(&cfg.public_url, group, true);
+            }
+        })
+        .await as u64
+        + 1;
+    harness::poll::until(harness::poll::EVENTUALLY, "it is a learner", || {
+        let groups = session_groups(&c);
+        groups.len() == 4 && groups.iter().all(|st| st.learners == [joined])
+    })
+    .await;
+    silence_sessions(&at(&c, joined), false);
+    let lead = at(&c, 1);
+    harness::poll::until(harness::poll::EVENTUALLY, "it has caught up", || {
+        (0..4).all(|k| {
+            let last = lead.session_status(k).and_then(|st| st.last_log);
+            let copy = at(&c, joined).session_status(k);
+            copy.is_some_and(|st| Some(st.applied) >= last)
+        })
+    })
+    .await;
+    harness::poll::until(harness::poll::EVENTUALLY, "the groups are idle", || {
+        (0..4).all(|k| {
+            let copy = lead.session_replica(k).unwrap();
+            lead.engine.is_quiet(copy.id()) && !copy.answering().contains(&joined)
+        })
+    })
+    .await;
+    testing::hold_placed_voters(&c.name, false);
+    harness::poll::until(harness::poll::EVENTUALLY, "it votes", || {
+        session_groups(&c).iter().all(|st| st.voters.len() == 2)
+    })
+    .await;
+}
+
+/// What the leader answers a removal of `id` that it refuses.
+async fn removal_refused(c: &Cluster, leader: u64, id: u64) -> String {
+    let ops = ops_at(c, leader as usize - 1).await;
+    let answer = ops
+        .ops()
+        .remove_node(&id.to_string(), Some(&harness::operator_sign))
+        .await;
+    answer.unwrap_err().to_string()
+}
+
+/// A drain that waits for a node that is down names it, and goes on once that node is removed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_drain_names_the_node_it_waits_for_and_goes_on_without_it() {
+    // Dense, never sparse (`CALIMERO_TEST_SPARSE`): it names the voters by id.
+    let mut c = Cluster::start_dense(3).await;
+    let leader = leads_with(&c, 3, 0).await;
+    let gone = leader % 3 + 1;
+    let joined = c
+        .join_with(|cfg| {
+            for group in Node::session_group_ids() {
+                testing::silence_raft(&cfg.public_url, group, true);
+            }
+        })
+        .await;
+    let down = joined as u64 + 1;
+    let _ = leads_with(&c, 3, 1).await;
+    let all_answer = removal_refused(&c, leader, gone).await;
+    assert!(all_answer.contains("is draining"), "{all_answer}");
+    assert!(!all_answer.contains("do not answer"), "{all_answer}");
+    c.stop(joined).await;
+    stops_answering(&at(&c, leader), down).await;
+    let waits = removal_refused(&c, leader, gone).await;
+    assert!(
+        waits.contains(&format!("do not answer: [{down}]")),
+        "{waits}"
+    );
+
+    remove(&c, leader, down).await.unwrap();
+    remove(&c, leader, gone).await.unwrap();
+}
+
+/// A drain changes no voters while most of the new ones do not answer, and goes on once they do.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_drain_waits_for_a_majority_of_the_new_voters() {
+    let (c, leader) = three_voters_and_a_learner().await;
+    // Session group 0, which two of its new voters do not hear.
+    let group = Node::session_group_ids()[0];
+    let led = || session_groups(&c).into_iter().find(|st| st.group == group);
+    let before = led().unwrap();
+    let me = before.leader.unwrap();
+    let joined = before.learners[0];
+    let mut rest = before.voters.clone();
+    rest.retain(|v| *v != me);
+    // The system leader takes the request, so it is not the one that goes.
+    let gone = *rest.iter().find(|v| **v != leader).unwrap();
+    let silent = *rest.iter().find(|v| **v != gone).unwrap();
+    let hold = |hold| {
+        for id in [silent, joined] {
+            testing::silence_raft(&at(&c, id).config.public_url, group, hold);
+        }
+    };
+    testing::hold_placed_voters(&c.name, true);
+    hold(true);
+    let lead = at(&c, me).session_replica(0).unwrap();
+    harness::poll::until(harness::poll::EVENTUALLY, "the two are silent", || {
+        lead.answering().len() <= 2
+    })
+    .await;
+    start_draining(&c, leader, gone).await;
+    testing::hold_placed_voters(&c.name, false);
+    let held = std::time::Instant::now();
+    while held.elapsed() < Duration::from_secs(4) {
+        assert_eq!(lead.voter_sets().len(), 1, "a voter change is under way");
+        assert_eq!(lead.status().voters, before.voters);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    hold(false);
+    harness::poll::until(harness::poll::EVENTUALLY, "the vote moved", || {
+        led().is_some_and(|st| st.voters.contains(&joined) && !st.voters.contains(&gone))
+    })
+    .await;
 }
 
 /// While a removal waits for the groups that vote on the node, a learner that caught up becomes a
