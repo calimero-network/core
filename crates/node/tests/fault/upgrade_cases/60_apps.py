@@ -616,7 +616,7 @@ def visitor_body(owner, w, v: Visitor, app, data: bytes, node=None):
     it; the file's id ([Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors))."""
     h = {"idempotency-key": f"upgrade-{uuid.uuid4().hex}",
          "x-calimero-args": base64.urlsafe_b64encode(json.dumps({"keep": True}).encode()).rstrip(b"=").decode()}
-    answer = owner.raw_bytes("POST", f"apps/{app}/methods/putVisitorBody", data, key=v.bearer(), node=node,
+    answer = owner.a.raw_bytes("POST", f"apps/{app}/methods/putVisitorBody", data, key=v.bearer(), node=node,
                              headers=h)
     file_id, who = (answer or {}).get("result", " ").split(" ", 1)
     eq(who, v.name(), "the body's sender, as the app sees it")
@@ -665,7 +665,7 @@ class VisitorBodies(DeepCase):
         eq({x["link"]: x.get("maxBodyBytes") for x in listed}, s["limits"], "each link's maxBodyBytes")
         for file_id, info in s["files"].items():
             for n in w.members():
-                eq(bodo.file_info(s["app"], file_id, node=n), info, f"the visitor's file through node {n}")
+                eq(bodo.a.file_info(s["app"], file_id, node=n), info, f"the visitor's file through node {n}")
 
     def exercise(self, w, s):
         for seed, token in enumerate(s["tokens"], start=1):
