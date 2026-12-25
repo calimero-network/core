@@ -99,14 +99,20 @@ def _backup_answer(w, node, every=False):
     again. So is a 500 `raft stopped` from a node of the release rolled from: 1.0.0-rc.42 fails a whole backup
     for a tenant group it stops holding while the backup runs, which on more than three nodes it drops as a
     non-holder (https://github.com/calimero-network/core/issues/5961); a new backup lists the groups it holds
-    again. This tree's nodes skip such a group, so there the 500 fails the case."""
+    again. This tree's nodes skip such a group, so there the 500 fails the case. A node runs one asked backup
+    at a time: a case waits for the turn of another."""
     deadline = time.time() + 20
+    turn = time.time() + 60
     path = "ops/backup?all=true" if every else "ops/backup"
     while True:
         try:
             out = ops(w, "POST", path, {}, node=node)
             break
         except HttpError as e:
+            if e.status == 409 and "BACKUP_IN_PROGRESS" in str(e.body) and time.time() < turn:
+                time.sleep(0.25)
+                deadline = time.time() + 20
+                continue
             racing = "No such file or directory" in str(e.body)
             dropped = rolled_from(w, node) and "raft stopped" in str(e.body)
             if e.status != 500 or not (racing or dropped) or time.time() > deadline:
