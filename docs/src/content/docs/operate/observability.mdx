@@ -101,7 +101,7 @@ A few series keep conventional names (`http_requests_total`,
 | `calimero_wasm_run_duration_seconds` | `kind` | Histogram: wall time of each WASM run this node made, whatever became of its result (buckets 250 µs doubling to 16 s). `kind` is `call` (a call through `/intents`), `xcall` (a delivered cross-app call), `view`, `init`, `timer`, `action` or `migrate`. Runs happen where usage is counted: calls, `init`, timers, xcalls and actions on the app's leader, a view on the replica that answered it. |
 | `calimero_call_phase_duration_seconds` | `phase` | Histogram: a logged call's time on the app's leader (same buckets), each call observed once in each phase. `run`: the WASM run that built its entry. `commit`: from proposing the entry until the log committed it and this node applied it (the Raft round trip to a majority, plus the apply). A call answered without an entry (a replay, a timeout, a refusal) is in neither. |
 | `calimero_sealed_request_duration_seconds` | `endpoint` | Histogram (250 µs to 16 s): sealed envelope requests, from arriving to the sealed answer's head. `handshake`: opening a session. `exchange`: a request carried in a session, including the request itself; less that request's `http_request_duration_seconds`, it is what the envelope cost (opening, sealing, the session's checks). |
-| `calimero_log_wal_sync_seconds` | | Histogram (50 µs to 3.3 s): syncs of the log's write-ahead log that make appended entries durable, one fsync shared by every group's appends waiting at that moment. What a write waits for on this node's disk. |
+| `calimero_log_wal_sync_seconds` | | Histogram (50 µs to 3.3 s): syncs of the log's write-ahead log that make appended entries durable, one fsync shared by every group's appends waiting at that moment. The fsync alone: an append that arrives during one first waits for it to end, which is not counted here. |
 | `calimero_log_synced_write_seconds` | | Histogram (same buckets): writes to the log's store synced as they are made (votes, purges, snapshot rows). |
 | `calimero_raft_append_seconds` | | Histogram (same buckets): appends of entries this node sent as a group's leader, from sending to the follower's answer: the network round and the follower's own sync. Heartbeats are not counted, nor an append that got no answer. |
 | `calimero_wasm_run_phase_seconds` | `phase` | Histogram (5 µs to 82 ms): one WASM run's time by part, on the node that ran it. `prepare`: a view's state view and invocation; `dispatch`: a view's hand-off off the async workers (`block_in_place`) until its run begins (views only; a call runs inside its proposal). Then every run of an app's component, and of its compute component run on this node: `store` (the store, host state, memory limiter, epoch deadline and fuel), `instantiate` (from the component's pre-linked form), `call` (the guest's own work and its host calls) and `finish` (the host core's finish: diff, events, answer). |
@@ -136,7 +136,8 @@ histogram_quantile(0.99, sum by (kind, le) (rate(calimero_wasm_run_duration_seco
 ### Where a write's time goes
 
 `calimero_call_phase_duration_seconds{phase="commit"}` is the whole replication of a call.
-Inside it, `calimero_log_wal_sync_seconds` is this node's own disk sync and
+Inside it, `calimero_log_wal_sync_seconds` is this node's own disk sync (an append that arrives
+during one waits for the rest of that sync first, so up to twice as long) and
 `calimero_raft_append_seconds` a follower's round (its network and its sync); a commit
 waits for the slower of this node's sync and the fastest majority of appends, then the
 apply. On a request's way in, `calimero_sealed_request_duration_seconds{endpoint="exchange"}`

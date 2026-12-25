@@ -129,15 +129,67 @@ pub fn release_build(dir: &Path, group: GroupId) {
     }
 }
 
+/// Make the syncs of the write-ahead log that an append or a restart asks for fail on the node at
+/// `dir`, as a disk answering EIO would, until [`heal_syncs`]: what was written stays readable. A
+/// write synced as it is made, such as a vote, still succeeds.
+pub fn fail_syncs(dir: &Path) {
+    if let Ok(mut f) = crate::store::FAILING_SYNCS.lock() {
+        f.push(dir.to_owned());
+    }
+}
+
+/// Let the write-ahead log of the node at `dir` sync again.
+pub fn heal_syncs(dir: &Path) {
+    if let Ok(mut f) = crate::store::FAILING_SYNCS.lock() {
+        f.retain(|d| d != dir);
+    }
+}
+
+/// Cut the write-ahead log of the closed store at `dir` back to what its syncs covered, as a
+/// machine that loses power does: a write that returned but was not synced is gone. It keeps the
+/// log's older files whole, though a power loss could cut the last writes before a rotation too.
+pub fn lose_unsynced_log(dir: &Path) -> std::io::Result<()> {
+    let Some((newest, _)) = newest_wal(dir) else {
+        return Ok(());
+    };
+    let synced = crate::store::SYNCED_TO
+        .lock()
+        .ok()
+        .and_then(|s| s.iter().find(|(d, _, _)| d == dir).cloned());
+    let bytes = match synced {
+        Some((_, file, bytes)) if file == newest => bytes,
+        _ => 0,
+    };
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(newest)?
+        .set_len(bytes)
+}
+
+/// The newest file of the store's write-ahead log at `dir`, and its length.
+pub(crate) fn newest_wal(dir: &Path) -> Option<(std::path::PathBuf, u64)> {
+    let files = std::fs::read_dir(crate::store::store_path(dir)).ok()?;
+    let newest = files
+        .flatten()
+        .map(|f| f.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "log"))
+        .max()?;
+    let bytes = newest.metadata().ok()?.len();
+    Some((newest, bytes))
+}
+
 /// Make every synced write of `group` on the node at `dir` (a log append, a
 /// vote, a purge) take `delay` longer, as a slow or contended disk's fsync
 /// would, until [`heal_synced_writes`]. The write blocks the thread it runs on
 /// and holds the node's write path meanwhile, as an fsync holds RocksDB's
 /// write group: every other write of that node, of any group, synced or not,
-/// waits for it. [`synced_write_waiting`] names it meanwhile; a long `delay`
-/// holds each write until the heal.
+/// waits for it. Only an append's sync, apart from its write, holds up no other
+/// write. [`synced_write_waiting`] names it meanwhile; a long `delay`
+/// holds each write until the heal. A `delay` set later is for the writes from then on: one that
+/// waits keeps its own.
 pub fn slow_synced_writes(dir: &Path, group: GroupId, delay: std::time::Duration) {
     if let Ok(mut s) = crate::store::SLOW_SYNCS.lock() {
+        s.retain(|(d, g, _)| !(*g == group && d == dir));
         s.push((dir.to_owned(), group, delay));
     }
 }
