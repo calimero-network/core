@@ -1,0 +1,198 @@
+# Compares two commits on GitHub runners: set them in .github/backup-files/sides.env, push.
+# Never merged; benchmark branches are made from this one.
+name: Backup files bench
+
+permissions:
+  contents: read
+  actions: read
+
+on:
+  push:
+    branches: ["test/bench-backup-files"]
+
+jobs:
+  nodes:
+    name: Build both nodes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Setup Rust CI
+        uses: ./.github/actions/setup-rust-ci
+        with:
+          shared-key: bench
+          save-if: false
+          rust-cache: false
+          targets: wasm32-wasip2
+
+      - name: Build merod at the base and at the change
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          set -a; . .github/backup-files/sides.env; set +a
+          if [ -n "${NODES_RUN:-}" ]; then
+            gh run download "$NODES_RUN" --name bin-nodes --dir "$RUNNER_TEMP/bin"
+            cat "$RUNNER_TEMP/bin/commits.txt" || true
+            sha256sum "$RUNNER_TEMP"/bin/*
+            exit
+          fi
+          mkdir "$RUNNER_TEMP/bin"
+          echo "base $BASE, change $PR" > "$RUNNER_TEMP/bin/commits.txt"
+          export CARGO_PROFILE_RELEASE_STRIP=none # so a crash's stack has names
+          git worktree add --detach "$RUNNER_TEMP/tree" "$BASE"
+          cd "$RUNNER_TEMP/tree"
+          cargo build --release -p merod
+          cp target/release/merod "$RUNNER_TEMP/bin/merod-base"
+          git checkout --detach "$PR"
+          cargo build --release -p merod
+          cp target/release/merod "$RUNNER_TEMP/bin/merod-pr"
+          sha256sum "$RUNNER_TEMP"/bin/*
+
+      - name: Upload the binaries
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bin-nodes
+          path: ${{ runner.temp }}/bin/
+          retention-days: 7
+
+  tools:
+    name: Build the load
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Setup Rust CI
+        uses: ./.github/actions/setup-rust-ci
+        with:
+          shared-key: bench
+          save-if: false
+          rust-cache: false
+          targets: wasm32-wasip2
+
+      - name: Build the client side
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "off"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/bin"
+          cargo build --release -p meroctl
+          cp target/release/meroctl "$RUNNER_TEMP/bin/"
+          target/release/meroctl app build apps/fixture-kv --out "$RUNNER_TEMP/bin/kv.wasm"
+          cargo bench -p calimero-node --bench request_latency --no-run --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.json"
+          cp "$(jq -r 'select(.executable and .target.name == "request_latency") | .executable' "$RUNNER_TEMP/build.json")" "$RUNNER_TEMP/bin/request_latency"
+
+      - name: Upload the binaries
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bin-tools
+          path: ${{ runner.temp }}/bin/
+          retention-days: 7
+
+  measure:
+    name: ${{ matrix.shape }}, machine ${{ matrix.machine }}
+    needs: [nodes, tools]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        shape: [apps-1000, apps-1000-files, gb-2-files, files-100000]
+        machine: [1, 2, 3]
+    env:
+      OUT: results/${{ matrix.shape }}/machine-${{ matrix.machine }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Download the binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: bin-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/bin
+
+      - name: Warm up, then five alternating pairs
+        env:
+          SHAPE: ${{ matrix.shape }}
+        run: |
+          set -euo pipefail
+          ulimit -n "$(ulimit -Hn)"
+          mkdir -p "$OUT"
+          { echo "nproc $(nproc)"; lscpu | grep -E 'Model name|Thread|MHz|L3'; free -h; df -h "$RUNNER_TEMP"; } | tee "$OUT/machine.txt"
+          chmod +x "$RUNNER_TEMP"/bin/*
+          command -v gdb || (sudo apt-get update -q && sudo apt-get install -yq gdb)
+          mkdir -p /tmp/cores
+          sudo sysctl -w kernel.core_pattern=/tmp/cores/core.%E.%p.%s kernel.core_uses_pid=0
+          ulimit -c unlimited
+          python3 .github/backup-files/drive.py --bin "$RUNNER_TEMP/bin" --out "$OUT" --shape "$SHAPE"
+
+      - name: Keep what a crash left
+        if: always()
+        run: bash .github/backup-files/crashes.sh /tmp/cores "$RUNNER_TEMP/bin" "$RUNNER_TEMP/crashes" "$OUT/exits.txt"
+
+      - name: The table
+        run: python3 .github/backup-files/compare.py machine "$OUT" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Node logs of a failed run
+        if: failure()
+        run: tail -n 60 "$RUNNER_TEMP"/backups-*/node*.log
+
+      - name: Upload the reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: backup-files-${{ matrix.shape }}-machine-${{ matrix.machine }}
+          path: results/
+          retention-days: 30
+
+      - name: Upload what a crash left
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crash-${{ matrix.shape }}-machine-${{ matrix.machine }}
+          path: ${{ runner.temp }}/crashes/
+          if-no-files-found: ignore
+          retention-days: 30
+
+  verdict:
+    name: Verdict
+    needs: measure
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the reports
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: backup-files-*-machine-*
+          merge-multiple: true
+          path: results
+
+      - name: Judge them
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          for shape in results/*/; do
+            done=("$shape"machine-*/machine.json)
+            { echo "### $(basename "$shape")"; python3 .github/backup-files/compare.py verdict "${done[@]%/machine.json}"; echo; } | tee -a "$GITHUB_STEP_SUMMARY"
+          done

@@ -279,6 +279,45 @@ impl Kv {
         Ok(())
     }
 
+    /// Sets every row of `rows`, without events.
+    pub fn set_many(
+        &mut self,
+        rows: std::collections::BTreeMap<String, String>,
+    ) -> app::Result<()> {
+        for (key, value) in &rows {
+            let _event = self.upsert(key, value)?;
+        }
+        Ok(())
+    }
+
+    /// Keeps `count` files of `len` bytes each, the bytes of each `seed` its own.
+    pub fn put_files(&mut self, seed: u32, count: u32, len: u32) -> app::Result<()> {
+        use std::io::Write as _;
+
+        let mut piece = vec![0_u8; 64 << 10];
+        for n in 0..count {
+            let mut left = len as usize;
+            let mut state = (u64::from(seed) << 32) | u64::from(n);
+            let mut writer = files::create()?;
+            while left > 0 {
+                for word in piece.chunks_exact_mut(8) {
+                    // splitmix64: bytes that do not compress and that no other file has.
+                    state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+                    let mut z = state;
+                    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+                    word.copy_from_slice(&(z ^ (z >> 31)).to_le_bytes());
+                }
+                let now = left.min(piece.len());
+                writer.write_all(&piece[..now])?;
+                left -= now;
+            }
+            let blob = writer.finish()?;
+            self.files.insert(&blob.id(), &blob)?;
+        }
+        Ok(())
+    }
+
     /// Emits `Told { text }` to `to`: `all`, `caller`, `org`, `admins`, `team:<id>`
     /// or `accounts:<a>,<b>`.
     pub fn tell(&mut self, to: String, text: String) -> app::Result<()> {
