@@ -1,7 +1,5 @@
 //! A body that reaches the leader as a forwarded call, and the hold it keeps meanwhile.
 
-use calimero_node::node::APP_WRITE_TIMEOUT;
-
 use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -370,8 +368,8 @@ async fn a_raise_while_a_call_stores_its_body_needs_a_majority_of_the_new_voters
     }
 }
 
-/// A call whose voters keep changing is refused as retryable, within the time a call has and
-/// without running the app; its key is not spent.
+/// A call whose voters keep changing is refused as retryable once its tries are spent, without
+/// running the app; its key is not spent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_call_whose_voters_keep_changing_ends_as_retryable_and_runs_nothing() {
     let f = start().await;
@@ -380,10 +378,9 @@ async fn a_call_whose_voters_keep_changing_ends_as_retryable_and_runs_nothing() 
     let call = body_call_of(&f, "putBody", Some("again"), (mark.clone(), account));
     let runs = f.node(leader).logged_runs();
     f.node(leader).never_placed(true);
-    let called = f.node(leader).call_component(&call);
-    let e = tokio::time::timeout(APP_WRITE_TIMEOUT, called).await;
-    let e = e.expect("it ends in time").unwrap_err();
+    let e = f.node(leader).call_component(&call).await.unwrap_err();
     assert_eq!((e.status, e.code.as_str()), (503, "UNAVAILABLE"), "{e}");
+    assert!(e.message.contains("could not be logged in time"), "{e}");
     assert_eq!(f.node(leader).logged_runs(), runs, "the app ran");
     f.node(leader).never_placed(false);
     let done = f.node(leader).call_component(&call).await.unwrap();

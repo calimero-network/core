@@ -7367,7 +7367,9 @@ impl Node {
             }
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
-        Err(ApiError::unavailable("the app has no leader"))
+        Err(ApiError::unavailable(
+            "the call could not be logged in time; try again",
+        ))
     }
 
     /// Answer an internal call (from a peer): run it here, without forwarding
