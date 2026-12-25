@@ -186,6 +186,8 @@ pub(crate) struct Probes {
     /// Names a bogus source in the next call's publish marks, as a faulty leader would.
     pub forge_next_publish: std::sync::atomic::AtomicBool,
     pub run_open_cap: std::sync::atomic::AtomicUsize,
+    /// How long a backup pass copies file bytes, in ms.
+    pub segment_copy_ms: std::sync::atomic::AtomicU64,
     /// Fails the next mark commit: 1 before it is proposed, 2 after it applied, 3 after
     /// another upload committed under the same key.
     pub commit_fault: std::sync::atomic::AtomicU8,
@@ -300,6 +302,9 @@ impl Default for Probes {
             conflict_finals: std::sync::atomic::AtomicBool::new(false),
             forge_next_publish: std::sync::atomic::AtomicBool::new(false),
             run_open_cap: std::sync::atomic::AtomicUsize::new(MAX_RUN_OPEN_BYTES),
+            segment_copy_ms: std::sync::atomic::AtomicU64::new(
+                crate::node::SEGMENT_COPY_PER_PASS.as_millis() as u64,
+            ),
             commit_fault: std::sync::atomic::AtomicU8::new(0),
             limits: std::sync::Mutex::new(crate::node::ComputeLimits::default()),
             replica_behind: std::sync::atomic::AtomicBool::new(false),

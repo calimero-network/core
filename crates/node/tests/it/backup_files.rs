@@ -368,3 +368,53 @@ async fn copied_bytes_are_looked_at_again_only_once_the_apps_directory_changed()
     let _report = node.backup_everything().await.unwrap();
     assert_eq!(copied(&w, at), 0, "it did not");
 }
+
+/// As the directory comes back from where it is stored: without the node's own notes. What a
+/// backup lacks then shows in its list and the files that are there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_restore_without_the_nodes_notes_still_refuses_and_names_a_complete_backup() {
+    let w = open(false).await;
+    let (at, node) = leader(&w).await;
+    let blocked = backed_up_while_blocked(&w, at, &node).await;
+    for seed in ["96", "97"] {
+        // Backups are told apart by the second they were written in.
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        if seed == "97" {
+            delete_file(&w).await;
+        }
+        write(&w, "putUnkept", json!({ "len": "8", "seed": seed })).await;
+        let _failed = node.backup_everything().await.unwrap_err();
+    }
+    std::fs::remove_file(&blocked).unwrap();
+    // The first two list the deleted file, whose bytes are lost; the third does not.
+    let hash = sha256_hex(&file_bytes());
+    for r in w.c.nodes.iter().flatten() {
+        r.node.engine.delete_segment(&hash).unwrap();
+    }
+    let _report = node.backup_everything().await.unwrap();
+    for note in [".waiting", ".unlisted"] {
+        let _none = std::fs::remove_file(app_dir(&w, at).join("segments").join(note));
+    }
+
+    let names = backups(&w, at);
+    assert_eq!(names.len(), 3);
+    let group = node.hosted(&w.app).unwrap().id();
+    let e = restore(&w, at, &names[0]).await.unwrap_err();
+    assert_eq!(e.code(), Some("RECOVERY_SEGMENTS_MISSING"), "{e}");
+    assert_eq!(e.details().unwrap()["completeBackup"], names[2], "{e}");
+    assert_eq!(node.hosted(&w.app).unwrap().id(), group, "nothing changed");
+    let _restored = restore(&w, at, &names[2]).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_pass_out_of_time_leaves_the_rest_of_the_bytes_to_the_next() {
+    let w = open(false).await;
+    let (at, node) = leader(&w).await;
+    node.limit_segment_copy(Duration::ZERO);
+    let _report = node.backup_everything().await.unwrap();
+    assert_eq!(copied(&w, at), 0);
+    assert_eq!(metric(&w, at, "calimero_backup_segments_waiting").await, 1);
+    node.limit_segment_copy(calimero_node::node::SEGMENT_COPY_PER_PASS);
+    let _report = node.backup_everything().await.unwrap();
+    assert_eq!(copied(&w, at), 1);
+}

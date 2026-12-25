@@ -128,6 +128,21 @@ impl Node {
         }
     }
 
+    /// [`SEGMENT_COPY_PER_PASS`], or what a test set.
+    fn segment_copy_per_pass(&self) -> Duration {
+        #[cfg(feature = "testing")]
+        return Duration::from_millis(self.probes.segment_copy_ms.load(Ordering::Relaxed));
+        #[cfg(not(feature = "testing"))]
+        SEGMENT_COPY_PER_PASS
+    }
+
+    /// Has each backup pass copy file bytes for `limit` at most.
+    #[cfg(feature = "testing")]
+    pub fn limit_segment_copy(&self, limit: Duration) {
+        let ms = limit.as_millis() as u64;
+        self.probes.segment_copy_ms.store(ms, Ordering::Relaxed);
+    }
+
     /// Whether a backup waits to copy `hash`, so that it must not be deleted yet.
     pub(super) fn backup_waits_for(&self, hash: &str) -> bool {
         self.know_waiting();
@@ -200,7 +215,7 @@ impl Node {
         dir: &Path,
         checked: &mut Checked,
     ) -> Vec<(String, eyre::Report)> {
-        let until = tokio::time::Instant::now() + SEGMENT_COPY_PER_PASS;
+        let until = tokio::time::Instant::now() + self.segment_copy_per_pass();
         self.know_waiting();
         let before = self.backup_files.waiting().clone().unwrap_or_default();
         let mut waiting = before.clone();
