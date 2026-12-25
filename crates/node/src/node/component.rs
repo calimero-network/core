@@ -33,7 +33,7 @@ pub(crate) use self::files::valid_uploader;
 #[cfg(feature = "testing")]
 pub(super) use self::files::Probes;
 pub use self::files::VoterSets;
-pub(super) use self::files::{readable_voters, Placed};
+pub(super) use self::files::{readable_voters, LateReplicas, Placed};
 pub(super) use self::files::{MAX_OPEN_FILE_BYTES, MAX_PENDING_FILE_BYTES, MAX_PUSH_BYTES};
 pub use self::uploads::BodyHold;
 pub(crate) use self::uploads::{bytes_unavailable, UploadOp, Uploads};

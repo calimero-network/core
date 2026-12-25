@@ -800,6 +800,7 @@ pub struct Node {
     pub(crate) newly_listed: Arc<segments::NewlyListed>,
     /// The voters this node pushed the segments no entry lists yet to ([`Node::place_segments`]).
     placed: component::Placed,
+    late_replicas: component::LateReplicas,
     /// What the segment sweep saw at its earlier runs.
     segment_sweep: Mutex<segments::Sweep>,
     /// The body sessions this node holds as an app leader.
@@ -1598,6 +1599,7 @@ impl Node {
             pinned_segments: Arc::default(),
             newly_listed: Arc::default(),
             placed: component::Placed::default(),
+            late_replicas: component::LateReplicas::default(),
             segment_sweep: Mutex::default(),
             uploads: component::Uploads::default(),
             blob_guards: Arc::default(),

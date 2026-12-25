@@ -92,6 +92,7 @@ Before the leader proposes the entry, the new files are stored on it and pushed 
 The call proceeds only once a majority of the app's voters hold every new file, of the old and of the new voters each while a replica move changes them; otherwise it fails with a retryable `503`, nothing is logged, and its idempotency key is not spent.
 The other replicas have about a second more (`LATE_WAIT`), once for the files of a call and once for each segment of a compute output.
 One that takes longer is asked again in that push only when the others give no majority, and fetches what it lacks once it applied the entry.
+For 5 s (`LATE_FOR`) the leader also starts sending it the new files of the app's next calls, but waits for it only when they need it for their majority; the replica fetches what it did not get, and is waited for again as soon as it took one.
 A replica that does not answer and whose release this node has not learnt yet still fails the push: its release is asked for first.
 What is stored before its entry is proposed, a call's body, a compute run's outputs and the files a delivery carries, must be on a majority of the voters the entry will have: the leader sends it again when they changed since, or when another node stored it.
 A delivery names the voters that took its files, so the receiving leader sends them again only when its own differ.

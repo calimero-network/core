@@ -705,6 +705,35 @@ async fn a_replica_that_takes_no_file_in_time_fails_no_call_and_is_waited_for_on
     );
 }
 
+/// A replica that hangs costs a row of calls one wait, not one a call, and lacks nothing after.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hanging_replica_is_not_waited_for_by_every_call() {
+    let configure = |cfg: &mut calimero_node::Config| {
+        more_time(cfg);
+        calimero_node::testing::shared_http_timeout(&cfg.data_dir, Duration::from_secs(30));
+    };
+    let f = start_with(Cluster::start_with(3, configure).await).await;
+    let silent = (0..3).find(|i| *i != f.leader()).unwrap();
+    f.node(silent).set_peer_blobs(PeerBlobs::Delay(60_000));
+    let before = f.node(silent).blob_puts_seen();
+    let started = std::time::Instant::now();
+    let mut ids = Vec::new();
+    for seed in 200..210 {
+        ids.push(f.put(6_000, seed).await.0);
+    }
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(5), "ten calls took {took:?}");
+    assert!(f.node(silent).blob_puts_seen() > before, "it was sent none");
+    f.node(silent).set_peer_blobs(PeerBlobs::Accept);
+    ids.push(f.put(6_000, 210).await.0);
+    for id in &ids {
+        crate::harness::poll::until(Duration::from_secs(20), "it holds every file", || {
+            f.holders(id).contains(&silent)
+        })
+        .await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_forwarded_call_that_cannot_store_its_files_is_attempted_once() {
     let f = start().await;

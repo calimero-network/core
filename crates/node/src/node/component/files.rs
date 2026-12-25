@@ -34,6 +34,8 @@ const FETCH_WAIT: Duration = Duration::from_secs(5);
 pub(super) const PUSH_WAIT: Duration = Duration::from_secs(4);
 /// How long a push waits in all for replicas still taking a segment that a majority holds.
 const LATE_WAIT: Duration = Duration::from_secs(1);
+/// How long the next pushes of an app do not wait for a replica that was late with one.
+const LATE_FOR: Duration = Duration::from_secs(5);
 /// The longest a logged entry waits for its new files to be charged to the quota: charge and
 /// push together stay inside one forward.
 const CHARGE_WAIT: Duration = Duration::from_millis(800);
@@ -398,6 +400,56 @@ struct Answers {
     unanswered: usize,
 }
 
+/// The replicas late with a push of an app, each until when it counts as late, in one leader term.
+#[derive(Default)]
+struct LateInTerm {
+    term: u64,
+    until: BTreeMap<NodeId, Instant>,
+}
+
+/// The replicas late with a push, by app.
+#[derive(Default)]
+pub(in crate::node) struct LateReplicas(std::sync::Mutex<HashMap<String, LateInTerm>>);
+
+impl LateReplicas {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, LateInTerm>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn known(&self, app_id: &str, term: u64) -> BTreeSet<NodeId> {
+        let now = Instant::now();
+        let all = self.lock();
+        (all.get(app_id).filter(|late| late.term == term).into_iter())
+            .flat_map(|late| &late.until)
+            .filter(|(_, until)| **until > now)
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    /// Takes in what a push of `app_id` saw: a replica that took a segment is late no more.
+    fn note(&self, app_id: &str, targets: &Targets) {
+        let now = Instant::now();
+        let mut all = self.lock();
+        let late = all.entry(app_id.to_owned()).or_default();
+        if late.term != targets.term {
+            *late = LateInTerm {
+                term: targets.term,
+                ..LateInTerm::default()
+            };
+        }
+        for (id, _) in targets.answers().iter().filter(|(_, a)| a.taken > 0) {
+            let _was = late.until.remove(id);
+        }
+        (late.until).extend(targets.late().iter().map(|id| (*id, now + LATE_FOR)));
+        all.retain(|_, late| {
+            late.until.retain(|_, until| *until > now);
+            !late.until.is_empty()
+        });
+    }
+}
+
 /// Where a push goes: the app group's voters and learners but this node.
 #[derive(Debug, Default)]
 struct Targets {
@@ -407,6 +459,10 @@ struct Targets {
     voter_sets: Vec<BTreeSet<NodeId>>,
     /// The nodes late with a segment a majority took, asked again only when one is needed.
     late: std::sync::Mutex<BTreeSet<NodeId>>,
+    /// The nodes late with an earlier push of this term: each segment starts to be sent to them, but
+    /// is not waited for.
+    known_late: BTreeSet<NodeId>,
+    term: u64,
     /// What each node answered, for the log of a refused push.
     answers: std::sync::Mutex<BTreeMap<NodeId, Answers>>,
     /// How long the push waited past its majorities so far, and until when.
@@ -432,6 +488,8 @@ impl Targets {
                 .collect(),
             voter_sets,
             late: std::sync::Mutex::default(),
+            known_late: BTreeSet::new(),
+            term: 0,
             answers: std::sync::Mutex::default(),
             waited: std::sync::Mutex::default(),
         }
@@ -510,8 +568,9 @@ impl Targets {
     }
 
     /// Sends a segment with `put`, and answers whether a majority took it by itself. A node late
-    /// with an earlier segment is asked only when the others give no majority. The rest then have
-    /// what is left of the push's [`LATE_WAIT`], but never the time left until `deadline`.
+    /// with an earlier segment is asked only when the others give no majority. The rest, but for
+    /// the nodes known as late, then have what is left of the push's [`LATE_WAIT`], but never the
+    /// time left until `deadline`.
     async fn send<Fut>(&self, deadline: Instant, put: impl Fn(String) -> Fut) -> bool
     where
         Fut: Future<Output = bool>,
@@ -556,6 +615,7 @@ impl Targets {
                 None => puts.extend(late.drain(..).map(&put)),
             }
         }
+        waiting.retain(|id| !self.known_late.contains(id));
         let rest = async {
             while !waiting.is_empty() {
                 let Some((id, _)) = puts.next().await else {
@@ -1232,6 +1292,7 @@ impl Node {
             Ok::<(), ApiError>(())
         };
         let pushed = targets.pushed_within(app_id, wait, started, push).await;
+        self.late_replicas.note(app_id, &targets);
         #[cfg(feature = "testing")]
         if pushed.is_ok() {
             self.push_checkpoint().await;
@@ -1381,12 +1442,14 @@ impl Node {
             self.may_send(&addr, group).await
         })
         .await;
-        Some(Targets::of(
-            self.config.node_id,
-            voter_sets,
-            &status.learners,
-            |id| allowed.get(&id).cloned(),
-        ))
+        let targets = Targets::of(self.config.node_id, voter_sets, &status.learners, |id| {
+            allowed.get(&id).cloned()
+        });
+        Some(Targets {
+            known_late: self.late_replicas.known(app_id, status.term),
+            term: status.term,
+            ..targets
+        })
     }
 
     /// The bytes of `blob`, stored here: a segment a writer stored is read back.
