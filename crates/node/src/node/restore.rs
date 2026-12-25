@@ -53,7 +53,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use calimero_log::{Group, GroupId, NodeId, WriteError};
+use calimero_log::{Group, GroupId, NodeId, PortableRow, WriteError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tracing::{info, warn};
@@ -170,6 +170,28 @@ impl Node {
     }
 }
 
+/// Writes the app of the recovery file `opened` into the new group `g`; how many rows. `budget`:
+/// [`Node::seeded_event_budget`].
+pub(crate) fn fill_from_file(
+    g: &Group<AppMachine>,
+    opened: &crate::recovery_disk::Opened,
+    key: &[u8; 32],
+    budget: Option<u64>,
+) -> eyre::Result<u64> {
+    g.replace_state_rows(|stage| {
+        let _meta = opened.app(key, |row| match row {
+            PortableRow::Plain { key, value } => {
+                match crate::app::restored_row(&key, value, budget)? {
+                    Some(value) => stage(PortableRow::Plain { key, value }),
+                    None => Ok(()),
+                }
+            }
+            hidden @ PortableRow::Hidden { .. } => stage(hidden),
+        })?;
+        Ok(())
+    })
+}
+
 /// The bundle and compute component the backed-up state runs, read from its
 /// head; reading it opens every frame and row of the backup, so a backup that
 /// does not open under this cluster's key, or is cut short, is refused here.
@@ -246,7 +268,7 @@ fn founding_state(
         found => found.map_err(refused)?,
     };
     found
-        .check_release(env!("CARGO_PKG_VERSION"))
+        .check_release(crate::RELEASE_VERSION)
         .map_err(refused)?;
     let state = state_of_group(cluster_key, &found, group)
         .map_err(|e| eyre::eyre!("BAD_BACKUP: {subject}/{} does not open: {e:#}", found.name))?;
@@ -671,8 +693,14 @@ impl Node {
             merod: found.manifest.as_ref().map(|m| m.merod.clone()),
             release: found.manifest.as_ref().map(|m| m.release.clone()),
         };
+        let budget = self.seeded_event_budget();
         self.seed_with(app_id, group, found.index, backup, |g| {
-            g.replace_state(found.group, &found.snapshot_id, &found.path)
+            g.replace_state(
+                found.group,
+                &found.snapshot_id,
+                &found.path,
+                |key, value| crate::app::restored_row(key, value, budget),
+            )
         })
         .await
     }
@@ -997,8 +1025,14 @@ mod founding_tests {
     /// A directory with one good backup of `subject`, written by merod `merod`, and its file.
     fn backed_up(subject: &str, merod: &str) -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
-        let source = dir.path().join("source");
-        let id = "9-1-a";
+        let file = back_up(dir.path(), subject, merod, 9);
+        (dir, file)
+    }
+
+    /// The newest backup of `subject` in `dir`, once it has one at `index` by merod `merod`.
+    fn back_up(dir: &Path, subject: &str, merod: &str, index: u64) -> PathBuf {
+        let source = dir.join("source");
+        let id = &format!("{index}-1-a");
         let rows = SystemState::default().to_rows().unwrap();
         calimero_log::write_snapshot_file(&KEY, GROUP, id, &source, &rows).unwrap();
         let manifest = crate::backup::Manifest {
@@ -1007,15 +1041,15 @@ mod founding_tests {
             release: "test".to_owned(),
             app: subject.to_owned(),
             group: GROUP,
-            index: 9,
+            index,
             snapshot_id: id.to_owned(),
             sha256: String::new(),
-            written_at: 1,
+            written_at: index,
             node: 1,
         };
-        assert!(crate::backup::write(dir.path(), &KEY, &source, &manifest).unwrap());
-        let found = crate::backup::find_newest(dir.path(), &KEY, subject, Some(GROUP)).unwrap();
-        (dir, found.path)
+        assert!(crate::backup::write(dir, &KEY, &source, &manifest).unwrap());
+        let found = crate::backup::find_newest(dir, &KEY, subject, Some(GROUP));
+        found.unwrap().path
     }
 
     #[test]
@@ -1043,7 +1077,7 @@ mod founding_tests {
 
     #[test]
     fn only_a_group_never_backed_up_is_founded_without_its_backup() {
-        let (dir, _file) = backed_up("session-0", env!("CARGO_PKG_VERSION"));
+        let (dir, _file) = backed_up("session-0", crate::RELEASE_VERSION);
         assert!(found(dir.path(), "session-0").unwrap().is_some());
         let other_group = founding_state(dir.path(), &KEY, "session-0", GROUP + 1);
         assert!(other_group.unwrap().is_none());
@@ -1056,7 +1090,7 @@ mod founding_tests {
 
     #[test]
     fn a_directory_that_does_not_list_stops_a_founding() {
-        let (dir, file) = backed_up("session-0", env!("CARGO_PKG_VERSION"));
+        let (dir, file) = backed_up("session-0", crate::RELEASE_VERSION);
         let at = file.parent().unwrap();
         let mode = |m| std::fs::set_permissions(at, std::fs::Permissions::from_mode(m)).unwrap();
         mode(0o000);
@@ -1073,7 +1107,7 @@ mod founding_tests {
 
     #[test]
     fn a_backup_whose_file_is_a_dangling_link_stops_a_founding() {
-        let (dir, file) = backed_up("session-0", env!("CARGO_PKG_VERSION"));
+        let (dir, file) = backed_up("session-0", crate::RELEASE_VERSION);
         std::fs::remove_file(&file).unwrap();
         symlink(dir.path().join("gone"), &file).unwrap();
         let name = file.strip_prefix(dir.path()).unwrap().to_str().unwrap();
@@ -1082,7 +1116,7 @@ mod founding_tests {
 
     #[test]
     fn a_manifest_left_without_its_file_stops_a_founding() {
-        let (dir, file) = backed_up("session-0", env!("CARGO_PKG_VERSION"));
+        let (dir, file) = backed_up("session-0", crate::RELEASE_VERSION);
         std::fs::remove_file(&file).unwrap();
         let name = file.strip_prefix(dir.path()).unwrap().to_str().unwrap();
         stops(dir.path(), "session-0", "BAD_BACKUP", name);
@@ -1090,12 +1124,23 @@ mod founding_tests {
 
     #[test]
     fn a_damaged_backup_stops_a_founding_and_is_named() {
-        let (dir, file) = backed_up("session-0", env!("CARGO_PKG_VERSION"));
+        let (dir, file) = backed_up("session-0", crate::RELEASE_VERSION);
         std::fs::write(&file, b"damaged").unwrap();
         let name = file.strip_prefix(dir.path()).unwrap().to_str().unwrap();
         stops(dir.path(), "session-0", "BAD_BACKUP", name);
         std::fs::write(file.with_extension("snap.manifest"), b"damaged").unwrap();
         stops(dir.path(), "session-0", "BAD_BACKUP", name);
+    }
+
+    #[test]
+    fn a_founding_takes_no_older_backup_in_place_of_a_newer_releases() {
+        let (dir, older) = backed_up("session-0", crate::RELEASE_VERSION);
+        let newest = back_up(dir.path(), "session-0", "99.0.0", 10);
+        assert_ne!(older, newest);
+        let name = newest.strip_prefix(dir.path()).unwrap().to_str().unwrap();
+        let code = "BACKUP_FROM_NEWER_RELEASE";
+        stops(dir.path(), "session-0", code, name);
+        stops(dir.path(), "session-0", code, "99.0.0");
     }
 
     #[test]

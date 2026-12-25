@@ -16,6 +16,7 @@ use reqwest::Method;
 use serde_json::{json, Value};
 
 mod access;
+mod attempts;
 mod calls;
 mod events;
 mod fuel_cap;

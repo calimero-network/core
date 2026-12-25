@@ -18,7 +18,7 @@ fn wait_for(timeout: f64) -> PyResult<Duration> {
 impl PyCloudClient {
     /// Committed events from index `start`: up to `limit` of them, or as many
     /// as arrive within `timeout` seconds. Each is `{"id", "kind", "data"}`.
-    /// An `events-reset` first (no id: read the state again) is not counted.
+    /// An `events-reset` (no id: read the state again) is not counted.
     #[pyo3(signature = (app, start = 0, limit = 100, timeout = 5.0))]
     fn events(
         &self,

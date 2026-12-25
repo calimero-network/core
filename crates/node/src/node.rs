@@ -8,8 +8,10 @@ use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::Duration;
 
 use calimero_log::{
-    BoxFuture, Engine, Group, GroupId, NodeId, RpcRequest, RpcResponse, Transport, WriteError,
+    BoxFuture, Engine, Group, GroupId, NodeId, RpcRequest, RpcResponse, SnapshotLease, Transport,
+    WriteError,
 };
+use futures_util::stream::{FuturesUnordered, StreamExt as _};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tracing::{debug, info, warn};
@@ -46,6 +48,7 @@ mod runtime;
 mod segments;
 
 pub use read_index::{LeaderIndexCounts, MAX_READ_INDEXES, NO_BATCH_FOR};
+pub(crate) use segments::NewlyListed;
 pub use segments::{SegmentPin, SEGMENT_GRACE, SWEEP_EVERY};
 
 /// How often a node deletes the compiled components no app uses any more
@@ -58,7 +61,7 @@ pub const COMPONENT_CACHE_SWEEP_EVERY: std::time::Duration =
 const OLD_SEARCH_DIR: &str = "search";
 
 #[cfg(feature = "testing")]
-pub use component::ComputeLimits;
+pub use component::{AttemptLimits, ComputeLimits};
 pub(crate) use job::JobAttestError;
 pub use job::{JobPeer, JOB_CONTROL_TIMEOUT, MAX_INFLIGHT_JOB_OPS};
 pub use peers::{
@@ -273,9 +276,7 @@ pub struct Config {
     pub sys_read_lease: Duration,
     /// Whether an app's leader serves strong reads from a read lease, without a majority round
     /// per read (`calimero_log::Group::set_read_lease`): `Some(on)` as set, `None` (auto)
-    /// only while every registered node's clock source is the CPU's own counter (`tsc`, which
-    /// a TDX guest's host cannot slow), as each answers `internal/clock`: the lease assumes
-    /// the leader's clock and every follower's run at one rate.
+    /// only while the clock source of every node that can vote in an app group is `tsc`.
     /// <https://calimero-network.github.io/core/protocol/reads/#strong-views-use-a-lease>
     pub app_read_lease: Option<bool>,
     /// How long a refresh token serves the refreshes that present it before
@@ -699,6 +700,21 @@ pub(crate) fn access_lease() -> Duration {
         .unwrap_or(Duration::ZERO)
 }
 
+/// The `from` of a stream of live events only (`Number.MAX_SAFE_INTEGER`), or anything past it.
+const LIVE_EVENTS: u64 = (1 << 53) - 1;
+
+/// Where an event stream starts ([`Node::event_place`]).
+pub(crate) struct EventPlace {
+    /// Its first entry.
+    pub from: u64,
+    /// The ring position it reads next.
+    pub next: u64,
+    /// Where the ring ends.
+    pub ring: tokio::sync::watch::Receiver<u64>,
+    /// `from` names an entry this log does not have: the client saw another log of the app.
+    pub other_log: bool,
+}
+
 /// Shared node state.
 pub struct Node {
     pub config: Config,
@@ -771,6 +787,8 @@ pub struct Node {
     pending_file_bytes: Arc<tokio::sync::Semaphore>,
     /// Segments body sessions and pending entries hold, which no sweep or delete may take.
     pinned_segments: segments::Pinned,
+    /// The segments the hosted apps' new entries listed ([`Node::fetch_listed`]).
+    pub(crate) newly_listed: Arc<segments::NewlyListed>,
     /// What the segment sweep saw at its earlier runs.
     segment_sweep: Mutex<segments::Sweep>,
     /// The body sessions this node holds as an app leader.
@@ -877,8 +895,15 @@ pub struct Node {
     seeding: restore::Seeding,
     /// Per account, the turn to make an API key on this node ([`Node::api_key_turn`]).
     api_key_turns: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
-    /// A promotion of learners to system voters is under way.
-    promoting: std::sync::atomic::AtomicBool,
+    /// The turn to change the system group's members, held by one promotion or removal at a
+    /// time; in it, what [`Node::finish_removals`] keeps between its passes.
+    members_turn: Arc<tokio::sync::Mutex<RemovalPasses>>,
+    /// The system index this node had applied when a peer last said that it was removed, plus
+    /// one; `0`: none said so ([`Node::told_removed`]).
+    removed_at: std::sync::atomic::AtomicU64,
+    /// When this node last asked the others whether it is one of them, and how often it did
+    /// ([`Node::ask_whether_removed`]).
+    asked_removed: Arc<tokio::sync::Mutex<(Option<tokio::time::Instant>, usize)>>,
     /// The system leader's bookkeeping for the cluster version
     /// ([`Node::raise_cluster_version`]).
     cluster_version: Mutex<cluster_version::Raising>,
@@ -897,16 +922,17 @@ pub struct Node {
     pub checkpoints: Option<Arc<crate::rollback::Checkpoints>>,
     /// The system group's read-index rounds, shared by concurrent `sys_fresh`.
     sys_reads: ReadRounds,
-    /// The operator's choice of the app groups' read lease (`Config::app_read_lease`):
-    /// `None` is `auto`, on only while every node's clock is one its host cannot slow
-    /// (`Node::clocks_trusted`).
+    /// The operator's choice of the app groups' read lease; `None` is `auto`.
     app_read_lease: Option<bool>,
-    /// Each registered node's answer to `internal/clock` (its clock source is `tsc`), and
-    /// when it was asked: what `auto` decides the read lease by.
-    clock_sources: Mutex<HashMap<NodeId, (bool, tokio::time::Instant)>>,
+    /// Each asked node's answer to `internal/clock` (is it `tsc`; `None`: no answer), and when.
+    clock_sources: Mutex<HashMap<NodeId, (Option<bool>, tokio::time::Instant)>>,
+    /// The last pass's [`Node::untrusted_clocks`]; `None` before it, or if the operator decides.
+    lease_blockers: Mutex<Option<BTreeMap<NodeId, &'static str>>>,
     /// Each app group's read-index rounds: strong views that arrive together share one
     /// leadership confirmation (`Node::app_round`).
     app_reads: Mutex<HashMap<GroupId, Arc<ReadRounds>>>,
+    /// The same for the event streams that ask for an app's newest entry (`Node::newest_entry`).
+    newest_reads: Mutex<HashMap<GroupId, Arc<ReadRounds>>>,
     /// Read-index rounds this node began on the system group
     /// (`calimero_system_read_rounds_total`).
     pub sys_rounds: std::sync::atomic::AtomicU64,
@@ -991,6 +1017,21 @@ impl ReadRounds {
             (round, index, Some(tokio::time::Instant::now()));
         index
     }
+}
+
+/// The index a peer answers `internal/app/index` for `group`; none if it names another group. A
+/// peer of an earlier release names none.
+fn index_of(answer: &Value, group: GroupId) -> Option<u64> {
+    let same = answer["group"].as_u64().is_none_or(|g| g == group);
+    answer["index"].as_u64().filter(|_| same)
+}
+
+/// `group`'s rounds of `all`.
+fn rounds_of(all: &Mutex<HashMap<GroupId, Arc<ReadRounds>>>, group: GroupId) -> Arc<ReadRounds> {
+    let mut rounds = all
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    Arc::clone(rounds.entry(group).or_default())
 }
 
 /// A system-family group's read index as its leader answers a peer
@@ -1166,8 +1207,14 @@ pub const LEADER_ANSWER_WAIT: Duration = Duration::from_secs(5);
 /// leader answered one.
 pub const SYS_FRESH_RETRY: Duration = Duration::from_millis(100);
 
-/// How often a node asks each other node for its clock source (`Node::clocks_trusted`).
+/// How often a node asks each other node of `app_group_voters` for its clock source.
 pub const CLOCK_ASK_EVERY: Duration = Duration::from_secs(60);
+
+/// How often a node asks two others whether it is still in the cluster.
+pub const REMOVED_ASK_EVERY: Duration = Duration::from_secs(10);
+
+/// What a node answers a caller that was removed from the cluster.
+pub const CALLER_REMOVED: &str = "CALLER_REMOVED";
 
 /// How long a system write may take, election and forwarding included, before
 /// it answers `503 UNAVAILABLE`. A system group that cannot commit (too few
@@ -1185,6 +1232,53 @@ pub const SYSTEM_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 /// before its own commit. A write past it may still commit: the caller retries with the same
 /// idempotency key, or a later pass redoes the step from state.
 pub const APP_WRITE_TIMEOUT: Duration = Duration::from_secs(20);
+
+fn node_removed() -> ApiError {
+    ApiError::new(
+        503,
+        "NODE_REMOVED",
+        "this node is removed from the cluster; send this to another node",
+    )
+}
+
+/// What [`Node::finish_removals`] keeps from one pass to the next.
+#[derive(Debug, Default)]
+pub(crate) struct RemovalPasses {
+    /// The half-removed nodes it tried, the latest last.
+    tried: Vec<NodeId>,
+    /// The last pass finished no removal: the next leaves the turn to promotions.
+    gives_way: bool,
+    /// When the log last said why a node's removal waits, or (`None`) that a voter change does.
+    warned: HashMap<Option<NodeId>, tokio::time::Instant>,
+}
+
+impl RemovalPasses {
+    /// Whether to log now that `what` waits: at first, then every [`REMOVAL_WARN_EVERY`].
+    fn warns(&mut self, what: Option<NodeId>) -> bool {
+        let said = self.warned.get(&what);
+        let due = said.is_none_or(|at| at.elapsed() >= REMOVAL_WARN_EVERY);
+        if due {
+            let _was = self.warned.insert(what, tokio::time::Instant::now());
+        }
+        due
+    }
+}
+
+/// How often the log says again why a removal waits.
+const REMOVAL_WARN_EVERY: Duration = Duration::from_secs(300);
+
+/// Why a removed node is in the system group still.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum StillMember {
+    #[error("{0}")]
+    NotNow(&'static str),
+    #[error("the learners that would take its vote have not caught up: {0}")]
+    LearnersBehind(String),
+    #[error("too few of the voters left answer: nodes {0:?} do not")]
+    VotersSilent(Vec<NodeId>),
+    #[error(transparent)]
+    NotChanged(WriteError),
+}
 
 /// The deadline of a system-family write made now ([`SYSTEM_WRITE_TIMEOUT`]).
 pub(crate) fn system_write_deadline() -> calimero_log::Deadline {
@@ -1238,6 +1332,11 @@ const _: () = {
     assert!(limits::MAX_ENTRY_BYTES == calimero_app_host::MAX_ENTRY_BYTES);
     assert!(limits::MAX_SEALED_BYTES == calimero_sealed::server::MAX_SEALED_BYTES);
     assert!(limits::MAX_BLOB_BYTES == MAX_BLOB_BYTES);
+    // An append, which carries its entries as base64, fits one sealed request.
+    assert!(calimero_log::MAX_ENTRY_BYTES < calimero_log::MAX_APPEND_BYTES);
+    assert!(calimero_log::MAX_APPEND_BYTES < MAX_BLOB_BYTES);
+    // An append left open does not outlast the wait for the store to close at a stop.
+    assert!(calimero_log::MAX_APPEND_TIME.as_millis() < crate::STOP_WAIT.as_millis());
 };
 
 /// Run one step of a reconcile pass for at most [`SYSTEM_WRITE_TIMEOUT`]; `None` if cut short.
@@ -1486,6 +1585,7 @@ impl Node {
                 component::MAX_PENDING_FILE_BYTES,
             )),
             pinned_segments: Arc::default(),
+            newly_listed: Arc::default(),
             segment_sweep: Mutex::default(),
             uploads: component::Uploads::default(),
             blob_guards: Arc::default(),
@@ -1528,7 +1628,9 @@ impl Node {
             moving: Mutex::default(),
             seeding: restore::Seeding::default(),
             api_key_turns: Mutex::default(),
-            promoting: std::sync::atomic::AtomicBool::new(false),
+            members_turn: Arc::default(),
+            removed_at: std::sync::atomic::AtomicU64::new(0),
+            asked_removed: Arc::default(),
             cluster_version: Mutex::default(),
             auto_updates: auto_updates::AutoUpdates::default(),
             peer_runtimes: Mutex::default(),
@@ -1538,7 +1640,9 @@ impl Node {
             sys_reads: ReadRounds::default(),
             app_read_lease,
             clock_sources: Mutex::default(),
+            lease_blockers: Mutex::default(),
             app_reads: Mutex::default(),
+            newest_reads: Mutex::default(),
             sys_rounds: std::sync::atomic::AtomicU64::new(0),
             sys_checks: std::sync::atomic::AtomicU64::new(0),
             app_read_rounds: std::sync::atomic::AtomicU64::new(0),
@@ -2362,6 +2466,13 @@ impl Node {
             .collect()
     }
 
+    /// Test hook: this node's replica of session group `k`.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn session_replica(&self, k: u32) -> Option<Arc<Group<SystemMachine>>> {
+        self.hosted_session(k)
+    }
+
     /// Test hook: the status of session group `k` on this node (`None` when it does not host it).
     #[cfg(feature = "testing")]
     #[must_use]
@@ -2738,6 +2849,11 @@ impl Node {
         if !write_in_flight(g) {
             let _cut = within_step(self.add_system_learners(g)).await;
         }
+        let mut struck = self.sys(|s| s.fleet.removed_nodes.clone());
+        struck.retain(|id| g.status().learners.contains(id));
+        if !write_in_flight(g) {
+            let _cut = within_step(g.remove_learners(struck, system_write_deadline())).await;
+        }
         // Spread leadership only over a membership that has settled on the
         // system voters: handing a group to a voter on its way out (removed, or
         // stopped) would leave it leaderless.
@@ -2912,6 +3028,7 @@ impl Node {
     /// version ([`Node::require_features`]), and the refusal `apply` would
     /// answer for one it judges refused already (`Node::sys_prejudge`).
     pub async fn sys_write(&self, cmd: &SystemCmd) -> Result<Value, ApiError> {
+        self.refuse_once_removed()?;
         // An organization's command, on a node that holds no copy of it, is written by a node
         // that does: judging it and bringing the tenant's replica of root in step need the
         // tenant's records (`internal/system/write`).
@@ -3819,7 +3936,8 @@ impl Node {
         if let Some(g) = self.app_group(app.group) {
             return Ok(g);
         }
-        let machine = AppMachine::new(app.app_id.clone());
+        let mut machine = AppMachine::new(app.app_id.clone());
+        machine.newly_listed = Some(Arc::clone(&self.newly_listed));
         let g = self.engine.start_group(app.group, machine).await?;
         g.set_read_lease(self.app_read_lease_now());
         let _prev = self
@@ -3975,26 +4093,49 @@ impl Node {
             }
             let node = Arc::clone(&me);
             self.spawn_until_stopped(async move {
-                if !node.attests_as_replica(id, &addr).await
-                    || !node.joins_at_cluster_version(id, &addr).await
+                if node.attests_as_replica(id, &addr).await
+                    && node.joins_at_cluster_version(id, &addr).await
                 {
-                    if let Ok(mut j) = node.joining.lock() {
-                        let _was = j.remove(&id);
-                    }
-                    return;
-                }
-                // Up to `JOIN_WAIT` for it to catch up (a big state comes by snapshot); past it
-                // the node stays a learner and catches up whenever it answers. Promotion checks
-                // its lag on its own (`promote_learners`).
-                let deadline = tokio::time::Instant::now() + restore::JOIN_WAIT;
-                match node.system.add_learner(id, addr, deadline).await {
-                    Ok(()) => info!(node = id, "a registered node joined the system group"),
-                    Err(e) => warn!(node = id, error = %e, "a registered node could not join yet"),
+                    node.admit(id, addr).await;
                 }
                 if let Ok(mut j) = node.joining.lock() {
                     let _was = j.remove(&id);
                 }
             });
+        }
+    }
+
+    /// Add node `id` to the system group as a learner, if it is registered at `addr` still.
+    async fn admit(&self, id: NodeId, addr: String) {
+        #[cfg(feature = "testing")]
+        crate::testing::removal_parked(
+            &self.config.public_url,
+            crate::testing::RemovalStep::Admitting,
+        )
+        .await;
+        let deadline = system_write_deadline();
+        let added = {
+            let Some(_turn) = self.system_members_turn(deadline).await else {
+                return;
+            };
+            if !self.sys_caught_up().await
+                || !self.sys(|s| s.replica_node(&id).is_some_and(|n| n.addr == addr))
+            {
+                return;
+            }
+            self.system.add_learner_unwaited(id, addr, deadline).await
+        };
+        // Up to `JOIN_WAIT` for it to catch up (a big state comes by snapshot); past it
+        // the node stays a learner and catches up whenever it answers. Promotion checks
+        // its lag on its own (`promote_learners`).
+        let deadline = tokio::time::Instant::now() + restore::JOIN_WAIT;
+        let joined = match added {
+            Ok(index) => self.system.wait_caught_up(id, Some(index), deadline).await,
+            Err(e) => Err(e),
+        };
+        match joined {
+            Ok(()) => info!(node = id, "a registered node joined the system group"),
+            Err(e) => warn!(node = id, error = %e, "a registered node could not join yet"),
         }
     }
 
@@ -4038,6 +4179,9 @@ impl Node {
     /// enough learners exist to reach 3. Never grows past 3. Runs in the
     /// background, one change at a time.
     fn promote_learners(&self) {
+        let Ok(turn) = Arc::clone(&self.members_turn).try_lock_owned() else {
+            return;
+        };
         let status = self.system.status();
         if !status.is_leader || status.voters.len() >= SYSTEM_VOTERS {
             return;
@@ -4078,15 +4222,9 @@ impl Node {
         let Some(voters) = grow_voters(&status.voters, &voter_zones, &candidates) else {
             return;
         };
-        if self
-            .promoting
-            .swap(true, std::sync::atomic::Ordering::SeqCst)
-        {
-            return;
-        }
         self.spawn_until_stopped(async move {
-            // Bounded, so a change that cannot commit (a voter down) clears `promoting` and is
-            // tried again on a later pass rather than latching it until the voter is back.
+            // Bounded: the turn is given back, and a later pass tries again.
+            let _turn = turn;
             match me
                 .system
                 .change_voters(voters.clone(), system_write_deadline())
@@ -4095,9 +4233,406 @@ impl Node {
                 Ok(()) => info!(?voters, "learners became system voters"),
                 Err(e) => warn!(error = %e, "could not promote learners to system voters yet"),
             }
-            me.promoting
-                .store(false, std::sync::atomic::Ordering::SeqCst);
         });
+    }
+
+    /// Finish, on the system leader, the removal of a node that is struck from the fleet and
+    /// in the system group still. One a pass, the one tried longest ago.
+    fn finish_removals(&self) {
+        #[cfg(feature = "testing")]
+        if crate::testing::removals_held(&self.config.public_url) {
+            return;
+        }
+        let Ok(mut turn) = Arc::clone(&self.members_turn).try_lock_owned() else {
+            return;
+        };
+        if let Some(voters) = self.system.voters_half_changed_to() {
+            let me = self.this.lock().ok().and_then(|w| w.upgrade());
+            if let Some(me) = me.filter(|me| me.system.status().is_leader) {
+                self.spawn_until_stopped(async move {
+                    let deadline = system_write_deadline();
+                    match me.system.change_voters(voters, deadline).await {
+                        Ok(_) => {
+                            let _was = turn.warned.remove(&None);
+                        }
+                        Err(e) if turn.warns(None) => {
+                            warn!(error = %e, "a voter change of the leader before is not finished yet");
+                        }
+                        Err(_) => {}
+                    }
+                });
+            }
+            return;
+        }
+        // `promote_learners`, next in `reconcile`, first takes the learners that did catch up.
+        if std::mem::take(&mut turn.gives_way) {
+            return;
+        }
+        let tried_at = |id: &NodeId| turn.tried.iter().position(|t| t == id);
+        let Some(id) = self.unfinished_removals().into_iter().min_by_key(tried_at) else {
+            return;
+        };
+        let Some(me) = self.this.lock().ok().and_then(|w| w.upgrade()) else {
+            return;
+        };
+        self.spawn_until_stopped(async move {
+            turn.tried.retain(|t| *t != id);
+            turn.tried.push(id);
+            match me.finish_removal(id).await {
+                Ok(()) => {
+                    let _was = turn.warned.remove(&Some(id));
+                    info!(node = id, "a removed node left the system group");
+                }
+                Err(e) => {
+                    turn.gives_way = true;
+                    if turn.warns(Some(id)) {
+                        warn!(node = id, reason = %e, "a removed node still counts in a group: its removal waits");
+                    }
+                }
+            }
+        });
+    }
+
+    /// On the system leader: the nodes struck from the fleet that are in the system group still,
+    /// or that a tenant or session group votes on; that group's leader moves the vote
+    /// ([`Node::tend_placed_voters`]).
+    pub(crate) fn unfinished_removals(&self) -> Vec<NodeId> {
+        let mut left = self.half_removed();
+        let none_removed = self.sys(|s| s.fleet.removed_nodes.is_empty());
+        if none_removed || !self.system.status().is_leader {
+            return left;
+        }
+        let voters = self.family_voters_seen();
+        self.sys(|s| {
+            let voting = s
+                .fleet
+                .removed_nodes
+                .iter()
+                .filter(|id| voters.contains(id));
+            left.extend(voting);
+        });
+        left.sort_unstable();
+        left.dedup();
+        left
+    }
+
+    /// [`Node::unfinished_removals`], and on the system leader each struck node that is in the
+    /// group by its committed membership, though a newer one that leaves it out is written.
+    pub(crate) fn uncommitted_removals(&self) -> Vec<NodeId> {
+        let mut left = self.unfinished_removals();
+        if self.system.status().is_leader {
+            let struck = self.sys(|s| s.fleet.removed_nodes.clone());
+            let committed = |id: &NodeId| self.system.committed_member_addr(*id).is_some();
+            left.extend(struck.into_iter().filter(committed));
+            left.sort_unstable();
+            left.dedup();
+        }
+        left
+    }
+
+    /// The nodes that tenant and session groups count as voters, as [`Node::family_groups_voting_on`]
+    /// reads them, but for the groups whose voters are not known here.
+    fn family_voters_seen(&self) -> BTreeSet<NodeId> {
+        let mut seen: BTreeSet<NodeId> = self.sys(|s| {
+            let groups = s.tenant_groups.values();
+            groups
+                .filter_map(|g| s.group_voters.get(g).or_else(|| s.founding.get(g)))
+                .flatten()
+                .copied()
+                .collect()
+        });
+        for g in self.hosted_sessions() {
+            seen.extend(g.counted_voters().into_iter().chain(g.status().leader));
+        }
+        seen
+    }
+
+    /// On the system leader: the nodes struck from the fleet that are in the system group still.
+    fn half_removed(&self) -> Vec<NodeId> {
+        let status = self.system.status();
+        if !status.is_leader {
+            return Vec::new();
+        }
+        let members = [status.voters, status.learners].concat();
+        let removed = self.sys(|s| s.fleet.removed_nodes.clone());
+        crate::membership::half_removed(&members, &removed)
+    }
+
+    /// The fleet's version, and the nodes struck from that fleet whose removal that of `id` waits
+    /// for: they and `id` vote in the system group, by its newest membership or by the committed
+    /// one. A learner waits for none: the removal of a voter can wait for that learner to go.
+    pub(crate) fn removals_before(&self, id: NodeId) -> (u64, Vec<NodeId>) {
+        let (version, mut struck) = self.sys(|s| {
+            (
+                s.fleet.version(),
+                Vec::from_iter(s.fleet.removed_nodes.iter().copied()),
+            )
+        });
+        let voters = self.system.counted_voters();
+        struck.retain(|s| voters.contains(s) && voters.contains(&id));
+        (version, struck)
+    }
+
+    /// Whether an app or a placed group needs node `id` still.
+    fn needs_node(&self, id: NodeId) -> bool {
+        self.sys_machine(|m| m.apps_on(id).next().is_some())
+            || !self.family_groups_voting_on(id).is_empty()
+    }
+
+    /// Whether this node itself is struck from the fleet: such a node judges no removal by its own
+    /// copies of the groups.
+    pub(crate) fn struck(&self) -> bool {
+        self.sys(|s| s.fleet.removed_nodes.contains(&self.config.node_id))
+    }
+
+    /// Whether node `id` is struck from the fleet and out of the system group, by the newest and by
+    /// the committed membership.
+    pub(crate) fn has_left(&self, id: NodeId) -> bool {
+        self.sys(|s| s.fleet.removed_nodes.contains(&id))
+            && !self.is_raft_sender(id)
+            && id != self.config.node_id
+    }
+
+    /// A peer that applied the system log up to `applied` said that this node was removed: believed
+    /// of a peer further in that log than this node.
+    pub(crate) fn told_removed(&self, applied: Option<u64>) {
+        let mine = self.system.applied();
+        if applied.is_none_or(|theirs| theirs <= mine) {
+            return;
+        }
+        let now = mine + 1;
+        let before = self
+            .removed_at
+            .swap(now, std::sync::atomic::Ordering::Relaxed);
+        if before != now {
+            warn!("this node was removed from the cluster: it refuses its clients' requests");
+        }
+    }
+
+    /// Whether [`Node::told_removed`] holds still: a node that applies more of the system log is
+    /// sent it, so it is a member again.
+    fn was_told_removed(&self) -> bool {
+        let at = self.removed_at.load(std::sync::atomic::Ordering::Relaxed);
+        at != 0 && at == self.system.applied() + 1
+    }
+
+    /// Ask two other nodes, the leader this node knows first and the rest in turn, whether it is in
+    /// the cluster ([`Node::told_removed`]).
+    fn ask_whether_removed(&self) {
+        // Held until the round ends, so one round runs at a time.
+        let Ok(mut asked) = Arc::clone(&self.asked_removed).try_lock_owned() else {
+            return;
+        };
+        if asked.0.is_some_and(|at| at.elapsed() < REMOVED_ASK_EVERY) {
+            return;
+        }
+        *asked = (Some(tokio::time::Instant::now()), asked.1.wrapping_add(1));
+        let round = asked.1;
+        let me = self.this.lock().ok().and_then(|w| w.upgrade());
+        let Some(me) = me.filter(|_| !self.struck()) else {
+            return;
+        };
+        let leader = self.system.status().leader;
+        let mut others: Vec<(NodeId, String)> = self.sys(|s| {
+            let nodes = s.replica_nodes().map(|n| (n.id, n.addr.clone()));
+            nodes.filter(|(id, _)| *id != self.config.node_id).collect()
+        });
+        let first = round % others.len().max(1);
+        others.rotate_left(first);
+        others.sort_by_key(|(id, _)| Some(*id) != leader);
+        self.spawn_until_stopped(async move {
+            let _asked = asked;
+            let (none, mut answered) = (json!({}), 0);
+            for (_, addr) in others {
+                let asked = me.peer_post_answer(&addr, "internal/clock", &none);
+                let asked = tokio::time::timeout(Duration::from_secs(2), asked).await;
+                answered += usize::from(matches!(asked, Ok(Ok(_))));
+                if answered == 2 {
+                    return;
+                }
+            }
+        });
+    }
+
+    /// `503 NODE_REMOVED` on a node struck from the fleet that the system group's newest membership
+    /// leaves out, or that a peer told so. Judged each time: a change that is not committed can be
+    /// taken back.
+    pub(crate) fn refuse_once_removed(&self) -> Result<(), ApiError> {
+        let left = self.struck() && self.system.member_addr(self.config.node_id).is_none();
+        if left || self.was_told_removed() {
+            return Err(node_removed());
+        }
+        Ok(())
+    }
+
+    /// [`Node::refuse_once_removed`] for a client, which any other node can serve: from the strike
+    /// on, though the node may lead and vote for its peers until it has left.
+    pub(crate) fn refuse_clients_once_struck(&self) -> Result<(), ApiError> {
+        if self.struck() || self.was_told_removed() {
+            return Err(node_removed());
+        }
+        Ok(())
+    }
+
+    /// Ask the voter furthest along, of those that answer and are not struck, to lead the system
+    /// group. With none, this node leads on, and asks again on a later pass.
+    async fn hand_on_the_system_group(&self) {
+        let answering = self.system.answering();
+        let left = self.sys(|s| s.fleet.removed_nodes.clone());
+        let replication = self.system.metrics().replication.unwrap_or_default();
+        let fit = self.system.status().voters.into_iter();
+        let fit = fit.filter(|v| answering.contains(v) && !left.contains(v));
+        let next = fit.max_by_key(|v| replication.get(v).cloned().flatten().map(|l| l.index));
+        if let Some(next) = next {
+            if let Err(e) = self.system.hand_lead_to(next).await {
+                debug!(next, error = %e, "the lead was not handed on");
+            }
+        }
+    }
+
+    async fn finish_removal(&self, id: NodeId) -> Result<(), StillMember> {
+        const NEEDED: StillMember =
+            StillMember::NotNow("an app, or a tenant or session group, is on it still");
+        const HANDED_ON: StillMember =
+            StillMember::NotNow("this leader is removed itself, and asks another node to lead");
+        const UNCONFIRMED: StillMember =
+            StillMember::NotNow("the group did not confirm its leader");
+        if self.struck() {
+            // Also has an idle leader hear which voters answer.
+            if !self.sys_caught_up().await {
+                return Err(UNCONFIRMED);
+            }
+            self.hand_on_the_system_group().await;
+            return Err(HANDED_ON);
+        }
+        // Before the wait for a learner: it can take the whole deadline.
+        if self.needs_node(id) {
+            return Err(NEEDED);
+        }
+        let voters = self.system_voters_without(id).await?;
+        // The id may have been registered again since: judged on the newest state.
+        if !self.sys_caught_up().await {
+            return Err(UNCONFIRMED);
+        }
+        if !self.half_removed().contains(&id) {
+            return Err(StillMember::NotNow("it is not half removed any more"));
+        }
+        if self.needs_node(id) {
+            return Err(NEEDED);
+        }
+        #[cfg(feature = "testing")]
+        crate::testing::removal_parked(
+            &self.config.public_url,
+            crate::testing::RemovalStep::Leaving,
+        )
+        .await;
+        self.leave_system_group(id, voters).await
+    }
+
+    /// The turn to change the system group's members, waited for until `deadline`.
+    pub(crate) async fn system_members_turn(
+        &self,
+        deadline: calimero_log::Deadline,
+    ) -> Option<tokio::sync::MutexGuard<'_, RemovalPasses>> {
+        tokio::time::timeout_at(deadline, self.members_turn.lock())
+            .await
+            .ok()
+    }
+
+    /// The system group's voters once `id` is gone. A registered learner takes the place of a
+    /// removed voter while fewer than [`SYSTEM_VOTERS`] are left, and only once it has caught up
+    /// (it holds the log as it was when asked). One that does not catch up in time is not skipped
+    /// for a smaller voter set.
+    pub(crate) async fn system_voters_without(
+        &self,
+        id: NodeId,
+    ) -> Result<BTreeSet<NodeId>, StillMember> {
+        let st = self.system.status();
+        let mut voters: BTreeSet<NodeId> = st.voters.iter().copied().collect();
+        if !voters.remove(&id) {
+            return Ok(voters);
+        }
+        if voters.is_empty() {
+            return Err(StillMember::NotNow("it is the last voter"));
+        }
+        let learners: Vec<NodeId> = self.sys(|s| {
+            let others = st.learners.iter().copied().filter(|l| *l != id);
+            others.filter(|l| s.replica_node(l).is_some()).collect()
+        });
+        let caught_up_by = self.leave_deadline();
+        // Through the log as it is now, not by its lag alone.
+        let through = self.system.metrics().last_log_index;
+        let mut behind = Vec::new();
+        for l in learners {
+            if voters.len() >= SYSTEM_VOTERS {
+                break;
+            }
+            match self.system.wait_caught_up(l, through, caught_up_by).await {
+                Ok(()) => {
+                    let _new = voters.insert(l);
+                }
+                Err(e) => behind.push(format!("{l} ({e})")),
+            }
+        }
+        if voters.len() < SYSTEM_VOTERS && !behind.is_empty() {
+            return Err(StillMember::LearnersBehind(behind.join(", ")));
+        }
+        #[cfg(feature = "testing")]
+        crate::testing::removal_parked(
+            &self.config.public_url,
+            crate::testing::RemovalStep::VotersChosen,
+        )
+        .await;
+        Ok(voters)
+    }
+
+    /// Refused unless most of `voters` answer. Looked at again after each of two heartbeats: a
+    /// quiet group's voters answer only the round just made, each in its own time.
+    pub(crate) async fn can_go_on_with(
+        &self,
+        voters: &BTreeSet<NodeId>,
+    ) -> Result<(), StillMember> {
+        let mut looks_left = 2;
+        loop {
+            let answering = self.system.answering();
+            if crate::membership::live_majority(voters, &answering) {
+                return Ok(());
+            }
+            if looks_left == 0 {
+                let silent: Vec<NodeId> = voters.difference(&answering).copied().collect();
+                return Err(StillMember::VotersSilent(silent));
+            }
+            looks_left -= 1;
+            tokio::time::sleep(Duration::from_millis(self.config.raft.heartbeat_ms)).await;
+        }
+    }
+
+    /// Until when a node's leaving of the system group is waited for, each of its steps.
+    pub(crate) fn leave_deadline(&self) -> calimero_log::Deadline {
+        #[cfg(feature = "testing")]
+        if let Some(wait) = crate::testing::leave_wait_override(&self.config.public_url) {
+            return tokio::time::Instant::now() + wait;
+        }
+        system_write_deadline()
+    }
+
+    /// Take `id` out of the system group, leaving `voters` ([`Node::system_voters_without`]).
+    /// A voter change keeps every learner, so a learner is removed as one.
+    pub(crate) async fn leave_system_group(
+        &self,
+        id: NodeId,
+        voters: BTreeSet<NodeId>,
+    ) -> Result<(), StillMember> {
+        self.can_go_on_with(&voters).await?;
+        // Bounded: a joint change needs a majority of the old voters and of the new, so it is
+        // waited for until the deadline.
+        let deadline = self.leave_deadline();
+        let left = if self.system.status().learners.contains(&id) {
+            self.system.remove_learners([id].into(), deadline).await
+        } else {
+            self.system.change_voters(voters, deadline).await
+        };
+        left.map_err(StillMember::NotChanged)
     }
 
     /// The operator key this node was configured with, as the state records it.
@@ -4111,36 +4646,84 @@ impl Node {
             })
     }
 
-    /// Bring hosted groups in line with the system state.
-    /// Whether this node's app groups serve strong reads from a lease now: the operator allows
-    /// it (`Config::app_read_lease`; `auto` while every node's clock is trusted,
-    /// `Node::clocks_trusted`).
+    /// Whether this node's app groups serve strong reads from a lease now: as the operator set
+    /// it, or on `auto` while [`Node::clocks_trusted`].
     fn app_read_lease_now(&self) -> bool {
         self.app_read_lease.unwrap_or_else(|| self.clocks_trusted())
     }
 
-    /// Whether every registered node, this one included, runs on a clock its host cannot slow
-    /// (`tsc`), as each last answered `internal/clock`. A lease rests on the rate of every
-    /// voter's clock: the leader's, which times the lease, and each follower's, which times its
-    /// refusal to vote; one node on a host-set clock (`kvm-clock`) keeps leases off.
+    /// Whether this node and all of [`app_group_voters`] run on `tsc`, whose rate no host sets:
+    /// the leader's clock times the lease, each other voter's its refusal to vote.
     fn clocks_trusted(&self) -> bool {
-        if !trusted_clock(&self.config.public_url) {
-            return false;
-        }
+        self.untrusted_clocks().is_empty()
+    }
+
+    /// The nodes [`Node::clocks_trusted`] fails on, each with the `reason` label of
+    /// `calimero_read_lease_blocked`.
+    fn untrusted_clocks(&self) -> BTreeMap<NodeId, &'static str> {
         let me = self.config.node_id;
-        let nodes: Vec<NodeId> = self.sys(|s| s.fleet.nodes.keys().copied().collect());
+        let nodes: Vec<NodeId> = self.sys_machine(|m| app_group_voters(m).map(|n| n.id).collect());
         let known = self
             .clock_sources
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        nodes
-            .iter()
-            .filter(|id| **id != me)
-            .all(|id| known.get(id).is_some_and(|(tsc, _)| *tsc))
+        let mut untrusted: BTreeMap<NodeId, &'static str> = nodes
+            .into_iter()
+            .filter(|id| *id != me)
+            .filter_map(|id| match known.get(&id).and_then(|(tsc, _)| *tsc) {
+                Some(true) => None,
+                Some(false) => Some((id, "other_clock_source")),
+                None => Some((id, "no_answer")),
+            })
+            .collect();
+        if !trusted_clock(&self.config.public_url) {
+            let _prev = untrusted.insert(me, "other_clock_source");
+        }
+        untrusted
     }
 
-    /// Ask each registered node whose answer is older than `CLOCK_ASK_EVERY` for its clock
-    /// source (`internal/clock`), all at once; one that does not answer counts as untrusted.
+    /// Whether `auto` leases are on now, kept with what blocks them for `/metrics`; logged
+    /// when it differs from the last pass.
+    fn note_lease_blockers(&self) -> bool {
+        let blockers = self.untrusted_clocks();
+        let on = blockers.is_empty();
+        let before = self
+            .lease_blockers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .replace(blockers.clone());
+        if before.as_ref().map(BTreeMap::is_empty) == Some(on) {
+            return on;
+        }
+        if on {
+            let nodes: Vec<NodeId> = before.unwrap_or_default().into_keys().collect();
+            info!(was_blocked_by = ?nodes, "app groups' read lease is on: every node that can vote in an app group runs on tsc");
+        } else {
+            warn!(blocked_by = ?blockers, "app groups' read lease is off: every strong read costs a round to the followers");
+        }
+        on
+    }
+
+    /// The app groups' read lease, for `/metrics`: whether the operator allows it, whether it
+    /// is on, and the nodes that keep it off.
+    pub(crate) fn read_lease_state(&self) -> (bool, bool, BTreeMap<NodeId, &'static str>) {
+        let blockers = self
+            .lease_blockers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let on = self
+            .app_read_lease
+            .unwrap_or_else(|| blockers.as_ref().is_some_and(BTreeMap::is_empty));
+        (
+            self.app_read_lease != Some(false),
+            on,
+            blockers.unwrap_or_default(),
+        )
+    }
+
+    /// Ask each of [`app_group_voters`] whose answer is older than `CLOCK_ASK_EVERY` for its
+    /// clock source (`internal/clock`), all at once; one that does not answer is untrusted.
     async fn ask_clock_sources(&self) {
         let me = self.config.node_id;
         #[cfg(feature = "testing")]
@@ -4154,17 +4737,15 @@ impl Node {
                 .clock_sources
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            self.sys(|s| {
-                s.fleet
-                    .nodes
-                    .iter()
-                    .filter(|(id, _)| **id != me)
-                    .filter(|(id, _)| {
+            self.sys_machine(|m| {
+                app_group_voters(m)
+                    .filter(|n| n.id != me)
+                    .filter(|n| {
                         known
-                            .get(id)
+                            .get(&n.id)
                             .is_none_or(|(_, at)| now.duration_since(*at) >= every)
                     })
-                    .map(|(id, n)| (*id, n.addr.clone()))
+                    .map(|n| (n.id, n.addr.clone()))
                     .collect()
             })
         };
@@ -4177,7 +4758,7 @@ impl Node {
                 .await
                 .ok()
                 .and_then(Result::ok)
-                .is_some_and(|v| v["tsc"].as_bool() == Some(true));
+                .and_then(|v| v["tsc"].as_bool());
                 (id, tsc)
             }))
             .await;
@@ -4190,17 +4771,22 @@ impl Node {
         }
     }
 
+    /// Bring hosted groups in line with the system state.
     pub async fn reconcile(&self) {
         // Idle groups go quiet (calimero_log's `quiet` module).
         self.engine.set_quiet(true);
+        self.ask_whether_removed();
         // A leader voted out of a group hands it on.
         self.engine.set_transfer_leader(true);
         // App groups take the read lease (and drop it if the operator, or a node's clock, no
         // longer allows it).
-        if self.app_read_lease.is_none() {
-            self.ask_clock_sources().await;
-        }
-        let lease = self.app_read_lease_now();
+        let lease = match self.app_read_lease {
+            Some(on) => on,
+            None => {
+                self.ask_clock_sources().await;
+                self.note_lease_blockers()
+            }
+        };
         let groups: Vec<Arc<Group<AppMachine>>> = self
             .apps
             .read()
@@ -4247,6 +4833,7 @@ impl Node {
             self.raise_cluster_version();
             self.admit_registered_nodes();
             self.settle_sign_ups();
+            self.finish_removals();
             self.promote_learners();
             self.auto_update();
         }
@@ -4332,6 +4919,7 @@ impl Node {
                 info!(group, "stopped hosting app group");
             }
         }
+        self.engines.keep_cuts_of(|app| self.hosted(app).is_some());
         // Host the tenant system groups this node is a voter of: an
         // organization's own control plane lives in its tenant group, placed on
         // the system voters alongside the root system group. Nothing routes to
@@ -5127,7 +5715,7 @@ impl Node {
     /// group while it is founded (`SystemState::founding`), and as voting on `id` once it is
     /// formed, until this node learns its membership. Read as "no voters", it would let a node
     /// go while a group just placed on it still votes on it.
-    pub(crate) fn family_groups_voting_on(&self, id: NodeId) -> Vec<GroupId> {
+    pub fn family_groups_voting_on(&self, id: NodeId) -> Vec<GroupId> {
         // This node may hold no copy of a tenant group, or a copy it was removed from (frozen
         // at the voters it last saw): root's record of each tenant group's voters answers for
         // them, and only the session groups, which every system member holds, are read from
@@ -5155,11 +5743,11 @@ impl Node {
         groups
             .iter()
             .filter(|g| {
-                let st = g.status();
-                if st.voters.is_empty() {
+                let voters = g.counted_voters();
+                if voters.is_empty() {
                     return founding.get(&g.id()).is_none_or(|v| v.contains(&id));
                 }
-                st.voters.contains(&id) || st.leader == Some(id)
+                voters.contains(&id) || g.status().leader == Some(id)
             })
             .map(|g| g.id())
             .chain(voting)
@@ -5176,8 +5764,7 @@ impl Node {
         if !st.is_leader || !st.voters.contains(&self.config.node_id) {
             return;
         }
-        let mut voters = st.voters;
-        voters.sort_unstable();
+        let voters = Vec::from_iter(g.counted_voters());
         let group = g.id();
         let recorded = self.sys(|s| {
             s.formed_groups
@@ -5238,6 +5825,10 @@ impl Node {
         // A leader that voted itself out leads only until the group elects another: it changes
         // nothing more (openraft takes a membership change from a group's voting leader only).
         if !st.is_leader || !st.voters.contains(&self.config.node_id) {
+            return;
+        }
+        #[cfg(feature = "testing")]
+        if crate::testing::placed_voters_held(&self.config.cluster) {
             return;
         }
         let mut keep: Vec<NodeId> = self.sys(|s| {
@@ -5987,20 +6578,21 @@ impl Node {
             return Ok(bytes);
         }
         for addr in peers {
-            let path = format!("internal/segment/{hash}");
-            let Ok(resp) = self.peer_raw(addr, reqwest::Method::GET, &path, None).await else {
-                continue;
-            };
-            let Ok(bytes) =
-                calimero_sealed::client::read_body_capped(resp, crate::files::SEGMENT_BYTES).await
-            else {
-                continue;
-            };
-            if hex::encode(calimero_identity::sha256(&bytes)) == hash {
+            if let Some(bytes) = self.ask_segment(addr, hash).await {
                 return self.keep_segment(hash, bytes).await;
             }
         }
         Err(ApiError::unavailable("no peer holds the segment"))
+    }
+
+    /// Segment `hash` from the node at `addr`, checked, if it gives it.
+    pub(super) async fn ask_segment(&self, addr: &str, hash: &str) -> Option<Vec<u8>> {
+        let path = format!("internal/segment/{hash}");
+        let resp = (self.peer_raw(addr, reqwest::Method::GET, &path, None).await).ok()?;
+        let bytes = calimero_sealed::client::read_body_capped(resp, crate::files::SEGMENT_BYTES)
+            .await
+            .ok()?;
+        (hex::encode(calimero_identity::sha256(&bytes)) == hash).then_some(bytes)
     }
 
     /// Stores segment `hash` on this node, off the async workers: a synced write of up to a segment.
@@ -6398,9 +6990,20 @@ impl Node {
         peak: impl FnOnce(&R) -> Option<u64>,
     ) -> R {
         let (out, run) = off_workers(|| crate::usage::measure(f));
-        self.usage.ran(meter, run, peak(&out));
-        crate::metrics::wasm_run(kind, run.wall);
+        self.count_run(meter, kind, run, peak(&out));
         out
+    }
+
+    /// Adds one finished WASM run to `meter`'s app and to the metrics ([`Self::metered`]).
+    pub(crate) fn count_run(
+        &self,
+        meter: &Meter,
+        kind: calimero_app_host::InvocationKind,
+        run: crate::usage::Run,
+        peak: Option<u64>,
+    ) {
+        self.usage.ran(meter, run, peak);
+        crate::metrics::wasm_run(kind, run.wall);
     }
 
     /// Sample the state and blob bytes of every app hosted here
@@ -6734,23 +7337,19 @@ impl Node {
         }
     }
 
-    /// The app's leader's applied index, asked of the leader at `addr`
-    /// (`internal/app/index`): `None` when it does not answer one.
-    async fn app_read_index(&self, addr: &str, app_id: &str) -> Option<u64> {
-        self.peer_forward(addr, "internal/app/index", &json!({ "appId": app_id }))
-            .await
-            .ok()
-            .and_then(|v| v["index"].as_u64())
+    /// The applied index of the leader of `group`, `app_id`'s, asked of the leader at `addr`
+    /// (`internal/app/index`): `None` when it does not answer one, or answers for the group of
+    /// before a restore.
+    async fn app_read_index(&self, addr: &str, app_id: &str, group: GroupId) -> Option<u64> {
+        let asked = json!({ "appId": app_id });
+        let answer = self.peer_forward(addr, "internal/app/index", &asked).await;
+        index_of(&answer.ok()?, group)
     }
 
     /// App group `group`'s read-index rounds, shared by the strong views of its app on this
     /// node (`ReadRounds`).
     fn app_round(&self, group: GroupId) -> Arc<ReadRounds> {
-        let mut rounds = self
-            .app_reads
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Arc::clone(rounds.entry(group).or_default())
+        rounds_of(&self.app_reads, group)
     }
 
     /// A read index of `g`, the group of `app_id`, begun after this caller arrived and shared
@@ -6773,20 +7372,90 @@ impl Node {
                         crate::testing::misled_read_round(&self.config.public_url)
                     {
                         tokio::time::sleep(delay).await;
-                        return self.app_read_index(&leader, app_id).await;
+                        return self.app_read_index(&leader, app_id, g.id()).await;
                     }
                     match g.read_strong(|_, applied| applied).await {
                         Ok(i) => Some(i),
                         Err(WriteError::NotLeader {
                             leader: Some((id, addr)),
                         }) if id != self.config.node_id && !addr.is_empty() => {
-                            self.app_read_index(&addr, app_id).await
+                            self.app_read_index(&addr, app_id, g.id()).await
                         }
                         Err(_) => None,
                     }
                 }),
             )
             .await
+    }
+
+    /// The app's read index from whichever other replica leads: a replica that just joined does
+    /// not know which.
+    async fn ask_leader_index(&self, app_id: &str, group: GroupId) -> Option<u64> {
+        let addrs: Vec<String> = self.sys(|s| {
+            let app = s.apps.records.get(app_id)?;
+            let others = app.replicas.iter().filter(|r| **r != self.config.node_id);
+            Some(
+                others
+                    .filter_map(|r| s.replica_node(r).map(|n| n.addr.clone()))
+                    .collect(),
+            )
+        })?;
+        let mut asked: FuturesUnordered<_> = addrs
+            .iter()
+            .map(|a| self.app_read_index(a, app_id, group))
+            .collect();
+        while let Some(answer) = asked.next().await {
+            if answer.is_some() {
+                return answer;
+            }
+        }
+        None
+    }
+
+    /// The newest entry of `g`, the group of `app_id`, as its leader confirms it: one question for
+    /// all the streams that ask at the same moment.
+    async fn newest_entry(&self, g: &Group<AppMachine>, app_id: &str) -> Option<u64> {
+        rounds_of(&self.newest_reads, g.id())
+            .round(Duration::ZERO, async {
+                match self.app_read_round(g, app_id).await {
+                    Some(index) => Some(index),
+                    None => self.ask_leader_index(app_id, g.id()).await,
+                }
+            })
+            .await
+    }
+
+    /// Where a stream of `app_id`'s events from entry `from` on starts in `g`'s ring. A `from`
+    /// past every entry ([`LIVE_EVENTS`], or an index of before a restore) is only the
+    /// events after what the group's leader confirms now, or none would ever reach it.
+    pub(crate) async fn event_place(
+        &self,
+        g: &Group<AppMachine>,
+        app_id: &str,
+        from: u64,
+    ) -> Result<EventPlace, ApiError> {
+        let (ring, applied) = g.read_local(|m, applied| (m.subscribe_events(), applied));
+        let all = |from| EventPlace {
+            from,
+            next: 0,
+            ring: ring.clone(),
+            other_log: false,
+        };
+        if from <= applied + 1 {
+            return Ok(all(from));
+        }
+        let end = *ring.borrow();
+        let newest = (self.newest_entry(g, app_id).await)
+            .ok_or_else(|| ApiError::unavailable("the app's leader did not answer"))?;
+        if from <= newest + 1 {
+            return Ok(all(from));
+        }
+        Ok(EventPlace {
+            from: newest + 1,
+            next: end,
+            ring,
+            other_log: from < LIVE_EVENTS,
+        })
     }
 
     /// What `key` of `caller` was spent on, read at the app's read index; none when this node
@@ -6806,8 +7475,8 @@ impl Node {
     }
 
     /// This node's applied index of `app_id`'s group, once it confirmed it
-    /// leads it: what `internal/app/index` answers.
-    pub async fn app_read_index_here(&self, app_id: &str) -> Result<u64, ApiError> {
+    /// leads it, and that group: what `internal/app/index` answers.
+    pub async fn app_read_index_here(&self, app_id: &str) -> Result<(GroupId, u64), ApiError> {
         let app = self.app(app_id).await?;
         let g = self.replica_group(&app).ok_or_else(|| {
             ApiError::new(421, "NOT_LEADER", "this node holds no replica of the app")
@@ -6831,9 +7500,9 @@ impl Node {
             )
             .await;
         if let Some(index) = shared {
-            return Ok(index);
+            return Ok((g.id(), index));
         }
-        g.read_strong(|_, applied| applied)
+        g.read_strong(|_, applied| (g.id(), applied))
             .await
             .map_err(|e| match e {
                 WriteError::NotLeader { .. } => {
@@ -6940,7 +7609,7 @@ impl Node {
                         // the view goes to the leader.
                         let again = match round {
                             Some(_) => None,
-                            None => self.app_read_index(&addr, &req.app_id).await,
+                            None => self.app_read_index(&addr, &req.app_id, g.id()).await,
                         };
                         if let Some(index) = again {
                             if g.wait_applied(index, self.config.read_wait).await {
@@ -7448,14 +8117,15 @@ impl Node {
     }
 
     /// Group `g`'s snapshot file, first brought up to what this node has
-    /// applied (waiting up to 5 s for it): `(index, snapshot id, path)`, or
-    /// `None` while it has none.
+    /// applied (waiting up to 5 s for it): `(index, snapshot id, file)`, or
+    /// `None` while it has none. The file stays while its lease is held.
     pub(crate) async fn fresh_snapshot<M: calimero_log::Machine>(
         &self,
         g: &Group<M>,
-    ) -> eyre::Result<Option<(u64, String, PathBuf)>> {
+    ) -> eyre::Result<Option<(u64, String, SnapshotLease)>> {
         let applied = g.applied();
-        let fresh = |s: &Option<(u64, String, PathBuf)>| s.as_ref().is_some_and(|s| s.0 >= applied);
+        let fresh =
+            |s: &Option<(u64, String, SnapshotLease)>| s.as_ref().is_some_and(|s| s.0 >= applied);
         let mut snap = self.engine.snapshot_file(g.id())?;
         if !fresh(&snap) {
             g.snapshot_now().await?;
@@ -7505,7 +8175,7 @@ impl Node {
         };
         let manifest = crate::backup::Manifest {
             format: crate::backup::FORMAT,
-            merod: env!("CARGO_PKG_VERSION").to_owned(),
+            merod: crate::RELEASE_VERSION.to_owned(),
             release: self.own_release(),
             app: subject.to_owned(),
             group: g.id(),
@@ -7717,6 +8387,24 @@ mod retry_within_tests {
             })
             .await;
         assert!(failed.is_err() && (2..=4).contains(&calls), "{calls} calls");
+    }
+}
+
+#[cfg(test)]
+mod removal_passes_tests {
+    use super::{RemovalPasses, REMOVAL_WARN_EVERY};
+
+    /// What waits is logged at first and then once in each [`REMOVAL_WARN_EVERY`], each apart.
+    #[test]
+    fn a_wait_is_logged_again_only_after_a_while() {
+        let mut passes = RemovalPasses::default();
+        assert!(passes.warns(None));
+        assert!(!passes.warns(None));
+        assert!(passes.warns(Some(3)), "a node's removal is another matter");
+        let long_ago = tokio::time::Instant::now() - REMOVAL_WARN_EVERY;
+        let _was = passes.warned.insert(None, long_ago);
+        assert!(passes.warns(None));
+        assert!(!passes.warns(None) && !passes.warns(Some(3)));
     }
 }
 
@@ -7951,6 +8639,12 @@ pub struct OutboundLog {
     pub partial: bool,
 }
 
+/// The registered nodes that can vote in an app group: the replica nodes, and any an app names.
+fn app_group_voters(m: &SystemMachine) -> impl Iterator<Item = &NodeRecord> {
+    (m.state.fleet.nodes.values())
+        .filter(|n| m.state.replica_node(&n.id).is_some() || m.apps_on(n.id).next().is_some())
+}
+
 /// Whether this node's clock source is the CPU's own time-stamp counter (`tsc`): under TDX the
 /// host cannot change its rate, while a paravirtual clock (`kvm-clock`) is the host's to set.
 /// The read lease (`Config::app_read_lease`) is on by default only then.
@@ -8068,6 +8762,23 @@ pub fn check_sys_read_lease(lease: Duration, raft: &calimero_log::Config) -> eyr
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod index_of_tests {
+    use serde_json::json;
+
+    use super::index_of;
+
+    /// A replica still on the group of before a restore names an index of another log.
+    #[test]
+    fn an_index_counts_only_for_the_group_asked_about() {
+        assert_eq!(index_of(&json!({ "group": 7, "index": 3 }), 7), Some(3));
+        assert_eq!(index_of(&json!({ "group": 5, "index": 100 }), 7), None);
+        let earlier_release = json!({ "index": 3 });
+        assert_eq!(index_of(&earlier_release, 7), Some(3));
+        assert_eq!(index_of(&json!({}), 7), None);
+    }
 }
 
 #[cfg(test)]

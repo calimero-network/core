@@ -457,8 +457,17 @@ async fn ops_remove_node(
         &json!({ "id": id }),
         given,
     )?;
+    // The turn first: what is checked below holds until the change.
+    let turn = node.system_members_turn(crate::node::system_write_deadline());
+    let Some(_turn) = turn.await else {
+        return Err(ApiError::unavailable(
+            "another change of the system group's members is under way; retry in a moment",
+        ));
+    };
+    node.refuse_once_removed()?;
     let st = node.system.status();
     if !st.is_leader {
+        node.refuse_clients_once_struck()?;
         let addr = st
             .leader
             .and_then(|l| node.sys(|s| s.fleet.nodes.get(&l).map(|n| (l, n.addr.clone()))));
@@ -466,24 +475,33 @@ async fn ops_remove_node(
             leader: addr,
         }));
     }
-    let mut voters: std::collections::BTreeSet<u64> =
-        st.voters.iter().copied().filter(|v| *v != id).collect();
-    if voters.is_empty() {
+    if !node.sys_caught_up().await {
+        return Err(ApiError::unavailable(
+            "the system group did not confirm its leader; retry in a moment",
+        ));
+    }
+    if node.struck() {
+        return Err(ApiError::unavailable(
+            "this leader is removed from the fleet itself and hands the lead on; ask the next leader in a moment",
+        ));
+    }
+    if st.voters == [id] {
         return Err(ApiError::bad_request(
             "LAST_NODE",
             "the cluster's last voter cannot be removed",
         ));
     }
-    let in_membership = st.voters.iter().chain(&st.learners).any(|m| *m == id);
     // Placed tenant and session groups keep their own voters: a node is removed only once
     // none of them votes on it, or removing several in turn could leave one without a quorum,
     // which no membership change can then repair. The first ask drains it (`DrainNode`, on
     // the removal's own signature, unspent), each such group's leader moves its vote off it,
     // and the same signed request goes ahead once none is left
     // ([placement design](https://github.com/calimero-network/core/blob/master/docs/design/system-group-placement.md)).
+    // Struck already: this request goes on from there.
+    let struck = || node.sys(|s| s.fleet.removed_nodes.contains(&id));
     let voting = node.family_groups_voting_on(id);
     if !voting.is_empty() {
-        if !node.sys(|s| s.fleet.draining_nodes.contains(&id)) {
+        if !struck() && !node.sys(|s| s.fleet.draining_nodes.contains(&id)) {
             let _drained = node
                 .sys_write(&SystemCmd::DrainNode {
                     id,
@@ -491,67 +509,117 @@ async fn ops_remove_node(
                 })
                 .await?;
         }
-        let named: Vec<String> = voting
-            .iter()
-            .take(MAX_GROUPS_NAMED)
-            .map(u64::to_string)
-            .collect();
-        return Err(ApiError::unavailable(&format!(
-            "node {id} is draining: {} tenant or session groups still vote on it (groups {}{}); they are moving off it: retry in a moment",
-            voting.len(),
-            named.join(", "),
-            if voting.len() > MAX_GROUPS_NAMED { ", …" } else { "" }
-        )));
+        return Err(still_voting(id, &voting));
     }
-    let _ok = node.sys_write(&SystemCmd::RemoveNode { id, proof }).await?;
-    if !in_membership {
-        return Ok(Json(json!(NodeRemoved {
-            status: node.system.status(),
-        })));
-    }
-    // A learner takes the removed voter's place only once it has caught up (within openraft's
-    // replication lag, as `tend_placed_voters` asks): one far behind would hold the joint change
-    // until it caught up. One that does not catch up in time is not skipped for a smaller
-    // voter set: the removal answers `503` naming it, and a retry finds it further along.
-    let learners: Vec<u64> = node.sys(|s| {
-        st.learners
-            .iter()
-            .copied()
-            .filter(|l| *l != id && s.replica_node(l).is_some())
-            .collect()
-    });
-    let caught_up_by = crate::node::system_write_deadline();
-    let mut behind = Vec::new();
-    for l in learners {
-        if voters.len() >= 3 {
-            break;
+    let feature = crate::system::cluster_version::Feature::RepeatedRemovals;
+    // One voter leaves at a time. The version has every node refuse this strike if another one is
+    // logged first, under this leader or the next.
+    let mut fleet_version = None;
+    if !struck() {
+        let (version, unfinished) = node.removals_before(id);
+        if let Some(first) = unfinished.first() {
+            return Err(ApiError::unavailable(&format!(
+                "node {first} is removed from the fleet and votes in the system group still: wait until its removal is finished, then remove node {id}"
+            )));
         }
-        match node.system.wait_caught_up(l, None, caught_up_by).await {
-            Ok(()) => {
-                let _new = voters.insert(l);
+        fleet_version = node.feature_logged(feature).then_some(version);
+        // Once struck, the node cannot stay: refuse here what would stop its leaving.
+        let not_yet = |e| {
+            ApiError::unavailable(&format!(
+                "node {id} cannot leave the system group yet: {e}; retry in a moment"
+            ))
+        };
+        let voters = node.system_voters_without(id).await.map_err(not_yet)?;
+        node.can_go_on_with(&voters).await.map_err(not_yet)?;
+    }
+    #[cfg(feature = "testing")]
+    crate::testing::removal_parked(
+        &node.config.public_url,
+        crate::testing::RemovalStep::GroupsChecked,
+    )
+    .await;
+    let strike = SystemCmd::RemoveNode {
+        id,
+        fleet_version,
+        proof,
+    };
+    if struck() && !node.feature_logged(feature) {
+        // Judged here only: every node would refuse the entry.
+        node.sys_machine(|m| crate::system::prejudge(m, &strike))
+            .map_err(crate::node::rejected)?;
+    } else {
+        let written = node.sys_write(&strike).await;
+        let _struck = written.map_err(|e| {
+            if e.code == "FLEET_CHANGED" {
+                ApiError::unavailable(&e.message)
+            } else {
+                e
             }
-            Err(e) => behind.push(format!("{l} ({e})")),
-        }
-    }
-    if voters.len() < 3 && !behind.is_empty() {
-        return Err(ApiError::unavailable(&format!(
-            "node {id} is removed from the fleet, but the learners that would take its vote have not caught up: {}; retry in a moment",
-            behind.join(", ")
-        )));
-    }
-    // Bounded: a joint change needs a majority of the old voters and of the new, so one
-    // that cannot commit (a voter down or partitioned) answers `503` naming the voters behind
-    // instead of holding the request, and the change goes on in the background.
-    node.system
-        .change_voters(voters, crate::node::system_write_deadline())
-        .await
-        .map_err(|e| match e {
-            calimero_log::WriteError::TimedOut { .. } => voters_behind(&node, &e),
-            e => membership_err(&e),
         })?;
+    }
+    // Looked at again after the strike.
+    let voting = node.family_groups_voting_on(id);
+    if !voting.is_empty() {
+        return Err(still_voting(id, &voting));
+    }
+    if node.system.member_addr(id).is_some() {
+        leave_system_group(&node, id).await?;
+    }
+    // Done once the change is committed.
+    node.system
+        .wait_left(id, node.leave_deadline())
+        .await
+        .map_err(|e| left_err(&node, id, crate::node::StillMember::NotChanged(e)))?;
+    // Or since.
+    let voting = node.family_groups_voting_on(id);
+    if !voting.is_empty() {
+        return Err(still_voting(id, &voting));
+    }
     Ok(Json(json!(NodeRemoved {
         status: node.system.status(),
     })))
+}
+
+/// Tenant or session groups (`voting`) vote on node `id` still.
+fn still_voting(id: u64, voting: &[u64]) -> ApiError {
+    let named: Vec<String> = voting
+        .iter()
+        .take(MAX_GROUPS_NAMED)
+        .map(u64::to_string)
+        .collect();
+    ApiError::unavailable(&format!(
+        "node {id} is draining: {} tenant or session groups still vote on it (groups {}{}); they are moving off it: retry in a moment",
+        voting.len(),
+        named.join(", "),
+        if voting.len() > MAX_GROUPS_NAMED { ", …" } else { "" }
+    ))
+}
+
+/// The removal's second step: node `id`, struck from the fleet, leaves the system group.
+async fn leave_system_group(node: &Node, id: u64) -> Result<(), ApiError> {
+    let failed = |e| left_err(node, id, e);
+    let voters = node.system_voters_without(id).await.map_err(failed)?;
+    // Judged on the newest state: the id may be registered again.
+    if !node.sys(|s| s.fleet.removed_nodes.contains(&id)) {
+        return Err(ApiError::unavailable(&format!(
+            "node {id} was registered again while it was removed: it stays"
+        )));
+    }
+    node.leave_system_group(id, voters).await.map_err(failed)
+}
+
+/// Why node `id`, struck from the fleet, is not known to have left the system group.
+fn left_err(node: &Node, id: u64, e: crate::node::StillMember) -> ApiError {
+    use crate::node::StillMember;
+    match e {
+        StillMember::NotChanged(e @ calimero_log::WriteError::TimedOut { .. }) => {
+            voters_behind(node, &e)
+        }
+        StillMember::NotChanged(e) => membership_err(&e),
+        e => ApiError::unavailable(&format!(
+            "node {id} is removed from the fleet, but {e}; retry in a moment"
+        )),
+    }
 }
 
 #[derive(Deserialize)]

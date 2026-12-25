@@ -129,8 +129,8 @@ a bug: it stays dense only with a link to the issue.
 
 ### Seeded faults (`calimero-log`)
 
-`crates/log/tests/sim.rs` runs one group on three engines over the in-memory
-transport and, for each seed, a plan of 30 steps drawn from it: writes,
+`crates/log/tests/sim.rs` runs two groups on three engines over the in-memory
+transport and, for each seed, a plan of 30 steps drawn from it: writes to both groups,
 crashes (half of them losing the writes not yet synced, as power loss would),
 restarts, a node partitioned off, messages dropped or delayed, and snapshot
 builds with log purges that make a lagging or restarted node install a
@@ -506,6 +506,10 @@ the latest published one, against this tree:
    restarted from its data directory and everything is read again.
 
 </Steps>
+
+**Snapshots between releases.** The roll never leaves an old node behind a new leader's log cut, so the three-node job then runs `crates/node/tests/fault/upgrade_snapshots.py`.
+It starts a cluster of both releases, stops one replica of an app until the others have cut the log past it, and starts it again: once with a leader on this tree and a follower on the pinned release, once the other way round.
+The returning node takes no snapshot of its own, so `calimero_group_snapshot_index` past what it had applied proves that the leader's arrived.
 
 What is written and checked lives in cases, `upgrade_cases/NN_*.py`, each a
 `Case` with `seed`, `mixed`, `verify` and `extend` steps (the

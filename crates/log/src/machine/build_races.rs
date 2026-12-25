@@ -63,22 +63,17 @@ async fn machine_with(dir: &Path, commands: &[&str]) -> StateMachine<Rows> {
 
 /// The index and rows of a snapshot a build handed to openraft.
 async fn built(db: &Db, snapshot: Snapshot) -> (u64, State) {
-    let file = std::fs::File::open(&snapshot.snapshot.path).unwrap();
+    let sealed = snapshot.snapshot.file();
+    let file = std::fs::File::open(&sealed.path).unwrap();
     let mut rows = Vec::new();
-    read_frames(
-        &db.snapshot_sealer,
-        GROUP,
-        &snapshot.snapshot.id,
-        file,
-        |k, sealed| {
-            let v = db.open_state(GROUP, k, sealed)?;
-            rows.push((
-                String::from_utf8_lossy(k).into_owned(),
-                String::from_utf8_lossy(&v).into_owned(),
-            ));
-            Ok(())
-        },
-    )
+    read_frames(&db.snapshot_sealer, GROUP, &sealed.id, file, |k, sealed| {
+        let v = db.open_state(GROUP, k, sealed)?;
+        rows.push((
+            String::from_utf8_lossy(k).into_owned(),
+            String::from_utf8_lossy(&v).into_owned(),
+        ));
+        Ok(())
+    })
     .unwrap();
     (snapshot.meta.last_log_id.map_or(0, |l| l.index), rows)
 }
@@ -129,11 +124,12 @@ async fn follower_receiving(
     commands.resize(10, "y=new");
     let mut leader = machine_with(leader_dir, &commands).await;
     let snapshot = leader.build().unwrap();
+    let sealed = snapshot.snapshot.file();
     let follower = machine_with(follower_dir, &["x=old", "x=old"]).await;
-    let received = follower.snapshot_path(&format!("g{GROUP}-recv-test.snap"));
-    let _bytes = std::fs::copy(&snapshot.snapshot.path, &received).unwrap();
+    let received = receiving_file(&follower.db, GROUP);
+    let _bytes = std::fs::copy(&sealed.path, &received).unwrap();
     let file = SnapshotFile {
-        id: snapshot.snapshot.id,
+        id: sealed.id,
         path: received,
     };
     (follower, snapshot.meta, file)
@@ -202,8 +198,7 @@ async fn a_build_that_ends_after_a_replace_never_serves_the_state_before() {
     let backup_dir = tempfile::tempdir().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let mut source = machine_with(backup_dir.path(), &["x=new", "y=new"]).await;
-    let backup = source.build().unwrap();
-    let backup_path = backup.snapshot.path.clone();
+    let backup = source.build().unwrap().snapshot.file();
     let mut sm = machine_with(dir.path(), &["x=old", "x=old", "x=old"]).await;
     let build = held_build(&mut sm, dir.path(), BuildPoint::Record).await;
 
@@ -211,8 +206,9 @@ async fn a_build_that_ends_after_a_replace_never_serves_the_state_before() {
         &sm.state,
         &sm.shared,
         GROUP,
-        &backup.snapshot.id,
-        &backup_path,
+        &backup.id,
+        &backup.path,
+        |_k, v| Ok(Some(v)),
     )
     .unwrap();
     assert_eq!(rows, 2);

@@ -99,6 +99,8 @@ pub enum Feature {
     /// to the app's usage book: an older node would keep a book without them
     /// ([The usage book](https://calimero-network.github.io/core/protocol/execution/#the-usage-book)).
     CallUnits,
+    /// Removing a node the fleet already removed succeeds and changes nothing.
+    RepeatedRemovals,
     /// An organization's tenant group is backed up by the node that leads it; below it the system
     /// group's leader backs up every one it holds. Nothing is refused for it: it keeps an old and
     /// a new node from both backing a group up, or neither.
@@ -129,6 +131,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::RingReplayEvents,
     Feature::EventByteBudget,
     Feature::CallUnits,
+    Feature::RepeatedRemovals,
     Feature::TenantLeaderBackups,
 ];
 
@@ -162,6 +165,7 @@ impl Feature {
             Self::RingReplayEvents => "ringReplayEvents",
             Self::EventByteBudget => "eventByteBudget",
             Self::CallUnits => "callUnits",
+            Self::RepeatedRemovals => "repeatedRemovals",
             Self::TenantLeaderBackups => "tenantLeaderBackups",
             #[cfg(test)]
             Self::Later => "later",
@@ -193,7 +197,11 @@ impl Feature {
             // Above 1.0.2, which rc.47 already advertises.
             Self::RingReplayEvents => "1.0.3",
             // Above 1.0.3, which builds with `RingReplayEvents` alone advertise.
-            Self::EventByteBudget | Self::CallUnits | Self::TenantLeaderBackups => "1.0.4",
+            Self::EventByteBudget | Self::CallUnits => "1.0.4",
+            // Above 1.0.4, which builds without `RepeatedRemovals` advertise.
+            Self::RepeatedRemovals => "1.0.5",
+            // Above 1.0.5, which builds without `TenantLeaderBackups` advertise.
+            Self::TenantLeaderBackups => "1.0.6",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
@@ -470,6 +478,10 @@ impl SystemCmd {
                 vec![Feature::DeploymentSignUp]
             }
             Self::CreateApp { join: Some(_), .. } => vec![Feature::UnitJoin],
+            Self::RemoveNode {
+                fleet_version: Some(_),
+                ..
+            } => vec![Feature::RepeatedRemovals],
             _ => Vec::new(),
         }
     }
@@ -560,6 +572,7 @@ mod tests {
         assert_eq!(set(V1_0, &[]).features(), vec![Feature::ClusterVersion]);
         let remove = SystemCmd::RemoveNode {
             id: 1,
+            fleet_version: None,
             proof: Value::Null,
         };
         assert!(remove.features().is_empty());
@@ -800,6 +813,7 @@ mod tests {
         let _ok = m
             .run_authorized(SystemCmd::RemoveNode {
                 id: 3,
+                fleet_version: Some(m.state.fleet.version()),
                 proof: Value::Null,
             })
             .unwrap();

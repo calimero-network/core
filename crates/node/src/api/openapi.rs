@@ -627,6 +627,11 @@ const COMMON_CODES: &[(u16, &str, &str)] = &[
         "a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`)",
     ),
     (503, "UNAVAILABLE", "the cluster cannot answer now"),
+    (
+        503,
+        "NODE_REMOVED",
+        "this node was removed from the cluster; send it to another node",
+    ),
 ];
 
 const DESCRIPTION: &str = "\
@@ -647,7 +652,8 @@ says more (the challenge of a `412 CONFIRM_REQUIRED`, the statement of a `428 \
 OPERATOR_SIGNATURE_REQUIRED`, `leaderUrl` of a `421 NOT_LEADER`). Each operation lists \
 the codes it raises itself and those its credential implies, per status in \
 `x-calimero-codes` (every error answer is the one `Error` schema); any operation may also answer \
-`400 BAD_REQUEST`, `400 REJECTED`, `421 NOT_LEADER` and `503 UNAVAILABLE`. A request refused \
+`400 BAD_REQUEST`, `400 REJECTED`, `421 NOT_LEADER`, `503 UNAVAILABLE` and `503 NODE_REMOVED` \
+(this node left the cluster: send it to another). A request refused \
 before its handler runs has the same shape: a body, query or path parameter that does not \
 parse is `400 BAD_REQUEST`, a body past its limit `413 TOO_LARGE`, a JSON body sent without \
 `Content-Type: application/json` `415 UNSUPPORTED_MEDIA_TYPE`, a path no route has \
@@ -2821,7 +2827,7 @@ fn operations() -> Vec<Op> {
             .step_up_when("the method is a `confirm` method of the app's ABI")
             .retry_safe_with("idempotencyKey"),
         get("/apps/{app}/events", "events", AppAccess, "An app's events as server-sent events")
-            .about("Committed events from index `from`, then live ones, each to its audience. When the node may no longer have every event from `from` on, the first frame is `event: events-reset` (`{}`, no id): read the state again. With `watch=true`, a watch stream instead: its first frame is `event: stream` with `{ stream }`, then `event: view-result` (`id: <index>:<seq>`, `{ sub, index, answer }`, or `{ sub, index, error }` for an app error) when a watched view's answer changed (the first change at once, then at most one per the watch's interval), `event: view-changed` (`{ sub, index }`) when the new answer is over 64 KiB (read it), and `event: watch-ended` (`{ sub, reason }`: `access-lost`, `view-refused` or `read-set-unbounded`) when a watch is dropped. `stream` with `last` (or `Last-Event-ID`) resumes a stream within 30 s: each watch touched after `last` is sent its current answer again; a stream that is gone comes back as a new one followed by `event: watch-reset` (`{}`), and its watches must be added again.")
+            .about("Committed events from index `from`, then live ones, each to its audience. `from` = 2^53 - 1 asks for live events only; a lower one past the app's newest entry is an index of the log from before a restore, and the stream starts with `events-reset`. When the node may no longer have an event the stream has yet to send, a frame says `event: events-reset` (`{}`, no id) ahead of what follows: read the state again. With `watch=true`, a watch stream instead: its first frame is `event: stream` with `{ stream }`, then `event: view-result` (`id: <index>:<seq>`, `{ sub, index, answer }`, or `{ sub, index, error }` for an app error) when a watched view's answer changed (the first change at once, then at most one per the watch's interval), `event: view-changed` (`{ sub, index }`) when the new answer is over 64 KiB (read it), and `event: watch-ended` (`{ sub, reason }`: `access-lost`, `view-refused` or `read-set-unbounded`) when a watch is dropped. `stream` with `last` (or `Last-Event-ID`) resumes a stream within 30 s: each watch touched after `last` is sent its current answer again; a stream that is gone comes back as a new one followed by `event: watch-reset` (`{}`), and its watches must be added again.")
             .query::<super::EventsQuery>("{ from?: uint, watch?: bool, stream?: string, last?: uint }")
             .events("each committed event the caller is in the audience of, or a watch stream's notices")
             .errors(&[(429, "RATE_LIMITED"), (503, "UNAVAILABLE")]),
@@ -4955,6 +4961,7 @@ mod tests {
             "REJECTED",
             "NOT_LEADER",
             "UNAVAILABLE",
+            "NODE_REMOVED",
             "INTERNAL",
         ];
         let mut wrong = Vec::new();

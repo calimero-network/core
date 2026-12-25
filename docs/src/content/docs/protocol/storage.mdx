@@ -25,9 +25,9 @@ written, keeps its maps in their own order (`stored::entry`).
 
 The database is opened with tuned column and table options
 (`calimero-log`'s `tuning`): compression, bloom filters, one bounded block
-cache (128 MiB). Log appends, votes and blobs are synced writes; RocksDB shares
-one WAL sync between the groups writing at once, and groups never queue behind
+cache (128 MiB). Log appends, votes and blobs are synced before they count, and groups never queue behind
 one another.
+The node syncs its write-ahead log for one round of appends at a time: every append written before a sync starts shares it, and one that arrives during it waits for the next (`calimero-log`'s `flush`).
 The `blobs` column keeps values of 64 KiB and up in RocksDB blob files, uncompressed, so compaction moves pointers and not the bytes.
 
 ## Columns
@@ -201,6 +201,7 @@ backup against its manifest; `backup::latest` opens the newest one with K_c and
 returns its index and rows. A restore writes a backup's rows into a new group
 (`Group::replace_state`): each row is opened and sealed again for that group,
 and a hidden key is hidden again under it.
+The app's events are left out: the new group's ring starts empty ([Events](/protocol/reads/#events)).
 
 ## Recovery files
 
@@ -423,8 +424,8 @@ seeded by the receiving node), bundles, releases and the key, refused where any 
 `GET /ops/recovery-files` lists headers and signatures, never keys.
 App files: each segment an app's files list is written beside its files, sealed per app
 (`seg-<app>.<hash>`, `write_recovery_segment`, `seal_segment`: `FileSealer` under
-`backup::tag(file_key, "calimero.recovery.segment.v1|<hash>")`; unlisted ones go after
-`SEGMENT_KEEP`), and before a restore opened with the old cluster's file key (`AppMeta::file_key`,
+`backup::tag(file_key, "calimero.recovery.segment.v1|<hash>")`; one the node lacks is tried
+again on every pass; unlisted ones go after `SEGMENT_KEEP`), and before a restore opened with the old cluster's file key (`AppMeta::file_key`,
 `open_segment`), checked by hash and stored as it is (`Node::load_recovery_segments`,
 `409 RECOVERY_SEGMENTS_MISSING`).
 Every recovery file used is attested under the peer policy (`Node::check_recovery_attestation`, `400

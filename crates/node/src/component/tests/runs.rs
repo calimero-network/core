@@ -1731,7 +1731,12 @@ fn an_unreadable_run_record_makes_the_host_fail_closed() {
     let key = tables::record_key("runs", &[KeyPart::Str("r1".into())]);
     tx.put_hidden(rows::TABLES, &key, b"not cbor");
     tx.commit().unwrap();
-    assert!(w.r.machine.runs_provider(None).active().is_err());
+    let runs = w.r.machine.runs_provider(None);
+    assert!(runs.active().is_err());
+    assert!(runs.job("j").is_err(), "the next read ends on the fault");
+    assert!(runs.active().is_err());
+    runs.forget_fault();
+    assert_eq!(runs.job("j"), Ok(None), "forgotten, it does not");
 }
 
 /// Each table records its layout's version with its first write, and a group whose table holds

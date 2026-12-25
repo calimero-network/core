@@ -79,7 +79,7 @@ impl Node {
                 .ok_or_else(|| ApiError::unavailable("the app's group has no snapshot yet"))?;
         let manifest = crate::backup::Manifest {
             format: crate::backup::FORMAT,
-            merod: env!("CARGO_PKG_VERSION").to_owned(),
+            merod: crate::RELEASE_VERSION.to_owned(),
             release: self.own_release(),
             app: app_id.to_owned(),
             group: g.id(),

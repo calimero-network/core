@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Fails while any retired bytecode/hash identifier survives in tracked sources,
-# or a module is a `mod.rs` the module rule does not allow.
+# a module is a `mod.rs` the module rule does not allow, or the node takes a crate's
+# version for its release.
 # One name per concept: ApplicationId, BytecodeId, ContentHash.
 set -euo pipefail
 
@@ -55,6 +56,13 @@ fi
 # binary of its own.
 if hits=$(git ls-files -- ':(glob)**/mod.rs' | grep -vE '(^|/)tests/common/mod\.rs$'); then
   echo "a module is foo.rs, not foo/mod.rs (CODING_STANDARDS.md, \"Modules\"):"
+  echo "$hits"
+  status=1
+fi
+
+# The release is RELEASE_VERSION; every crate's own version is the placeholder 0.0.0.
+if hits=$(git grep -nE '(env!|var(_os)?)\("CARGO_PKG_VERSION' -- crates/node crates/control-plane crates/log); then
+  echo "the release is RELEASE_VERSION, not the crate's version:"
   echo "$hits"
   status=1
 fi

@@ -63,11 +63,44 @@ group there, so it never applies part of one
 ([Format versions](/protocol/storage/#format-versions)). An SDK 0.12 app's
 entries (`AppCmd`, wasmer) apply as no-ops: that runtime is gone.
 
-Entries are capped at `MAX_ENTRY_BYTES`, 1 MiB. openraft gives each append RPC
-one heartbeat interval, so a much larger entry would never reach a follower and
-would stall everything behind it. Large content goes to the
+Entries are capped at `MAX_ENTRY_BYTES`, 1 MiB: every replica stores and applies
+each one whole. Large content goes to the
 [blob store](/protocol/blobs/) and the entry carries its hash. `Group::write`
 refuses a larger command (`WriteError::TooLarge`) before anything is appended.
+
+One append carries at most `MAX_APPEND_BYTES`, 4 MiB of the log, and always at
+least one entry; the rest follows in the next append. It has one heartbeat
+interval to be answered, plus the time its commands take at 2 MB/s (about 2.7
+MB/s on the wire), and `MAX_APPEND_TIME`, 6.5 s, at most. After a timeout the
+next append has half the entries and twice the time, up to 16 times; each answer
+takes one such step back. Small entries stay together, 64 KiB of them, while the
+time still grows, and are halved after that, down to one: on a slow disk one
+entry a round takes too long, and on a slow link many may never arrive together.
+So a largest entry of one group needs a link of about 1.8 Mbit/s, and several
+groups with entries that large need about 10 Mbit/s. On a link that needs
+shorter appends every failed one is wasted: by calculation between a third and
+two thirds of the link carries entries that count. A follower that returns from
+silence can wait for the append left open, 3.7 s for a small one and 6.5 s at
+most. Only the leader applies these limits, so nodes of different releases
+replicate together.
+
+All groups' appends to one node share `MAX_OPEN_APPEND_BYTES`, 8 MiB open at
+once, so that many groups catching one follower up leave it room for heartbeats
+and calls. Appends of 64 KiB or less share a room of their own,
+`MAX_OPEN_SMALL_APPEND_BYTES`, 2 MiB, so a small write does not wait behind
+large ones. A further append waits its turn, first come, first served, and its
+time starts when it is sent. After timeouts an append takes up to 16 times its
+size of that room, one of 64 KiB or less up to 4 times, so that fewer share a
+slow link. One that takes 4 KiB or less never waits.
+
+So a group that needs the returning node for its majority commits a write over
+64 KiB only after the large appends ahead of it, up to 4 MiB for each group. With
+100 such groups on a 1 Gbit/s link that is about 4.5 s, and the leaders hold the
+waiting appends in memory, about 400 MiB. A smaller write waits only behind small
+appends. When 1,000 groups with 60 KB each return at once after a long silence,
+that is by calculation about 4 s at worst with a round trip of 1 ms, and about
+7 s with one of 50 ms. An append whose leader has stepped down keeps its place
+until its turn, and the follower then refuses it.
 
 ## A log entry's life
 
@@ -260,7 +293,8 @@ state and applied index back from the disk: the last committed batch. A stopped 
 like one that lags (a read that waits for an index waits for it to be applied
 again), and the node forwards its app's calls and views to the other replicas.
 After `RESTART_FIRST` (1 s) it starts a new core on the disk's state, which
-catches up from the log and the leader. A core that stops again within
+catches up from the log and the leader. The new core starts once the log is synced, as it
+answers for every entry it finds there. A core that stops again within
 `RESTART_MAX` (5 min) waits twice as long before the next try, up to that, with
 up to a quarter of jitter, so a fault that persists (a full disk, an entry this
 release cannot decode) keeps the group stopped without a hot loop. Each stop is
@@ -288,6 +322,13 @@ lock an install switches them under, and records its file only if the
 generation is still the one it read: a build that an install or a backup
 restore overtook is made again, and never replaces the newer snapshot or
 deletes its file (`machine::build_races` in `crates/log`).
+
+A node keeps the last snapshot of each group it holds.
+Whoever reads the file (a transfer to a follower, a backup, an export, a restore point, the recovery disk) holds a **lease** on it: a newer snapshot replaces it in the group's record at once, and the file is deleted when its last reader is done.
+If the recorded file is missing when a follower needs it, the leader asks the follower whether it answers, seals a new file and sends that one.
+Followers that wait together share one seal, a node seals at most two files at once for followers, and the group goes on taking writes meanwhile.
+A seal that fails (a full disk) is tried again after a second, then ever less often, up to once a minute.
+A file no group's record names, left by a crash during a seal, a transfer or a receive, is deleted when the node opens its store.
 
 ## Groups come and go with the directory
 

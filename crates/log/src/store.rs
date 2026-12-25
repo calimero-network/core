@@ -25,7 +25,8 @@
 //! HMAC of the key, and the key itself travels inside the value.
 //!
 //! RocksDB takes concurrent writers (one write batch per apply, per group), so
-//! groups never queue behind one another; synced writes share one WAL sync.
+//! groups never queue behind one another; synced writes share one WAL sync, and so do the
+//! appends that wait for one (`flush`).
 
 #![allow(
     clippy::result_large_err,
@@ -400,6 +401,12 @@ pub struct Db {
     pub(crate) snapshot_sealer: Sealer,
     pub(crate) hider: hmac::Key,
     pub(crate) snapshot_dir: PathBuf,
+    /// Who reads which snapshot file ([`crate::leases`]).
+    pub(crate) leases: crate::leases::Leases,
+    /// A place for each snapshot file being sealed for a follower ([`crate::leases::MAX_SEALS`]).
+    pub(crate) seals: Arc<tokio::sync::Semaphore>,
+    /// The appends that wait for a sync ([`crate::flush`]).
+    flushes: Arc<crate::flush::Flushes>,
     /// Groups whose unsynced writes (the commit index, applied batches) are
     /// dropped, as a crash before they reached the disk would (feature `testing`).
     #[cfg(feature = "testing")]
@@ -479,6 +486,17 @@ pub(crate) static SYNCS_WAITING: std::sync::Mutex<Vec<(PathBuf, GroupId, u64)>> 
 #[cfg(feature = "testing")]
 pub(crate) static WRITES_QUEUED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
+/// The stores whose [`Db::sync`] fails, by directory (feature `testing`; see
+/// [`crate::testing::fail_syncs`]).
+#[cfg(feature = "testing")]
+pub(crate) static FAILING_SYNCS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// How far each open store's write-ahead log is synced: its directory, the log's newest file
+/// and the bytes of it (feature `testing`; see [`crate::testing::lose_unsynced_log`]).
+#[cfg(feature = "testing")]
+pub(crate) static SYNCED_TO: std::sync::Mutex<Vec<(PathBuf, PathBuf, u64)>> =
+    std::sync::Mutex::new(Vec::new());
+
 /// The number the next slowed synced write takes (feature `testing`).
 #[cfg(feature = "testing")]
 static NEXT_SLOWED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -538,6 +556,10 @@ impl Db {
             })
             .collect::<eyre::Result<Vec<_>>>()?;
         let db = Rocks::open_cf_descriptors(&options, store_path(dir), descriptors)?;
+        #[cfg(feature = "testing")]
+        if let Ok(mut synced) = SYNCED_TO.lock() {
+            synced.retain(|(d, _, _)| d != dir);
+        }
         Ok(Arc::new(Self {
             db,
             sealer: Sealer::new(key),
@@ -547,6 +569,9 @@ impl Db {
                 &derive(key, crate::machine::HIDDEN_KEYS_LABEL),
             ),
             snapshot_dir,
+            leases: crate::leases::Leases::default(),
+            seals: Arc::new(tokio::sync::Semaphore::new(crate::leases::MAX_SEALS)),
+            flushes: Arc::default(),
             #[cfg(feature = "testing")]
             losing: std::sync::RwLock::default(),
             #[cfg(feature = "testing")]
@@ -637,71 +662,95 @@ impl Db {
     /// meanwhile. Blocks the calling thread.
     fn synced_write(&self, group: GroupId, tx: &Transaction) -> eyre::Result<()> {
         let started = std::time::Instant::now();
-        let written = self.syncing(
-            group,
-            || self.write_batch(tx, true),
-            || self.write(tx, true),
-        );
+        #[cfg(feature = "testing")]
+        let written = if self.slowed(&[group]).is_some() {
+            let _path = (self.write_path.write()).unwrap_or_else(PoisonError::into_inner);
+            self.wait_slowed(&[group]);
+            self.write_batch(tx, true)
+        } else {
+            self.write(tx, true)
+        };
+        #[cfg(not(feature = "testing"))]
+        let written = {
+            let _ = group;
+            self.write(tx, true)
+        };
         crate::timings::SYNCED_WRITE.observe(started.elapsed());
         written
     }
 
-    /// Make every write before it durable: one fsync of the write-ahead log, which every
-    /// group's rows share. What an append's callback waits for ([`LogStore`]'s `append`
-    /// writes its entries unsynced first). Slowed as [`Db::synced_write`] is. Blocks the
-    /// calling thread.
-    pub(crate) fn sync(&self, group: GroupId) -> eyre::Result<()> {
+    /// Make every write before it durable: one fsync of the write-ahead log, for appends of
+    /// `groups` ([`crate::flush`]) or a restart of one ([`crate::Group`]). One slowed waits as
+    /// [`Db::synced_write`] does, but beside the write path: RocksDB takes writes while it syncs.
+    /// Blocks the calling thread.
+    pub(crate) fn sync(&self, groups: &[GroupId]) -> eyre::Result<()> {
         let started = std::time::Instant::now();
-        let flush = || Ok(self.db.flush_wal(true)?);
-        let synced = self.syncing(group, flush, flush);
+        #[cfg(feature = "testing")]
+        let covers = crate::testing::newest_wal(&self.dir);
+        #[cfg(feature = "testing")]
+        {
+            self.wait_slowed(groups);
+            let failing = FAILING_SYNCS.lock().is_ok_and(|f| f.contains(&self.dir));
+            eyre::ensure!(!failing, "the disk does not sync (testing)");
+        }
+        #[cfg(not(feature = "testing"))]
+        let _ = groups;
+        let synced = self.db.flush_wal(true).map_err(Into::into);
         crate::timings::WAL_SYNC.observe(started.elapsed());
+        #[cfg(feature = "testing")]
+        if synced.is_ok() {
+            self.note_synced(covers);
+        }
         synced
     }
 
-    /// Run `sync`, a write that waits for the disk, as [`crate::testing::slow_synced_writes`]
-    /// (feature `testing`) has it: on the node's write path after the delay when `group` is
-    /// slowed (`slowed`, which takes no turn on the path it holds), else `sync` itself.
-    fn syncing(
-        &self,
-        group: GroupId,
-        slowed_sync: impl FnOnce() -> eyre::Result<()>,
-        sync: impl FnOnce() -> eyre::Result<()>,
-    ) -> eyre::Result<()> {
-        #[cfg(feature = "testing")]
-        {
-            let slowed = || {
-                SLOW_SYNCS.lock().ok().and_then(|s| {
-                    s.iter()
-                        .find(|(d, g, _)| *g == group && *d == self.dir)
-                        .map(|(_, _, delay)| *delay)
-                })
-            };
-            if let Some(delay) = slowed() {
-                let _path = self
-                    .write_path
-                    .write()
-                    .unwrap_or_else(PoisonError::into_inner);
-                let started = std::time::Instant::now();
-                let n = NEXT_SLOWED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                if let Ok(mut w) = SYNCS_WAITING.lock() {
-                    w.push((self.dir.clone(), group, n));
-                }
-                while slowed().is_some() {
-                    let left = delay.saturating_sub(started.elapsed());
-                    if left.is_zero() {
-                        break;
-                    }
-                    std::thread::sleep(left.min(std::time::Duration::from_millis(1)));
-                }
-                if let Ok(mut w) = SYNCS_WAITING.lock() {
-                    w.retain(|(_, _, m)| *m != n);
-                }
-                return slowed_sync();
-            }
+    /// Note that a sync covered the write-ahead log's newest file this far (feature `testing`).
+    #[cfg(feature = "testing")]
+    fn note_synced(&self, covers: Option<(PathBuf, u64)>) {
+        // After a crash (`Engine::lose_unsynced_writes`) nothing reaches the disk any more.
+        let crashed = self.losing.read().map(|l| !l.is_empty()).unwrap_or(false);
+        let (Some((file, bytes)), Ok(mut synced), false) = (covers, SYNCED_TO.lock(), crashed)
+        else {
+            return;
+        };
+        match synced.iter_mut().find(|(d, _, _)| *d == self.dir) {
+            Some(s) if (&s.1, s.2) < (&file, bytes) => (s.1, s.2) = (file, bytes),
+            Some(_) => {}
+            None => synced.push((self.dir.clone(), file, bytes)),
         }
-        #[cfg(not(feature = "testing"))]
-        let _ = (group, slowed_sync);
-        sync()
+    }
+
+    /// The first of `groups` whose syncs are slowed, and by how much (feature `testing`).
+    #[cfg(feature = "testing")]
+    fn slowed(&self, groups: &[GroupId]) -> Option<(GroupId, std::time::Duration)> {
+        let slow = SLOW_SYNCS.lock().ok()?;
+        slow.iter()
+            .find(|(d, g, _)| groups.contains(g) && *d == self.dir)
+            .map(|(_, g, delay)| (*g, *delay))
+    }
+
+    /// Wait as long as [`crate::testing::slow_synced_writes`] slows a sync of `groups`, or until
+    /// healed (feature `testing`).
+    #[cfg(feature = "testing")]
+    fn wait_slowed(&self, groups: &[GroupId]) {
+        let Some((group, delay)) = self.slowed(groups) else {
+            return;
+        };
+        let started = std::time::Instant::now();
+        let n = NEXT_SLOWED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if let Ok(mut w) = SYNCS_WAITING.lock() {
+            w.push((self.dir.clone(), group, n));
+        }
+        while self.slowed(groups).is_some() {
+            let left = delay.saturating_sub(started.elapsed());
+            if left.is_zero() {
+                break;
+            }
+            std::thread::sleep(left.min(std::time::Duration::from_millis(1)));
+        }
+        if let Ok(mut w) = SYNCS_WAITING.lock() {
+            w.retain(|(_, _, m)| *m != n);
+        }
     }
 
     /// Take RocksDB's write path for a write (feature `testing`): shared, so it
@@ -832,6 +881,10 @@ impl Db {
         // RocksDB syncs concurrent writers' batches with one WAL sync.
         opts.set_sync(synced);
         self.db.write_opt(batch, &opts)?;
+        #[cfg(feature = "testing")]
+        if synced {
+            self.note_synced(crate::testing::newest_wal(&self.dir));
+        }
         Ok(())
     }
 
@@ -1035,11 +1088,23 @@ impl Db {
             .map(|at| at.bytes))
     }
 
-    fn range(&self, group: GroupId, lo: u64, hi_incl: u64) -> eyre::Result<Vec<Entry>> {
+    /// The entries `lo..=hi_incl` that fit in `max_bytes` as stored, and the first one always.
+    fn range(
+        &self,
+        group: GroupId,
+        lo: u64,
+        hi_incl: u64,
+        max_bytes: usize,
+    ) -> eyre::Result<Vec<Entry>> {
         let mut out = Vec::new();
+        let mut bytes = 0_usize;
         let end = log_key(group, hi_incl);
         self.scan(Column::Log, &log_key(group, lo), |k, v| {
             if k > end.as_slice() {
+                return Ok(false);
+            }
+            bytes = bytes.saturating_add(v.len());
+            if bytes > max_bytes && !out.is_empty() {
                 return Ok(false);
             }
             out.push(calimero_cbor::from_slice(v)?);
@@ -1343,7 +1408,7 @@ impl Db {
         let prefix = format!("g{group}-");
         for entry in std::fs::read_dir(&self.snapshot_dir)?.filter_map(Result::ok) {
             if entry.file_name().to_string_lossy().starts_with(&prefix) {
-                let _removed = std::fs::remove_file(entry.path());
+                self.leases.retire(&entry.path());
             }
         }
         Ok(())
@@ -1400,20 +1465,34 @@ pub struct GroupState {
     pub(crate) db: Arc<Db>,
     pub(crate) group: GroupId,
     pub(crate) generation: Arc<AtomicU32>,
-    /// Held while the snapshot a group serves is recorded, and while an
-    /// install or a replace switches the generation and records (or drops)
-    /// it: see [`GroupState::lock_snapshot_record`].
-    pub(crate) snapshot_record: Arc<Mutex<()>>,
-    /// Set (under the snapshot-record lock and the applied-state write lock)
-    /// when the engine removes the group: a snapshot build still running then
-    /// writes and records nothing more for it.
-    pub(crate) removed: Arc<AtomicBool>,
-    /// Asks the group's supervisor to count a size that is not known ([`crate::sizes`]).
-    pub(crate) recount: Arc<tokio::sync::Notify>,
+    pub(crate) flags: Arc<GroupFlags>,
     /// The rows a speculative copy of the machine wrote ahead of the log (a pipelined
     /// proposal's, [`crate::Group::propose_pipelined`]), read before the database. `None`
     /// for the group's own state.
     overlay: Option<Arc<Overlay>>,
+}
+
+/// The node's futures hold about twenty of them by value, and a debug build's request handlers
+/// come close to a worker's 2 MiB stack.
+const _: () = assert!(std::mem::size_of::<GroupState>() <= 40);
+
+/// The locks and flags every copy of a group's [`GroupState`] shares.
+#[derive(Default)]
+pub(crate) struct GroupFlags {
+    /// Held while the snapshot a group serves is recorded, and while an
+    /// install or a replace switches the generation and records (or drops)
+    /// it: see [`GroupState::lock_snapshot_record`].
+    pub(crate) snapshot_record: Mutex<()>,
+    /// Held while a snapshot file of the group is written, so whoever else needs one waits for
+    /// it instead of writing its own.
+    pub(crate) sealing: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) seal_retry: crate::leases::SealRetry,
+    /// Set (under the snapshot-record lock and the applied-state write lock)
+    /// when the engine removes the group: a snapshot build still running then
+    /// writes and records nothing more for it.
+    pub(crate) removed: AtomicBool,
+    /// Asks the group's supervisor to count a size that is not known ([`crate::sizes`]).
+    pub(crate) recount: tokio::sync::Notify,
 }
 
 /// Rows written ahead of the log, by key: `None` deletes. A persistent map, so a copy that
@@ -1429,9 +1508,7 @@ impl GroupState {
             db,
             group,
             generation: Arc::new(AtomicU32::new(generation)),
-            snapshot_record: Arc::default(),
-            removed: Arc::default(),
-            recount: Arc::default(),
+            flags: Arc::default(),
             overlay: None,
         }
     }
@@ -1464,7 +1541,8 @@ impl GroupState {
     /// held, so the two cannot deadlock. It guards no data, so a holder that
     /// panicked leaves nothing torn: a poisoned lock is taken all the same.
     pub(crate) fn lock_snapshot_record(&self) -> MutexGuard<'_, ()> {
-        self.snapshot_record
+        self.flags
+            .snapshot_record
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
@@ -2066,7 +2144,21 @@ impl RaftLogReader<TypeConfig> for LogStore {
         if hi < lo {
             return Ok(Vec::new());
         }
-        self.db.range(self.group, lo, hi).map_err(io)
+        self.db.range(self.group, lo, hi, usize::MAX).map_err(io)
+    }
+
+    /// What one append to a follower carries ([`crate::MAX_APPEND_BYTES`]).
+    async fn limited_get_log_entries(
+        &mut self,
+        start: u64,
+        end: u64,
+    ) -> Result<Vec<Entry>, StorageError> {
+        let Some(last) = end.checked_sub(1) else {
+            return Ok(Vec::new());
+        };
+        self.db
+            .range(self.group, start, last, crate::MAX_APPEND_BYTES)
+            .map_err(io)
     }
 
     async fn read_vote(&mut self) -> Result<Option<Vote>, StorageError> {
@@ -2147,14 +2239,13 @@ impl RaftLogStorage<TypeConfig> for LogStore {
         }
         // Then synced, and only then the callback: openraft counts the entries as this
         // node's (a leader's own vote toward their commit, a follower's answer) only once
-        // they are on the disk. The fsync covers every write before it, so a callback
-        // that comes after a later append's is already true and openraft ignores it.
+        // they are on the disk. The appends of every group share the fsync (`crate::flush`).
         // Tests: `an_append_is_acknowledged_only_once_synced`,
         // `a_slow_disk_under_one_group_does_not_stall_the_others`.
-        let (db, group) = (Arc::clone(&self.db), self.group);
-        drop(tokio::task::spawn_blocking(move || {
-            callback.io_completed(db.sync(group).map_err(io));
-        }));
+        let db = Arc::clone(&self.db);
+        self.db
+            .flushes
+            .once_synced(self.group, callback, move |groups| db.sync(groups));
         Ok(())
     }
 
@@ -2256,6 +2347,57 @@ mod node_rows {
         drop(db);
         let other = Db::open(dir.path(), &[2; 32]).unwrap();
         assert!(other.get_meta::<u64>(NODE_ROWS, "rollback").is_err());
+    }
+}
+
+#[cfg(test)]
+mod append_size {
+    use openraft::impls::leader_id_adv::LeaderId;
+    use openraft::RaftLogReader;
+
+    use super::*;
+    use crate::types::Bytes;
+    use crate::MAX_APPEND_BYTES;
+
+    fn entry(index: u64, bytes: usize) -> Entry {
+        let leader = LeaderId {
+            term: 1,
+            node_id: 1,
+        };
+        Entry {
+            log_id: LogId::new(leader, index),
+            payload: openraft::EntryPayload::Normal(Bytes(vec![7; bytes])),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_append_carries_what_fits_and_a_larger_entry_goes_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(dir.path(), &[1; 32]).unwrap();
+        let quarter = MAX_APPEND_BYTES / 4;
+        let sizes = [
+            1,
+            MAX_APPEND_BYTES + 1,
+            quarter,
+            quarter,
+            quarter,
+            quarter,
+            1,
+        ];
+        let entries: Vec<_> = (1..).zip(sizes).map(|(i, n)| entry(i, n)).collect();
+        let mut log = LogStore::open(&GroupState::new(db, 1, 0)).unwrap();
+        log.put_entries(&entries).unwrap();
+        let mut carried = Vec::new();
+        let mut next = 1;
+        while next < 8 {
+            let got = log.limited_get_log_entries(next, 8).await.unwrap();
+            assert_eq!(got[0].log_id.index, next);
+            next += got.len() as u64;
+            carried.push(got.len());
+        }
+        assert_eq!(carried, [1, 1, 3, 2]);
+        assert_eq!(log.try_get_log_entries(1..8).await.unwrap().len(), 7);
+        assert!(log.limited_get_log_entries(3, 3).await.unwrap().is_empty());
     }
 }
 

@@ -29,7 +29,7 @@ use super::{Node, FORWARD_TIMEOUT};
 use crate::attest::HttpAttestor;
 use crate::error::ApiError;
 use crate::system::normalize_addr;
-use crate::types::NodeRole;
+use crate::types::{NodeRecord, NodeRole};
 
 /// A peer that called identified, as this node verified it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -329,13 +329,26 @@ impl Node {
     }
 
     /// The address node `id` is reached at, if it is a replica node: the
-    /// directory's, else `--peers`'. A job node has none.
+    /// directory's, else `--peers`', else the system group's membership's. A job node has
+    /// none. A node struck from the fleet has the membership's alone, until it has left.
     #[must_use]
     pub fn replica_addr(&self, id: NodeId) -> Option<String> {
-        self.sys(|s| match s.fleet.nodes.get(&id) {
-            Some(n) if n.role == NodeRole::Job => None,
-            Some(n) => Some(n.addr.clone()),
-            None => self.config.peers.get(&id).cloned(),
+        self.addr_if(id, |n| n.role != NodeRole::Job)
+    }
+
+    /// Where node `id` is reached, as [`Node::replica_addr`] says, if it is not registered as a
+    /// node that `admits` refuses.
+    fn addr_if(&self, id: NodeId, admits: fn(&NodeRecord) -> bool) -> Option<String> {
+        let (registered, struck) = self.sys(|s| {
+            let node = s.fleet.nodes.get(&id);
+            (
+                node.map(|n| admits(n).then(|| n.addr.clone())),
+                s.fleet.removed_nodes.contains(&id),
+            )
+        });
+        registered.unwrap_or_else(|| {
+            let given = self.config.peers.get(&id).filter(|_| !struck).cloned();
+            given.or_else(|| self.system.member_addr(id))
         })
     }
 
@@ -348,20 +361,28 @@ impl Node {
         self.sys(|s| crate::cluster_key::recipient_addr(s, member, &self.config.peers, id))
     }
 
-    /// The address the directory or `--peers` holds for the replica node at
-    /// `addr` (any spelling); a job node's address is refused even if `--peers` lists it.
+    /// The address the cluster has for the replica node at `addr` (any spelling), from where
+    /// [`Node::replica_addr`] takes it; a job node's address is refused even if `--peers`
+    /// lists it.
     fn replica_addr_of(&self, addr: &str) -> Option<String> {
         let wanted = normalize_addr(addr);
-        self.sys(|s| {
-            if s.job_nodes().any(|n| normalize_addr(&n.addr) == wanted) {
-                return None;
-            }
-            s.replica_nodes()
-                .map(|n| &n.addr)
-                .chain(self.config.peers.values())
-                .find(|a| normalize_addr(a) == wanted)
-                .cloned()
-        })
+        let is_wanted = |a: &String| normalize_addr(a) == wanted;
+        let (job, known) = self.sys(|s| {
+            let given = self.config.peers.iter();
+            let given = given.filter(|(id, _)| !s.fleet.removed_nodes.contains(id));
+            let mut known = s.replica_nodes().map(|n| &n.addr);
+            (
+                s.job_nodes().any(|n| is_wanted(&n.addr)),
+                known
+                    .find(|a| is_wanted(a))
+                    .or_else(|| given.map(|(_, a)| a).find(|a| is_wanted(a)))
+                    .cloned(),
+            )
+        });
+        if job {
+            return None;
+        }
+        known.or_else(|| self.system.member_addrs().into_iter().find(is_wanted))
     }
 
     fn peer(&self, addr: &str) -> eyre::Result<Arc<calimero_sealed::client::SealedTransport>> {
@@ -482,7 +503,24 @@ impl Node {
         };
         let applied = number(APPLIED_GROUP_HEADER).zip(number(APPLIED_INDEX_HEADER));
         let v: Value = resp.json().await.unwrap_or(Value::Null);
+        self.heed_removal(status, &v)?;
         Ok((status, applied, v))
+    }
+
+    /// Note a peer's refusal `v` that says this node was removed: this node's own refusal, once it
+    /// believes the peer.
+    pub(crate) fn heed_removal(
+        &self,
+        status: reqwest::StatusCode,
+        v: &Value,
+    ) -> Result<(), ApiError> {
+        if status != reqwest::StatusCode::FORBIDDEN
+            || v["error"].as_str() != Some(super::CALLER_REMOVED)
+        {
+            return Ok(());
+        }
+        self.told_removed(v["details"]["applied"].as_u64());
+        self.refuse_once_removed()
     }
 
     /// A client's request passed on to a peer as it came (`api/relay.rs`): its method, path,
@@ -538,6 +576,7 @@ impl Node {
             return Ok(resp);
         }
         let v: Value = resp.json().await.unwrap_or(Value::Null);
+        self.heed_removal(status, &v)?;
         let err: ApiError = serde_json::from_value(v)
             .unwrap_or_else(|_| ApiError::unavailable(&format!("peer answered {status}")));
         Err(err.into())
@@ -585,14 +624,35 @@ impl Node {
     /// longer than a Raft RPC may (about a second on TDX), and a caller that
     /// gives up must not abort it, or no RPC from that peer is ever taken.
     pub async fn identify_peer(&self, key: [u8; 32], claimed: NodeId) -> Option<PeerIdentity> {
+        self.identify(key, claimed, Self::is_peer).await
+    }
+
+    /// [`Node::identify_peer`] for a Raft message, whose sender may also be a node on its way out
+    /// of the system group ([`Node::is_raft_sender`]).
+    pub async fn identify_raft_sender(
+        &self,
+        key: [u8; 32],
+        claimed: NodeId,
+    ) -> Option<PeerIdentity> {
+        self.identify(key, claimed, Self::is_raft_sender).await
+    }
+
+    async fn identify(
+        &self,
+        key: [u8; 32],
+        claimed: NodeId,
+        admits: fn(&Self, NodeId) -> bool,
+    ) -> Option<PeerIdentity> {
         use futures_util::FutureExt as _;
         if let Some(p) = self.peers.cached_caller(&key, claimed) {
-            return self.is_peer(p.node).then_some(p);
+            return admits(self, p.node).then_some(p);
         }
-        if !self.is_peer(claimed) {
+        if !admits(self, claimed) {
             return None;
         }
-        let addr = self.addr_of(claimed)?;
+        let addr = self
+            .addr_of(claimed)
+            .or_else(|| self.system.committed_member_addr(claimed))?;
         let url: Url = addr.parse().ok()?;
         // What the task needs, and the node only weakly: a stopping node must
         // not be kept alive (its store open) by an attestation under way.
@@ -646,13 +706,13 @@ impl Node {
             }
             .boxed()
         })?;
-        identifying.await.filter(|p| self.is_peer(p.node))
+        identifying.await.filter(|p| admits(self, p.node))
     }
 
     /// Whether `id` is a node of this cluster: registered as a replica node (or
     /// in `--peers`, if not registered as a job node) and not removed, or still a
-    /// voter or learner of the system group (a node being removed takes part
-    /// until its membership change commits).
+    /// voter or learner of the system group by the newest membership this node has
+    /// written, committed or not.
     #[must_use]
     pub fn is_peer(&self, id: NodeId) -> bool {
         id != self.config.node_id
@@ -661,12 +721,18 @@ impl Node {
                 || self.system.member_addr(id).is_some())
     }
 
-    /// Where node `id` is reached: its registered address, its `--peers`
-    /// entry, or the address the system group's membership has for it.
+    /// Whether `id` may send this node Raft messages: a peer, or a node whose removal from the
+    /// system group is not known here to be committed. A leader that removes itself sends its log
+    /// until then.
+    #[must_use]
+    pub fn is_raft_sender(&self, id: NodeId) -> bool {
+        id != self.config.node_id
+            && (self.is_peer(id) || self.system.committed_member_addr(id).is_some())
+    }
+
+    /// Where node `id`, a job node or not, is reached ([`Node::replica_addr`]).
     pub(super) fn addr_of(&self, id: NodeId) -> Option<String> {
-        self.sys(|s| s.fleet.nodes.get(&id).map(|n| n.addr.clone()))
-            .or_else(|| self.config.peers.get(&id).cloned())
-            .or_else(|| self.system.member_addr(id))
+        self.addr_if(id, |_| true)
     }
 
     /// The node that issued a session (`claims.node`), as this node attested

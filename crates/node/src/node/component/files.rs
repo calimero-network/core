@@ -1,7 +1,7 @@
 //! The files of a component app on the node: the provider a run reads and writes them through,
 //! and their bytes on the app's replicas (pushed before the entry that marks them is proposed).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -11,6 +11,7 @@ use calimero_app_host::{
     NewSegment, ReadError, FILE_CORRUPT, FILE_FAILED, JOIN_BAD_PART, JOIN_NO_PARTS, NO_SUCH_FILE,
 };
 use calimero_log::NodeId;
+use futures_util::stream::{FuturesUnordered, StreamExt as _};
 use ring::digest::{Context, SHA256};
 use serde_json::json;
 use tokio::runtime::{Handle, RuntimeFlavor};
@@ -31,6 +32,8 @@ const FETCH_WAIT: Duration = Duration::from_secs(5);
 /// The longest a call waits for its files to be taken: inside one forward, so the client's
 /// idempotency key makes a retry safe.
 const PUSH_WAIT: Duration = Duration::from_secs(4);
+/// How long a push waits in all for replicas still taking a segment that a majority holds.
+const LATE_WAIT: Duration = Duration::from_secs(1);
 /// The longest a logged entry waits for its new files to be charged to the quota: charge and
 /// push together stay inside one forward.
 const CHARGE_WAIT: Duration = Duration::from_millis(800);
@@ -162,6 +165,22 @@ pub(crate) struct Probes {
     pub sweep_scans: std::sync::atomic::AtomicU64,
     /// How many runs this node made for entries it was to log.
     pub logged_runs: std::sync::atomic::AtomicU64,
+    /// How many of those were attempted on the async worker.
+    pub attempts: std::sync::atomic::AtomicU64,
+    /// How many attempts on the applied state were cut and run again off it.
+    pub attempts_cut: std::sync::atomic::AtomicU64,
+    /// How many attempts built ahead of the log were.
+    pub attempts_cut_ahead: std::sync::atomic::AtomicU64,
+    /// How many attempts built ahead of the log finished.
+    pub attempts_kept_ahead: std::sync::atomic::AtomicU64,
+    /// The error of the last attempt cut.
+    pub last_cut: std::sync::Mutex<serde_json::Value>,
+    /// What to run once between the next cut attempt and its run in full.
+    pub on_cut: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// What caps an attempt.
+    pub attempt_limits: std::sync::Mutex<super::AttemptLimits>,
+    /// How many times this node went to delete segments.
+    pub segment_deletes: std::sync::atomic::AtomicU64,
     /// While set, every run final this node logs conflicts.
     pub conflict_finals: std::sync::atomic::AtomicBool,
     /// Names a bogus source in the next call's publish marks, as a faulty leader would.
@@ -262,6 +281,14 @@ impl Default for Probes {
             conflict_next_call: std::sync::atomic::AtomicBool::new(false),
             sweep_scans: std::sync::atomic::AtomicU64::new(0),
             logged_runs: std::sync::atomic::AtomicU64::new(0),
+            attempts: std::sync::atomic::AtomicU64::new(0),
+            attempts_cut: std::sync::atomic::AtomicU64::new(0),
+            attempts_cut_ahead: std::sync::atomic::AtomicU64::new(0),
+            attempts_kept_ahead: std::sync::atomic::AtomicU64::new(0),
+            last_cut: std::sync::Mutex::default(),
+            on_cut: std::sync::Mutex::default(),
+            attempt_limits: std::sync::Mutex::default(),
+            segment_deletes: std::sync::atomic::AtomicU64::new(0),
             conflict_finals: std::sync::atomic::AtomicBool::new(false),
             forge_next_publish: std::sync::atomic::AtomicBool::new(false),
             run_open_cap: std::sync::atomic::AtomicUsize::new(MAX_RUN_OPEN_BYTES),
@@ -311,40 +338,189 @@ pub(crate) fn files_unavailable() -> ApiError {
     .with_details(json!({ "retryAfter": 1 }))
 }
 
+/// What a node did with the segments of one push.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Answers {
+    taken: usize,
+    refused: usize,
+    unanswered: usize,
+}
+
 /// Where a push goes: the app group's voters and learners but this node.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Default)]
 struct Targets {
-    voters: Vec<String>,
-    learners: Vec<String>,
-    /// Every voter of the group: this node and the ones with no address included.
-    voter_count: usize,
-    self_voter: bool,
+    me: NodeId,
+    nodes: Vec<(NodeId, String)>,
+    /// The voters, nodes with no address included, as the sets that each need a majority.
+    voter_sets: Vec<BTreeSet<NodeId>>,
+    /// The nodes late with a segment a majority took, asked again only when one is needed.
+    late: std::sync::Mutex<BTreeSet<NodeId>>,
+    /// What each node answered, for the log of a refused push.
+    answers: std::sync::Mutex<BTreeMap<NodeId, Answers>>,
+    /// How long the push waited past its majorities so far, and until when.
+    waited: std::sync::Mutex<(Duration, Option<Instant>)>,
 }
 
 impl Targets {
     fn of(
         me: NodeId,
-        voters: &[NodeId],
+        voter_sets: Vec<BTreeSet<NodeId>>,
         learners: &[NodeId],
         addr: impl Fn(NodeId) -> Option<String>,
     ) -> Self {
-        let others = |ids: &[NodeId]| -> Vec<String> {
-            ids.iter()
-                .filter(|id| **id != me)
-                .filter_map(|id| addr(*id))
-                .collect()
-        };
+        let members: BTreeSet<NodeId> = (voter_sets.iter().flatten())
+            .chain(learners)
+            .copied()
+            .filter(|id| *id != me)
+            .collect();
         Self {
-            voters: others(voters),
-            learners: others(learners),
-            voter_count: voters.len(),
-            self_voter: voters.contains(&me),
+            me,
+            nodes: (members.into_iter())
+                .filter_map(|id| Some((id, addr(id)?)))
+                .collect(),
+            voter_sets,
+            late: std::sync::Mutex::default(),
+            answers: std::sync::Mutex::default(),
+            waited: std::sync::Mutex::default(),
         }
     }
 
-    /// Whether `taken` voters other than this node holding a file make a majority of the voters.
-    fn is_majority(&self, taken: usize) -> bool {
-        (usize::from(self.self_voter) + taken) * 2 > self.voter_count
+    /// Whether this node and `taken` holding a file make a majority of every voter set.
+    fn is_majority(&self, taken: &BTreeSet<NodeId>) -> bool {
+        !self.voter_sets.is_empty()
+            && self.voter_sets.iter().all(|set| {
+                let held = set
+                    .iter()
+                    .filter(|id| **id == self.me || taken.contains(id));
+                held.count() * 2 > set.len()
+            })
+    }
+
+    /// The voters this push sends nothing: no address, or not cleared to hold the app.
+    fn left_out(&self) -> BTreeSet<NodeId> {
+        (self.voter_sets.iter().flatten().copied())
+            .filter(|id| *id != self.me && !self.nodes.iter().any(|(n, _)| n == id))
+            .collect()
+    }
+
+    fn waited(&self) -> std::sync::MutexGuard<'_, (Duration, Option<Instant>)> {
+        self.waited
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Counts a wait from `since` until now, once for segments that waited together.
+    fn note_wait(&self, since: Instant) {
+        let (mut waited, now) = (self.waited(), Instant::now());
+        let since = waited.1.map_or(since, |until| until.max(since));
+        waited.0 += now.saturating_duration_since(since);
+        waited.1 = Some(now);
+    }
+
+    /// What `push` came to within `wait` of `started`, logged when it was refused.
+    async fn pushed_within(
+        &self,
+        app_id: &str,
+        wait: Duration,
+        started: Instant,
+        push: impl Future<Output = Result<(), ApiError>>,
+    ) -> Result<(), ApiError> {
+        let pushed = tokio::time::timeout_at(started + wait, push).await;
+        let timed_out = pushed.is_err();
+        let pushed = pushed.unwrap_or_else(|_| Err(files_unavailable()));
+        if let Err(e) = &pushed {
+            warn!(
+                app = %app_id,
+                status = e.status,
+                code = %e.code,
+                voters = ?self.voter_sets,
+                left_out = ?self.left_out(),
+                answers = ?self.answers(),
+                timed_out,
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                limit_ms = wait.as_millis() as u64,
+                "the replicas did not take a file"
+            );
+        }
+        pushed
+    }
+
+    fn answers(&self) -> std::sync::MutexGuard<'_, BTreeMap<NodeId, Answers>> {
+        self.answers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn late(&self) -> std::sync::MutexGuard<'_, BTreeSet<NodeId>> {
+        self.late
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Sends a segment with `put`, and answers whether a majority took it by itself. A node late
+    /// with an earlier segment is asked only when the others give no majority. The rest then have
+    /// what is left of the push's [`LATE_WAIT`], but never the time left until `deadline`.
+    async fn send<Fut>(&self, deadline: Instant, put: impl Fn(String) -> Fut) -> bool
+    where
+        Fut: Future<Output = bool>,
+    {
+        let put = |(id, addr): &(NodeId, String)| {
+            let (id, taken) = (*id, put(addr.clone()));
+            async move {
+                self.answers().entry(id).or_default().unanswered += 1;
+                let took = taken.await;
+                let mut answers = self.answers();
+                let of = answers.entry(id).or_default();
+                of.unanswered -= 1;
+                of.taken += usize::from(took);
+                of.refused += usize::from(!took);
+                (id, took)
+            }
+        };
+        let (mut late, in_time): (Vec<_>, Vec<_>) = {
+            let late = self.late();
+            self.nodes.iter().partition(|(id, _)| late.contains(id))
+        };
+        let mut waiting: BTreeSet<NodeId> = in_time.iter().map(|(id, _)| *id).collect();
+        let mut puts: FuturesUnordered<_> = in_time.into_iter().map(&put).collect();
+        let mut taken = BTreeSet::new();
+        let ask_late = Instant::now() + LATE_WAIT;
+        while !self.is_majority(&taken) {
+            let answer = if late.is_empty() {
+                puts.next().await
+            } else {
+                let next = tokio::time::timeout_at(ask_late, puts.next());
+                next.await.unwrap_or(None)
+            };
+            match answer {
+                Some((id, took)) => {
+                    let _asked = waiting.remove(&id);
+                    if took {
+                        let _was = self.late().remove(&id);
+                        let _new = taken.insert(id);
+                    }
+                }
+                None if late.is_empty() => return false,
+                None => puts.extend(late.drain(..).map(&put)),
+            }
+        }
+        let rest = async {
+            while !waiting.is_empty() {
+                let Some((id, _)) = puts.next().await else {
+                    return;
+                };
+                let _asked = waiting.remove(&id);
+            }
+        };
+        let since = Instant::now();
+        let left = deadline.saturating_duration_since(since) / 2;
+        let wait = LATE_WAIT.saturating_sub(self.waited().0).min(left);
+        let answered = tokio::time::timeout(wait, rest).await;
+        self.note_wait(since);
+        if answered.is_err() {
+            self.late().extend(waiting);
+        }
+        true
     }
 }
 
@@ -928,6 +1104,12 @@ impl Node {
             .into_iter()
             .filter(|hash| !self.segment_pinned(hash) && !self.holds_segment(hash))
             .collect();
+        // Every run ends here, most with no file: nothing to leave the async worker for.
+        if unheld.is_empty() {
+            return;
+        }
+        #[cfg(feature = "testing")]
+        let _n = (self.probes.segment_deletes).fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.disk().delete_segments(unheld, |hash, e| {
             warn!(segment = %hash, error = %e, "file bytes not deleted");
         });
@@ -981,28 +1163,25 @@ impl Node {
         blobs: &[Blob],
         wait: Duration,
     ) -> Result<(), ApiError> {
-        let deadline = Instant::now() + wait;
+        let started = Instant::now();
+        let deadline = started + wait;
+        let targets = (self.push_targets(app_id, deadline).await).ok_or_else(files_unavailable)?;
         let push = async {
-            let targets =
-                (self.push_targets(app_id, deadline).await).ok_or_else(files_unavailable)?;
             for batch in blobs.chunks(MAX_PUSHING_BLOBS) {
                 let pushed = futures_util::future::join_all(
-                    batch.iter().map(|b| self.push_blob(b, &targets)),
+                    batch.iter().map(|b| self.push_blob(b, &targets, deadline)),
                 )
                 .await;
                 pushed.into_iter().collect::<Result<Vec<()>, ApiError>>()?;
             }
             Ok::<(), ApiError>(())
         };
-        match tokio::time::timeout_at(deadline, push).await {
-            Ok(Ok(())) => {
-                #[cfg(feature = "testing")]
-                self.push_checkpoint().await;
-                Ok(())
-            }
-            Ok(Err(e)) => Err(e),
-            Err(_) => Err(files_unavailable()),
+        let pushed = targets.pushed_within(app_id, wait, started, push).await;
+        #[cfg(feature = "testing")]
+        if pushed.is_ok() {
+            self.push_checkpoint().await;
         }
+        pushed
     }
 
     /// Puts the segments of `marks`, files of `source`, on a majority of `target`'s replicas, from
@@ -1014,7 +1193,8 @@ impl Node {
         target: &str,
         marks: &[FileMark],
     ) -> Result<(), ApiError> {
-        let deadline = Instant::now() + PUSH_WAIT;
+        let started = Instant::now();
+        let deadline = started + PUSH_WAIT;
         let me = self.config.node_id;
         let (group, replicas, source_peers) = self
             .sys(|s| {
@@ -1031,43 +1211,39 @@ impl Node {
                 Some((t.group, replicas, peers))
             })
             .ok_or_else(files_unavailable)?;
-        let voters: Vec<NodeId> = replicas.iter().map(|(id, _)| *id).collect();
+        let voters: BTreeSet<NodeId> = replicas.iter().map(|(id, _)| *id).collect();
+        let allowed = allowed_by(replicas, deadline, |addr| async move {
+            self.may_send(&addr, group).await
+        })
+        .await;
+        let targets = Targets::of(me, vec![voters], &[], |id| allowed.get(&id).cloned());
         let push = async {
-            let allowed = allowed_by(replicas, deadline, |addr| async move {
-                self.may_send(&addr, group).await
-            })
-            .await;
-            let targets = Targets::of(me, &voters, &[], |id| allowed.get(&id).cloned());
             for mark in marks {
                 for hash in &mark.segments {
                     let bytes = self.segment_from(hash, &source_peers).await?;
                     let bytes = axum::body::Bytes::from(bytes);
-                    let put = futures_util::future::join_all(
-                        (targets.voters.iter())
-                            .map(|a| self.put_segment_on(a, hash, bytes.clone())),
-                    )
-                    .await;
-                    if !targets.is_majority(put.iter().filter(|r| r.is_ok()).count()) {
-                        return Err(files_unavailable());
-                    }
+                    self.put_on_majority(hash, &bytes, &targets, deadline)
+                        .await?;
                 }
             }
             Ok::<(), ApiError>(())
         };
-        match tokio::time::timeout_at(deadline, push).await {
-            Ok(r) => r,
-            Err(_) => Err(files_unavailable()),
-        }
+        targets
+            .pushed_within(target, PUSH_WAIT, started, push)
+            .await
     }
 
     /// The app group's other voters and learners, as its own Raft membership names them, but
     /// none whose release may not hold the app's data ([`Node::may_send`]); one whose release
     /// is not learnt by `deadline` is left out.
     async fn push_targets(&self, app_id: &str, deadline: Instant) -> Option<Targets> {
-        let status = self.hosted(app_id)?.status();
+        let g = self.hosted(app_id)?;
+        let (status, voter_sets) = (g.status(), g.voter_sets());
         let group = self.sys(|s| s.apps.records.get(app_id).map(|a| a.group))?;
         let members: Vec<(NodeId, String)> = self.sys(|s| {
-            (status.voters.iter().chain(&status.learners))
+            (voter_sets.iter().flatten().chain(&status.learners))
+                .collect::<BTreeSet<_>>()
+                .into_iter()
                 .filter_map(|id| s.replica_node(id).map(|n| (*id, n.addr.clone())))
                 .collect()
         });
@@ -1077,7 +1253,7 @@ impl Node {
         .await;
         Some(Targets::of(
             self.config.node_id,
-            &status.voters,
+            voter_sets,
             &status.learners,
             |id| allowed.get(&id).cloned(),
         ))
@@ -1104,7 +1280,12 @@ impl Node {
 
     /// Stores `blob` here and on `targets`. Holds the push
     /// budget for the bytes it sends, one body shared by every target.
-    async fn push_blob(&self, blob: &Blob, targets: &Targets) -> Result<(), ApiError> {
+    async fn push_blob(
+        &self,
+        blob: &Blob,
+        targets: &Targets,
+        deadline: Instant,
+    ) -> Result<(), ApiError> {
         let held = blob.bytes.as_ref().map_or(SEGMENT_BYTES, |b| b.len());
         let _budget = Arc::clone(&self.push_bytes)
             .acquire_many_owned(u32::try_from(held).map_err(|_| files_unavailable())?)
@@ -1116,17 +1297,23 @@ impl Node {
             std::sync::atomic::Ordering::Relaxed,
         );
         let bytes = self.stored_bytes(blob).await?;
-        let id = blob.id.as_str();
-        let (voters, _learners) = futures_util::future::join(
-            futures_util::future::join_all(
-                (targets.voters.iter()).map(|a| self.put_segment_on(a, id, bytes.clone())),
-            ),
-            futures_util::future::join_all(
-                (targets.learners.iter()).map(|a| self.put_segment_on(a, id, bytes.clone())),
-            ),
-        )
-        .await;
-        if targets.is_majority(voters.iter().filter(|r| r.is_ok()).count()) {
+        self.put_on_majority(&blob.id, &bytes, targets, deadline)
+            .await
+    }
+
+    /// Puts segment `id` on `targets`: `503` unless a majority takes it.
+    async fn put_on_majority(
+        &self,
+        id: &str,
+        bytes: &axum::body::Bytes,
+        targets: &Targets,
+        deadline: Instant,
+    ) -> Result<(), ApiError> {
+        let put = |addr: String| {
+            let bytes = bytes.clone();
+            async move { self.put_segment_on(&addr, id, bytes).await.is_ok() }
+        };
+        if targets.send(deadline, put).await {
             Ok(())
         } else {
             Err(files_unavailable())
@@ -1275,6 +1462,11 @@ impl Node {
                 Err(_) => {
                     // Closing first leaves one owner for a charge that lands in the gap.
                     counted.close();
+                    warn!(
+                        app = %app_id,
+                        limit_ms = CHARGE_WAIT.as_millis() as u64,
+                        "new files were not counted against the quota in time"
+                    );
                     if let Ok(Ok(())) = counted.try_recv() {
                         self.refund_files_later(app_id, bytes);
                     }

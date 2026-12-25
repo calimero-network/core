@@ -90,6 +90,10 @@ that implements it. A module's own detail is in its `//!` doc. Read
   attested like any client's, plus the cluster secret (an HMAC of K_c).
 - **Peer identity.** A channel names its node (`x-calimero-node`); `Node::identify_peer` attests
   that node's registered address itself and takes the claim only if the quote names the key.
+  The Raft routes also take a node the system group's committed membership still names
+  (`identify_raft_sender`), for that group's messages only: a leader voting itself out.
+  A node that follows it no more answers an append by a lesser vote than its own with its own,
+  and refuses the rest (`admit_raft`).
 - **The inbound gate.** `api::peer` admits a peer route only for a node whose attested release
   is approved for the app (`caller_may_hold`); a Raft message also needs its sender to be a
   member of the group. Outbound bytes go only to peers `Node::may_send` allows.
@@ -160,6 +164,10 @@ that implements it. A module's own detail is in its `//!` doc. Read
   replays the same on every replica.
 - **Runs leave the async workers.** A WASM run inside a group's proposal lock goes through
   `node::off_workers` (`block_in_place`), so Raft heartbeats and HTTP keep their workers.
+  `Node::run_logged` first attempts it on the worker under `AttemptLimits`; an attempt that
+  traps is discarded and the run made in full off the workers, and an app's method that was cut
+  or ran long lately skips the attempt (`Engines::may_attempt`). A host call that waits or has an outside effect must call
+  `HostCore::begin_heavy_call` first. Regressions: `tests/it/component_cluster/attempts.rs`.
 - **Logged runs hold no read lock.** `Group::propose_led_staged` reads the applied state, drops
   the lock, then runs the guest; an entry that commits meanwhile makes the run a `conflict`.
 - **Calls overlap their commits.** A call builds through `Group::propose_pipelined` on a fork of the app's machine (`AppMachine::fork`)
@@ -238,7 +246,7 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
 - **Peers**: `node/peers.rs`: `Peers` owns the channels to peers and their attested releases,
   the callers identified, the session issuers attested and the attestations under way; the
   `Node` methods beside it reach peers (`peer_post`, `peer_raw`, `peer_stream`), identify callers
-  (`identify_peer`) and attest session issuers (`session_issuer`, `warm_issuers`).
+  (`identify_peer`, `identify_raft_sender`) and attest session issuers (`session_issuer`, `warm_issuers`).
 - **Keys and attestation**: `kms.rs` (K_r), `cluster_key.rs` (K_c), `signing_key.rs` (receipt
   key), `attest.rs` (quotes), `rollback.rs`, `peer_tls.rs`.
 - **Storage, blobs and files**: `files.rs` and `files/wrap.rs`, `node/blob_guards.rs`,
@@ -295,7 +303,8 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
 6. **Identity from proofs.** A caller is who its credential or signature says, never a field.
 7. **Bound every input.** Each input from outside has a named limit constant, checked before the
    costly work.
-8. **Nothing slow on the async workers.** WASM runs go through `off_workers`, store writes
+8. **Nothing slow on the async workers.** WASM runs go through `off_workers` (past a logged
+   run's capped attempt), store writes
    through `Disk`, quotes and compiles through their bounded pools (`attest::Quoter`,
    `compile::Compiler`).
 9. **No user data at `info` and above.** Log what the node names; use `log_safe` for errors.

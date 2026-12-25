@@ -18,7 +18,7 @@
 )]
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock, Weak};
 use std::time::Duration;
@@ -29,7 +29,9 @@ use openraft::{BasicNode, ReadPolicy, ServerState};
 use tokio::sync::{watch, Mutex, Semaphore};
 
 pub mod digest;
+mod flush;
 pub mod format;
+mod leases;
 pub mod machine;
 pub mod network;
 pub mod quiet;
@@ -43,6 +45,7 @@ pub mod types;
 
 pub use digest::{Comparison, DigestAt, Digests, StateDigest, DIGEST_VERSION};
 pub use format::{OtherStore, STORE_FORMAT};
+pub use leases::SnapshotLease;
 pub use machine::{
     filter_snapshot_file, read_snapshot, read_snapshot_file, read_snapshot_rows, Applied, Machine,
     PortableRow, Shared, SNAPSHOT_FORMAT,
@@ -51,7 +54,8 @@ pub use machine::{
 pub use machine::{hidden_state_row, write_snapshot_file};
 use network::Batcher;
 pub use network::{
-    BoxFuture, RpcRequest, RpcResponse, Transport, HEARTBEAT_BATCH_WINDOW, MAX_HEARTBEATS_PER_BATCH,
+    BoxFuture, RpcRequest, RpcResponse, Transport, HEARTBEAT_BATCH_WINDOW, MAX_APPEND_TIME,
+    MAX_HEARTBEATS_PER_BATCH, MAX_OPEN_APPEND_BYTES, MAX_OPEN_SMALL_APPEND_BYTES,
 };
 pub use openraft::async_runtime::WatchReceiver;
 use store::{Db, LogStore};
@@ -256,11 +260,13 @@ async fn by<T>(
         })
 }
 
-/// The largest command a log entry carries. openraft gives each append RPC one
-/// heartbeat interval to finish, so a bigger entry could never reach a follower
-/// and would stall replication of everything behind it. Large content (bundles)
-/// goes to the blob store and the entry carries its hash.
+/// The largest command a log entry carries. Every replica stores and applies each entry whole,
+/// so large content (bundles) goes to the blob store and the entry carries its hash.
 pub const MAX_ENTRY_BYTES: usize = 1024 * 1024;
+
+/// The most log bytes one append carries, unless its first entry alone is larger: under 6 MiB
+/// as the base64 of a peer request.
+pub const MAX_APPEND_BYTES: usize = 4 * 1024 * 1024;
 
 /// The size of one snapshot chunk on the wire.
 pub const SNAPSHOT_CHUNK_BYTES: u64 = 1024 * 1024;
@@ -576,23 +582,14 @@ pub struct Group<M: Machine> {
     receiving: Arc<Mutex<Option<Receiving>>>,
 }
 
-/// A snapshot file being received: the pieces so far, written to `path`.
+/// A snapshot file being received: the pieces so far, written to `path`, which goes with this
+/// unless it is installed.
 struct Receiving {
     vote: types::Vote,
     id: String,
-    path: PathBuf,
+    path: SnapshotLease,
     /// Where the next piece starts.
     next: u64,
-}
-
-impl Drop for Receiving {
-    /// A file never installed (a newer send began, the group stopped) is deleted; an
-    /// installed one is the group's served snapshot and is taken out first (`path` empty).
-    fn drop(&mut self) {
-        if !self.path.as_os_str().is_empty() {
-            let _removed = std::fs::remove_file(&self.path);
-        }
-    }
 }
 
 /// Whether `node` is one of the voters `m` names and knows no voter that leads them.
@@ -637,6 +634,19 @@ impl<M: Machine> Group<M> {
         self.metrics().last_quorum_acked.map(|at| at.elapsed())
     }
 
+    /// On the leader: itself and the members that answered it within an election timeout.
+    #[must_use]
+    pub fn answering(&self) -> BTreeSet<NodeId> {
+        use openraft::Instant as _;
+        let within = Duration::from_millis(self.raft().config().election_timeout_max);
+        let heard = self.metrics().heartbeat.into_iter().flatten();
+        heard
+            .filter(|(_, at)| at.as_ref().is_some_and(|at| at.elapsed() < within))
+            .map(|(id, _)| id)
+            .chain([self.node])
+            .collect()
+    }
+
     /// Why this node's Raft core of the group stopped, while it is stopped.
     #[must_use]
     pub fn stopped(&self) -> Option<String> {
@@ -652,18 +662,18 @@ impl<M: Machine> Group<M> {
         })
     }
 
-    /// Start the group's Raft core again, on what the disk holds: the stopped
-    /// core's applied state was read again from the disk when it stopped
-    /// ([`machine::reload`]), and the new core takes the log from there.
     /// Tests only (feature `testing`): stop this group's Raft core and start a new one, as
     /// [`supervise`] does after a fault. `true` once the new core runs.
     #[cfg(feature = "testing")]
     pub async fn restart_for_test(&self) -> bool {
         let _stopped = self.raft().shutdown().await;
-        self.restart().await.is_ok()
+        matches!(self.restart().await, Ok(true))
     }
 
-    async fn restart(&self) -> eyre::Result<()> {
+    /// Start the group's Raft core again, on what the disk holds: the applied state is read from
+    /// it again ([`machine::reload`]), and the new core takes the log from there. `false` if the
+    /// group closed meanwhile, so no core runs.
+    async fn restart(&self) -> eyre::Result<bool> {
         let _n = self.reopen.restarts.fetch_add(1, Ordering::AcqRel);
         let old = self.raft();
         let _stopped = old.shutdown().await;
@@ -672,14 +682,27 @@ impl<M: Machine> Group<M> {
             let shared = Arc::clone(&self.shared);
             let (db, state) = (Arc::clone(&self.reopen.db), self.state.clone());
             let applied_tx = Arc::clone(&self.reopen.applied_tx);
+            let group = self.id;
             tokio::task::spawn_blocking(move || {
+                // The new core counts every entry it finds as this node's, and the stopped one may
+                // have left some whose sync failed or has not run.
+                db.sync(&[group])?;
                 let mut st = shared
                     .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 shared.clear_poison();
+                // Set under this lock: the rows may be of the group started again since.
+                if state.flags.removed.load(Ordering::Acquire) {
+                    return Ok(());
+                }
                 machine::reload(&db, &state, &mut st, &applied_tx)
             })
             .await??;
+        }
+        // Closed meanwhile, the group may run again on this log: a core opened now would apply
+        // that one's entries to this state.
+        if self.reopen.closed.load(Ordering::Acquire) {
+            return Ok(false);
         }
         let sm = machine::StateMachine::reopened(
             self.id,
@@ -711,7 +734,7 @@ impl<M: Machine> Group<M> {
         };
         if let Some(raft) = unused {
             let _stopped = raft.shutdown().await;
-            return Ok(());
+            return Ok(false);
         }
         // A new core holds no lease.
         *self
@@ -720,7 +743,7 @@ impl<M: Machine> Group<M> {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         // A new core is a new leadership: catch up again before proposing.
         self.caught_up.store(0, Ordering::Release);
-        Ok(())
+        Ok(true)
     }
 
     /// The group's durable state on this node.
@@ -1592,6 +1615,70 @@ impl<M: Machine> Group<M> {
             .map(|n| n.addr.clone())
     }
 
+    /// The addresses the voters and learners of this group were added with.
+    #[must_use]
+    pub fn member_addrs(&self) -> Vec<String> {
+        let m = self.raft().metrics().borrow_watched().clone();
+        let members = m.membership_config.membership().nodes();
+        members.map(|(_, n)| n.addr.clone()).collect()
+    }
+
+    /// [`Group::member_addr`] by the membership this node knows to be committed: a member being
+    /// removed stays until then, though this node may have written the entry that removes it.
+    #[must_use]
+    pub fn committed_member_addr(&self, id: NodeId) -> Option<String> {
+        let m = self.raft().metrics().borrow_watched().clone();
+        let members = m.committed_membership_config.membership();
+        members.get_node(&id).map(|n| n.addr.clone())
+    }
+
+    /// The voters by the newest membership this node has written and by the one it knows to be
+    /// committed: a voter counts until the change that drops it can no longer be taken back.
+    #[must_use]
+    pub fn counted_voters(&self) -> BTreeSet<NodeId> {
+        let m = self.metrics();
+        let memberships = [&m.membership_config, &m.committed_membership_config];
+        let voters = memberships.iter().flat_map(|c| c.membership().voter_ids());
+        voters.collect()
+    }
+
+    /// The voters that a committed change of the group's voters ends with, while its second step is
+    /// not written.
+    #[must_use]
+    pub fn voters_half_changed_to(&self) -> Option<BTreeSet<NodeId>> {
+        let m = self.metrics();
+        if m.membership_config != m.committed_membership_config {
+            return None;
+        }
+        let steps = m.membership_config.membership().get_joint_config();
+        steps.last().filter(|_| steps.len() > 1).cloned()
+    }
+
+    /// Ask voter `to` to take the lead from this leader now. Asked, not done: a voter that is
+    /// down or behind does not take it, and this node can win again.
+    pub async fn hand_lead_to(&self, to: NodeId) -> Result<(), WriteError> {
+        let asked = self.raft().trigger().transfer_leader(to).await;
+        asked.map_err(|e| WriteError::Unavailable(e.to_string()))
+    }
+
+    /// Wait until the membership this node knows to be committed names `id` no more, until
+    /// `deadline` ([`Deadline`]; [`WriteError::TimedOut`] past it).
+    pub async fn wait_left(&self, id: NodeId, deadline: Deadline) -> Result<(), WriteError> {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let gone = |m: &types::Metrics| {
+            let members = m.committed_membership_config.membership();
+            members.get_node(&id).is_none()
+        };
+        match self.raft().wait(Some(left)).metrics(gone, MEMBERSHIP).await {
+            Ok(_) => Ok(()),
+            Err(openraft::metrics::WaitError::Timeout(..)) => Err(WriteError::TimedOut {
+                waiting: MEMBERSHIP,
+                late: Late::unknown(),
+            }),
+            Err(e) => Err(WriteError::Unavailable(e.to_string())),
+        }
+    }
+
     #[must_use]
     pub fn status(&self) -> Status {
         let m = self.raft().metrics().borrow_watched().clone();
@@ -1610,6 +1697,13 @@ impl<M: Machine> Group<M> {
             stopped: self.stopped(),
             restarts: self.reopen.restarts.load(Ordering::Acquire),
         }
+    }
+
+    /// The voters, as the sets that each need a majority: two while a voter change is under way.
+    #[must_use]
+    pub fn voter_sets(&self) -> Vec<BTreeSet<NodeId>> {
+        let m = self.raft().metrics().borrow_watched().clone();
+        m.membership_config.membership().get_joint_config().clone()
     }
 
     /// Add `id` as a learner and wait until it has caught up (its log within openraft's
@@ -1781,15 +1875,17 @@ impl<M: Machine> Group<M> {
     /// before: the caller then appends an entry, builds a snapshot
     /// ([`Self::snapshot_through`]) and purges the log up to it
     /// ([`Self::purge_log_through`]), so a replica added afterwards can only
-    /// catch up from that snapshot. Answers how many rows it wrote.
+    /// catch up from that snapshot. `keep` answers what to write of each row,
+    /// given its key and value: `None` leaves it out. Answers how many rows it wrote.
     pub fn replace_state(
         &self,
         from: GroupId,
         snapshot_id: &str,
         path: &Path,
+        keep: impl FnMut(&[u8], Vec<u8>) -> eyre::Result<Option<Vec<u8>>>,
     ) -> eyre::Result<u64> {
         self.sole_leader()?;
-        machine::replace_state(&self.state, &self.shared, from, snapshot_id, path)
+        machine::replace_state(&self.state, &self.shared, from, snapshot_id, path, keep)
     }
 
     /// [`Self::replace_state`] from portable rows (a recovery backup's,
@@ -1827,12 +1923,15 @@ impl<M: Machine> Group<M> {
     }
 
     /// Build a snapshot and wait, up to `timeout`, until the one this node
-    /// serves covers `index`.
+    /// recorded covers `index` and openraft knows of it, so it may cut the log there.
     pub async fn snapshot_through(&self, index: u64, timeout: Duration) -> eyre::Result<()> {
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
-            let served = machine::current_snapshot_file(&self.state.db, self.id)?;
-            if served.is_some_and(|(at, _, _)| at >= index) {
+            let recorded = machine::last_snapshot(&self.state.db, self.id)?;
+            let known = self.raft().metrics().borrow_watched().snapshot;
+            if recorded.is_some_and(|(at, _)| at >= index)
+                && known.is_some_and(|l| l.index >= index)
+            {
                 return Ok(());
             }
             if tokio::time::Instant::now() >= deadline {
@@ -1989,10 +2088,14 @@ impl<M: Machine> RpcTarget for Group<M> {
             return Box::pin(std::future::ready(()));
         };
         let (at, bytes) = last.unwrap_or_default();
+        let raft = self.raft();
+        // openraft cuts the log only up to a snapshot it knows of, and a seal for a follower
+        // moves the record alone.
+        let known = raft.metrics().borrow_watched().snapshot;
+        let at = cadence_from(at, known.map(|l| l.index));
         if !snapshot_due(status.applied, at, bytes, every, scale) {
             return Box::pin(std::future::ready(()));
         }
-        let raft = self.raft();
         Box::pin(async move {
             // openraft serializes builds and ignores a trigger while one runs,
             // so a few extra triggers before a build records its file are no-ops.
@@ -2010,7 +2113,7 @@ impl<M: Machine> RpcTarget for Group<M> {
             .shared
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.state.removed.store(true, Ordering::Release);
+        self.state.flags.removed.store(true, Ordering::Release);
         // A count of the log still running writes nothing after this.
         let _log = self.reopen.log.lock_size();
         self.state.db.drop_group(self.id)
@@ -2041,7 +2144,7 @@ async fn receive_snapshot<M: Machine>(
         *slot = Some(Receiving {
             vote: chunk.vote,
             id: chunk.id.clone(),
-            path: machine::receiving_path(db, group),
+            path: machine::receiving_file(db, group),
             next: 0,
         });
     }
@@ -2071,15 +2174,15 @@ async fn receive_snapshot<M: Machine>(
             vote: chunk.vote,
         }));
     }
-    let mut done = slot
+    let done = slot
         .take()
         .ok_or_else(|| eyre::eyre!("no snapshot is being received"))?;
     let snapshot = machine::Snapshot {
         meta: chunk.meta,
-        snapshot: machine::SnapshotFile {
-            id: std::mem::take(&mut done.id),
-            path: std::mem::take(&mut done.path),
-        },
+        snapshot: machine::SnapshotData::File(machine::SnapshotFile {
+            id: done.id,
+            path: done.path,
+        }),
     };
     drop(slot);
     let answer = raft.install_full_snapshot(chunk.vote, snapshot).await?;
@@ -2100,8 +2203,8 @@ async fn supervise<M: Machine>(group: Weak<Group<M>>) {
     loop {
         let watched = group
             .upgrade()
-            .map(|g| (g.raft().metrics(), Arc::clone(&g.state.recount)));
-        let Some((mut metrics, recount)) = watched else {
+            .map(|g| (g.raft().metrics(), Arc::clone(&g.state.flags)));
+        let Some((mut metrics, flags)) = watched else {
             return;
         };
         while metrics.borrow_and_update().running_state.is_ok() {
@@ -2109,7 +2212,7 @@ async fn supervise<M: Machine>(group: Weak<Group<M>>) {
                 changed = metrics.changed() => if changed.is_err() {
                     break;
                 },
-                () = recount.notified() => {
+                () = flags.recount.notified() => {
                     drop(tokio::spawn(count_sizes(Weak::clone(&group))));
                 }
             }
@@ -2142,9 +2245,16 @@ async fn supervise<M: Machine>(group: Weak<Group<M>>) {
         }
         started = tokio::time::Instant::now();
         match g.restart().await {
-            Ok(()) => {
+            Ok(true) => {
                 tracing::warn!(group = g.id, "the group's Raft core restarted");
-                g.state.recount.notify_one();
+                g.state.flags.recount.notify_one();
+            }
+            Ok(false) => {
+                tracing::info!(
+                    group = g.id,
+                    "the group closed while its Raft core restarted: none runs"
+                );
+                return;
             }
             Err(e) => tracing::error!(group = g.id, error = %e,
                 "the group's Raft core could not restart; it tries again"),
@@ -2345,8 +2455,12 @@ impl Engine {
         self.db.log_bytes(group)
     }
 
-    /// The snapshot `group` serves on this node: its index, id and sealed file.
-    pub fn snapshot_file(&self, group: GroupId) -> eyre::Result<Option<(u64, String, PathBuf)>> {
+    /// The snapshot `group` serves on this node: its index, id and sealed file, which stays
+    /// while the lease on it does.
+    pub fn snapshot_file(
+        &self,
+        group: GroupId,
+    ) -> eyre::Result<Option<(u64, String, SnapshotLease)>> {
         machine::current_snapshot_file(&self.db, group)
     }
 
@@ -2563,7 +2677,7 @@ impl Engine {
             group.shutdown().await;
             eyre::bail!("group {id} is being removed from this node");
         }
-        group.state.recount.notify_one();
+        group.state.flags.recount.notify_one();
         drop(tokio::spawn(supervise(Arc::downgrade(&group))));
         Ok(group)
     }
@@ -2623,6 +2737,7 @@ impl Engine {
     pub async fn shutdown(&self) {
         // No quiet notice or `Alive` for groups this engine no longer runs.
         self.quiet.set_enabled(false);
+        self.batcher.close();
         #[cfg(feature = "testing")]
         self.db
             .stopping
@@ -2811,30 +2926,38 @@ async fn heartbeat_ticker(
         let Some(groups) = groups.upgrade() else {
             return;
         };
-        // Open the burst so the batcher coalesces the heartbeats these ticks trigger
-        // (`network::HeartbeatPacing`); a read-index confirm is sent at once.
-        pacing.begin_burst(every);
         let targets: HashMap<GroupId, Arc<dyn RpcTarget>> = groups
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         drop(groups);
         let quieting = quiet.enabled();
-        for (id, t) in &targets {
-            // Only a leader sends heartbeats (a follower's core ignores the trigger), and a
-            // quiet group none ([`quiet`]).
-            let skip = if quieting {
-                quiet.on_tick(*id, t.as_ref(), &transport) == quiet::Decision::Skip
-            } else {
-                !t.leads()
-            };
-            if skip {
-                continue;
-            }
+        // Only a leader sends heartbeats (a follower's core ignores the trigger), and a
+        // quiet group none ([`quiet`]).
+        let ticked: HashMap<_, _> = targets
+            .iter()
+            .filter(|(id, t)| {
+                if quieting {
+                    quiet.on_tick(**id, t.as_ref(), &transport) != quiet::Decision::Skip
+                } else {
+                    t.leads()
+                }
+            })
+            .collect();
+        // The batcher coalesces the heartbeats these ticks trigger (`network::HeartbeatPacing`);
+        // any other empty append is sent at once.
+        pacing.begin_burst(every, ticked.keys().map(|id| **id).collect());
+        for t in ticked.values() {
             t.tick().await;
         }
         quiet.after_tick(&transport, election_timeout, &targets);
     }
+}
+
+/// What the snapshot cadence counts from: the record's index `at`, or openraft's where that is
+/// older. Just after a start openraft has not reported one yet.
+fn cadence_from(at: u64, known: Option<u64>) -> u64 {
+    known.map_or(at, |k| at.min(k))
 }
 
 /// Whether a group that has applied up to `applied`, whose last snapshot
@@ -2885,8 +3008,99 @@ async fn snapshot_supervisor(
 }
 
 #[cfg(test)]
+mod heartbeat_ticks {
+    use super::*;
+
+    /// A group this node leads: which burst it is in as each tick is decided, and as it is sent.
+    struct Led {
+        pacing: Arc<network::HeartbeatPacing>,
+        bursts: std::sync::Mutex<Vec<Option<u64>>>,
+    }
+
+    impl Led {
+        const ID: GroupId = 7;
+
+        fn note(&self) {
+            let burst = self.pacing.burst(Self::ID);
+            self.bursts.lock().unwrap().push(burst);
+        }
+    }
+
+    impl RpcTarget for Led {
+        fn leads(&self) -> bool {
+            self.note();
+            true
+        }
+        fn tick(&self) -> BoxFuture<()> {
+            self.note();
+            Box::pin(async {})
+        }
+        fn handle(&self, _: RpcRequest) -> BoxFuture<RpcResponse> {
+            unreachable!()
+        }
+        fn shutdown(&self) -> BoxFuture<()> {
+            unreachable!()
+        }
+        fn drop_data(&self) -> eyre::Result<()> {
+            unreachable!()
+        }
+        fn snapshot_if_due(&self, _: u64, _: u64) -> BoxFuture<()> {
+            unreachable!()
+        }
+        fn quiet_view(&self, _: bool) -> quiet::View {
+            unreachable!()
+        }
+        fn set_elect(&self, _: bool) {
+            unreachable!()
+        }
+    }
+
+    struct NoPeers;
+
+    impl Transport for NoPeers {
+        fn send(
+            &self,
+            _: NodeId,
+            _: String,
+            _: GroupId,
+            _: RpcRequest,
+        ) -> BoxFuture<Result<RpcResponse, String>> {
+            Box::pin(async { Err("no peers".to_owned()) })
+        }
+    }
+
+    /// A tick's burst opens once its groups are known: a confirm sent while the ticker decides
+    /// is not in it, so it is not taken for the tick's heartbeat.
+    #[tokio::test(start_paused = true)]
+    async fn a_ticks_burst_opens_once_its_groups_are_decided() {
+        let pacing = Arc::new(network::HeartbeatPacing::new());
+        let led = Arc::new(Led {
+            pacing: Arc::clone(&pacing),
+            bursts: std::sync::Mutex::default(),
+        });
+        let target: Arc<dyn RpcTarget> = Arc::clone(&led) as _;
+        let groups = Arc::new(RwLock::new(HashMap::from([(Led::ID, target)])));
+        let every = Duration::from_secs(60);
+        let ticker = heartbeat_ticker(
+            Arc::downgrade(&groups),
+            pacing,
+            Arc::new(quiet::Quiet::new(1)),
+            Arc::new(NoPeers),
+            every,
+            every,
+        );
+        let _still_ticking = tokio::time::timeout(every * 3 / 2, ticker).await;
+        // Decided, sent, decided, sent.
+        let bursts = led.bursts.lock().unwrap().clone();
+        assert_eq!(bursts, [None, Some(1), Some(1), Some(2)]);
+    }
+}
+
+#[cfg(test)]
 mod snapshot_cadence {
-    use super::{snapshot_due, Config, DEFAULT_SNAPSHOT_SCALE_BYTES, MAX_SNAPSHOT_SCALE};
+    use super::{
+        cadence_from, snapshot_due, Config, DEFAULT_SNAPSHOT_SCALE_BYTES, MAX_SNAPSHOT_SCALE,
+    };
 
     // A node that sets nothing snapshots in proportion to its state's size.
     #[test]
@@ -2900,6 +3114,12 @@ mod snapshot_cadence {
         assert!(snapshot_due(1000, 0, scale, every, scale));
         assert!(!snapshot_due(63_999, 0, 1 << 30, every, scale));
         assert!(snapshot_due(64_000, 0, 1 << 30, every, scale));
+    }
+
+    #[test]
+    fn a_start_makes_no_snapshot_due_before_openraft_reports_its_own() {
+        assert_eq!(cadence_from(500, None), 500);
+        assert_eq!(cadence_from(500, Some(480)), 480);
     }
 
     // Before the first snapshot (bytes and snapshot_at both 0) the cadence is

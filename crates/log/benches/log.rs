@@ -3,7 +3,9 @@
 //! process (the in-memory transport of `tests/cluster.rs`), one at a time and
 //! 64 in flight; the same through `Group::write` (`client_write`), the path
 //! the node's system group takes, where 64 in flight reach openraft at once
-//! instead of queueing behind the propose lock. Beside it, one RocksDB write
+//! instead of queueing behind the propose lock. Then the process's CPU time for 32
+//! commands on the 3-node group, handed to openraft one by one, in one
+//! `client_write_many`, and as one entry that holds them all. Beside it, one RocksDB write
 //! synced and unsynced on the same disk, the unit a commit's latency is made
 //! of.
 
@@ -13,10 +15,13 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use calimero_log::{
-    BoxFuture, Config, Engine, Group, GroupId, Machine, NodeId, Proposal, RpcRequest, RpcResponse,
-    StateTx, Transport,
+    BoxFuture, Bytes, Config, Engine, Group, GroupId, Machine, NodeId, Proposal, RpcRequest,
+    RpcResponse, StateTx, Transport,
 };
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
+use futures_util::StreamExt as _;
+use openraft::impls::ProgressResponder;
+use openraft::raft::WriteOption;
 use tokio::runtime::Runtime;
 
 /// The bytes of one command: about a small app call's entry.
@@ -25,13 +30,19 @@ const COMMAND_BYTES: usize = 256;
 /// Proposals in flight at once in the concurrent rows.
 const IN_FLIGHT: usize = 64;
 
-/// A machine on disk, like an app group: each command is one state row.
+/// Commands handed over together in the `hand_over_cpu` rows.
+const HANDED_OVER: usize = 32;
+
+/// A machine on disk, like an app group: each [`COMMAND_BYTES`] of an entry is one state row.
 #[derive(Default)]
 struct Rows;
 
 impl Machine for Rows {
     fn apply(&mut self, index: u64, command: &[u8], state: &mut StateTx<'_>) -> Vec<u8> {
-        state.put(index.to_be_bytes().to_vec(), command.to_vec());
+        for (n, row) in (0_u64..).zip(command.chunks(COMMAND_BYTES)) {
+            let key = [index.to_be_bytes(), n.to_be_bytes()].concat();
+            state.put(key, row.to_vec());
+        }
         Vec::new()
     }
 
@@ -232,6 +243,88 @@ fn timed(
     })
 }
 
+/// How [`HANDED_OVER`] commands reach openraft.
+#[derive(Clone, Copy)]
+enum HandOver {
+    OneByOne,
+    Many,
+    OneEntry,
+}
+
+async fn hand_over(leader: &Group<Rows>, how: HandOver) {
+    let raft = leader.raft();
+    let command = || Bytes(vec![0xAB_u8; COMMAND_BYTES]);
+    match how {
+        HandOver::Many => {
+            let mut answers = raft
+                .client_write_many((0..HANDED_OVER).map(|_| command()), WriteOption::default())
+                .await
+                .expect("the core runs");
+            while let Some(answer) = answers.next().await {
+                let _ = answer.expect("the core runs").expect("committed");
+            }
+        }
+        HandOver::OneByOne | HandOver::OneEntry => {
+            let commands = match how {
+                HandOver::OneEntry => vec![Bytes(vec![0xAB_u8; COMMAND_BYTES * HANDED_OVER])],
+                _ => (0..HANDED_OVER).map(|_| command()).collect(),
+            };
+            let mut answers = Vec::new();
+            for command in commands {
+                let (responder, answer) = ProgressResponder::complete_only();
+                raft.client_write_ff(command, Some(responder))
+                    .await
+                    .expect("the core runs");
+                answers.push(answer);
+            }
+            for answer in answers {
+                let _ = answer.await.expect("answered").expect("committed");
+            }
+        }
+    }
+}
+
+/// This process's user and system CPU time.
+fn cpu_time() -> Duration {
+    // SAFETY: getrusage writes only the struct it is handed.
+    let mut u: libc::rusage = unsafe { std::mem::zeroed() };
+    // SAFETY: as above.
+    let _ = unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut u) };
+    let t = |v: libc::timeval| {
+        Duration::from_secs(v.tv_sec as u64) + Duration::from_micros(v.tv_usec as u64)
+    };
+    t(u.ru_utime) + t(u.ru_stime)
+}
+
+/// The CPU time, not the wall time, of each [`HandOver`]: all three nodes', in this process.
+fn hand_over_cpu(c: &mut Criterion) {
+    let rt = Runtime::new().expect("a runtime");
+    let cluster = rt.block_on(cluster(3));
+    let mut group = c.benchmark_group("hand_over_cpu");
+    group.sample_size(20);
+    group.measurement_time(Duration::from_secs(5));
+    group.throughput(Throughput::Elements(HANDED_OVER as u64));
+    for (name, how) in [
+        ("one_by_one", HandOver::OneByOne),
+        ("many", HandOver::Many),
+        ("one_entry", HandOver::OneEntry),
+    ] {
+        group.bench_function(name, |b| {
+            b.iter_custom(|iters| {
+                let start = cpu_time();
+                rt.block_on(async {
+                    for _ in 0..iters {
+                        hand_over(&cluster.leader, how).await;
+                    }
+                });
+                cpu_time() - start
+            });
+        });
+    }
+    group.finish();
+    rt.block_on(cluster.stop());
+}
+
 /// One RocksDB write of a small batch, synced (what a log append and a vote
 /// are) and unsynced (what an apply and `save_committed` are), on the disk the
 /// bench's temp dir is on. Throughput can be held against
@@ -262,5 +355,5 @@ fn rocksdb_write(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, append_commit, rocksdb_write);
+criterion_group!(benches, append_commit, hand_over_cpu, rocksdb_write);
 criterion_main!(benches);
