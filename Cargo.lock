@@ -946,6 +946,7 @@ dependencies = [
  "futures-util",
  "hex",
  "imbl",
+ "libc",
  "openraft",
  "ring",
  "rocksdb",

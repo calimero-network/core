@@ -206,6 +206,25 @@ pub fn relay_timeout(public_url: &str, timeout: Duration) {
     }
 }
 
+/// Nodes that wait a test's time for a node to leave the system group instead of
+/// [`crate::node::SYSTEM_WRITE_TIMEOUT`], by public URL.
+static LEAVE_WAITS: Mutex<Vec<(String, Duration)>> = Mutex::new(Vec::new());
+
+/// Make the node at `public_url` answer a removal whose change does not commit after `wait`.
+pub fn leave_wait(public_url: &str, wait: Duration) {
+    if let Ok(mut w) = LEAVE_WAITS.lock() {
+        w.retain(|(u, _)| u != public_url);
+        w.push((public_url.to_owned(), wait));
+    }
+}
+
+/// The wait [`leave_wait`] set for the node at `public_url`.
+pub(crate) fn leave_wait_override(public_url: &str) -> Option<Duration> {
+    let waits = LEAVE_WAITS.lock().ok()?;
+    let set = waits.iter().find(|(u, _)| u == public_url);
+    set.map(|(_, w)| *w)
+}
+
 /// The timeout [`relay_timeout`] set for the node at `public_url`.
 pub(crate) fn relay_timeout_override(public_url: &str) -> Option<Duration> {
     RELAY_TIMEOUTS
@@ -726,6 +745,172 @@ pub(crate) fn misled_read_round(public_url: &str) -> Option<(String, Duration)> 
         .map(|(_, l, d)| (l.clone(), *d))
 }
 
+/// How many more answers a node loses to appends that remove their sender, by public URL.
+static LOST_REMOVALS: Mutex<Vec<(String, u32)>> = Mutex::new(Vec::new());
+
+/// Lose the next `answers` of the node at `public_url` to a system leader's append that removes
+/// that leader: the entry is written, and the leader gets `503`, as when an answer is late.
+pub fn lose_removal_answers(public_url: &str, answers: u32) {
+    if let Ok(mut l) = LOST_REMOVALS.lock() {
+        l.retain(|(u, _)| u != public_url);
+        l.push((public_url.to_owned(), answers));
+    }
+}
+
+/// Whether [`lose_removal_answers`] loses the answer to `rpc` of the node at `public_url`.
+pub(crate) fn removal_answer_lost(public_url: &str, rpc: &calimero_log::RpcRequest) -> bool {
+    if !rpc.removes_sender() {
+        return false;
+    }
+    let Ok(mut l) = LOST_REMOVALS.lock() else {
+        return false;
+    };
+    let left = l.iter_mut().find(|(u, n)| u == public_url && *n > 0);
+    left.map(|(_, n)| *n -= 1).is_some()
+}
+
+/// Where [`park_removal`] stops a removal's second step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RemovalStep {
+    /// The operator's request found no group voting on the node, and has not struck it yet.
+    GroupsChecked,
+    /// The voters left are chosen, and the fleet is not looked at again yet.
+    VotersChosen,
+    /// A background pass took its last look at the fleet and is about to change the group.
+    Leaving,
+    /// A background pass is about to add a registered node to the group.
+    Admitting,
+}
+
+/// Nodes whose next removal is parked, by public URL, at which step, and whether it is there yet.
+static PARKED_REMOVALS: Mutex<Vec<(String, RemovalStep, bool)>> = Mutex::new(Vec::new());
+
+/// Park the next removal of the node at `public_url` at `step` until [`release_removal`], so a
+/// test can change the fleet meanwhile.
+pub fn park_removal(public_url: &str, step: RemovalStep) {
+    if let Ok(mut p) = PARKED_REMOVALS.lock() {
+        p.push((public_url.to_owned(), step, false));
+    }
+}
+
+/// Whether the pass [`park_removal`] waits for is parked.
+pub fn removal_is_parked(public_url: &str) -> bool {
+    PARKED_REMOVALS
+        .lock()
+        .is_ok_and(|p| p.iter().any(|(u, _, there)| u == public_url && *there))
+}
+
+/// Let the parked pass of the node at `public_url` go on.
+pub fn release_removal(public_url: &str) {
+    if let Ok(mut p) = PARKED_REMOVALS.lock() {
+        p.retain(|(u, ..)| u != public_url);
+    }
+}
+
+pub(crate) async fn removal_parked(public_url: &str, step: RemovalStep) {
+    loop {
+        {
+            let Ok(mut parked) = PARKED_REMOVALS.lock() else {
+                return;
+            };
+            let here = |p: &&mut (String, RemovalStep, bool)| p.0 == public_url && p.1 == step;
+            let Some((.., there)) = parked.iter_mut().find(here) else {
+                return;
+            };
+            *there = true;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Nodes that finish no removal in the background, by public URL.
+static HELD_REMOVALS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Have a peer that applied the system log up to `applied` tell `node`, with `status`, that it was
+/// removed.
+pub fn tell_removed(node: &crate::Node, status: reqwest::StatusCode, applied: u64) {
+    let told = serde_json::json!({
+        "error": crate::node::CALLER_REMOVED, "details": { "applied": applied },
+    });
+    let _refused = node.heed_removal(status, &told);
+}
+
+/// The status and body the peer at `addr` answers `node` with, as it sent them.
+pub async fn peer_answers(node: &crate::Node, addr: &str) -> eyre::Result<(u16, String)> {
+    let json = (
+        reqwest::header::CONTENT_TYPE,
+        reqwest::header::HeaderValue::from_static("application/json"),
+    );
+    let headers = [json].into_iter().collect();
+    let asked = node.peer_relay(
+        addr,
+        reqwest::Method::POST,
+        "internal/clock",
+        headers,
+        "{}".into(),
+    );
+    let answer = asked.await?;
+    Ok((answer.status().as_u16(), answer.text().await?))
+}
+
+/// Nodes that take each Raft request late, by public URL.
+static SLOW_RAFT: Mutex<Vec<(String, Duration)>> = Mutex::new(Vec::new());
+
+/// Make the node at `public_url` take each Raft request only after `delay`.
+pub fn slow_raft(public_url: &str, delay: Duration) {
+    if let Ok(mut s) = SLOW_RAFT.lock() {
+        s.retain(|(u, _)| u != public_url);
+        s.push((public_url.to_owned(), delay));
+    }
+}
+
+pub(crate) async fn raft_delayed(public_url: &str) {
+    let delay = SLOW_RAFT.lock().ok().and_then(|s| {
+        let slow = s.iter().find(|(u, _)| u == public_url);
+        slow.map(|(_, d)| *d)
+    });
+    if let Some(delay) = delay {
+        tokio::time::sleep(delay).await;
+    }
+}
+
+/// Keep the node at `public_url` from finishing a half-done removal unasked, until `hold` is
+/// `false`.
+pub fn hold_removals(public_url: &str, hold: bool) {
+    if let Ok(mut h) = HELD_REMOVALS.lock() {
+        h.retain(|u| u != public_url);
+        if hold {
+            h.push(public_url.to_owned());
+        }
+    }
+}
+
+pub(crate) fn removals_held(public_url: &str) -> bool {
+    HELD_REMOVALS
+        .lock()
+        .is_ok_and(|h| h.iter().any(|u| u == public_url))
+}
+
+/// Clusters whose tenant and session groups keep the voters they have.
+static HELD_PLACED_VOTERS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Keep the voters of `cluster`'s tenant and session groups where they are, until `hold` is
+/// `false`.
+pub fn hold_placed_voters(cluster: &str, hold: bool) {
+    if let Ok(mut h) = HELD_PLACED_VOTERS.lock() {
+        h.retain(|c| c != cluster);
+        if hold {
+            h.push(cluster.to_owned());
+        }
+    }
+}
+
+pub(crate) fn placed_voters_held(cluster: &str) -> bool {
+    HELD_PLACED_VOTERS
+        .lock()
+        .is_ok_and(|h| h.iter().any(|c| c == cluster))
+}
+
 /// Raft groups a node refuses every Raft message for, by its public URL.
 static HELD_RAFT: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::new());
 
@@ -740,6 +925,69 @@ pub fn hold_raft(public_url: &str, group: u64, hold: bool) {
             h.push((public_url.to_owned(), group));
         }
     }
+}
+
+/// Senders whose Raft messages a node refuses, by its public URL.
+static HELD_SENDERS: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::new());
+
+/// Make the node at `public_url` refuse every Raft message from node `from` (`503`) unread, so
+/// `from` learns nothing of the group from its answers, until `hold` is `false`.
+pub fn hold_raft_from(public_url: &str, from: u64, hold: bool) {
+    if let Ok(mut h) = HELD_SENDERS.lock() {
+        h.retain(|(u, f)| !(u == public_url && *f == from));
+        if hold {
+            h.push((public_url.to_owned(), from));
+        }
+    }
+}
+
+/// Whether [`hold_raft_from`] holds the messages from node `from` on the node at `public_url`.
+pub(crate) fn raft_from_held(public_url: &str, from: u64) -> bool {
+    HELD_SENDERS
+        .lock()
+        .is_ok_and(|h| h.iter().any(|(u, f)| u == public_url && *f == from))
+}
+
+/// Raft groups whose voter changes a node keeps from settling, by its public URL.
+static HELD_SETTLING: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::new());
+
+/// Make the node at `public_url` refuse the second entry of each voter change of `group`, the one
+/// that leaves the old voters out, until `hold` is `false`; it takes the first, and heartbeats.
+pub fn hold_settling(public_url: &str, group: u64, hold: bool) {
+    if let Ok(mut h) = HELD_SETTLING.lock() {
+        h.retain(|(u, g)| !(u == public_url && *g == group));
+        if hold {
+            h.push((public_url.to_owned(), group));
+        }
+    }
+}
+
+pub(crate) fn settling_held(public_url: &str, group: u64, rpc: &calimero_log::RpcRequest) -> bool {
+    rpc.settles_voters()
+        && HELD_SETTLING
+            .lock()
+            .is_ok_and(|h| h.iter().any(|(u, g)| u == public_url && *g == group))
+}
+
+/// Nodes that refuse a group's batched heartbeats too, by public URL.
+static HELD_HEARTBEATS: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::new());
+
+/// [`hold_raft`] with the heartbeats that travel in a batch: the node hears nothing of `group`,
+/// and the leader counts it as not answering.
+pub fn silence_raft(public_url: &str, group: u64, hold: bool) {
+    hold_raft(public_url, group, hold);
+    if let Ok(mut h) = HELD_HEARTBEATS.lock() {
+        h.retain(|(u, g)| !(u == public_url && *g == group));
+        if hold {
+            h.push((public_url.to_owned(), group));
+        }
+    }
+}
+
+pub(crate) fn heartbeats_held(public_url: &str, group: u64) -> bool {
+    HELD_HEARTBEATS
+        .lock()
+        .is_ok_and(|h| h.iter().any(|(u, g)| u == public_url && *g == group))
 }
 
 /// Whether [`hold_raft`] holds `group` on the node at `public_url`.

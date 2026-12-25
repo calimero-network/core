@@ -69,6 +69,21 @@ pub fn grow_voters(
     Some(grown)
 }
 
+/// The members of the system group (`members`) whose removal is not finished: struck from the fleet
+/// (`removed`) and in the group still. Never a member that is only missing from the fleet (a
+/// joining node).
+#[must_use]
+pub fn half_removed(members: &[NodeId], removed: &BTreeSet<NodeId>) -> Vec<NodeId> {
+    let struck = members.iter().copied().filter(|id| removed.contains(id));
+    struck.collect()
+}
+
+/// Whether a majority of `voters` is `answering`.
+#[must_use]
+pub fn live_majority(voters: &BTreeSet<NodeId>, answering: &BTreeSet<NodeId>) -> bool {
+    voters.intersection(answering).count() * 2 > voters.len()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -114,5 +129,20 @@ mod tests {
             grow_voters(&[1], &zones, &pool),
             Some(BTreeSet::from([1, 3, 4]))
         );
+    }
+
+    #[test]
+    fn only_a_struck_member_is_half_removed() {
+        let removed = BTreeSet::from([2, 3, 9]);
+        assert_eq!(half_removed(&[1, 2, 3], &removed), [2, 3]);
+        // A joining node is a member before it is registered.
+        assert_eq!(half_removed(&[1, 4], &removed), [0; 0]);
+    }
+
+    #[test]
+    fn half_of_the_voters_is_no_live_majority() {
+        let voters = BTreeSet::from([1, 2, 3, 4]);
+        assert!(live_majority(&voters, &BTreeSet::from([1, 2, 3])));
+        assert!(!live_majority(&voters, &BTreeSet::from([1, 2, 7])));
     }
 }

@@ -79,7 +79,10 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   machine's `restore` rereads everything, an in-memory one from its checkpoint, or
   from nothing when `data` is empty), and a panic in `Machine::apply` is caught and
   fails the batch like a refused write. After `RESTART_FIRST` (1 s, doubled per stop
-  within `RESTART_MAX`, 5 min, ±25 % jitter) `Group::restart` starts a new core on
+  within `RESTART_MAX`, 5 min, ±25 % jitter) `Group::restart` syncs the write-ahead log
+  (the new core counts every entry it finds as this node's; test:
+  `a_restarted_core_answers_for_no_entry_that_is_not_synced`) and, unless the group was closed
+  meanwhile (test: `a_group_removed_while_its_core_restarts_leaves_the_log_to_the_next`), starts a new core on
   the same `Shared`, `GroupState` and applied watch, so readers and subscribers keep
   their handles; `Group::raft()` answers the current core. `Group::stopped`,
   `Status::stopped`/`restarts` (not serialized). The engine's `shutdown` and
@@ -88,8 +91,12 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   `a_machine_that_panics_stops_the_group_which_reloads_and_restarts`,
   `a_fault_that_outlasts_a_restart_backs_off_and_shows_in_the_status`.
 - Test hooks (feature `testing`, never in a release build):
+  `testing::lose_unsynced_log(dir)` cuts a closed store's write-ahead log back to its last
+  sync, as a power loss does (the simulator's crashes);
   `testing::fail_applies(dir, group, n)` makes the next `n` applied batches of a
   group fail to commit, as a disk answering EIO would;
+  `testing::fail_syncs(dir)` / `heal_syncs` make the syncs of the log an append or a restart
+  asks for fail, not a write synced as it is made, such as a vote;
   `Engine::lose_unsynced_writes(group)` drops a group's commit index and applied
   batches from then on, as a crash before they reach the disk would;
   `testing::hold_apply(dir, group)` / `release_apply` hold every apply of a group
@@ -105,8 +112,8 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   `testing::slow_synced_writes(dir, group, delay)` / `heal_synced_writes` make
   a group's synced writes (appends, votes, purges) block for `delay` longer
   holding the node's write path, as a slow fsync holds RocksDB's write group
-  (every other write of that node waits meanwhile; a heal lets one waiting now
-  go on), and `synced_write_waiting` names the write waiting there, so a test
+  (every other write of that node waits meanwhile, except behind an append's sync, which
+  RocksDB runs beside them; a heal lets one waiting now go on), and `synced_write_waiting` names the write waiting there, so a test
   holds one and checks what runs meanwhile (`tests/slow_disk.rs`).
 - Disk work never runs on an async worker: every group of a node shares them, so
   a slow fsync or a long apply there would hold up the other groups' heartbeats
@@ -119,7 +126,10 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   reply and the commit index saved before the entries apply. An append returns once
   its entries are written unsynced (readable, so a leader replicates them while its
   own fsync runs) and calls its `IOFlushed` callback only after `Db::sync`, one fsync of
-  the write-ahead log on the blocking pool: openraft counts the entries as this node's
+  the write-ahead log on the blocking pool that every append waiting as it starts shares
+  (`flush.rs`: one thread syncs for the node, an append that arrives meanwhile waits for the
+  next sync, and a sync that fails or panics fails its own appends alone): openraft counts
+  the entries as this node's
   (a follower's answer, the leader's share of a commit) only then. Regression:
   `an_append_is_acknowledged_only_once_synced` (`tests/slow_disk.rs`). An unsynced write waits for the disk too: RocksDB writes in
   groups, and one that arrives while another group's synced write is in its
@@ -128,7 +138,7 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   (a read takes no part in the write path). Regression:
   `a_slow_disk_under_one_group_does_not_stall_the_others` (one worker thread; a
   group's synced writes slowed 250 ms stalled it 750 ms before; then the healthy
-  group's commit reaches a node while a synced write of the slow group holds that
+  group's commit reaches a node while a held synced write has that
   node's write path, and the worker must run while the same write still waits:
   told by order, not latency, since a loaded runner's own fsync can take 300 ms).
 - A read of the applied state waits off the async workers too (`machine::read_applied`:
@@ -158,7 +168,7 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   rows (`Db::seal_state` as it is built, `open_state` as it is installed), so snapshots
   keep the shape every release reads. A machine can hide a key (`StateTx::put_hidden`):
   the row is keyed by an HMAC and the key travels inside the value. Log appends, votes and blobs are
-  synced writes; RocksDB shares one WAL sync between concurrent groups. The
+  synced; concurrent groups share one WAL sync. The
   commit index (`save_committed`) is not synced: a node that loses it, or keeps
   an older one, learns it again and applies each entry once (disk and
   in-memory machines: `a_lost_or_older_commit_index_is_learned_again`,
@@ -408,8 +418,8 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
 Tests: `cargo test -p calimero-log` runs a 3-node cluster in one process
 (replication, failover, restart from disk, a lost or older commit index, learner catch-up, no plaintext in snapshot files,
 a disk machine restarting without replay, a ~6 MiB state streamed to a new node),
-the store format (`format::tests`), and a seeded fault simulator (`tests/sim.rs`:
-writes, crashes losing unsynced writes, restarts, partitions, dropped and delayed
+the store format (`format::tests`), and a seeded fault simulator (`tests/sim.rs`, two groups on each node:
+writes, crashes losing what no sync covered, restarts, partitions, dropped and delayed
 messages, snapshot builds and log purges; then no acknowledged write lost, strong
 reads see them, every replica's digest equal at one index, and each stopped node's kept
 sizes equal to a scan). One test per seed in
@@ -421,7 +431,9 @@ appended, committed and applied on one group, on 1 node and on a 3-node group
 over the in-memory transport, 1 and 64 in flight (64 only queue behind the
 propose lock; an append takes no leadership round); 64 `Group::write`s in flight
 (the system group's path, straight to openraft's `client_write`: openraft 0.10 merges
-queued appends into one storage append, up to `max_append_entries`); and one RocksDB write synced and unsynced on the same disk, the
+queued appends into one storage append, up to `max_append_entries`); the process's CPU time
+for 32 commands handed to openraft one by one, in one `client_write_many` and as one entry
+(`hand_over_cpu`); and one RocksDB write synced and unsynced on the same disk, the
 unit a commit's latency is made of.
 
 Bench: `cargo bench -p calimero-log --bench heartbeats` (`benches/heartbeats.rs`):

@@ -735,6 +735,13 @@ fn a_free_port_is_below_the_range_the_os_gives_outgoing_connections() {
     }
 }
 
+#[test]
+fn a_free_port_is_handed_out_once() {
+    let ports: std::collections::BTreeSet<_> =
+        (0..1_000).map(|_| crate::harness::free_port()).collect();
+    assert_eq!(ports.len(), 1_000);
+}
+
 /// The node's refusal as `(status, code)`.
 pub fn code(e: &calimero_client::Error) -> (u16, String) {
     match e {

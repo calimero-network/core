@@ -335,8 +335,8 @@ const MANIFEST_LABEL: &str = "calimero.backup.manifest.v1";
 pub struct Manifest {
     /// The backup format ([`FORMAT`]); a release reads the formats up to its own.
     pub format: u32,
-    /// The `merod` version that wrote it: a node of an older version does not
-    /// restore it ([`Found::check_release`]).
+    /// The `merod` release that wrote it: a node of an older one does not restore it
+    /// ([`Found::check_release`]). `0.0.0` counts as older than any release.
     pub merod: String,
     /// The mero-tee release the writing node attested.
     pub release: String,
@@ -458,7 +458,8 @@ impl Found {
             semver::Version::parse(&m.merod),
             semver::Version::parse(own),
         ) {
-            (Ok(backup), Ok(own)) => backup > own,
+            // Build metadata orders nothing: `1.0.0+rc.48` is `1.0.0`.
+            (Ok(backup), Ok(own)) => backup.cmp_precedence(&own).is_gt(),
             _ => m.merod != own,
         };
         if newer {
@@ -815,6 +816,15 @@ mod tests {
         let found = find(dir.path(), &key, "app", None).unwrap();
         found.check_release("1.0.0").unwrap();
         found.check_release("1.2.0").unwrap();
+        let of = |merod: &str| Found {
+            manifest: Some(Manifest {
+                merod: merod.into(),
+                ..found.manifest.clone().unwrap()
+            }),
+            ..found.clone()
+        };
+        of("1.0.0+rc.48").check_release("1.0.0").unwrap();
+        of("0.0.0").check_release("1.0.0-rc.15").unwrap();
         let e = found.check_release("1.0.0-rc.15").unwrap_err();
         assert_eq!(e.code(), "BACKUP_FROM_NEWER_RELEASE", "{e}");
         assert!(e.to_string().contains("1.0.0"), "{e}");

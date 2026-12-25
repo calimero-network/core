@@ -47,6 +47,8 @@ crates/node/src/node.rs | "could not promote learners to system voters yet" | op
 crates/node/src/node.rs | "the cluster was not founded again from its backups" | the operator's own backup files: paths, formats, io
 crates/node/src/node.rs | "could not start app group" | RocksDB/openraft errors opening the group; ids and paths
 crates/node/src/node.rs | "system write timed out" | `why` is built from node ids and log indexes (Node::system_write)
+crates/node/src/node.rs | "a voter change of the leader before is not finished yet" | a membership change's WriteError: node ids and addresses, fixed texts, openraft errors
+crates/node/src/node.rs | "a removed node still counts in a group: its removal waits" | StillMember: fixed texts and node ids, or a membership change's WriteError
 crates/node/src/node/cluster_version.rs | "could not log the cluster version a proposal needs" | a system proposal's error: versions and the node's own refusals
 crates/node/src/node/cluster_version.rs | "could not raise the cluster version yet" | a system proposal's error: versions and the node's own refusals
 

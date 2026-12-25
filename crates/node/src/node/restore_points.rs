@@ -75,7 +75,7 @@ impl Node {
         let (index, snapshot_id, file) = self.fresh_snapshot(&g).await.map_err(|e| internal(&e))?;
         let manifest = crate::backup::Manifest {
             format: crate::backup::FORMAT,
-            merod: env!("CARGO_PKG_VERSION").to_owned(),
+            merod: crate::RELEASE_VERSION.to_owned(),
             release: self.own_release(),
             app: app_id.to_owned(),
             group: g.id(),
