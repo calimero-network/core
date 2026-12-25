@@ -62,6 +62,8 @@ pub(crate) async fn peer(
     headers: &HeaderMap,
     key: Option<Extension<calimero_sealed::PeerKey>>,
 ) -> Result<PeerCaller, ApiError> {
+    #[cfg(feature = "testing")]
+    crate::testing::frozen(&node.config.public_url).await;
     let (key, claimed) = claimed_peer(node, headers, key)?;
     node.identify_peer(key, claimed)
         .await
@@ -75,6 +77,8 @@ async fn raft_sender(
     headers: &HeaderMap,
     key: Option<Extension<calimero_sealed::PeerKey>>,
 ) -> Result<PeerCaller, ApiError> {
+    #[cfg(feature = "testing")]
+    crate::testing::frozen(&node.config.public_url).await;
     let (key, claimed) = claimed_peer(node, headers, key)?;
     node.identify_raft_sender(key, claimed)
         .await

@@ -341,7 +341,7 @@ impl Drop for Held {
 }
 
 /// One call, not sent again on a `503` as the client's own `call` is.
-async fn call_once(by: &Client, app: &str, method: &str, args: Value) -> Result<Value, Error> {
+pub async fn call_once(by: &Client, app: &str, method: &str, args: Value) -> Result<Value, Error> {
     let req = Request::new(Method::POST, format!("apps/{app}/intents"))
         .json(json!({ "method": method, "args": args }));
     by.transport().json(req).await

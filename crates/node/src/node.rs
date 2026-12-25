@@ -2363,18 +2363,7 @@ impl Node {
         // the group could serve a moment later.
         let deadline = tokio::time::Instant::now() + self.catch_up_wait();
         loop {
-            let read = async {
-                match g.read_strong(|_, applied| applied).await {
-                    Ok(i) => Some(i),
-                    Err(WriteError::NotLeader {
-                        leader: Some((id, addr)),
-                    }) if id != self.config.node_id && !addr.is_empty() => {
-                        self.leader_index(&addr, read_index::IndexOf::Session { shard: k })
-                            .await
-                    }
-                    Err(_) => None,
-                }
-            };
+            let read = self.index_of_leader(&g, read_index::IndexOf::Session { shard: k });
             let index = rounds.round(lease, Box::pin(read)).await;
             if let Some(i) = index {
                 return g.wait_applied(i, self.catch_up_wait()).await;
@@ -2582,23 +2571,10 @@ impl Node {
         let rounds = self.tenant_round(org);
         let deadline = tokio::time::Instant::now() + self.catch_up_wait();
         loop {
-            let read = async {
-                match g.read_strong(|_, applied| applied).await {
-                    Ok(i) => Some(i),
-                    Err(WriteError::NotLeader {
-                        leader: Some((id, addr)),
-                    }) if id != self.config.node_id && !addr.is_empty() => {
-                        self.leader_index(
-                            &addr,
-                            read_index::IndexOf::Tenant {
-                                org: org.to_owned(),
-                            },
-                        )
-                        .await
-                    }
-                    Err(_) => None,
-                }
+            let of = read_index::IndexOf::Tenant {
+                org: org.to_owned(),
             };
+            let read = self.index_of_leader(&g, of);
             let index = rounds.round(lease, Box::pin(read)).await;
             if let Some(i) = index {
                 return g.wait_applied(i, self.catch_up_wait()).await;
@@ -4053,15 +4029,8 @@ impl Node {
         let _prev = self
             .sys_rounds
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        match self.system.read_strong(|_, applied| applied).await {
-            Ok(i) => Some(i),
-            Err(WriteError::NotLeader {
-                leader: Some((id, addr)),
-            }) if id != self.config.node_id && !addr.is_empty() => {
-                self.leader_index(&addr, read_index::IndexOf::Root).await
-            }
-            Err(_) => None,
-        }
+        self.index_of_leader(&self.system, read_index::IndexOf::Root)
+            .await
     }
 
     /// The registered nodes whose attested release is older than this node's own,

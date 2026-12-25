@@ -494,3 +494,33 @@ async fn a_change_of_voters_ends_the_lease() {
     assert_eq!(rounds_of(&c, old, 1).await, 1, "the first after the change");
     assert_eq!(rounds_of(&c, old, 10).await, 0, "from the next lease");
 }
+
+/// A follower that only loses its leader is not led anew; it is once a leader of a later term
+/// is there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_is_led_anew_by_another_leader_only() {
+    let c = cluster(false).await;
+    let old = c.leader(None).await;
+    let alone = c.groups.keys().copied().find(|id| *id != old).unwrap();
+    let g = &c.groups[&alone];
+    let known = || g.status().leader == Some(old);
+    while !known() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let mut anew = std::pin::pin!(g.led_anew(old, g.status().term));
+    let _ = c.net.cut.lock().unwrap().insert(alone);
+    let lost = async {
+        while g.status().leader.is_some() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(ELECTION_MAX)).await;
+    };
+    tokio::select! {
+        () = &mut anew => panic!("led anew by none: {:?}", g.status()),
+        () = lost => {}
+    }
+    *c.net.cut.lock().unwrap() = BTreeSet::from([old]);
+    let soon = Duration::from_secs(20);
+    tokio::time::timeout(soon, anew).await.expect("led anew");
+    assert!(g.status().leader.is_some_and(|leader| leader != old));
+}

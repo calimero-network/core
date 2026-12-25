@@ -7,17 +7,26 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use calimero_client::Client;
-use calimero_node::Node;
+use calimero_log::Group;
+use calimero_node::node::FORWARD_TIMEOUT;
+use calimero_node::system::SystemMachine;
+use calimero_node::{testing, Node};
+use serde_json::json;
 
 use crate::harness;
 
-use harness::{signed_up, Cluster};
+use crate::org_standing::call_once;
+use harness::poll::{self, EVENTUALLY};
+use harness::{signed_up, typed, Cluster};
 
 /// Sessions a test signs in, all on one node that does not lead root.
 const SESSIONS: usize = 24;
 
 /// Concurrent `/auth/me` per session, a few rounds of it.
 const ROUNDS: usize = 4;
+
+/// Long enough for a question to be on its way.
+const ASKED_WITHIN: Duration = Duration::from_millis(500);
 
 /// The node of `c` that leads the root system group.
 fn root_leader(c: &Cluster) -> usize {
@@ -158,4 +167,129 @@ async fn a_peer_without_the_route_is_asked_group_by_group() {
         requests > groups,
         "{groups} groups took {requests} requests: no grouped request was refused"
     );
+}
+
+type Replica = Arc<Group<SystemMachine>>;
+
+/// Hands `group`'s lead from the replica that has it to node `to`, until `asker` names that one.
+async fn hand_lead(replicas: &[Replica], to: u64, asker: &Replica) {
+    poll::eventually(EVENTUALLY, "the lead is handed on", || async {
+        if asker.status().leader == Some(to) {
+            return Ok(());
+        }
+        if let Some(g) = replicas.iter().find(|g| g.status().is_leader) {
+            g.hand_lead_to(to).await.map_err(|e| e.to_string())?;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        Err(format!("{:?}", asker.status()))
+    })
+    .await;
+}
+
+/// A call whose groups' leader stops answering is served by the leader that follows, without a
+/// refusal: a question to the old leader ends once this node's Raft state names a new one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_call_sent_as_its_groups_leader_freezes_is_served_by_the_next() {
+    let c = Cluster::start(3).await;
+    let node = |i: usize| Arc::clone(&c.nodes[i].as_ref().unwrap().node);
+    let (old, next, asker) = (node(0), node(1), node(2));
+    let (alice, _pk) = signed_up(&c, 2, "alice").await;
+    let bundle = alice.packages().bundle_put(harness::kv_wasm()).await;
+    let body = json!({ "name": "kv", "bundle": bundle.unwrap().hash });
+    let app = alice.apps().create(typed(body)).await.unwrap().app_id;
+    let org = asker.sys(|s| s.apps.records[&app].org.clone());
+    // Root, the organization's group and the session groups, each on the three nodes.
+    let mut groups: Vec<Vec<Replica>> = vec![(0..3).map(|i| Arc::clone(&node(i).system)).collect()];
+    let tenant = |i: usize| node(i).tenant_replica(&org);
+    poll::until(EVENTUALLY, "each node has a copy", || {
+        (0..3).all(|i| tenant(i).is_some())
+    })
+    .await;
+    groups.push((0..3).map(|i| tenant(i).unwrap()).collect());
+    for (k, _) in asker.session_voters() {
+        groups.push(
+            (0..3)
+                .map(|i| node(i).session_replica(k).unwrap())
+                .collect(),
+        );
+    }
+    let hand_all = |to: u64| {
+        futures_util::future::join_all(groups.iter().map(move |g| hand_lead(g, to, &g[2])))
+    };
+    let hand_app = |to: usize| {
+        let (c, app, node) = (&c, &app, &node);
+        async move {
+            poll::eventually(EVENTUALLY, "the app's lead is handed on", || async {
+                let leader = c.app_leader(app).ok_or("no leader")?;
+                if leader == to {
+                    return Ok(());
+                }
+                let group = node(leader).hosted(app).ok_or("not hosted")?;
+                let asked = group.hand_lead_to(node(to).config.node_id).await;
+                asked.map_err(|e| e.to_string())?;
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                Err::<(), String>("asked".into())
+            })
+            .await;
+        }
+    };
+    let _led = hand_all(old.config.node_id).await;
+    hand_app(0).await;
+    let set = |value| call_once(&alice, &app, "set", json!({ "key": "k", "value": value }));
+    let _ok = set("before").await.unwrap();
+
+    testing::freeze(&old.config.public_url, true);
+    let sent = std::time::Instant::now();
+    let mut called = std::pin::pin!(set("after"));
+    let early = tokio::time::timeout(ASKED_WITHIN, &mut called).await;
+    let (served, (_led, ())) = tokio::join!(called, async {
+        tokio::join!(hand_all(next.config.node_id), hand_app(1))
+    });
+    testing::freeze(&old.config.public_url, false);
+    assert!(early.is_err(), "no question was held: {early:?}");
+    assert!(served.is_ok(), "{served:?} after {:?}", sent.elapsed());
+}
+
+/// A question follows one leader that takes over, not a second.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_question_follows_one_new_leader_within_its_wait() {
+    let c = Cluster::start(3).await;
+    let node = |i: usize| Arc::clone(&c.nodes[i].as_ref().unwrap().node);
+    let root: Vec<Replica> = (0..3).map(|i| Arc::clone(&node(i).system)).collect();
+    let (first, second, asker) = (node(0).config.node_id, node(1).config.node_id, node(2));
+    hand_lead(&root, first, &root[2]).await;
+    asker.hold_leader_indexes(true);
+    let sent = std::time::Instant::now();
+    let mut asked = std::pin::pin!(asker.root_index_for_test());
+    let held = tokio::time::timeout(ASKED_WITHIN, &mut asked).await;
+    assert!(held.is_err(), "the first leader's question is held");
+    hand_lead(&root, second, &root[2]).await;
+    let followed = tokio::time::timeout(ASKED_WITHIN, &mut asked).await;
+    assert!(followed.is_err(), "the next leader is asked");
+    hand_lead(&root, first, &root[2]).await;
+    let answer = asked.await;
+    let took = sent.elapsed();
+    asker.hold_leader_indexes(false);
+    assert_eq!(answer, None);
+    assert!(took < FORWARD_TIMEOUT, "it followed a second: {took:?}");
+}
+
+/// A question to a leader that took over has only what is left of the wait.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_new_leader_adds_no_time_to_a_question() {
+    let c = Cluster::start(3).await;
+    let node = |i: usize| Arc::clone(&c.nodes[i].as_ref().unwrap().node);
+    let root: Vec<Replica> = (0..3).map(|i| Arc::clone(&node(i).system)).collect();
+    let (first, second, asker) = (node(0).config.node_id, node(1).config.node_id, node(2));
+    hand_lead(&root, first, &root[2]).await;
+    asker.hold_leader_indexes(true);
+    let mut asked = std::pin::pin!(asker.root_index_for_test());
+    let sent = std::time::Instant::now();
+    let held = tokio::time::timeout(FORWARD_TIMEOUT / 2, &mut asked).await;
+    assert!(held.is_err(), "the first leader's question is held");
+    hand_lead(&root, second, &root[2]).await;
+    let limit = FORWARD_TIMEOUT + ASKED_WITHIN;
+    let answer = tokio::time::timeout(limit.saturating_sub(sent.elapsed()), asked).await;
+    asker.hold_leader_indexes(false);
+    assert_eq!(answer, Ok(None), "after {:?}", sent.elapsed());
 }
