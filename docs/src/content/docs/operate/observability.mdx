@@ -394,6 +394,9 @@ prints the text, or mdma's `OpsClient` (`mdma_common.cloud_v2`).
 | `calimero_system_family_state_bytes`, `calimero_system_family_groups` | grows with organizations and sessions; on more than three nodes, `voter` and `leader` spread across them | one node far above the others in `voter` or `leader`: its share of the control plane's writes is not spreading (leadership does not move back after a failover) |
 | `rate(calimero_leader_index_unanswered_total)` | near 0 | rising: rounds are failing to reach a group's leader (an election, an unreachable node), and access checks wait to retry |
 | `calimero_removed_node_still_member` | absent | a series that stays for 10 minutes: the removal of `node` waits for something the leader's log names. Keep the node running until it is gone ([Remove a node](/operate/runbooks/#remove-a-node)) |
+| `calimero_backup_segments_waiting` | falls to 0 after new files | not falling over an hour: the backup directory takes no file bytes, or less than 15 % of its disk is free ([runbook](/operate/runbooks/#back-up-app-state)) |
+| `calimero_backup_segments_held` | near 0 | rising: bytes of deleted files stay on the data disk, because no backup pass has copied them |
+| `calimero_backup_segments_lost_total` | not rising | any rise: bytes were gone before a backup had them, so the backups that list them do not restore |
 | `calimero_group_diverged` | absent | any series: a replica applied differently from its leader ([runbook](/operate/runbooks/#a-replicas-state-differs)) |
 | `rollbackEpoch` in `/health` | unchanged | a rise: some node was started with `--accept-rollback` ([Rollback](/operate/security/#rollback)) |
 | the `recovery disk` warnings below | absent | apps not covered by a backup key, or a disk that cannot be written |

@@ -889,7 +889,7 @@ impl Node {
         let file_key = crate::backup::file_key(&key, app_id);
         let app_dir = found.path.parent().unwrap_or(std::path::Path::new(""));
         let peers = self.other_nodes();
-        let mut missing = 0_usize;
+        let mut missing = std::collections::HashSet::new();
         for hash in &segments {
             if super::off_workers(|| self.engine.get_segment(hash).ok().flatten().is_some()) {
                 continue;
@@ -900,11 +900,11 @@ impl Node {
                 None => self.segment_from(hash, &peers).await,
             };
             if stored.is_err() {
-                missing += 1;
+                let _new = missing.insert(hash);
             }
         }
-        if missing > 0 {
-            let instead = self.complete_instead(app_id, found);
+        if !missing.is_empty() {
+            let instead = self.complete_instead(app_id, found, &missing);
             let dir = app_dir.parent().unwrap_or(app_dir);
             let unread =
                 super::off_workers(|| crate::backup::unread_after(dir, &key, app_id, found));
@@ -922,8 +922,9 @@ impl Node {
                 409,
                 "RECOVERY_SEGMENTS_MISSING",
                 &format!(
-                    "{missing} of the {} segment(s) of the backup's files are neither beside the \
+                    "{} of the {} segment(s) of the backup's files are neither beside the \
                      backup nor on a node that serves them, so nothing was changed; {offer}{newer}",
+                    missing.len(),
                     segments.len()
                 ),
             )

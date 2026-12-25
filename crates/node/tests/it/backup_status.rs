@@ -83,11 +83,11 @@ async fn the_status_says_whether_the_backups_and_the_key_copy_open() {
     assert_eq!(s["items"][0]["backup"]["reason"], "keyCopy", "{s}");
     assert_eq!(control_groups(&ops).await[0]["backup"]["good"], false);
 
-    // Moved away, it is written again; the app's backup is damaged meanwhile.
+    // Moved away, it is written again; the app's backup then loses its manifest.
     std::fs::remove_file(&copy).unwrap();
     for entry in std::fs::read_dir(dir.join(app)).unwrap().flatten() {
-        if entry.path().extension().is_some_and(|x| x == "snap") {
-            std::fs::write(entry.path(), b"damaged").unwrap();
+        if entry.path().extension().is_some_and(|x| x == "manifest") {
+            std::fs::remove_file(entry.path()).unwrap();
         }
     }
     let _report = node.backup_everything().await.unwrap();

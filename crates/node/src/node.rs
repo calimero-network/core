@@ -7900,7 +7900,8 @@ impl Node {
             }
             let done = match item {
                 Listed::Root => {
-                    let done = self.back_up_group(&dir, &subject, &self.system, ours).await;
+                    let done =
+                        (self.back_up_group(&dir, &subject, &self.system, ours, || Ok(()))).await;
                     if matches!(done, Ok(Some(_))) {
                         if let Err(e) = off_workers(|| self.keep_code(&dir)) {
                             failed.push(("code".to_owned(), e));
@@ -7915,13 +7916,22 @@ impl Node {
                 // its leader could be backed up by no one). A cluster founded again
                 // folds their sessions into root's state (`Node::refound`).
                 Listed::Session(_, g) | Listed::Tenant(_, g) => {
-                    self.back_up_group(&dir, &subject, g, ours).await
+                    self.back_up_group(&dir, &subject, g, ours, || Ok(())).await
                 }
                 Listed::App(_, g) => {
                     let before = last.as_ref().and_then(|l| l.groups.get(&subject));
-                    let segments = g.read_local(|m, _| m.listed_segments());
-                    off_workers(|| self.hold_for_backup(&dir, &subject, segments, before));
-                    self.back_up_group(&dir, &subject, g, ours).await
+                    let waited = self.waits_of(&subject);
+                    let hold = || {
+                        let segments = g.read_local(|m, _| m.listed_segments());
+                        off_workers(|| self.hold_for_backup(&dir, &subject, segments, before))
+                    };
+                    let done = self.back_up_group(&dir, &subject, g, ours, hold).await;
+                    // Not written, and no later pass will.
+                    let gone = done.is_err() && !self.still_holds(item);
+                    if gone || matches!(done, Ok(None)) {
+                        off_workers(|| self.release_hold(&dir, &subject, waited));
+                    }
+                    done
                 }
             };
             if self.is_stopped(item) {
@@ -8220,16 +8230,24 @@ impl Node {
     /// whether it wrote one (`false`: that snapshot is there already, or the
     /// group has none), and how far behind what this node applied the snapshot
     /// is when [`Self::fresh_snapshot`] gave up waiting for a fresh one. `None`,
-    /// with nothing written, when the group is not `ours` once the snapshot is there.
+    /// with nothing written, when the group is not `ours` once the snapshot is there. `hold` is
+    /// called before the snapshot, and again after it if more was applied meanwhile.
     async fn back_up_group<M: calimero_log::Machine>(
         &self,
         dir: &std::path::Path,
         subject: &str,
         g: &Group<M>,
         ours: impl Fn() -> bool,
+        hold: impl Fn() -> eyre::Result<()>,
     ) -> eyre::Result<Option<GroupBackedUp>> {
         let applied = g.applied();
+        hold()?;
+        #[cfg(feature = "testing")]
+        crate::testing::backup_listed(&dir.join(subject)).await;
         let snap = self.fresh_snapshot(g).await?;
+        if g.applied() != applied {
+            hold()?;
+        }
         if !ours() {
             return Ok(None);
         }

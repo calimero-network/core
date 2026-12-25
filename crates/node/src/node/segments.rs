@@ -220,8 +220,7 @@ impl Node {
     }
 
     /// Whether segment `hash` is settled: held here, listed no more, or given by one of `peers`.
-    /// A peer that takes longer than [`LISTED_WAIT`] joins `silent`, whose nodes are not asked
-    /// again before the last try.
+    /// `silent` is [`Self::fetch_in_turn`]'s.
     async fn fetch_from_one(
         &self,
         hash: &str,
@@ -232,6 +231,17 @@ impl Node {
         if !lacks || !self.holds_segment(hash) {
             return true;
         }
+        self.fetch_in_turn(hash, peers, silent).await
+    }
+
+    /// Whether one of `peers` gave segment `hash`, kept here after. A peer that takes longer than
+    /// [`LISTED_WAIT`] joins `silent`, whose nodes are not asked.
+    pub(super) async fn fetch_in_turn(
+        &self,
+        hash: &str,
+        peers: &[String],
+        silent: &mut HashSet<String>,
+    ) -> bool {
         for peer in peers {
             if silent.contains(peer) {
                 continue;
@@ -277,7 +287,7 @@ impl Node {
 
     /// Deletes the stored segments no app hosted here lists and nothing pins, once unlisted for
     /// [`SEGMENT_GRACE`] since first seen so (the earliest `now` a sweep saw it unlisted at); a pin
-    /// restarts that time, as a backup that waits to copy the segment does.
+    /// restarts that time, and a backup that waits to copy the segment only puts off its deletion.
     pub fn sweep_segments_at(&self, now: Instant) {
         let stored = match self.engine.list_segments() {
             Ok(stored) => stored,
@@ -306,11 +316,6 @@ impl Node {
                 let _gone = seen.unreferenced.remove(hash);
                 continue;
             }
-            if backups.contains(hash) {
-                held += 1;
-                let _gone = seen.unreferenced.remove(hash);
-                continue;
-            }
             // The earliest sweep that saw it unlisted, whatever order the sweeps' times came in:
             // a time later than a following sweep's would hold the segment back for good.
             let first = *seen
@@ -318,6 +323,10 @@ impl Node {
                 .entry(hash.clone())
                 .and_modify(|first| *first = (*first).min(now))
                 .or_insert(now);
+            if backups.contains(hash) {
+                held += 1;
+                continue;
+            }
             if now.saturating_duration_since(first) < SEGMENT_GRACE {
                 continue;
             }

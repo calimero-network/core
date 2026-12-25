@@ -4,15 +4,16 @@
 
 #![allow(clippy::disallowed_methods, reason = "a test may block its thread")]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use calimero_node::node::{Node, SEGMENT_GRACE};
+use calimero_node::testing;
 use serde_json::{json, Value};
 
-use crate::common::egress::{applied_everywhere, file_bytes, open, stream, World};
-use crate::common::{ops_signed, sha256_hex};
+use crate::common::egress::{applied_everywhere, file_bytes, open, s, stream, World, PACKAGE};
+use crate::common::{ops_signed, sha256_hex, typed, wire};
 use crate::harness::poll::{found, until, EVENTUALLY};
 
 type Pass = tokio::task::JoinHandle<eyre::Result<()>>;
@@ -28,8 +29,12 @@ async fn leader(w: &World) -> (usize, Arc<Node>) {
     (at, Arc::clone(&w.c.nodes[at].as_ref().unwrap().node))
 }
 
+fn backup_dir(w: &World, at: usize) -> PathBuf {
+    w.c.configs[at].backup_dir.clone().unwrap()
+}
+
 fn app_dir(w: &World, at: usize) -> PathBuf {
-    w.c.configs[at].backup_dir.clone().unwrap().join(&w.app)
+    backup_dir(w, at).join(&w.app)
 }
 
 /// The app's backups in node `at`'s directory, oldest first.
@@ -45,7 +50,11 @@ fn backups(w: &World, at: usize) -> Vec<String> {
 
 /// How many segments node `at`'s directory keeps.
 fn copied(w: &World, at: usize) -> usize {
-    std::fs::read_dir(app_dir(w, at).join("segments")).map_or(0, |d| {
+    copied_in(&app_dir(w, at))
+}
+
+fn copied_in(app_dir: &Path) -> usize {
+    std::fs::read_dir(app_dir.join("segments")).map_or(0, |d| {
         d.filter(|e| {
             !e.as_ref()
                 .unwrap()
@@ -148,7 +157,8 @@ async fn a_file_deleted_before_its_bytes_were_backed_up_is_held_until_they_are()
     let _report = node.backup_everything().await.unwrap();
     assert_eq!(copied(&w, at), 2);
     assert_eq!(metric(&w, at, "calimero_backup_segments_waiting").await, 0);
-    sweep_past_grace(&node);
+    // Unlisted since the first sweep: the time a backup held it counts.
+    node.sweep_segments_at(std::time::Instant::now() + SEGMENT_GRACE + Duration::from_secs(1));
     assert!(!holds(&node), "nothing waits for them any more");
     assert_eq!(metric(&w, at, "calimero_backup_segments_held").await, 0);
 
@@ -163,7 +173,7 @@ async fn a_backup_whose_bytes_a_low_disk_took_refuses_and_names_the_next_complet
     let w = open(false).await;
     let (at, node) = leader(&w).await;
     let name = backed_up_without_its_file(&w, at, &node).await;
-    calimero_node::testing::low_disk(&node.config.data_dir, true);
+    testing::low_disk(&node.config.data_dir, true);
     for r in w.c.nodes.iter().flatten() {
         sweep_past_grace(&r.node);
         assert!(!holds(&r.node));
@@ -242,12 +252,13 @@ async fn a_deleted_apps_files_still_reach_the_backup_that_lists_them() {
     assert_eq!(copied(&w, at), 1);
 }
 
-/// Deletes the app, and waits until its files are gone from the other nodes.
+/// Deletes the app, and waits until its group is gone from this node, and its files from the others.
 async fn delete_app(w: &World, node: &Arc<Node>) {
+    let group = node.hosted(&w.app).unwrap().id();
     let _deleted = w.alice.apps().delete(&w.app).await.unwrap();
     let dropped = || {
         let mut others = (w.c.nodes.iter().flatten()).filter(|r| !Arc::ptr_eq(&r.node, node));
-        node.hosted(&w.app).is_none() && others.all(|r| !holds(&r.node))
+        !node.holds_app_group(group) && others.all(|r| !holds(&r.node))
     };
     until(EVENTUALLY, "the app and its files are gone", dropped).await;
 }
@@ -277,41 +288,245 @@ async fn an_app_deleted_right_after_a_restart_leaves_the_bytes_a_backup_waits_fo
 }
 
 /// A pass held where it writes the app's backup, which is the second one and lists one file more
-/// than the first. Answers the pass and that file's segment.
-async fn held_at_the_copy(w: &World, at: usize, node: &Arc<Node>) -> (Pass, String) {
-    let dir = w.c.configs[at].backup_dir.clone().unwrap();
+/// than the first: written before the pass, or `late`, just before the snapshot is taken. Answers
+/// the pass and that file's segment.
+async fn held_at_the_copy(w: &World, at: usize, node: &Arc<Node>, late: bool) -> (Pass, String) {
+    let dir = backup_dir(w, at);
     let _report = node.backup_everything().await.unwrap();
     assert_eq!((backups(w, at).len(), copied(w, at)), (1, 1));
     // Backups are told apart by the second they were written in.
     tokio::time::sleep(Duration::from_millis(1100)).await;
+    let mut new = None;
+    if !late {
+        new = Some(new_segment(w, node, "96").await);
+    }
+    testing::hold_backups(&app_dir(w, at));
+    let pass = spawn_pass(node);
+    let held = || testing::backup_held(&app_dir(w, at));
+    until(EVENTUALLY, "the app's backup is held", held).await;
+    if late {
+        new = Some(new_segment(w, node, "96").await);
+    }
+    testing::slow_backup_files(&dir, Duration::from_secs(60));
+    testing::release_backups(&app_dir(w, at));
+    let writes = || testing::backup_file_waiting(&dir);
+    until(EVENTUALLY, "the app's copy is held", writes).await;
+    (pass, new.unwrap())
+}
+
+fn spawn_pass(node: &Arc<Node>) -> Pass {
+    let node = Arc::clone(node);
+    tokio::spawn(async move { node.backup_everything().await.map(drop) })
+}
+
+/// The segment of a file the app writes now.
+async fn new_segment(w: &World, node: &Node, seed: &str) -> String {
     let before = node.engine.list_segments().unwrap();
-    write(w, "putUnkept", json!({ "len": "8", "seed": "96" })).await;
+    write(w, "putUnkept", json!({ "len": "8", "seed": seed })).await;
     let mut new = node.engine.list_segments().unwrap();
     new.retain(|hash| !before.contains(hash));
-    // Long enough to be seen here, and short for the groups before the app's.
-    calimero_node::testing::slow_backup_files(&dir, Duration::from_secs(1));
-    let pass = tokio::spawn({
-        let node = Arc::clone(node);
-        async move { node.backup_everything().await.map(drop) }
-    });
-    let writes = || {
-        let mut names = std::fs::read_dir(app_dir(w, at)).unwrap().flatten();
-        names.any(|e| e.path().extension().is_some_and(|x| x == "tmp"))
-    };
-    until(EVENTUALLY, "the app's copy is held", writes).await;
-    calimero_node::testing::slow_backup_files(&dir, Duration::from_secs(60));
-    (pass, new.pop().expect("a new segment"))
+    new.pop().expect("a new segment")
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_app_deleted_while_its_backup_is_written_leaves_the_bytes_it_lists() {
+    deleted_while_written(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_file_written_just_before_the_snapshot_is_held_for_the_backup_too() {
+    deleted_while_written(true).await;
+}
+
+async fn deleted_while_written(late: bool) {
     let w = open(false).await;
     let (at, node) = leader(&w).await;
-    let (pass, _new) = held_at_the_copy(&w, at, &node).await;
+    let (pass, _new) = held_at_the_copy(&w, at, &node, late).await;
     delete_app(&w, &node).await;
-    calimero_node::testing::heal_backup_files(w.c.configs[at].backup_dir.as_ref().unwrap());
+    testing::heal_backup_files(&backup_dir(&w, at));
     pass.await.unwrap().unwrap();
     assert_eq!((backups(&w, at).len(), copied(&w, at)), (2, 2));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn nothing_waits_for_a_backup_that_was_not_written() {
+    let w = open(false).await;
+    let (at, node) = leader(&w).await;
+    testing::hold_backups(&app_dir(&w, at));
+    let pass = spawn_pass(&node);
+    let held = || testing::backup_held(&app_dir(&w, at));
+    until(EVENTUALLY, "the app's backup is held", held).await;
+    assert_eq!(metric(&w, at, "calimero_backup_segments_waiting").await, 1);
+    delete_app(&w, &node).await;
+    testing::release_backups(&app_dir(&w, at));
+    pass.await.unwrap().unwrap();
+    assert_eq!(metric(&w, at, "calimero_backup_segments_waiting").await, 0);
+    assert!(!app_dir(&w, at).join("segments/.waiting").exists());
+    assert_eq!(copied(&w, at), 0);
+}
+
+/// The first backup lists a segment, the second does not, and now the app lists it again. Answers
+/// the segment.
+async fn listed_again(w: &World, at: usize, node: &Node) -> String {
+    let again = new_segment(w, node, "96").await;
+    let _report = node.backup_everything().await.unwrap();
+    // Backups are told apart by the second they were written in.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    w.c.advance_all(PAST_IDLE_MS);
+    write(w, "putUnkept", json!({ "len": "8", "seed": "97" })).await;
+    let _report = node.backup_everything().await.unwrap();
+    let noted = app_dir(w, at).join("segments/.unlisted");
+    assert_ne!(std::fs::read(&noted).unwrap(), b"{}");
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    write(w, "putUnkept", json!({ "len": "8", "seed": "96" })).await;
+    again
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn no_backup_is_written_while_its_segments_cannot_be_noted_as_listed_again() {
+    let w = open(false).await;
+    let (at, node) = leader(&w).await;
+    let _again = listed_again(&w, at, &node).await;
+    let blocked = app_dir(&w, at).join("segments/..unlisted.tmp");
+    std::fs::create_dir(&blocked).unwrap();
+    let e = node.backup_everything().await.unwrap_err();
+    assert!(format!("{e:#}").contains(&w.app), "{e:#}");
+    assert_eq!(backups(&w, at).len(), 2);
+    std::fs::remove_dir(&blocked).unwrap();
+    let _report = node.backup_everything().await.unwrap();
+    assert_eq!(backups(&w, at).len(), 3);
+}
+
+/// The pass that writes the third backup ends before its clean-up. Once the first two are gone, the
+/// third still has its bytes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_segment_listed_again_by_a_pass_cut_short_stays_for_that_backup() {
+    let w = open(false).await;
+    let (at, node) = leader(&w).await;
+    let again = listed_again(&w, at, &node).await;
+
+    // The third backup is there, and the pass ends where it copies the new segment.
+    let _new = new_segment(&w, &node, "98").await;
+    testing::hold_backups(&app_dir(&w, at));
+    let pass = spawn_pass(&node);
+    let held = || testing::backup_held(&app_dir(&w, at));
+    until(EVENTUALLY, "the app's backup is held", held).await;
+    testing::slow_backup_files(&backup_dir(&w, at), Duration::from_secs(2));
+    testing::release_backups(&app_dir(&w, at));
+    let copies = || {
+        let names = backups(&w, at);
+        let last = names.last().map(|n| format!("{n}.manifest"));
+        names.len() == 3
+            && last.is_some_and(|m| app_dir(&w, at).join(m).exists())
+            && testing::backup_file_waiting(&backup_dir(&w, at))
+    };
+    until(EVENTUALLY, "the new segment's copy is held", copies).await;
+    pass.abort();
+    testing::heal_backup_files(&backup_dir(&w, at));
+    assert!(pass.await.unwrap_err().is_cancelled());
+
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    w.c.advance_all(PAST_IDLE_MS);
+    write(&w, "putUnkept", json!({ "len": "8", "seed": "99" })).await;
+    let _report = node.backup_everything().await.unwrap();
+    let names = backups(&w, at);
+    assert_eq!(names.len(), 4);
+    for old in &names[..2] {
+        std::fs::remove_file(app_dir(&w, at).join(old)).unwrap();
+        std::fs::remove_file(app_dir(&w, at).join(format!("{old}.manifest"))).unwrap();
+    }
+    let _report = node.backup_everything().await.unwrap();
+    for r in w.c.nodes.iter().flatten() {
+        r.node.engine.delete_segment(&again).unwrap();
+    }
+    let _restored = restore(&w, at, &names[2]).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn silent_replicas_do_not_keep_other_bytes_from_being_copied() {
+    let w = open(false).await;
+    let (at, node) = leader(&w).await;
+    let others = |delay| {
+        for config in
+            w.c.configs
+                .iter()
+                .filter(|c| c.node_id != node.config.node_id)
+        {
+            testing::slow_segment_reads(&config.public_url, delay);
+        }
+    };
+    let _here = new_segment(&w, &node, "96").await;
+    others(Duration::from_secs(60));
+    (node.engine.delete_segment(&sha256_hex(&file_bytes()))).unwrap();
+    let started = std::time::Instant::now();
+    let _report = node.backup_everything().await.unwrap();
+    assert_eq!(copied(&w, at), 1);
+    // Five seconds for each of the two, not all of the pass's time.
+    assert!(
+        started.elapsed() < Duration::from_secs(15),
+        "{:?}",
+        started.elapsed()
+    );
+    others(Duration::ZERO);
+    let _report = node.backup_everything().await.unwrap();
+    assert_eq!(copied(&w, at), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_low_backup_disk_takes_the_backups_and_not_the_files_bytes() {
+    let w = open(false).await;
+    let (at, node) = leader(&w).await;
+    testing::low_disk(&backup_dir(&w, at), true);
+    let _report = node.backup_everything().await.unwrap();
+    assert_eq!((backups(&w, at).len(), copied(&w, at)), (1, 0));
+    assert_eq!(metric(&w, at, "calimero_backup_segments_waiting").await, 1);
+    testing::low_disk(&backup_dir(&w, at), false);
+    let _report = node.backup_everything().await.unwrap();
+    assert_eq!(copied(&w, at), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_deleted_apps_segments_go_with_its_last_backup() {
+    let w = open(false).await;
+    let (at, node) = leader(&w).await;
+    let _report = node.backup_everything().await.unwrap();
+    assert_eq!(copied(&w, at), 1);
+    delete_app(&w, &node).await;
+    testing::orphaned_after(&node.config.data_dir, Duration::ZERO);
+    let _report = node.backup_everything().await.unwrap();
+    assert_eq!(copied(&w, at), 1, "its backup is still there");
+    for name in backups(&w, at) {
+        std::fs::remove_file(app_dir(&w, at).join(&name)).unwrap();
+        std::fs::remove_file(app_dir(&w, at).join(format!("{name}.manifest"))).unwrap();
+    }
+    let _report = node.backup_everything().await.unwrap();
+    assert!(!app_dir(&w, at).join("segments").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_backup_whose_kept_bytes_are_damaged_is_not_offered() {
+    let w = open(false).await;
+    let (at, node) = leader(&w).await;
+    // The first two list the world's file, the third does not.
+    for seed in ["96", "97", "98"] {
+        if seed == "98" {
+            delete_file(&w).await;
+        }
+        write(&w, "putUnkept", json!({ "len": "8", "seed": seed })).await;
+        let _report = node.backup_everything().await.unwrap();
+        // Backups are told apart by the second they were written in.
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+    }
+    let kept = std::fs::read_dir(app_dir(&w, at).join("segments")).unwrap();
+    let largest = kept.flatten().max_by_key(|e| e.metadata().unwrap().len());
+    std::fs::write(largest.unwrap().path(), b"damaged").unwrap();
+    for r in w.c.nodes.iter().flatten() {
+        (r.node.engine.delete_segment(&sha256_hex(&file_bytes()))).unwrap();
+    }
+    let names = backups(&w, at);
+    let e = restore(&w, at, &names[0]).await.unwrap_err();
+    assert_eq!(e.code(), Some("RECOVERY_SEGMENTS_MISSING"), "{e}");
+    assert_eq!(e.details().unwrap()["completeBackup"], names[2], "{e}");
 }
 
 /// The directory as a stop between the copy and the end of the pass leaves it: the backup is
@@ -320,10 +535,10 @@ async fn an_app_deleted_while_its_backup_is_written_leaves_the_bytes_it_lists() 
 async fn a_node_stopped_before_its_pass_ended_still_holds_what_the_backup_lists() {
     let mut w = open(false).await;
     let (at, node) = leader(&w).await;
-    let (pass, new) = held_at_the_copy(&w, at, &node).await;
+    let (pass, new) = held_at_the_copy(&w, at, &node, false).await;
     let segments = app_dir(&w, at).join("segments");
     let noted = std::fs::read(segments.join(".waiting"));
-    calimero_node::testing::heal_backup_files(w.c.configs[at].backup_dir.as_ref().unwrap());
+    testing::heal_backup_files(&backup_dir(&w, at));
     pass.await.unwrap().unwrap();
     drop(node);
     w.c.stop(at).await;
@@ -417,4 +632,47 @@ async fn a_pass_out_of_time_leaves_the_rest_of_the_bytes_to_the_next() {
     node.limit_segment_copy(calimero_node::node::SEGMENT_COPY_PER_PASS);
     let _report = node.backup_everything().await.unwrap();
     assert_eq!(copied(&w, at), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn each_app_gets_its_turn_in_a_pass_and_over_the_passes() {
+    let mut w = open(false).await;
+    let (at, node) = leader(&w).await;
+    for seed in ["94", "95"] {
+        write(&w, "putUnkept", json!({ "len": "8", "seed": seed })).await;
+    }
+    let first = app_dir(&w, at);
+
+    let created = w.alice.apps().create(typed(json!({
+        "name": "more files", "org": w.org, "package": PACKAGE, "version": "1.0.0",
+    })));
+    w.app = s(&created.await.map(wire).unwrap()["appId"]);
+    for seed in ["96", "97", "98"] {
+        write(&w, "putUnkept", json!({ "len": "8", "seed": seed })).await;
+    }
+    // One node backs both up.
+    for _ in 0..30 {
+        if leader(&w).await.0 == at {
+            break;
+        }
+        let _r = (node.hosted(&w.app).unwrap().raft().trigger().elect(false)).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    assert_eq!(leader(&w).await.0, at, "one node leads both apps");
+    let second = app_dir(&w, at);
+
+    node.limit_segment_copy(Duration::ZERO);
+    let _report = node.backup_everything().await.unwrap();
+    assert_eq!((copied_in(&first), copied_in(&second)), (0, 0));
+
+    testing::slow_backup_files(&backup_dir(&w, at), Duration::from_secs(2));
+    let mut copied = Vec::new();
+    // Time for one segment, for one, and for two.
+    for limit in [1, 1, 3] {
+        node.limit_segment_copy(Duration::from_secs(limit));
+        let _report = node.backup_everything().await.unwrap();
+        copied.push((copied_in(&first), copied_in(&second)));
+    }
+    assert!(copied[0] == (0, 1) || copied[0] == (1, 0), "{copied:?}");
+    assert_eq!(copied[1..], [(1, 1), (2, 2)]);
 }

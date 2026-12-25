@@ -437,6 +437,15 @@ pub(crate) fn segment_read_delay(public_url: &str) -> Option<Duration> {
         .map(|(_, d)| *d)
 }
 
+/// How long the segments of an app without a backup stay in a backup directory, by node.
+pub(crate) static ORPHANED_AFTER: PerNode<Duration> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` delete the segments in its backup directory of
+/// an app without a backup there `after` the directory last changed, not a day.
+pub fn orphaned_after(data_dir: &std::path::Path, after: Duration) {
+    ORPHANED_AFTER.set(data_dir, after);
+}
+
 /// How long a stopped restore waits before its group's leader takes it up again, by node.
 pub(crate) static RESTORE_RESUME: PerNode<Duration> = PerNode::new();
 
@@ -548,8 +557,8 @@ pub(crate) fn files_hidden(data_dir: &std::path::Path) -> bool {
 static SLOW_BACKUP_FILES: Mutex<Vec<(std::path::PathBuf, Duration, usize)>> =
     Mutex::new(Vec::new());
 
-/// Make each file a backup writes into `dir` (a snapshot copy, kept code, the
-/// kept cluster key) hold the thread that writes it for `delay`, or until
+/// Make each file a backup writes into `dir` (a snapshot copy, kept code, a
+/// segment, the kept cluster key) hold the thread that writes it for `delay`, or until
 /// [`heal_backup_files`], as a slow or contended disk's copy and fsync would; a new `delay` counts
 /// for a write held now too.
 /// [`backup_file_waiting`] says whether one waits meanwhile.
@@ -629,7 +638,8 @@ pub(crate) fn backup_file_write(dir: &std::path::Path) {
 static HELD_BACKUPS: Mutex<Vec<(std::path::PathBuf, usize)>> = Mutex::new(Vec::new());
 
 /// Make a backup into `dir` hold once it has listed the groups it backs up, until
-/// [`release_backups`]: a test changes which groups the node holds meanwhile.
+/// [`release_backups`]: a test changes which groups the node holds meanwhile. With the directory
+/// of one subject in it, only that subject's backup holds, before its snapshot is taken.
 /// [`backup_held`] says whether one waits there.
 pub fn hold_backups(dir: &std::path::Path) {
     if let Ok(mut h) = HELD_BACKUPS.lock() {

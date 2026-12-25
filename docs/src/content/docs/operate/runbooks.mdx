@@ -211,7 +211,8 @@ backup --all` backs up every group the node holds, leader or not.
   files are not in the directory yet: a pass copies them for 20 seconds at most, so
   an app with many takes several passes. The metric
   `calimero_backup_segments_waiting` counts what is still to be copied, for older
-  backups too: one that does not fall means the directory takes no files. The node keeps
+  backups too: one that does not fall means the directory takes no files,
+  or that less than 15 % of its disk is free: state backups go on then, the bytes of files wait. The node keeps
   the bytes of a deleted file for a backup that waits for them, for 7 days at most and
   only while 15 % of its data disk is free; after that
   `calimero_backup_segments_lost_total` rises, and a restore of a backup that lists them is refused and names the nearest
@@ -229,8 +230,8 @@ backup --all` backs up every group the node holds, leader or not.
 - Copy them off the machine; the directory stands in for object storage.
   A file whose name starts with `.` or ends in `.tmp` is unfinished or the node's own
   note: skip it. Every other file is complete and sealed once it is there, and the node
-  does not change it afterwards. A snapshot appears just before its manifest, so copy
-  the two together.
+  does not change it afterwards. A manifest appears just before its snapshot and is
+  final once that is there: copy a manifest only then, and the two together.
 
 ### Schedule, RPO and RTO
 
@@ -269,7 +270,9 @@ If a move of the app is unfinished (`moving` in `meroctl ops placement`), [end i
 1. Pick the backup: `{backup-dir}/{app}/{name}` and its `.manifest`, the
    newest one before the damage. Put both into the `--backup-dir` of a node
    that holds app replicas, under `{backup-dir}/{app}/` (the node that wrote
-   it already has them). That node will seed the restore and become the
+   it already has them). For an app with files, put the files of `segments/` under
+   `{backup-dir}/{app}/segments/` too, without those whose names start with a dot: they are
+   the notes of the node that wrote them. That node will seed the restore and become the
    app's first replica.
 
 2. Restore, against that node:
