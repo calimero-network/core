@@ -111,7 +111,8 @@ pub struct Header {
 
 /// Sort files of one app (or of one other subject) oldest first. Within a group the higher log
 /// index is the newer; a restore moves an app to a group whose log starts again, so groups go by
-/// when the newest file of each was written.
+/// when the newest file of each was written, on a tie by number. `tests/recovery_order.rs` holds the
+/// clients to the same order.
 pub fn sort_oldest_first<T>(files: &mut [T], header: impl Fn(&T) -> &Header) {
     let mut last: BTreeMap<u64, (u64, u64)> = BTreeMap::new();
     for h in files.iter().map(&header) {
