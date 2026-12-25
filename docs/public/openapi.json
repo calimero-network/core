@@ -19648,7 +19648,7 @@
         ],
         "x-calimero-group": "ops",
         "summary": "Snapshot the apps this node leads",
-        "description": "Into `--backup-dir`. With `all=true`, every group this node holds, leader or not: what a node of a cluster that lost a majority still has, to found the cluster again from (`merod --bootstrap --restore-from`). `written`: how many snapshots it wrote; `backedUp`, `skipped` and `behind` name the groups it backed up, the ones the node stopped holding or leading while it ran or holds nothing of yet (skipped, not an error) and the ones backed up from a snapshot behind what the node applied. Any other group's failure fails the backup. One asked for while an earlier one asked for still runs is refused.\n\n**Who:** the ops token.",
+        "description": "Into `--backup-dir`. With `all=true`, every group this node holds, leader or not: what a node of a cluster that lost a majority still has, to found the cluster again from (`merod --bootstrap --restore-from`). `written`: how many snapshots it wrote; `backedUp`, `skipped` and `behind` name the groups it backed up, the ones the node stopped holding or leading while it ran, holds nothing of yet, or left to their leader, which answered while this node's copy was behind (skipped, not an error), and the ones backed up from a snapshot behind what the node applied. Any other group's failure fails the backup. One asked for while an earlier one asked for still runs is refused.\n\n**Who:** the ops token.",
         "security": [
           {
             "opsToken": []
@@ -37260,7 +37260,7 @@
         "required": [
           "written"
         ],
-        "description": "What `POST /ops/backup` answers: how many backups were written (`written`), the subjects (an app id, `system`, a session or tenant group's subject) whose backup the directory now holds (`backedUp`), the groups it skipped because the node stopped holding or leading them while the backup ran, or holds nothing of them yet (`skipped`), and the groups backed up from a snapshot behind what the node applied, or with none, or that no leader confirmed as current (`behind`). Each list is left out when empty, as a node before 1.0.0-rc.43 leaves all three."
+        "description": "What `POST /ops/backup` answers: how many backups were written (`written`), the subjects (an app id, `system`, a session or tenant group's subject) whose backup the directory now holds (`backedUp`), the groups it skipped because the node stopped holding or leading them while the backup ran, holds nothing of them yet, or left them to their leader, which answered while this node's copy was behind (`skipped`), and the groups backed up from a snapshot behind what the node applied, or with none, or that no leader confirmed as current (`behind`). Each list is left out when empty, as a node before 1.0.0-rc.43 leaves all three."
       },
       "BackupBehind": {
         "type": "object",
