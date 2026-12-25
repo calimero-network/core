@@ -21,6 +21,7 @@ mod apps;
 mod attestation;
 mod calls;
 mod cluster_version;
+mod founding;
 mod frontends;
 mod governance;
 mod membership;

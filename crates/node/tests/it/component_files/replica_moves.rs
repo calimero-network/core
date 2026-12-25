@@ -308,7 +308,10 @@ async fn an_app_is_not_moved_onto_a_replica_that_lags() {
 
     calimero_log::testing::reconnect(&f.node(lagging).config.data_dir, group);
     let _moved = moved_in_the_end(&f, &target).await;
-    assert_eq!(placed(&f, lagging), ids(&target));
+    f.until("it reads where the app is", || {
+        placed(&f, lagging) == ids(&target)
+    })
+    .await;
     assert!(holds_all(&f, lagging, &id));
 }
 
@@ -369,7 +372,10 @@ async fn a_move_goes_on_after_a_restart(step: &'static str, raise: bool) {
     f.c.restart(runs, more_fuel).await;
     let _moved = moved_in_the_end(&f, &target).await;
     let on = f.leader();
-    assert_eq!(placed(&f, on), ids(&target));
+    f.until("it reads where the app is", || {
+        placed(&f, on) == ids(&target)
+    })
+    .await;
     assert_eq!(voters(&f, on), ids(&target));
     assert!(!moving(&f, on).await);
     for i in &target {
@@ -993,7 +999,10 @@ async fn a_move_whose_end_was_logged_already_is_done() {
     };
     let (moved, ()) = tokio::join!(ops.transport().json(req), first);
     let _done = moved.unwrap();
-    assert_eq!(placed(&f, target[0]), ids(&target));
+    f.until("it reads where the app is", || {
+        placed(&f, target[0]) == ids(&target)
+    })
+    .await;
 }
 
 /// A move that began below the cluster version that names moves, which was logged before it ended,
@@ -1030,7 +1039,10 @@ async fn a_move_the_cluster_version_rose_during_ends_when_sent_again() {
     let every: Vec<usize> = on.iter().chain(&off).copied().collect();
     assert_eq!(placed(&f, on[0]), ids(&every));
     let _moved = moved_in_the_end(&f, &target).await;
-    assert_eq!(placed(&f, on[0]), ids(&target));
+    f.until("it reads where the app is", || {
+        placed(&f, on[0]) == ids(&target)
+    })
+    .await;
     assert_eq!(voters(&f, on[0]), ids(&target));
     assert!(target.iter().all(|i| holds_all(&f, *i, &id)));
 }
@@ -1272,7 +1284,10 @@ async fn a_step_down_that_outlasts_the_hold_ends_the_move() {
     assert_eq!(moved.unwrap_err().code(), Some("UNAVAILABLE"));
     let (id, ..) = f.put(150_000, 64).await;
     let _moved = moved_in_the_end(&f, &target).await;
-    assert_eq!(placed(&f, target[0]), ids(&target));
+    f.until("it reads where the app is", || {
+        placed(&f, target[0]) == ids(&target)
+    })
+    .await;
     assert!(holds_all(&f, target[0], &id));
 }
 

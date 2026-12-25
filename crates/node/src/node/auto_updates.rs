@@ -290,7 +290,7 @@ impl Node {
 
     /// Whether this node leads the system group now.
     fn leads_system(&self) -> bool {
-        self.system.status().is_leader
+        self.system_status().is_leader
     }
 }
 

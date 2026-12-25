@@ -90,6 +90,31 @@ pub fn heal_state_reads(dir: &Path, group: GroupId) {
     }
 }
 
+/// A request to a group's Raft core whose answer can be lost ([`lose_answers`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asked {
+    /// A strong read's index.
+    Read,
+    /// A peer's request for a vote.
+    Vote,
+}
+
+/// Leave every `asked` of `group`'s Raft core on the node at `dir` without an answer, as a
+/// request that reaches the core's queue while it closes is, until [`stop_losing_answers`].
+pub fn lose_answers(dir: &Path, group: GroupId, asked: Asked) {
+    if let Ok(mut l) = crate::store::LOSING.lock() {
+        l.push((dir.to_owned(), group, asked));
+    }
+}
+
+/// Have what is asked of `group`'s core on the node at `dir` from now on answered again; the
+/// answers already lost stay so.
+pub fn stop_losing_answers(dir: &Path, group: GroupId) {
+    if let Ok(mut l) = crate::store::LOSING.lock() {
+        l.retain(|(d, g, _)| !(*g == group && d == dir));
+    }
+}
+
 /// Where a snapshot build of a group can be held ([`hold_build`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BuildPoint {

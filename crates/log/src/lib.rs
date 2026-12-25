@@ -267,6 +267,33 @@ async fn by<T>(
         })
 }
 
+/// `answer`, asked of the Raft core behind `raft`, or `Unavailable` once that core has ended: a
+/// request that reaches the core's queue as it closes is never answered, and `answer` itself
+/// keeps the queue alive. No time limit: a slow core is waited for. On the heap: openraft's
+/// futures are large, and every caller up to a request's handler would hold them on its stack.
+fn from_core<'a, M: Machine, T: 'a>(
+    raft: &Raft<M>,
+    answer: impl std::future::Future<Output = T> + Send + 'a,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<T, WriteError>> + Send + 'a>> {
+    let mut core = raft.server_metrics();
+    Box::pin(async move {
+        let ended = async {
+            while core.borrow_and_update().state != ServerState::Shutdown {
+                if core.changed().await.is_err() {
+                    break;
+                }
+            }
+        };
+        tokio::select! {
+            biased;
+            answer = answer => Ok(answer),
+            () = ended => Err(WriteError::Unavailable(
+                "the group's Raft core ended before it answered".into(),
+            )),
+        }
+    })
+}
+
 /// The largest command a log entry carries. Every replica stores and applies each entry whole,
 /// so large content (bundles) goes to the blob store and the entry carries its hash.
 pub const MAX_ENTRY_BYTES: usize = 1024 * 1024;
@@ -790,7 +817,8 @@ impl<M: Machine> Group<M> {
             .into_iter()
             .map(|(id, addr)| (id, BasicNode { addr }))
             .collect();
-        match self.raft().initialize(members).await {
+        let raft = self.raft();
+        match from_core(&raft, raft.initialize(members)).await? {
             Ok(()) | Err(RaftError::APIError(InitializeError::NotAllowed(_))) => Ok(()),
             Err(e) => Err(eyre::eyre!("initialize group {}: {e}", self.id)),
         }
@@ -838,11 +866,17 @@ impl<M: Machine> Group<M> {
             // The wait is bounded by this confirmation's deadline instead, and a read the
             // apply has not reached by then is `Unavailable`. Regression:
             // `a_strong_read_on_a_leader_whose_applies_stall_answers_unavailable_in_time`.
-            match self.raft().get_read_linearizer(ReadPolicy::ReadIndex).await {
+            let raft = self.raft();
+            let asked = async {
+                #[cfg(feature = "testing")]
+                self.reopen.db.lose(self.id, testing::Asked::Read).await;
+                raft.get_read_linearizer(ReadPolicy::ReadIndex).await
+            };
+            match from_core(&raft, asked).await? {
                 Ok(linearizer) => {
                     let left = deadline.saturating_duration_since(tokio::time::Instant::now());
                     let ready = linearizer
-                        .try_await_ready(&self.raft(), Some(left))
+                        .try_await_ready(&raft, Some(left))
                         .await
                         .map_err(|e| WriteError::Unavailable(e.to_string()))?;
                     let Ok(read) = ready else {
@@ -894,17 +928,16 @@ impl<M: Machine> Group<M> {
     /// commit index and the log index of its effective membership. Asks the local core, no
     /// round to the followers.
     async fn leadership_now(&self) -> Option<(bool, u64, u64, Option<u64>)> {
-        self.raft()
-            .with_raft_state(|st| {
-                (
-                    st.server_state == ServerState::Leader,
-                    st.vote_ref().leader_id().term,
-                    st.cluster_committed().map_or(0, |l| l.index),
-                    st.membership_state.effective().log_id().map(|l| l.index),
-                )
-            })
-            .await
-            .ok()
+        let raft = self.raft();
+        let state = raft.with_raft_state(|st| {
+            (
+                st.server_state == ServerState::Leader,
+                st.vote_ref().leader_id().term,
+                st.cluster_committed().map_or(0, |l| l.index),
+                st.membership_state.effective().log_id().map(|l| l.index),
+            )
+        });
+        from_core(&raft, state).await.ok()?.ok()
     }
 
     /// After a majority round that began while this node was `before` and confirmed it
@@ -995,15 +1028,15 @@ impl<M: Machine> Group<M> {
             }
         }
         let _read = self.confirm_leader().await?;
-        let (leads, term) = self
-            .raft()
-            .with_raft_state(|st| {
-                (
-                    st.server_state == ServerState::Leader,
-                    st.vote_ref().leader_id().term,
-                )
-            })
-            .await
+        let raft = self.raft();
+        let state = raft.with_raft_state(|st| {
+            (
+                st.server_state == ServerState::Leader,
+                st.vote_ref().leader_id().term,
+            )
+        });
+        let (leads, term) = from_core(&raft, state)
+            .await?
             .map_err(|e| WriteError::Unavailable(e.to_string()))?;
         if leads {
             return Ok(Leadership { term });
@@ -1775,11 +1808,12 @@ impl<M: Machine> Group<M> {
         self.wait_caught_up(id, Some(index), deadline).await
     }
 
-    /// Wait until learner `id` has caught up (its log through `through`, when given, and within
-    /// openraft's `replication_lag_threshold` of this leader's), until `deadline`
-    /// ([`Deadline`]; [`WriteError::TimedOut`] past it). Asked of the group's leader: a voter
-    /// change makes only a caught-up learner a voter, so a learner added on an earlier pass that
-    /// has not caught up yet is not promoted on this one.
+    /// Wait until learner `id` has caught up, until `deadline` ([`Deadline`];
+    /// [`WriteError::TimedOut`] past it): it answered this leader and holds the log through the
+    /// group's newest membership (never older than the one that added it) and `through`, when
+    /// given, and is within openraft's `replication_lag_threshold` of this leader's log. Asked of
+    /// the group's leader: a voter change makes only a caught-up learner a voter, so a learner
+    /// added on an earlier pass that has not caught up yet is not promoted on this one.
     pub async fn wait_caught_up(
         &self,
         id: NodeId,
@@ -1788,6 +1822,9 @@ impl<M: Machine> Group<M> {
     ) -> Result<(), WriteError> {
         let raft = self.raft();
         let lag = raft.config().replication_lag_threshold;
+        // However short the log, a learner answers this leader before it counts.
+        let members = *raft.metrics().borrow_watched().membership_config.log_id();
+        let through = through.max(members.map(|l| l.index));
         let left = deadline.saturating_duration_since(tokio::time::Instant::now());
         match raft.wait(Some(left)).replication(id, through, lag).await {
             Ok(_) => Ok(()),
@@ -1919,10 +1956,13 @@ impl<M: Machine> Group<M> {
             reason = "in its own task so the two steps finish together; the caller's wait for \
                       it is bounded by `deadline`"
         )]
-        let change = tokio::spawn(async move { raft.change_membership(voters, false).await });
+        let change =
+            tokio::spawn(
+                async move { from_core(&raft, raft.change_membership(voters, false)).await },
+            );
         match by(deadline, MEMBERSHIP, change)
             .await?
-            .map_err(|e| WriteError::Unavailable(e.to_string()))?
+            .map_err(|e| WriteError::Unavailable(e.to_string()))??
         {
             Ok(_) => Ok(()),
             Err(RaftError::APIError(ClientWriteError::ForwardToLeader(f))) => {
@@ -1965,24 +2005,26 @@ impl<M: Machine> Group<M> {
     /// votes for good (`members_of`).
     pub async fn confirmed_members(&self) -> Result<BTreeMap<NodeId, bool>, WriteError> {
         self.read_strong(|_, _| ()).await?;
-        self.raft()
-            .with_raft_state(|st| {
-                let members = &st.membership_state;
-                members_of(members.committed(), members.effective())
-            })
-            .await
+        let raft = self.raft();
+        let state = raft.with_raft_state(|st| {
+            let members = &st.membership_state;
+            members_of(members.committed(), members.effective())
+        });
+        from_core(&raft, state)
+            .await?
             .map_err(|e| WriteError::Unavailable(e.to_string()))
     }
 
     /// The members this copy's log names, `None` without a log. Asked of the Raft core, which
     /// answers only once it has started: the metrics name nobody until then.
     pub async fn known_members(&self) -> Result<Option<BTreeSet<NodeId>>, WriteError> {
-        self.raft()
-            .with_raft_state(|st| {
-                let members = st.membership_state.effective().nodes();
-                (st.log_ids.last()).map(|_| members.map(|(id, _)| *id).collect())
-            })
-            .await
+        let raft = self.raft();
+        let state = raft.with_raft_state(|st| {
+            let members = st.membership_state.effective().nodes();
+            (st.log_ids.last()).map(|_| members.map(|(id, _)| *id).collect())
+        });
+        from_core(&raft, state)
+            .await?
             .map_err(|e| WriteError::Unavailable(e.to_string()))
     }
 
@@ -2140,23 +2182,35 @@ impl<M: Machine> RpcTarget for Group<M> {
                 RpcRequest::Vote(_) if left && has_no_log(&raft) => {
                     RpcResponse::Error("this node left the group and holds no log of it".to_owned())
                 }
-                RpcRequest::Append(r) => match raft.append_entries(r).await {
-                    Ok(r) => RpcResponse::Append(r.map_err(Into::into)),
+                RpcRequest::Append(r) => match from_core(&raft, raft.append_entries(r)).await {
+                    Ok(Ok(r)) => RpcResponse::Append(r.map_err(Into::into)),
+                    Ok(Err(e)) => RpcResponse::Error(e.to_string()),
                     Err(e) => RpcResponse::Error(e.to_string()),
                 },
-                RpcRequest::Vote(r) => match raft.vote(r).await {
-                    Ok(r) => RpcResponse::Vote(r),
-                    Err(e) => RpcResponse::Error(e.to_string()),
-                },
+                RpcRequest::Vote(r) => {
+                    let asked = async {
+                        #[cfg(feature = "testing")]
+                        db.lose(group, testing::Asked::Vote).await;
+                        raft.vote(r).await
+                    };
+                    match from_core(&raft, asked).await {
+                        Ok(Ok(r)) => RpcResponse::Vote(r),
+                        Ok(Err(e)) => RpcResponse::Error(e.to_string()),
+                        Err(e) => RpcResponse::Error(e.to_string()),
+                    }
+                }
                 RpcRequest::Snapshot(chunk) => {
                     receive_snapshot(&raft, &db, group, &receiving, chunk)
                         .await
                         .unwrap_or_else(|e| RpcResponse::Error(e.to_string()))
                 }
-                RpcRequest::TransferLeader(r) => match raft.handle_transfer_leader(r).await {
-                    Ok(r) => RpcResponse::TransferLeader(r),
-                    Err(e) => RpcResponse::Error(e.to_string()),
-                },
+                RpcRequest::TransferLeader(r) => {
+                    match from_core(&raft, raft.handle_transfer_leader(r)).await {
+                        Ok(Ok(r)) => RpcResponse::TransferLeader(r),
+                        Ok(Err(e)) => RpcResponse::Error(e.to_string()),
+                        Err(e) => RpcResponse::Error(e.to_string()),
+                    }
+                }
                 // The engine answers these itself (`Engine::handle_rpc`).
                 RpcRequest::Quiet(_) | RpcRequest::Wake(_) | RpcRequest::Alive(_) => {
                     RpcResponse::Error("a quiet-group notice reached a group".to_owned())
@@ -2343,7 +2397,7 @@ async fn receive_snapshot<M: Machine>(
         }),
     };
     drop(slot);
-    let answer = raft.install_full_snapshot(chunk.vote, snapshot).await?;
+    let answer = from_core(raft, raft.install_full_snapshot(chunk.vote, snapshot)).await??;
     Ok(RpcResponse::Snapshot(answer))
 }
 
