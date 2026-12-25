@@ -5809,7 +5809,7 @@ impl Node {
         if !st.is_leader || !st.voters.contains(&self.config.node_id) {
             return;
         }
-        let voters = Vec::from_iter(g.counted_voters());
+        let mut voters = g.counted_voters();
         let group = g.id();
         let recorded = self.sys(|s| {
             s.formed_groups
@@ -5819,34 +5819,28 @@ impl Node {
         let Some(recorded) = recorded else {
             return;
         };
-        if voters.is_empty() || recorded.as_ref() == Some(&voters) {
+        if voters.is_empty() {
             return;
         }
         // A move of the group's voters names the new ones on root before they join
         // (`Node::tend_placed_voters`), so they hold the group; root keeps naming them while
         // one is still a learner catching up, that is while the move is under way: a voter
-        // still has to go (unregistered or draining) or the group is short of voters. Once
-        // the voters are settled, a learner root still names is left from a move that passed
-        // it over because it did not answer: kept, root would name it, and the node being
-        // drained, for good, and that node's removal would wait forever
+        // still has to go (unregistered or draining) or the group is short of voters. One of
+        // them that has to go itself is named no more, or its removal would wait for the move.
+        // Once the voters are settled, a learner root still names is left from a move that passed
+        // it over because it did not answer: kept, root would name it for good
         // ([placement design](https://github.com/calimero-network/core/blob/master/docs/design/system-group-placement.md)).
-        let settled = voters.len() >= crate::placement::FAMILY_VOTERS
-            && self.sys(|s| {
-                voters
-                    .iter()
-                    .all(|v| s.replica_node(v).is_some() && !s.fleet.draining_nodes.contains(v))
-            });
-        let moving = !settled
-            && recorded.as_ref().is_some_and(|r| {
-                self.sys(|s| {
-                    r.iter().any(|v| {
-                        st.learners.contains(v)
-                            && s.replica_node(v).is_some()
-                            && !s.fleet.draining_nodes.contains(v)
-                    })
-                })
-            });
-        if moving {
+        let stays = |v: &NodeId| {
+            self.sys(|s| s.replica_node(v).is_some() && !s.fleet.draining_nodes.contains(v))
+        };
+        let settled = voters.len() >= crate::placement::FAMILY_VOTERS && voters.iter().all(stays);
+        let mut named = recorded.clone().unwrap_or_default();
+        named.retain(stays);
+        if !settled && named.iter().any(|v| st.learners.contains(v)) {
+            voters.extend(named);
+        }
+        let voters = Vec::from_iter(voters);
+        if recorded.as_ref() == Some(&voters) {
             return;
         }
         let cmd = SystemCmd::NoteGroupVoters { group, voters };
@@ -5862,8 +5856,8 @@ impl Node {
     /// `placement::family_voters` (zones the kept voters do not cover first, then the least
     /// loaded). A voter that is down but registered stays, as an app's replica does: three
     /// voters keep their quorum through one failure, and only a removal moves one. The new
-    /// voters join as learners first and vote once they caught up; until then each pass chooses
-    /// them again while they answer.
+    /// voters join as learners first and vote once they caught up; one that root names for the
+    /// move is not exchanged for another while it answers.
     async fn tend_placed_voters(&self, g: &Group<SystemMachine>) {
         let st = g.status();
         // A leader that voted itself out leads only until the group elects another: it changes

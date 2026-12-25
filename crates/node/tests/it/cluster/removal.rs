@@ -1668,13 +1668,37 @@ async fn a_learner_that_catches_up_slowly_keeps_its_place() {
     stays_until_it_votes(&c, &org, group, chosen, None).await;
 }
 
-/// A learner that stops answering loses its place to the other node, and does not take it back.
+/// A learner that stops answering loses its place to the other node, and does not take it back
+/// until it answers again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_learner_that_answers_no_more_is_replaced_for_good() {
+async fn a_learner_that_answers_no_more_is_passed_over_until_it_answers_again() {
     let (c, org, group, silent, other) = a_vote_that_waits_for_a_learner().await;
     testing::silence_raft(&c.urls[silent as usize - 1], group, true);
     let _chosen = learner_among(&c, &org, &[other]).await;
     stays_until_it_votes(&c, &org, group, other, Some(silent)).await;
+}
+
+/// A node that was passed over can leave while the vote still waits for the other one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_learner_passed_over_is_free_to_go_while_the_other_catches_up() {
+    let (c, org, group, silent, other) = a_vote_that_waits_for_a_learner().await;
+    testing::silence_raft(&c.urls[silent as usize - 1], group, true);
+    let _chosen = learner_among(&c, &org, &[other]).await;
+    let leader = system_leader(&c).await as u64 + 1;
+    let root = at(&c, leader);
+    start_draining(&c, leader, silent).await;
+    harness::poll::until(harness::poll::EVENTUALLY, "no group votes on it", || {
+        root.family_groups_voting_on(silent).is_empty()
+    })
+    .await;
+    let named = root.sys(|s| s.group_voters.get(&group).cloned()).unwrap();
+    let st = org_group(&c, &org).unwrap();
+    assert!(st.learners.contains(&other), "{st:?}");
+    assert!(named.contains(&other), "{named:?}");
+    assert!(
+        st.voters.iter().all(|v| named.contains(v)),
+        "{named:?} {st:?}"
+    );
 }
 
 /// While a drain waits for the one node that can take the votes, the nodes go on with the rest: a
