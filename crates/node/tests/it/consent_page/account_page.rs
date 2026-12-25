@@ -2,6 +2,7 @@
 //! consent page, where one made on the app's own page is refused.
 
 use calimero_client::Session;
+use calimero_node::system::SystemCmd;
 use ring::agreement;
 
 use super::*;
@@ -1434,4 +1435,68 @@ async fn one_approval_opens_the_publishers_other_apps() {
     .await
     .unwrap_err();
     assert!(e.to_string().starts_with("401"), "{e}");
+}
+
+/// A passkey removed from the account opens no app any more: its removal ends the sessions it
+/// opened, on every node, and one that a session group still holds is refused for its passkey.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_removed_passkey_opens_no_other_app() {
+    const SISTER: &str = "com.example.sister";
+    let (c, alice, mut alice_pk, _app_origin, back) = served().await;
+    publish_as(&c, SISTER, 41).await;
+    let mut extra = SoftAuthenticator::new("localhost", ORIGIN);
+    let cred = alice.add_passkey(&mut extra, &mut alice_pk).await.unwrap();
+
+    let mut keys = HandoffKeys::new();
+    let made = request(&c, &keys, &back, "signIn", json!({ "opens": [SISTER] }))
+        .await
+        .unwrap();
+    let url = made["url"].as_str().unwrap().to_owned();
+    let mut on_page = SoftAuthenticator::with_key(&extra, "localhost", &origin(&url));
+    let (code, done) = sign_in_on_page(&Page::new(&url), &mut on_page).await;
+    assert_eq!(code, 200, "{done}");
+    let token = session_of(&keys.open(done["redirect"].as_str().unwrap()).unwrap()).refresh_token;
+    let app = HandoffKeys::new();
+    let _opened = open(&c, 0, SISTER, &app, &token, Some(&keys))
+        .await
+        .unwrap();
+
+    let hash =
+        |token: &str| calimero_identity::b64url(&calimero_identity::sha256(token.as_bytes()));
+    let node = c.nodes[0].as_ref().unwrap().node.clone();
+    let record = node
+        .refresh_sys(&token, |s| s.sessions.refresh.get(&hash(&token)))
+        .unwrap();
+    let _ok = alice
+        .auth()
+        .passkey_remove(&cred, Some(&mut alice_pk))
+        .await
+        .unwrap();
+    for at in 0..3 {
+        let (e, _) = open(&c, at, SISTER, &app, &token, Some(&keys))
+            .await
+            .unwrap_err();
+        assert!(e.starts_with("401"), "node {at}: {e}");
+    }
+
+    // A session of that passkey which its session group was not told to end.
+    let session = "left-behind".to_owned();
+    let shard = calimero_node::system::shard::session_shard(&session);
+    let prefix = calimero_node::system::shard::refresh_prefix(shard);
+    let token = format!("{prefix}left-behind");
+    let left = SystemCmd::PutSession {
+        hash: hash(&token),
+        record: calimero_node::types::RefreshRecord {
+            session,
+            key: calimero_node::proof::refresh_key(&token),
+            ..record
+        },
+        exchanged: false,
+    };
+    let _put = node.sys_write(&left).await.unwrap();
+    let (e, _) = open(&c, 0, SISTER, &app, &token, Some(&keys))
+        .await
+        .unwrap_err();
+    assert!(e.starts_with("401"), "{e}");
+    assert!(e.contains("passkey this session used was removed"), "{e}");
 }
