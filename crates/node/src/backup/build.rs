@@ -1,0 +1,1057 @@
+//! Builds the state an app had at a minute, from its full copies and the packs after them, as an
+//! ordinary backup a restore takes. The app may run meanwhile: nothing of it is read or changed.
+//!
+//! It takes only what [`super::chain`] accepts, and gives nothing out unless the replay finds every
+//! digest on its way: those the writer recorded, and those a majority of the replicas agreed on.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+
+use calimero_log::machine::replay::REPLAY_MEMORY;
+use calimero_log::store::MemoryBudget;
+use calimero_log::types::{Entry, LogId};
+use calimero_log::{DigestAt, Replay, ReplayError, StateDigest, DIGEST_VERSION};
+use tokio_util::sync::CancellationToken;
+
+use super::chain::{Backups, CopyAt, Plan, Refusal, RowAt, Step, Want};
+use super::copy::{self, Copy};
+use super::pack::{Content, History, Pack};
+use super::{
+    file_name, file_sha256, move_backup, stored_id, unproven_id, write_as, BackupError, Manifest,
+    FORMAT,
+};
+use crate::app::AppMachine;
+
+/// Where a backup directory keeps its packs.
+pub const PIECES: &str = "pieces";
+const PACK_SUFFIX: &str = ".pack";
+const MIB: u64 = 1024 * 1024;
+/// What an app's state takes in memory: tenths of its bytes, and more for each row. With rows of
+/// 1 kB the first alone is what was measured; the second is on the safe side for small ones.
+const STATE_TENTHS: u64 = 14;
+const PER_ROW: u64 = 512;
+const PER_ROW_ON_DISK: u64 = 64;
+const BESIDE: u64 = 200 * MIB;
+/// The caches a replay is tried with, largest first.
+const CACHES: [u64; 3] = [256 * MIB, 128 * MIB, 64 * MIB];
+const NAMED: usize = 20; // files an answer names, of those not used
+
+/// Why nothing was built. Nothing was changed either, and nothing is left behind.
+#[derive(Debug, thiserror::Error)]
+pub enum BuildError {
+    #[error("another state is being built on this node; ask again once that ends")]
+    Busy,
+    #[error(
+        "the state needs about {need} MiB of {what} while it is built, and {room} MiB are free; \
+         build it on a node with more{unread}"
+    )]
+    TooLarge {
+        what: &'static str,
+        need: u64,
+        room: u64,
+        unread: Unreads,
+    },
+    #[error("{why}{unread}")]
+    Refused { why: Refusal, unread: Unreads },
+    /// A file of a newer release is among those at hand, and without it the minute is not had.
+    #[error("{why}; without it: {without}{unread}")]
+    Newer {
+        why: String,
+        without: Refusal,
+        unread: Unreads,
+    },
+    /// A file the state would be built from does not read or is of another state, and nothing else
+    /// gives it.
+    #[error("not every backup is good; without those that are not: {without}{unread}")]
+    NoOther { without: Refusal, unread: Unreads },
+    /// `others`: what the release a file on the way was written by may have done otherwise.
+    #[error(
+        "the backups do not give the state they say, at entry {index}: {what}{others}{unread}"
+    )]
+    NotTheState {
+        index: u64,
+        what: &'static str,
+        others: String,
+        unread: Unreads,
+    },
+    #[error("the node is stopping; ask again once it runs")]
+    Stopping,
+    #[error("{0:#}")]
+    Other(#[from] eyre::Report),
+}
+
+impl BuildError {
+    #[must_use]
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::Busy => "BUILD_IN_PROGRESS",
+            Self::TooLarge { .. } => "BUILD_TOO_LARGE",
+            Self::Refused { why, .. } => why.code(),
+            Self::Newer { .. } => "BACKUP_FROM_NEWER_RELEASE",
+            Self::NoOther { .. } | Self::NotTheState { .. } => "BAD_BACKUP",
+            Self::Stopping => "NODE_STOPPING",
+            Self::Other(_) => "INTERNAL",
+        }
+    }
+
+    /// The same, naming the files that were not used.
+    fn naming(mut self, files: Vec<Unread>) -> Self {
+        match &mut self {
+            Self::TooLarge { unread, .. }
+            | Self::Refused { unread, .. }
+            | Self::Newer { unread, .. }
+            | Self::NoOther { unread, .. }
+            | Self::NotTheState { unread, .. } => *unread = files.into(),
+            Self::Busy | Self::Stopping | Self::Other(_) => {}
+        }
+        self
+    }
+}
+
+/// A file that may be of the app and could not be used. It is never as if it were not there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unread {
+    pub file: String,
+    pub why: String,
+    newer: bool,
+    /// Only while the state was built: it may say that the state is wrong.
+    found: bool,
+}
+
+/// The first of those files, what the operator has to act on before the rest, and how many more
+/// there are: a writer that was wrong for days leaves thousands.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Unreads {
+    pub files: Vec<Unread>,
+    pub more: usize,
+}
+
+impl From<Vec<Unread>> for Unreads {
+    fn from(mut files: Vec<Unread>) -> Self {
+        files.sort_by_key(|u| (!u.found, !u.newer, u.file.starts_with(PIECES)));
+        let more = files.len().saturating_sub(NAMED);
+        files.truncate(NAMED);
+        Self { files, more }
+    }
+}
+
+impl std::fmt::Display for Unreads {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for u in &self.files {
+            write!(f, "; {}: {}", u.file, u.why)?;
+        }
+        if self.more > 0 {
+            write!(f, "; and {} more files", self.more)?;
+        }
+        Ok(())
+    }
+}
+
+fn found(file: String, why: String) -> Unread {
+    Unread {
+        file,
+        why,
+        newer: false,
+        found: true,
+    }
+}
+
+fn unread(file: String, why: &eyre::Report) -> Unread {
+    let of = why.downcast_ref::<BackupError>();
+    Unread {
+        file,
+        why: format!("{why:#}"),
+        newer: matches!(of, Some(BackupError::NewerRelease { .. })),
+        found: false,
+    }
+}
+
+fn not_the_state(index: u64, what: &'static str) -> BuildError {
+    BuildError::NotTheState {
+        index,
+        what,
+        others: String::new(),
+        unread: Unreads::default(),
+    }
+}
+
+fn own_store(e: eyre::Report) -> BuildError {
+    BuildError::Other(e.wrap_err("this node's own store failed while the state was built"))
+}
+
+/// One state is built at a time on a node: each takes as much memory as the app does.
+#[derive(Debug, Default)]
+pub struct Builds(Mutex<()>);
+
+/// The turn to build a state, or to remove what builds left.
+#[derive(Debug)]
+pub struct Turn<'a> {
+    _held: MutexGuard<'a, ()>,
+}
+
+impl Builds {
+    /// Takes the turn, if nobody has it.
+    pub fn start(&self) -> Result<Turn<'_>, BuildError> {
+        // A build that panicked left nothing here that matters.
+        match self.0.try_lock() {
+            Ok(held) => Ok(Turn { _held: held }),
+            Err(std::sync::TryLockError::Poisoned(held)) => Ok(Turn {
+                _held: held.into_inner(),
+            }),
+            Err(std::sync::TryLockError::WouldBlock) => Err(BuildError::Busy),
+        }
+    }
+}
+
+/// A backup file, which reads no further once the node stops.
+struct Stops<'a> {
+    file: std::fs::File,
+    stopping: &'a CancellationToken,
+}
+
+impl Read for Stops<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.stopping.is_cancelled() {
+            return Err(std::io::Error::other("the node is stopping"));
+        }
+        self.file.read(buf)
+    }
+}
+
+impl Seek for Stops<'_> {
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        self.file.seek(to)
+    }
+}
+
+/// What a node has free, in bytes; `None`: it cannot tell, and is not asked.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Room {
+    pub memory: Option<u64>,
+    pub disk: Option<u64>,
+}
+
+/// What to build, from where, and for which node.
+pub struct Build<'a> {
+    pub dir: &'a Path,
+    pub cluster_key: &'a [u8; 32],
+    pub app: &'a str,
+    pub want: &'a Want,
+    /// The `merod` version and the release of this node, and its number.
+    pub own: &'a str,
+    pub release: &'a str,
+    pub node: u64,
+    /// A directory of its own, outside `dir`: what is built is no backup of the cluster's.
+    pub to: &'a Path,
+    pub stopping: &'a CancellationToken,
+}
+
+/// A state that was built.
+#[derive(Clone, Debug)]
+pub struct Built {
+    /// The minute it really is of, and the last entry it holds. Always said, also when they are the
+    /// ones asked for.
+    pub minute: u64,
+    pub of: History,
+    pub end: LogId,
+    /// When that entry was applied, Unix seconds, if a file at hand says it.
+    pub end_at: Option<u64>,
+    /// Whether the replicas agreed on it; if not, the caller accepted that. It says nothing of
+    /// whether it is the newest there was.
+    pub proven: bool,
+    /// The newest minute at hand, and whether later pieces are that none goes on to from `end`.
+    pub newest: u64,
+    pub hole_after: bool,
+    /// Its file below [`Build::to`], as `{app}/{name}`, and that file's SHA-256.
+    pub name: String,
+    pub sha256: String,
+    pub unread: Unreads,
+}
+
+/// The memory a replay of a state of `bytes` in `rows` may take: the largest cache that fits `free`.
+fn budget((bytes, rows): (u64, u64), free: Option<u64>) -> Result<MemoryBudget, BuildError> {
+    let with = |cache: u64| MemoryBudget {
+        block_cache_bytes: usize::try_from(cache).unwrap_or(usize::MAX),
+        ..REPLAY_MEMORY
+    };
+    let state = (bytes / 10)
+        .saturating_mul(STATE_TENTHS)
+        .saturating_add(rows.saturating_mul(PER_ROW));
+    let need = |cache: u64| {
+        let buffers = REPLAY_MEMORY.write_buffer_bytes as u64;
+        state.saturating_add(cache + buffers + BESIDE)
+    };
+    let fits = |cache: &u64| free.is_none_or(|free| need(*cache) <= free);
+    let least = CACHES[CACHES.len() - 1];
+    let cache = CACHES.into_iter().find(fits);
+    cache.map(with).ok_or_else(|| BuildError::TooLarge {
+        what: "memory",
+        need: need(least) / MIB,
+        room: free.unwrap_or_default() / MIB,
+        unread: Unreads::default(),
+    })
+}
+
+/// Why a replay gave nothing.
+enum Failed {
+    /// The full copy it starts from does not read: another one may.
+    Copy(eyre::Report),
+    /// These packs do not read, or are of another state than it finds. From entry `settled` on it
+    /// is not the copy that is wrong: a row that was may have been written anew before.
+    Packs {
+        packs: BTreeMap<String, Wrong>,
+        settled: Option<u64>,
+    },
+    /// The state is not the one the replicas agreed on, and the copy's own proof was not reached.
+    Differs(BuildError),
+    Build(BuildError),
+}
+
+impl<E: Into<BuildError>> From<E> for Failed {
+    fn from(e: E) -> Self {
+        Self::Build(e.into())
+    }
+}
+
+/// Why a replay went no further.
+enum Stop {
+    /// A pack gave no more entries: [`Way::wrong`] says which.
+    Pack,
+    Build(BuildError),
+}
+
+impl<E: Into<BuildError>> From<E> for Stop {
+    fn from(e: E) -> Self {
+        Self::Build(e.into())
+    }
+}
+
+/// What is wrong with a pack.
+struct Wrong {
+    why: String,
+    /// It does not read, whatever copy the replay started from.
+    unreadable: bool,
+    /// The first entry at which it says another state.
+    from: u64,
+}
+
+/// A copy not yet seen to be right, and the packs that disagree with it: either may be wrong.
+struct Doubt {
+    copy: CopyAt,
+    packs: Vec<(String, String)>,
+    /// The entry it came to its proof at: the packs disagree with it before that.
+    settled: Option<u64>,
+}
+
+/// What was found not to be good, while a state is built.
+struct Bad<'a> {
+    app: &'a str,
+    unread: Vec<Unread>,
+    /// Tried again, the newest first, once nothing else gives the minute.
+    doubted: VecDeque<Doubt>,
+    /// The one of them that is being tried.
+    taken: Option<Doubt>,
+    /// The packs found not to be good, whichever copy is.
+    wrong: BTreeSet<String>,
+    /// Whether any file was of another state: more may be.
+    any_differs: bool,
+}
+
+impl Bad<'_> {
+    fn copy(&mut self, name: &str, why: String) {
+        let file = format!("{}/{name}", self.app);
+        self.unread.push(found(file, why));
+    }
+
+    fn pack(&mut self, name: &str, why: String) {
+        let file = format!("{PIECES}/{name}");
+        self.unread.push(found(file, why));
+    }
+
+    /// Leaves the copy `name` out for good, and takes the packs again that disagreed with it and
+    /// were not found wrong since.
+    fn drop_copy(&mut self, backups: &mut Backups, name: &str, why: String) {
+        self.leave_out(backups, name);
+        self.copy(name, why);
+    }
+
+    fn leave_out(&mut self, backups: &mut Backups, name: &str) {
+        let taken = self.taken.take_if(|d| d.copy.name == name);
+        let packs = taken.into_iter().flat_map(|d| d.packs);
+        let packs = packs.map(|(pack, _)| pack);
+        let packs: Vec<_> = packs.filter(|pack| !self.wrong.contains(pack)).collect();
+        backups.drop_copy(name, &packs);
+    }
+
+    /// Whether nothing is left against the copy: it came to its proof, and each pack that
+    /// disagreed with it before that was found wrong.
+    fn is_cleared(&self, d: &Doubt) -> bool {
+        d.settled.is_some() && d.packs.iter().all(|(pack, _)| self.wrong.contains(pack))
+    }
+
+    /// Leaves out the copies that are as wrong as `pack` is from entry `from` on, for a state at
+    /// `end`: a replay from a proven one has shown it.
+    fn copies_like(&mut self, backups: &mut Backups, pack: &str, from: u64, end: u64) {
+        for name in backups.as_wrong_as(pack, from, end) {
+            let why = format!(
+                "nothing at hand proves it, and {PIECES}/{pack}, of the same node or the \
+                 same state, is wrong"
+            );
+            self.drop_copy(backups, &name, why);
+        }
+    }
+
+    /// Names the copies still in doubt.
+    fn doubts(&mut self) {
+        for d in std::mem::take(&mut self.doubted) {
+            if !self.is_cleared(&d) {
+                self.copy(&d.copy.name, d.why());
+            }
+        }
+    }
+
+    /// Says what the state that was built as `plan` says leaves open.
+    fn built(&mut self, plan: &Plan) {
+        let name = &plan.copy.name;
+        let other = self.taken.take_if(|d| d.copy.name != *name);
+        self.doubted.extend(other);
+        self.doubts();
+        if let Some(at) = plan.proven_at {
+            // From there on the state is the replicas' own.
+            let mut packs = self.taken.take().map_or_else(Vec::new, |d| d.packs);
+            packs.retain(|(pack, _)| !self.wrong.contains(pack));
+            for (pack, why) in packs {
+                self.pack(
+                    &pack,
+                    format!("{why}, or {name} is wrong before entry {at}"),
+                );
+            }
+        } else if let Some(d) = self.taken.take() {
+            let why = "the state is built from it all the same, and may be wrong: nothing proves \
+                       it, and the packs named here disagree with it";
+            self.first(name, why);
+            for (pack, why) in &d.packs {
+                self.pack(
+                    pack,
+                    format!("{why}, or {name} is wrong: nothing proves which"),
+                );
+            }
+        } else if self.any_differs {
+            let why = "the state is built from it, and nothing at hand proves it: it may be of \
+                       another state too, as what is named here is";
+            self.first(name, why);
+        }
+    }
+
+    /// Names the copy `name` before all else, as only so many files are named.
+    fn first(&mut self, name: &str, why: &str) {
+        let file = format!("{}/{name}", self.app);
+        self.unread.insert(0, found(file, why.into()));
+    }
+}
+
+impl Doubt {
+    fn why(&self) -> String {
+        let first = self.packs.first();
+        let first = first.map_or_else(String::new, |(p, why)| format!("{PIECES}/{p}: {why}"));
+        let all = self.packs.len();
+        if let Some(at) = self.settled {
+            return format!(
+                "it comes to its proof at entry {at}, but {all} packs disagree with it before \
+                 that, the first {first}"
+            );
+        }
+        let proof = match self.copy.proof {
+            Some(_) => "it was not seen to come to its proof",
+            None => "nothing proves it",
+        };
+        format!("{proof}, and {all} packs disagree with it, the first {first}")
+    }
+}
+
+/// Removes a directory with all that is in it when it goes.
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        if let Err(e) = std::fs::remove_dir_all(&self.0) {
+            tracing::warn!(dir = %self.0.display(), error = %e, "a build's files were not removed");
+        }
+    }
+}
+
+impl Build<'_> {
+    /// Builds it. Blocks on the disk, for minutes: the caller gives it a thread.
+    pub fn run(&self, _one: &Turn<'_>, room: Room) -> Result<Built, BuildError> {
+        self.build(room).map_err(|e| {
+            if self.stopping.is_cancelled() {
+                BuildError::Stopping
+            } else {
+                e
+            }
+        })
+    }
+
+    fn build(&self, room: Room) -> Result<Built, BuildError> {
+        if self.to.starts_with(self.dir) {
+            let why = "a state is not built into the backup directory it is built from";
+            return Err(eyre::eyre!(why).into());
+        }
+        let (mut backups, unread) = self.at_hand()?;
+        let mut bad = Bad {
+            app: self.app,
+            unread,
+            doubted: VecDeque::new(),
+            taken: None,
+            wrong: BTreeSet::new(),
+            any_differs: false,
+        };
+        let built = self.build_from(&mut backups, &mut bad, room);
+        match built {
+            Ok(built) => {
+                let unread = bad.unread.into();
+                Ok(Built { unread, ..built })
+            }
+            Err(e) => {
+                bad.doubted.extend(bad.taken.take());
+                bad.doubts();
+                Err(e.naming(bad.unread))
+            }
+        }
+    }
+
+    /// Each round leaves out a pack or a copy, or takes one of the copies in doubt, which are never
+    /// more than there are copies: it ends.
+    fn build_from(
+        &self,
+        backups: &mut Backups,
+        bad: &mut Bad<'_>,
+        room: Room,
+    ) -> Result<Built, BuildError> {
+        let at_hand = bad.unread.len();
+        loop {
+            let plan = match backups.plan(self.want, self.stopping) {
+                Ok(plan) => plan,
+                Err(without) => {
+                    if let Some(taken) = &bad.taken {
+                        let (name, why) = (taken.copy.name.clone(), taken.why());
+                        if bad.is_cleared(taken) {
+                            bad.leave_out(backups, &name);
+                        } else {
+                            bad.drop_copy(backups, &name, why);
+                        }
+                    }
+                    if let Some(next) = bad.doubted.pop_front() {
+                        backups.put_back(next.copy.clone());
+                        next.packs.iter().for_each(|(p, _)| backups.set_aside(p));
+                        bad.taken = Some(next);
+                        continue;
+                    }
+                    let unread = Unreads::default();
+                    let newer = bad.unread.iter().find(|u| u.newer).map(|u| u.why.clone());
+                    return Err(match newer {
+                        // One found bad on the way is a reason of its own.
+                        _ if bad.unread.len() > at_hand => BuildError::NoOther { without, unread },
+                        Some(why) => BuildError::Newer {
+                            why,
+                            without,
+                            unread,
+                        },
+                        None => BuildError::Refused {
+                            why: without,
+                            unread,
+                        },
+                    });
+                }
+            };
+            let copy = &plan.copy.name;
+            match self.replay(&plan, self.memory(&plan, room)?) {
+                Ok((name, sha256)) => {
+                    bad.built(&plan);
+                    return Ok(Built {
+                        minute: plan.minute,
+                        of: plan.copy.manifest.of,
+                        end: plan.end,
+                        end_at: plan.end_at,
+                        proven: plan.proven,
+                        newest: plan.newest,
+                        hole_after: plan.hole_after,
+                        name,
+                        sha256,
+                        unread: Unreads::default(),
+                    });
+                }
+                // An older copy may do.
+                Err(Failed::Copy(why)) => bad.drop_copy(backups, copy, format!("{why:#}")),
+                Err(Failed::Packs { packs, settled }) => {
+                    bad.any_differs |= packs.values().any(|wrong| !wrong.unreadable);
+                    let mut differ = Vec::new();
+                    for (pack, wrong) in packs {
+                        if wrong.unreadable || settled.is_some_and(|at| at <= wrong.from) {
+                            backups.set_aside(&pack);
+                            let _new = bad.wrong.insert(pack.clone());
+                            if !wrong.unreadable {
+                                bad.copies_like(backups, &pack, wrong.from, plan.end.index);
+                            }
+                            bad.pack(&pack, wrong.why);
+                        } else {
+                            differ.push((pack, wrong.why));
+                        }
+                    }
+                    if differ.is_empty() {
+                        continue;
+                    }
+                    if let Some(taken) = &mut bad.taken {
+                        differ.iter().for_each(|(p, _)| backups.set_aside(p));
+                        taken.packs.extend(differ);
+                        taken.settled = taken.settled.or(settled);
+                        continue;
+                    }
+                    // It may be the copy that is wrong: the others first.
+                    backups.drop_copy(copy, &[]);
+                    bad.doubted.push_back(Doubt {
+                        copy: plan.copy.clone(),
+                        packs: differ,
+                        settled,
+                    });
+                }
+                Err(Failed::Differs(e)) => {
+                    bad.any_differs = true;
+                    bad.drop_copy(backups, copy, e.to_string());
+                }
+                Err(Failed::Build(e)) => return Err(e),
+            }
+        }
+    }
+
+    /// Names the other releases that wrote what `plan` replays, for a state that differs: an entry
+    /// may do otherwise in this one.
+    fn others(&self, plan: &Plan) -> String {
+        let wrote = plan.steps.iter().map(|s| s.merod.as_str());
+        let wrote = wrote.chain([plan.copy.manifest.merod.as_str()]);
+        let wrote: BTreeSet<&str> = wrote.filter(|m| *m != self.own).collect();
+        if wrote.is_empty() {
+            return String::new();
+        }
+        let wrote: Vec<_> = wrote.into_iter().collect();
+        format!(
+            "; merod {} wrote some of them, and may apply an entry otherwise than this node's \
+             {}: the backups may be good, so build it on a node of that release",
+            wrote.join(" and "),
+            self.own
+        )
+    }
+
+    /// The memory the replay of `plan` may take, where there is room for the state.
+    fn memory(&self, plan: &Plan, room: Room) -> Result<MemoryBudget, BuildError> {
+        let ends = plan.steps.iter().map(|s| &s.what.end);
+        let ends = ends.map(|end| (end.state_bytes, end.state_rows));
+        let copy = &plan.copy.manifest;
+        let first = (copy.state_bytes, copy.state_rows);
+        let state = ends.fold(first, |most, at| (most.0.max(at.0), most.1.max(at.1)));
+        // The replay's own store, the file it writes, and the backup made of that.
+        let on_disk = (state.1.saturating_mul(PER_ROW_ON_DISK)).saturating_add(state.0);
+        let disk = on_disk.saturating_mul(3);
+        if let Some(free) = room.disk.filter(|free| *free < disk) {
+            return Err(BuildError::TooLarge {
+                what: "disk",
+                need: disk / MIB,
+                room: free / MIB,
+                unread: Unreads::default(),
+            });
+        }
+        budget(state, room.memory)
+    }
+
+    /// Between two steps that read no backup file, and so do not end with the node by themselves.
+    fn go_on(&self) -> Result<(), BuildError> {
+        if self.stopping.is_cancelled() {
+            return Err(BuildError::Stopping);
+        }
+        Ok(())
+    }
+
+    /// Every full copy and every row of the app in the directory, and what did not read.
+    fn at_hand(&self) -> Result<(Backups, Vec<Unread>), BuildError> {
+        let (mut copies, mut rows, mut not) = (Vec::new(), Vec::new(), Vec::new());
+        let names = copy::names(&self.dir.join(self.app)).map_err(eyre::Report::from)?;
+        for name in names {
+            let looked = Copy::look(self.dir, self.cluster_key, self.app, &name, self.own);
+            match looked {
+                Ok(Some(manifest)) => {
+                    let app_dir = self.dir.join(self.app);
+                    let proof = copy::proof_of(&app_dir, self.cluster_key, self.app, &name);
+                    // Without its proof the copy is still good, but proves nothing.
+                    let proof = proof.unwrap_or_else(|e| {
+                        let file = format!("{}/{name}{}", self.app, copy::PROOF_SUFFIX);
+                        not.push(unread(file, &e.into()));
+                        None
+                    });
+                    copies.push(CopyAt {
+                        name,
+                        manifest,
+                        proof,
+                    });
+                }
+                Ok(None) => {}
+                Err(e) => not.push(unread(format!("{}/{name}", self.app), &e.into())),
+            }
+        }
+        for pack in self.packs()? {
+            if let Err(e) = self.rows_of(&pack, &mut rows, &mut not) {
+                not.push(unread(format!("{PIECES}/{pack}"), &e));
+            }
+        }
+        Ok((Backups::new(copies, rows, DIGEST_VERSION), not))
+    }
+
+    fn packs(&self) -> eyre::Result<Vec<String>> {
+        let entries = match std::fs::read_dir(self.dir.join(PIECES)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            entries => entries?,
+        };
+        let mut names = Vec::new();
+        for entry in entries {
+            let name = entry?.file_name().into_string();
+            names.extend(name.ok().filter(|n| {
+                // One being written is not a pack yet.
+                n.ends_with(PACK_SUFFIX) && !n.starts_with('.')
+            }));
+        }
+        names.sort();
+        Ok(names)
+    }
+
+    fn read(&self, path: &Path) -> std::io::Result<BufReader<Stops<'_>>> {
+        let file = std::fs::File::open(path)?;
+        let stopping = self.stopping;
+        Ok(BufReader::new(Stops { file, stopping }))
+    }
+
+    fn open(&self, pack: &str) -> eyre::Result<Pack<BufReader<Stops<'_>>>> {
+        let file = self.read(&self.dir.join(PIECES).join(pack))?;
+        Pack::open(file, self.cluster_key, pack, self.own)
+    }
+
+    fn rows_of(
+        &self,
+        pack: &str,
+        rows: &mut Vec<RowAt>,
+        not: &mut Vec<Unread>,
+    ) -> eyre::Result<()> {
+        let read = self.open(pack)?;
+        for number in 0..read.apps() {
+            if read.named(number).is_none_or(|of| of.app != self.app) {
+                continue;
+            }
+            match read.row(number) {
+                Ok(row) => rows.push(RowAt {
+                    pack: pack.to_owned(),
+                    number,
+                    minute: read.head.minute,
+                    node: read.head.node,
+                    merod: read.head.merod.clone(),
+                    row: row.clone(),
+                }),
+                Err(e) => not.push(unread(format!("{PIECES}/{pack}"), &e)),
+            }
+        }
+        Ok(())
+    }
+
+    /// Replays `plan` and answers the name and hash of the backup written at its end.
+    fn replay(&self, plan: &Plan, memory: MemoryBudget) -> Result<(String, String), Failed> {
+        let from = &plan.copy.manifest;
+        let (key, name) = (self.cluster_key, &plan.copy.name);
+        let copy = Copy::find_with(self.dir, key, self.app, name, self.own, |p| self.read(p))
+            .map_err(|e| Failed::Copy(e.into()))?;
+        std::fs::create_dir_all(self.to).map_err(eyre::Report::from)?;
+        let scratch = Scratch(self.to.join(format!(".{}.build", self.app)));
+        if scratch.0.exists() {
+            // Of a build this node did not live to end: only one runs at a time.
+            std::fs::remove_dir_all(&scratch.0).map_err(eyre::Report::from)?;
+        }
+        let machine = AppMachine::new(self.app.to_owned());
+        let mut replay = Replay::new(&scratch.0, self.cluster_key, from.of.group, machine, memory)?;
+        let file = self.read(&copy.path).map_err(|e| Failed::Copy(e.into()))?;
+        copy.load_into(&mut replay, self.cluster_key, file)
+            .map_err(|e| match e {
+                ReplayError::Given(e) => Failed::Copy(e),
+                ReplayError::Store(e) => own_store(e).into(),
+            })?;
+
+        let mut way = Way::of(plan, self.others(plan));
+        let mut written = None;
+        let followed = self.follow(plan, &mut replay, &mut way, &mut written);
+        match followed {
+            // An error of this node is no fault of a file.
+            Err(Stop::Build(e)) if !matches!(e, BuildError::NotTheState { .. }) => {
+                return Err(e.into())
+            }
+            // What else is wrong may come of the same packs.
+            _ if !way.wrong.is_empty() => {
+                return Err(Failed::Packs {
+                    packs: way.wrong,
+                    settled: way.settled,
+                })
+            }
+            Err(Stop::Build(BuildError::NotTheState { index, what, .. })) => {
+                let e = BuildError::NotTheState {
+                    index,
+                    what,
+                    others: way.others,
+                    unread: Unreads::default(),
+                };
+                return Err(if way.settled.is_some() {
+                    e.into()
+                } else {
+                    Failed::Differs(e)
+                });
+            }
+            _ => {}
+        }
+        // Only now is it known to be good: until here it lay beside the replay's own files.
+        let (index, id, file) = written.ok_or_else(|| eyre::eyre!("no state was written"))?;
+        let manifest = Manifest {
+            format: FORMAT,
+            merod: self.own.to_owned(),
+            release: self.release.to_owned(),
+            app: self.app.to_owned(),
+            group: from.of.group,
+            index,
+            snapshot_id: id.clone(),
+            sha256: String::new(),
+            written_at: plan.minute.saturating_mul(60),
+            node: self.node,
+        };
+        let stored = if plan.proven {
+            stored_id(self.app, &id)
+        } else {
+            unproven_id(self.app, &id)
+        };
+        let name = file_name(index, from.of.group, &stored);
+        self.go_on()?;
+        // Beside the replay's files too, so that nothing is left of one cut short.
+        let done = scratch.0.join("built");
+        let _new = write_as(&done, self.cluster_key, &file, &manifest, stored)?;
+        let sha256 = file_sha256(&done.join(self.app).join(&name))?;
+        move_backup(&done.join(self.app), &self.to.join(self.app), &name)?;
+        Ok((name, sha256))
+    }
+
+    /// Replays the steps of `plan` as far as there is something to compare.
+    fn follow(
+        &self,
+        plan: &Plan,
+        replay: &mut Replay<AppMachine>,
+        way: &mut Way,
+        written: &mut Option<(u64, String, calimero_log::SnapshotLease)>,
+    ) -> Result<(), Stop> {
+        way.check(replay)?;
+        self.write_at_end(plan, replay, written)?;
+        for step in &plan.steps {
+            if way.is_done() {
+                break;
+            }
+            self.replay_step(step, replay, way, |replay| {
+                self.write_at_end(plan, replay, written)
+            })?;
+        }
+        match way.next() {
+            Some(index) => Err(not_the_state(index, "the entries end before it").into()),
+            None => Ok(()),
+        }
+    }
+
+    /// Writes the state once the replay stands at the plan's end.
+    fn write_at_end(
+        &self,
+        plan: &Plan,
+        replay: &mut Replay<AppMachine>,
+        written: &mut Option<(u64, String, calimero_log::SnapshotLease)>,
+    ) -> Result<(), BuildError> {
+        let (at, _) = replay.stands_at()?;
+        if at.is_none_or(|at| at.index != plan.end.index) || written.is_some() {
+            return Ok(());
+        }
+        if at != Some(plan.end) {
+            return Err(not_the_state(plan.end.index, "another entry stands there"));
+        }
+        self.go_on()?;
+        *written = Some(replay.write()?);
+        Ok(())
+    }
+
+    /// Replays a piece, stopping wherever `way` has something to compare.
+    fn replay_step(
+        &self,
+        step: &Step,
+        replay: &mut Replay<AppMachine>,
+        way: &mut Way,
+        mut stopped: impl FnMut(&mut Replay<AppMachine>) -> Result<(), BuildError>,
+    ) -> Result<(), Stop> {
+        if let Some(digest) = step.what.end.digest_before {
+            let (at, own) = replay.stands_at()?;
+            if at == step.what.before && own != digest {
+                let index = at.map_or(0, |at| at.index);
+                way.differs(&step.pack, index, "its piece began from another state");
+            }
+        }
+        let mut pack = match self.open(&step.pack) {
+            Ok(pack) => pack,
+            Err(e) => return Err(way.unreadable(&step.pack, &e)),
+        };
+        let mut failed: Result<(), Stop> = Ok(());
+        let mut own = BTreeMap::new();
+        let read = pack.piece(step.number, step.piece, |content| {
+            match content {
+                Content::Entries(mut entries) => {
+                    while !entries.is_empty() && failed.is_ok() && !way.is_done() {
+                        let rest = way.split(&mut entries);
+                        let applied = replay.apply(entries).map_err(|e| match e {
+                            ReplayError::Given(e) => {
+                                way.disagrees(
+                                    &step.pack,
+                                    step.what.first.index,
+                                    format!("its entries do not apply: {e:#}"),
+                                );
+                                Stop::Pack
+                            }
+                            ReplayError::Store(e) => own_store(e).into(),
+                        });
+                        entries = rest;
+                        failed = applied.and_then(|()| {
+                            let recorded = replay.take_recorded()?;
+                            own.extend(recorded.iter().map(|d| (d.index, d.digest)));
+                            way.check(replay)?;
+                            Ok(stopped(replay)?)
+                        });
+                    }
+                }
+                // After the entries, and so of some past the last one replayed too.
+                Content::Digests(said) => {
+                    let differs = |d: &&DigestAt| own.get(&d.index).is_some_and(|o| *o != d.digest);
+                    if let Some(d) = said.iter().find(differs) {
+                        way.differs(&step.pack, d.index, BY_WRITER);
+                    }
+                }
+                Content::Added(_) | Content::Removed(_) => {}
+            }
+            eyre::ensure!(failed.is_ok(), "the replay has ended");
+            Ok(())
+        });
+        failed?;
+        read.map_err(|e| way.unreadable(&step.pack, &e))
+    }
+}
+
+/// The digests to find on the way.
+struct Way {
+    /// By index, and the pack each is of; `None`: the replicas agreed on it.
+    said: BTreeMap<u64, Vec<(StateDigest, Option<String>)>>,
+    /// The packs that are not good, as far as the replay went.
+    wrong: BTreeMap<String, Wrong>,
+    /// The entry the copy is proven at, and the same once the replay found that proof's state there.
+    proven_at: Option<u64>,
+    settled: Option<u64>,
+    /// What to say with a state that differs: see [`Build::others`].
+    others: String,
+}
+
+const BY_REPLICAS: &str = "the replicas agreed on another state";
+const BY_WRITER: &str = "the node that wrote it had another state";
+
+impl Way {
+    fn of(plan: &Plan, others: String) -> Self {
+        let mut all = BTreeMap::<u64, Vec<_>>::new();
+        let to = (plan.checks.last()).map_or(plan.end.index, |d| d.index.max(plan.end.index));
+        for d in &plan.checks {
+            all.entry(d.index).or_default().push((d.digest, None));
+        }
+        for step in &plan.steps {
+            let what = &step.what;
+            if what.last.index <= to {
+                let of = (what.end.digest, Some(step.pack.clone()));
+                all.entry(what.last.index).or_default().push(of);
+            }
+        }
+        // The replay stops at the end wanted, whether or not a digest is known there.
+        let said = plan.at_end.iter();
+        let said = said.map(|(pack, d)| (*d, Some(pack.clone())));
+        all.entry(plan.end.index).or_default().extend(said);
+        Self {
+            said: all,
+            wrong: BTreeMap::new(),
+            proven_at: plan.proven_at,
+            settled: None,
+            others,
+        }
+    }
+
+    /// The writer of `pack` had another state at `index`. The replay goes on, to find all such.
+    fn differs(&mut self, pack: &str, index: u64, what: &'static str) {
+        self.disagrees(
+            pack,
+            index,
+            format!("at entry {index}, {what}{}", self.others),
+        );
+    }
+
+    fn disagrees(&mut self, pack: &str, from: u64, why: String) {
+        let first = self.wrong.entry(pack.to_owned()).or_insert(Wrong {
+            why,
+            unreadable: false,
+            from,
+        });
+        first.from = first.from.min(from);
+    }
+
+    fn unreadable(&mut self, pack: &str, why: &eyre::Report) -> Stop {
+        let wrong = Wrong {
+            why: format!("{why:#}"),
+            unreadable: true,
+            from: 0,
+        };
+        let _differs = self.wrong.insert(pack.to_owned(), wrong);
+        Stop::Pack
+    }
+
+    fn next(&self) -> Option<u64> {
+        self.said.keys().next().copied()
+    }
+
+    fn is_done(&self) -> bool {
+        self.said.is_empty()
+    }
+
+    /// Leaves in `entries` those up to the next index to stop at, and answers the rest.
+    fn split(&self, entries: &mut Vec<Entry>) -> Vec<Entry> {
+        let next = self.next().unwrap_or(u64::MAX);
+        let up_to = entries.partition_point(|e| e.log_id.index <= next);
+        entries.split_off(up_to)
+    }
+
+    /// Compares the state `replay` stands at with all that was said of it there.
+    fn check(&mut self, replay: &Replay<AppMachine>) -> Result<(), BuildError> {
+        let (at, digest) = replay.stands_at()?;
+        let Some(index) = at.map(|at| at.index) else {
+            return Ok(());
+        };
+        while let Some(here) = self.said.first_entry().filter(|e| *e.key() <= index) {
+            let (said_at, said) = here.remove_entry();
+            if said_at < index {
+                return Err(not_the_state(said_at, "the replay did not stop there"));
+            }
+            for (_, by) in said.iter().filter(|(said, _)| *said != digest) {
+                match by {
+                    None => return Err(not_the_state(index, BY_REPLICAS)),
+                    Some(pack) => self.differs(pack, index, BY_WRITER),
+                }
+            }
+            self.settled = self.settled.or(self.proven_at.filter(|at| *at == index));
+        }
+        Ok(())
+    }
+}

@@ -22,6 +22,8 @@ use ring::hmac;
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
+pub mod build;
+pub mod chain;
 pub mod copy;
 pub mod pack;
 
@@ -666,6 +668,12 @@ impl Found {
         self.manifest.as_ref().map_or(0, |m| m.format)
     }
 
+    /// Whether it is a state built from backups that nothing proves.
+    #[must_use]
+    pub fn is_unproven(&self) -> bool {
+        self.snapshot_id.ends_with(UNPROVEN)
+    }
+
     /// Refuse a backup a newer `merod` than `own` wrote: its state may hold
     /// what this release does not know, and would drop.
     ///
@@ -1177,6 +1185,16 @@ pub fn stored_id(app: &str, id: &str) -> String {
     }
 }
 
+/// What the snapshot id of a state that nothing proves ends with, so that its name says it to
+/// whoever signs a restore of it.
+const UNPROVEN: &str = "-unproven";
+
+/// [`stored_id`] of a state that nothing proves.
+#[must_use]
+pub fn unproven_id(app: &str, id: &str) -> String {
+    format!("{}{UNPROVEN}", stored_id(app, id))
+}
+
 /// Copy the snapshot file `snapshot` of `manifest.app` into `dir` as a backup, with its manifest
 /// beside it.
 /// Answers whether it wrote one (`false`: that backup is there already).
@@ -1186,11 +1204,23 @@ pub fn write(
     snapshot: &Path,
     manifest: &Manifest,
 ) -> eyre::Result<bool> {
+    let id = stored_id(&manifest.app, &manifest.snapshot_id);
+    write_as(dir, cluster_key, snapshot, manifest, id)
+}
+
+/// [`write`], with `id` as the backup's snapshot id.
+fn write_as(
+    dir: &Path,
+    cluster_key: &[u8; 32],
+    snapshot: &Path,
+    manifest: &Manifest,
+    id: String,
+) -> eyre::Result<bool> {
     let path = dir.join(&manifest.app);
     std::fs::create_dir_all(&path)?;
     let live_id = manifest.snapshot_id.clone();
     let mut manifest = manifest.clone();
-    manifest.snapshot_id = stored_id(&manifest.app, &live_id);
+    manifest.snapshot_id = id;
     let name = file_name(manifest.index, manifest.group, &manifest.snapshot_id);
     let out = path.join(&name);
     if out.exists() {
@@ -1231,10 +1261,49 @@ pub fn write(
     Ok(true)
 }
 
+/// Moves the backup `name` and its manifest from the directory `from` into `to`, on the same disk.
+fn move_backup(from: &Path, to: &Path, name: &str) -> eyre::Result<()> {
+    std::fs::create_dir_all(to)?;
+    // The manifest first, as when one is written: a stop between the two leaves it alone, and no
+    // backup without one.
+    let manifest = manifest_path(to, name);
+    std::fs::rename(manifest_path(from, name), &manifest)?;
+    if let Err(e) = std::fs::rename(from.join(name), to.join(name)) {
+        let _gone = std::fs::remove_file(&manifest);
+        return Err(e.into());
+    }
+    sync_dir(to)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::log_safe::tests::logged;
+
+    #[test]
+    fn a_backup_moves_after_its_manifest() {
+        let [from, to] = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+        let name = "1.3.a.snap";
+        for path in [from.path().join(name), manifest_path(from.path(), name)] {
+            std::fs::write(path, b"x").unwrap();
+        }
+        std::fs::create_dir(manifest_path(to.path(), name)).unwrap();
+        let _e = move_backup(from.path(), to.path(), name).unwrap_err();
+        assert!(!to.path().join(name).exists());
+    }
+
+    #[test]
+    fn a_backup_that_does_not_move_whole_leaves_no_manifest() {
+        let [from, to] = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+        let name = "1.3.a.snap";
+        for path in [from.path().join(name), manifest_path(from.path(), name)] {
+            std::fs::write(path, b"x").unwrap();
+        }
+        let blocks = to.path().join(name);
+        std::fs::create_dir(&blocks).unwrap();
+        let _e = move_backup(from.path(), to.path(), name).unwrap_err();
+        assert!(!manifest_path(to.path(), name).exists());
+    }
 
     #[test]
     fn the_app_mac_key_is_fixed_and_differs_per_app_and_cluster() {
