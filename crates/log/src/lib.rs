@@ -35,6 +35,7 @@ mod leases;
 pub mod machine;
 pub mod network;
 pub mod quiet;
+pub mod sealed_file;
 mod sizes;
 pub mod store;
 #[cfg(feature = "testing")]
