@@ -322,6 +322,40 @@ async fn a_backup_of_a_damaged_snapshot_is_written_once() {
     assert_eq!(now, stored, "written again");
 }
 
+/// `plant`s files beside the system group's own newest backup: passes say `unreadable`, and store
+/// nothing more. Tried again when the group moved meanwhile, which is then stored.
+async fn is_not_written_again_for(
+    node: &calimero_node::Node,
+    ops: &Client,
+    plant: impl Fn(&Path) -> Vec<PathBuf>,
+) {
+    let system = node.config.backup_dir.clone().unwrap().join("system");
+    let files = || std::fs::read_dir(&system).unwrap().count();
+    loop {
+        back_up_until_idle(node).await;
+        let own = newest_file(&system);
+        let planted = plant(&own);
+        let before = files();
+        let mut told = Vec::new();
+        for _ in 0..3 {
+            let _report = node.backup_everything().await.unwrap();
+            told.push(system_backup(ops).await["reason"].clone());
+        }
+        let after = files();
+        for file in planted {
+            std::fs::remove_file(file).unwrap();
+        }
+        let index: u64 = own.file_name().unwrap().to_str().unwrap()[..20]
+            .parse()
+            .unwrap();
+        if node.system.applied() == index {
+            assert_eq!(told, ["unreadable"; 3]);
+            assert_eq!(after, before);
+            return;
+        }
+    }
+}
+
 /// A follower seals a new file for each backup, so an idle group is not stored once more for a
 /// file this node did not write: neither one at a higher index without a manifest, nor a damaged
 /// one whose manifest says it was written last.
@@ -335,33 +369,23 @@ async fn an_idle_group_is_not_written_again_for_another_s_file() {
     let dir = node.config.backup_dir.clone().unwrap();
     let ops = c.client(follower);
     ops.use_api_key("ops-secret").await;
-    back_up_until_idle(node).await;
-    let own = newest_file(&dir.join("system"));
-    let files = || std::fs::read_dir(dir.join("system")).unwrap().count();
-    let adds_nothing = async || {
-        let before = files();
-        for _ in 0..3 {
-            let _report = node.backup_everything().await.unwrap();
-            assert_eq!(system_backup(&ops).await["reason"], "unreadable");
-        }
-        assert_eq!(files(), before);
-    };
 
-    let above = without_manifest_above(&own);
-    adds_nothing().await;
-    std::fs::remove_file(&above).unwrap();
-
-    let own_name = own.file_name().unwrap().to_str().unwrap();
-    let written = backup::find(&dir, node.cluster_key(), "system", own_name).unwrap();
-    let mut manifest = written.manifest.unwrap();
-    manifest.written_at += 3_600;
-    manifest.snapshot_id = format!("{}-9-9", manifest.index);
-    let name = backup::file_name(manifest.index, manifest.group, &manifest.snapshot_id);
-    let sealed = backup::seal_manifest(node.cluster_key(), &name, &manifest).unwrap();
-    let later = own.with_file_name(name);
-    std::fs::write(&later, b"damaged").unwrap();
-    std::fs::write(later.with_extension("snap.manifest"), sealed).unwrap();
-    adds_nothing().await;
+    is_not_written_again_for(node, &ops, |own| vec![without_manifest_above(own)]).await;
+    is_not_written_again_for(node, &ops, |own| {
+        let own_name = own.file_name().unwrap().to_str().unwrap();
+        let written = backup::find(&dir, node.cluster_key(), "system", own_name).unwrap();
+        let mut manifest = written.manifest.unwrap();
+        manifest.written_at += 3_600;
+        manifest.snapshot_id = format!("{}-9-9", manifest.index);
+        let name = backup::file_name(manifest.index, manifest.group, &manifest.snapshot_id);
+        let sealed = backup::seal_manifest(node.cluster_key(), &name, &manifest).unwrap();
+        let later = own.with_file_name(name);
+        let of_later = later.with_extension("snap.manifest");
+        std::fs::write(&later, b"damaged").unwrap();
+        std::fs::write(&of_later, sealed).unwrap();
+        vec![later, of_later]
+    })
+    .await;
 }
 
 /// A group whose backup fails is not reported good on the strength of an earlier one.
