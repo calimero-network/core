@@ -308,6 +308,8 @@ impl Node {
         let backups = self.held_for_backups();
         let mut held = 0_u64;
         let present: HashSet<&String> = stored.iter().collect();
+        self.placed
+            .retain(|h| present.contains(&h.to_owned()) && !self.holds_segment(h));
         seen.unreferenced.retain(|h, _| present.contains(h));
         for hash in &stored {
             let pinned = (self.pinned_segments.lock())

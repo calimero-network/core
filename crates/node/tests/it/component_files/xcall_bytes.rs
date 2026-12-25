@@ -11,6 +11,8 @@ use crate::harness::poll::{eventually, found, until, EVENTUALLY};
 use calimero_node::component::xcall::{XcallFrom, UNRESOLVED_REF};
 use calimero_node::component::CallBody;
 
+use std::collections::BTreeSet;
+
 const PEER_PACKAGE: &str = "com.test.xb-peer";
 const THIRD_PACKAGE: &str = "com.test.xb-third";
 const SENDER_PACKAGE: &str = "com.test.xb-sender";
@@ -289,10 +291,11 @@ impl World {
         }
     }
 
-    /// Waits until every node holds `id` as `app`'s.
+    /// Waits until every replica of `app` holds `id` as its.
     async fn until_held(&self, app: &str, id: &str) {
+        let replicas = (self.node(0)).sys(|s| s.apps.records[app].replicas.clone());
         until(EVENTUALLY, "the receiver holds the ref", || {
-            (0..3).all(|i| self.holds(i, app, id))
+            (replicas.iter()).all(|r| self.holds(*r as usize - 1, app, id))
         })
         .await;
     }
@@ -650,6 +653,128 @@ async fn a_redelivered_send_is_counted_once_and_a_ref_the_receiver_holds_costs_n
     assert!(w.holds(0, &w.peer, &w.id));
 }
 
+/// The delivery of the sender's file to the peer, as message `seq`, its bytes said to be on
+/// `refs_on`.
+fn delivery_on(w: &World, seq: u64, refs_on: Option<Vec<BTreeSet<u64>>>) -> CallRequest {
+    let raw = <[u8; 32]>::try_from(hex::decode(&w.id).unwrap()).unwrap();
+    let sent = (0..3).find_map(|i| w.record(i, &w.sender, &w.id));
+    let mark = sent.unwrap().mark(&raw).unwrap();
+    CallRequest {
+        idempotency_key: Some(format!("node:xcall-{}-{seq}", w.sender)),
+        xcall: Some(XcallFrom {
+            source: w.sender.clone(),
+            seq,
+            budget: None,
+        }),
+        refs: vec![CallBody {
+            mark,
+            uploader: format!("app:{}", w.sender),
+            sources: vec![w.sender.clone()],
+            known: false,
+        }],
+        refs_on,
+        ..CallRequest::new(
+            w.peer.clone(),
+            "takeBytes".to_owned(),
+            json!({}),
+            Caller::App {
+                app: w.sender.clone(),
+            },
+        )
+    }
+}
+
+/// The receiver's leader sends a delivered file to its replicas again unless the sender says that
+/// the voters it has now took it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_delivered_file_needs_a_majority_of_the_receivers_voters() {
+    let w = world(false, false).await;
+    for i in 0..3 {
+        w.node(i).set_peer_blobs(PeerBlobs::Refuse);
+    }
+    let voters = |of: &[u64]| Some(vec![of.iter().copied().collect::<BTreeSet<u64>>()]);
+    for refs_on in [None, voters(&[1, 2]), voters(&[]), Some(Vec::new())] {
+        let sent = delivery_on(&w, 1, refs_on.clone());
+        let e = w.node(0).call_component(&sent).await.unwrap_err();
+        assert_eq!(e.code, "FILES_UNAVAILABLE", "{refs_on:?}: {e}");
+    }
+    let sent = delivery_on(&w, 1, voters(&[1, 2, 3]));
+    let taken = w.node(0).call_component(&sent).await.unwrap();
+    assert_eq!(taken.result, json!("1"));
+}
+
+/// The receiver's voters change while its leader stores a delivered file for those of then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_raise_while_a_delivered_file_is_stored_needs_a_majority_of_the_new_voters() {
+    let w = world_with(false, false, alone).await;
+    let at = found(EVENTUALLY, "the receiver has a leader", || {
+        w.c.app_leader(&w.peer)
+    })
+    .await;
+    let ops = w.c.client(at);
+    ops.use_api_key("ops-secret").await;
+    let peer = &w.peer;
+    let place = |nodes: Vec<u64>| {
+        let ops = ops.ops();
+        async move {
+            let _moved = ops
+                .set_replicas(peer, nodes, Some(&common::operator_sign))
+                .await
+                .unwrap();
+        }
+    };
+    let (reached, release) = w.node(at).hold_next_file_push();
+    let sent = delivery_on(&w, 1, None);
+    let runs = w.node(at).logged_runs();
+    let raised = async {
+        reached.notified().await;
+        place(vec![1, 2, 3]).await;
+        for i in (0..3).filter(|i| *i != at) {
+            w.node(i).set_peer_blobs(PeerBlobs::Refuse);
+        }
+        release.notify_one();
+    };
+    let (called, ()) = tokio::join!(w.node(at).call_component(&sent), raised);
+    assert_eq!(called.unwrap_err().code, "FILES_UNAVAILABLE");
+    assert!(w.record(at, &w.peer, &w.id).is_none(), "it was logged");
+    assert_eq!(w.node(at).logged_runs(), runs, "the app ran");
+}
+
+/// A delivery names the voters that took its files, so its receiver sends them to none again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_delivered_file_is_sent_to_each_replica_once() {
+    let w = world(false, false).await;
+    let raw = <[u8; 32]>::try_from(hex::decode(&w.id).unwrap()).unwrap();
+    let segments = (w.record(0, &w.sender, &w.id).unwrap().mark(&raw).unwrap()).segments;
+    let puts = || (0..3).map(|i| w.node(i).blob_puts_seen()).sum::<u64>();
+    let before = puts();
+    let _sent = w
+        .send(&w.peer, "takeBytes", std::slice::from_ref(&w.id))
+        .await
+        .unwrap();
+    w.until_held(&w.peer, &w.id).await;
+    assert_eq!(puts() - before, 2 * segments.len() as u64);
+}
+
+/// One push for all files of a delivery: a slow replica costs them one wait, not one each.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_files_of_a_delivery_are_sent_again_in_one_push() {
+    let w = world(false, false).await;
+    let put = (w.alice)
+        .call_with_body(&w.sender, "putBody", &json!({}), None, stream(LEN, 8))
+        .await
+        .unwrap();
+    let second = id_of(&put.result);
+    w.until_held(&w.sender, &second).await;
+    let mut sent = delivery_on(&w, 1, None);
+    sent.refs
+        .extend(w.delivery(&second, vec![w.sender.clone()], 1).refs);
+    let pushes = || (0..3).map(|i| w.node(i).file_pushes()).sum::<u64>();
+    let before = pushes();
+    let _taken = w.node(0).call_component(&sent).await.unwrap();
+    assert_eq!(pushes() - before, 1);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_organization_at_its_quota_refuses_the_delivery_and_the_receiver_holds_nothing() {
     let w = world(false, false).await;
@@ -740,11 +865,7 @@ async fn a_delivery_commits_only_where_its_bytes_are() {
     let mark = w.record(0, &w.sender, &w.id).unwrap().mark(&raw).unwrap();
     let hash = &mark.segments[0];
     let bytes = w.node(0).engine.get_segment(hash).unwrap().unwrap();
-    let drop_everywhere = || {
-        for i in 0..3 {
-            w.node(i).engine.delete_segment(hash).unwrap();
-        }
-    };
+    let drop_everywhere = || w.c.forget_segments(std::slice::from_ref(hash));
     let deliver = || w.try_deliver(&w.id, vec![w.sender.clone()], 1);
     drop_everywhere();
     let e = deliver().await.unwrap_err();
