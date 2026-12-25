@@ -944,6 +944,30 @@ pub async fn peer_answers(node: &crate::Node, addr: &str) -> eyre::Result<(u16, 
     Ok((answer.status().as_u16(), answer.text().await?))
 }
 
+/// Nodes that answer no other node, by public URL.
+static FROZEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Make the node at `public_url` take every request of another node and answer none, as a
+/// suspended process, until `on` is `false`. What it sends itself still goes out.
+pub fn freeze(public_url: &str, on: bool) {
+    if let Ok(mut f) = FROZEN.lock() {
+        f.retain(|u| u != public_url);
+        if on {
+            f.push(public_url.to_owned());
+        }
+    }
+}
+
+/// Waits while [`freeze`] holds the node at `public_url`.
+pub(crate) async fn frozen(public_url: &str) {
+    while FROZEN
+        .lock()
+        .is_ok_and(|f| f.iter().any(|u| u == public_url))
+    {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 /// Nodes that take each Raft request late, by public URL.
 static SLOW_RAFT: Mutex<Vec<(String, Duration)>> = Mutex::new(Vec::new());
 

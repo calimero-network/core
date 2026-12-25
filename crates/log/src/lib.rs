@@ -1646,6 +1646,18 @@ impl<M: Machine> Group<M> {
         Ok(self.read_local(f))
     }
 
+    /// Wait until this node's Raft state names another leader than `old`, in a term after `term`.
+    pub async fn led_anew(&self, old: NodeId, term: u64) {
+        let anew = move |m: &types::Metrics| {
+            m.current_term > term && m.current_leader.is_some_and(|leader| leader != old)
+        };
+        let raft = self.raft();
+        // A core that stops names none.
+        if (raft.wait(None).metrics(anew, "a new leader").await).is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+
     /// Whether this node is a voter and knows no voter that leads.
     fn electing(&self) -> bool {
         electing(self.node, &self.raft().metrics().borrow_watched())

@@ -7,11 +7,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use calimero_client::Client;
-use calimero_node::Node;
+use calimero_node::{testing, Node};
+use serde_json::json;
 
 use crate::harness;
 
-use harness::{signed_up, Cluster};
+use crate::org_standing::call_once;
+use harness::poll::{self, EVENTUALLY};
+use harness::{signed_up, typed, Cluster};
 
 /// Sessions a test signs in, all on one node that does not lead root.
 const SESSIONS: usize = 24;
@@ -158,4 +161,60 @@ async fn a_peer_without_the_route_is_asked_group_by_group() {
         requests > groups,
         "{groups} groups took {requests} requests: no grouped request was refused"
     );
+}
+
+/// A call sent through a follower as the leader of the app, its organization and root stops
+/// answering is served by the leaders that follow, without a refusal: a question to the old
+/// leader ends once this node's Raft state names a new one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_call_sent_as_its_groups_leader_freezes_is_served_by_the_next() {
+    let c = Cluster::start(3).await;
+    let frozen = root_leader(&c);
+    let node = |i: usize| Arc::clone(&c.nodes[i].as_ref().unwrap().node);
+    let old = node(frozen);
+    let id = old.config.node_id;
+    let follower = (frozen + 1) % 3;
+    let (alice, _pk) = signed_up(&c, follower, "alice").await;
+    let bundle = alice.packages().bundle_put(harness::kv_wasm()).await;
+    let body = json!({ "name": "kv", "bundle": bundle.unwrap().hash });
+    let app = alice.apps().create(typed(body)).await.unwrap().app_id;
+    let org = old.sys(|s| s.apps.records[&app].org.clone());
+    let leads = |i: usize| {
+        let tenant = node(i).tenant_replica(&org);
+        tenant.is_some_and(|g| g.status().is_leader)
+    };
+    for i in 0..3 {
+        if i != frozen && leads(i) {
+            let group = node(i).tenant_replica(&org).unwrap();
+            group.hand_lead_to(id).await.unwrap();
+        }
+        if i != frozen && c.app_leader(&app) == Some(i) {
+            node(i)
+                .hosted(&app)
+                .unwrap()
+                .hand_lead_to(id)
+                .await
+                .unwrap();
+        }
+    }
+    poll::until(EVENTUALLY, "one node leads them all", || {
+        leads(frozen) && c.app_leader(&app) == Some(frozen) && old.system.status().is_leader
+    })
+    .await;
+    let set = |value| call_once(&alice, &app, "set", json!({ "key": "k", "value": value }));
+    let _ok = set("before").await.unwrap();
+
+    let url = old.config.public_url.clone();
+    for i in (0..3).filter(|i| *i != frozen) {
+        testing::hold_raft_from(&node(i).config.public_url, id, true);
+    }
+    testing::freeze(&url, true);
+    let sent = std::time::Instant::now();
+    let served = set("after").await;
+    let took = sent.elapsed();
+    testing::freeze(&url, false);
+    for i in (0..3).filter(|i| *i != frozen) {
+        testing::hold_raft_from(&node(i).config.public_url, id, false);
+    }
+    assert!(served.is_ok(), "{served:?} after {took:?}");
 }
