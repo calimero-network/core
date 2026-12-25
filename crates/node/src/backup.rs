@@ -94,6 +94,9 @@ pub struct BackupReport {
     /// The groups whose backup may be behind their leader: no leader confirmed what this node
     /// had applied. A group whose snapshot does not come is an error.
     pub behind: Vec<BehindGroup>,
+    /// The subjects in `backed_up` whose backup does not open: an operator's backup then fails.
+    #[serde(skip)]
+    pub unreadable: Vec<String>,
 }
 
 /// A group [`BackupReport::behind`] names.
@@ -158,7 +161,7 @@ pub struct Checked {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct CheckedGroup {
     group: u64,
-    found: GroupBackup,
+    pub(crate) found: GroupBackup,
     /// The newest file and its manifest as they last opened: unchanged, they are not read again.
     opened: Option<[Option<FileStamp>; 2]>,
     /// The newest backup's file, when it does not open.
@@ -957,7 +960,10 @@ pub(crate) fn check_newest(
         listed,
         seen,
     };
-    checked.judge(covered.fault.or(wrong))
+    // A file that does not open says more than that this pass could not replace it.
+    let unreadable = checked.damaged.is_some() && covered.fault == Some(reason::FAILED);
+    let fault = covered.fault.filter(|_| !unreadable);
+    checked.judge(fault.or(wrong))
 }
 
 /// A directory as it last changed: a file that comes, goes or is renamed changes its `ctime`,
@@ -1146,8 +1152,8 @@ pub fn stored_id(app: &str, id: &str) -> String {
 
 /// Copy the snapshot file `snapshot` of `manifest.app` into `dir` as a backup, with its manifest
 /// beside it.
-/// Answers whether it wrote one (`false`: that backup is there already, and good or as good as
-/// `snapshot`).
+/// Answers whether it wrote one (`false`: that backup is there already, and good). One that does
+/// not open is replaced only from a `snapshot` that opens; else that is an error.
 pub fn write(
     dir: &Path,
     cluster_key: &[u8; 32],
@@ -1162,20 +1168,17 @@ pub fn write(
     let name = file_name(manifest.index, manifest.group, &manifest.snapshot_id);
     let out = path.join(&name);
     if out.exists() {
-        let good = opens_whole(&path, cluster_key, &manifest.app, &name).unwrap_or(false);
-        let source = || {
-            calimero_log::read_snapshot_file(
-                cluster_key,
-                manifest.group,
-                &live_id,
-                snapshot,
-                |_, _| Ok(()),
-            )
-        };
-        // Another copy of a snapshot that does not open is no better.
-        if good || source().is_err() {
+        if opens_whole(&path, cluster_key, &manifest.app, &name).unwrap_or(false) {
             return Ok(false);
         }
+        // Another copy of a snapshot that does not open is no better.
+        calimero_log::read_snapshot_file(
+            cluster_key,
+            manifest.group,
+            &live_id,
+            snapshot,
+            |_, _| Ok(()),
+        )?;
     }
     // The manifest first, the file it names last: a backup is listed only
     // once both are there.
@@ -1279,7 +1282,8 @@ mod tests {
 
         std::fs::write(&copy, &damaged).unwrap();
         std::fs::write(&snap, &damaged).unwrap();
-        assert!(!write(dir.path(), &key, &snap, &m).unwrap());
+        assert!(write(dir.path(), &key, &snap, &m).is_err());
+        assert_eq!(std::fs::read(&copy).unwrap(), damaged);
         std::fs::write(&snap, &good).unwrap();
         assert!(write(dir.path(), &key, &snap, &m).unwrap());
         assert_eq!(std::fs::read(&copy).unwrap(), good);

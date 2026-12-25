@@ -304,11 +304,16 @@ async fn a_backup_of_a_damaged_snapshot_is_written_once() {
     }
     let file = newest_file(&subject);
     std::fs::remove_file(&file).unwrap();
-    for written in [1, 0, 0, 0] {
-        let report = node.backup_everything().await.unwrap();
-        assert_eq!(report.written, written, "{report:?}");
+    let failed = ops.ops().backup(Some(true)).await.unwrap_err();
+    assert!(failed.to_string().contains("system"), "{failed}");
+    let stored = std::fs::metadata(&file).unwrap().modified().unwrap();
+    for _ in 0..3 {
+        let failed = node.backup_everything().await.unwrap_err().to_string();
+        assert!(failed.contains("system"), "{failed}");
         assert_eq!(system_backup(&ops).await["reason"], "unreadable");
     }
+    let now = std::fs::metadata(&file).unwrap().modified().unwrap();
+    assert_eq!(now, stored, "written again");
 }
 
 /// A follower seals a new file for each backup, so an idle group is not stored once more for a

@@ -7928,6 +7928,9 @@ impl Node {
                 let damaged = newest.damaged.as_deref();
                 off_workers(|| self.backups_written.recheck(&at, damaged, opens));
             }
+            if newest.damaged.is_some() && newest.found.index == c.index {
+                report.unreadable.push(c.subject.clone());
+            }
             let _none = checked.groups.insert(c.subject, newest);
         }
         checked.at = crate::types::now_secs();
