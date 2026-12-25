@@ -1569,12 +1569,14 @@ pub struct JobCancelled {
     pub extra: Map<String, Value>,
 }
 
-/// An app's group and replica nodes.
+/// An app's group and replica nodes; `moving` says a move of it began and has not ended, so `replicas` names the old nodes and the new ones.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PlacedApp {
     pub app: String,
     pub group: u64,
     pub replicas: Vec<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moving: Option<bool>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -6294,6 +6296,8 @@ pub struct App {
     pub egress_off: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lineage: Option<AppLineage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moving: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,

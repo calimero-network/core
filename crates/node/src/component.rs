@@ -2873,6 +2873,7 @@ mod tests {
     mod job_receipts;
     mod job_ticks;
     mod jobs;
+    mod replays;
     mod runs;
     mod xcall_refs;
     use crate::component::blobs::BLOB_IDLE_MS;
@@ -3458,6 +3459,8 @@ mod tests {
         _dir: tempfile::TempDir,
         engine: Arc<calimero_log::Engine>,
         machine: AppMachine,
+        /// Its entries, replayed once the test is done with it.
+        log: replays::Log,
     }
 
     struct NoTransport;
@@ -3490,6 +3493,7 @@ mod tests {
                 _dir: dir,
                 engine,
                 machine,
+                log: replays::Log::default(),
             }
         }
 
@@ -3497,10 +3501,13 @@ mod tests {
         /// the test): a test of a thousand entries waited on the disk once per entry.
         fn apply(&mut self, index: u64, cmd: &[u8]) -> Applied {
             let state = self.engine.group_state(5);
+            self.log.before(&self.machine, &state);
             let mut tx = StateTx::new(&state);
             let out = calimero_log::Machine::apply(&mut self.machine, index, cmd, &mut tx);
+            self.log.push(index, cmd, tx.digest());
             tx.commit_unsynced().unwrap();
             calimero_log::Machine::committed(&mut self.machine);
+            self.log.after(&self.machine);
             serde_json::from_slice(&out).unwrap()
         }
 
@@ -3508,11 +3515,15 @@ mod tests {
         /// a running group's Raft core on that entry.
         fn apply_stops(&mut self, index: u64, cmd: &[u8]) -> bool {
             let state = self.engine.group_state(5);
+            self.log.before(&self.machine, &state);
             let mut tx = StateTx::new(&state);
             let _out = calimero_log::Machine::apply(&mut self.machine, index, cmd, &mut tx);
+            let moved = tx.digest();
             let stops = tx.commit_unsynced().is_err();
             if !stops {
+                self.log.push(index, cmd, moved);
                 calimero_log::Machine::committed(&mut self.machine);
+                self.log.after(&self.machine);
             }
             stops
         }
@@ -3521,17 +3532,22 @@ mod tests {
         /// catching up from the log does: one `StateTx`, committed after the last entry.
         fn apply_batch(&mut self, first: u64, cmds: &[Vec<u8>]) -> Vec<Applied> {
             let state = self.engine.group_state(5);
+            self.log.before(&self.machine, &state);
             let mut tx = StateTx::new(&state);
+            let mut before = tx.digest();
             let out = cmds
                 .iter()
                 .zip(first..)
                 .map(|(cmd, index)| {
                     let out = calimero_log::Machine::apply(&mut self.machine, index, cmd, &mut tx);
+                    self.log.push_after(index, cmd, before, tx.digest());
+                    before = tx.digest();
                     serde_json::from_slice(&out).unwrap()
                 })
                 .collect();
             tx.commit_unsynced().unwrap();
             calimero_log::Machine::committed(&mut self.machine);
+            self.log.after(&self.machine);
             out
         }
     }

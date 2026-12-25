@@ -141,7 +141,7 @@ fn a_delivery_runs_no_other_method() {
 }
 
 /// Job `j1`, on a release marking [`METHOD`], whose first tick delivered file 4 as `report.csv`.
-fn queued() -> (World, FileMark) {
+pub(super) fn queued() -> (World, FileMark) {
     let mut w = submitted(None);
     let a = w.push(&ComponentCmd::Upgrade {
         bundle: "b2".into(),
