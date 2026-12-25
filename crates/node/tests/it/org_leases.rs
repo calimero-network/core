@@ -334,8 +334,9 @@ async fn a_member_removed_through_the_next_leader_is_refused_at_the_last_one() {
     owner.use_session(alice.session().await.unwrap()).await;
     let removed = owner.orgs().remove_member(&org, bob_id, Some(&mut a));
     let _removed = removed.await.unwrap();
-    let answer = bob.orgs().get(&org, None, None).await;
+    // Not once it is answered: a node that knows no leader waits for one before it refuses.
     let asked = from.elapsed();
+    let answer = bob.orgs().get(&org, None, None).await;
     assert!(answer.is_err(), "a removed member is served: {answer:?}");
     assert!(asked < WITHIN, "the lease would have ended: {asked:?}");
 }
@@ -350,9 +351,10 @@ async fn the_last_leader_of_a_group_answers_no_strong_read() {
     for i in [0, 1] {
         let of = |n: &Node| families(n, &org)[i].clone();
         let (old, _new, from) = handed_on(&c, of).await;
+        let asked = from.elapsed();
         let read = of(&old).read_strong(|_, applied| applied).await;
         assert!(read.is_err(), "group {i}: {read:?}");
-        assert!(from.elapsed() < WITHIN, "the lease would have ended");
+        assert!(asked < WITHIN, "the lease would have ended: {asked:?}");
     }
 }
 
@@ -381,9 +383,10 @@ async fn a_leader_voted_out_of_its_group_takes_no_lease() {
         assert!(read.is_ok(), "group {i}: it leads still: {read:?}");
         testing::silence_raft(&old.config.public_url, group.id(), true);
         let _new = led_by_another(&c, &old, of).await;
+        let asked = from.elapsed();
         let read = group.read_strong(|_, applied| applied).await;
         assert!(read.is_err(), "group {i}: {read:?}");
-        assert!(from.elapsed() < WITHIN, "the lease would have ended");
+        assert!(asked < WITHIN, "the lease would have ended: {asked:?}");
     }
     testing::hold_placed_voters(&c.name, false);
 }
