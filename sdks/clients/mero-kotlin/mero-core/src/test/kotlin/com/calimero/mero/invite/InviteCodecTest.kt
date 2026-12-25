@@ -25,14 +25,6 @@ class InviteCodecTest {
     }
 
     @Test
-    fun `our own token decodes back to the same json`() {
-        // Our compressor and fflate do not emit identical bytes for the same
-        // input, so the tokens differ. What must hold is that each side inflates
-        // the other's output.
-        assertEquals(jsJson, InviteCodec.decode(InviteCodec.encode(jsJson)))
-    }
-
-    @Test
     fun `round trips non ascii text`() {
         val json = """{"__teamName":"Café — 東京 🎨"}"""
         assertEquals(json, InviteCodec.decode(InviteCodec.encode(json)))

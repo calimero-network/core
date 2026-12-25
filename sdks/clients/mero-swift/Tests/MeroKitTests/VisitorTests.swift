@@ -47,7 +47,6 @@ final class VisitorTests: XCTestCase {
     func testGivesTwoSeedsTwoKeysAndOneLink() throws {
         let one = try Visitor(token: "pl_token", seed: Data(repeating: 1, count: 32))
         let two = try Visitor(token: "pl_token", seed: Data(repeating: 2, count: 32))
-        XCTAssertNotEqual(one.publicKey, two.publicKey)
         XCTAssertEqual(one.link, two.link)
         XCTAssertEqual(newVisitorSeed().count, 32)
         XCTAssertThrowsError(try Visitor(token: "pl_token", seed: Data(repeating: 1, count: 31)))

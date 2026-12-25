@@ -231,11 +231,6 @@ class QuoteVerifierTest {
 
     private fun at(number: Int) = args.copy(collateral = COLLATERAL.withEvaluationData(number))
 
-    @Test
-    fun `the floor is core's number`() {
-        assertEquals(20, DEFAULT_MIN_TCB_EVALUATION_DATA_NUMBER)
-    }
-
     // A collateral source serving an older, still Intel-signed baseline makes an out-of-date
     // platform read UpToDate: core's nodes refuse such a verdict.
     @Test

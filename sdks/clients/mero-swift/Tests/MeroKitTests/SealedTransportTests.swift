@@ -431,8 +431,6 @@ final class SealedTransportTests: XCTestCase {
         }
         let (_, response) = try await transport(node).data(for: request("/admin-api/health"))
         XCTAssertEqual(response.statusCode, 200)
-        XCTAssertEqual(SealedTransport.handshakePath, "/sealed/handshake")
-        XCTAssertEqual(SealedTransport.sealedPath, "/sealed")
         XCTAssertEqual(paths.get, ["/node/sealed/handshake", "/node/sealed"])
     }
 

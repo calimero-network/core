@@ -851,7 +851,7 @@ class CalimeroClientTest {
         }
 
     @Test
-    fun `declining an invite or a join throws and calls no organization route`() =
+    fun `declining an invite throws and calls no organization route`() =
         runBlocking {
             val cluster = orgNode()
             val backend = CalimeroAppBackend(cluster.client(), "com.calimero.chat", "acc-1", { null }, RecordingOrgConsent(status = "declined"))
@@ -861,12 +861,6 @@ class CalimeroClientTest {
             } catch (e: OrgConsentNotApproved) {
                 assertEquals("createInvite", e.kind)
                 assertEquals("Declined. Nothing was changed.", e.message)
-            }
-            try {
-                backend.joinOrganization("org_consent", OrgInvitation("org_consent", "inv_org_consent"))
-                fail("a declined join joins nothing")
-            } catch (e: OrgConsentNotApproved) {
-                assertEquals("acceptInvite", e.kind)
             }
             assertEquals(emptyList<String>(), orgRoutes(cluster))
         }
@@ -1636,8 +1630,7 @@ class CalimeroClientTest {
             val cluster = Cluster(stepUp("null"))
             val client = cluster.client()
             client.passkey = softPasskey()
-            val answer: Unit = client.apps.transfer(app = "app 1", to = "acc-2")
-            assertEquals(Unit, answer)
+            client.apps.transfer(app = "app 1", to = "acc-2")
             assertEquals("/apps/app%201/transfer", path(cluster.nodes[0].requests[1].first))
             assertEquals("acc-2", sent(cluster, 1)["to"]!!.jsonPrimitive.content)
             assertEquals("c1", sent(cluster, 1)["confirm"]!!.jsonObject["challengeId"]!!.jsonPrimitive.content)

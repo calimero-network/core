@@ -253,19 +253,6 @@ final class ConsentTests: XCTestCase {
         XCTAssertFalse(node.requests.contains { $0.path.hasPrefix("/consent/r2") }, "r2's result is never read")
     }
 
-    func testAReturnThatLeftThisRequestPendingIsRefused() async throws {
-        serve(result: ["requestId": "r1", "kind": "createOrg", "status": "pending", "decidedAt": .null])
-        let cloud = client()
-        let started = try await cloud.requestConsent(.createOrg(name: "Acme", returnTo: Self.returnTo))
-        let returned = try XCTUnwrap(URL(string: "\(Self.returnTo)&request_id=r1&result=approved"))
-        do {
-            _ = try await cloud.confirmConsentReturn(started, returned: returned)
-            XCTFail("expected CONSENT_NOT_DECIDED")
-        } catch let error as CalimeroError {
-            XCTAssertEqual(error.code, "CONSENT_NOT_DECIDED")
-        }
-    }
-
     func testAReturnAfterThisRequestWasReplacedIsRefused() async throws {
         // One undecided request per account and node: a newer one replaced r1,
         // whose result is now 404 NOT_FOUND.

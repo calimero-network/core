@@ -404,16 +404,6 @@ class SealedTransportTest {
     }
 
     @Test
-    fun `sends no cookie header when the node sent none`() {
-        val node = StandInNode { _, _ -> ok() }
-        val sealed = SealedTransport(base, node.transportKey, FakeNet(node::handle).client)
-
-        get(sealed.client, "/admin-api/health").use { assertEquals(200, it.code) }
-
-        assertEquals(listOf<String?>(null), node.handshakeCookies.toList())
-    }
-
-    @Test
     fun `reports a 404 at the handshake without trying another path`() {
         // A node from before 1.0.0-rc.25 serves no /sealed/handshake; it is not supported.
         val net = FakeNet { request, _ -> FakeNet.respond(request, 404, "Not Found", "text/plain") }

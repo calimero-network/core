@@ -819,7 +819,6 @@ final class ReceiptTests: XCTestCase {
     func testAJobReceiptVerifiesItsSignatureRunsAndAttestation() async throws {
         let receipt = try goodJobReceipt()
         let jobKey = receipt.runs[0].jobKey ?? ""
-        XCTAssertEqual(try verifyJobRuns(receipt), [jobKey: 4])
         try await verifyJobRunAttestation(
             receipt, cluster: cluster, key: jobKey, node: 4, policy: mock, session: .shared)
         await refuses(

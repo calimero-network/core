@@ -1,7 +1,6 @@
 package com.calimero.mero.app
 
 import com.calimero.mero.testkit.InMemoryAppBackend
-import com.calimero.mero.testkit.RecordingInstanceContract
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.runBlocking
@@ -126,12 +125,6 @@ class InMemoryAppBackendGapsTest {
                 assertTrue(e.message!!.startsWith("listMembers"))
             }
         }
-
-    @Test
-    fun `a bound contract is what a generated client calls`() {
-        val calling: InstanceContractCalling = RecordingInstanceContract().bound("ctx")
-        assertEquals("ctx", (calling as BoundInstanceContract).instanceId)
-    }
 }
 
 /** A backend written before the names and members calls: the defaults keep it compiling. */

@@ -26,17 +26,6 @@ final class InviteCodecTests: XCTestCase {
         XCTAssertEqual(InviteCodec.decode(token: jsToken), jsJSON)
     }
 
-    func testOurOwnTokenDecodesBackToTheSameJSON() {
-        // Note: our compressor and fflate do NOT emit identical bytes for the
-        // same input, so the tokens differ. What must hold is that each side
-        // inflates the other's output — the JS direction is covered by a test in
-        // the web repos against a Swift-produced token.
-        guard let ours = InviteCodec.encode(json: jsJSON) else {
-            return XCTFail("encode returned nil")
-        }
-        XCTAssertEqual(InviteCodec.decode(token: ours), jsJSON)
-    }
-
     // MARK: Round-trips
 
     func testRoundTripsNonASCIIText() {

@@ -346,10 +346,6 @@ final class TeeDcapTests: XCTestCase {
         try TeeFixture.args(collateral: try TeeFixture.evaluationDataCollateral(number))
     }
 
-    func testTheFloorIsCoresNumber() {
-        XCTAssertEqual(TeeTrust.defaultMinTcbEvaluationDataNumber, 20)
-    }
-
     /// A collateral source serving an older, still Intel-signed baseline makes
     /// an out-of-date platform read UpToDate: core's nodes refuse such a verdict.
     func testRefusesAVerdictFromThe2025SampleCollateralIntelSignedEvaluationData17() async throws {

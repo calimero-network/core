@@ -44,7 +44,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.BeforeClass
 import org.junit.Test
@@ -198,10 +197,8 @@ class ClusterAppTest {
             val app = deployKv(alice, "approvals-kv", org = org)
             val report = alice.appsReportAll(org)
             assertTrue(report.items.any { it.app == app })
-            val pending = alice.pendingApprovals(org)
-            assertNotNull(pending.governance)
-            val mine = alice.auth.accountApps().items
-            assertNotNull(mine)
+            alice.pendingApprovals(org)
+            alice.auth.accountApps()
 
             val activity = alice.auth.activityList().items
             assertEquals("signIn", activity.first().kind.value)

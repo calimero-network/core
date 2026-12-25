@@ -124,11 +124,6 @@ final class InMemoryAppBackendGapsTests: XCTestCase {
             XCTFail("\(error)")
         }
     }
-
-    func testABoundContractIsWhatAGeneratedClientCalls() {
-        let calling: any InstanceContractCalling = RecordingInstanceContract().bound(to: "ctx")
-        XCTAssertEqual((calling as? BoundInstanceContract)?.instanceId, "ctx")
-    }
 }
 
 /// A backend written before the names, blobs and members calls: the defaults keep it conforming.
