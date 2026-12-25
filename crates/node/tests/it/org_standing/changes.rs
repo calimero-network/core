@@ -387,12 +387,13 @@ async fn a_node_behind_root_says_so_of_any_name() {
     };
     let (let_in, answers, uninstalls) = tokio::join!(
         async { tokio::join!(bobs.me(), carols.me()) },
+        // Boxed: a test's future lies on its thread's stack.
         async {
             tokio::join!(
-                naming(&bob, known),
-                naming(&bob, missing),
-                naming(&carol, known),
-                naming(&carol, missing),
+                Box::pin(naming(&bob, known)),
+                Box::pin(naming(&bob, missing)),
+                Box::pin(naming(&carol, known)),
+                Box::pin(naming(&carol, missing)),
             )
         },
         async { tokio::join!(uninstall(known.1), uninstall(missing.1)) },
