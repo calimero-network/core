@@ -294,6 +294,36 @@ class BackupStatus(DeepCase):
 
 
 @case
+class BackupFiles(BackupStatus):
+    name = "ops-backup-files"
+    seeds = "an app that keeps a file, then a backup of every group on each node"
+    verifies = ("the backup directory holds the bytes of each file the app keeps, beside its backups, every newest "
+                "backup of the app is good, and the app still answers the file's bytes")
+
+    def _keep(self, w, s, data):
+        s["files"][person(w, "berta").a.put_file(s["app"], data)["id"]] = hashlib.sha256(data).hexdigest()
+
+    def populate(self, w):
+        s = {"app": person(w, "berta").deploy(kv_wasm(w, self.since), "backup-files"), "files": {}}
+        self._keep(w, s, b"kept before the backup")
+        self.check(w, s)
+        return s
+
+    def check(self, w, s):
+        super().check(w, s)
+        for file_id, sha256 in s["files"].items():
+            eq(person(w, "berta").a.file_info(s["app"], file_id)["sha256"], sha256, f"file {file_id}")
+        # One sealed file per segment, and each of these files is one segment.
+        kept = (Path(w.fleet.workdir) / "backups" / s["app"] / "segments").iterdir()
+        names = [f.name for f in kept if not f.name.startswith(".")]
+        eq(len(names), len(s["files"]), "the segments beside the app's backups")
+
+    def exercise(self, w, s):
+        self._keep(w, s, b"kept after the roll")
+        self.check(w, s)
+
+
+@case
 class ControlGroups(DeepCase):
     name = "ops-control-groups"
     area = "Ops"
@@ -763,8 +793,7 @@ class RestoreBackup(DeepCase):
 
     def _newest_backup(self, w, app):
         """The newest backup file of `app` in the harness's backup directory (`<dir>/<app>/<name>`)."""
-        files = [f.name for f in (Path(w.fleet.workdir) / "backups" / app).iterdir()
-                 if not f.name.startswith(".") and not f.name.endswith(".manifest")]
+        files = [f.name for f in (Path(w.fleet.workdir) / "backups" / app).glob("[!.]*.snap")]
         check(files, f"no backup of {app} was written")
         return max(files)
 
