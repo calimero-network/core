@@ -450,7 +450,7 @@ fn read_frames(
     frames: &crate::store::Sealer,
     group: GroupId,
     id: &str,
-    file: std::fs::File,
+    file: impl Read,
     mut f: impl FnMut(&[u8], &[u8]) -> eyre::Result<()>,
 ) -> eyre::Result<()> {
     let mut r = BufReader::new(file);
@@ -1585,19 +1585,25 @@ pub fn read_snapshot_file(
     group: GroupId,
     snapshot_id: &str,
     path: &std::path::Path,
+    f: impl FnMut(&[u8], &[u8]) -> eyre::Result<()>,
+) -> eyre::Result<()> {
+    let file = std::fs::File::open(path)?;
+    read_snapshot(storage_key, group, snapshot_id, file, f)
+}
+
+/// [`read_snapshot_file`] of an open `file`, read in order to its end.
+pub fn read_snapshot(
+    storage_key: &[u8; 32],
+    group: GroupId,
+    snapshot_id: &str,
+    file: impl Read,
     mut f: impl FnMut(&[u8], &[u8]) -> eyre::Result<()>,
 ) -> eyre::Result<()> {
     let keys = crate::store::SnapshotKeys::new(storage_key);
-    read_frames(
-        &keys.frames,
-        group,
-        snapshot_id,
-        std::fs::File::open(path)?,
-        |k, sealed| {
-            let plain = keys.open_row(group, k, sealed)?;
-            f(k, &plain)
-        },
-    )
+    read_frames(&keys.frames, group, snapshot_id, file, |k, sealed| {
+        let plain = keys.open_row(group, k, sealed)?;
+        f(k, &plain)
+    })
 }
 
 /// Copy the snapshot file `src` (snapshot `src_id`) to `dst` as snapshot `dst_id`, without the rows

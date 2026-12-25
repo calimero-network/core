@@ -158,10 +158,12 @@ set the app already has answers `unchanged: true`.
 
 ## Back up app state
 
-With `--backup-dir` set, every node writes, every 60 seconds, a snapshot of
+Set `--backup-dir` on every node: a group is backed up by the node that leads it, so one led by
+a node without it is not backed up. Each node then writes, every 60 seconds, a snapshot of
 each app group it leads that has moved since its last one:
 `{backup-dir}/{app-id}/{index:020}.{group}.{snapshot-id}.snap`, with its
-manifest beside it (`….snap.manifest`). The system group's leader writes the
+manifest beside it (`….snap.manifest`). Each organization's group is written the same
+way by the node that leads it, under `tenant-{org}/`. The system group's leader writes the
 system group's the same way, under `{backup-dir}/system/` (accounts and
 passkeys, organizations and teams, packages, the app directory, governance,
 the operator key), with the code the directory names (`code/{hash}`, sealed).
@@ -176,11 +178,30 @@ backup --all` backs up every group the node holds, leader or not.
   release that wrote it, sealed under a key derived from K_c and bound to the
   app and the file name. Only a node holding this cluster's K_c, on any
   release, opens either.
-- Only the leader of an app's group backs that app up on the schedule, and the system group's leader the control-plane groups it holds, so collect `--backup-dir` from every node into one
-  place; the newest file per app (and under `system/`) is the newest backup.
+- Only leaders write, so collect `--backup-dir` from every node into one
+  place. While a cluster is being upgraded to the first release whose organizations are backed
+  up by their own leaders, the system group's leader still backs up those it holds. Never mix in backups from before the cluster was last founded again:
+  its log indexes start over, and which file is the newest is then not clear
+  ([Found a cluster again](#found-a-cluster-again-from-its-backups)).
   Copy the manifest with its file: a backup without one is taken only as a
   pre-manifest backup (below). Keep `cluster-key/` and `code/` with them:
   without a kept cluster key no new node can open any of it.
+- Check them with `meroctl ops status` on every node: `backups.keyCopy.good`
+  says the cluster key's copy for that node's release opens, and
+  `backups.good` equals `backups.groups` when the last pass backed up every group
+  it covered and those backups open ([what it checks](/protocol/operator/#backups)).
+  `groups: 0` means nothing was checked: the node leads no group. A group that is
+  not good says why in its `backup.reason`, in `ops status` for an app and in `ops
+  groups` for the rest: `failed` (the disk is full, say), `stopped` or `behind` ask
+  for a look at the node's log (`behind` is also a group whose leader did not answer,
+  as on the survivors of a lost majority), `unreadable` for moving the damaged file away, and
+  `unclear` for moving older backups away. It reads the node's own directory, not
+  where you copied it, and does not cover the contents of apps' files (no backup
+  holds them) or code damaged in `code/`. It tells of the last pass only: after `ops backup
+  --all` on a survivor, read that command's answer, or the status within a minute, before the
+  next pass, which covers only the groups the node leads, replaces it. A key copy that
+  is not good is never overwritten: move `cluster-key/{release}` away and the
+  next backup writes a new one.
 - Copy them off the machine; the directory stands in for object storage.
 
 ### Schedule, RPO and RTO
@@ -200,8 +221,9 @@ backup --all` backs up every group the node holds, leader or not.
   downgraded, and a bad release is otherwise only fixed forward), take a
   backup by hand: `meroctl ops backup` on the app's leader.
 - Test a restore regularly, on a development cluster or on a scratch app.
-- Before a release upgrade, check that `cluster-key/` holds a copy for the new
-  release (a node of it writes one once it joined): a cluster can be founded
+- During a release upgrade, before the last node of the old release goes, check
+  that `cluster-key/` holds a copy for the new release that opens (a node of it
+  writes one once it joined, and reports it as `backups.keyCopy`): a cluster can be founded
   again only on a release that kept one and whose mero-kms still serves.
 
 ## Restore an app
@@ -225,7 +247,9 @@ state a bad release or a bad write corrupted, or one whose replicas were lost.
    meroctl --operator-key-file operator.key ops restore <app> [--backup <name>]
    ```
 
-   Without `--backup` the node takes its newest backup of the app. A restore
+   Without `--backup` the node takes its newest backup of the app's current group,
+   and refuses (`400 BAD_BACKUP`) where the backup written last is not the one at
+   the highest log index: name one then. A restore
    is an operator decision: the node answers `428 OPERATOR_SIGNATURE_REQUIRED`
    over `<app> / __restore_app / { backup, sha256 }` and meroctl signs it.
 
@@ -255,8 +279,9 @@ If the restore stops half way (the seed restarts, a replica never catches
 up: `503`), the app stays in `APP_RESTORING` until the seed takes it up again,
 30 seconds after it stopped and every 30 seconds after that, while it leads
 the new group, from the backup the restore logged (its log warns `a restore
-that had stopped did not end`). Sending the same restore again also starts it
-over, in a newer group. One move or restore of an app runs at a
+that had stopped did not end`). Sending the restore again also starts it
+over, in a newer group: name the backup (`--backup <name>`), since the app is in a
+new group by then, and without a name the node looks for a backup of that one. One move or restore of an app runs at a
 time (`409 MOVE_IN_PROGRESS`).
 
 **Versions.** A backup restores on the release that wrote it or any later
@@ -264,8 +289,9 @@ one: a later release reads every earlier backup format and state, and
 refuses, by name, a format it has no reader for. A backup is never restored
 on an older release than the one that wrote it. A backup from before
 manifests (format 0, a lone `.snap` file) restores only into the group it
-was taken from, since nothing seals its file name: take a new backup once
-the cluster runs a release that writes manifests.
+was taken from, and only when you name it, since nothing seals its file name:
+take a new backup once the cluster runs a release that writes manifests. A
+cluster is never founded again from a backup without one.
 
 So a cluster that went back to an older release refuses the backups the newer one
 wrote (`409 BACKUP_FROM_NEWER_RELEASE`, which names that release). Either run
@@ -288,7 +314,15 @@ cluster (the cluster identity and every app's keys derive from K_c).
 <Steps>
 
 1. Collect the backups (every node's `--backup-dir`) into one directory:
-   `system/`, `cluster-key/`, `code/` and one directory per app.
+   `system/`, `session-*/`, `tenant-*/`, `cluster-key/`, `code/` and one directory
+   per app. Where nodes were lost, add what `ops backup --all` writes on the survivors.
+   Then copy what you want to found from into a fresh directory, `/backups` below: all of
+   `cluster-key/` and `code/`, and for each group one `.snap` file, the newest you want,
+   with its `.snap.manifest`. One file per group leaves no doubt about which is taken, and
+   leaves out backups from before the cluster was last founded again. Do not found from one
+   node's directory: it holds only the groups that node backed up, and an organization's file
+   there may be old or missing, which nothing refuses. That organization's pending invites and
+   used proofs are then as of that file; its members, teams and roles are in the system backup.
 
 2. Stop every node of the cluster backed up. A founder refuses to start while
    one still answers, as a node of this cluster, at an address the new
@@ -299,27 +333,56 @@ cluster (the cluster identity and every app's keys derive from K_c).
    cluster key and whose mero-kms still serves:
 
    ```bash
-   merod run --bootstrap --restore-from /backups --backup-dir /backups --peers 1=...,2=...,3=... ...
+   merod run --bootstrap --restore-from /backups --backup-dir /backups-new --peers 1=...,2=...,3=... ...
    ```
+
+   Give it an empty `--backup-dir`. The new cluster's log indexes start again at
+   1, so beside the old files its own backups are not clearly the newest: until the
+   old ones are moved away, `ops status` answers `unclear` for them, and another
+   founding from that directory stops.
 
    It opens `cluster-key/{release}` with its storage key (`no cluster key in
    ... opens with this node's storage key` names the releases that kept one),
-   forms the system group alone, seeds it with the newest system backup and
-   loads the code. The fleet becomes `--peers`; replica nodes of the old fleet
+   forms the system group alone, seeds it with the newest backups of the system,
+   session and tenant groups and loads the code. While one of those is not good the
+   founder seeds nothing, logs `the cluster was not founded again from its backups`
+   with a code (`BAD_BACKUP` where none is named here) and the file, and tries again:
+
+   - the backup at the highest index has no manifest, or does not open: copy it, or
+     its manifest, again, or move it away to accept the one before it;
+   - the backup written last is not the one at the highest log index (the log names
+     both, with their index and time): one is from before an earlier founding, or
+     from a node that was behind. After an earlier founding keep the one written
+     last; with a survivor's `ops backup --all`, or when the group's leadership moved between
+     nodes whose clocks differ, keep the one at the highest index. Move the other away.
+   - the newest backup was written by a newer release than the founder runs
+     (`BACKUP_FROM_NEWER_RELEASE`, which names that release): found on that release or a
+     newer one, or move the backup and its manifest away to accept the one before it. What
+     was written after that one is lost.
+
+   A group with no backup at all is only warned about: its sessions, or its pending
+   invites, do not come back, and a session ended since may be valid again. One line
+   sums up the organizations: how many there are, how many have no backup
+   (`without_backup`) and the age of the oldest one's (`oldest_backup_secs`). The
+   founder logs the `index` and `written_at` of every backup it used: check them.
+   The fleet becomes `--peers`; replica nodes of the old fleet
    that are not in it are removed, job nodes stay. Start the other `--peers`
    as in [Add a node](#add-a-node), without `--bootstrap`: they get K_c from
    the founder and join as learners, and the first two become voters.
 
 4. People sign in again with their passkeys, or refresh their sessions:
    refresh tokens come back with the system state; sessions the old nodes
-   signed answer `401` once.
+   signed answer `401` once. A sign-out made after the session backup used was
+   written (its `written_at` in the founder's log) is undone: ask the people it
+   concerns to sign in and sign out everywhere.
 
 5. Every app waits for its own backup (`409 APP_RESTORING`, hosted nowhere).
    Restore each one as in [Restore an app](#restore-an-app), on the founder or
-   any node holding its backup:
+   any node holding its backup in its `--backup-dir`:
 
    ```bash
-   for app in $(ls /backups | grep -v -e system -e cluster-key -e code); do
+   for app in $(ls /backups | grep -vE '^(system|session-.*|tenant-.*|cluster-key|code)$'); do
+     cp -R "/backups/$app" /backups-new/
      meroctl --operator-key-file operator.key ops restore "$app"
    done
    ```
@@ -333,6 +396,12 @@ same bar a node's own disk sets. A backup copied anywhere else opens nowhere.
 Once a release's mero-kms is retired, its copy is dead: carry the key forward
 by letting a node of each new release join before the old one is retired
 (it writes its own copy).
+
+A backup proves what it holds, not that no later one exists. Whoever keeps the
+files can hold the latest back, and the cluster is then founded, or the app
+restored, from the one before, access removed since included. Nothing detects
+that: compare the `written_at` the founder logs with when the last backup was
+due.
 
 ## Recover after every key service is gone
 
@@ -490,12 +559,15 @@ without a majority: the surviving nodes found the cluster again.
    meroctl --api https://n1.eu1.example.com/ ops backup --all
    ```
 
-   Each survivor writes its system group and every app group it hosts, as
-   far as it applied them, and its copy of the cluster key.
+   Each survivor writes the system group, the session groups, and every
+   organization's and app's group it holds, as far as it applied them, and its
+   copy of the cluster key.
 
-3. Collect the survivors' backups with the regular ones. Per app and for
-   `system/`, the restore takes the newest file by index (the file names
-   sort by it); a survivor that lagged wrote an older one.
+3. Collect the survivors' backups with the regular ones, then keep one file per
+   group (`system/`, each `session-*/`, `tenant-*/` and app): the one at the highest
+   index, which the file names sort by. A survivor that lagged wrote an older state
+   later, and where the file written last is not the one at the highest index nothing is
+   chosen: the founding stops, and a restore asks for a name.
 
 4. Stop the survivors, then [found the cluster again](#found-a-cluster-again-from-its-backups)
    from that directory and restore every app.

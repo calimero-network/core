@@ -189,8 +189,12 @@ async fn a_cluster_comes_back_from_its_recovery_disk_after_every_kms_is_gone() {
     };
     let mut founder_config = config(1);
     founder_config.recover_from = Some(disk_copy.path().to_owned());
+    let backups = tempfile::tempdir().unwrap();
+    founder_config.backup_dir = Some(backups.path().to_owned());
     let founder = calimero_node::run(founder_config).await.unwrap();
     let op = ops(&peers[&1]).await;
+    let e = founder.node.backup().await.unwrap_err();
+    assert!(e.to_string().contains("waits to found"), "{e:#}");
 
     let disk_at = disk::holder_dir(disk_copy.path(), &BackupHolder::Operator);
     let system = newest(&disk_at, "system.");
@@ -208,13 +212,6 @@ async fn a_cluster_comes_back_from_its_recovery_disk_after_every_kms_is_gone() {
         .await
         .unwrap_err();
     assert_eq!(e.code(), Some("BAD_RECOVERY_FILE"), "{e}");
-    let backups = founder.node.config.backup_dir.clone().unwrap();
-    let system_files = || {
-        let at = std::fs::read_dir(backups.join("system"));
-        at.map(Iterator::count).unwrap_or_default()
-    };
-    let _empty = founder.node.backup_everything().await.unwrap();
-    let before = system_files();
     let out = op
         .ops()
         .recover(
@@ -225,9 +222,8 @@ async fn a_cluster_comes_back_from_its_recovery_disk_after_every_kms_is_gone() {
         .map(wire)
         .unwrap();
     assert_eq!(out["apps"], 1, "{out}");
-    // The recovered state is backed up, though the log may stand where it stood.
-    let _full = founder.node.backup_everything().await.unwrap();
-    assert!(system_files() > before);
+    let full = founder.node.backup_everything().await.unwrap();
+    assert!(full.backed_up.contains(&"system".to_owned()), "{full:?}");
     // Once is all: the state is no longer empty.
     let e = op
         .ops()

@@ -57,6 +57,11 @@ def _parse_response(
 
         return response_403
 
+    if response.status_code == 409:
+        response_409 = Error.from_dict(response.json())
+
+        return response_409
+
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
     else:
@@ -84,9 +89,10 @@ def sync_detailed(
      Into `--backup-dir`. With `all=true`, every group this node holds, leader or not: what a node of a
     cluster that lost a majority still has, to found the cluster again from (`merod --bootstrap
     --restore-from`). `written`: how many snapshots it wrote; `backedUp`, `skipped` and `behind` name
-    the groups it backed up, the ones the node stopped holding while it ran (skipped, not an error) and
-    the ones backed up from a snapshot behind what the node applied. Any other group's failure fails the
-    backup.
+    the groups it backed up, the ones the node stopped holding or leading while it ran or holds nothing
+    of yet (skipped, not an error) and the ones backed up from a snapshot behind what the node applied.
+    Any other group's failure fails the backup. One asked for while an earlier one asked for still runs
+    is refused.
 
     **Who:** the ops token.
 
@@ -122,9 +128,10 @@ def sync(
      Into `--backup-dir`. With `all=true`, every group this node holds, leader or not: what a node of a
     cluster that lost a majority still has, to found the cluster again from (`merod --bootstrap
     --restore-from`). `written`: how many snapshots it wrote; `backedUp`, `skipped` and `behind` name
-    the groups it backed up, the ones the node stopped holding while it ran (skipped, not an error) and
-    the ones backed up from a snapshot behind what the node applied. Any other group's failure fails the
-    backup.
+    the groups it backed up, the ones the node stopped holding or leading while it ran or holds nothing
+    of yet (skipped, not an error) and the ones backed up from a snapshot behind what the node applied.
+    Any other group's failure fails the backup. One asked for while an earlier one asked for still runs
+    is refused.
 
     **Who:** the ops token.
 
@@ -155,9 +162,10 @@ async def asyncio_detailed(
      Into `--backup-dir`. With `all=true`, every group this node holds, leader or not: what a node of a
     cluster that lost a majority still has, to found the cluster again from (`merod --bootstrap
     --restore-from`). `written`: how many snapshots it wrote; `backedUp`, `skipped` and `behind` name
-    the groups it backed up, the ones the node stopped holding while it ran (skipped, not an error) and
-    the ones backed up from a snapshot behind what the node applied. Any other group's failure fails the
-    backup.
+    the groups it backed up, the ones the node stopped holding or leading while it ran or holds nothing
+    of yet (skipped, not an error) and the ones backed up from a snapshot behind what the node applied.
+    Any other group's failure fails the backup. One asked for while an earlier one asked for still runs
+    is refused.
 
     **Who:** the ops token.
 
@@ -191,9 +199,10 @@ async def asyncio(
      Into `--backup-dir`. With `all=true`, every group this node holds, leader or not: what a node of a
     cluster that lost a majority still has, to found the cluster again from (`merod --bootstrap
     --restore-from`). `written`: how many snapshots it wrote; `backedUp`, `skipped` and `behind` name
-    the groups it backed up, the ones the node stopped holding while it ran (skipped, not an error) and
-    the ones backed up from a snapshot behind what the node applied. Any other group's failure fails the
-    backup.
+    the groups it backed up, the ones the node stopped holding or leading while it ran or holds nothing
+    of yet (skipped, not an error) and the ones backed up from a snapshot behind what the node applied.
+    Any other group's failure fails the backup. One asked for while an earlier one asked for still runs
+    is refused.
 
     **Who:** the ops token.
 
