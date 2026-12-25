@@ -742,6 +742,28 @@ pub fn hold_raft(public_url: &str, group: u64, hold: bool) {
     }
 }
 
+/// Raft groups a node takes nothing for, by its public URL.
+static CUT_OFF: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::new());
+
+/// [`hold_raft`], and the heartbeats that travel in a batch too: the node at `public_url` takes
+/// nothing for `group`.
+pub fn cut_off(public_url: &str, group: u64, on: bool) {
+    hold_raft(public_url, group, on);
+    if let Ok(mut c) = CUT_OFF.lock() {
+        c.retain(|(u, g)| !(u == public_url && *g == group));
+        if on {
+            c.push((public_url.to_owned(), group));
+        }
+    }
+}
+
+/// Whether [`cut_off`] cuts `group` off on the node at `public_url`.
+pub(crate) fn is_cut_off(public_url: &str, group: u64) -> bool {
+    CUT_OFF
+        .lock()
+        .is_ok_and(|c| c.iter().any(|(u, g)| u == public_url && *g == group))
+}
+
 /// Whether [`hold_raft`] holds `group` on the node at `public_url`.
 pub(crate) fn raft_held(public_url: &str, group: u64) -> bool {
     HELD_RAFT

@@ -16,6 +16,7 @@ use calimero_client::{Client, Error, Request};
 use calimero_identity::testing::SoftAuthenticator;
 use calimero_node::node::{CallRequest, OrgIndex, SYSTEM_GROUP};
 use calimero_node::system::cluster_version::Feature;
+use calimero_node::system::shard::{refresh_shard, session_group};
 use calimero_node::types::{Caller, Org, OrgRole};
 use calimero_node::Node;
 use reqwest::Method;
@@ -1198,6 +1199,37 @@ async fn a_gate_answers_within_one_wait() {
     let e = e.expect("answered").unwrap_err();
     assert_eq!(e.code(), Some("UNAVAILABLE"), "{e}");
     assert!(took < limit, "took {took:?}");
+}
+
+/// A request is served only once its caller's session is confirmed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_request_needs_its_callers_session_confirmed() {
+    let brief = |cfg: &mut calimero_node::Config| cfg.read_wait = BRIEF_WAIT;
+    let p = Placed::start_with(brief, 0, "fixture-kv", Reach::Org, "member").await;
+    let session = p.bob.session().await.unwrap();
+    let group = session_group(refresh_shard(&session.refresh_token).unwrap());
+    let set = || call_once(&p.bob, &p.app, "set", json!({ "key": "k", "value": "v" }));
+    let me = || async {
+        let me = Request::new(Method::GET, "auth/me".to_owned());
+        p.bob.transport().json(me).await
+    };
+    let cut_off = |on: bool| {
+        for n in &p.c.nodes {
+            calimero_node::testing::cut_off(&n.node.config.public_url, group, on);
+        }
+    };
+    cut_off(true);
+    // The app's gate has a wait of its own, which `auth/me` has not.
+    let refused = tokio::join!(set(), me());
+    cut_off(false);
+    for refused in [refused.0, refused.1] {
+        assert!(
+            refused.as_ref().is_err_and(Error::is_unavailable),
+            "{refused:?}"
+        );
+    }
+    let served = eventually(EVENTUALLY, "the call is served", || async { set().await });
+    let _served = served.await;
 }
 
 /// An organization's group whose leader names no index holds up neither root's rounds nor
