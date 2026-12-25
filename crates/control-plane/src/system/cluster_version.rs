@@ -99,12 +99,16 @@ pub enum Feature {
     /// to the app's usage book: an older node would keep a book without them
     /// ([The usage book](https://calimero-network.github.io/core/protocol/execution/#the-usage-book)).
     CallUnits,
+    /// Removing a node the fleet already removed succeeds and changes nothing.
+    RepeatedRemovals,
+    /// An organization's tenant group is backed up by the node that leads it; below it the system
+    /// group's leader backs up every one it holds. Nothing is refused for it: it keeps an old and
+    /// a new node from both backing a group up, or neither.
+    TenantLeaderBackups,
     /// The actor's standing carried by `SetBackupKey`, `BindPublisher`, `HandOverPackage` and the
     /// commands that add and remove an origin, and every node applies them by it.
     /// With it, a failure noted for an app its run moved already changes nothing.
     CarriedStandings,
-    /// Removing a node the fleet already removed succeeds and changes nothing.
-    RepeatedRemovals,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -131,8 +135,9 @@ pub const FEATURES: &[Feature] = &[
     Feature::RingReplayEvents,
     Feature::EventByteBudget,
     Feature::CallUnits,
-    Feature::CarriedStandings,
     Feature::RepeatedRemovals,
+    Feature::TenantLeaderBackups,
+    Feature::CarriedStandings,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -165,8 +170,9 @@ impl Feature {
             Self::RingReplayEvents => "ringReplayEvents",
             Self::EventByteBudget => "eventByteBudget",
             Self::CallUnits => "callUnits",
-            Self::CarriedStandings => "carriedStandings",
             Self::RepeatedRemovals => "repeatedRemovals",
+            Self::TenantLeaderBackups => "tenantLeaderBackups",
+            Self::CarriedStandings => "carriedStandings",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -198,8 +204,12 @@ impl Feature {
             Self::RingReplayEvents => "1.0.3",
             // Above 1.0.3, which builds with `RingReplayEvents` alone advertise.
             Self::EventByteBudget | Self::CallUnits => "1.0.4",
-            // Above 1.0.4, which builds without these two advertise.
-            Self::CarriedStandings | Self::RepeatedRemovals => "1.0.5",
+            // Above 1.0.4, which builds without `RepeatedRemovals` advertise.
+            Self::RepeatedRemovals => "1.0.5",
+            // Above 1.0.5, which builds without `TenantLeaderBackups` advertise.
+            Self::TenantLeaderBackups => "1.0.6",
+            // Above 1.0.7, which builds without `CarriedStandings` advertise.
+            Self::CarriedStandings => "1.0.8",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }

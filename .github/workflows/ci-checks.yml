@@ -436,14 +436,14 @@ jobs:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --workspace --no-deps
 
-  # The workspace tests in four shards. Each compiles the tests itself: rust-cache
+  # The workspace tests in eight shards. Each compiles the tests itself: rust-cache
   # restores the dependencies and the workspace's own crates as master last built
   # them, so a shard rebuilds only what the change reaches (setup-rust-ci's
   # `workspace-crates`). A nextest archive built once was 8 GB, slower to download
   # than to build. Shard 1 saves `ci-checks` on master, the only job that does; it
   # also runs the doctests, and shard 2 the previous release's app.
   rust-test:
-    name: Rust tests (${{ matrix.shard }}/4)
+    name: Rust tests (${{ matrix.shard }}/8)
     needs: [scope, rust-quick]
     if: needs.scope.outputs.rust != 'false'
     runs-on: ubuntu-24.04
@@ -452,11 +452,11 @@ jobs:
       fail-fast: false
       matrix:
         # A push to master runs every shard, on the tests the queue left out (none
-        # left: shards 2-4 stop after the restore). Shard 1 alone saves; the build it saves is the
-        # whole workspace's whatever the quarter, and the test apps it saves are those
-        # its tests build (the shared fixtures; a guest only another quarter uses is
+        # left: shards 2-8 stop after the restore). Shard 1 alone saves; the build it saves is the
+        # whole workspace's whatever the shard, and the test apps it saves are those
+        # its tests build (the shared fixtures; a guest only another shard uses is
         # built on a miss).
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -509,7 +509,9 @@ jobs:
       # builds but keeps their dependencies' (a cold build of those is over
       # refused_declarations' time limit), and target/tmp starts fresh: its guests are
       # crates of their own, outside the workspace's names. app-components keys its built
-      # apps by source hash, but its cargo target dir is judged by mtime like trybuild's.
+      # apps by source hash, but its cargo target dir is judged by mtime like trybuild's,
+      # and a guest there need not depend on any workspace crate. So every crate outside
+      # the workspace is touched: cargo builds it from this checkout.
       - name: Mark what changed since the cached test apps
         shell: bash
         env:
@@ -526,16 +528,22 @@ jobs:
             printf '%s\n' "$changed" | grep -v '^$' | while IFS= read -r f; do touch -c -h -- "$f"; done
             echo "test apps built from $base; $(printf '%s\n' "$changed" | grep -c . || true) files changed since"
           else
-            names=$(cargo metadata --no-deps --format-version 1 \
-              | python3 -c 'import json, sys; print("\n".join(p["name"] for p in json.load(sys.stdin)["packages"]))')
+            members=$(cargo metadata --no-deps --format-version 1 \
+              | python3 -c 'import json, sys; print("\n".join(p["name"] + " " + p["manifest_path"] for p in json.load(sys.stdin)["packages"]))')
+            names=$(cut -d' ' -f1 <<< "$members")
+            manifests=$(cut -d' ' -f2- <<< "$members")
             find target/tests/trybuild target/app-components -type d -name .fingerprint -prune 2>/dev/null \
               | while IFS= read -r fp; do
                   for name in $names; do rm -rf -- "${fp:?}/${name:?}"-????????????????; done
                 done
+            git ls-files '*/Cargo.toml' | while IFS= read -r manifest; do
+              grep -qxF -- "$PWD/$manifest" <<< "$manifests" \
+                || git ls-files -z -- "${manifest%Cargo.toml}" | xargs -0 touch -c -h --
+            done
             rm -rf target/tmp
             # The entry's marker no longer describes these dirs; the save step writes one.
             rm -f -- "$marker"
-            echo "test apps not from this exact key (exact: ${EXACT:-false}, commit: ${base:-none}): the workspace crates and target/tmp rebuild"
+            echo "test apps not from this exact key (exact: ${EXACT:-false}, commit: ${base:-none}): the workspace crates, the crates outside it and target/tmp rebuild"
           fi
 
       # Every test app the tests build, compiled before them into the component cache, so a
@@ -558,7 +566,7 @@ jobs:
       # issue when one fails (`scope`'s `tests`).
       - name: Cargo test
         env:
-          PARTITION: ${{ format('count:{0}/4', matrix.shard) }}
+          PARTITION: ${{ format('count:{0}/8', matrix.shard) }}
           FILTER: ${{ needs.scope.outputs.tests }}
           SHARD: ${{ matrix.shard }}
           NEXTEST_TEST_THREADS: "8"
@@ -585,12 +593,12 @@ jobs:
       # above; here it fails, and every cluster asserts as it drops that no node counted such
       # a read (calimero_org_fresh_reads_without_copy_total). The `cluster::` module is the one
       # that drives every API area through the client; a test about which nodes hold what
-      # starts its cluster with `Cluster::start_dense*`, saying why. Split over the four shards
+      # starts its cluster with `Cluster::start_dense*`, saying why. Split over the eight shards
       # (the build is already there), and only when the change reaches the node's tests.
       - name: Cluster tests on nodes without a copy
         if: ${{ !cancelled() }}
         env:
-          PARTITION: ${{ format('count:{0}/4', matrix.shard) }}
+          PARTITION: ${{ format('count:{0}/8', matrix.shard) }}
           FILTER: ${{ needs.scope.outputs.tests }}
           NEXTEST_TEST_THREADS: "8"
           NEXTEST_PROFILE: ci

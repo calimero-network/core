@@ -179,11 +179,11 @@ fn an_upgrade_run_covers_what_its_consent_covers_and_moves_each_app_once() {
     );
 }
 
-/// From cluster version 1.0.5 a failure of a run noted for an app that run moved already changes
+/// From cluster version 1.0.8 a failure of a run noted for an app that run moved already changes
 /// neither the run nor the app's last upgrade; one of an app it did not move is noted.
 #[test]
 fn a_run_that_moved_an_app_notes_no_later_failure_of_it() {
-    for (version, keeps) in [("1.0.4", false), ("1.0.5", true)] {
+    for (version, keeps) in [("1.0.7", false), ("1.0.8", true)] {
         let (mut m, _alice) = org_with_package_apps();
         *m.state.cluster_version = Some(version.into());
         let run: crate::types::UpgradeRun = serde_json::from_value(json!({

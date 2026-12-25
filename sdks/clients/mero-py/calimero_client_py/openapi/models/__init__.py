@@ -129,6 +129,8 @@ from .backup_key_answer_holder_type_2_kind import BackupKeyAnswerHolderType2Kind
 from .backup_key_answer_key_type_0 import BackupKeyAnswerKeyType0
 from .backup_key_body import BackupKeyBody
 from .backup_written import BackupWritten
+from .backups_status import BackupsStatus
+from .backups_status_key_copy_type_0 import BackupsStatusKeyCopyType0
 from .bundle_release import BundleRelease
 from .bundle_stored import BundleStored
 from .bytes_egress import BytesEgress
@@ -361,6 +363,7 @@ from .grant_type_4 import GrantType4
 from .grant_type_4_kind import GrantType4Kind
 from .grant_type_5 import GrantType5
 from .grant_type_5_kind import GrantType5Kind
+from .group_backup import GroupBackup
 from .group_status import GroupStatus
 from .handover_body import HandoverBody
 from .health import Health
@@ -924,6 +927,8 @@ __all__ = (
     "BackupKeyAnswerHolderType2Kind",
     "BackupKeyAnswerKeyType0",
     "BackupKeyBody",
+    "BackupsStatus",
+    "BackupsStatusKeyCopyType0",
     "BackupWritten",
     "BundleRelease",
     "BundleStored",
@@ -1133,6 +1138,7 @@ __all__ = (
     "GrantType4Kind",
     "GrantType5",
     "GrantType5Kind",
+    "GroupBackup",
     "GroupStatus",
     "HandoverBody",
     "Health",

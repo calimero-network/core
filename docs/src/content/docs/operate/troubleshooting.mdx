@@ -99,6 +99,9 @@ See the [node API reference](/operate/admin-api/#errors) for the full list.
 | `409 APP_RESTORING` | The app waits for its restore, or one is under way | Restore it (`ops restore`), or wait; its seed takes up one that stopped half way after 30 seconds, or send the same restore again. |
 | `400 BAD_BACKUP`, `409 BACKUP_FROM_NEWER_RELEASE`, `409 BUNDLE_GONE` | A `--backup-dir` restore's checks ([Restore an app](/operate/runbooks/#restore-an-app)) | See the runbook. |
 | `no cluster key in ... opens with this node's storage key` | `--restore-from` on a release that kept no copy of the cluster key, or whose mero-kms is gone | Found it on a release the message names; if none is left, use the recovery disk. |
+| `BAD_BACKUP` in the founder's log, `... the backup at the highest log index is not good`, or `... the directory does not list` | `--restore-from` on a directory where a group's last backup is damaged or lacks its `.manifest` or `.snap` file, or that cannot be read | Copy the file and its manifest again, or move it away to accept the one before it; the founder tries again by itself. |
+| `... does not say which backup is the newest` (a founding, or `400 BAD_BACKUP` on `ops restore`), or `backup.reason: "unclear"` | The backup written last is not the one at the highest log index: files from before a founding, or from a node that was behind, are in the directory | Move the one not wanted away ([which one](/operate/runbooks/#found-a-cluster-again-from-its-backups)), or name the backup of an app: `ops restore <app> --backup NAME`. |
+| `500` on `ops backup` naming `cluster-key`, or `backups.keyCopy.good: false` in `ops status` | The cluster key's copy for this node's release is damaged, or another cluster wrote it into this directory | Move `cluster-key/{release}` away; the next backup writes a new copy. |
 
 ## Installs, apps and upgrades
 

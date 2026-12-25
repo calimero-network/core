@@ -238,15 +238,24 @@ fn ops_answers_answer_as_before() {
         "node": 1,
         "system": status(),
         "governance": { "releases": "owner", "appUpgrades": "owner", "outbound": "owner" },
-        "items": [{ "app": "a1", "status": status() }],
+        "items": [
+            { "app": "a1", "status": status() },
+            { "app": "a2", "status": status(), "backup": { "index": 4, "writtenAt": 5, "good": true, "reason": null } },
+        ],
         "next": null,
         "nodes": [{ "id": 1, "addr": "http://n1", "zone": "", "role": "replica" }],
         "apps": 1,
         "accounts": 2,
         "rollback": null,
         "outbound": { "enabled": false, "anyHost": false, "hosts": 0 },
+        "backups": {
+            "checkedAt": 6,
+            "keyCopy": { "release": "1.0.0", "writtenAt": 3, "good": true },
+            "groups": 1,
+            "good": 1,
+        },
     }));
-    // A node of an earlier release sends no `outbound`.
+    // A node of an earlier release sends no `outbound` and no `backups`.
     writes_as_before::<super::ops::OpsStatus>(&json!({
         "node": 1,
         "system": status(),

@@ -10,7 +10,7 @@ use super::*;
 
 /// The cluster version before [`Feature::CarriedStandings`].
 const NO_STANDINGS: Option<&str> = Some("1.0.3");
-const BEFORE_STANDINGS: &str = "1.0.4"; // the last one before it
+const BEFORE_STANDINGS: &str = "1.0.7"; // the last one before it
 
 /// The three releases: 0.3.0 runs the code of 0.2.0, as a release that changes only its
 /// frontend or its declarations does.
@@ -978,12 +978,12 @@ async fn a_publishers_upgrade_sent_again_is_done_before_carried_standings() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_runs_upgrade_sent_again_is_done_with_carried_standings() {
-    a_runs_upgrade_sent_again_is_done("1.0.5", false).await;
+    a_runs_upgrade_sent_again_is_done("1.0.8", false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_publishers_upgrade_sent_again_is_done_with_carried_standings() {
-    a_runs_upgrade_sent_again_is_done("1.0.5", true).await;
+    a_runs_upgrade_sent_again_is_done("1.0.8", true).await;
 }
 
 /// Root's record of `publisher` as `before`, written to organization `org`'s group by its `leader`

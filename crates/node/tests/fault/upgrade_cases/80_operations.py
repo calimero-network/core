@@ -255,6 +255,46 @@ class BackupReport(DeepCase):
 
 
 @case
+class BackupStatus(DeepCase):
+    name = "ops-backup-status"
+    area = "Ops"
+    since = "1.0.0-rc.48"
+    seeds = "an app, then a backup of every group on each node (`POST /ops/backup?all=true`)"
+    verifies = ("`GET /ops/status` on each node after such a backup says the cluster key's copy for its release opens, "
+                "and so does the newest backup of every group it covered, and some node reports the app's")
+
+    def populate(self, w):
+        s = {"app": person(w, "bodil").deploy(kv_wasm(w, self.since), "backup-status")}
+        self.check(w, s)
+        return s
+
+    def check(self, w, s):
+        until("every node's newest backups open", lambda: self._all_good(w, s))
+
+    def _all_good(self, w, s):
+        reported = []
+        for node in w.members():
+            _backup_answer(w, node, every=True)
+            backup, more = None, None
+            while True:
+                page = ops(w, "GET", "ops/status" + (f"?{more}" if more else ""), node=node)
+                backup = next((g.get("backup") for g in page["items"] if g["app"] == s["app"]), backup)
+                more = next_page(page, "cursor")
+                if more is None:
+                    break
+            found = page["backups"]
+            check(found["keyCopy"] and found["keyCopy"]["good"], f"node {node}'s key copy: {found}")
+            # The node's own pass (the groups it leads) may have ended since the one asked for.
+            check(found["good"] == found["groups"], f"node {node}'s newest backups: {found}")
+            check(backup is None or backup["good"], f"node {node}'s backup of the app: {backup}")
+            reported += [node] if backup else []
+        check(reported, "no node reports the app's backup")
+
+    def exercise(self, w, s):
+        self.check(w, s)
+
+
+@case
 class ControlGroups(DeepCase):
     name = "ops-control-groups"
     area = "Ops"
@@ -451,7 +491,7 @@ class BackupKeys(DeepCase):
         subset(scrub(rae.get(f"orgs/{s['org']}/backup-key")), s["org_key"], "the organization's backup key")
 
 
-CARRIED_STANDINGS = "1.0.5"  # the cluster version that brings `Feature::CarriedStandings`
+CARRIED_STANDINGS = "1.0.8"  # the cluster version that brings `Feature::CarriedStandings`
 
 
 def _standings_carried(w):
