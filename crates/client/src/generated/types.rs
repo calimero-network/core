@@ -1196,6 +1196,8 @@ pub struct LinkView {
     pub expired: bool,
     #[serde(rename = "ratePerMinute")]
     pub rate_per_minute: u64,
+    #[serde(rename = "maxBodyBytes")]
+    pub max_body_bytes: u64,
     #[serde(rename = "createdBy")]
     pub created_by: String,
     #[serde(rename = "createdAt")]

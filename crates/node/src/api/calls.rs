@@ -13,6 +13,7 @@ use crate::event_streams::Full;
 use crate::event_streams::StreamSlot;
 use crate::idempotency::{FOLLOW_UP_KEY_PREFIX, PAGE_KEY_PREFIX};
 use crate::system::cluster_version::Feature;
+use crate::system::SystemState;
 use axum::extract::FromRequest;
 
 /// A page session's key as the leader keeps it: with the page prefix once the cluster version
@@ -138,10 +139,25 @@ pub(super) fn component_answer(
         return e.into_response();
     }
     let account = p.caller.account();
+    let visitor = match &p.caller {
+        Caller::Visitor { key, .. } => Some(key.as_str()),
+        _ => None,
+    };
     let org = node
         .sys(|s| s.apps.records.get(app_id).map(|a| a.org.clone()))
         .and_then(|o| node.org_of(&o));
     let events: Vec<AppEvent> = node.sys(|s| {
+        // A visitor's answer carries what its stream would: the events addressed to it and
+        // its own run's `caller` events.
+        if let Some(key) = visitor {
+            return (a.events.iter())
+                .filter(|e| SystemState::visitor_hears(&e.audience, e.visitor.as_deref(), key))
+                .map(|e| AppEvent {
+                    kind: e.kind.clone(),
+                    data: e.data.clone(),
+                })
+                .collect();
+        }
         let Some(app) = s
             .apps
             .records
@@ -245,7 +261,8 @@ async fn component_intents(
             {
                 return Ok(done);
             }
-            let (call_body, hold) = store_body(node, app, &p, bytes, body.body_type.take()).await?;
+            let (call_body, hold) =
+                store_body(node, app, &p, method.as_ref(), bytes, body.body_type.take()).await?;
             (Some(call_body), Some(hold))
         }
         None => (None, None),
@@ -423,12 +440,33 @@ pub(super) struct EventsQuery {
 }
 
 /// A slot for one event or presence stream of `p` on `app_id`, released when the stream
-/// drops. A caller without an account counts toward the app's and the node's shares only.
+/// drops. A caller without an account counts toward the app's and the node's shares only; a
+/// visitor also within its own and its link's shares
+/// ([`EventStreams::take_visitor`](crate::event_streams::EventStreams::take_visitor)).
 pub(super) fn stream_slot(
     node: &Node,
     p: &Principal,
     app_id: &str,
 ) -> Result<StreamSlot, ApiError> {
+    if let Caller::Visitor { link, key } = &p.caller {
+        return node
+            .event_streams
+            .take_visitor(link, key, app_id)
+            .map_err(|full| {
+                let why = match full {
+                    Full::Visitor => {
+                        "this visitor, or its link, holds as many streams on this node as it may; close one or try later"
+                    }
+                    Full::App => {
+                        "this app has reached the per-app limit of event streams on this node; try another node or later"
+                    }
+                    Full::Account | Full::Node => {
+                        "this node serves as many streams to callers without an account as it can; try another node or later"
+                    }
+                };
+                ApiError::at_cap("RATE_LIMITED", why)
+            });
+    }
     node.event_streams
         .take(p.caller.account(), app_id)
         .map_err(|full| {
@@ -455,8 +493,12 @@ async fn events(
 ) -> Result<Response, ApiError> {
     let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
-    let p = gate(&node, &headers, &app, "*", false).await?;
+    let p = gate(&node, &headers, &app, super::EVENTS_GATE, false).await?;
     let subscriber = p.caller.account().map(str::to_owned);
+    let visitor = match &p.caller {
+        Caller::Visitor { key, .. } => Some(key.clone()),
+        _ => None,
+    };
     let slot = stream_slot(&node, &p, &app_id)?;
     if q.watch {
         let last = q
@@ -470,6 +512,7 @@ async fn events(
         &app_id,
         q.from,
         subscriber.clone(),
+        visitor.clone(),
         Some(p.clone()),
         false,
     ) {
@@ -492,10 +535,11 @@ async fn events(
         &node,
         &addr,
         &format!(
-            "internal/events?app={app_id}&from={}&subscriber={}&reached={}",
+            "internal/events?app={app_id}&from={}&subscriber={}&reached={}&visitor={}",
             q.from,
             subscriber.unwrap_or_default(),
-            p.site().is_some()
+            p.site().is_some() || visitor.is_some(),
+            visitor.unwrap_or_default()
         ),
     )
     .await?;
@@ -661,31 +705,6 @@ async fn presence_get(
     }))
 }
 
-/// A slot for a presence stream of `p` on `app_id`: a visitor's within its own and its link's
-/// shares ([`EventStreams::take_visitor`](crate::event_streams::EventStreams::take_visitor)),
-/// anyone else's as [`stream_slot`] takes it.
-fn presence_slot(node: &Node, p: &Principal, app_id: &str) -> Result<StreamSlot, ApiError> {
-    let Caller::Visitor { link, key } = &p.caller else {
-        return stream_slot(node, p, app_id);
-    };
-    node.event_streams
-        .take_visitor(link, key, app_id)
-        .map_err(|full| {
-            let why = match full {
-                Full::Visitor => {
-                    "this visitor, or its link, holds as many presence streams on this node as it may; close one or try later"
-                }
-                Full::App => {
-                    "this app has reached the per-app limit of event streams on this node; try another node or later"
-                }
-                Full::Account | Full::Node => {
-                    "this node serves as many streams to callers without an account as it can; try another node or later"
-                }
-            };
-            ApiError::at_cap("RATE_LIMITED", why)
-        })
-}
-
 /// Whether `p` may still read `app_id`'s presence: [`still_admitted`], or for a visitor
 /// [`public_links::visitor_still_present`].
 async fn still_present(node: &Node, p: &Principal, app_id: &str) -> bool {
@@ -711,7 +730,7 @@ async fn presence_stream(
     let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let p = presence_gate(&node, &headers, &app).await?;
-    let slot = presence_slot(&node, &p, &app_id)?;
+    let slot = stream_slot(&node, &p, &app_id)?;
     let (now, rx) = node.presence.subscribe(&app_id, presence_viewer(&p));
     let first = futures_util::stream::once(async move {
         Ok::<_, Infallible>(

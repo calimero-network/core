@@ -902,7 +902,7 @@ class AppsFacade internal constructor(
     /**
      * An app's events as server-sent events
      *
-     * Committed events from index `from`, then live ones, each to its audience. With `watch=true`, a watch stream instead: its first frame is `event: stream` with `{ stream }`, then `event: view-result` (`id: <index>:<seq>`, `{ sub, index, answer }`, or `{ sub, index, error }` for an app error) when a watched view's answer changed (the first change at once, then at most one per the watch's interval), `event: view-changed` (`{ sub, index }`) when the new answer is over 64 KiB (read it), and `event: watch-ended` (`{ sub, reason }`: `access-lost`, `view-refused` or `read-set-unbounded`) when a watch is dropped. `stream` with `last` (or `Last-Event-ID`) resumes a stream within 30 s: each watch touched after `last` is sent its current answer again; a stream that is gone comes back as a new one followed by `event: watch-reset` (`{}`), and its watches must be added again.
+     * Committed events from index `from`, then live ones, each to its audience. With `watch=true`, a watch stream instead: its first frame is `event: stream` with `{ stream }`, then `event: view-result` (`id: <index>:<seq>`, `{ sub, index, answer }`, or `{ sub, index, error }` for an app error) when a watched view's answer changed (the first change at once, then at most one per the watch's interval), `event: view-changed` (`{ sub, index }`) when the new answer is over 64 KiB (read it), and `event: watch-ended` (`{ sub, reason }`: `access-lost`, `view-refused` or `read-set-unbounded`) when a watch is dropped. `stream` with `last` (or `Last-Event-ID`) resumes a stream within 30 s: each watch touched after `last` is sent its current answer again; a stream that is gone comes back as a new one followed by `event: watch-reset` (`{}`), and its watches must be added again. A public link's visitor opens it where the instance's release declares `visitors.events` and hears only the events addressed to its key (`visitors` audience) and its own calls' `caller` events, never `all`; its link is judged again with every batch, and opening takes one token of the link's rate.
      *
      * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
      *
@@ -1090,9 +1090,30 @@ class AppsFacade internal constructor(
         api(null, null, emptySet()).apps.presenceStream(app = app)
 
     /**
+     * Set the bodies a public link takes
+     *
+     * `maxBodyBytes` (0 to 16 MiB; 0: none) is the largest byte body one visitor's call may send through the link, to a method that takes visitors' bodies in a release that declares `visitors.bodies`. Whoever may change the instance's access; needs a cluster version that brings `visitorBodies`. The link keeps its other terms. `412` first.
+     *
+     * **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+     *
+     * `POST /apps/{app}/public-links/{link}` (`public_link_bodies`).
+     *
+     * Answers `412 CONFIRM_REQUIRED` first: approved with [passkey], else the client's ([CalimeroClient.passkey]); with neither, [com.calimero.mero.ConfirmRequired] reaches the caller.
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun publicLinkBodies(
+        app: kotlin.String,
+        link: kotlin.String,
+        maxBodyBytes: kotlin.Long,
+        passkey: PasskeyProvider? = null,
+    ): kotlinx.serialization.json.JsonObject =
+        api(passkey, null, emptySet()).apps.publicLinkBodies(app = app, link = link, publicLinkBodiesRequest = PublicLinkBodiesRequest(maxBodyBytes = maxBodyBytes))
+
+    /**
      * Make a public link of an instance
      *
-     * A link whose token lets anyone call the instance's `#[app::public]` methods as an anonymous visitor (`Caller::Visitor { link, key }`), whatever its access: send `Authorization: Bearer vis1.<token>.<visitor key>.<at>.<signature>`, the visitor's own Ed25519 key (64 hex) signing `"calimero.visitor.v1\0" ‖ link ‖ 0 ‖ key ‖ 0 ‖ at` (hex) with `at` within 5 minutes of the node's clock. Whoever may change the instance's access, while its organization allows public links (`409 PUBLIC_LINKS_OFF`). `ratePerMinute` (1 to 600, default 60) bounds each visitor's calls on each node; `expiresAt` (Unix seconds) is optional. The token is answered once; the log keeps only its public key (`link`). At most 16 per instance. `412` first;
+     * A link whose token lets anyone call the instance's `#[app::public]` methods as an anonymous visitor (`Caller::Visitor { link, key }`), whatever its access: send `Authorization: Bearer vis1.<token>.<visitor key>.<at>.<signature>`, the visitor's own Ed25519 key (64 hex) signing `"calimero.visitor.v1\0" ‖ link ‖ 0 ‖ key ‖ 0 ‖ at` (hex) with `at` within 5 minutes of the node's clock. Whoever may change the instance's access, while its organization allows public links (`409 PUBLIC_LINKS_OFF`). `ratePerMinute` (1 to 600, default 60) bounds each visitor's calls on each node; `expiresAt` (Unix seconds) is optional. `maxBodyBytes` (default 0, at most 16 MiB) is the largest byte body one visitor's call may send through it, to a method that takes visitors' bodies in a release that declares `visitors.bodies`; more than 0 needs a cluster version that brings `visitorBodies` (`409 FEATURE_NOT_ACTIVE`). The token is answered once; the log keeps only its public key (`link`). At most 16 per instance. `412` first;
      *
      * **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
      *
@@ -1107,9 +1128,10 @@ class AppsFacade internal constructor(
         label: kotlin.String? = null,
         expiresAt: kotlin.Long? = null,
         ratePerMinute: kotlin.Long? = null,
+        maxBodyBytes: kotlin.Long? = null,
         passkey: PasskeyProvider? = null,
     ): PublicLinkMade =
-        api(passkey, null, emptySet()).apps.publicLinkCreate(app = app, publicLinkCreateRequest = PublicLinkCreateRequest(label = label, expiresAt = expiresAt, ratePerMinute = ratePerMinute))
+        api(passkey, null, emptySet()).apps.publicLinkCreate(app = app, publicLinkCreateRequest = PublicLinkCreateRequest(label = label, expiresAt = expiresAt, ratePerMinute = ratePerMinute, maxBodyBytes = maxBodyBytes))
 
     /**
      * An instance's public links

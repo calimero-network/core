@@ -710,6 +710,7 @@ fn unsigned_actor(cmd: &SystemCmd) -> Option<&str> {
         | SystemCmd::RevokeAppInvite { .. }
         | SystemCmd::CreatePublicLink { .. }
         | SystemCmd::RevokePublicLink { .. }
+        | SystemCmd::SetPublicLinkBodies { .. }
         | SystemCmd::ScopeApps { .. }
         | SystemCmd::SetRecoveryKey { .. }
         | SystemCmd::CancelRecovery { .. }

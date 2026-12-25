@@ -153,6 +153,8 @@ pub fn effect_of(cmd: &SystemCmd) -> SysEffect {
         | C::RevokeInvite { .. }
         | C::CreateAppInvite { .. }
         | C::CreatePublicLink { .. }
+        // What a link's visitors may send: read by the body route alone, never a view.
+        | C::SetPublicLinkBodies { .. }
         | C::SetAccountRecoveryKey { .. }
         | C::RemoveAccountRecoveryKey { .. }
         | C::StartAccountRecovery { .. }

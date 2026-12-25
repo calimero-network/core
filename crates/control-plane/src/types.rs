@@ -140,6 +140,11 @@ pub struct LinkGrant {
     /// Calls one visitor may make through it a minute, counted on each node
     /// (`api::VisitorLimits`).
     pub rate_per_minute: u32,
+    /// The largest byte body one visitor's call may carry through it; 0 (absent): none
+    /// ([Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors)).
+    /// Set only once the cluster version brings `visitorBodies`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub max_body_bytes: u64,
     /// Who made it.
     #[serde(default)]
     pub created_by: AccountId,
@@ -157,6 +162,7 @@ impl LinkGrant {
             label: link.label,
             expires_at: link.expires_at,
             rate_per_minute: link.rate_per_minute,
+            max_body_bytes: link.max_body_bytes,
             created_by: link.created_by,
             created_at: link.created_at,
         }
@@ -360,6 +366,20 @@ impl Access {
         let mut grants = self.0.clone();
         grants.push(Grant::Link(link));
         Self(grants)
+    }
+
+    /// This access with the public link under `link.link` replaced by `link`, in its place.
+    #[must_use]
+    pub fn replacing_link(&self, link: LinkGrant) -> Self {
+        Self(
+            self.0
+                .iter()
+                .map(|g| match g {
+                    Grant::Link(l) if l.link == link.link => Grant::Link(link.clone()),
+                    other => other.clone(),
+                })
+                .collect(),
+        )
     }
 
     /// This access without the public link under `key`.
@@ -1797,6 +1817,11 @@ pub struct PublicLink {
     /// Calls one visitor may make through it a minute, counted on each node
     /// (`api::VisitorLimits`).
     pub rate_per_minute: u32,
+    /// The largest byte body one visitor's call may carry through it; 0 (absent): none
+    /// ([Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors)).
+    /// A link that sets it uses `visitorBodies`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub max_body_bytes: u64,
     /// Who made it: the command's actor, set where it applies.
     #[serde(default)]
     pub created_by: AccountId,
@@ -2372,6 +2397,12 @@ pub enum Audience {
     OrgAdmins {
         org: OrgId,
     },
+    /// These public link visitors, by key; no account hears it. Logged only once the cluster
+    /// version brings `visitorEvents`
+    /// ([Events addressed to visitors](https://calimero-network.github.io/core/protocol/reads/#events-addressed-to-visitors)).
+    Visitors {
+        keys: Vec<String>,
+    },
 }
 
 /// One event committed with a call.
@@ -2390,6 +2421,10 @@ pub struct EventRecord {
     /// The calling account, for [`Audience::Caller`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caller: Option<AccountId>,
+    /// The calling visitor's key, for [`Audience::Caller`] when a public link visitor ran the
+    /// call; set only once the cluster version brings `visitorEvents`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visitor: Option<String>,
 }
 
 /// For an `Option<Option<T>>` field: absent is `None`, `null` is `Some(None)`

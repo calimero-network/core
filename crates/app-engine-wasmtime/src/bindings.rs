@@ -349,6 +349,20 @@ impl events::Host for StoreData {
         };
         self.host.emit(event).map_err(denied)
     }
+
+    fn emit_to_visitors(
+        &mut self,
+        name: String,
+        data: Vec<u8>,
+        keys: Vec<String>,
+    ) -> Result<std::result::Result<(), String>> {
+        let event = host::Event {
+            name,
+            data,
+            audience: host::Audience::Visitors(keys),
+        };
+        self.host.emit(event).map_err(denied)
+    }
 }
 
 impl bytes::Host for StoreData {
@@ -746,6 +760,13 @@ pub(crate) fn charge_calls(linker: &mut Linker<StoreData>) -> Result<()> {
     {
         let mut i = calimero(linker, "events")?;
         charged!(i, "emit", |d, e: types::Event| events::Host::emit(d, e));
+        charged!(
+            i,
+            "emit-to-visitors",
+            |d, name: String, data: Vec<u8>, keys: Vec<String>| {
+                events::Host::emit_to_visitors(d, name, data, keys)
+            }
+        );
     }
     {
         let mut i = calimero(linker, "bytes")?;

@@ -695,7 +695,7 @@ async fn only_the_apps_owner_cancels_a_job_through_the_route() {
     keyed.use_api_key(&made.key).await;
     let link = owner
         .apps()
-        .public_link_create(&app, None, None, None, Some(&mut pk))
+        .public_link_create(&app, None, None, None, None, Some(&mut pk))
         .await
         .map(wire)
         .unwrap();
@@ -1275,7 +1275,7 @@ async fn a_job_receipt_is_refused_without_a_reason_to_read_it() {
 
     let made = alice
         .apps()
-        .public_link_create(&app, Some("Link"), None, Some(5), Some(&mut a))
+        .public_link_create(&app, Some("Link"), None, Some(5), None, Some(&mut a))
         .await
         .map(wire)
         .unwrap();

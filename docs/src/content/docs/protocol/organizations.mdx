@@ -644,13 +644,13 @@ A **public link** lets anyone holding its token call one instance's
 `#[app::public]` methods as an anonymous **visitor**, without an account and
 whatever the instance's other grants. It is the third kind of grant beside member and named
 grants: a `link` grant in the instance's list (`Grant::Link`: its key, label,
-expiry, rate, creator), which admits no account, only its visitors. It is made
+expiry, rate, the largest byte body a visitor may send through it, creator), which admits no account, only its visitors. It is made
 and revoked only on its own routes, each with a passkey; `POST
 /apps/{app}/access` keeps an instance's links as they are, and refuses one it does not already hold. `GET /apps/{app}` shows
 link grants only to whoever may change the instance's access. Whoever may change
-the instance's access makes one with a passkey: `POST /apps/{app}/public-links { label?, expiresAt?, ratePerMinute? }`
+the instance's access makes one with a passkey: `POST /apps/{app}/public-links { label?, expiresAt?, ratePerMinute?, maxBodyBytes? }`
 (`412 CONFIRM_REQUIRED` first; the consent is `<app> / __create_public_link /
-{ linkKey, label, expiresAt, ratePerMinute }`) answers `{ link, token }` once;
+{ linkKey, label, expiresAt, ratePerMinute }`, with `maxBodyBytes` when it is above 0) answers `{ link, token }` once;
 only the token's Ed25519 public key (`link`) is logged, so a node that saw the
 log cannot let anyone in. `GET /apps/{app}/public-links` lists them (never a
 token) and `DELETE /apps/{app}/public-links/{link}` revokes one with a passkey.
@@ -676,7 +676,15 @@ only to that instance's calls and views of `#[app::public]` methods
 another app, `401` once the link is revoked, expired or turned off), and to its
 presence where the instance's release declares `visitors.presence`: the visitor
 publishes an entry members see, and hears the entries a member addresses to it
-([Visitors](/protocol/presence/#visitors)); each presence request takes from the
+([Visitors](/protocol/presence/#visitors)); and to its event stream where the release
+declares `visitors.events`, hearing only the events addressed to its key and its own
+calls' `caller` events ([Events addressed to visitors](/protocol/reads/#events-addressed-to-visitors));
+and it sends a call's byte body to a method that takes visitors' bodies
+(`#[app::accepts_body(visitors, max = ..)]`) where the release declares `visitors.bodies` and the
+link's `maxBodyBytes` (default 0: none; set at creation or later with `POST
+/apps/{app}/public-links/{link} { maxBodyBytes }` and a passkey) admits it, its bodies counted
+against the link, never its key ([Bodies from visitors](/protocol/blobs/#bodies-from-visitors)).
+Each presence request, and each event stream it opens, takes from the
 same allowance as a call. At most
 `ratePerMinute` calls a minute per visitor on each node (`429 TOO_MANY_VISITS`;
 default 60, at most 600), besides a method's own `rate`
@@ -869,14 +877,15 @@ Code: `api/public_links.rs`, `types::Grant::Link`, `types::LinkGrant`, `SystemSt
 - `SetAccess` keeps links with `Access::keeping_links`, and `check_grants` refuses a link in a list.
 - `GET /apps/{app}` hides links from others with `Access::without_links`.
 - `CreatePublicLink`'s consent args are `public_link_args`; the log keeps `proof::public_link_key(token)`.
-- Bounds: `MAX_PUBLIC_LINKS_PER_APP`, `MAX_PUBLIC_LINKS`, `MAX_PUBLIC_LINK_LABEL_CHARS`, `MAX_PUBLIC_LINK_RATE`.
+- Bounds: `MAX_PUBLIC_LINKS_PER_APP`, `MAX_PUBLIC_LINKS`, `MAX_PUBLIC_LINK_LABEL_CHARS`, `MAX_PUBLIC_LINK_RATE`, `MAX_PUBLIC_LINK_BODY_BYTES`.
+- `SetPublicLinkBodies` (consent `public_link_bodies_args`) changes a link's `maxBodyBytes` in place (`Access::replacing_link`); it and a `CreatePublicLink` with bodies use `Feature::VisitorBodies`.
 
 #### A visitor's request
 
 1. `proof::verify_visitor` checks the signature over `proof::visitor_message` within `VISITOR_PROOF_WINDOW_SECS`.
 2. `api::credential` makes it `Caller::Visitor { link, key }`; `principal` refuses it everywhere (`403 VISITOR_ONLY`).
-3. Only `gate` admits it, through `public_links::visitor_gate`: a method of the link's instance (never `*` or a reserved one), the link admitted on fresh state, and the cluster version bringing the feature. The presence routes go through `presence_gate` and `public_links::visitor_presence_gate` instead: the release's `visitors.presence` (`403 VISITOR_ONLY` without it) and `Feature::VisitorPresence` (`409 FEATURE_NOT_ACTIVE`).
-4. `VisitorLimits` is a token bucket per link and visitor key, at the link's `ratePerMinute`, over at most `MAX_TRACKED_VISITORS` (`429 TOO_MANY_VISITS`).
+3. Only `gate` admits it, through `public_links::visitor_gate`: a method of the link's instance (never `*` or a reserved one), the link admitted on fresh state, and the cluster version bringing the feature. The presence routes go through `presence_gate` and `public_links::visitor_presence_gate` instead: the release's `visitors.presence` (`403 VISITOR_ONLY` without it) and `Feature::VisitorPresence` (`409 FEATURE_NOT_ACTIVE`). `GET /apps/{app}/events` is gated as method `api::EVENTS_GATE` (`*events`), which `visitor_gate` hands to `visitor_events_gate`: the release's `visitors.events` and `Feature::VisitorEvents`; the stream judges the link again each batch (`Principal::admitted_on`) and filters with `SystemState::visitor_hears`.
+4. `VisitorLimits` is a token bucket per link and visitor key, at the link's `ratePerMinute`, over at most `MAX_TRACKED_VISITORS` (`429 TOO_MANY_VISITS`); a byte body takes one more token per started MiB (`take_n`, in `public_links::visitor_body_gate`).
 5. `abi_check` refuses a method that is not `public` (`403`); `Node::public_rate` then takes from the method's `PublicRates` bucket when its release declares a `rate` (`429 TOO_MANY_CALLS`).
 6. The app's leader judges the link again before the call (`NOT_REACHED`).
 

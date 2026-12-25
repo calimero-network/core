@@ -106,6 +106,7 @@ from .openapi.api.apps import job_receipt_receipt as _job_receipt_receipt
 from .openapi.api.apps import jobs_cancel as _jobs_cancel
 from .openapi.api.apps import presence_get as _presence_get
 from .openapi.api.apps import presence_publish as _presence_publish
+from .openapi.api.apps import public_link_bodies as _public_link_bodies
 from .openapi.api.apps import public_link_create as _public_link_create
 from .openapi.api.apps import public_link_list as _public_link_list
 from .openapi.api.apps import public_link_revoke as _public_link_revoke
@@ -421,6 +422,7 @@ from .openapi.models import PasskeyAddFinishBody
 from .openapi.models import PasskeyLabelBody
 from .openapi.models import PresencePublishBody
 from .openapi.models import ProofOnly
+from .openapi.models import PublicLinkBodiesBody
 from .openapi.models import PublicLinkCreateBody
 from .openapi.models import PublisherBody
 from .openapi.models import PublisherUpgradeBody
@@ -663,6 +665,13 @@ _PRESENCE_PUBLISH = Operation(
     "presence_publish",
     body=PresencePublishBody,
     answer="json",
+)
+_PUBLIC_LINK_BODIES = Operation(
+    _public_link_bodies,
+    "public_link_bodies",
+    body=PublicLinkBodiesBody,
+    answer="json",
+    confirm=True,
 )
 _PUBLIC_LINK_CREATE = Operation(
     _public_link_create,
@@ -1580,12 +1589,45 @@ class Apps(Group):
             _PRESENCE_PUBLISH, (app,), {}, {"seq": seq, "state": state, "to": to}
         )
 
+    def public_link_bodies(self, *, app, link, max_body_bytes, confirm=None):
+        """Set the bodies a public link takes (`POST /apps/{app}/public-links/{link}`, `public_link_bodies`).
+
+        `maxBodyBytes` (0 to 16 MiB; 0: none) is the largest byte body one visitor's call may send through the link, to a method that takes visitors' bodies in a release that declares `visitors.bodies`. Whoever may change the instance's access; needs a cluster version that brings `visitorBodies`. The link keeps its other terms. `412` first.
+
+        **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+
+        Args:
+            app: path
+            link: path
+            max_body_bytes: body `maxBodyBytes`
+            confirm: a passkey for the step-up, a ready `confirm`, or False
+
+        Returns: PublicLinkBodiesResponse200
+        """
+        return self._run(
+            _PUBLIC_LINK_BODIES,
+            (
+                app,
+                link,
+            ),
+            {},
+            {"maxBodyBytes": max_body_bytes},
+            confirm=confirm,
+        )
+
     def public_link_create(
-        self, *, app, label=UNSET, expires_at=UNSET, rate_per_minute=UNSET, confirm=None
+        self,
+        *,
+        app,
+        label=UNSET,
+        expires_at=UNSET,
+        rate_per_minute=UNSET,
+        max_body_bytes=UNSET,
+        confirm=None,
     ):
         """Make a public link of an instance (`POST /apps/{app}/public-links`, `public_link_create`).
 
-        A link whose token lets anyone call the instance's `#[app::public]` methods as an anonymous visitor (`Caller::Visitor { link, key }`), whatever its access: send `Authorization: Bearer vis1.<token>.<visitor key>.<at>.<signature>`, the visitor's own Ed25519 key (64 hex) signing `"calimero.visitor.v1\\0" ‖ link ‖ 0 ‖ key ‖ 0 ‖ at` (hex) with `at` within 5 minutes of the node's clock. Whoever may change the instance's access, while its organization allows public links (`409 PUBLIC_LINKS_OFF`). `ratePerMinute` (1 to 600, default 60) bounds each visitor's calls on each node; `expiresAt` (Unix seconds) is optional. The token is answered once; the log keeps only its public key (`link`). At most 16 per instance. `412` first;
+        A link whose token lets anyone call the instance's `#[app::public]` methods as an anonymous visitor (`Caller::Visitor { link, key }`), whatever its access: send `Authorization: Bearer vis1.<token>.<visitor key>.<at>.<signature>`, the visitor's own Ed25519 key (64 hex) signing `"calimero.visitor.v1\\0" ‖ link ‖ 0 ‖ key ‖ 0 ‖ at` (hex) with `at` within 5 minutes of the node's clock. Whoever may change the instance's access, while its organization allows public links (`409 PUBLIC_LINKS_OFF`). `ratePerMinute` (1 to 600, default 60) bounds each visitor's calls on each node; `expiresAt` (Unix seconds) is optional. `maxBodyBytes` (default 0, at most 16 MiB) is the largest byte body one visitor's call may send through it, to a method that takes visitors' bodies in a release that declares `visitors.bodies`; more than 0 needs a cluster version that brings `visitorBodies` (`409 FEATURE_NOT_ACTIVE`). The token is answered once; the log keeps only its public key (`link`). At most 16 per instance. `412` first;
 
         **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
@@ -1594,6 +1636,7 @@ class Apps(Group):
             label: body `label`
             expires_at: body `expiresAt`
             rate_per_minute: body `ratePerMinute`
+            max_body_bytes: body `maxBodyBytes`
             confirm: a passkey for the step-up, a ready `confirm`, or False
 
         Returns: PublicLinkMade
@@ -1602,7 +1645,12 @@ class Apps(Group):
             _PUBLIC_LINK_CREATE,
             (app,),
             {},
-            {"label": label, "expiresAt": expires_at, "ratePerMinute": rate_per_minute},
+            {
+                "label": label,
+                "expiresAt": expires_at,
+                "ratePerMinute": rate_per_minute,
+                "maxBodyBytes": max_body_bytes,
+            },
             confirm=confirm,
         )
 

@@ -1,4 +1,4 @@
-package calimero:app@1.1.0;
+package calimero:app@1.1.1;
 
 interface types {
   type account-id = string;
@@ -105,6 +105,10 @@ interface context {
 interface events {
   use types.{event};
   emit: func(e: event) -> result<_, string>;
+  // An event only the visitors named hear: each a public link visitor's key (64 lowercase hex),
+  // at most 1,000 of them. Members never hear it, nor any visitor not named. Refused (the
+  // result's error) until the cluster version brings `visitorEvents`. (1.1.1)
+  emit-to-visitors: func(name: string, data: list<u8>, keys: list<string>) -> result<_, string>;
 }
 
 // HMAC-SHA256 under a key derived from the cluster key and the app's id, never shown to

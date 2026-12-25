@@ -149,9 +149,16 @@ struct Logged {
     name: String,
     data: Value,
     audience: HostAudience,
-    emitter: Option<String>,
+    emitter: Option<Emitter>,
     /// Who an org audience reached, fixed when the org changed after the emit.
     frozen: Option<Vec<String>>,
+}
+
+/// Whose run emitted an event, for its `caller` audience.
+#[derive(Clone)]
+enum Emitter {
+    Account(String),
+    Visitor(String),
 }
 
 /// A real component with in-memory state, an org and a clock.
@@ -608,7 +615,10 @@ impl TestApp {
                         .is_some_and(|f| f.iter().any(|a| a == account))
                 }
                 HostAudience::All => true,
-                HostAudience::Caller => e.emitter.as_deref() == Some(account),
+                HostAudience::Caller => {
+                    matches!(&e.emitter, Some(Emitter::Account(a)) if a == account)
+                }
+                HostAudience::Visitors(_) => false,
                 HostAudience::Accounts(list) => list.iter().any(|a| a == account),
                 HostAudience::Team(team) => self
                     .org
@@ -621,6 +631,25 @@ impl TestApp {
                 HostAudience::OrgAdmins(org) => {
                     org == ORG_ID && role.is_some_and(|r| r >= OrgRole::Admin)
                 }
+            })
+            .map(|e| (e.name.clone(), e.data.clone()))
+            .collect()
+    }
+
+    /// The events the public link visitor with `key` receives, as a node sends them on its
+    /// `/events` stream: one addressed to its key (`Audience::Visitors`), or a `caller` event of
+    /// its own run; never an `all` event or any other audience
+    /// ([Events addressed to visitors](https://calimero-network.github.io/core/protocol/reads/#events-addressed-to-visitors)).
+    #[must_use]
+    pub fn events_for_visitor(&self, key: &str) -> Vec<(String, Value)> {
+        self.events
+            .iter()
+            .filter(|e| match &e.audience {
+                HostAudience::Visitors(keys) => keys.iter().any(|k| k == key),
+                HostAudience::Caller => {
+                    matches!(&e.emitter, Some(Emitter::Visitor(k)) if k == key)
+                }
+                _ => false,
             })
             .map(|e| (e.name.clone(), e.data.clone()))
             .collect()
@@ -1028,7 +1057,10 @@ impl TestApp {
             self.now_ms
         };
         let emitter = match &caller {
-            HostCaller::Account(a) | HostCaller::ApiKey { account: a, .. } => Some(a.clone()),
+            HostCaller::Account(a) | HostCaller::ApiKey { account: a, .. } => {
+                Some(Emitter::Account(a.clone()))
+            }
+            HostCaller::Visitor { key, .. } => Some(Emitter::Visitor(key.clone())),
             _ => None,
         };
         let entry_args = args.clone();
@@ -1059,7 +1091,8 @@ impl TestApp {
         .with_xcall_host(Arc::new(HarnessApps::new(self.apps.clone(), forward.clone())))
         .with_http(Arc::new(HarnessHttp(self.http.clone())))
         .with_files(Arc::new(self.files.clone()))
-        .with_compute(self.prepared.abi.clone(), self.runs.provider());
+        .with_compute(self.prepared.abi.clone(), self.runs.provider())
+        .with_visitor_audience(true);
         let budget = if is_view {
             Budget::view()
         } else {
@@ -1110,7 +1143,7 @@ impl TestApp {
     fn finish(
         &mut self,
         is_view: bool,
-        emitter: Option<String>,
+        emitter: Option<Emitter>,
         out: Outcome,
     ) -> Result<Value, Failure> {
         match out.status {
@@ -1363,11 +1396,21 @@ impl As<'_> {
         if let Some(failure) = gated {
             return Err(failure);
         }
-        if !matches!(
-            self.caller,
-            HostCaller::Account(_) | HostCaller::ApiKey { .. }
-        ) {
-            return refuse(403, "FORBIDDEN");
+        match &self.caller {
+            HostCaller::Account(_) | HostCaller::ApiKey { .. } => {}
+            // A visitor's body reaches only a method that names the largest it takes
+            // (`accepts_body(visitors, max = ..)`), within it, as on a node whose link and
+            // release allow visitors' bodies
+            // ([Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors)).
+            HostCaller::Visitor { .. } => {
+                let max = (self.app.prepared.abi.methods.get(method)).and_then(|m| m.visitor_body);
+                match max {
+                    None => return refuse(403, "FORBIDDEN"),
+                    Some(max) if body.len() as u64 > max => return refuse(413, "TOO_LARGE"),
+                    Some(_) => {}
+                }
+            }
+            _ => return refuse(403, "FORBIDDEN"),
         }
         let id = hex32(&Sha256::digest(body).into());
         let held = self.app.files.get(&id).is_some();

@@ -233,7 +233,7 @@ A call may carry up to 16 MiB of bytes: `POST /apps/{app}/methods/{method}` with
 The args travel in the `X-Calimero-Args` header (base64url JSON, at most 8 KiB, else `400 BAD_ARGS_HEADER`) and the idempotency key in `Idempotency-Key`.
 The body's `Content-Type` is the file's content type (printable ASCII, at most 127 bytes; none for `application/octet-stream` or a value that is not one), carried in the call's entry with the file's mark; a file the app already holds keeps its own.
 Only a method marked `#[app::accepts_body]` (`acceptsBody` in the ABI) takes a body; any other method, a view included, answers `400 NO_BODY_EXPECTED` before any byte is stored, and a method cannot be both `accepts_body` and `confirm`.
-The call's usual gate runs first, so a caller it refuses stores nothing, and only a person or an API key may send a body.
+The call's usual gate runs first, so a caller it refuses stores nothing, and only a person, an API key or a public link's visitor ([Bodies from visitors](#bodies-from-visitors)) may send a body.
 A body over 16 MiB is `413 TOO_LARGE`, refused as the request is read, before the caller is judged.
 The idempotency key is looked up before the body is uploaded: a key already spent answers the first call's answer for the same body, and nothing is stored; another body, or none where the first had one (or the reverse), is `409 KEY_BODY_MISMATCH`.
 The node that got the request sends the body to the app's leader, which seals it as one segment and stores it on a majority of the app's voters.
@@ -250,12 +250,36 @@ Counting the bytes against the organization's `maxFileBytesPerOrg` happens when 
 A call that is refused, whose method fails, that conflicts, or that carries a body the app holds already, charges nothing for the body and logs no file record.
 A file an app sends another app with an xcall reaches the target the same way, as `bytes.received` ([Bytes in xcalls](/protocol/xcall/#bytes-in-xcalls)).
 In the run `bytes.body` (`files::body` in the Rust SDK) answers the file's id, and none in every other run: a view, a timer, an action, an xcall delivery and a call that carried no body.
-The leader judges the body again: a method without `acceptsBody` in the release it runs answers `400 NO_BODY_EXPECTED`, a mark that is not a file's, or whose size, hash or uploader is not the held segment's and the caller's, `400 BAD_BODY`, and a mark whose segment no replica holds `503 BYTES_UNAVAILABLE`.
+The leader judges the body again: a method without `acceptsBody` in the release it runs answers `400 NO_BODY_EXPECTED`, a mark that is not a file's, or whose size, hash or sender (the account, or the visitor's link and key) is not the held segment's and the caller's, `400 BAD_BODY`, and a mark whose segment no replica holds `503 BYTES_UNAVAILABLE`.
 A body no majority took, or that would pass the node's 256 MiB budget for bytes not yet logged, is `503 BYTES_UNAVAILABLE` with `Retry-After`: the call is not run, nothing is logged and its idempotency key is not spent.
 A body past the quota is `429 QUOTA_EXCEEDED`.
 A file is named by its bytes, so a body the app holds already is not stored or charged again.
 The call's caller is who sent the body.
 The body is held like any file: for an hour, and for good only if the method stores the id as a `BlobRef`.
+
+#### Bodies from visitors
+
+A public link's visitor ([Public links](/protocol/organizations/#public-links)) may send a byte body too: a photo for a guest book, a file for an intake form.
+Anonymous bytes cost the organization storage and its replicas disk, so three parties each opt in, and the budgets are the link's, never the visitor's: a visitor mints keys for free.
+
+- **The method** takes visitors' bodies only when it says how large: `#[app::public] #[app::accepts_body(visitors, max = "10MiB")]` writes `"visitorBody": { "maxBytes": "10485760" }` beside `"acceptsBody": true` in the ABI (`max` is `"<n>"`, `"<n>KiB"` or `"<n>MiB"`, 1 byte to 16 MiB; left out, 16 MiB).
+  `acceptsBody` alone keeps meaning accounts' bodies only, and a visitor's body to such a method, or to any other, is `403 FORBIDDEN`.
+  The key is a key of its own, not a new shape of `acceptsBody`, so a node that does not know it reads the method as one that takes accounts' bodies and refuses visitors', as it always did, instead of refusing the whole ABI.
+- **The release** declares `[package.metadata.calimero.visitors] bodies = true` (`visitors.bodies` in its signed manifest), as it declares presence and events; without it a visitor's body is `403 VISITOR_ONLY`.
+- **The link's owner** sets the link's `maxBodyBytes` (0 to 16 MiB), when making it (`POST /apps/{app}/public-links { maxBodyBytes }`) or later (`POST /apps/{app}/public-links/{link} { maxBodyBytes }`, whoever may change the instance's access, with a passkey over `<app> / __set_public_link_bodies / { linkKey, maxBodyBytes }`).
+  The default is 0: no bodies through that link (`403 FORBIDDEN`).
+  A link that takes bodies states `maxBodyBytes` in its creation consent too; one that takes none states what links always did.
+
+The node judges a visitor's body after the call's gate admitted the visitor and before any byte is stored, in this order: the method (`403 FORBIDDEN`), the release (`403 VISITOR_ONLY`), the cluster version (`409 FEATURE_NOT_ACTIVE` until it brings `visitorBodies`), the link (`403 FORBIDDEN` while its `maxBodyBytes` is 0), the size against the smaller of the method's and the link's largest (`413 TOO_LARGE`), then the visitor's bucket of the link: one more token per started MiB, at most the whole bucket (`429 TOO_MANY_VISITS`), beside the one the call took.
+Then it is a body like any other, with the link in place of the account:
+
+- It is stored, and counted against the bounds above, under the link (`link:<link key>`): two in flight on a leader for all of a link's visitors (`429 TOO_MANY_BODIES`), and 256 MiB of bodies no call kept in the last day per app and link (`MAX_UNUSED_LINK_BODY_BYTES`, `429 TOO_MANY_UNUSED_BODIES`), inside the app's 4 GiB, whatever key each visitor signs with.
+- The call's entry carries the body's mark with the link as its uploader and the visitor's key (`CallBody::visitor`), and the file is recorded as sent by the link; the bytes are charged to the organization's `maxFileBytesPerOrg` as an account's are.
+  The leader judges the visitor again before it runs the method: the cluster version, the method's `visitorBody` in the release it runs and the link's `maxBodyBytes` on its own state, then the sender as for an account (`400 BAD_BODY` unless the body names the call's link and key).
+- In the run `files::body()` answers the file's id as for anyone, and `env::caller()` is `Caller::Visitor { link, key }`.
+
+The entry's visitor field and a link's `maxBodyBytes` are shapes an older node cannot decode, so neither is written before the cluster version brings `visitorBodies` (`409 FEATURE_NOT_ACTIVE` for a link made with bodies, for setting them, and for a visitor's body); an entry logged before carries no visitor and reads as it did.
+In the SDK's harness `TestApp::visitor(link, key).call_with_body(..)` refuses as the node does for the method (`403 FORBIDDEN`, `413 TOO_LARGE`); the release, the link's terms and the budgets are the node's.
 
 ## Exports
 
@@ -351,6 +375,8 @@ A file is named by its bytes, so the first record of them keeps its type.
 | New-file bytes all runs of a node hold before their entries | 256 MiB |
 | A call's byte body | 16 MiB (`413 TOO_LARGE`) |
 | The `X-Calimero-Args` header of a call with a body | 8 KiB (`400 BAD_ARGS_HEADER`) |
+| A visitor's byte body | the smaller of the method's `visitorBody.maxBytes` and the link's `maxBodyBytes` (each at most 16 MiB; `413 TOO_LARGE`), one token of the link's rate per started MiB (`429 TOO_MANY_VISITS`) |
+| Bodies no call kept, per app and public link (`MAX_UNUSED_LINK_BODY_BYTES`) | 256 MiB in the last day, whatever the visitor's key (`429 TOO_MANY_UNUSED_BODIES`) |
 
 ## In `calimero-node`
 
@@ -535,3 +561,4 @@ Code: `node/component/uploads.rs`.
 - A follower forwards session requests one hop over `internal/upload*`, raw bodies, within `PART_FORWARD_TIMEOUT`.
 - `StorageStats::files` carries each file's id, size and SHA-256, and `internal/storage` sends it to a peer.
 - The uploader comes from the API's `principal` (`Principal::uploader`: the account, or `account#keyId` for an API key); `internal/upload*` refuse anything but printable ASCII of at most 128 bytes.
+- A visitor's body: `api/call_body.rs`'s `store_body` hands it to `public_links::visitor_body_gate` (method, release, `Feature::VisitorBodies`, the link's `maxBodyBytes`, size, `VisitorLimits::take_n`), then stores it under `component::link_uploader(link)`, so the per-uploader caps of `uploads/body.rs` are the link's; `CallBody::visitor` carries the key, and the leader's `visitor_body_refusal` and `hold_body` judge both again.

@@ -17,6 +17,9 @@ pub const MAX_COMPUTE_FUEL: u64 = 1_000_000_000_000;
 pub const MAX_COMPUTE_MEMORY_MIB: u32 = 4_096;
 /// Most wall time a compute method may declare.
 pub const MAX_COMPUTE_WALL_SECS: u32 = 900;
+/// The largest byte body a method may take from a visitor (`visitorBody.maxBytes`): a call's
+/// body is one segment of 16 MiB at most.
+pub const MAX_VISITOR_BODY_BYTES: u64 = 16 << 20;
 /// An action's wall time when it declares none.
 pub const DEFAULT_ACTION_WALL_SECS: u32 = 10;
 /// Most wall time an action may declare.
@@ -69,6 +72,12 @@ pub struct MethodAbi {
     pub compute_result: bool,
     /// A call that takes the byte body of the request that calls it (`acceptsBody`).
     pub accepts_body: bool,
+    /// The largest byte body it takes from a public link's visitor (`visitorBody.maxBytes`),
+    /// 1 to [`MAX_VISITOR_BODY_BYTES`]; none: a visitor's body is refused. Only on a public
+    /// `acceptsBody` call. A node that does not know the key ignores it and refuses visitors'
+    /// bodies, as it always did
+    /// ([Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors)).
+    pub visitor_body: Option<u64>,
     /// Receives a job's delivered files (`jobDelivery`); only the node's delivery runs it.
     pub job_delivery: bool,
     /// A view served to anyone, with no credentials, at `GET /apps/{app}/public/{method}`
@@ -251,6 +260,12 @@ fn method_abi(name: &str, json: &Value) -> Result<MethodAbi, PrepareError> {
         }
     };
     let public = flag(fields, "public", name)?;
+    let visitor_body = visitor_body(fields, name)?;
+    if visitor_body.is_some() && !(accepts_body && public) {
+        return Err(bad(format!(
+            "{name}: `visitorBody` is only for public methods that take a body"
+        )));
+    }
     let rate = match fields.get("rate") {
         None | Some(Value::Null) => None,
         Some(Value::String(r)) => {
@@ -299,12 +314,33 @@ fn method_abi(name: &str, json: &Value) -> Result<MethodAbi, PrepareError> {
         },
         compute_result,
         accepts_body,
+        visitor_body,
         job_delivery,
         public_view,
         subscribable,
         watch_interval,
         rate,
     })
+}
+
+/// The `visitorBody` object of a method, `{ "maxBytes": "<n>" }` (a decimal string, as every
+/// 64-bit integer of the ABI), `n` in 1 to [`MAX_VISITOR_BODY_BYTES`].
+fn visitor_body(fields: &Map<String, Value>, name: &str) -> Result<Option<u64>, PrepareError> {
+    let Some(declared) = fields.get("visitorBody") else {
+        return Ok(None);
+    };
+    object(declared, name)?
+        .get("maxBytes")
+        .and_then(Value::as_str)
+        .filter(|n| !n.starts_with('0'))
+        .and_then(|n| n.parse::<u64>().ok())
+        .filter(|n| (1..=MAX_VISITOR_BODY_BYTES).contains(n))
+        .map(Some)
+        .ok_or_else(|| {
+            bad(format!(
+                "{name}: visitorBody.maxBytes is not a decimal string of 1 to {MAX_VISITOR_BODY_BYTES}"
+            ))
+        })
 }
 
 /// The `compute` object of a compute method; fuel is required, memory and wall default to the maxima.

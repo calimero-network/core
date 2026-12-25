@@ -75,6 +75,12 @@ pub struct EventOut {
     pub kind: String,
     pub data: Value,
     pub audience: Audience,
+    /// The key of the public link visitor whose run emitted a `caller` event: the leader sets
+    /// it only once the cluster version brings `visitorEvents`, so an older replica never
+    /// meets it
+    /// ([Events addressed to visitors](https://calimero-network.github.io/core/protocol/reads/#events-addressed-to-visitors)).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visitor: Option<String>,
 }
 
 /// What running an invocation produced, as the log stores it.
@@ -218,13 +224,23 @@ pub struct FileMark {
     pub content_type: Option<String>,
 }
 
-/// The byte body of a call: its file's mark and the account that sent it. The entry that
-/// carries it records the file and charges its bytes; a call that did not end `Ok` carries none.
+/// The byte body of a call: its file's mark and who sent it. The entry that carries it records
+/// the file and charges its bytes; a call that did not end `Ok` carries none.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CallBody {
     pub mark: FileMark,
+    /// Who the file is recorded as sent by: an account (a person's body, or an API key's), the
+    /// public link a visitor sent it through ([`link_uploader`]), or the app or job a ref came
+    /// from (`app:`, `job:`).
     pub uploader: String,
+    /// For a body a public link's visitor sent: the visitor's key, the link being the
+    /// `uploader`. Absent for every other body, so an account's entry is written as before and
+    /// one logged before reads unchanged; carried only once the cluster version brings
+    /// `visitorBodies`
+    /// ([Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors)).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visitor: Option<String>,
     /// For a delivered ref: the apps its bytes came from, the sending app among them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<String>,
@@ -232,6 +248,13 @@ pub struct CallBody {
     /// record's sources and is charged nothing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub known: bool,
+}
+
+/// The uploader a public link's visitors' bodies are recorded and budgeted under: the link,
+/// never the visitor's key, which a visitor mints for free.
+#[must_use]
+pub fn link_uploader(link: &str) -> String {
+    format!("link:{link}")
 }
 
 impl FileMark {
@@ -481,6 +504,7 @@ impl Outcome {
                 kind: e.name,
                 data,
                 audience: crate::types::audience_of(e.audience),
+                visitor: None,
             });
         }
         let mut sent = Vec::with_capacity(xcalls.len());
@@ -1415,6 +1439,7 @@ impl AppMachine {
                     kind: rec.kind,
                     data: rec.data,
                     audience: rec.audience.unwrap_or(Audience::All),
+                    visitor: rec.visitor,
                 })
                 .collect();
         }
@@ -1499,6 +1524,7 @@ impl AppMachine {
                     accounts: vec![account.to_owned()],
                 }),
                 caller: Some(account.to_owned()),
+                visitor: None,
             },
         );
     }
@@ -1700,6 +1726,7 @@ impl AppMachine {
                         data: e.data.clone(),
                         audience: Some(e.audience.clone()),
                         caller: caller.map(str::to_owned),
+                        visitor: e.visitor.clone(),
                     },
                 );
             }
@@ -3829,6 +3856,54 @@ mod tests {
         assert_eq!(held(&r), [fid(1)]);
     }
 
+    /// A call body as entries logged it before visitors' bodies (no `visitor`) reads unchanged,
+    /// and an account's body is written in the same bytes as then; a visitor's carries its key.
+    #[test]
+    fn a_call_body_logged_before_visitors_bodies_reads_unchanged() {
+        #[derive(serde::Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Before {
+            mark: FileMark,
+            uploader: String,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            sources: Vec<String>,
+            #[serde(skip_serializing_if = "std::ops::Not::not")]
+            known: bool,
+        }
+        let before = Before {
+            mark: FileMark::fixture(1, 5),
+            uploader: "acct".into(),
+            sources: Vec::new(),
+            known: true,
+        };
+        let logged = crate::stored::entry(&before).unwrap();
+        let read: CallBody = crate::stored::read(&logged).unwrap();
+        assert_eq!(
+            read,
+            CallBody {
+                mark: FileMark::fixture(1, 5),
+                uploader: "acct".into(),
+                visitor: None,
+                sources: Vec::new(),
+                known: true,
+            }
+        );
+        assert_eq!(
+            crate::stored::entry(&read).unwrap(),
+            logged,
+            "the same bytes"
+        );
+        let visitor = CallBody {
+            uploader: link_uploader("l1"),
+            visitor: Some("k1".into()),
+            ..read
+        };
+        let again: CallBody =
+            crate::stored::read(&crate::stored::entry(&visitor).unwrap()).unwrap();
+        assert_eq!(again, visitor);
+        assert_eq!(again.uploader, "link:l1");
+    }
+
     /// An app entry this replica cannot decode (a later release's command) fails its
     /// batch and stops the group there: skipping it would leave the replica serving a
     /// state the others no longer have.
@@ -4725,6 +4800,7 @@ mod tests {
                     kind: format!("Set{n}"),
                     data: json!({ "value": "v".repeat(bytes) }),
                     audience: Audience::All,
+                    visitor: None,
                 })
                 .collect();
         }

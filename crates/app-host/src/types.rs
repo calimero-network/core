@@ -193,6 +193,8 @@ pub enum Audience {
     Team(String),
     OrgMembers(String),
     OrgAdmins(String),
+    /// Public link visitors, by key (WIT `events.emit-to-visitors`).
+    Visitors(Vec<String>),
 }
 
 /// An event emitted by a method; delivered only if the invocation ends `Ok`.

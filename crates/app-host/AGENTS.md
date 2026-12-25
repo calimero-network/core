@@ -181,10 +181,12 @@ The core adds to what the run owes; the engine takes it with `take_host_fuel()` 
 | `EMIT_TOO_MANY` | "too many events" | more than `MAX_EVENTS` (1,000) per run |
 | `EMIT_NAME_TOO_LONG` | "event name too long" | name over `MAX_EVENT_NAME_BYTES` (100) |
 | `EMIT_DATA_TOO_LARGE` | "event data too large" | data over `MAX_EVENT_DATA_BYTES` (16 KiB) |
-| `EMIT_BAD_AUDIENCE` | "malformed audience" | an empty `accounts` list or account id, or an empty team or org id |
+| `EMIT_BAD_AUDIENCE` | "malformed audience" | an empty `accounts` or `visitors` list, an empty account id, a visitor key that is not 64 lowercase hex, or an empty team or org id |
 | `EMIT_UNKNOWN_TEAM` | "unknown team" | `Directory::team_exists` is false |
 | `EMIT_FOREIGN_ORG` | "audience names another org" | `org-members`/`org-admins` naming an org other than the app's own |
 | `EMIT_TOO_MANY_ACCOUNTS` | "too many audience accounts" | an `accounts` audience naming more than `MAX_AUDIENCE_ACCOUNTS` (1,000) |
+| `EMIT_TOO_MANY_VISITORS` | "too many audience visitors" | a `visitors` audience (WIT `events.emit-to-visitors`) naming more than `MAX_AUDIENCE_VISITORS` (1,000) |
+| `EMIT_VISITORS_NOT_ACTIVE` | "events to visitors need a cluster version that brings visitorEvents" | a `visitors` audience on a core not made `with_visitor_audience(true)`: the node makes it so only once the logged cluster version brings `visitorEvents` ([Events addressed to visitors](https://calimero-network.github.io/core/protocol/reads/#events-addressed-to-visitors)) |
 
 ### Cross-app calls
 
@@ -241,7 +243,7 @@ Files are sealed blobs written by runs ([Files of component apps](https://calime
 
 - `files_create_typed(content_type)` labels a file (1 to `MAX_CONTENT_TYPE_BYTES` printable ASCII, else `BAD_CONTENT_TYPE`).
 - `MemoryFiles` (feature `testing`) is an in-memory provider: ids are the hex SHA-256 of the content, kept as one segment per file, and `apply(new_files)` plays the node applying an entry.
-- Byte body: `bytes_body()` (the WIT `bytes.body`) asks `Files::body`, which answers the id of the file the call's request body made (not yet in the app's state), in a `Call` invocation only (none in every other kind, and in compute runs, which do not import `bytes`); `MemoryFiles::insert_body(bytes)` plays a call that carried one. `MethodAbi::accepts_body` is `acceptsBody`, refused on any kind but a call and beside `confirm`; `MethodAbi::public_view` is `publicView`, refused on any kind but a view and beside `confirm`.
+- Byte body: `bytes_body()` (the WIT `bytes.body`) asks `Files::body`, which answers the id of the file the call's request body made (not yet in the app's state), in a `Call` invocation only (none in every other kind, and in compute runs, which do not import `bytes`); `MemoryFiles::insert_body(bytes)` plays a call that carried one. `MethodAbi::accepts_body` is `acceptsBody`, refused on any kind but a call and beside `confirm`; `MethodAbi::visitor_body` is `visitorBody.maxBytes` (1 to `MAX_VISITOR_BODY_BYTES`, 16 MiB), refused unless the method is public and takes a body ([Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors)); `MethodAbi::public_view` is `publicView`, refused on any kind but a view and beside `confirm`.
 - Bytes reads: `bytes_open` (the WIT `bytes.open`) opens a file in a call, a view or a timer (`HostDenied` elsewhere) when `Files::bytes_readable` allows it (default true; the node's says the release declares bytes egress and the owner turned it on, else the soft `EGRESS_OFF` and no byte reaches the guest), and `reader_read` of it then answers the soft `READ_TOO_LARGE` for a `max` over `MAX_READ_CHUNK` and `RUN_READ_TOO_MUCH` once the bytes the run loads from storage, charged with their fuel before each is fetched (`FileRead::next_load`), or a read asking for more than the run has left, would pass `MAX_RUN_READ_BYTES` (64 MiB); a compute run's reads are clamped as before.
 - Stream: `bytes_stream(&[StreamPart { id, range }])` (the WIT `bytes.answer-stream`) is `HostDenied` outside a view; a view answers once (`STREAM_TWICE`), at least one part (`STREAM_NO_PARTS`) and at most `MAX_STREAM_PARTS` (1,024, `STREAM_TOO_MANY_PARTS`), each a file the provider holds (`NO_SUCH_FILE`) with a range that is non-empty and inside it (`STREAM_BAD_RANGE`, also for a total that overflows); `Outcome::stream` carries the parts only for status `Ok`.
 
