@@ -226,6 +226,23 @@ def verify_attestation(
         raise ValueError("the quote was not accepted")
 
 
+def _newest(files: Iterable[Any]) -> Any:
+    """The newest of one app's, or one holder's, ``(name, header)`` files, as
+    core's ``sort_oldest_first`` has it: within a group the highest index; a
+    restore moves an app to a group whose log starts again, so between groups the
+    one whose newest file was written last, on a tie the higher number."""
+    of_group: Dict[int, Any] = {}
+    for f in files:
+        h = f[1]
+        other = of_group.get(h["group"])
+        if other is None or (h["index"], h["writtenAt"]) >= (
+            other[1]["index"],
+            other[1]["writtenAt"],
+        ):
+            of_group[h["group"]] = f
+    return max(of_group.values(), key=lambda f: (f[1]["writtenAt"], f[1]["group"]))
+
+
 def holder_recovery_body(
     holder: Dict[str, str],
     files: Iterable[Dict[str, str]],
@@ -236,7 +253,12 @@ def holder_recovery_body(
     """The body of ``POST /recover/holder`` from a holder's listed files
     (``GET /ops/recovery-files`` entries): the newest holder file, the newest
     file of each app in ``apps`` (all when ``None``) and every code file, each
-    checked and opened with ``secret``."""
+    checked and opened with ``secret``.
+
+    Which file is the newest is read from the headers alone: nothing here says
+    which group an app is in now, so after a restore this is the file written
+    last. Without ``verify_quote`` nothing proves that a node of the cluster
+    signed a header, and whoever answers the list chooses the file."""
     checked = []
     for f in sorted(files, key=lambda f: f["name"]):
         h = verify_header(f["header"], f["signature"])
@@ -254,13 +276,13 @@ def holder_recovery_body(
     slices = [c for c in checked if c[1]["kind"] == "holder"]
     if not slices:
         raise ValueError(f"no holder file of {holder_key(holder)}")
-    newest: Dict[str, Any] = {}
-    for name, h in checked:
-        if h["kind"] == "app" and (apps is None or h.get("app") in apps):
-            newest[h["app"]] = (name, h)
+    by_app: Dict[str, List[Any]] = {}
+    for c in checked:
+        if c[1]["kind"] == "app" and (apps is None or c[1].get("app") in apps):
+            by_app.setdefault(c[1]["app"], []).append(c)
     return {
         "holder": holder_key(holder),
-        "slice": opened(*slices[-1]),
-        "apps": [opened(n, h) for n, h in newest.values()],
+        "slice": opened(*_newest(slices)),
+        "apps": [opened(*_newest(of)) for of in by_app.values()],
         "code": [opened(n, h) for n, h in checked if h["kind"] == "code"],
     }
