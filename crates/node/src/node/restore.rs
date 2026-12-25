@@ -71,7 +71,8 @@ use crate::types::{AppRecord, NodeRecord, NodeRole};
 /// for the purge.
 pub const SEED_WAIT: Duration = Duration::from_secs(30);
 
-/// How long the seed waits for each other replica to catch up as a learner.
+/// How long the seed waits for each other replica to catch up as a learner, and a replica move
+/// for a node that gets no further.
 pub const JOIN_WAIT: Duration = Duration::from_secs(120);
 
 /// What a call or view of an app under restore answers.

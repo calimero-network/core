@@ -311,11 +311,14 @@ fn a_node_an_app_keeps_a_replica_on_is_not_drained() {
 /// A cluster founded again keeps who is who and what is installed, takes
 /// the founders as its replica nodes, removes the others (job nodes
 /// stay), and leaves every app waiting for its own backup on replicas it
-/// still has.
+/// still has, all of them, with no move under way.
 #[test]
 fn a_cluster_founded_again_keeps_its_people_and_waits_for_its_apps() {
     let (mut m, ..) = proven_cluster();
     register(&mut m, 9, "job");
+    let app = m.state.apps.records.get_mut("app").unwrap();
+    app.replicas = vec![1, 2, 3, 4];
+    app.moving = Some("cut short".into());
     let before = m.state.clone();
     let node = |id: u64| crate::types::NodeRecord {
         id,
@@ -346,6 +349,7 @@ fn a_cluster_founded_again_keeps_its_people_and_waits_for_its_apps() {
         [1, 5],
         "kept node 1, filled from the founders"
     );
+    assert_eq!(app.moving, None);
     assert_eq!(
         app.restore,
         Some(crate::types::PendingRestore::AWAITING_BACKUP)
@@ -355,6 +359,11 @@ fn a_cluster_founded_again_keeps_its_people_and_waits_for_its_apps() {
     assert_eq!(s.fleet.operator_key, before.fleet.operator_key);
     assert_eq!(s.orgs.records.len(), before.orgs.records.len());
     assert_eq!(s.apps.next_group, before.apps.next_group);
+
+    let mut s = before;
+    super::refound(&mut s, &[1, 2, 3, 4].map(node), 3);
+    let app = &s.apps.records["app"];
+    assert_eq!((&app.replicas[..], &app.moving), (&[1, 2, 3, 4][..], &None));
 }
 
 /// Removing a removed node again takes a signature of its own and changes nothing, from the

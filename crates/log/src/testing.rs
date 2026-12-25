@@ -129,6 +129,22 @@ pub fn release_build(dir: &Path, group: GroupId) {
     }
 }
 
+/// Refuse every message of `group` that reaches the node at `dir` but its batched heartbeats,
+/// until [`reconnect`]: a replica that lags and starts no election, on a node that serves
+/// everything else.
+pub fn cut_off(dir: &Path, group: GroupId) {
+    if let Ok(mut c) = crate::store::CUT_OFF.lock() {
+        c.push((dir.to_owned(), group));
+    }
+}
+
+/// Let `group`'s messages reach the node at `dir` again.
+pub fn reconnect(dir: &Path, group: GroupId) {
+    if let Ok(mut c) = crate::store::CUT_OFF.lock() {
+        c.retain(|(d, g)| !(*g == group && d == dir));
+    }
+}
+
 /// Make the syncs of the write-ahead log that an append or a restart asks for fail on the node at
 /// `dir`, as a disk answering EIO would, until [`heal_syncs`]: what was written stays readable. A
 /// write synced as it is made, such as a vote, still succeeds.
@@ -233,4 +249,16 @@ pub const TEST_WRITE_WAIT: std::time::Duration = std::time::Duration::from_secs(
 #[must_use]
 pub fn soon() -> crate::Deadline {
     tokio::time::Instant::now() + TEST_WRITE_WAIT
+}
+
+/// A log entry of `term` at `index`: `command`, or a blank one, as a new leader's first is.
+#[must_use]
+pub fn entry(term: u64, index: u64, command: Option<Vec<u8>>) -> crate::types::Entry {
+    let leader = openraft::impls::leader_id_adv::LeaderId { term, node_id: 1 };
+    crate::types::Entry {
+        log_id: crate::types::LogId::new(leader, index),
+        payload: command.map_or(openraft::EntryPayload::Blank, |c| {
+            openraft::EntryPayload::Normal(crate::types::Bytes(c))
+        }),
+    }
 }

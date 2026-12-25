@@ -625,6 +625,9 @@ fn an_upgrade_is_undone_within_a_week_back_to_its_restore_point() {
         "{args}"
     );
     let before = m.state.apps.records["inst"].group;
+    if let Some(a) = m.state.apps.records.get_mut("inst") {
+        a.moving = Some("a move under way".into());
+    }
     let out = m
         .run_unproven(undo("eve", json!({ "inst": [2, 1] }), within))
         .unwrap();
@@ -640,6 +643,7 @@ fn an_upgrade_is_undone_within_a_week_back_to_its_restore_point() {
         "the one move to an older release"
     );
     assert_eq!(a.replicas, [2, 1]);
+    assert_eq!(a.moving, None, "the undo takes the place of the move");
     let restore = a.restore.clone().unwrap();
     assert_eq!(restore.seed, Some(2));
     assert_eq!(restore.source, taken_on(2, 7).file.map(|f| f.source));

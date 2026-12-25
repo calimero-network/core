@@ -1390,6 +1390,95 @@ async fn a_cluster_founded_again_keeps_invites_and_ends_a_reused_session() {
     assert!(ended.to_string().starts_with("401"), "{ended}");
 }
 
+/// An app of `alice`'s with a backup, written to after it and then left on all four nodes of `c`
+/// by a move cut short: the app, its leader, the backup's name and the three nodes it was on.
+async fn cut_a_move_short(c: &Cluster, alice: &Client) -> (String, usize, String, Vec<u64>) {
+    let kv = deploy(alice, "kv").await;
+    let _i = set(alice, &kv, "a", "1").await;
+    let (at, name) = back_up(c, &kv).await;
+    let _i = set(alice, &kv, "a", "changed").await;
+    let node = &c.nodes[at].as_ref().unwrap().node;
+    let on = node.sys(|s| s.apps.records[&kv].replicas.clone());
+    let mut target: Vec<u64> = (1..=4).filter(|n| !on.contains(n)).collect();
+    target.extend(on.iter().filter(|n| **n != at as u64 + 1));
+    node.stop_move_at(Some("joining"), true);
+    let cut = ops_at(c, at)
+        .await
+        .ops()
+        .set_replicas(&kv, target, Some(&harness::operator_sign))
+        .await;
+    assert!(cut.is_err());
+    node.stop_move_at(None, false);
+    let cut = node.sys(|s| s.apps.records[&kv].clone());
+    assert_eq!((cut.replicas.len(), cut.moving.is_some()), (4, true));
+    (kv, at, name, on)
+}
+
+/// A restore takes the place of a move cut short: the app is on the nodes its record names, with
+/// what the backup holds and no move under way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_restore_takes_the_place_of_a_move_cut_short() {
+    let c = Cluster::start_dense(4).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let (kv, at, name, _on) = cut_a_move_short(&c, &alice).await;
+    let node = &c.nodes[at].as_ref().unwrap().node;
+
+    let out = restore(&c, at, &kv, json!({ "backup": name }))
+        .await
+        .unwrap();
+    assert_eq!(out["status"]["voters"], json!([1, 2, 3, 4]), "{out}");
+    let now = node.sys(|s| s.apps.records[&kv].clone());
+    assert_eq!((now.replicas.len(), now.moving), (4, None));
+    let index = set(&alice, &kv, "b", "2").await;
+    let restored = on_replica(&c, at, &alice, &kv, "a", index).await;
+    assert_eq!(restored, json!("1"));
+}
+
+/// A restore waits for every node the app's record names; a move onto the ones that run takes a
+/// stopped node out of the record, and the restore ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_restore_that_waits_for_a_stopped_node_ends_after_a_move_off_it() {
+    let mut c = Cluster::start_dense_with(4, |cfg| {
+        calimero_node::testing::restore_resume_after(&cfg.data_dir, Duration::from_secs(1));
+    })
+    .await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let (kv, at, name, on) = cut_a_move_short(&c, &alice).await;
+    let down = (1..=4).find(|n| !on.contains(n)).unwrap();
+    c.stop(usize::try_from(down).unwrap() - 1).await;
+    let stuck = restore(&c, at, &kv, json!({ "backup": name })).await;
+    assert!(stuck.is_err(), "{stuck:?}");
+    let node = &c.nodes[at].as_ref().unwrap().node;
+    let restoring = || node.sys(|s| s.apps.records[&kv].restore.is_some());
+    assert!(restoring());
+
+    let ops = ops_at(&c, at).await;
+    let deadline = tokio::time::Instant::now() + crate::harness::poll::EVENTUALLY;
+    while let Err(e) = (ops.ops())
+        .set_replicas(&kv, on.clone(), Some(&harness::operator_sign))
+        .await
+    {
+        assert!(tokio::time::Instant::now() < deadline, "the move: {e}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    crate::harness::poll::until(
+        crate::harness::poll::EVENTUALLY,
+        "the restore ends on the running nodes",
+        || !restoring(),
+    )
+    .await;
+    let mut now = node.sys(|s| s.apps.records[&kv].clone());
+    now.replicas.sort_unstable();
+    let mut want = on;
+    want.sort_unstable();
+    assert_eq!((now.replicas, now.moving), (want, None));
+    let here = c.client(at);
+    here.use_session(alice.session().await.unwrap()).await;
+    let index = set(&here, &kv, "b", "2").await;
+    let restored = on_replica(&c, at, &alice, &kv, "a", index).await;
+    assert_eq!(restored, json!("1"));
+}
+
 /// An organization's group moves to another leader while the first one's backup runs: the first
 /// writes nothing more of it, so the backups of all nodes together still found the cluster, with
 /// what the new leader wrote.
