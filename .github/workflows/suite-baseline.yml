@@ -1,0 +1,60 @@
+name: Suite baseline
+on:
+  push:
+    branches: ["test/suite-baseline-10x"]
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_TARGET_DIR: ${{ github.workspace }}/target
+  CARGO_PROFILE_DEV_DEBUG: "0"
+jobs:
+  suite:
+    name: Set ${{ matrix.set }} shard ${{ matrix.shard }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        set: [1, 2]
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust-ci
+        with:
+          shared-key: ci-checks
+          save-if: false
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-nextest@0.9.146,cargo-expand@1.0.127
+      - name: Build the test apps
+        run: cargo run -p calimero-app-build --example build-test-apps
+      - name: Build the tests
+        run: cargo nextest run --workspace --no-run
+      - name: Run the shard five times
+        env:
+          PARTITION: count:${{ matrix.shard }}/4
+          SHARD: ${{ matrix.shard }}
+          NEXTEST_TEST_THREADS: "8"
+          NEXTEST_PROFILE: ci
+        run: |
+          export TEST_HOSTS=$(hostname -I | awk '{print $1}'),127.0.0.1,0.0.0.0
+          printf '\n[profile.ci.junit]\npath = "junit.xml"\n' >> .config/nextest.toml
+          mkdir -p out
+          for i in 1 2 3 4 5; do
+            s=$(date +%s)
+            cargo nextest run --workspace --partition "$PARTITION" --no-fail-fast; r1=$?
+            m=$(date +%s); cp target/nextest/ci/junit.xml "out/full-$i.xml"
+            CALIMERO_TEST_SPARSE=1 cargo nextest run --workspace --partition "$PARTITION" -E 'binary_id(calimero-node::it) & test(/^cluster::/)' --no-tests=pass --no-fail-fast; r2=$?
+            e=$(date +%s); cp target/nextest/ci/junit.xml "out/sparse-$i.xml"
+            echo "$i full=$((m-s)) exit=$r1 sparse=$((e-m)) exit=$r2" | tee -a out/walls.txt
+          done
+        shell: bash --noprofile --norc {0}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: baseline-${{ matrix.set }}-${{ matrix.shard }}
+          path: out
+          retention-days: 14
