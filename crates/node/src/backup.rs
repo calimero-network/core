@@ -246,7 +246,7 @@ impl CheckedGroup {
     }
 
     /// Drop the segments of `subject` in `dir` that no backup there lists. After an error the next
-    /// pass reads the newest backup again, and with it does this again.
+    /// pass looks at the directory again, and with it does this again.
     pub(crate) fn prune_segments(
         &mut self,
         dir: &Path,
@@ -263,7 +263,7 @@ impl CheckedGroup {
         let at = dir.join(subject).join(SEGMENTS);
         let pruned = prune_segments(&at, listed, self.written);
         if pruned.is_err() {
-            self.read_again();
+            self.listed = None;
         }
         pruned
     }
@@ -2279,6 +2279,31 @@ pub(crate) mod tests {
         pass(2);
         let kept = kept_segments(dir.path(), "app").unwrap();
         assert!(kept.contains(&segment_name(&key, &"a".repeat(64))));
+    }
+
+    #[test]
+    fn a_backup_that_opened_is_not_read_again_where_its_segments_do_not_list() {
+        let (dir, key) = (tempfile::tempdir().unwrap(), file_key(&[7; 32], "app"));
+        let _name = add_backup(dir.path(), "app", 1, 4, 450);
+        std::fs::write(dir.path().join("app").join(SEGMENTS), b"no directory").unwrap();
+        let covered = Covered {
+            app: true,
+            subject: "app".to_owned(),
+            group: 4,
+            index: Some(1),
+            fault: None,
+        };
+        let mut first = check_newest(dir.path(), &[7; 32], &covered, None);
+        // As a pass finds a directory that did not change lately.
+        let now = SystemTime::now() + SETTLED * 2;
+        first.listed =
+            Directory::settled(&dir.path().join("app"), now).map(|d| (d, Instant::now()));
+        assert!(first.stands(4, first.listed.as_ref()));
+        assert!(first.prune_segments(dir.path(), "app", &key).is_err());
+        let next = check_newest(dir.path(), &[7; 32], &covered, Some(&first));
+        assert!(next.relisted, "the clean-up is tried again");
+        let read = |c: &CheckedGroup| Arc::clone(c.segments().unwrap().0);
+        assert!(Arc::ptr_eq(&read(&first), &read(&next)));
     }
 
     #[test]

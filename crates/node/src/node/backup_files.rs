@@ -27,11 +27,14 @@ const MAX_OFFERS: usize = 3;
 /// With less than this share of a disk free, nothing is held on it, or copied to it, for a backup.
 const LOW_DISK_PERCENT: u64 = 15;
 
+/// What waits, by app: a pass works on a copy, which costs little however many segments wait.
+type AllWaiting = BTreeMap<String, Arc<Waiting>>;
+
 /// What backups list and the directory lacks, and what became of it.
 #[derive(Default)]
 pub(crate) struct BackupFiles {
     /// By app; `None` until [`Node::know_waiting`] read what the last run of this node left.
-    waiting: Mutex<Option<BTreeMap<String, Waiting>>>,
+    waiting: Mutex<Option<AllWaiting>>,
     /// The apps whose note of it does not read: any segment may be one that waits for them.
     unread: Mutex<BTreeSet<String>>,
     /// Whether the log says that the directory does not list.
@@ -51,7 +54,7 @@ pub(crate) struct BackupFiles {
 }
 
 impl BackupFiles {
-    fn waiting(&self) -> MutexGuard<'_, Option<BTreeMap<String, Waiting>>> {
+    fn waiting(&self) -> MutexGuard<'_, Option<AllWaiting>> {
         self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -112,27 +115,27 @@ fn is_held((first, _): Span, now: u64) -> bool {
 /// Marks the backups as not complete that list a segment that is not in the `newest` one and that
 /// `may_come` says no pass can copy any more. Answers how many segments those are.
 fn mark_lost(
-    waits: &mut Waiting,
+    waits: &mut Arc<Waiting>,
     newest: &HashSet<&SegmentHash>,
     may_come: impl Fn(&SegmentHash, Span) -> bool,
 ) -> usize {
-    let all = waits.segments.len();
-    waits.segments.retain(|hash, span| {
-        let kept = newest.contains(hash) || may_come(hash, *span);
-        if !kept {
+    let lost: Vec<_> = (waits.segments.iter())
+        .filter(|(hash, span)| !newest.contains(hash) && !may_come(hash, **span))
+        .map(|(hash, span)| (*hash, *span))
+        .collect();
+    if !lost.is_empty() {
+        let waits = Arc::make_mut(waits);
+        for (hash, span) in &lost {
+            let _span = waits.segments.remove(hash);
             let _new = waits.lost.insert(*span);
         }
-        kept
-    });
-    all - waits.segments.len()
+    }
+    lost.len()
 }
 
 /// Every `waiting` segment with its app: one of each app in turn, from the app after `last` on. An
 /// app's own come in no order, so that a pass does not ask for the same few again that none gives.
-fn in_turn(
-    waiting: &BTreeMap<String, Waiting>,
-    last: Option<&str>,
-) -> Vec<(Arc<str>, SegmentHash)> {
+fn in_turn(waiting: &AllWaiting, last: Option<&str>) -> Vec<(Arc<str>, SegmentHash)> {
     let mut queues: VecDeque<_> = (waiting.iter())
         .map(|(app, w)| {
             (
@@ -201,7 +204,11 @@ impl Node {
         let mut waiting = self.backup_files.waiting();
         if waiting.is_none() {
             *self.backup_files.unread() = unread;
-            *waiting = Some(left);
+            *waiting = Some(
+                (left.into_iter())
+                    .map(|(app, w)| (app, Arc::new(w)))
+                    .collect(),
+            );
         }
         Ok(())
     }
@@ -221,7 +228,7 @@ impl Node {
                     if let Some(noted) = noted {
                         let mut waiting = self.backup_files.waiting();
                         let all = waiting.get_or_insert_default();
-                        all.entry(app.clone()).or_default().add(noted);
+                        Arc::make_mut(all.entry(app.clone()).or_default()).add(noted);
                     }
                     let _was = self.backup_files.unread().remove(&app);
                 }
@@ -307,10 +314,11 @@ impl Node {
             let waits = (waiting.get_or_insert_default())
                 .entry(app.to_owned())
                 .or_default();
+            let segments = &mut Arc::make_mut(waits).segments;
             for hash in new {
-                let _span = waits.segments.entry(*hash).or_insert((now, now));
+                let _span = segments.entry(*hash).or_insert((now, now));
             }
-            waits.clone()
+            Arc::clone(waits)
         };
         // The end of the pass writes it again, and says so if that fails too.
         if self.note_waiting(dir, app, &waits).is_err() {
@@ -323,14 +331,14 @@ impl Node {
     ///
     /// # Errors
     /// The directory does not list.
-    pub(super) fn waits_of(&self, app: &str) -> std::io::Result<Option<Waiting>> {
+    pub(super) fn waits_of(&self, app: &str) -> std::io::Result<Option<Arc<Waiting>>> {
         self.know_waiting()?;
         Ok((self.backup_files.waiting().as_ref()).and_then(|all| all.get(app).cloned()))
     }
 
     /// Undoes [`Self::hold_for_backup`] for a backup of `app` that was not written: only what
     /// waited `before` it still does.
-    pub(super) fn release_hold(&self, dir: &Path, app: &str, before: Option<Waiting>) {
+    pub(super) fn release_hold(&self, dir: &Path, app: &str, before: Option<Arc<Waiting>>) {
         let _noting = self.backup_files.noting();
         if self.waits_of(app).is_ok_and(|now| now == before) {
             return;
@@ -383,21 +391,29 @@ impl Node {
         for (app, group) in checked.groups.iter().filter(|(a, g)| to_do(a, g)) {
             if let Some((segments, written_at)) = group.segments() {
                 let waits = waiting.entry(app.clone()).or_default();
-                for hash in &**segments {
-                    let span = waits.segments.entry(*hash);
-                    span.or_insert((written_at, written_at)).1 = written_at;
+                let noted = |h| (waits.segments.get(h)).is_some_and(|span| span.1 == written_at);
+                if !segments.iter().all(noted) {
+                    let waits = Arc::make_mut(waits);
+                    for hash in &**segments {
+                        let span = waits.segments.entry(*hash);
+                        span.or_insert((written_at, written_at)).1 = written_at;
+                    }
                 }
             }
         }
         let _not_listed = self.drop_kept(dir, &mut waiting, &mut failed);
         for (app, waits) in &mut waiting {
             if let Some(oldest) = checked.groups.get(app).and_then(|g| g.oldest()) {
-                waits.lost.retain(|(_, last)| *last >= oldest);
+                if waits.lost.iter().any(|(_, last)| *last < oldest) {
+                    Arc::make_mut(waits)
+                        .lost
+                        .retain(|(_, last)| *last >= oldest);
+                }
             }
         }
         waiting.retain(|_, waits| !waits.is_empty());
         for (app, group) in checked.groups.iter_mut().filter(|(a, g)| to_do(a, g)) {
-            group.lacks_files(waiting.get(app));
+            group.lacks_files(waiting.get(app).map(|w| &**w));
             let key = backup::file_key(&self.cluster_key, app);
             if let Err(e) = group.prune_segments(dir, app, &key) {
                 failed.push((app.clone(), e));
@@ -438,7 +454,7 @@ impl Node {
             let mut checked = Arc::unwrap_or_clone(checked);
             self.mark_lost(&checked, &mut waiting, &not_listed);
             for (app, group) in &mut checked.groups {
-                group.lacks_files(waiting.get(app));
+                group.lacks_files(waiting.get(app).map(|w| &**w));
             }
             self.tell_checked(checked);
         }
@@ -450,7 +466,7 @@ impl Node {
     fn drop_kept(
         &self,
         dir: &Path,
-        waiting: &mut BTreeMap<String, Waiting>,
+        waiting: &mut AllWaiting,
         failed: &mut Vec<(String, eyre::Report)>,
     ) -> HashSet<String> {
         let mut not_listed = HashSet::new();
@@ -459,7 +475,15 @@ impl Node {
             match backup::kept_segments(dir, app) {
                 Ok(kept) => {
                     let name = |hash: &SegmentHash| backup::segment_name(&key, &hash.to_string());
-                    waits.segments.retain(|hash, _| !kept.contains(&name(hash)));
+                    let here: Vec<_> = (waits.segments.keys().copied())
+                        .filter(|hash| kept.contains(&name(hash)))
+                        .collect();
+                    if !here.is_empty() {
+                        let segments = &mut Arc::make_mut(waits).segments;
+                        for hash in &here {
+                            let _span = segments.remove(hash);
+                        }
+                    }
                 }
                 Err(e) => {
                     failed.push((app.clone(), e.into()));
@@ -475,15 +499,15 @@ impl Node {
         &self,
         dir: &Path,
         before: &BTreeSet<String>,
-        waiting: &BTreeMap<String, Waiting>,
+        waiting: &AllWaiting,
         failed: &mut Vec<(String, eyre::Report)>,
     ) {
-        let none = Waiting::default();
+        let none = Arc::default();
         for app in before.iter().chain(waiting.keys()).collect::<HashSet<_>>() {
             let now = waiting.get(app).unwrap_or(&none);
             // As it is on disk: the last pass may have failed to write it.
             let noted = backup::waiting_of(dir, &self.cluster_key, app);
-            if noted.is_ok_and(|noted| noted.as_ref().unwrap_or(&none) == now) {
+            if noted.is_ok_and(|noted| noted.unwrap_or_default() == **now) {
                 continue;
             }
             if let Err(e) = self.note_waiting(dir, app, now) {
@@ -614,7 +638,7 @@ impl Node {
             backup::keep_segment(dir, app, &key, &segment.to_string(), bytes)?;
             if let Some(waits) = (self.backup_files.waiting().as_mut()).and_then(|w| w.get_mut(app))
             {
-                let _since = waits.segments.remove(&segment);
+                let _since = Arc::make_mut(waits).segments.remove(&segment);
             }
             Ok(())
         });
@@ -664,12 +688,7 @@ impl Node {
 
     /// [`mark_lost`] in every app, counted and logged. A segment not here is lost once the app no
     /// longer lists it, as no replica then serves it, or once it is past the time to hold.
-    fn mark_lost(
-        &self,
-        checked: &Checked,
-        waiting: &mut BTreeMap<String, Waiting>,
-        not_listed: &HashSet<String>,
-    ) {
+    fn mark_lost(&self, checked: &Checked, waiting: &mut AllWaiting, not_listed: &HashSet<String>) {
         let now = now_secs();
         for (app, waits) in waiting.iter_mut().filter(|(a, _)| !not_listed.contains(*a)) {
             let newest: HashSet<&SegmentHash> = (checked.groups.get(app))
@@ -720,17 +739,17 @@ mod tests {
     #[test]
     fn a_lost_segment_marks_the_backups_that_list_it() {
         let segments = ["listed", "coming", "gone"].map(|h| (hash_of(h), (10, 20)));
-        let mut waits = Waiting {
+        let mut waits = Arc::new(Waiting {
             segments: segments.into(),
             ..Waiting::default()
-        };
+        });
         let listed = hash_of("listed");
         let coming = |h: &SegmentHash, _| *h == hash_of("coming");
         let lost = mark_lost(&mut waits, &[&listed].into(), coming);
         assert_eq!(lost, 1);
         assert_eq!(waits.lost, [(10, 20)].into());
         assert_eq!(
-            waits.segments.into_keys().collect::<HashSet<_>>(),
+            waits.segments.keys().copied().collect::<HashSet<_>>(),
             [hash_of("coming"), listed].into()
         );
     }
@@ -742,7 +761,7 @@ mod tests {
             ..Waiting::default()
         };
         let waiting = [("a", ["1", "2"].as_slice()), ("b", &["3"]), ("c", &["4"])]
-            .map(|(app, hashes)| (app.to_owned(), waits(hashes)));
+            .map(|(app, hashes)| (app.to_owned(), Arc::new(waits(hashes))));
         let apps = |last: Option<&str>| -> String {
             (in_turn(&waiting.clone().into(), last).into_iter())
                 .map(|(app, _)| app.to_string())
