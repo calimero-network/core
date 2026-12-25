@@ -95,6 +95,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use calimero_identity::{b64url, random, RelyingParty};
+use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use url::Url;
@@ -4056,21 +4057,25 @@ pub(crate) fn page_principal(node: &Node, account: &str, sys_index: Option<u64>)
     }
 }
 
-async fn act(
-    node: &Arc<Node>,
-    req: &ConsentRequest,
+/// Do what `req` asks. Each action is a future of its own, so that none takes the stack of all of
+/// them: an upgrade that creates apps nests their creates deep.
+fn act<'a>(
+    node: &'a Arc<Node>,
+    req: &'a ConsentRequest,
     confirm: Option<ConfirmBody>,
     sys_index: Option<u64>,
-) -> Result<Acted, ApiError> {
+) -> BoxFuture<'a, Result<Acted, ApiError>> {
     let p = page_principal(node, &req.account, sys_index);
     let account_subject = format!("account:{}", req.account);
-    let Json(v) = match &req.action {
-        Action::Org(a) => return orgs::act(node, &p, a, confirm).await,
-        Action::PublicLink(a) => return public_links::act(node, &p, a, confirm).await,
-        Action::BytesEgress { app, on, .. } => {
-            return bytes_egress::act(node, &p, app, *on, confirm).await
+    match &req.action {
+        Action::Org(a) => Box::pin(async move { orgs::act(node, &p, a, confirm).await }),
+        Action::PublicLink(a) => {
+            Box::pin(async move { public_links::act(node, &p, a, confirm).await })
         }
-        Action::Updates { org } => {
+        Action::BytesEgress { app, on, .. } => {
+            Box::pin(async move { bytes_egress::act(node, &p, app, *on, confirm).await })
+        }
+        Action::Updates { org } => Box::pin(async move {
             // Nothing is logged: the passkey shows the list to the person on this page,
             // never to the app that holds its address.
             let _consent = consent(
@@ -4082,9 +4087,9 @@ async fn act(
                 confirm,
             )
             .await?;
-            return Ok(Acted::shown(json!({ "unlocked": true })));
-        }
-        Action::Install { install, .. } => {
+            Ok(Acted::shown(json!({ "unlocked": true })))
+        }),
+        Action::Install { install, .. } => Box::pin(async move {
             // `POST /apps` takes no passkey; the page does, so the person (not the app that
             // sent them) creates it. Nothing is logged beyond what `POST /apps` logs.
             let args = json!({
@@ -4107,33 +4112,38 @@ async fn act(
                 crate::api::apps::create_installed(node, &p, req.account.clone(), install.clone())
                     .await?;
             let outcome = json!({ "appId": v["appId"], "links": v["links"] });
-            return Ok(Acted {
+            Ok(Acted {
                 shown: outcome.clone(),
                 outcome: Some(outcome),
-            });
-        }
+            })
+        }),
         Action::UpdatePolicy {
             org, app, policy, ..
-        } => {
-            crate::api::set_upgrade_policy(node, &p, org, app.as_deref(), *policy, confirm).await?
-        }
+        } => Box::pin(async move {
+            let Json(v) =
+                crate::api::set_upgrade_policy(node, &p, org, app.as_deref(), *policy, confirm)
+                    .await?;
+            Ok(Acted::shown(v))
+        }),
         Action::ApproveFirst {
             app,
             package,
             version,
             unit,
             ..
-        } => {
+        } => Box::pin(async move {
             let record = node.app(app).await?;
             let package = package.as_deref();
-            crate::api::approve_upgrade(node, &p, &record, (package, version), *unit, confirm)
-                .await?
-        }
+            let Json(v) =
+                crate::api::approve_upgrade(node, &p, &record, (package, version), *unit, confirm)
+                    .await?;
+            Ok(Acted::shown(v))
+        }),
         Action::CreateOrg {
             name,
             app_team,
             capabilities,
-        } => {
+        } => Box::pin(async move {
             // `POST /orgs` takes no passkey; the page does, so the person
             // (not the app that sent them) creates it. Nothing is logged
             // beyond what `POST /orgs` logs, and with an app team the same
@@ -4157,12 +4167,12 @@ async fn act(
                 *capabilities,
             )
             .await?;
-            return Ok(Acted {
+            Ok(Acted {
                 shown: v.clone(),
                 outcome: Some(v),
-            });
-        }
-        Action::CreateInvite { terms } => {
+            })
+        }),
+        Action::CreateInvite { terms } => Box::pin(async move {
             let Json(v) = create_invite(
                 node,
                 &p,
@@ -4181,12 +4191,12 @@ async fn act(
             // The token goes to the app that asked, over the sealed
             // `/result`, never in the page's answer, which travels in the
             // clear.
-            return Ok(Acted {
+            Ok(Acted {
                 shown: json!({ "org": terms.org }),
                 outcome: Some(v),
-            });
-        }
-        Action::AcceptInvite { token } => {
+            })
+        }),
+        Action::AcceptInvite { token } => Box::pin(async move {
             // `POST /invites/{token}/redeem` takes no passkey; the page does.
             let _consent = consent(
                 node,
@@ -4198,21 +4208,21 @@ async fn act(
             )
             .await?;
             let Json(v) = redeem_invite(node, req.account.clone(), &token.0).await?;
-            return Ok(Acted {
+            Ok(Acted {
                 shown: v.clone(),
                 outcome: Some(v),
-            });
-        }
+            })
+        }),
         Action::Release {
             scope,
             version,
             change,
-        } => {
+        } => Box::pin(async move {
             let (approved, shown) = match change {
                 ReleaseChange::Approve { policy_digest } => (true, Some(policy_digest.as_str())),
                 ReleaseChange::Withdraw => (false, None),
             };
-            set_release_approval(
+            let Json(v) = set_release_approval(
                 node,
                 &p,
                 scope.clone(),
@@ -4223,15 +4233,16 @@ async fn act(
                 },
                 shown,
             )
-            .await?
-        }
+            .await?;
+            Ok(Acted::shown(v))
+        }),
         Action::UpgradeUnit {
             app,
             version,
             targets,
             adds,
             ..
-        } => {
+        } => Box::pin(async move {
             // What the page showed is what is approved: the same members to the same
             // releases, and the same apps created, judged again now.
             let plan = crate::api::unit_plan(node, &req.account, app, version).await?;
@@ -4241,22 +4252,25 @@ async fn act(
             if &plan.adds != adds {
                 return Err(stale("the apps the upgrade would create"));
             }
-            Box::pin(crate::api::upgrade_unit(node, &p, app, version, confirm)).await?
-        }
+            let Json(v) =
+                Box::pin(crate::api::upgrade_unit(node, &p, app, version, confirm)).await?;
+            Ok(Acted::shown(v))
+        }),
         Action::Delegate {
             source,
             target,
             methods,
             ..
-        } => {
+        } => Box::pin(async move {
             // What the page listed is what is granted: the same methods, judged again now.
             let (_, _, now) =
                 crate::api::apps::delegation_plan(node, &req.account, source, target).await?;
             if &now != methods {
                 return Err(stale("the methods the app's release lists"));
             }
-            crate::api::apps::delegate(node, &p, source, target, confirm).await?
-        }
+            let Json(v) = crate::api::apps::delegate(node, &p, source, target, confirm).await?;
+            Ok(Acted::shown(v))
+        }),
         Action::Upgrade {
             app,
             package,
@@ -4265,7 +4279,7 @@ async fn act(
             move_lineage,
             adds,
             ..
-        } => {
+        } => Box::pin(async move {
             // The apps the page said the upgrade creates are the ones it creates.
             let record = node.app_caught_up(app).await?;
             let to = crate::system::PackageRef {
@@ -4277,8 +4291,7 @@ async fn act(
             if &crate::api::adds_to(node, &record, Some(&to)).await? != adds {
                 return Err(stale("the apps the upgrade would create"));
             }
-            // Boxed: an upgrade that creates apps nests their creates too deep for a worker's stack.
-            Box::pin(upgrade_app(
+            let Json(v) = Box::pin(upgrade_app(
                 node,
                 &p,
                 app.clone(),
@@ -4292,15 +4305,16 @@ async fn act(
                 },
                 None,
             ))
-            .await?
-        }
+            .await?;
+            Ok(Acted::shown(v))
+        }),
         Action::Outbound {
             scope,
             package,
             prefixes,
             ..
-        } => {
-            set_outbound_approval(
+        } => Box::pin(async move {
+            let Json(v) = set_outbound_approval(
                 node,
                 &p,
                 scope.clone(),
@@ -4313,10 +4327,10 @@ async fn act(
                     confirm,
                 },
             )
-            .await?
-        }
-    };
-    Ok(Acted::shown(v))
+            .await?;
+            Ok(Acted::shown(v))
+        }),
+    }
 }
 
 /// `POST /consent/{id}/decline`: nothing is approved; the app learns so.
