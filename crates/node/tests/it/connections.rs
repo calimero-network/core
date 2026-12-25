@@ -209,22 +209,28 @@ async fn a_node_serving_all_the_requests_it_takes_says_when_to_ask_again() {
     })
     .await;
     let at = address(&c, 0);
-    // Its body never ends, so it is being served from its head on.
-    let _served = sent(
-        &at,
-        "POST /auth/passkey/register/begin HTTP/1.1\r\nhost: n\r\ncontent-type: application/json\r\n\
-         content-length: 99\r\n\r\npart",
-    )
-    .await;
+    // Its body never ends, so it is being served from its head on. It and the ask go on two
+    // connections, so the ask may take the one slot first and turn it away: then it is sent
+    // again, into the slot the ask left.
+    const SERVED: &str = "POST /auth/passkey/register/begin HTTP/1.1\r\nhost: n\r\n\
+                          content-type: application/json\r\ncontent-length: 99\r\n\r\npart";
+    let mut served = sent(&at, SERVED).await;
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let ask = "GET /auth/me HTTP/1.1\r\nhost: n\r\n\r\n";
         let refused = answered(&mut sent(&at, ask).await).await;
         if refused.starts_with("HTTP/1.1 503") {
             assert!(refused.contains("retry-after: 1\r\n"), "{refused}");
+            assert!(refused.contains("serving as many requests"), "{refused}");
             break;
         }
         assert!(Instant::now() < deadline, "{refused}");
+        let mut got = [0; 16];
+        let turned_away =
+            tokio::time::timeout(Duration::from_millis(100), served.read(&mut got)).await;
+        if turned_away.is_ok() {
+            served = sent(&at, SERVED).await;
+        }
     }
 }
 
