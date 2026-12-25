@@ -138,21 +138,22 @@ async fn a_cluster_comes_back_from_its_recovery_disk_after_every_kms_is_gone() {
     assert_eq!(set["apps"], 1);
 
     // The survivor's recovery disk, once it knows the key.
-    let mut written = 0;
-    for _ in 0..100 {
-        written += survivor.write_recovery().await.unwrap().written;
-        if written >= 3 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    assert!(written >= 3, "the system, the app and its code: {written}");
     let recovery: PathBuf = survivor.config.recovery_dir.clone().unwrap();
     let at = disk::holder_dir(&recovery, &BackupHolder::Operator);
-    // A second pass with nothing new writes nothing.
-    assert_eq!(survivor.write_recovery().await.unwrap().written, 0);
+    let app = format!("app-{kv}.");
+    let written = |kind: &str| disk::files_of(&at, kind).is_ok_and(|files| !files.is_empty());
+    let what =
+        "the system, the app and its code are written, and a pass with nothing new writes nothing";
+    harness::poll::eventually(harness::poll::EVENTUALLY, what, || async {
+        // A file is named by the second it was written in.
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        let wrote = survivor.write_recovery().await.unwrap().written;
+        let whole = ["system.", &app, "code-"].into_iter().all(written);
+        (whole && wrote == 0).then_some(()).ok_or((whole, wrote))
+    })
+    .await;
     // Only the holder's key opens a file.
-    let app_file = newest(&at, &format!("app-{kv}."));
+    let app_file = newest(&at, &app);
     let header = disk::read(&at.join(&app_file)).unwrap().header;
     assert_eq!(header.kind, Kind::App);
     let (stranger, _) = disk::new_keypair();
