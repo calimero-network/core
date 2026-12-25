@@ -393,7 +393,7 @@ restarted_at! {
 }
 
 /// A record that leaves out the voter that leads the group, as a move could write it below the
-/// cluster version that names moves, deletes nothing there: it may be the only copy.
+/// cluster version that names moves, deletes nothing there while it leads the group.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_node_keeps_the_group_it_leads_whatever_the_record_says() {
     let f = start_with(Cluster::start_with(4, alone).await).await;
@@ -405,7 +405,7 @@ async fn a_node_keeps_the_group_it_leads_whatever_the_record_says() {
     write_step(&f, first, &others, MoveStep::Finish, &proof).await;
     assert_eq!(placed(&f, first), ids(&others));
     for _ in 0..30 {
-        assert!(f.mark(first, &id).is_some(), "the only copy is gone");
+        assert!(f.mark(first, &id).is_some(), "the group it leads is gone");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }

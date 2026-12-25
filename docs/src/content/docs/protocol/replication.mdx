@@ -427,9 +427,8 @@ even if its caller disconnects. That guard is in the leader's memory, so the
 log judges too: step 2 writes the move's id (the hash of the operator's
 signature over it) into the app's record and spends the signature, and step 6
 applies only while the record still names that move. A newer move, sent to a new
-leader, and a restore take its place; the older move then ends `400 REJECTED`
-and records nothing, or it would name nodes the app has left since, and the
-node holding the only copy would delete it.
+leader, and a restore or an undo take its place; the older move then ends `400
+REJECTED` and records nothing, since the app may have left the nodes it names.
 A node drops the group only on a record it has just read fresh, once more for each group it drops: a node that is behind keeps it, since the app may be back on it.
 It reads the root group, and the organization's own group too where it is meant to hold that one; a node that is not judges by root's copy of the record alone, which can be a moment older.
 It keeps the group, whatever the record says, while it leads it as a voter or is its only voter.
@@ -443,8 +442,8 @@ A move under way as the cluster version rises to 1.0.4 is refused `400 REJECTED`
 
 **A move cut short.**
 It answers an error, leaves the voters as they were or already changed, and keeps every old node and its copies.
-Nothing resumes it: until the move is sent again and ends, or a restore takes its place, `GET /ops/placement` shows `moving: true` on the app (from cluster version 1.0.4 on).
-A restore puts the app on every node its record names then, the old ones and the new ones.
+Nothing resumes it: until the move is sent again and ends, or a restore or an undo takes its place, `GET /ops/placement` shows `moving: true` on the app (from cluster version 1.0.4 on).
+A restore or an undo puts the app on every node its record names then, the old ones and the new ones.
 
 **Files after a move.**
 A move hands the new voters what they lack of the app's files as it runs.

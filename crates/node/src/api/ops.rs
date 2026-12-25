@@ -823,8 +823,8 @@ async fn move_replicas(
         .await?;
     node.move_step("joining").await?;
     all_follow(&node, &g, &addrs).await?;
-    // Files reach a majority of the voters as they are now: from here to the voter change this
-    // leader commits nothing, so the nodes that vote after it hold every file there is.
+    // From here to the voter change this leader commits nothing: each node handed files holds every
+    // file there is, and each file is on a majority of the nodes that vote after the change.
     let held = crate::node::retry_within(LAST_HAND_OVER_WITHIN, LAST_HAND_OVER_PAUSE, || async {
         node.move_step("handing over").await?;
         let most = node.hand_over_bytes(&app, &g, &joining, &handed).await?;

@@ -113,7 +113,10 @@ async fn an_app_takes_writes_all_through_a_raise_from_one_replica() {
         let (alice, app) = (&alice, &app);
         async move {
             let apps = alice.apps();
-            apps.call(app, "set", Some(args), None, None, None).await
+            let set = apps.call(app, "set", Some(args), None, None, None);
+            // A move holds writes for 10 s at most.
+            let answered = tokio::time::timeout(Duration::from_secs(12), set).await;
+            answered.expect("a write waits longer than a move may hold it")
         }
     };
     let _ok = set("before".into()).await.unwrap();
