@@ -333,6 +333,22 @@ async fn a_removed_leader_counts_itself_as_no_leader() {
         others(&c, gone).into_iter().find(leads)
     })
     .await;
+    // A node that still takes the old leader for the leader asks it, which cannot confirm it leads.
+    harness::poll::eventually(
+        harness::poll::EVENTUALLY,
+        "all know the new leaders",
+        || {
+            let known = |s: calimero_log::Status| s.leader.is_some_and(|l| l != gone);
+            let on = |n: &Arc<Node>| {
+                let app = n.hosted(&app).map(|g| g.status());
+                [Some(n.system.status()), n.tenant_status(&org), app]
+            };
+            let states: Vec<_> = others(&c, gone).iter().flat_map(on).flatten().collect();
+            let all = states.iter().cloned().all(known);
+            std::future::ready(if all { Ok(()) } else { Err(states) })
+        },
+    )
+    .await;
     let left: Vec<u64> = (others(&c, gone).iter().map(|n| n.config.node_id)).collect();
     let _moved = ops_at(&c, app_leads.config.node_id as usize - 1)
         .await
