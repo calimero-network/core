@@ -7781,15 +7781,66 @@ impl Node {
 
     /// Write encrypted snapshots of the app groups this node leads, and of
     /// the system group when it leads it (`Self::back_up`).
+    /// Then copy the bytes of files the backups there wait for.
     pub async fn backup(&self) -> eyre::Result<crate::backup::BackupReport> {
-        self.back_up(false).await
+        self.back_up_with_files(false).await
     }
 
     /// [`Self::backup`] of every group this node holds, leader or not: what a
     /// node of a cluster that lost a majority (no leader anywhere) still has,
     /// for founding the cluster again (`node::restore`).
+    #[cfg(feature = "testing")]
     pub async fn backup_everything(&self) -> eyre::Result<crate::backup::BackupReport> {
-        self.back_up(true).await
+        self.back_up_with_files(true).await
+    }
+
+    /// The states alone, for one who asks and waits (with `everything` as [`Self::back_up`]): the
+    /// bytes of files they lack are noted, and the next [`Self::backup`] copies them.
+    pub async fn backup_states(
+        &self,
+        everything: bool,
+    ) -> eyre::Result<crate::backup::BackupReport> {
+        let (report, failed) = self.back_up(everything).await?;
+        self.answer_backup(report, failed)
+    }
+
+    async fn back_up_with_files(
+        &self,
+        everything: bool,
+    ) -> eyre::Result<crate::backup::BackupReport> {
+        let (report, mut failed) = self.back_up(everything).await?;
+        for (app, e) in self.copy_backup_segments().await {
+            if !failed.iter().any(|(subject, _)| *subject == app) {
+                failed.push((app, e));
+            }
+        }
+        self.answer_backup(report, failed)
+    }
+
+    fn answer_backup(
+        &self,
+        report: crate::backup::BackupReport,
+        failed: Vec<(String, eyre::Report)>,
+    ) -> eyre::Result<crate::backup::BackupReport> {
+        if let Some((groups, good)) = self.backups_checked().map(|c| c.counts()) {
+            if good < groups {
+                warn!(groups, good, "not every group's newest backup is good");
+            }
+        }
+        let mut failures = failed.into_iter();
+        let Some((first, e)) = failures.next() else {
+            return Ok(report);
+        };
+        let others: Vec<String> = failures.map(|(subject, _)| subject).collect();
+        let also = if others.is_empty() {
+            String::new()
+        } else {
+            format!(" (and {}: {})", others.len(), others.join(", "))
+        };
+        Err(e.wrap_err(format!(
+            "backing up {first}{also}; {} other groups were backed up",
+            report.backed_up.len()
+        )))
     }
 
     /// What the last backup pass found in `--backup-dir` (`None`: none ended yet).
@@ -7798,6 +7849,13 @@ impl Node {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
+    }
+
+    fn tell_checked(&self, checked: crate::backup::Checked) {
+        *self
+            .backups_checked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::new(checked));
     }
 
     /// Write backups into `--backup-dir`: a snapshot of each group this node
@@ -7824,10 +7882,13 @@ impl Node {
     /// from disk, sealed frame by frame, never the whole state in memory.
     /// Its file work (the copy, the kept code and cluster key, each synced)
     /// runs off the async workers ([`off_workers`]).
-    async fn back_up(&self, everything: bool) -> eyre::Result<crate::backup::BackupReport> {
+    async fn back_up(
+        &self,
+        everything: bool,
+    ) -> eyre::Result<(crate::backup::BackupReport, Vec<(String, eyre::Report)>)> {
         let mut report = crate::backup::BackupReport::default();
         let Some(dir) = self.config.backup_dir.clone() else {
-            return Ok(report);
+            return Ok((report, Vec::new()));
         };
         // Its empty state, written last at a low index, would leave unclear which backup to found
         // the cluster from, where it backs up into the directory it founds it from.
@@ -8019,30 +8080,8 @@ impl Node {
             });
             let _none = checked.groups.insert(c.subject, newest);
         }
-        failed.extend(self.keep_backup_segments(&dir, &mut checked).await);
-        checked.at = crate::types::now_secs();
-        let (groups, good) = checked.counts();
-        if good < groups {
-            warn!(groups, good, "not every group's newest backup is good");
-        }
-        *self
-            .backups_checked
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::new(checked));
-        let mut failures = failed.into_iter();
-        let Some((first, e)) = failures.next() else {
-            return Ok(report);
-        };
-        let others: Vec<String> = failures.map(|(subject, _)| subject).collect();
-        let also = if others.is_empty() {
-            String::new()
-        } else {
-            format!(" (and {}: {})", others.len(), others.join(", "))
-        };
-        Err(e.wrap_err(format!(
-            "backing up {first}{also}; {} other groups were backed up",
-            report.backed_up.len()
-        )))
+        failed.extend(off_workers(|| self.note_backup_segments(&dir, checked)));
+        Ok((report, failed))
     }
 
     /// Whether the Raft core of a group a backup listed is stopped here, so its snapshot stays

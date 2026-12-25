@@ -280,17 +280,20 @@ class BackupStatus(DeepCase):
         reported = []
         for node in w.members():
             _backup_answer(w, node, every=True)
-            backup, more = None, None
+            backup, apps, more = None, [], None
             while True:
                 page = ops(w, "GET", "ops/status" + (f"?{more}" if more else ""), node=node)
                 backup = next((g.get("backup") for g in page["items"] if g["app"] == s["app"]), backup)
+                apps += [g.get("backup") for g in page["items"]]
                 more = next_page(page, "cursor")
                 if more is None:
                     break
             found = page["backups"]
             check(found["keyCopy"] and found["keyCopy"]["good"], f"node {node}'s key copy: {found}")
-            # The node's own pass (the groups it leads) may have ended since the one asked for.
-            check(found["good"] == found["groups"], f"node {node}'s newest backups: {found}")
+            # The node's own pass (the groups it leads) may have ended since the one asked for. An app whose
+            # new files that pass has yet to copy is not good.
+            lack = sum((b or {}).get("reason") == "files" for b in apps)
+            check(found["good"] + lack == found["groups"], f"node {node}'s newest backups: {found}")
             check(backup is None or backup["good"], f"node {node}'s backup of the app: {backup}")
             reported += [node] if backup else []
         check(reported, "no node reports the app's backup")
@@ -316,13 +319,18 @@ class BackupFiles(BackupStatus):
         return s
 
     def check(self, w, s):
+        for node in w.members():
+            _backup_answer(w, node, every=True)
+        # Each node's own pass copies them, once a minute.
+        until("the file's bytes are copied", lambda: self._copied(w, s), 150, 2)
         super().check(w, s)
         for file_id, sha256 in s["files"].items():
             eq(person(w, "berta").a.file_info(s["app"], file_id)["sha256"], sha256, f"file {file_id}")
+
+    def _copied(self, w, s):
         # One sealed file per segment, and each of these files is one segment.
-        kept = (Path(w.fleet.workdir) / "backups" / s["app"] / "segments").iterdir()
-        names = [f.name for f in kept if not f.name.startswith(".")]
-        eq(len(names), len(s["files"]), "the segments beside the app's backups")
+        kept = (Path(w.fleet.workdir) / "backups" / s["app"] / "segments").glob("[!.]*")
+        eq(len(list(kept)), len(s["files"]), "the segments beside the app's backups")
 
     def exercise(self, w, s):
         self._keep(w, s, b"kept after the roll")

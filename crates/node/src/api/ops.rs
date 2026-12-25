@@ -1282,7 +1282,7 @@ async fn ops_backup(
 ) -> ApiResult {
     operator(&node, &headers)?;
     // In a task of its own: a caller that disconnects, or waits no longer, does not end it.
-    let report = tokio::spawn(async move {
+    let (report, files_waiting) = tokio::spawn(async move {
         let Ok(_asked) = node.backup_asked.try_lock() else {
             return Err(ApiError::new(
                 409,
@@ -1290,11 +1290,8 @@ async fn ops_backup(
                 "a backup asked of this node still runs; ask again once it ends",
             ));
         };
-        let done = if q.all {
-            node.backup_everything().await
-        } else {
-            node.backup().await
-        };
+        let done = node.backup_states(q.all).await;
+        let done = done.map(|report| (report, node.backup_files.counts().0));
         done.map_err(|e| {
             tracing::warn!(error = %e, "a backup the operator asked for failed");
             // The whole chain: the group it failed on and why.
@@ -1308,6 +1305,7 @@ async fn ops_backup(
         backed_up: report.backed_up,
         skipped: report.skipped,
         behind: report.behind,
+        files_waiting,
     })))
 }
 
@@ -1936,4 +1934,8 @@ pub(super) struct BackupWritten {
     skipped: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     behind: Vec<crate::backup::BehindGroup>,
+    /// How many pieces of files the backups on this node still wait for: the pass of each minute
+    /// copies them. Left out while that is not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    files_waiting: Option<u64>,
 }

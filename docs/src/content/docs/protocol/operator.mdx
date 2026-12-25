@@ -290,7 +290,9 @@ core stopped on an entry it cannot decode) does not keep the groups after it
 from being backed up. A group named in `behind` misses what the node applied since its
 snapshot; asked again, the backup takes the fresh one once it is there. A node
 runs one backup at a time: one the operator asks for while the 60-second one
-runs waits for it, rather than both copying a snapshot into the same file. A
+runs waits for it, rather than both copying a snapshot into the same file. It does not
+wait for the bytes of files, which the 60-second one copies afterwards: it answers once
+the states are written, with how many segments are still to be copied (`filesWaiting`). A
 backup that fails answers `500` naming the groups that failed and the first
 failure. A caller that disconnects does not end it, and until it ends another one asked
 for is refused `409 BACKUP_IN_PROGRESS`.
@@ -326,7 +328,8 @@ take a group no node reports as not backed up.
 
 **The bytes of an app's files** are kept beside its backups, one file per segment:
 `{dir}/{app}/segments/{name}` (`backup::keep_segment`). The state names a file's
-segments; the pass, once every group is backed up, copies the ones the directory lacks,
+segments; the 60-second pass, once every group is backed up, copies the ones the directory lacks,
+also those an asked backup noted,
 sealed under a key derived from the app's file key and
 the segment's hash, for at most `SEGMENT_COPY_PER_PASS` (20 seconds), each app in turn,
 from the one after the last of the pass before. While less than 15 % of the directory's

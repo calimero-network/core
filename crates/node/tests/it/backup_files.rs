@@ -243,6 +243,61 @@ async fn a_restarted_node_still_copies_what_an_older_backup_waits_for() {
     assert_eq!((backups(&w, at).len(), copied(&w, at)), (2, 2));
 }
 
+/// What `POST /ops/backup` answers of the files that still wait.
+async fn asked(w: &World, at: usize) -> Value {
+    let ops = w.c.client(at);
+    ops.use_api_key("ops-secret").await;
+    wire(ops.ops().backup(None).await.unwrap())["filesWaiting"].clone()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_asked_backup_says_how_many_segments_the_next_pass_copies() {
+    let w = open(false).await;
+    let (at, node) = leader(&w).await;
+    assert_eq!(asked(&w, at).await, 1);
+    assert_eq!((backups(&w, at).len(), copied(&w, at)), (1, 0));
+    let backup = status(&w, at).await;
+    assert_eq!(backup["reason"], "files", "{backup}");
+
+    let _report = node.backup().await.unwrap();
+    assert_eq!(copied(&w, at), 1);
+    let backup = status(&w, at).await;
+    assert_eq!(backup["good"], true, "{backup}");
+    assert_eq!(asked(&w, at).await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_state_is_backed_up_while_a_pass_waits_for_a_replicas_bytes() {
+    let w = open(false).await;
+    let (at, node) = leader(&w).await;
+    (node.engine.delete_segment(&sha256_hex(&file_bytes()))).unwrap();
+    let slow = |secs| {
+        for config in &w.c.configs {
+            testing::slow_segment_reads(&config.public_url, Duration::from_secs(secs));
+        }
+    };
+    slow(60);
+    let pass = spawn_pass(&node);
+    let copies = async {
+        while status(&w, at).await["reason"] != "files" {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    (tokio::time::timeout(EVENTUALLY, copies).await).expect("the pass copies");
+    let _new = new_segment(&w, &node, "96").await;
+    assert_eq!(asked(&w, at).await, 2);
+    assert!(!pass.is_finished());
+    assert_eq!(backups(&w, at).len(), 2);
+
+    // The pass keeps what was noted while it copied.
+    pass.await.unwrap().unwrap();
+    let waiting = "calimero_backup_segments_waiting";
+    assert_eq!(metric(&w, at, waiting).await, 2);
+    slow(0);
+    let _report = node.backup().await.unwrap();
+    assert_eq!(copied(&w, at), 2);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_backup_takes_the_bytes_its_node_lacks_from_another_replica() {
     let w = open(false).await;

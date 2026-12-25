@@ -181,8 +181,10 @@ passkeys, organizations and teams, packages, the app directory, governance,
 the operator key), with the code the directory names (`code/{hash}`, sealed).
 Every node also keeps the cluster key K_c wrapped under its own release's
 storage key, once per release (`cluster-key/{release}`). Force a backup now on
-a node with `meroctl ops backup` (it answers `{ written }`); `meroctl ops
+a node with `meroctl ops backup` (it answers `{ written, filesWaiting }`); `meroctl ops
 backup --all` backs up every group the node holds, leader or not.
+Either answers once the states are written. `filesWaiting` is how many pieces of apps'
+files the node's backups still lack: its own pass, once a minute, copies them. Ask again until it is 0.
 
 - Snapshots are the Raft snapshot files as written, sealed frame by frame under
   the cluster key K_c. The manifest names the app, group, log index, the
@@ -227,7 +229,7 @@ backup --all` backs up every group the node holds, leader or not.
   complete one. It reads the node's own directory, not
   where you copied it, and does not read again the file contents in `segments/` or
   the code in `code/` it wrote before. It tells of the last pass only: after `ops backup
-  --all` on a survivor, read that command's answer, or the status within a minute, before the
+  --all` on a survivor, ask again until it answers `filesWaiting: 0`, and read the status within a minute, before the
   next pass, which covers only the groups the node leads, replaces it. A key copy that
   is not good is never overwritten: move `cluster-key/{release}` away and the
   next backup writes a new one.
@@ -635,7 +637,9 @@ without a majority: the surviving nodes found the cluster again.
 
    Each survivor writes the system group, the session groups, and every
    organization's and app's group it holds, as far as it applied them, and its
-   copy of the cluster key.
+   copy of the cluster key. It answers how many pieces of apps' files are still to be
+   copied (`filesWaiting`): ask again, a minute apart, until it is 0. Where it stays above 0,
+   no survivor may hold those bytes; `ops status` then says `files` for the apps that lack them.
 
 3. Collect the survivors' backups with the regular ones, then keep one file per
    group (`system/`, each `session-*/`, `tenant-*/` and app): the one at the highest

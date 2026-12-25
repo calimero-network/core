@@ -223,15 +223,18 @@ impl CheckedGroup {
         self.opened = None;
     }
 
-    /// Not good after all if some of the newest backup's segments are among those `waiting` to be
-    /// copied.
-    pub(crate) fn lacks_files(&mut self, waiting: &Waiting) {
-        let lacks = |(segments, _): (&[String], u64)| {
-            segments.iter().any(|h| waiting.segments.contains_key(h))
-        };
-        if self.found.good && self.segments().is_some_and(lacks) {
+    /// Not good while some of the newest backup's segments are among those `waiting` to be copied,
+    /// and good again once none is.
+    pub(crate) fn lacks_files(&mut self, waiting: Option<&Waiting>) {
+        let waits = |h: &String| waiting.is_some_and(|w| w.segments.contains_key(h));
+        let lacks = (self.segments()).is_some_and(|(segments, _)| segments.iter().any(waits));
+        let lacked = self.found.reason.as_deref() == Some(reason::FILES);
+        if lacks && self.found.good {
             self.found.good = false;
             self.found.reason = Some(reason::FILES.to_owned());
+        } else if lacked && !lacks {
+            self.found.good = true;
+            self.found.reason = None;
         }
     }
 
