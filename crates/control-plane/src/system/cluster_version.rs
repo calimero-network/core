@@ -207,8 +207,8 @@ impl Feature {
             Self::RepeatedRemovals => "1.0.5",
             // Above 1.0.5, which builds without `TenantLeaderBackups` advertise.
             Self::TenantLeaderBackups => "1.0.6",
-            // Above 1.0.6, which builds without `ReplicaMoveSteps` advertise.
-            Self::ReplicaMoveSteps => "1.0.7",
+            // Above 1.0.7, which builds whose first step names no record advertise.
+            Self::ReplicaMoveSteps => "1.0.9",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }

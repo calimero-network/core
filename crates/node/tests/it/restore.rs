@@ -1837,8 +1837,7 @@ async fn a_move_waits_until_a_restores_seed_holds_the_backup() {
     let node = &c.nodes[at].as_ref().unwrap().node;
     let me = node.config.node_id;
     let backup =
-        calimero_node::backup::find(&backup_dir(&c, at), node.cluster_key(), &kv, Some(&name))
-            .unwrap();
+        calimero_node::backup::find(&backup_dir(&c, at), node.cluster_key(), &kv, &name).unwrap();
     let app = node.sys(|s| s.apps.records[&kv].clone());
     let mut replicas = vec![me];
     replicas.extend(app.replicas.iter().filter(|id| **id != me));
