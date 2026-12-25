@@ -487,7 +487,7 @@ pub fn take_opening(node: &Node, id: &str) -> Result<Opening, ApiError> {
 }
 
 /// `POST /account/requests/{request}/open`: a session whose passkey approved the request's app
-/// opens it, with no page and no passkey ([`crate::api::open_app_session`]). The app's session
+/// opens it, with no page and no passkey (`api::open_app_session`). The app's session
 /// is sealed to the app's key, so the page that asks never reads it.
 ///
 /// Spec: [Sessions that open other apps](https://calimero-network.github.io/core/protocol/identities/#sessions-that-open-other-apps)
