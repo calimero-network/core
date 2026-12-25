@@ -675,8 +675,17 @@ fn too_few_err() -> ApiError {
     )
 }
 
-/// Whether exactly `target` votes in the app's group, as its majority confirms: an app made while
-/// the cluster was smaller. Not during a restore, whose seed votes alone only at first.
+/// Whether an app may stay on `target`, fewer nodes than an app is kept on: exactly those vote
+/// already. Not while it is `restoring`, as a restore's seed votes alone only at first.
+fn few_may_stay(
+    voters: Option<&std::collections::BTreeSet<u64>>,
+    target: &std::collections::BTreeSet<u64>,
+    restoring: bool,
+) -> bool {
+    !restoring && voters == Some(target)
+}
+
+/// [`few_may_stay`] by the voters a majority of the app's group confirms.
 async fn votes_there(
     node: &Node,
     app_id: &str,
@@ -685,7 +694,7 @@ async fn votes_there(
     let app = node.app(app_id).await?;
     let led = node.app_group_leader(app.group).await?;
     let voters = led.and_then(|(_, members)| settled_voters(&members));
-    Ok(app.restore.is_none() && voters.as_ref() == Some(target))
+    Ok(few_may_stay(voters.as_ref(), target, app.restore.is_some()))
 }
 
 /// Move an app to a new replica set: add learners, wait, then switch voters.
@@ -799,7 +808,7 @@ async fn ops_set_replicas(
         return Err(ApiError::new(
             409,
             "MOVE_IN_PROGRESS",
-            "this app's replicas are being moved; retry once that move answers",
+            "this app's replicas are being moved or restored; retry once that answers",
         ));
     };
     // The move runs to the end in a task of its own, which holds the guard:
@@ -999,7 +1008,7 @@ async fn move_replicas(
     let st = g.status();
     let voters: std::collections::BTreeSet<u64> = st.voters.iter().copied().collect();
     // The voters may have changed since the request was let in.
-    if too_few(&node, &target) && (voters != target || app.restore.is_some()) {
+    if too_few(&node, &target) && !few_may_stay(Some(&voters), &target, app.restore.is_some()) {
         return Err(too_few_err());
     }
     let on_target = voters == target && st.learners.iter().all(|id| target.contains(id));
@@ -2106,7 +2115,17 @@ pub(super) struct BackupWritten {
 mod tests {
     use std::collections::BTreeSet;
 
-    use super::settled_voters;
+    use super::{few_may_stay, settled_voters};
+
+    #[test]
+    fn an_app_stays_on_few_nodes_only_where_exactly_those_vote_and_no_restore_runs() {
+        let (one, two) = (BTreeSet::from([1]), BTreeSet::from([1, 2]));
+        assert!(few_may_stay(Some(&one), &one, false));
+        assert!(!few_may_stay(Some(&one), &one, true), "a restore's seed");
+        assert!(!few_may_stay(Some(&two), &one, false), "another votes");
+        assert!(!few_may_stay(Some(&one), &two, false), "one does not vote");
+        assert!(!few_may_stay(None, &one, false), "nobody confirmed");
+    }
 
     #[test]
     fn a_groups_voters_are_settled_with_a_learner_but_not_while_they_change() {

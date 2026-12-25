@@ -1625,6 +1625,7 @@ async fn move_but_its_last_write(
 /// applied after that, names those voters.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_stopped_restore_ends_on_the_voters_a_move_chose() {
+    use crate::common::egress::{file_bytes, stream};
     use calimero_node::node::PeerBlobs;
     use harness::poll::{found, until, EVENTUALLY};
     let (w, at) = stopped_restore(4).await;
@@ -1663,7 +1664,25 @@ async fn a_stopped_restore_ends_on_the_voters_a_move_chose() {
         node(at).hosted(&w.app).is_none()
     })
     .await;
-    assert_eq!(voters(), Some(target));
+    assert_eq!(voters(), Some(target.clone()));
+    for id in target {
+        let on_node = w.c.client(usize::try_from(id).unwrap() - 1);
+        on_node.use_session(w.alice.session().await.unwrap()).await;
+        assert_eq!(stream(&w, &on_node).await.unwrap(), file_bytes());
+    }
+    // Answers whether the backup's row that keeps the file was there.
+    let kept = (w.alice.apps())
+        .call(
+            &w.app,
+            "forgetFile",
+            Some(json!({ "id": w.file })),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(kept.result, json!(true));
 }
 
 /// A stopped restore waits while a move under way left one voter, which the record does not name

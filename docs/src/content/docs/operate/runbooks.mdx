@@ -167,7 +167,7 @@ and grow:
 
 </Steps>
 
-Refusals: `TOO_FEW` (fewer than `min(3, nodes in the cluster)` replicas, unless a majority of the app's group confirms that exactly those nodes vote in it now),
+Refusals: `TOO_FEW` (fewer than `min(3, nodes in the cluster)` replicas, unless a majority of the app's group confirms that exactly those nodes vote in it now and the app is not being restored),
 `DUPLICATE_REPLICA`, `UNKNOWN_NODE` (an id not registered), `403` naming a node
 whose release the app's owner has not approved, `NOT_HOSTED` when the node
 asked does not hold the app, or `409 MOVE_IN_PROGRESS` while another move of
@@ -193,7 +193,7 @@ It warns once a minute: `a copy of an app's group stays`, with the group, its pr
 1. Send the app's last move again, onto the nodes the app is on.
    Go on only if it answers `unchanged: true`: the group's leader was confirmed then.
    On `409 APP_GROUP_SPLIT` stop here.
-   An app made while the cluster was smaller can be on fewer than three nodes: name exactly those. On `400 TOO_FEW` stop too: no majority of the group confirmed that they are its voters.
+   If the app is on fewer than three nodes, stop and report it.
 
 2. Compare the nodes the copy knows with those the app was on before.
    If the app was never on them, the copy is of another group: handle it as `409 APP_GROUP_SPLIT`.
@@ -212,11 +212,9 @@ It warns once a minute: `a copy of an app's group stays`, with the group, its pr
 4. Run `meroctl ops backup` on the app's leader, or confirm that the app has a recent backup, and keep the older ones.
 
 5. Move the app so that the node is among its replicas, in the place of one of them, and wait until the move ended.
-   An app on fewer than three nodes moves onto three, the node among them.
    The app may elect a new leader once meanwhile; send a move that ends with an error again.
 
-6. Move it back, or onto three others if it was on fewer than three. The node now knows the group's members, and deletes its copy.
-   In a cluster of three nodes such an app stays on all three, and the copy is in use again.
+6. Move it back. The node now knows the group's members, and deletes its copy.
 
 </Steps>
 

@@ -4192,7 +4192,7 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * POST /ops/apps/{app}/replicas
      * Move an app&#39;s replicas
-     * Signed over &#x60;&lt;app&gt; / __set_replicas / { replicas }&#x60; (sorted); at least &#x60;min(3, nodes)&#x60; registered nodes, each on a release the app&#39;s owner approved. The set it already has answers &#x60;unchanged: true&#x60;. &#x60;status&#x60; is the app group&#39;s Raft status when the move finished (as the leader saw it).  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * Signed over &#x60;&lt;app&gt; / __set_replicas / { replicas }&#x60; (sorted); at least &#x60;min(3, nodes)&#x60; registered nodes (fewer only where a majority of the app&#39;s group confirms that exactly those vote in it now, and not during a restore), each on a release the app&#39;s owner approved. The set it already has answers &#x60;unchanged: true&#x60;. &#x60;status&#x60; is the app group&#39;s Raft status when the move finished (as the leader saw it).  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
      * @param app 
      * @param opsSetReplicasRequest 
      * @return ReplicasSet
@@ -4225,7 +4225,7 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * POST /ops/apps/{app}/replicas
      * Move an app&#39;s replicas
-     * Signed over &#x60;&lt;app&gt; / __set_replicas / { replicas }&#x60; (sorted); at least &#x60;min(3, nodes)&#x60; registered nodes, each on a release the app&#39;s owner approved. The set it already has answers &#x60;unchanged: true&#x60;. &#x60;status&#x60; is the app group&#39;s Raft status when the move finished (as the leader saw it).  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * Signed over &#x60;&lt;app&gt; / __set_replicas / { replicas }&#x60; (sorted); at least &#x60;min(3, nodes)&#x60; registered nodes (fewer only where a majority of the app&#39;s group confirms that exactly those vote in it now, and not during a restore), each on a release the app&#39;s owner approved. The set it already has answers &#x60;unchanged: true&#x60;. &#x60;status&#x60; is the app group&#39;s Raft status when the move finished (as the leader saw it).  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
      * @param app 
      * @param opsSetReplicasRequest 
      * @return ApiResponse<ReplicasSet?>
