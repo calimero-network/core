@@ -326,7 +326,8 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   `NotLeader` before the renewal), `a_silent_leaders_quiet_groups_elect_new_leaders`,
   `a_restarted_follower_does_not_start_elections_in_quiet_groups` (without the restart check
   the restarted node took a group over),
-  `a_group_goes_quiet_once_its_followers_starts_are_known`. Bench: `HEARTBEAT_QUIET=1` (below).
+  `a_group_goes_quiet_once_its_followers_starts_are_known`; (`quiet.rs`)
+  `a_follower_that_restarts_while_its_group_waits_for_answers_keeps_it_awake`. Bench: `HEARTBEAT_QUIET=1` (below).
 - Network: `Transport` trait; the node supplies an attested channel, tests an in-memory one.
   openraft takes the sender an RPC names (`vote.leader_id`) on trust and a
   follower accepts an append from any node with a higher term:

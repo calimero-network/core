@@ -403,8 +403,8 @@ async fn a_restarted_follower_does_not_start_elections_in_quiet_groups() {
 }
 
 /// A leader asks its followers when they started before it asks them to go quiet, so a restart
-/// of a quiet group's follower shows: while the answers are lost every group keeps heartbeating, and once
-/// they arrive all go quiet.
+/// of a quiet group's follower shows: while the answers are lost every group keeps heartbeating,
+/// and once they arrive all go quiet.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_group_goes_quiet_once_its_followers_starts_are_known() {
     let c = cluster().await;

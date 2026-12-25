@@ -432,13 +432,17 @@ impl Quiet {
 
     /// A peer's answer to this node's [`AliveNotice`]: a peer that started again since it
     /// last answered wakes the groups quiet here that it follows, so their heartbeats reach
-    /// its newly started cores before their election timers fire.
+    /// its newly started cores before their election timers fire, and refuses the quiet notices
+    /// still waiting for answers.
     fn peer_started(&self, peer: NodeId, started: u64) {
         let mut s = self.state();
         let before = s.peer_started.insert(peer, started);
         if before.is_some_and(|b| b != started) {
-            s.led
-                .retain(|_, led| !led.members.iter().any(|(id, _)| *id == peer));
+            let follows = |members: &[(NodeId, String)]| members.iter().any(|(id, _)| *id == peer);
+            s.led.retain(|_, led| !follows(&led.members));
+            for p in s.pending.values_mut() {
+                p.refused |= follows(&p.members);
+            }
         }
     }
 
@@ -612,5 +616,30 @@ mod tests {
         let mut v = leader_view(9);
         v.is_leader = false;
         assert_eq!(v.caught_up(), None, "not the leader");
+    }
+
+    #[test]
+    fn a_follower_that_restarts_while_its_group_waits_for_answers_keeps_it_awake() {
+        for (now, quiet_after) in [(100, true), (200, false)] {
+            let quiet = Quiet::new(1);
+            quiet.peer_started(2, 100);
+            {
+                let mut s = quiet.state();
+                let _prev = s.idle.insert(7, (Some(9), QUIET_AFTER));
+                let pending = Pending {
+                    term: 3,
+                    index: 9,
+                    members: leader_view(9).members,
+                    sent: true,
+                    waiting: 2,
+                    refused: false,
+                };
+                let _prev = s.pending.insert(7, pending);
+            }
+            quiet.answered(7, true);
+            quiet.peer_started(2, now);
+            quiet.answered(7, true);
+            assert_eq!(quiet.is_quiet(7), quiet_after, "started at {now}");
+        }
     }
 }
