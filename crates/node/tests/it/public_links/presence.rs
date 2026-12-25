@@ -27,9 +27,8 @@ const QUIET: &str = "com.test.visitor-quiet";
 /// A cluster version below `visitorPresence`.
 const BEFORE: &str = "1.0.2";
 
-/// A signed `.mpk` of the kv fixture as `package@0.1.0`, declaring `visitors.presence` when
-/// `presence`.
-fn mpk(package: &str, presence: bool) -> Vec<u8> {
+/// A signed `.mpk` of the kv fixture as `package@0.1.0`, declaring `visitors` when given.
+pub(super) fn mpk(package: &str, visitors: Option<Value>) -> Vec<u8> {
     use sha2::Digest;
     let wasm = kv_wasm();
     let key = ed25519_dalek::SigningKey::from_bytes(&crate::common::PUBLISHER);
@@ -44,8 +43,8 @@ fn mpk(package: &str, presence: bool) -> Vec<u8> {
             "size": wasm.len(),
         },
     });
-    if presence {
-        manifest["visitors"] = json!({ "presence": true });
+    if let Some(visitors) = visitors {
+        manifest["visitors"] = visitors;
     }
     calimero_bundle::sign_manifest_json(&mut manifest, &key).unwrap();
     let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
@@ -65,16 +64,16 @@ fn mpk(package: &str, presence: bool) -> Vec<u8> {
     tar.into_inner().unwrap().finish().unwrap()
 }
 
-/// Has the cluster version that brings `visitorPresence` logged on every node, as the system
-/// leader's background pass does within seconds, so a test does not race it.
-async fn activate(c: &Cluster) {
+/// Has the cluster version that brings `feature` logged on every node, as the system leader's
+/// background pass does within seconds, so a test does not race it.
+pub(super) async fn activate(c: &Cluster, feature: Feature) {
     let logged = |i: usize| {
         let v = c.nodes[i]
             .as_ref()
             .unwrap()
             .node
             .sys(|s| s.cluster_version.clone());
-        check(v.as_deref(), &[Feature::VisitorPresence]).is_ok()
+        check(v.as_deref(), &[feature]).is_ok()
     };
     for _ in 0..200 {
         for n in c.nodes.iter().flatten() {
@@ -96,7 +95,13 @@ async fn instance_with_link(
 ) -> (String, String) {
     let _ = alice
         .packages()
-        .upload(mpk(package, package == OPEN), None)
+        .upload(
+            mpk(
+                package,
+                (package == OPEN).then(|| json!({ "presence": true })),
+            ),
+            None,
+        )
         .await
         .unwrap();
     let app = alice
@@ -168,7 +173,7 @@ where
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_visitor_is_seen_by_members_and_hears_only_what_is_addressed_to_it() {
     let c = Cluster::start(3).await;
-    activate(&c).await;
+    activate(&c, Feature::VisitorPresence).await;
     let (alice, mut a) = signed_up(&c, 0, "alice").await;
     let alice_id = s(&alice.auth().me().await.map(wire).unwrap()["accountId"]);
     let (app, token) = instance_with_link(&alice, &mut a, OPEN).await;
@@ -315,7 +320,7 @@ async fn visitors_wait_for_every_node_to_bring_visitor_presence() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn visitors_past_their_share_evict_the_stalest_visitor_not_a_member() {
     let c = Cluster::start(3).await;
-    activate(&c).await;
+    activate(&c, Feature::VisitorPresence).await;
     let (alice, mut a) = signed_up(&c, 0, "alice").await;
     let alice_id = s(&alice.auth().me().await.map(wire).unwrap()["accountId"]);
     let (app, token) = instance_with_link(&alice, &mut a, OPEN).await;

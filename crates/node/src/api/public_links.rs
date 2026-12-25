@@ -118,6 +118,9 @@ pub(super) async fn visitor_gate(
     let Caller::Visitor { link, key } = &p.caller else {
         return Ok(());
     };
+    if method == crate::api::EVENTS_GATE {
+        return visitor_events_gate(node, link, key, app).await;
+    }
     if method == "*" || crate::node::reserved_method(method) {
         return Err(ApiError::new(
             403,
@@ -144,7 +147,7 @@ pub(super) async fn visitor_presence_gate(
         return Ok(());
     };
     let rate = admitting_link(node, link, app)?;
-    if !presence_open_to_visitors(node, &app.app_id).await {
+    if !open_to_visitors(node, &app.app_id, |v| v.presence).await {
         return Err(ApiError::new(
             403,
             VISITOR_ONLY,
@@ -164,12 +167,41 @@ pub(super) async fn visitor_still_present(node: &Node, link: &str, app_id: &str)
             s.public_link_admits(link, now_secs())
                 .is_some_and(|(a, _)| a.app_id == app_id)
         })
-        && presence_open_to_visitors(node, app_id).await
+        && open_to_visitors(node, app_id, |v| v.presence).await
 }
 
-/// Whether the release `app_id` runs declares `visitors.presence` in its signed manifest; an
-/// instance of a raw bundle, or whose release cannot be read, does not.
-async fn presence_open_to_visitors(node: &Node, app_id: &str) -> bool {
+/// What a visitor may do on `app`'s `/events` stream ([`crate::api::EVENTS_GATE`]): as
+/// [`visitor_gate`] admits a call, while the release `app` runs declares `visitors.events`
+/// (`403 VISITOR_ONLY` otherwise) and the logged cluster version brings `visitorEvents`
+/// (`409 FEATURE_NOT_ACTIVE`), taking one token of the link's rate as the stream opens. The
+/// stream judges the link again with every batch (`Principal::admitted_on`)
+/// ([Events addressed to visitors](https://calimero-network.github.io/core/protocol/reads/#events-addressed-to-visitors)).
+async fn visitor_events_gate(
+    node: &Node,
+    link: &str,
+    key: &str,
+    app: &crate::types::AppRecord,
+) -> Result<(), ApiError> {
+    let rate = admitting_link(node, link, app)?;
+    if !open_to_visitors(node, &app.app_id, |v| v.events).await {
+        return Err(ApiError::new(
+            403,
+            VISITOR_ONLY,
+            "this instance's release does not let visitors hear its events",
+        ));
+    }
+    node.require_logged(crate::system::cluster_version::Feature::VisitorEvents)?;
+    take_visit(node, link, key, rate)
+}
+
+/// Whether the release `app_id` runs declares, in its signed manifest's `visitors`, what
+/// `declared` reads (`presence`, `events`); an instance of a raw bundle, or whose release
+/// cannot be read, declares nothing.
+async fn open_to_visitors(
+    node: &Node,
+    app_id: &str,
+    declared: impl Fn(&calimero_bundle::BundleVisitors) -> bool,
+) -> bool {
     let release = node.sys(|s| {
         let r = s.apps.records.get(app_id)?.release.clone()?;
         let v = s
@@ -183,9 +215,11 @@ async fn presence_open_to_visitors(node: &Node, app_id: &str) -> bool {
     let Some((package, v)) = release else {
         return false;
     };
-    crate::consent_page::declared_visitor_presence(node, &package, &v)
+    crate::consent_page::declared_visitors(node, &package, &v)
         .await
-        .unwrap_or(false)
+        .ok()
+        .flatten()
+        .is_some_and(|v| declared(&v))
 }
 
 /// The rate of `link`, on fresh state, when it admits visitors to `app`.

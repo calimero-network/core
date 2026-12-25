@@ -101,6 +101,11 @@ pub enum Feature {
     /// rule; no log entry carries it
     /// ([Visitors](https://calimero-network.github.io/core/protocol/presence/#visitors)).
     VisitorPresence,
+    /// Events addressed to public link visitors: the `visitors` audience and an event's
+    /// `visitor` (its visitor emitter, for `caller`) in an app entry, which an older node cannot
+    /// decode or would apply otherwise, and visitors on `/events`
+    /// ([Events addressed to visitors](https://calimero-network.github.io/core/protocol/reads/#events-addressed-to-visitors)).
+    VisitorEvents,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -127,6 +132,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::RingReplayEvents,
     Feature::JointAccounts,
     Feature::VisitorPresence,
+    Feature::VisitorEvents,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -159,6 +165,7 @@ impl Feature {
             Self::RingReplayEvents => "ringReplayEvents",
             Self::JointAccounts => "jointAccounts",
             Self::VisitorPresence => "visitorPresence",
+            Self::VisitorEvents => "visitorEvents",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -187,7 +194,10 @@ impl Feature {
             Self::DeploymentSignUp => "1.0.2",
             Self::UnitJoin => "1.0.2",
             // Above 1.0.2, which rc.47 already advertises.
-            Self::RingReplayEvents | Self::JointAccounts | Self::VisitorPresence => "1.0.3",
+            Self::RingReplayEvents
+            | Self::JointAccounts
+            | Self::VisitorPresence
+            | Self::VisitorEvents => "1.0.3",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }

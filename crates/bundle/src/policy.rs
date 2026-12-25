@@ -118,7 +118,13 @@ pub struct BundleBytes {
 pub struct BundleVisitors {
     /// Visitors publish presence, which members see, and hear the presence a member addresses
     /// to them; false (or absent): the presence routes refuse them `403 VISITOR_ONLY`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub presence: bool,
+    /// Visitors open the instance's `/events` stream and hear the events addressed to them
+    /// ([Events addressed to visitors](https://calimero-network.github.io/core/protocol/reads/#events-addressed-to-visitors));
+    /// false (or absent): `/events` refuses them `403 VISITOR_ONLY`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub events: bool,
 }
 
 #[cfg(test)]

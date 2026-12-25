@@ -279,23 +279,16 @@ impl Kv {
         Ok(())
     }
 
-    /// Emits `Told { text }` to `to`: `all`, `caller`, `org`, `admins`, `team:<id>`
-    /// or `accounts:<a>,<b>`.
+    /// Emits `Told { text }` to `to`: `all`, `caller`, `org`, `admins`, `team:<id>`,
+    /// `accounts:<a>,<b>` or `visitors:<key>,<key>`.
     pub fn tell(&mut self, to: String, text: String) -> app::Result<()> {
-        let audience = match to.split_once(':') {
-            Some(("team", team)) => Audience::Team(team.to_owned()),
-            Some(("accounts", list)) => {
-                Audience::Accounts(list.split(',').map(str::to_owned).collect())
-            }
-            _ => match to.as_str() {
-                "caller" => Audience::Caller,
-                "org" => Audience::Org,
-                "admins" => Audience::OrgAdmins,
-                _ => Audience::All,
-            },
-        };
-        env::emit(Event::Told { text }, audience)?;
-        Ok(())
+        tell_to(&to, text)
+    }
+
+    /// [`Self::tell`] as a public method: a visitor through a link calls it.
+    #[app::public]
+    pub fn tell_public(&mut self, to: String, text: String) -> app::Result<()> {
+        tell_to(&to, text)
     }
 
     /// Sets `key` as `set` does, once the captcha service `captcha` (another app of the
@@ -621,7 +614,13 @@ impl Kv {
 
     /// Starts the `whoAction` action for `app` and `key`; returns its key.
     pub fn start_who(&mut self, app: String, key: String) -> app::Result<String> {
-        env::start_action("whoAction", &WhoArgs { app: &app, key: &key })
+        env::start_action(
+            "whoAction",
+            &WhoArgs {
+                app: &app,
+                key: &key,
+            },
+        )
     }
 
     /// An action: asks app `app`'s `whoView` and writes what it answered, or the refusal,
@@ -1084,4 +1083,25 @@ impl Kv {
         env::emit(Event::Cleared, Audience::All)?;
         Ok(())
     }
+}
+
+/// Emits `Told { text }` to the audience `to` names (see `tell`).
+fn tell_to(to: &str, text: String) -> app::Result<()> {
+    let audience = match to.split_once(':') {
+        Some(("team", team)) => Audience::Team(team.to_owned()),
+        Some(("accounts", list)) => {
+            Audience::Accounts(list.split(',').map(str::to_owned).collect())
+        }
+        Some(("visitors", list)) => {
+            Audience::Visitors(list.split(',').map(str::to_owned).collect())
+        }
+        _ => match to {
+            "caller" => Audience::Caller,
+            "org" => Audience::Org,
+            "admins" => Audience::OrgAdmins,
+            _ => Audience::All,
+        },
+    };
+    env::emit(Event::Told { text }, audience)?;
+    Ok(())
 }
