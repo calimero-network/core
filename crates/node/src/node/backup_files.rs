@@ -1,7 +1,7 @@
 //! The bytes of apps' files in the backup directory
 //! ([operator](https://github.com/calimero-network/core/blob/master/docs/src/content/docs/protocol/operator.mdx#backups)).
 
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -30,8 +30,10 @@ const LOW_DISK_PERCENT: u64 = 15;
 pub(crate) struct BackupFiles {
     /// By app; `None` until [`Node::know_waiting`] read what the last run of this node left.
     waiting: Mutex<Option<BTreeMap<String, Waiting>>>,
-    /// Whether the log says that it did not read.
-    unread: AtomicBool,
+    /// The apps whose note of it does not read: any segment may be one that waits for them.
+    unread: Mutex<BTreeSet<String>>,
+    /// Whether the log says that the directory does not list.
+    not_listed: AtomicBool,
     /// The segments the last sweep left only for a backup.
     pub(super) held: AtomicU64,
     lost: AtomicU64,
@@ -46,27 +48,33 @@ impl BackupFiles {
         self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn unread(&self) -> MutexGuard<'_, BTreeSet<String>> {
+        (self.unread.lock()).unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn last_copied(&self) -> MutexGuard<'_, Option<String>> {
         (self.last_copied.lock()).unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The segments that wait to be copied, those held for it, and those given up since the start.
-    pub(crate) fn counts(&self) -> [u64; 3] {
+    /// The segments that wait to be copied (`None` while a note of them does not read), those held
+    /// for it, and those given up since the start.
+    pub(crate) fn counts(&self) -> (Option<u64>, u64, u64) {
         let waiting = self.waiting();
         let waits = waiting
             .iter()
             .flatten()
             .map(|(_, w)| w.segments.len())
             .sum::<usize>();
-        [
-            waits as u64,
+        let known = !self.not_listed.load(Ordering::Relaxed) && self.unread().is_empty();
+        (
+            known.then_some(waits as u64),
             self.held.load(Ordering::Relaxed),
             self.lost.load(Ordering::Relaxed),
-        ]
+        )
     }
 
     /// Whether a backup waits to copy `hash`, for less than [`BACKUP_HOLD_SECS`].
-    fn waits_for(&self, hash: &str) -> bool {
+    pub(super) fn waits_for(&self, hash: &str) -> bool {
         let now = now_secs();
         (self.waiting().iter().flatten())
             .any(|(_, w)| w.segments.get(hash).is_some_and(|s| is_held(*s, now)))
@@ -150,7 +158,8 @@ impl Node {
     /// first backup pass.
     ///
     /// # Errors
-    /// It does not read. The next call tries again; until then any segment may be one that waits.
+    /// The directory does not list. The next call tries again; until then any segment may be one
+    /// that waits.
     fn know_waiting(&self) -> std::io::Result<()> {
         let Some(dir) = &self.config.backup_dir else {
             return Ok(());
@@ -158,13 +167,53 @@ impl Node {
         if self.backup_files.waiting().is_some() {
             return Ok(());
         }
-        let left = off_workers(|| backup::all_waiting(dir, &self.cluster_key)).inspect_err(|e| {
-            if !self.backup_files.unread.swap(true, Ordering::Relaxed) {
-                warn!(error_kind = ?e.kind(), "which file bytes wait for a backup does not read from the backup directory; none are deleted until it does");
+        let read = off_workers(|| backup::all_waiting(dir, &self.cluster_key));
+        let not_listed = &self.backup_files.not_listed;
+        let (left, unread) = read.inspect_err(|e| {
+            if !not_listed.swap(true, Ordering::Relaxed) {
+                warn!(error_kind = ?e.kind(), "the backup directory does not list; the node deletes no file bytes until it does");
             }
         })?;
-        let _known = self.backup_files.waiting().get_or_insert(left);
+        not_listed.store(false, Ordering::Relaxed);
+        let mut waiting = self.backup_files.waiting();
+        if waiting.is_none() {
+            *self.backup_files.unread() = unread;
+            *waiting = Some(left);
+        }
         Ok(())
+    }
+
+    /// Whether every note of what waits was read, so that a segment none names may go.
+    pub(super) fn knows_all_waiting(&self) -> bool {
+        self.know_waiting().is_ok() && self.backup_files.unread().is_empty()
+    }
+
+    /// Reads the notes again that did not read. Answers the apps whose still do not.
+    fn read_unread(&self, dir: &Path) -> Vec<(String, eyre::Report)> {
+        let mut failed = Vec::new();
+        let unread = self.backup_files.unread().clone();
+        for app in unread {
+            match off_workers(|| backup::waiting_of(dir, &self.cluster_key, &app)) {
+                Ok(noted) => {
+                    if let Some(noted) = noted {
+                        let mut waiting = self.backup_files.waiting();
+                        let all = waiting.get_or_insert_default();
+                        all.entry(app.clone()).or_default().add(noted);
+                    }
+                    let _was = self.backup_files.unread().remove(&app);
+                }
+                Err(e) => failed.push((app, e.into())),
+            }
+        }
+        failed
+    }
+
+    /// Notes what waits for `app`, but never over a note that did not read.
+    fn note_waiting(&self, dir: &Path, app: &str, waits: &Waiting) -> eyre::Result<()> {
+        if self.backup_files.unread().contains(app) {
+            return Ok(());
+        }
+        backup::note_waiting(dir, &self.cluster_key, app, waits)
     }
 
     /// [`SEGMENT_COPY_PER_PASS`], or what a test set.
@@ -182,16 +231,11 @@ impl Node {
         self.probes.segment_copy_ms.store(ms, Ordering::Relaxed);
     }
 
-    /// Whether a backup waits, or may wait, to copy `hash`, so that it must not be deleted yet.
-    pub(super) fn backup_waits_for(&self, hash: &str) -> bool {
-        self.know_waiting().is_err() || self.backup_files.waits_for(hash)
-    }
-
     /// What the sweep must leave for a backup now (`None`: everything, as what waits is not
     /// known): nothing while the disk is low, so a backup directory that takes no more files does
     /// not fill it.
     pub(super) fn held_for_backups(&self) -> Option<HashSet<String>> {
-        let held = (self.know_waiting().ok()).map(|()| self.backup_files.all_held());
+        let held = (self.knows_all_waiting()).then(|| self.backup_files.all_held());
         if held.as_ref().is_none_or(|h| !h.is_empty()) && disk_is_low(&self.config.data_dir) {
             warn!(
                 segments = held.map(|h| h.len()),
@@ -208,7 +252,7 @@ impl Node {
     /// lists is copied, or waits already.
     ///
     /// # Errors
-    /// The note of those listed again is not written, or what waits already does not read: then the
+    /// The note of those listed again is not written, or the directory does not list: then the
     /// backup must not be written either.
     pub(super) fn hold_for_backup(
         &self,
@@ -245,7 +289,7 @@ impl Node {
             waits.clone()
         };
         // The end of the pass writes it again, and says so if that fails too.
-        if backup::note_waiting(dir, &self.cluster_key, app, &waits).is_err() {
+        if self.note_waiting(dir, app, &waits).is_err() {
             warn!(app = %app, "which file bytes wait for a backup was not written down yet");
         }
         Ok(())
@@ -254,7 +298,7 @@ impl Node {
     /// What waits for the backups of `app` now, for [`Self::release_hold`].
     ///
     /// # Errors
-    /// What waits does not read.
+    /// The directory does not list.
     pub(super) fn waits_of(&self, app: &str) -> std::io::Result<Option<Waiting>> {
         self.know_waiting()?;
         Ok((self.backup_files.waiting().as_ref()).and_then(|all| all.get(app).cloned()))
@@ -275,7 +319,7 @@ impl Node {
                 None => all.remove(app),
             };
         }
-        if backup::note_waiting(dir, &self.cluster_key, app, &waits).is_err() {
+        if self.note_waiting(dir, app, &waits).is_err() {
             warn!(app = %app, "file bytes noted as waiting for a backup that was not written stay noted");
         }
     }
@@ -296,7 +340,13 @@ impl Node {
             (checked.groups.values_mut()).for_each(CheckedGroup::read_again);
             return vec![(backup::SEGMENTS.to_owned(), e.into())];
         }
-        let mut failed = off_workers(|| self.drop_orphans(dir, checked));
+        let mut failed = self.read_unread(dir);
+        for (app, _) in &failed {
+            if let Some(group) = checked.groups.get_mut(app) {
+                group.has_an_unread_note();
+            }
+        }
+        failed.extend(off_workers(|| self.drop_orphans(dir, checked)));
         let before = self.backup_files.waiting().clone().unwrap_or_default();
         let mut waiting = before.clone();
         // The others are as the last pass left them: nothing to list, on a node of many idle apps.
@@ -351,7 +401,7 @@ impl Node {
             if noted.is_ok_and(|noted| noted.as_ref().unwrap_or(&none) == now) {
                 continue;
             }
-            if let Err(e) = off_workers(|| backup::note_waiting(dir, &self.cluster_key, app, now)) {
+            if let Err(e) = off_workers(|| self.note_waiting(dir, app, now)) {
                 failed.push((app.clone(), e));
             }
         }
@@ -484,7 +534,7 @@ impl Node {
         }
         *looked = Some(Instant::now());
         let mut failed = Vec::new();
-        let apps = match backup::names(dir) {
+        let apps = match backup::app_names(dir) {
             Ok(apps) => apps,
             Err(e) => return vec![(backup::SEGMENTS.to_owned(), e.into())],
         };

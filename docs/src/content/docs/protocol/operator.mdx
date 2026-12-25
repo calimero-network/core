@@ -339,6 +339,8 @@ go a day after the directory last changed.
 
 A segment waits from just before the first backup that lists it is written until it is copied, over restarts too
 (`.waiting`, sealed), also once the app deleted the file or another node backs the app up.
+While an app's `.waiting` does not read, its backup is `unreadable` in the status and the node
+deletes no app's file bytes, as any may be one that waits; every app's backups and copying go on.
 One the node lacks is asked of the app's other replicas in the time the pass has left,
 which serve it while the app lists it; a replica that takes over 5 seconds is not asked
 again in that pass. Meanwhile the node's own clean-up leaves it

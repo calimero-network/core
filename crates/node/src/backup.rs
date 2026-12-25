@@ -139,7 +139,7 @@ pub(crate) mod reason {
     pub(crate) const FAILED: &str = "failed"; // the pass could not back the group up
     pub(crate) const STOPPED: &str = "stopped"; // the group's Raft core is stopped on this node
     pub(crate) const BEHIND: &str = "behind"; // backed up behind what the node had applied
-    pub(crate) const UNREADABLE: &str = "unreadable"; // it or its manifest does not open
+    pub(crate) const UNREADABLE: &str = "unreadable"; // it, its manifest or the note beside it does not read
     pub(crate) const FILES: &str = "files"; // some of its files' bytes are not in the directory
     pub(crate) const UNCLEAR: &str = "unclear"; // log indexes and times name different files
     pub(crate) const KEY_COPY: &str = "keyCopy"; // the cluster key's copy does not open
@@ -203,6 +203,14 @@ impl CheckedGroup {
             (all.iter().filter_map(|n| parse_name(n)))
                 .any(|(index, of, _)| of == group && Some(index) > after)
         })
+    }
+
+    /// Not good while the note of what waits for the subject's backups does not read.
+    pub(crate) fn has_an_unread_note(&mut self) {
+        if self.found.good {
+            self.found.good = false;
+            self.found.reason = Some(reason::UNREADABLE.to_owned());
+        }
     }
 
     /// Has the next pass read the newest backup again, and with it look for the segments it lists.
@@ -365,6 +373,15 @@ pub(crate) struct Waiting {
 impl Waiting {
     pub(crate) fn is_empty(&self) -> bool {
         self.segments.is_empty() && self.lost.is_empty()
+    }
+
+    /// Adds what `other` has: each segment from the first backup of either to the last.
+    pub(crate) fn add(&mut self, other: Self) {
+        for (hash, (first, last)) in other.segments {
+            let span = self.segments.entry(hash).or_insert((first, last));
+            *span = (span.0.min(first), span.1.max(last));
+        }
+        self.lost.extend(other.lost);
     }
 
     /// Whether the backup written at `written_at` is not complete.
@@ -578,9 +595,14 @@ pub(crate) fn kept_segment(app_dir: &Path, file_key: &[u8; 32], hash: &str) -> O
 fn read_note(at: &Path, name: &str) -> std::io::Result<Option<Option<Vec<u8>>>> {
     use std::io::ErrorKind::{NotADirectory, NotFound};
 
-    match read_at_most(&at.join(name), MAX_NOTE_BYTES) {
+    let path = at.join(name);
+    match read_at_most(&path, MAX_NOTE_BYTES) {
         Err(e) if matches!(e.kind(), NotFound | NotADirectory) => Ok(None),
-        noted => noted.map(Some),
+        Err(e) => Err(std::io::Error::new(
+            e.kind(),
+            format!("{}: {e}", path.display()),
+        )),
+        Ok(noted) => Ok(Some(noted)),
     }
 }
 
@@ -706,21 +728,28 @@ pub(crate) fn waiting_of(
     Ok(opened)
 }
 
-/// [`waiting_of`] every app with one in `dir`.
+/// [`waiting_of`] every app with one in `dir`, and the apps whose does not read.
 ///
 /// # Errors
-/// `dir` does not list, or one of them does not read.
+/// `dir` does not list.
 pub(crate) fn all_waiting(
     dir: &Path,
     cluster_key: &[u8; 32],
-) -> std::io::Result<BTreeMap<String, Waiting>> {
-    let mut all = BTreeMap::new();
-    for app in names(dir)? {
-        if let Some(waits) = waiting_of(dir, cluster_key, &app)? {
-            let _none = all.insert(app, waits);
+) -> std::io::Result<(BTreeMap<String, Waiting>, BTreeSet<String>)> {
+    let (mut all, mut unread) = (BTreeMap::new(), BTreeSet::new());
+    for app in app_names(dir)? {
+        match waiting_of(dir, cluster_key, &app) {
+            Ok(Some(waits)) => {
+                let _none = all.insert(app, waits);
+            }
+            Ok(None) => {}
+            Err(e) => {
+                warn!(app = %app, error_kind = ?e.kind(), "the list of file bytes that wait for a backup does not read; the node deletes no file bytes until it does");
+                let _new = unread.insert(app);
+            }
         }
     }
-    Ok(all)
+    Ok((all, unread))
 }
 
 /// The backups of `app_id` in `dir` a restore refused for `refused` may take instead, the best
@@ -787,6 +816,15 @@ pub(crate) fn names(dir: &Path) -> std::io::Result<Vec<String>> {
         }
         entries => whole(entries?.map(|e| Ok(e?.file_name()))),
     }
+}
+
+/// Those of [`names`] that can be an app's id: a disk mounted at `dir` has a `lost+found`, which
+/// only root reads.
+pub(crate) fn app_names(dir: &Path) -> std::io::Result<Vec<String>> {
+    let of_id = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
+    let mut all = names(dir)?;
+    all.retain(|name| name.bytes().all(of_id));
+    Ok(all)
 }
 
 /// The names of `entries` that are text, as every name written here is; an error if one of them is.
@@ -1818,7 +1856,7 @@ mod tests {
         assert_eq!(instead_of(dir.path(), &key, "app", &refused), whole[1..]);
         assert_eq!(unread(), names[5..]);
         note_waiting(dir.path(), &key, "app", &Waiting::default()).unwrap();
-        assert_eq!(all_waiting(dir.path(), &key).unwrap(), BTreeMap::new());
+        assert!(all_waiting(dir.path(), &key).unwrap().0.is_empty());
     }
 
     #[test]
@@ -1954,6 +1992,49 @@ mod tests {
         assert!(drop_after(0));
         assert!(!at.join(SEGMENTS).exists());
         assert!(!drop_after(0), "nothing is left to do");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_note_that_does_not_read_is_told_and_lost_and_found_is_no_app() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let (dir, key) = (tempfile::tempdir().unwrap(), [7; 32]);
+        let waiting = Waiting {
+            lost: [(1, 1)].into(),
+            ..Waiting::default()
+        };
+        note_waiting(dir.path(), &key, "app", &waiting).unwrap();
+        std::fs::create_dir_all(dir.path().join("unread").join(SEGMENTS).join(WAITING)).unwrap();
+        let found = dir.path().join("lost+found");
+        std::fs::create_dir(&found).unwrap();
+        let mode =
+            |m| std::fs::set_permissions(&found, std::fs::Permissions::from_mode(m)).unwrap();
+        mode(0o000); // proves nothing as root, who reads it all the same
+        let read = all_waiting(dir.path(), &key);
+        mode(0o700);
+        let (all, unread) = read.unwrap();
+        assert_eq!(all, [("app".to_owned(), waiting)].into());
+        assert_eq!(unread, ["unread".to_owned()].into());
+        let e = waiting_of(dir.path(), &key, "unread").unwrap_err();
+        assert!(e.to_string().contains("unread/segments/.waiting"), "{e}");
+    }
+
+    #[test]
+    fn what_waited_before_a_note_read_is_added_to_it() {
+        let waits = |first: u64, last: u64, lost: u64| Waiting {
+            segments: [
+                ("both".to_owned(), (first, last)),
+                (first.to_string(), (first, last)),
+            ]
+            .into(),
+            lost: [(lost, lost)].into(),
+        };
+        let mut noted = waits(10, 20, 1);
+        noted.add(waits(15, 30, 2));
+        let spans = [("both", (10, 30)), ("10", (10, 20)), ("15", (15, 30))];
+        assert_eq!(noted.segments, spans.map(|(h, s)| (h.to_owned(), s)).into());
+        assert_eq!(noted.lost, [(1, 1), (2, 2)].into());
     }
 
     #[test]

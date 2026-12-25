@@ -206,7 +206,8 @@ backup --all` backs up every group the node holds, leader or not.
   not good says why in its `backup.reason`, in `ops status` for an app and in `ops
   groups` for the rest: `failed` (the disk is full, say), `stopped` or `behind` ask
   for a look at the node's log (`behind` is also a group whose leader did not answer,
-  as on the survivors of a lost majority), `unreadable` for moving the damaged file away, and
+  as on the survivors of a lost majority), `unreadable` for moving the damaged file away (the backup, its manifest, or the app's
+  `segments/.waiting`, which the log line `does not read` names), and
   `unclear` for moving older backups away. `files` means some bytes of the app's
   files are not in the directory yet: a pass copies them for 20 seconds at most, so
   an app with many takes several passes. The metric
@@ -215,6 +216,7 @@ backup --all` backs up every group the node holds, leader or not.
   less than 15 % of the directory's disk is free (log line `the backup directory's disk is low`);
   the directory takes no files (log line `the bytes of an app's files were not backed up`, with the app);
   or no replica gives bytes this node lacks (no log line: look at the other replicas' `/health` and `calimero_segments_missing`).
+  The metric is absent while a `segments/.waiting` does not read: backups and copying go on, but the node deletes no file bytes until it reads or is moved away.
   The node keeps
   the bytes of a deleted file for a backup that waits for them, for 7 days at most and
   only while 15 % of its data disk is free; after that

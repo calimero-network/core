@@ -443,7 +443,8 @@ App ids and group numbers do appear. Lines worth knowing:
 | warn | `backup failed` | A periodic backup could not be written. |
 | warn | `the backup directory's disk is low` | Less than 15 % of the disk of `--backup-dir` is free: the states are backed up, the bytes of apps' files wait. |
 | warn | `the bytes of an app's files were not backed up` | `--backup-dir` did not take them; the next pass tries again. |
-| warn | `which file bytes wait for a backup does not read` | A `segments/.waiting` in `--backup-dir`, or the directory itself, does not read. The node deletes no file bytes meanwhile, while its data disk is not low, and copies none; each pass tries again. |
+| warn | `the list of file bytes that wait for a backup does not read` | The `segments/.waiting` of `app` in `--backup-dir` does not read. Backups and copying go on; the node deletes no file bytes until it reads or is moved away, except while its data disk is low. |
+| warn | `the backup directory does not list` | `--backup-dir` does not list: no file bytes are copied or, except while the data disk is low, deleted; each pass tries again. |
 | warn | `apps whose holder set no backup key are not on the recovery disk` | `--recovery-dir` is set, but the operator or some organizations set no backup key; their apps are not covered. |
 | warn | `recovery disk write failed` | A pass of the recovery disk could not be written; see the error. |
 | warn | `blob held by too few nodes`, `blob not stored`, `bundle not stored on peer` | Blob replication fell short of a majority, or a peer refused. |

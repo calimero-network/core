@@ -2918,12 +2918,14 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
         "File segments the apps hosted here list that this node did not hold at its last completed repair pass (not updated when a pass ends early).",
         node.segments_missing.load(Ordering::Relaxed),
     );
-    let [waiting, held, lost] = node.backup_files.counts();
-    gauge(
-        "calimero_backup_segments_waiting",
-        "File segments backups in the backup directory list that are not copied there yet.",
-        waiting,
-    );
+    let (waiting, held, lost) = node.backup_files.counts();
+    if let Some(waiting) = waiting {
+        gauge(
+            "calimero_backup_segments_waiting",
+            "File segments backups in the backup directory list that are not copied there yet.",
+            waiting,
+        );
+    }
     gauge(
         "calimero_backup_segments_held",
         "File segments no app lists any more that this node keeps only until a backup copied them, at its last sweep.",

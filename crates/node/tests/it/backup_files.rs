@@ -4,6 +4,7 @@
 
 #![allow(clippy::disallowed_methods, reason = "a test may block its thread")]
 
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -93,13 +94,18 @@ fn holds(node: &Node) -> bool {
 }
 
 async fn metric(w: &World, at: usize, name: &str) -> u64 {
+    let value = metric_if_there(w, at, name).await;
+    value.unwrap_or_else(|| panic!("no {name}"))
+}
+
+async fn metric_if_there(w: &World, at: usize, name: &str) -> Option<u64> {
     let ops = w.c.client(at);
     ops.use_api_key("ops-secret").await;
     let text = ops.ops().metrics().await.unwrap();
     let line = text
         .lines()
         .find_map(|l| l.strip_prefix(&format!("{name} ")));
-    line.unwrap_or_else(|| panic!("no {name}")).parse().unwrap()
+    line.map(|value| value.parse().unwrap())
 }
 
 /// What `ops status` of node `at` says of the app's newest backup.
@@ -317,13 +323,58 @@ async fn nothing_is_deleted_while_what_waits_for_a_backup_does_not_read() {
     assert!(holds(&node), "a backup may wait for the bytes");
     let _failed = node.backup_everything().await.unwrap_err();
     let backup = status(&w, at).await;
-    assert_eq!(backup["reason"], "failed", "{backup}");
-    assert_eq!(copied(&w, at), 0);
+    assert_eq!(backup["reason"], "unreadable", "{backup}");
+    let waiting = "calimero_backup_segments_waiting";
+    assert_eq!(metric_if_there(&w, at, waiting).await, None);
+    // The new backup and the bytes it lists are there; those of the old one are not known.
+    assert_eq!((backups(&w, at).len(), copied(&w, at)), (2, 1));
 
     std::fs::remove_dir(&note).unwrap();
     std::fs::write(&note, noted).unwrap();
     let _report = node.backup_everything().await.unwrap();
     assert_eq!((backups(&w, at).len(), copied(&w, at)), (2, 2));
+    let backup = status(&w, at).await;
+    assert_eq!(backup["good"], true, "{backup}");
+    assert_eq!(metric_if_there(&w, at, waiting).await, Some(0));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_note_that_does_not_read_is_not_replaced() {
+    let mut w = open(false).await;
+    let (at, node) = leader(&w).await;
+    let (node, note, noted) = restarted_with_an_unread_note(&mut w, at, node).await;
+    delete_file(&w).await;
+    sweep_past_grace(&node);
+    std::fs::remove_dir(&note).unwrap();
+    std::fs::write(&note, noted).unwrap();
+    let mode = |m| std::fs::set_permissions(&note, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o000); // proves nothing as root, who reads it all the same
+    let _failed = node.backup_everything().await;
+    if note.exists() {
+        mode(0o600);
+    }
+    let _report = node.backup_everything().await.unwrap();
+    assert_eq!((backups(&w, at).len(), copied(&w, at)), (2, 2));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_note_that_does_not_read_stops_no_other_apps_backup() {
+    let mut w = open(false).await;
+    let (at, node) = leader(&w).await;
+    drop(node);
+    w.c.stop(at).await;
+    let other = backup_dir(&w, at).join("other/segments/.waiting");
+    std::fs::create_dir_all(&other).unwrap();
+    w.c.restart(at, |_| {}).await;
+    let node = Arc::clone(&w.c.nodes[at].as_ref().unwrap().node);
+    let hosted = || node.hosted(&w.app).is_some();
+    until(EVENTUALLY, "the app is back", hosted).await;
+    let failed = node.backup_everything().await.unwrap_err();
+    assert!(
+        format!("{failed:#}").contains("other/segments/.waiting"),
+        "{failed:#}"
+    );
+    assert_eq!((backups(&w, at).len(), copied(&w, at)), (1, 1));
     let backup = status(&w, at).await;
     assert_eq!(backup["good"], true, "{backup}");
 }
@@ -350,7 +401,7 @@ async fn bytes_that_do_not_list_in_the_backup_directory_are_not_lost() {
 
 /// Without the app's own note, the pass after finds what its backup lists and the directory lacks.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn bytes_no_note_names_are_copied_once_the_notes_read_again() {
+async fn bytes_no_note_names_are_copied_once_the_directory_lists_again() {
     let mut w = open(false).await;
     // Not the leader: its restart brings no new entry, so no new backup either.
     let at = (leader(&w).await.0 + 1) % 3;
@@ -360,8 +411,9 @@ async fn bytes_no_note_names_are_copied_once_the_notes_read_again() {
     drop(node);
     w.c.stop(at).await;
     std::fs::remove_file(app_dir(&w, at).join("segments/.waiting")).unwrap();
-    let other = backup_dir(&w, at).join("other/segments/.waiting");
-    std::fs::create_dir_all(&other).unwrap();
+    let dir = backup_dir(&w, at);
+    let mode = |m| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o300); // proves nothing as root, who lists it all the same
     w.c.restart(at, |_| {}).await;
     testing::low_disk(&backup_dir(&w, at), false);
     let node = Arc::clone(&w.c.nodes[at].as_ref().unwrap().node);
@@ -369,8 +421,8 @@ async fn bytes_no_note_names_are_copied_once_the_notes_read_again() {
     until(EVENTUALLY, "the app is back", hosted).await;
     // A directory changed a moment ago is listed again in any case.
     tokio::time::sleep(Duration::from_secs(5)).await;
-    let _failed = node.backup_everything().await.unwrap_err();
-    std::fs::remove_dir(&other).unwrap();
+    let _failed = node.backup_everything().await;
+    mode(0o700);
     let _report = node.backup_everything().await.unwrap();
     assert_eq!(copied(&w, at), 1);
 }
@@ -730,6 +782,8 @@ async fn a_restore_without_the_nodes_notes_still_refuses_and_names_a_complete_ba
         write(&w, "putUnkept", json!({ "len": "8", "seed": seed })).await;
         let _failed = node.backup_everything().await.unwrap_err();
     }
+    let names = backups(&w, at);
+    assert_eq!(names.len(), 3, "{names:?}");
     std::fs::remove_file(&blocked).unwrap();
     // The first two list the deleted file, whose bytes are lost; the third does not.
     let hash = sha256_hex(&file_bytes());
@@ -741,8 +795,6 @@ async fn a_restore_without_the_nodes_notes_still_refuses_and_names_a_complete_ba
         let _none = std::fs::remove_file(app_dir(&w, at).join("segments").join(note));
     }
 
-    let names = backups(&w, at);
-    assert_eq!(names.len(), 3);
     let group = node.hosted(&w.app).unwrap().id();
     let e = restore(&w, at, &names[0]).await.unwrap_err();
     assert_eq!(e.code(), Some("RECOVERY_SEGMENTS_MISSING"), "{e}");
