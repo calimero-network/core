@@ -138,6 +138,7 @@ pub fn effect_of(cmd: &SystemCmd) -> SysEffect {
     match cmd {
         C::CreateRefresh { .. }
         | C::UseRefresh { .. }
+        | C::OpenAppSession { .. }
         | C::SetSignCount { .. }
         | C::SetPasskeyLabel { .. }
         | C::AcquireRun { .. }

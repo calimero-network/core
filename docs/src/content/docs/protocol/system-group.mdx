@@ -135,7 +135,9 @@ Sessions carry their proofs too:
   `session / __sign_in / { refresh, key, session, expiresAt }`
   (`system::sign_in_args`), made before the passkey is asked; the log keeps
   the refresh token only with that assertion, by the passkey the record names,
-  once.
+  once. A session that may [open other apps](/protocol/identities/#sessions-that-open-other-apps)
+  states them there too (`opens`), and each app it opens (`OpenAppSession`) is
+  signed with the key of the session's refresh token (`proof::open_app_message`).
 - **Refresh** (`UseRefresh`): each refresh token stands for an Ed25519 key
   (`proof::refresh_key`, seed `SHA-256("calimero.refresh.v1\0" ‖ token)`); its
   record keeps the public half, and an exchange carries that key's signature

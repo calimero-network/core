@@ -876,6 +876,14 @@ export function createRoutes(api: RouteClient) {
       accountPageCreate: (args: operations['account_page_create']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['account_page_create']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"POST","path":"/account/requests","pathParams":[],"query":[],"body":"fields","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['account_page_create']['responses'][200]['content']['application/json']>,
       /**
+       * Open an app from a session that may.
+       *
+       * `POST /account/requests/{request}/open` (`account_page_open_app`). **Who:** anyone.
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      accountPageOpenApp: (args: operations['account_page_open_app']['parameters']['path'] & operations['account_page_open_app']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['account_page_open_app']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"POST","path":"/account/requests/{request}/open","pathParams":["request"],"query":[],"body":"fields","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['account_page_open_app']['responses'][200]['content']['application/json']>,
+      /**
        * Create a deployment.
        *
        * `POST /deployments` (`deployment_create`). **Who:** an account holder (a passkey session not bound to an app's frontend).

@@ -427,6 +427,12 @@ not_covered("Accounts", "Signing up or in on the node's account page (`POST /acc
             "`the_account_page_offers_a_recovery_code_and_a_second_passkey_after_sign_up` (`consent_page/account_page.rs`) "
             "cover it on one build")
 
+not_covered("Accounts", "A session that opens its publisher's other apps without the passkey (`opens` on `login/begin` and "
+            "`/account/requests`, `POST /account/requests/{request}/open`, `RefreshRecord::opens`, `OpenAppSession`)",
+            "both sessions are bound to browsers' P-256 holder keys, which the suite's standard-library Python cannot make. "
+            "`one_approval_opens_the_publishers_other_apps` (`consent_page/account_page.rs`) and "
+            "`a_session_opens_only_the_apps_its_passkey_approved` (control-plane) cover it on one build")
+
 not_covered("Accounts", "The account screens on the node (`GET /account`, `POST /account/manage/*`): passkeys, the "
             "recovery code, organizations and apps, and an instance's export, each change approved with a passkey there",
             "the screens' sign-in is held in one node's memory for minutes and writes nothing; each change writes the "

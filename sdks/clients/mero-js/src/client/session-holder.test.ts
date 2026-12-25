@@ -83,4 +83,42 @@ describe('a session bound to a holder key', () => {
     await client.refresh();
     expect(at('/auth/refresh').map((r) => r.body)).toEqual([{ refreshToken: 'rt_held' }]);
   });
+
+  it('has the passkey approve the apps the session may open, and signs in without on a cluster that cannot yet', async () => {
+    let active = true;
+    node.answer = (head, body) => {
+      if (head.path !== '/auth/passkey/login/begin') return ok(SESSION);
+      return !active && 'opens' in body
+        ? { status: 409, json: { error: 'FEATURE_NOT_ACTIVE', message: 'not yet (stand-in)' } }
+        : ok({ challengeId: 'c-1', options: { challenge: 'AAEC', rpId: 'localhost' } });
+    };
+    const { holder, client } = await holding();
+    const holderKey = await holder.publicKey();
+    await client.signIn(passkey, { origin: null, opens: ['com.example.chat'] });
+    expect(at('/auth/passkey/login/begin').map((r) => r.body)).toEqual([{ holderKey, opens: ['com.example.chat'] }]);
+    active = false;
+    node.requests.length = 0;
+    await client.signIn(passkey, { origin: null, opens: ['com.example.chat'] });
+    expect(at('/auth/passkey/login/begin').map((r) => r.body)).toEqual([{ holderKey, opens: ['com.example.chat'] }, { holderKey }]);
+  });
+
+  it('opens an app with the token a refresh just gave, never a superseded one', async () => {
+    node.answer = (head) =>
+      head.path === '/auth/refresh' ? ok({ ...SESSION, refreshToken: 'rt_next' }) : ok({ redirect: 'https://chat.example/#state=1.a' });
+    const { client } = await holding();
+    client.useSession(SESSION);
+    expect(await client.openAccountRequest('1.a')).toEqual({ redirect: 'https://chat.example/#state=1.a' });
+    expect(at('/account/requests/1.a/open').map((r) => r.body)).toEqual([
+      { refreshToken: 'rt_next', holderProof: { at: expect.any(Number), signature: expect.any(String) } },
+    ]);
+  });
+
+  it('stops opening apps, keeping the session', async () => {
+    node.answer = () => ok({ ...SESSION, refreshToken: 'rt_next' });
+    const { client } = await holding();
+    client.useSession(SESSION);
+    await client.stopOpeningApps();
+    expect(at('/auth/refresh').map((r) => (r.body as { opens?: string[] }).opens)).toEqual([[]]);
+    expect(client.session?.refreshToken).toBe('rt_next');
+  });
 });

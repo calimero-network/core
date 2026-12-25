@@ -3192,6 +3192,48 @@ fn a_grantees_use_adds_up_per_month_and_starts_over_when_it_turns() {
     assert_eq!(SecretLimits::default().reached(&used), None);
 }
 
+/// Under `perOrg` an organization keeps a row though the secret is granted to a deployment
+/// alone, for the patterns `perOrg` names. The rows of a past month go when the next one
+/// starts, so they do not outlive the organizations. Entries that use it need its feature.
+#[test]
+fn an_organization_the_secret_is_not_granted_to_keeps_its_use_under_per_org() {
+    use crate::system::cluster_version::Feature;
+    use crate::system::Grantee;
+    let mut m = deploying(super::Deployments::Open);
+    let limits = json!({ "perOrg": { "requests": 10, "units": { "tokens_in:*": 100 } } });
+    let cmd = set_limited(1, limits);
+    assert_eq!(
+        cmd.features(),
+        vec![Feature::OperatorSecretLimits, Feature::SecretLimitsPerOrg]
+    );
+    let _ok = m.run_unproven(cmd).unwrap();
+    let (org, other) = (
+        Grantee::Org(ORG.into()),
+        Grantee::Org("CCCCCCCCCCCCCCCCCCCCCC".into()),
+    );
+    let app = Grantee::App(APP.into());
+    let out = m
+        .run_unproven(SystemCmd::NoteOperatorSecretUse {
+            uses: vec![
+                spent(&org, 202_612, 1, &[("tokens_in:*", 40), ("x", 1)]),
+                spent(&other, 202_612, 2, &[]),
+                spent(&app, 202_612, 1, &[]),
+            ],
+        })
+        .unwrap();
+    assert_eq!(out["counted"], 2, "an instance has no line of its own here");
+    let used = m.state.secret_use("API_KEY", Some(&org), 202_612);
+    assert_eq!(used.units, [("tokens_in:*".to_owned(), 40)].into());
+
+    let _ok = m
+        .run_unproven(SystemCmd::NoteOperatorSecretUse {
+            uses: vec![spent(&org, 202_701, 1, &[])],
+        })
+        .unwrap();
+    let rows = &m.state.deployments.operator_secret_use["API_KEY"];
+    assert_eq!(rows.keys().collect::<Vec<_>>(), [&format!("org:{ORG}")]);
+}
+
 /// A secret's total adds up what every run that carried it spent, whoever it reached it
 /// through: its note names no grantee, so no grant's revocation drops it and a grant the
 /// per-grantee limits never name still counts. It starts over when the month turns, and its

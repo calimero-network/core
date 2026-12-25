@@ -23,6 +23,8 @@ pub const MAX_ACCOUNT_NAME_CHARS: usize = 64;
 pub const MAX_PASSKEY_CEREMONY_BYTES: usize = 64 * 1024;
 /// The most step-ups one sign-in's passkey approves with it (`login/begin { then }`).
 const MAX_SIGN_IN_FOLLOW_UPS: usize = 4;
+/// The most packages one session may open ([`RefreshRecord::opens`]).
+const MAX_OPENED_PACKAGES: usize = 32;
 /// The bytes of each follow-up's salt.
 const FOLLOW_UP_SALT_BYTES: usize = 16;
 /// How often a follow-up whose outcome is unknown (a 5xx) is sent again under its key.
@@ -119,6 +121,39 @@ pub(super) struct LoginBegin {
     /// Step-ups the sign-in's passkey approves with it, run once the session opens.
     #[serde(default)]
     then: Vec<crate::types::SignInFollowUp>,
+    /// The packages the session may open in the same browser without the passkey again
+    /// ([`RefreshRecord::opens`]); it must be bound to a holder key.
+    #[serde(default)]
+    opens: BTreeSet<String>,
+}
+
+/// The packages a ceremony asks its session to open, checked before the ceremony spends
+/// anything: at most [`MAX_OPENED_PACKAGES`] names, for a session bound to a holder key alone.
+/// Whether each is its publisher's is judged when it is opened ([`open_app_session`]).
+pub(crate) async fn opens_for(
+    node: &Node,
+    opens: BTreeSet<String>,
+    held: bool,
+) -> Result<BTreeSet<String>, ApiError> {
+    if opens.is_empty() {
+        return Ok(opens);
+    }
+    let bad = |why| Err(ApiError::bad_request("BAD_OPENS", why));
+    if !held {
+        return bad("only a session bound to a holder key opens other apps");
+    }
+    if opens.len() > MAX_OPENED_PACKAGES {
+        return bad("a session opens at most 32 packages");
+    }
+    if opens
+        .iter()
+        .any(|p| p.is_empty() || p.len() > calimero_bundle::archive::MAX_PACKAGE_NAME_BYTES)
+    {
+        return bad("not a package name");
+    }
+    node.require_features(&[crate::system::cluster_version::Feature::OpenApps])
+        .await?;
+    Ok(opens)
 }
 
 /// The rp-id a ceremony begun on `origin` uses: the cluster's for its own
@@ -502,7 +537,8 @@ async fn finish_registration(
     // A registration carries no signature by the new key (attestation
     // `none`): the new passkey signs the account it creates, and the session
     // it opens, before the log takes it (412, then the retry).
-    let session = NewSession::new(holder);
+    let session =
+        NewSession::new(holder).opening(page.map(|b| b.opens.clone()).unwrap_or_default());
     // The new passkey belongs to the rp-id of the origin it was made on.
     let rp_id = made_on
         .as_ref()
@@ -723,10 +759,12 @@ async fn login_begin(
     let body = body.map(|Json(b)| b).unwrap_or_default();
     let holder = holder_for(body.holder_key)?;
     let then = sign_in_follow_ups(body.then)?;
+    let opens = opens_for(&node, body.opens, holder.is_some()).await?;
     begin_login(
         &node,
         body.origin.as_deref(),
         holder,
+        opens,
         then,
         sealed.map(|Extension(s)| s),
     )
@@ -735,18 +773,20 @@ async fn login_begin(
 }
 
 /// A sign-in's challenge, begun on `origin` (none: the cluster's own pages), stating the
-/// session it opens (bound to `holder` when given) and the step-ups `then` it approves.
+/// session it opens (bound to `holder` when given, able to open the packages `opens`) and the
+/// step-ups `then` it approves.
 async fn begin_login(
     node: &Node,
     origin: Option<&str>,
     holder: Option<String>,
+    opens: BTreeSet<String>,
     then: Vec<crate::types::SignInFollowUp>,
     sealed: Option<SealedSession>,
 ) -> Result<PasskeyChallenge, ApiError> {
     let rp_id = begin_rp_id(node, origin).await?;
     // The challenge states the session the sign-in opens, so the log takes
     // its refresh token only with this assertion (`CreateRefresh`).
-    let session = NewSession::new(holder);
+    let session = NewSession::new(holder).opening(opens);
     let statement = session.sign_in_statement(&then);
     let challenge = statement.challenge().map_err(ApiError::internal)?;
     // A step-up needs the user verified, and so does a sign-in that approves one.
@@ -929,6 +969,8 @@ async fn login_finish(
 pub(crate) struct PageBinding {
     pub(crate) from: AppOrigin,
     pub(crate) holder: String,
+    /// The packages the session may open ([`opens_for`]).
+    pub(crate) opens: BTreeSet<String>,
 }
 
 /// The account page's relying party: the cluster's rp-id on the node's own origins, never an app's.
@@ -968,12 +1010,13 @@ pub(crate) async fn account_page_register_finish(
 }
 
 /// The account page's sign-in challenge: the cluster's rp-id, stating a session bound to
-/// `holder`, approving nothing else.
+/// `holder` that may open `opens`, approving nothing else.
 pub(crate) async fn account_page_login_begin(
     node: &Node,
     holder: String,
+    opens: BTreeSet<String>,
 ) -> Result<Value, ApiError> {
-    let begun = begin_login(node, None, Some(holder), Vec::new(), None).await?;
+    let begun = begin_login(node, None, Some(holder), opens, Vec::new(), None).await?;
     serde_json::to_value(begun).map_err(|e| ApiError::internal(&e.to_string()))
 }
 
@@ -1061,7 +1104,7 @@ pub(crate) async fn account_page_login_finish(
 /// The account screens' sign-in challenge ([`crate::account_page`]): the cluster's rp-id, on
 /// the node's own origins, opening no session (the page holds a key of its own).
 pub(crate) async fn account_page_manage_begin(node: &Node) -> Result<Value, ApiError> {
-    let begun = begin_login(node, None, None, Vec::new(), None).await?;
+    let begun = begin_login(node, None, None, BTreeSet::new(), Vec::new(), None).await?;
     serde_json::to_value(begun).map_err(|e| ApiError::internal(&e.to_string()))
 }
 
@@ -1301,6 +1344,10 @@ pub(super) struct RefreshBody {
     /// ([`RefreshRecord::holder`]) and ignored for any other.
     #[serde(default)]
     holder_proof: Option<crate::types::HolderProof>,
+    /// The packages the session goes on opening, for one that gives some up: of those it may
+    /// open, the ones named here ([`RefreshRecord::opens`]). Absent: all of them.
+    #[serde(default)]
+    opens: Option<BTreeSet<String>>,
 }
 
 /// A token bound to a holder key is used only with that key's proof: `401 HOLDER_PROOF_REQUIRED`
@@ -1402,7 +1449,12 @@ async fn refresh(
     // The read-index rounds this refresh needs, each made once and the two
     // together: root's for its origin, its passkey (root's) and a kept token's
     // checks; the session group's for a kept token's record.
-    let keepable = keepable(&node, &rec, now_secs());
+    let opens = match body.opens {
+        Some(kept) => rec.opens.intersection(&kept).cloned().collect(),
+        None => rec.opens.clone(),
+    };
+    // Giving some up is a change the log makes.
+    let keepable = opens == rec.opens && keepable(&node, &rec, now_secs());
     let root_round = rec.origin.is_some() || rec.passkey.is_some() || keepable;
     let group_round = keepable;
     let (root_fresh, group_fresh) =
@@ -1444,6 +1496,7 @@ async fn refresh(
         key: crate::proof::refresh_key(&new_refresh),
         opened_at: rec.opened_at,
         holder: rec.holder.clone(),
+        opens,
     };
     let new_hash = b64url(&sha256(new_refresh.as_bytes()));
     let now = now_secs();
@@ -1513,6 +1566,132 @@ async fn refresh(
         refresh_token: new_refresh,
         then: Vec::new(),
     }))
+}
+
+/// The refusal of an app a session may not open without the passkey: the app signs in itself.
+fn not_opened(why: &str) -> ApiError {
+    ApiError::new(403, "APP_NOT_APPROVED", why)
+}
+
+/// Open the app `page` binds to for the holder of refresh token `token`, in the token's session:
+/// a session of the app's own, bound to its holder key. The passkey that opened the token's
+/// session approved it ([`RefreshRecord::opens`]), which the log judges again; here, on fresh
+/// system state, that the passkey is still the account's and answers on the app's site, and that
+/// one publisher signs both packages, so no app opens another's. The token is not spent.
+/// Spec: [Sessions that open other apps](https://calimero-network.github.io/core/protocol/identities/#sessions-that-open-other-apps)
+pub(crate) async fn open_app_session(
+    node: &Node,
+    token: &str,
+    holder_proof: Option<&crate::types::HolderProof>,
+    page: &PageBinding,
+) -> Result<Value, ApiError> {
+    let from = b64url(&sha256(token.as_bytes()));
+    if let Some(k) = crate::system::shard::refresh_shard(token) {
+        node.host_session_now(k).await;
+    }
+    // Fresh first: a sign-out or an exchange made through another node a moment ago holds here.
+    let (group, root) =
+        futures_util::future::join(node.refresh_fresh(token), node.sys_fresh()).await;
+    if !group || !root {
+        return Err(ApiError::unavailable(
+            "this node is behind the cluster; open the app again",
+        ));
+    }
+    // An exchanged token is refused as an unknown one: a refresh, not this, judges its reuse.
+    let rec = node
+        .refresh_sys(token, |s| {
+            s.sessions
+                .refresh
+                .get(&from)
+                .filter(|r| r.expires_at > now_secs() && !s.sessions.is_revoked(&r.session))
+        })
+        .ok_or_else(|| {
+            ApiError::unauthenticated("unknown refresh token; refresh the session first")
+        })?;
+    if !serves(node, &rec.account) {
+        return Err(wrong_node());
+    }
+    check_holder(&rec, &from, holder_proof)?;
+    let target = &page.from;
+    let (Some(opener), true) = (&rec.app, rec.opens.contains(&target.package)) else {
+        return Err(not_opened(
+            "this session's passkey did not approve opening this app; sign in to it",
+        ));
+    };
+    if rec
+        .origin
+        .as_ref()
+        .is_some_and(|origin| !origin_holds(node, Some(opener.as_str()), origin, &rec.registration))
+    {
+        return Err(origin_gone());
+    }
+    let passkey = rec.passkey.clone().ok_or_else(|| {
+        not_opened("this session was opened without a passkey; sign in to the app")
+    })?;
+    let (one_publisher, held, site) = node.sys(|s| {
+        let signer = |p: &str| s.packages.records.get(p).map(|r| r.signer_id.clone());
+        (
+            signer(opener).is_some_and(|a| signer(&target.package) == Some(a)),
+            s.accounts.credentials.get(&passkey).as_ref() == Some(&rec.account),
+            s.accounts
+                .records
+                .get(&rec.account)
+                .and_then(|a| a.passkey_sites.get(&passkey).cloned()),
+        )
+    });
+    if !held {
+        return Err(ApiError::unauthenticated(
+            "the passkey this session used was removed",
+        ));
+    }
+    if !one_publisher {
+        return Err(not_opened(
+            "a session opens only apps of its own app's publisher",
+        ));
+    }
+    if !super::site_admits(site.as_deref(), Some(target)) {
+        return Err(not_opened(
+            "this session's passkey was made for another site; sign in to the app",
+        ));
+    }
+    let new = NewSession::within(rec.session.clone(), Some(page.holder.clone()));
+    let origin = target.registered();
+    let record = RefreshRecord {
+        opened_at: rec.opened_at,
+        ..new.record(
+            &rec.account,
+            &passkey,
+            Some(target.package.clone()),
+            origin.clone(),
+            target.registration.clone(),
+        )
+    };
+    let session = session_token_for(
+        node,
+        &rec.account,
+        &passkey,
+        record.app.clone(),
+        origin,
+        target.registration.clone(),
+        &new,
+    )?;
+    let (hash, now) = (new.hash(), now_secs());
+    let signature = crate::proof::sign_refresh_use(
+        token,
+        &crate::proof::open_app_message(&from, &hash, &record, now),
+    );
+    let _ok = node
+        .sys_write(&SystemCmd::OpenAppSession {
+            from,
+            hash,
+            record,
+            now,
+            signature,
+        })
+        .await?;
+    info!(%opener, package = %target.package, "a session opened another app");
+    let Json(answer) = session_answer(&rec.account, &session, &new);
+    serde_json::to_value(answer).map_err(|e| ApiError::internal(&e.to_string()))
 }
 
 /// A session root holds but its session group does not: one a cluster founded
@@ -1705,7 +1884,8 @@ fn account_sessions(
         }
         match latest.get_mut(&r.session) {
             Some(seen) => {
-                if r.expires_at > seen.expires_at {
+                // The session's own app stands for it, not one it opened.
+                if (!r.opens.is_empty(), r.expires_at) > (!seen.opens.is_empty(), seen.expires_at) {
                     *seen = r;
                 }
             }

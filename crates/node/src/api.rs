@@ -87,7 +87,7 @@ pub(crate) use auth::{
     account_name_fits, account_page_add_passkey_begin, account_page_add_passkey_finish,
     account_page_login_begin, account_page_login_finish, account_page_manage_begin,
     account_page_manage_finish, account_page_register_begin, account_page_register_finish,
-    refuse_sign_up, remove_passkey, PageBinding,
+    open_app_session, opens_for, refuse_sign_up, remove_passkey, PageBinding,
 };
 pub use auth::{MAX_ACCOUNT_NAME_CHARS, MAX_PASSKEY_CEREMONY_BYTES};
 pub(crate) mod app_export;
@@ -1551,6 +1551,9 @@ pub struct NewSession {
     /// ([`RefreshRecord::holder`]). Absent from a pending ceremony an earlier release made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     holder: Option<String>,
+    /// The packages the session may open ([`RefreshRecord::opens`]).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    opens: BTreeSet<String>,
 }
 
 /// A new refresh token for session `session`: once sessions shard, it names
@@ -1566,13 +1569,23 @@ impl NewSession {
     /// A session bound to `holder` when one is given ([`RefreshRecord::holder`]), whose
     /// refresh token then lives [`crate::types::HOLDER_REFRESH_TTL_SECS`].
     fn new(holder: Option<String>) -> Self {
-        let session = b64url(&random::<16>());
+        Self::within(b64url(&random::<16>()), holder)
+    }
+
+    /// Another token in session `session`, bound to `holder`: an app the session opens.
+    fn within(session: String, holder: Option<String>) -> Self {
         Self {
             refresh: refresh_token_for(&session),
             session,
             expires_at: now_secs() + crate::types::refresh_ttl(holder.is_some()),
             holder,
+            opens: BTreeSet::new(),
         }
+    }
+
+    /// The session, one that may open `opens` too.
+    fn opening(self, opens: BTreeSet<String>) -> Self {
+        Self { opens, ..self }
     }
 
     fn hash(&self) -> String {
@@ -1600,6 +1613,7 @@ impl NewSession {
             // (`CreateRefresh`'s record, `CreateAccount::at`).
             opened_at: 0,
             holder: self.holder.clone(),
+            opens: self.opens.clone(),
         }
     }
 
@@ -3456,6 +3470,10 @@ pub fn router(node: Arc<Node>) -> Router {
             get(origins::list).post(origins::add).delete(origins::remove),
         )
         .route("/account/requests", post(crate::account_page::create))
+        .route(
+            "/account/requests/{request}/open",
+            post(crate::account_page::open_app),
+        )
         .route("/consent/requests", post(crate::consent_page::create))
         .route("/consent/{request}/result", get(crate::consent_page::result))
         .route(

@@ -101,7 +101,8 @@ def sync_detailed(
     being Unix seconds within 120 of the node's clock; `401 HOLDER_PROOF_REQUIRED` without it, `401
     BAD_HOLDER_PROOF` when it does not verify. Neither spends the token. A superseded token bound to a
     holder key ends its sessions only with that key's `holderProof` for it, so a copy without one is
-    refused the same way and ends nothing.
+    refused the same way and ends nothing. `opens` keeps only the packages it names of those the session
+    may open (`login/begin { opens }`), for good; absent, all of them.
 
     **Who:** anyone.
 
@@ -141,7 +142,8 @@ def sync(
     being Unix seconds within 120 of the node's clock; `401 HOLDER_PROOF_REQUIRED` without it, `401
     BAD_HOLDER_PROOF` when it does not verify. Neither spends the token. A superseded token bound to a
     holder key ends its sessions only with that key's `holderProof` for it, so a copy without one is
-    refused the same way and ends nothing.
+    refused the same way and ends nothing. `opens` keeps only the packages it names of those the session
+    may open (`login/begin { opens }`), for good; absent, all of them.
 
     **Who:** anyone.
 
@@ -176,7 +178,8 @@ async def asyncio_detailed(
     being Unix seconds within 120 of the node's clock; `401 HOLDER_PROOF_REQUIRED` without it, `401
     BAD_HOLDER_PROOF` when it does not verify. Neither spends the token. A superseded token bound to a
     holder key ends its sessions only with that key's `holderProof` for it, so a copy without one is
-    refused the same way and ends nothing.
+    refused the same way and ends nothing. `opens` keeps only the packages it names of those the session
+    may open (`login/begin { opens }`), for good; absent, all of them.
 
     **Who:** anyone.
 
@@ -214,7 +217,8 @@ async def asyncio(
     being Unix seconds within 120 of the node's clock; `401 HOLDER_PROOF_REQUIRED` without it, `401
     BAD_HOLDER_PROOF` when it does not verify. Neither spends the token. A superseded token bound to a
     holder key ends its sessions only with that key's `holderProof` for it, so a copy without one is
-    refused the same way and ends nothing.
+    refused the same way and ends nothing. `opens` keeps only the packages it names of those the session
+    may open (`login/begin { opens }`), for good; absent, all of them.
 
     **Who:** anyone.
 

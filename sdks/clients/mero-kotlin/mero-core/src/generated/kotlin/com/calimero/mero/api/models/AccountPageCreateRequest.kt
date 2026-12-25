@@ -39,6 +39,7 @@ import kotlinx.serialization.Contextual
  * @param invite 
  * @param name 
  * @param deployment 
+ * @param opens 
  */
 @Serializable
 
@@ -66,7 +67,10 @@ data class AccountPageCreateRequest (
     val name: kotlin.String? = null,
 
     @SerialName(value = "deployment")
-    val deployment: kotlin.String? = null
+    val deployment: kotlin.String? = null,
+
+    @SerialName(value = "opens")
+    val opens: kotlin.collections.List<kotlin.String>? = null
 
 ) {
 

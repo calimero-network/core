@@ -478,9 +478,15 @@ pub struct SecretLimits {
     /// reached them through: per-grantee limits leave the sum of many grantees unbounded.
     #[serde(default, skip_serializing_if = "SecretCap::is_empty")]
     pub total: SecretCap,
+    /// The month of each organization whose instances the secret reached, whatever grant it
+    /// reached them through: a `deployment:` grant is one grantee, whose limit all its
+    /// customers share. Gated by [`Feature::SecretLimitsPerOrg`](super::cluster_version::Feature).
+    #[serde(default, skip_serializing_if = "SecretCap::is_empty")]
+    pub per_org: SecretCap,
 }
 
-/// A secret's month over every grantee and instance it reached ([`SecretLimits::total`]).
+/// A secret's month over every grantee and instance it reached ([`SecretLimits::total`]), or
+/// over one organization's instances ([`SecretLimits::per_org`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SecretCap {
@@ -540,10 +546,13 @@ impl SecretLimits {
     /// No ceiling at all.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.requests.is_none() && self.units.is_empty() && self.total.is_empty()
+        self.requests.is_none()
+            && self.units.is_empty()
+            && self.total.is_empty()
+            && self.per_org.is_empty()
     }
 
-    /// Whether these limits are well formed: per grantee and in `total`, at most
+    /// Whether these limits are well formed: per grantee, in `total` and in `per_org`, at most
     /// [`MAX_SECRET_LIMIT_UNITS`] patterns, each a unit name or a prefix of one ending in
     /// `*`, and a request limit beside any.
     ///
@@ -551,7 +560,8 @@ impl SecretLimits {
     /// `400 REJECTED` naming what does not hold.
     pub fn check(&self) -> Result<(), Rejection> {
         check_cap(self.requests, &self.units)?;
-        check_cap(self.total.requests, &self.total.units)
+        check_cap(self.total.requests, &self.total.units)?;
+        check_cap(self.per_org.requests, &self.per_org.units)
     }
 
     /// The first per-grantee limit `used` reached, worded for the app's developer: never the
@@ -563,22 +573,31 @@ impl SecretLimits {
 
     /// The unit patterns kept for a grantee (`Some`) or the total (`None`).
     #[must_use]
-    pub fn patterns(&self, grantee: Option<&Grantee>) -> &BTreeMap<String, u64> {
-        if grantee.is_some() {
-            &self.units
-        } else {
-            &self.total.units
-        }
+    pub fn patterns(&self, grantee: Option<&Grantee>) -> BTreeSet<&str> {
+        let own = grantee.map(|_| &self.units);
+        let org = matches!(grantee, Some(Grantee::Org(_))).then_some(&self.per_org.units);
+        let total = grantee.is_none().then_some(&self.total.units);
+        [own, org, total]
+            .into_iter()
+            .flatten()
+            .flat_map(|units| units.keys().map(String::as_str))
+            .collect()
     }
 
     /// Whether use is kept for a grantee (`Some`) or the total (`None`).
     #[must_use]
     pub fn keeps(&self, grantee: Option<&Grantee>) -> bool {
-        if grantee.is_some() {
-            self.requests.is_some() || !self.units.is_empty()
-        } else {
-            !self.total.is_empty()
+        match grantee {
+            None => !self.total.is_empty(),
+            Some(g) => self.requests.is_some() || !self.units.is_empty() || self.keeps_ungranted(g),
         }
+    }
+
+    /// Whether use is kept for `grantee` with no grant of its own: an organization, under
+    /// [`Self::per_org`].
+    #[must_use]
+    pub fn keeps_ungranted(&self, grantee: &Grantee) -> bool {
+        matches!(grantee, Grantee::Org(_)) && !self.per_org.is_empty()
     }
 }
 
@@ -2032,11 +2051,19 @@ fn note_secret_use(state: &mut SystemState, uses: Vec<SecretUseNote>) -> Value {
             continue;
         };
         let grantee = note.grantee.as_ref();
-        // A grantee's line counts while it holds its grant; the total's always.
-        if !secret.limits.keeps(grantee) || grantee.is_some_and(|g| !secret.grants.contains(g)) {
+        // A grantee's line counts while it holds its grant, an organization's under `perOrg`
+        // with none too; the total's always.
+        let limits = &secret.limits;
+        let counts = |g: &Grantee| secret.grants.contains(g) || limits.keeps_ungranted(g);
+        if !limits.keeps(grantee) || !grantee.is_none_or(counts) {
             continue;
         }
-        let patterns: BTreeSet<String> = secret.limits.patterns(grantee).keys().cloned().collect();
+        let patterns: BTreeSet<String> = limits
+            .patterns(grantee)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let granted: BTreeSet<String> = secret.grants.iter().cloned().map(String::from).collect();
         let mut add = note.use_;
         add.units.retain(|pattern, _| patterns.contains(pattern));
         let mut rows = state
@@ -2047,6 +2074,11 @@ fn note_secret_use(state: &mut SystemState, uses: Vec<SecretUseNote>) -> Value {
             .unwrap_or_default();
         let key = use_key(note.grantee.as_ref());
         let held = rows.get(&key).cloned().unwrap_or_default();
+        if held.month < add.month {
+            // The month turned: an ungranted organization's old row is dropped, so rows do not
+            // outlive the organizations they count.
+            rows.retain(|k, u| u.month >= add.month || k == SECRET_TOTAL || granted.contains(k));
+        }
         let mut now = match held.month.cmp(&add.month) {
             std::cmp::Ordering::Greater => continue,
             std::cmp::Ordering::Less => SecretUse {

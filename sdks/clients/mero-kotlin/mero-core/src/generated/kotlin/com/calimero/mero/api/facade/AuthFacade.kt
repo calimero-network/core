@@ -391,7 +391,7 @@ class AuthFacade internal constructor(
     /**
      * Start a sign-in
      *
-     * A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `then` names outbound approvals the same passkey makes with the sign-in (in `org`, or in a new organization `newOrg` the sign-in creates): the challenge states them, the ceremony asks for a verified user, and each runs once the session opens. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
+     * A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `opens` (with `holderKey` only, at most 32) names the packages that session may open in the same browser without the passkey again (`POST /account/requests/{request}/open`): the challenge states them. `then` names outbound approvals the same passkey makes with the sign-in (in `org`, or in a new organization `newOrg` the sign-in creates): the challenge states them, the ceremony asks for a verified user, and each runs once the session opens. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
      *
      * **Who:** anyone.
      *
@@ -402,9 +402,10 @@ class AuthFacade internal constructor(
     suspend fun loginBegin(
         origin: kotlin.String? = null,
         holderKey: kotlin.String? = null,
+        opens: kotlin.collections.List<kotlin.String>? = null,
         then: kotlin.collections.List<LoginBeginRequestThenInner>? = null,
     ): PasskeyChallenge =
-        api(null, null, emptySet()).accounts.loginBegin(loginBeginRequest = LoginBeginRequest(origin = origin, holderKey = holderKey, then = then))
+        api(null, null, emptySet()).accounts.loginBegin(loginBeginRequest = LoginBeginRequest(origin = origin, holderKey = holderKey, opens = opens, then = then))
 
     /**
      * Finish a sign-in
@@ -568,7 +569,7 @@ class AuthFacade internal constructor(
     /**
      * Refresh a session
      *
-     * A new session and the refresh token to use next (the same one until it is an hour old). A reused, superseded token ends the sessions it opened. A token bound to a holder key needs `holderProof`: `signature` (base64url, the 64-byte `r ‖ s` of ECDSA P-256 with SHA-256) by that key over `"calimero.refresh-holder.v1\0" ‖ b64url(SHA-256(refreshToken)) ‖ "\0" ‖ at ‖ "\0"`, `at` being Unix seconds within 120 of the node's clock; `401 HOLDER_PROOF_REQUIRED` without it, `401 BAD_HOLDER_PROOF` when it does not verify. Neither spends the token. A superseded token bound to a holder key ends its sessions only with that key's `holderProof` for it, so a copy without one is refused the same way and ends nothing.
+     * A new session and the refresh token to use next (the same one until it is an hour old). A reused, superseded token ends the sessions it opened. A token bound to a holder key needs `holderProof`: `signature` (base64url, the 64-byte `r ‖ s` of ECDSA P-256 with SHA-256) by that key over `"calimero.refresh-holder.v1\0" ‖ b64url(SHA-256(refreshToken)) ‖ "\0" ‖ at ‖ "\0"`, `at` being Unix seconds within 120 of the node's clock; `401 HOLDER_PROOF_REQUIRED` without it, `401 BAD_HOLDER_PROOF` when it does not verify. Neither spends the token. A superseded token bound to a holder key ends its sessions only with that key's `holderProof` for it, so a copy without one is refused the same way and ends nothing. `opens` keeps only the packages it names of those the session may open (`login/begin { opens }`), for good; absent, all of them.
      *
      * **Who:** anyone.
      *
@@ -579,8 +580,9 @@ class AuthFacade internal constructor(
     suspend fun refresh(
         refreshToken: kotlin.String,
         holderProof: RefreshRequestHolderProof? = null,
+        opens: kotlin.collections.List<kotlin.String>? = null,
     ): Session =
-        api(null, null, emptySet()).accounts.refresh(refreshRequest = RefreshRequest(refreshToken = refreshToken, holderProof = holderProof))
+        api(null, null, emptySet()).accounts.refresh(refreshRequest = RefreshRequest(refreshToken = refreshToken, holderProof = holderProof, opens = opens))
 
     /**
      * Start a sign-up

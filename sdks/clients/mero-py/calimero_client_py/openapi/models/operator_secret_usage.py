@@ -21,17 +21,18 @@ T = TypeVar("T", bound="OperatorSecretUsage")
 @_attrs_define
 class OperatorSecretUsage:
     """`GET /ops/secrets/{name}/usage`: the UTC month (`yyyymm`), the secret's limits, what every run that carried it spent
-    that month (`total`) and a page of what each grantee spent, as the system log holds them.
+    that month (`total`) and a page of what each grantee spent (under `perOrg`, each organization it reached too), as
+    the system log holds them.
 
         Attributes:
             month (int):
             limits (SecretLimits): The operator's monthly ceiling on one of its secrets, per grantee (each instance and each
-                organization it grants) and in `total` over every grantee and instance it reached, whatever grant reached it,
-                reset when the UTC month turns: `requests`, the requests the node sent carrying it; `units`, by pattern (a
-                unit's name, or a prefix ending in `*`; at most 16), what the runs that carried it reported with `env::usage`.
-                Unit limits need a request limit beside them, per grantee and in `total`: units are the app's word, requests the
-                node's count. Reached, a request that would carry the secret is refused `SecretLimitReached` and the secret is
-                not attached.
+                organization it grants) in `total` over every grantee and instance it reached, whatever grant reached it, and in
+                `perOrg` for each organization whose instances it reached, whatever grant reached them, reset when the UTC month
+                turns: `requests`, the requests the node sent carrying it; `units`, by pattern (a unit's name, or a prefix
+                ending in `*`; at most 16), what the runs that carried it reported with `env::usage`. Unit limits need a request
+                limit beside them, per grantee, in `total` and in `perOrg`: units are the app's word, requests the node's count.
+                Reached, a request that would carry the secret is refused `SecretLimitReached` and the secret is not attached.
             total (OperatorSecretUsageTotal):
             items (list['OperatorSecretUsageItemsItem']):
             next_ (Union[None, str]):

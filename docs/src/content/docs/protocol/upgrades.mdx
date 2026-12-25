@@ -877,6 +877,8 @@ the cluster's system log; the other nodes go on.
 | `deploymentSignUp` | sign-up through a deployment: the cluster's `deployments` sign-up policy (`SetSignUp`), a deployment's sign-up setting (`SetDeploymentSignUp`) and the deployment a new account came through (`CreateAccount`'s `account.deployment`), judged where it applies against the deployment's policy, allowance and total; each is refused below it | 1.0.2 |
 | `jointAccounts` | joint accounts: `CreateJointAccount`, `AcceptJointAccount`, `ApproveJointAction`, `WithdrawJointApproval` and `SpendJointExport`, and the approvals such an account acts with (`types::JointConsent`); below it the commands are refused, so no such account exists ([Joint accounts](/protocol/identities/#joint-accounts)) | 1.0.3 |
 | `appNames` | `SetAppNames`, the names the operator gives packages under the apps domain ([Named hosts](/protocol/packages/#named-hosts)) | 1.0.3 |
+| `openApps` | the packages a session may open without the passkey (`RefreshRecord::opens`) and `OpenAppSession`; below it a sign-in naming any is refused ([Sessions that open other apps](/protocol/identities/#sessions-that-open-other-apps)) | 1.0.3 |
+| `secretLimitsPerOrg` | an operator secret's ceiling for each organization it reaches (`limits.perOrg`); below it a set with one is refused ([The operator's ceiling](/protocol/secrets/#the-operators-ceiling)) | 1.0.3 |
 
 Until every registered node runs a release that brings `callEgressRows`, calls that open a file for a
 non-member or a page session answer `409 FEATURE_NOT_ACTIVE`. The system leader raises the logged

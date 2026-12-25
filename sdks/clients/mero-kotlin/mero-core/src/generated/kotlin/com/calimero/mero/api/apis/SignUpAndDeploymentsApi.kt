@@ -28,7 +28,9 @@ import okhttp3.Call
 import okhttp3.HttpUrl
 
 import com.calimero.mero.api.models.AccountPageCreateRequest
+import com.calimero.mero.api.models.AccountPageOpenAppRequest
 import com.calimero.mero.api.models.AccountRequestMade
+import com.calimero.mero.api.models.AccountRequestOpened
 import com.calimero.mero.api.models.AppOffered
 import com.calimero.mero.api.models.AppWithdrawn
 import com.calimero.mero.api.models.ConfirmOnly
@@ -96,7 +98,7 @@ open class SignUpAndDeploymentsApi(basePath: kotlin.String = defaultBasePath, cl
     /**
      * POST /account/requests
      * Send a person to the account page
-     * An app&#39;s page, with no session, asks the node to sign its user up (&#x60;signUp&#x60;) or in (&#x60;signIn&#x60;) on the node&#39;s own account page (&#x60;url&#x60;, at &#x60;/account/{request}&#x60;), where the passkey is made or used under the cluster&#39;s rp-id and held to no site, so it also approves on the consent page. &#x60;returnTo&#x60; must be an origin the cluster serves &#x60;package&#x60; on (its package or deployment host, a served custom domain) or one registered for it: no other site collects the session, an origin its manifest merely names included (&#x60;400 RETURN_TO_NOT_ALLOWED&#x60;). &#x60;holderKey&#x60; (base64url of an uncompressed P-256 point, the app&#39;s non-extractable key) binds the session the page opens, which is bound to &#x60;package&#x60; (and to &#x60;returnTo&#x60;&#39;s origin when it is a registered one), as a sign-in on the app&#39;s own page is. &#x60;sealKey&#x60; (the same shape, a one-time key) is what the page seals the answer to: it sends the person to &#x60;returnTo#state&#x3D;{requestId}&amp;box&#x3D;{sealed}&#x60;, where &#x60;sealed&#x60; is &#x60;base64url(epk ‖ iv ‖ ciphertext)&#x60; of &#x60;{ v: 1, accountId, sessionToken, expiresAt, refreshToken, nodeUrl, nodes, package, mode }&#x60;, ECDH P-256, HKDF-SHA256 (empty salt, info &#x60;calimero.account-page.v1&#x60;), AES-256-GCM with the request id as additional data; a cancel sends &#x60;returnTo#state&#x3D;{requestId}&amp;cancelled&#x3D;1&#x60;. A sign-up is judged by the cluster&#39;s sign-up policy (with &#x60;invite&#x60;) and this node&#39;s pace of sign-ups first (&#x60;403 SIGN_UP_REFUSED&#x60;, &#x60;429 RATE_LIMITED&#x60;); &#x60;name&#x60; is the account&#39;s name the page starts with. &#x60;deployment&#x60; is the deployment the page comes through: on a deployment&#39;s host, that deployment (one named must be it); elsewhere one that offers &#x60;package&#x60; (&#x60;400 DEPLOYMENT_NOT_FOR_PACKAGE&#x60;). The request lives 10 minutes in this node&#39;s memory and is used once. 64 KiB at most.  **Who:** anyone.
+     * An app&#39;s page, with no session, asks the node to sign its user up (&#x60;signUp&#x60;) or in (&#x60;signIn&#x60;) on the node&#39;s own account page (&#x60;url&#x60;, at &#x60;/account/{request}&#x60;), where the passkey is made or used under the cluster&#39;s rp-id and held to no site, so it also approves on the consent page. &#x60;returnTo&#x60; must be an origin the cluster serves &#x60;package&#x60; on (its package or deployment host, a served custom domain) or one registered for it: no other site collects the session, an origin its manifest merely names included (&#x60;400 RETURN_TO_NOT_ALLOWED&#x60;). &#x60;holderKey&#x60; (base64url of an uncompressed P-256 point, the app&#39;s non-extractable key) binds the session the page opens, which is bound to &#x60;package&#x60; (and to &#x60;returnTo&#x60;&#39;s origin when it is a registered one), as a sign-in on the app&#39;s own page is. &#x60;sealKey&#x60; (the same shape, a one-time key) is what the page seals the answer to: it sends the person to &#x60;returnTo#state&#x3D;{requestId}&amp;box&#x3D;{sealed}&#x60;, where &#x60;sealed&#x60; is &#x60;base64url(epk ‖ iv ‖ ciphertext)&#x60; of &#x60;{ v: 1, accountId, sessionToken, expiresAt, refreshToken, nodeUrl, nodes, package, mode }&#x60;, ECDH P-256, HKDF-SHA256 (empty salt, info &#x60;calimero.account-page.v1&#x60;), AES-256-GCM with the request id as additional data; a cancel sends &#x60;returnTo#state&#x3D;{requestId}&amp;cancelled&#x3D;1&#x60;. A sign-up is judged by the cluster&#39;s sign-up policy (with &#x60;invite&#x60;) and this node&#39;s pace of sign-ups first (&#x60;403 SIGN_UP_REFUSED&#x60;, &#x60;429 RATE_LIMITED&#x60;); &#x60;name&#x60; is the account&#39;s name the page starts with. &#x60;deployment&#x60; is the deployment the page comes through: on a deployment&#39;s host, that deployment (one named must be it); elsewhere one that offers &#x60;package&#x60; (&#x60;400 DEPLOYMENT_NOT_FOR_PACKAGE&#x60;). &#x60;opens&#x60; names the packages the session may open, as on &#x60;login/begin&#x60;. The request lives 10 minutes in this node&#39;s memory and is used once. 64 KiB at most.  **Who:** anyone.
      * @param accountPageCreateRequest 
      * @return AccountRequestMade
      * @throws IllegalStateException If the request is not correctly configured
@@ -128,7 +130,7 @@ open class SignUpAndDeploymentsApi(basePath: kotlin.String = defaultBasePath, cl
     /**
      * POST /account/requests
      * Send a person to the account page
-     * An app&#39;s page, with no session, asks the node to sign its user up (&#x60;signUp&#x60;) or in (&#x60;signIn&#x60;) on the node&#39;s own account page (&#x60;url&#x60;, at &#x60;/account/{request}&#x60;), where the passkey is made or used under the cluster&#39;s rp-id and held to no site, so it also approves on the consent page. &#x60;returnTo&#x60; must be an origin the cluster serves &#x60;package&#x60; on (its package or deployment host, a served custom domain) or one registered for it: no other site collects the session, an origin its manifest merely names included (&#x60;400 RETURN_TO_NOT_ALLOWED&#x60;). &#x60;holderKey&#x60; (base64url of an uncompressed P-256 point, the app&#39;s non-extractable key) binds the session the page opens, which is bound to &#x60;package&#x60; (and to &#x60;returnTo&#x60;&#39;s origin when it is a registered one), as a sign-in on the app&#39;s own page is. &#x60;sealKey&#x60; (the same shape, a one-time key) is what the page seals the answer to: it sends the person to &#x60;returnTo#state&#x3D;{requestId}&amp;box&#x3D;{sealed}&#x60;, where &#x60;sealed&#x60; is &#x60;base64url(epk ‖ iv ‖ ciphertext)&#x60; of &#x60;{ v: 1, accountId, sessionToken, expiresAt, refreshToken, nodeUrl, nodes, package, mode }&#x60;, ECDH P-256, HKDF-SHA256 (empty salt, info &#x60;calimero.account-page.v1&#x60;), AES-256-GCM with the request id as additional data; a cancel sends &#x60;returnTo#state&#x3D;{requestId}&amp;cancelled&#x3D;1&#x60;. A sign-up is judged by the cluster&#39;s sign-up policy (with &#x60;invite&#x60;) and this node&#39;s pace of sign-ups first (&#x60;403 SIGN_UP_REFUSED&#x60;, &#x60;429 RATE_LIMITED&#x60;); &#x60;name&#x60; is the account&#39;s name the page starts with. &#x60;deployment&#x60; is the deployment the page comes through: on a deployment&#39;s host, that deployment (one named must be it); elsewhere one that offers &#x60;package&#x60; (&#x60;400 DEPLOYMENT_NOT_FOR_PACKAGE&#x60;). The request lives 10 minutes in this node&#39;s memory and is used once. 64 KiB at most.  **Who:** anyone.
+     * An app&#39;s page, with no session, asks the node to sign its user up (&#x60;signUp&#x60;) or in (&#x60;signIn&#x60;) on the node&#39;s own account page (&#x60;url&#x60;, at &#x60;/account/{request}&#x60;), where the passkey is made or used under the cluster&#39;s rp-id and held to no site, so it also approves on the consent page. &#x60;returnTo&#x60; must be an origin the cluster serves &#x60;package&#x60; on (its package or deployment host, a served custom domain) or one registered for it: no other site collects the session, an origin its manifest merely names included (&#x60;400 RETURN_TO_NOT_ALLOWED&#x60;). &#x60;holderKey&#x60; (base64url of an uncompressed P-256 point, the app&#39;s non-extractable key) binds the session the page opens, which is bound to &#x60;package&#x60; (and to &#x60;returnTo&#x60;&#39;s origin when it is a registered one), as a sign-in on the app&#39;s own page is. &#x60;sealKey&#x60; (the same shape, a one-time key) is what the page seals the answer to: it sends the person to &#x60;returnTo#state&#x3D;{requestId}&amp;box&#x3D;{sealed}&#x60;, where &#x60;sealed&#x60; is &#x60;base64url(epk ‖ iv ‖ ciphertext)&#x60; of &#x60;{ v: 1, accountId, sessionToken, expiresAt, refreshToken, nodeUrl, nodes, package, mode }&#x60;, ECDH P-256, HKDF-SHA256 (empty salt, info &#x60;calimero.account-page.v1&#x60;), AES-256-GCM with the request id as additional data; a cancel sends &#x60;returnTo#state&#x3D;{requestId}&amp;cancelled&#x3D;1&#x60;. A sign-up is judged by the cluster&#39;s sign-up policy (with &#x60;invite&#x60;) and this node&#39;s pace of sign-ups first (&#x60;403 SIGN_UP_REFUSED&#x60;, &#x60;429 RATE_LIMITED&#x60;); &#x60;name&#x60; is the account&#39;s name the page starts with. &#x60;deployment&#x60; is the deployment the page comes through: on a deployment&#39;s host, that deployment (one named must be it); elsewhere one that offers &#x60;package&#x60; (&#x60;400 DEPLOYMENT_NOT_FOR_PACKAGE&#x60;). &#x60;opens&#x60; names the packages the session may open, as on &#x60;login/begin&#x60;. The request lives 10 minutes in this node&#39;s memory and is used once. 64 KiB at most.  **Who:** anyone.
      * @param accountPageCreateRequest 
      * @return ApiResponse<AccountRequestMade?>
      * @throws IllegalStateException If the request is not correctly configured
@@ -160,6 +162,83 @@ open class SignUpAndDeploymentsApi(basePath: kotlin.String = defaultBasePath, cl
         return RequestConfig(
             method = RequestMethod.POST,
             path = "/account/requests",
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = false,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * POST /account/requests/{request}/open
+     * Open an app from a session that may
+     * Signs the person in to the app of a &#x60;signIn&#x60; account request with no page and no passkey, for a session whose passkey approved it (&#x60;login/begin { opens }&#x60;): &#x60;refreshToken&#x60; is that session&#39;s, with its &#x60;holderProof&#x60; as on &#x60;/auth/refresh&#x60;, and it is not spent (a superseded one is &#x60;401&#x60;: refresh first). Answers &#x60;redirect&#x60;, the request&#39;s &#x60;returnTo&#x60; with the app&#39;s session sealed to the app&#39;s &#x60;sealKey&#x60; in its fragment, as the account page answers, so the caller never reads that session. The app&#39;s session is bound to its package and its own holder key and belongs to the same browser session: signing out, or removing the passkey, ends both. &#x60;403 APP_NOT_APPROVED&#x60;: the passkey did not approve the package, another publisher signs it, or the passkey was made for another site; the app then signs in itself. Any node takes it. The request is used up whatever this answers, except by one that names no sign-in request.  **Who:** anyone.
+     * @param request 
+     * @param accountPageOpenAppRequest 
+     * @return AccountRequestOpened
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun accountPageOpenApp(request: kotlin.String, accountPageOpenAppRequest: AccountPageOpenAppRequest) : AccountRequestOpened = withContext(Dispatchers.IO) {
+        val localVarResponse = accountPageOpenAppWithHttpInfo(request = request, accountPageOpenAppRequest = accountPageOpenAppRequest)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as AccountRequestOpened
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * POST /account/requests/{request}/open
+     * Open an app from a session that may
+     * Signs the person in to the app of a &#x60;signIn&#x60; account request with no page and no passkey, for a session whose passkey approved it (&#x60;login/begin { opens }&#x60;): &#x60;refreshToken&#x60; is that session&#39;s, with its &#x60;holderProof&#x60; as on &#x60;/auth/refresh&#x60;, and it is not spent (a superseded one is &#x60;401&#x60;: refresh first). Answers &#x60;redirect&#x60;, the request&#39;s &#x60;returnTo&#x60; with the app&#39;s session sealed to the app&#39;s &#x60;sealKey&#x60; in its fragment, as the account page answers, so the caller never reads that session. The app&#39;s session is bound to its package and its own holder key and belongs to the same browser session: signing out, or removing the passkey, ends both. &#x60;403 APP_NOT_APPROVED&#x60;: the passkey did not approve the package, another publisher signs it, or the passkey was made for another site; the app then signs in itself. Any node takes it. The request is used up whatever this answers, except by one that names no sign-in request.  **Who:** anyone.
+     * @param request 
+     * @param accountPageOpenAppRequest 
+     * @return ApiResponse<AccountRequestOpened?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun accountPageOpenAppWithHttpInfo(request: kotlin.String, accountPageOpenAppRequest: AccountPageOpenAppRequest) : ApiResponse<AccountRequestOpened?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = accountPageOpenAppRequestConfig(request = request, accountPageOpenAppRequest = accountPageOpenAppRequest)
+
+        return@withContext request<AccountPageOpenAppRequest, AccountRequestOpened>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation accountPageOpenApp
+     *
+     * @param request 
+     * @param accountPageOpenAppRequest 
+     * @return RequestConfig
+     */
+    fun accountPageOpenAppRequestConfig(request: kotlin.String, accountPageOpenAppRequest: AccountPageOpenAppRequest) : RequestConfig<AccountPageOpenAppRequest> {
+        val localVariableBody = accountPageOpenAppRequest
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.POST,
+            path = "/account/requests/{request}/open".replace("{"+"request"+"}", encodeURIComponent(request.toString())),
             query = localVariableQuery,
             headers = localVariableHeaders,
             requiresAuthentication = false,

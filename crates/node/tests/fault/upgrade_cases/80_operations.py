@@ -382,6 +382,32 @@ class OperatorSecretCeiling(DeepCase):
         self.check(w, s)
 
 
+ORG_CEILING = {"requests": 1000, "perOrg": {"requests": 10, "units": {"tokens_in:*": 500}}}
+
+
+@case
+class OperatorSecretOrgCeiling(DeepCase):
+    name = "ops-operator-secret-org-ceiling"
+    area = "Ops"
+    since = "1.0.3"
+    seeds = "the cluster operator's secret `ORG_CAPPED_KEY` with a monthly ceiling for each organization it reaches"
+    verifies = ("`GET /ops/secrets/ORG_CAPPED_KEY` answers `limits.perOrg`; set again without it, it has none")
+
+    def populate(self, w):
+        signed_ops(w, "PUT", "ops/secrets/ORG_CAPPED_KEY",
+                   {"value": "org-capped-key-1", **OPERATOR_SCOPE, "limits": ORG_CEILING})
+        return {"limits": ORG_CEILING}
+
+    def check(self, w, s):
+        eq(ops(w, "GET", "ops/secrets/ORG_CAPPED_KEY").get("limits"), s["limits"], "each organization's ceiling")
+
+    def exercise(self, w, s):
+        signed_ops(w, "PUT", "ops/secrets/ORG_CAPPED_KEY",
+                   {"value": "org-capped-key-1", **OPERATOR_SCOPE, "limits": {"requests": 1000}})
+        s["limits"] = {"requests": 1000}
+        self.check(w, s)
+
+
 @case
 class ManagedPackages(DeepCase):
     name = "ops-managed-packages"

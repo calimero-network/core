@@ -429,6 +429,41 @@ pub fn refresh_use_message(
     m
 }
 
+/// What opening another app's session signs before its fields.
+const OPEN_APP_DOMAIN: &[u8] = b"calimero.open-app.v1\0";
+
+/// The bytes opening another app's session signs with the key of the token `from`
+/// ([`sign_refresh_use`]): `"calimero.open-app.v1\0"`, then `from`, the new token's hash and
+/// key, the session, the app, its origin and registration (empty for none), its holder key, the
+/// expiry and `now` (decimal Unix seconds), each followed by a zero byte.
+///
+/// Spec: [Sessions that open other apps](https://calimero-network.github.io/core/protocol/identities/#sessions-that-open-other-apps)
+#[must_use]
+pub fn open_app_message(
+    from: &str,
+    hash: &str,
+    record: &crate::types::RefreshRecord,
+    now: u64,
+) -> Vec<u8> {
+    let mut m = OPEN_APP_DOMAIN.to_vec();
+    for part in [
+        from,
+        hash,
+        &record.key,
+        &record.session,
+        record.app.as_deref().unwrap_or_default(),
+        record.origin.as_deref().unwrap_or_default(),
+        &record.registration,
+        record.holder.as_deref().unwrap_or_default(),
+        &record.expires_at.to_string(),
+        &now.to_string(),
+    ] {
+        m.extend_from_slice(part.as_bytes());
+        m.push(0);
+    }
+    m
+}
+
 /// The exchange signature (hex) the node that received `token` makes.
 #[must_use]
 pub fn sign_refresh_use(token: &str, message: &[u8]) -> String {

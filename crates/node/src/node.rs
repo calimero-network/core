@@ -5750,9 +5750,13 @@ impl Node {
                                 // names reached the run (a kind of grant the meter does not
                                 // know): the secret's total still counts it.
                                 let meter = (!o.limits.is_empty()).then(|| {
-                                    let grantees = s.operator_grantees(name, app_id);
+                                    let reach = crate::secret_use::Reach {
+                                        grantees: s.operator_grantees(name, app_id),
+                                        org: (s.apps.records.get(app_id))
+                                            .map(|a| crate::system::Grantee::Org(a.org.clone())),
+                                    };
                                     calimero_outbound::SecretMeterRef(Arc::new(
-                                        spend.meter(name, grantees),
+                                        spend.meter(name, reach),
                                     ))
                                 });
                                 let secret = calimero_outbound::Secret {

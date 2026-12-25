@@ -6645,6 +6645,7 @@ impl SystemCmd {
             Self::ImportHolder { .. } => Area::Recovery,
             Self::CreateRefresh { .. } => Area::Sessions,
             Self::UseRefresh { .. } => Area::Sessions,
+            Self::OpenAppSession { .. } => Area::Sessions,
             Self::RevokeSession { .. } => Area::Sessions,
             Self::SetQuotas { .. } => Area::Fleet,
             Self::SetOrgQuotas { .. } => Area::Fleet,
@@ -6788,6 +6789,7 @@ impl SystemCmd {
         match self {
             Self::CreateRefresh { record, .. }
             | Self::UseRefresh { record, .. }
+            | Self::OpenAppSession { record, .. }
             | Self::PutSession { record, .. } => Some(shard::session_shard(&record.session)),
             Self::RevokeSession { session, .. }
             | Self::RefreshReused {
@@ -7025,6 +7027,10 @@ pub fn sign_in_args(
     // Likewise the step-ups the same passkey approves with it.
     if !then.is_empty() {
         args["then"] = json!(then);
+    }
+    // And the packages the session may open.
+    if !record.opens.is_empty() {
+        args["opens"] = json!(record.opens);
     }
     args
 }
@@ -7970,6 +7976,18 @@ pub enum SystemCmd {
         record: RefreshRecord,
         now: u64,
         #[serde(default)]
+        signature: String,
+    },
+    /// A session's holder opens another app of its publisher in the same browser: a token of its
+    /// own, `hash`, in the same session, bound to that app and its holder key. Judged by the
+    /// packages the session's passkey approved ([`RefreshRecord::opens`]) and signed with the
+    /// key of `from`, the session's live token ([`crate::proof::open_app_message`]).
+    /// Spec: [Sessions that open other apps](https://calimero-network.github.io/core/protocol/identities/#sessions-that-open-other-apps)
+    OpenAppSession {
+        from: String,
+        hash: String,
+        record: RefreshRecord,
+        now: u64,
         signature: String,
     },
     RevokeSession {

@@ -17,13 +17,22 @@ import struct Foundation.Date
 public protocol APIProtocol: Sendable {
     /// Send a person to the account page
     ///
-    /// An app's page, with no session, asks the node to sign its user up (`signUp`) or in (`signIn`) on the node's own account page (`url`, at `/account/{request}`), where the passkey is made or used under the cluster's rp-id and held to no site, so it also approves on the consent page. `returnTo` must be an origin the cluster serves `package` on (its package or deployment host, a served custom domain) or one registered for it: no other site collects the session, an origin its manifest merely names included (`400 RETURN_TO_NOT_ALLOWED`). `holderKey` (base64url of an uncompressed P-256 point, the app's non-extractable key) binds the session the page opens, which is bound to `package` (and to `returnTo`'s origin when it is a registered one), as a sign-in on the app's own page is. `sealKey` (the same shape, a one-time key) is what the page seals the answer to: it sends the person to `returnTo#state={requestId}&box={sealed}`, where `sealed` is `base64url(epk ‖ iv ‖ ciphertext)` of `{ v: 1, accountId, sessionToken, expiresAt, refreshToken, nodeUrl, nodes, package, mode }`, ECDH P-256, HKDF-SHA256 (empty salt, info `calimero.account-page.v1`), AES-256-GCM with the request id as additional data; a cancel sends `returnTo#state={requestId}&cancelled=1`. A sign-up is judged by the cluster's sign-up policy (with `invite`) and this node's pace of sign-ups first (`403 SIGN_UP_REFUSED`, `429 RATE_LIMITED`); `name` is the account's name the page starts with. `deployment` is the deployment the page comes through: on a deployment's host, that deployment (one named must be it); elsewhere one that offers `package` (`400 DEPLOYMENT_NOT_FOR_PACKAGE`). The request lives 10 minutes in this node's memory and is used once. 64 KiB at most.
+    /// An app's page, with no session, asks the node to sign its user up (`signUp`) or in (`signIn`) on the node's own account page (`url`, at `/account/{request}`), where the passkey is made or used under the cluster's rp-id and held to no site, so it also approves on the consent page. `returnTo` must be an origin the cluster serves `package` on (its package or deployment host, a served custom domain) or one registered for it: no other site collects the session, an origin its manifest merely names included (`400 RETURN_TO_NOT_ALLOWED`). `holderKey` (base64url of an uncompressed P-256 point, the app's non-extractable key) binds the session the page opens, which is bound to `package` (and to `returnTo`'s origin when it is a registered one), as a sign-in on the app's own page is. `sealKey` (the same shape, a one-time key) is what the page seals the answer to: it sends the person to `returnTo#state={requestId}&box={sealed}`, where `sealed` is `base64url(epk ‖ iv ‖ ciphertext)` of `{ v: 1, accountId, sessionToken, expiresAt, refreshToken, nodeUrl, nodes, package, mode }`, ECDH P-256, HKDF-SHA256 (empty salt, info `calimero.account-page.v1`), AES-256-GCM with the request id as additional data; a cancel sends `returnTo#state={requestId}&cancelled=1`. A sign-up is judged by the cluster's sign-up policy (with `invite`) and this node's pace of sign-ups first (`403 SIGN_UP_REFUSED`, `429 RATE_LIMITED`); `name` is the account's name the page starts with. `deployment` is the deployment the page comes through: on a deployment's host, that deployment (one named must be it); elsewhere one that offers `package` (`400 DEPLOYMENT_NOT_FOR_PACKAGE`). `opens` names the packages the session may open, as on `login/begin`. The request lives 10 minutes in this node's memory and is used once. 64 KiB at most.
     ///
     /// **Who:** anyone.
     ///
     /// - Remark: HTTP `POST /account/requests`.
     /// - Remark: Generated from `#/paths//account/requests/post(account_page_create)`.
     func accountPageCreate(_ input: Operations.AccountPageCreate.Input) async throws -> Operations.AccountPageCreate.Output
+    /// Open an app from a session that may
+    ///
+    /// Signs the person in to the app of a `signIn` account request with no page and no passkey, for a session whose passkey approved it (`login/begin { opens }`): `refreshToken` is that session's, with its `holderProof` as on `/auth/refresh`, and it is not spent (a superseded one is `401`: refresh first). Answers `redirect`, the request's `returnTo` with the app's session sealed to the app's `sealKey` in its fragment, as the account page answers, so the caller never reads that session. The app's session is bound to its package and its own holder key and belongs to the same browser session: signing out, or removing the passkey, ends both. `403 APP_NOT_APPROVED`: the passkey did not approve the package, another publisher signs it, or the passkey was made for another site; the app then signs in itself. Any node takes it. The request is used up whatever this answers, except by one that names no sign-in request.
+    ///
+    /// **Who:** anyone.
+    ///
+    /// - Remark: HTTP `POST /account/requests/{request}/open`.
+    /// - Remark: Generated from `#/paths//account/requests/{request}/open/post(account_page_open_app)`.
+    func accountPageOpenApp(_ input: Operations.AccountPageOpenApp.Input) async throws -> Operations.AccountPageOpenApp.Output
     /// Apps the caller reaches
     ///
     /// The instances the caller reaches; one an `anyone` grant admits is listed only to its owner. On a node without a copy of an organization the listing can trail a membership change by the mirror's lag.
@@ -730,7 +739,7 @@ public protocol APIProtocol: Sendable {
     func me(_ input: Operations.Me.Input) async throws -> Operations.Me.Output
     /// Start a sign-in
     ///
-    /// A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `then` names outbound approvals the same passkey makes with the sign-in (in `org`, or in a new organization `newOrg` the sign-in creates): the challenge states them, the ceremony asks for a verified user, and each runs once the session opens. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
+    /// A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `opens` (with `holderKey` only, at most 32) names the packages that session may open in the same browser without the passkey again (`POST /account/requests/{request}/open`): the challenge states them. `then` names outbound approvals the same passkey makes with the sign-in (in `org`, or in a new organization `newOrg` the sign-in creates): the challenge states them, the ceremony asks for a verified user, and each runs once the session opens. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
     ///
     /// **Who:** anyone.
     ///
@@ -852,7 +861,7 @@ public protocol APIProtocol: Sendable {
     func accountRecoveryStart(_ input: Operations.AccountRecoveryStart.Input) async throws -> Operations.AccountRecoveryStart.Output
     /// Refresh a session
     ///
-    /// A new session and the refresh token to use next (the same one until it is an hour old). A reused, superseded token ends the sessions it opened. A token bound to a holder key needs `holderProof`: `signature` (base64url, the 64-byte `r ‖ s` of ECDSA P-256 with SHA-256) by that key over `"calimero.refresh-holder.v1\0" ‖ b64url(SHA-256(refreshToken)) ‖ "\0" ‖ at ‖ "\0"`, `at` being Unix seconds within 120 of the node's clock; `401 HOLDER_PROOF_REQUIRED` without it, `401 BAD_HOLDER_PROOF` when it does not verify. Neither spends the token. A superseded token bound to a holder key ends its sessions only with that key's `holderProof` for it, so a copy without one is refused the same way and ends nothing.
+    /// A new session and the refresh token to use next (the same one until it is an hour old). A reused, superseded token ends the sessions it opened. A token bound to a holder key needs `holderProof`: `signature` (base64url, the 64-byte `r ‖ s` of ECDSA P-256 with SHA-256) by that key over `"calimero.refresh-holder.v1\0" ‖ b64url(SHA-256(refreshToken)) ‖ "\0" ‖ at ‖ "\0"`, `at` being Unix seconds within 120 of the node's clock; `401 HOLDER_PROOF_REQUIRED` without it, `401 BAD_HOLDER_PROOF` when it does not verify. Neither spends the token. A superseded token bound to a holder key ends its sessions only with that key's `holderProof` for it, so a copy without one is refused the same way and ends nothing. `opens` keeps only the packages it names of those the session may open (`login/begin { opens }`), for good; absent, all of them.
     ///
     /// **Who:** anyone.
     ///
@@ -1748,7 +1757,7 @@ public protocol APIProtocol: Sendable {
 extension APIProtocol {
     /// Send a person to the account page
     ///
-    /// An app's page, with no session, asks the node to sign its user up (`signUp`) or in (`signIn`) on the node's own account page (`url`, at `/account/{request}`), where the passkey is made or used under the cluster's rp-id and held to no site, so it also approves on the consent page. `returnTo` must be an origin the cluster serves `package` on (its package or deployment host, a served custom domain) or one registered for it: no other site collects the session, an origin its manifest merely names included (`400 RETURN_TO_NOT_ALLOWED`). `holderKey` (base64url of an uncompressed P-256 point, the app's non-extractable key) binds the session the page opens, which is bound to `package` (and to `returnTo`'s origin when it is a registered one), as a sign-in on the app's own page is. `sealKey` (the same shape, a one-time key) is what the page seals the answer to: it sends the person to `returnTo#state={requestId}&box={sealed}`, where `sealed` is `base64url(epk ‖ iv ‖ ciphertext)` of `{ v: 1, accountId, sessionToken, expiresAt, refreshToken, nodeUrl, nodes, package, mode }`, ECDH P-256, HKDF-SHA256 (empty salt, info `calimero.account-page.v1`), AES-256-GCM with the request id as additional data; a cancel sends `returnTo#state={requestId}&cancelled=1`. A sign-up is judged by the cluster's sign-up policy (with `invite`) and this node's pace of sign-ups first (`403 SIGN_UP_REFUSED`, `429 RATE_LIMITED`); `name` is the account's name the page starts with. `deployment` is the deployment the page comes through: on a deployment's host, that deployment (one named must be it); elsewhere one that offers `package` (`400 DEPLOYMENT_NOT_FOR_PACKAGE`). The request lives 10 minutes in this node's memory and is used once. 64 KiB at most.
+    /// An app's page, with no session, asks the node to sign its user up (`signUp`) or in (`signIn`) on the node's own account page (`url`, at `/account/{request}`), where the passkey is made or used under the cluster's rp-id and held to no site, so it also approves on the consent page. `returnTo` must be an origin the cluster serves `package` on (its package or deployment host, a served custom domain) or one registered for it: no other site collects the session, an origin its manifest merely names included (`400 RETURN_TO_NOT_ALLOWED`). `holderKey` (base64url of an uncompressed P-256 point, the app's non-extractable key) binds the session the page opens, which is bound to `package` (and to `returnTo`'s origin when it is a registered one), as a sign-in on the app's own page is. `sealKey` (the same shape, a one-time key) is what the page seals the answer to: it sends the person to `returnTo#state={requestId}&box={sealed}`, where `sealed` is `base64url(epk ‖ iv ‖ ciphertext)` of `{ v: 1, accountId, sessionToken, expiresAt, refreshToken, nodeUrl, nodes, package, mode }`, ECDH P-256, HKDF-SHA256 (empty salt, info `calimero.account-page.v1`), AES-256-GCM with the request id as additional data; a cancel sends `returnTo#state={requestId}&cancelled=1`. A sign-up is judged by the cluster's sign-up policy (with `invite`) and this node's pace of sign-ups first (`403 SIGN_UP_REFUSED`, `429 RATE_LIMITED`); `name` is the account's name the page starts with. `deployment` is the deployment the page comes through: on a deployment's host, that deployment (one named must be it); elsewhere one that offers `package` (`400 DEPLOYMENT_NOT_FOR_PACKAGE`). `opens` names the packages the session may open, as on `login/begin`. The request lives 10 minutes in this node's memory and is used once. 64 KiB at most.
     ///
     /// **Who:** anyone.
     ///
@@ -1759,6 +1768,25 @@ extension APIProtocol {
         body: Operations.AccountPageCreate.Input.Body
     ) async throws -> Operations.AccountPageCreate.Output {
         try await accountPageCreate(Operations.AccountPageCreate.Input(
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Open an app from a session that may
+    ///
+    /// Signs the person in to the app of a `signIn` account request with no page and no passkey, for a session whose passkey approved it (`login/begin { opens }`): `refreshToken` is that session's, with its `holderProof` as on `/auth/refresh`, and it is not spent (a superseded one is `401`: refresh first). Answers `redirect`, the request's `returnTo` with the app's session sealed to the app's `sealKey` in its fragment, as the account page answers, so the caller never reads that session. The app's session is bound to its package and its own holder key and belongs to the same browser session: signing out, or removing the passkey, ends both. `403 APP_NOT_APPROVED`: the passkey did not approve the package, another publisher signs it, or the passkey was made for another site; the app then signs in itself. Any node takes it. The request is used up whatever this answers, except by one that names no sign-in request.
+    ///
+    /// **Who:** anyone.
+    ///
+    /// - Remark: HTTP `POST /account/requests/{request}/open`.
+    /// - Remark: Generated from `#/paths//account/requests/{request}/open/post(account_page_open_app)`.
+    public func accountPageOpenApp(
+        path: Operations.AccountPageOpenApp.Input.Path,
+        headers: Operations.AccountPageOpenApp.Input.Headers = .init(),
+        body: Operations.AccountPageOpenApp.Input.Body
+    ) async throws -> Operations.AccountPageOpenApp.Output {
+        try await accountPageOpenApp(Operations.AccountPageOpenApp.Input(
+            path: path,
             headers: headers,
             body: body
         ))
@@ -3179,7 +3207,7 @@ extension APIProtocol {
     }
     /// Start a sign-in
     ///
-    /// A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `then` names outbound approvals the same passkey makes with the sign-in (in `org`, or in a new organization `newOrg` the sign-in creates): the challenge states them, the ceremony asks for a verified user, and each runs once the session opens. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
+    /// A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `opens` (with `holderKey` only, at most 32) names the packages that session may open in the same browser without the passkey again (`POST /account/requests/{request}/open`): the challenge states them. `then` names outbound approvals the same passkey makes with the sign-in (in `org`, or in a new organization `newOrg` the sign-in creates): the challenge states them, the ceremony asks for a verified user, and each runs once the session opens. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
     ///
     /// **Who:** anyone.
     ///
@@ -3411,7 +3439,7 @@ extension APIProtocol {
     }
     /// Refresh a session
     ///
-    /// A new session and the refresh token to use next (the same one until it is an hour old). A reused, superseded token ends the sessions it opened. A token bound to a holder key needs `holderProof`: `signature` (base64url, the 64-byte `r ‖ s` of ECDSA P-256 with SHA-256) by that key over `"calimero.refresh-holder.v1\0" ‖ b64url(SHA-256(refreshToken)) ‖ "\0" ‖ at ‖ "\0"`, `at` being Unix seconds within 120 of the node's clock; `401 HOLDER_PROOF_REQUIRED` without it, `401 BAD_HOLDER_PROOF` when it does not verify. Neither spends the token. A superseded token bound to a holder key ends its sessions only with that key's `holderProof` for it, so a copy without one is refused the same way and ends nothing.
+    /// A new session and the refresh token to use next (the same one until it is an hour old). A reused, superseded token ends the sessions it opened. A token bound to a holder key needs `holderProof`: `signature` (base64url, the 64-byte `r ‖ s` of ECDSA P-256 with SHA-256) by that key over `"calimero.refresh-holder.v1\0" ‖ b64url(SHA-256(refreshToken)) ‖ "\0" ‖ at ‖ "\0"`, `at` being Unix seconds within 120 of the node's clock; `401 HOLDER_PROOF_REQUIRED` without it, `401 BAD_HOLDER_PROOF` when it does not verify. Neither spends the token. A superseded token bound to a holder key ends its sessions only with that key's `holderProof` for it, so a copy without one is refused the same way and ends nothing. `opens` keeps only the packages it names of those the session may open (`login/begin { opens }`), for good; absent, all of them.
     ///
     /// **Who:** anyone.
     ///
@@ -9328,6 +9356,23 @@ public enum Components {
                 case requestId
                 case url
                 case expiresAt
+            }
+        }
+        /// `POST /account/requests/{request}/open`: where to send the person, the app's session sealed in its fragment.
+        ///
+        /// - Remark: Generated from `#/components/schemas/AccountRequestOpened`.
+        public struct AccountRequestOpened: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/AccountRequestOpened/redirect`.
+            public var redirect: Swift.String
+            /// Creates a new `AccountRequestOpened`.
+            ///
+            /// - Parameters:
+            ///   - redirect:
+            public init(redirect: Swift.String) {
+                self.redirect = redirect
+            }
+            public enum CodingKeys: String, CodingKey {
+                case redirect
             }
         }
         /// `POST /consent/requests`: the request, the page to send the person to, when it lapses and the code the page shows.
@@ -21756,7 +21801,7 @@ public enum Components {
 public enum Operations {
     /// Send a person to the account page
     ///
-    /// An app's page, with no session, asks the node to sign its user up (`signUp`) or in (`signIn`) on the node's own account page (`url`, at `/account/{request}`), where the passkey is made or used under the cluster's rp-id and held to no site, so it also approves on the consent page. `returnTo` must be an origin the cluster serves `package` on (its package or deployment host, a served custom domain) or one registered for it: no other site collects the session, an origin its manifest merely names included (`400 RETURN_TO_NOT_ALLOWED`). `holderKey` (base64url of an uncompressed P-256 point, the app's non-extractable key) binds the session the page opens, which is bound to `package` (and to `returnTo`'s origin when it is a registered one), as a sign-in on the app's own page is. `sealKey` (the same shape, a one-time key) is what the page seals the answer to: it sends the person to `returnTo#state={requestId}&box={sealed}`, where `sealed` is `base64url(epk ‖ iv ‖ ciphertext)` of `{ v: 1, accountId, sessionToken, expiresAt, refreshToken, nodeUrl, nodes, package, mode }`, ECDH P-256, HKDF-SHA256 (empty salt, info `calimero.account-page.v1`), AES-256-GCM with the request id as additional data; a cancel sends `returnTo#state={requestId}&cancelled=1`. A sign-up is judged by the cluster's sign-up policy (with `invite`) and this node's pace of sign-ups first (`403 SIGN_UP_REFUSED`, `429 RATE_LIMITED`); `name` is the account's name the page starts with. `deployment` is the deployment the page comes through: on a deployment's host, that deployment (one named must be it); elsewhere one that offers `package` (`400 DEPLOYMENT_NOT_FOR_PACKAGE`). The request lives 10 minutes in this node's memory and is used once. 64 KiB at most.
+    /// An app's page, with no session, asks the node to sign its user up (`signUp`) or in (`signIn`) on the node's own account page (`url`, at `/account/{request}`), where the passkey is made or used under the cluster's rp-id and held to no site, so it also approves on the consent page. `returnTo` must be an origin the cluster serves `package` on (its package or deployment host, a served custom domain) or one registered for it: no other site collects the session, an origin its manifest merely names included (`400 RETURN_TO_NOT_ALLOWED`). `holderKey` (base64url of an uncompressed P-256 point, the app's non-extractable key) binds the session the page opens, which is bound to `package` (and to `returnTo`'s origin when it is a registered one), as a sign-in on the app's own page is. `sealKey` (the same shape, a one-time key) is what the page seals the answer to: it sends the person to `returnTo#state={requestId}&box={sealed}`, where `sealed` is `base64url(epk ‖ iv ‖ ciphertext)` of `{ v: 1, accountId, sessionToken, expiresAt, refreshToken, nodeUrl, nodes, package, mode }`, ECDH P-256, HKDF-SHA256 (empty salt, info `calimero.account-page.v1`), AES-256-GCM with the request id as additional data; a cancel sends `returnTo#state={requestId}&cancelled=1`. A sign-up is judged by the cluster's sign-up policy (with `invite`) and this node's pace of sign-ups first (`403 SIGN_UP_REFUSED`, `429 RATE_LIMITED`); `name` is the account's name the page starts with. `deployment` is the deployment the page comes through: on a deployment's host, that deployment (one named must be it); elsewhere one that offers `package` (`400 DEPLOYMENT_NOT_FOR_PACKAGE`). `opens` names the packages the session may open, as on `login/begin`. The request lives 10 minutes in this node's memory and is used once. 64 KiB at most.
     ///
     /// **Who:** anyone.
     ///
@@ -21802,6 +21847,8 @@ public enum Operations {
                     public var name: Swift.String?
                     /// - Remark: Generated from `#/paths/account/requests/POST/requestBody/json/deployment`.
                     public var deployment: Swift.String?
+                    /// - Remark: Generated from `#/paths/account/requests/POST/requestBody/json/opens`.
+                    public var opens: [Swift.String]?
                     /// Creates a new `JsonPayload`.
                     ///
                     /// - Parameters:
@@ -21813,6 +21860,7 @@ public enum Operations {
                     ///   - invite:
                     ///   - name:
                     ///   - deployment:
+                    ///   - opens:
                     public init(
                         package: Swift.String,
                         returnTo: Swift.String,
@@ -21821,7 +21869,8 @@ public enum Operations {
                         mode: Operations.AccountPageCreate.Input.Body.JsonPayload.ModePayload,
                         invite: Swift.String? = nil,
                         name: Swift.String? = nil,
-                        deployment: Swift.String? = nil
+                        deployment: Swift.String? = nil,
+                        opens: [Swift.String]? = nil
                     ) {
                         self.package = package
                         self.returnTo = returnTo
@@ -21831,6 +21880,7 @@ public enum Operations {
                         self.invite = invite
                         self.name = name
                         self.deployment = deployment
+                        self.opens = opens
                     }
                     public enum CodingKeys: String, CodingKey {
                         case package
@@ -21841,6 +21891,7 @@ public enum Operations {
                         case invite
                         case name
                         case deployment
+                        case opens
                     }
                     public init(from decoder: any Decoder) throws {
                         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -21876,6 +21927,10 @@ public enum Operations {
                             Swift.String.self,
                             forKey: .deployment
                         )
+                        self.opens = try container.decodeIfPresent(
+                            [Swift.String].self,
+                            forKey: .opens
+                        )
                         try decoder.ensureNoAdditionalProperties(knownKeys: [
                             "package",
                             "returnTo",
@@ -21884,7 +21939,8 @@ public enum Operations {
                             "mode",
                             "invite",
                             "name",
-                            "deployment"
+                            "deployment",
+                            "opens"
                         ])
                     }
                 }
@@ -21945,6 +22001,208 @@ public enum Operations {
             /// - Throws: An error if `self` is not `.ok`.
             /// - SeeAlso: `.ok`.
             public var ok: Operations.AccountPageCreate.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// Open an app from a session that may
+    ///
+    /// Signs the person in to the app of a `signIn` account request with no page and no passkey, for a session whose passkey approved it (`login/begin { opens }`): `refreshToken` is that session's, with its `holderProof` as on `/auth/refresh`, and it is not spent (a superseded one is `401`: refresh first). Answers `redirect`, the request's `returnTo` with the app's session sealed to the app's `sealKey` in its fragment, as the account page answers, so the caller never reads that session. The app's session is bound to its package and its own holder key and belongs to the same browser session: signing out, or removing the passkey, ends both. `403 APP_NOT_APPROVED`: the passkey did not approve the package, another publisher signs it, or the passkey was made for another site; the app then signs in itself. Any node takes it. The request is used up whatever this answers, except by one that names no sign-in request.
+    ///
+    /// **Who:** anyone.
+    ///
+    /// - Remark: HTTP `POST /account/requests/{request}/open`.
+    /// - Remark: Generated from `#/paths//account/requests/{request}/open/post(account_page_open_app)`.
+    public enum AccountPageOpenApp {
+        public static let id: Swift.String = "account_page_open_app"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/account/requests/{request}/open/POST/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/account/requests/{request}/open/POST/path/request`.
+                public var request: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - request:
+                public init(request: Swift.String) {
+                    self.request = request
+                }
+            }
+            public var path: Operations.AccountPageOpenApp.Input.Path
+            /// - Remark: Generated from `#/paths/account/requests/{request}/open/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.AccountPageOpenApp.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.AccountPageOpenApp.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.AccountPageOpenApp.Input.Headers
+            /// - Remark: Generated from `#/paths/account/requests/{request}/open/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/account/requests/{request}/open/POST/requestBody/json`.
+                public struct JsonPayload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from `#/paths/account/requests/{request}/open/POST/requestBody/json/refreshToken`.
+                    public var refreshToken: Swift.String
+                    /// - Remark: Generated from `#/paths/account/requests/{request}/open/POST/requestBody/json/holderProof`.
+                    public struct HolderProofPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/account/requests/{request}/open/POST/requestBody/json/holderProof/at`.
+                        public var at: Swift.Int64
+                        /// - Remark: Generated from `#/paths/account/requests/{request}/open/POST/requestBody/json/holderProof/signature`.
+                        public var signature: Swift.String
+                        /// Creates a new `HolderProofPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - at:
+                        ///   - signature:
+                        public init(
+                            at: Swift.Int64,
+                            signature: Swift.String
+                        ) {
+                            self.at = at
+                            self.signature = signature
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case at
+                            case signature
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/account/requests/{request}/open/POST/requestBody/json/holderProof`.
+                    public var holderProof: Operations.AccountPageOpenApp.Input.Body.JsonPayload.HolderProofPayload?
+                    /// Creates a new `JsonPayload`.
+                    ///
+                    /// - Parameters:
+                    ///   - refreshToken:
+                    ///   - holderProof:
+                    public init(
+                        refreshToken: Swift.String,
+                        holderProof: Operations.AccountPageOpenApp.Input.Body.JsonPayload.HolderProofPayload? = nil
+                    ) {
+                        self.refreshToken = refreshToken
+                        self.holderProof = holderProof
+                    }
+                    public enum CodingKeys: String, CodingKey {
+                        case refreshToken
+                        case holderProof
+                    }
+                    public init(from decoder: any Decoder) throws {
+                        let container = try decoder.container(keyedBy: CodingKeys.self)
+                        self.refreshToken = try container.decode(
+                            Swift.String.self,
+                            forKey: .refreshToken
+                        )
+                        self.holderProof = try container.decodeIfPresent(
+                            Operations.AccountPageOpenApp.Input.Body.JsonPayload.HolderProofPayload.self,
+                            forKey: .holderProof
+                        )
+                        try decoder.ensureNoAdditionalProperties(knownKeys: [
+                            "refreshToken",
+                            "holderProof"
+                        ])
+                    }
+                }
+                /// - Remark: Generated from `#/paths/account/requests/{request}/open/POST/requestBody/content/application\/json`.
+                case json(Operations.AccountPageOpenApp.Input.Body.JsonPayload)
+            }
+            public var body: Operations.AccountPageOpenApp.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.AccountPageOpenApp.Input.Path,
+                headers: Operations.AccountPageOpenApp.Input.Headers = .init(),
+                body: Operations.AccountPageOpenApp.Input.Body
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/account/requests/{request}/open/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/account/requests/{request}/open/POST/responses/200/content/application\/json`.
+                    case json(Components.Schemas.AccountRequestOpened)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.AccountRequestOpened {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.AccountPageOpenApp.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.AccountPageOpenApp.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//account/requests/{request}/open/post(account_page_open_app)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.AccountPageOpenApp.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.AccountPageOpenApp.Output.Ok {
                 get throws {
                     switch self {
                     case let .ok(response):
@@ -34627,7 +34885,7 @@ public enum Operations {
     }
     /// Start a sign-in
     ///
-    /// A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `then` names outbound approvals the same passkey makes with the sign-in (in `org`, or in a new organization `newOrg` the sign-in creates): the challenge states them, the ceremony asks for a verified user, and each runs once the session opens. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
+    /// A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `opens` (with `holderKey` only, at most 32) names the packages that session may open in the same browser without the passkey again (`POST /account/requests/{request}/open`): the challenge states them. `then` names outbound approvals the same passkey makes with the sign-in (in `org`, or in a new organization `newOrg` the sign-in creates): the challenge states them, the ceremony asks for a verified user, and each runs once the session opens. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
     ///
     /// **Who:** anyone.
     ///
@@ -34656,6 +34914,8 @@ public enum Operations {
                     public var origin: Swift.String?
                     /// - Remark: Generated from `#/paths/auth/passkey/login/begin/POST/requestBody/json/holderKey`.
                     public var holderKey: Swift.String?
+                    /// - Remark: Generated from `#/paths/auth/passkey/login/begin/POST/requestBody/json/opens`.
+                    public var opens: [Swift.String]?
                     /// - Remark: Generated from `#/paths/auth/passkey/login/begin/POST/requestBody/json/ThenPayload`.
                     public struct ThenPayloadPayload: Codable, Hashable, Sendable {
                         /// - Remark: Generated from `#/paths/auth/passkey/login/begin/POST/requestBody/json/ThenPayload/approveOutbound`.
@@ -34721,19 +34981,23 @@ public enum Operations {
                     /// - Parameters:
                     ///   - origin:
                     ///   - holderKey:
+                    ///   - opens:
                     ///   - then:
                     public init(
                         origin: Swift.String? = nil,
                         holderKey: Swift.String? = nil,
+                        opens: [Swift.String]? = nil,
                         then: Operations.LoginBegin.Input.Body.JsonPayload.ThenPayload? = nil
                     ) {
                         self.origin = origin
                         self.holderKey = holderKey
+                        self.opens = opens
                         self.then = then
                     }
                     public enum CodingKeys: String, CodingKey {
                         case origin
                         case holderKey
+                        case opens
                         case then
                     }
                 }
@@ -36742,7 +37006,7 @@ public enum Operations {
     }
     /// Refresh a session
     ///
-    /// A new session and the refresh token to use next (the same one until it is an hour old). A reused, superseded token ends the sessions it opened. A token bound to a holder key needs `holderProof`: `signature` (base64url, the 64-byte `r ‖ s` of ECDSA P-256 with SHA-256) by that key over `"calimero.refresh-holder.v1\0" ‖ b64url(SHA-256(refreshToken)) ‖ "\0" ‖ at ‖ "\0"`, `at` being Unix seconds within 120 of the node's clock; `401 HOLDER_PROOF_REQUIRED` without it, `401 BAD_HOLDER_PROOF` when it does not verify. Neither spends the token. A superseded token bound to a holder key ends its sessions only with that key's `holderProof` for it, so a copy without one is refused the same way and ends nothing.
+    /// A new session and the refresh token to use next (the same one until it is an hour old). A reused, superseded token ends the sessions it opened. A token bound to a holder key needs `holderProof`: `signature` (base64url, the 64-byte `r ‖ s` of ECDSA P-256 with SHA-256) by that key over `"calimero.refresh-holder.v1\0" ‖ b64url(SHA-256(refreshToken)) ‖ "\0" ‖ at ‖ "\0"`, `at` being Unix seconds within 120 of the node's clock; `401 HOLDER_PROOF_REQUIRED` without it, `401 BAD_HOLDER_PROOF` when it does not verify. Neither spends the token. A superseded token bound to a holder key ends its sessions only with that key's `holderProof` for it, so a copy without one is refused the same way and ends nothing. `opens` keeps only the packages it names of those the session may open (`login/begin { opens }`), for good; absent, all of them.
     ///
     /// **Who:** anyone.
     ///
@@ -36794,21 +37058,27 @@ public enum Operations {
                     }
                     /// - Remark: Generated from `#/paths/auth/refresh/POST/requestBody/json/holderProof`.
                     public var holderProof: Operations.Refresh.Input.Body.JsonPayload.HolderProofPayload?
+                    /// - Remark: Generated from `#/paths/auth/refresh/POST/requestBody/json/opens`.
+                    public var opens: [Swift.String]?
                     /// Creates a new `JsonPayload`.
                     ///
                     /// - Parameters:
                     ///   - refreshToken:
                     ///   - holderProof:
+                    ///   - opens:
                     public init(
                         refreshToken: Swift.String,
-                        holderProof: Operations.Refresh.Input.Body.JsonPayload.HolderProofPayload? = nil
+                        holderProof: Operations.Refresh.Input.Body.JsonPayload.HolderProofPayload? = nil,
+                        opens: [Swift.String]? = nil
                     ) {
                         self.refreshToken = refreshToken
                         self.holderProof = holderProof
+                        self.opens = opens
                     }
                     public enum CodingKeys: String, CodingKey {
                         case refreshToken
                         case holderProof
+                        case opens
                     }
                 }
                 /// - Remark: Generated from `#/paths/auth/refresh/POST/requestBody/content/application\/json`.

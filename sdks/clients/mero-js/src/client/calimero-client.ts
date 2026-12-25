@@ -270,6 +270,18 @@ export interface SignInOptions {
   signal?: AbortSignal;
 }
 
+/** {@link SignInOptions} for a sign-in, and the apps its passkey approves opening. */
+export interface OpeningSignInOptions extends SignInOptions {
+  /**
+   * The packages this session may open without another passkey prompt
+   * ({@link CalimeroClient.openAccountRequest}): apps of the package signed
+   * in to, or of its publisher. The passkey signs the list, so it needs a
+   * client with a holder key. See
+   * [Sessions that open other apps](https://calimero-network.github.io/core/protocol/identities/#sessions-that-open-other-apps).
+   */
+  opens?: string[];
+}
+
 /**
  * {@link SignInOptions} for a sign-up, and the invite it is made with: an
  * organization invite's token (the new account joins the organization at
@@ -707,16 +719,22 @@ export class CalimeroClient {
    * bound to the origin's package; an unregistered origin is refused with
    * {@link OriginNotRegistered}. A passkey this cluster does not know (made
    * on another cluster, or removed) is refused with {@link PasskeyUnknownHere}.
+   * With `opens`, a cluster whose nodes do not all open apps yet makes the
+   * session without: {@link openAccountRequest} then refuses.
    */
-  async signIn(passkey: PasskeyProvider, options: SignInOptions = {}): Promise<CalimeroSession> {
+  async signIn(passkey: PasskeyProvider, options: OpeningSignInOptions = {}): Promise<CalimeroSession> {
     const origin = this.pageOrigin(options);
+    const { opens = [] } = options;
+    const from = origin === undefined ? {} : { origin };
+    const plain = () =>
+      this.held((holderKey) => this.auth.loginBegin({ ...from, ...(holderKey === undefined ? {} : { holderKey }) }));
     const begin = await this.begin<{
       challengeId: string;
       options: { challenge: string; rpId?: string; rp?: { id?: string } };
     }>(
-      this.held((holderKey) =>
-        this.auth.loginBegin({ ...(origin === undefined ? {} : { origin }), ...(holderKey === undefined ? {} : { holderKey }) }),
-      ),
+      opens.length
+        ? this.openingFirst(async (holderKey) => this.auth.loginBegin({ ...from, holderKey, opens }), plain)
+        : plain(),
       origin,
     );
     const rpId = begin.options.rpId ?? begin.options.rp?.id ?? '';
@@ -727,6 +745,18 @@ export class CalimeroClient {
     const session = await this.auth.loginFinish({ challengeId: begin.challengeId, assertion });
     this.useSession(session);
     return session;
+  }
+
+  /** `opening`, and `plain` instead on a cluster whose nodes do not all open apps yet. */
+  private async openingFirst<T>(opening: (holderKey: string) => Promise<T>, plain: () => Promise<T>): Promise<T> {
+    const holder = this.transport.holder;
+    if (!holder) throw new Error('a session that opens apps is bound to a holder key; give the client a `holder`');
+    try {
+      return await opening(await holder.publicKey());
+    } catch (error) {
+      if (error instanceof FeatureNotActive) return plain();
+      throw error;
+    }
   }
 
   /**
@@ -1089,6 +1119,39 @@ export class CalimeroClient {
     }
     navigate(started.url);
     return started;
+  }
+
+  /**
+   * Open the app that made the account request `requestId` (its own
+   * {@link openAccountPage}, `mode: 'signIn'`), from a session whose sign-in
+   * approved it ({@link OpeningSignInOptions.opens}): no page, no prompt. Send
+   * the person to the answer's `redirect`; the app reads its session there with
+   * {@link finishAccountPage}, and this client never sees it. Check that the
+   * `redirect` is on the app's origin before going there. Refused with `403
+   * APP_NOT_APPROVED` when the session may not; the request is then used up,
+   * and the app signs the person in itself.
+   */
+  async openAccountRequest(requestId: string): Promise<ApiAnswer<'account_page_open_app'>> {
+    const holder = this.transport.holder;
+    if (!this.session || !holder) throw new Error('opening an app needs a signed-in session bound to a `holder`');
+    // Swapped here first when it is past its hour: a superseded token would end the session.
+    const { refreshToken } = await this.transport.refresh();
+    return this.deployments.accountPageOpenApp({
+      request: requestId,
+      refreshToken,
+      holderProof: await holder.prove(refreshToken),
+    });
+  }
+
+  /** Stop this session opening apps; what it opened stays signed in. A new sign-in may approve them again. */
+  async stopOpeningApps(): Promise<CalimeroSession> {
+    const { session } = this;
+    const holder = this.transport.holder;
+    if (!session || !holder) throw new Error('only a signed-in session bound to a `holder` opens apps');
+    const { refreshToken } = session;
+    const next = await this.auth.refresh({ refreshToken, holderProof: await holder.prove(refreshToken), opens: [] });
+    this.useSession(next);
+    return next;
   }
 
   /**

@@ -1534,11 +1534,13 @@ impl Auth<'_> {
         self,
         origin: Option<&str>,
         holder_key: Option<&str>,
+        opens: Option<Vec<String>>,
         then: Option<Vec<LoginBeginRequestThenItem>>,
     ) -> Result<PasskeyChallenge> {
         let mut fields = Map::new();
         route::put_some(&mut fields, "origin", origin)?;
         route::put_some(&mut fields, "holderKey", holder_key)?;
+        route::put_some(&mut fields, "opens", opens)?;
         route::put_some(&mut fields, "then", then)?;
         let body = Value::Object(fields);
         let req = Request::new(Method::POST, "auth/passkey/login/begin").json(body);
@@ -1671,10 +1673,12 @@ impl Auth<'_> {
         self,
         refresh_token: &str,
         holder_proof: Option<RefreshRequestHolderProof>,
+        opens: Option<Vec<String>>,
     ) -> Result<Session> {
         let mut fields = Map::new();
         route::put(&mut fields, "refreshToken", &refresh_token)?;
         route::put_some(&mut fields, "holderProof", holder_proof)?;
+        route::put_some(&mut fields, "opens", opens)?;
         let body = Value::Object(fields);
         let req = Request::new(Method::POST, "auth/refresh").json(body);
         route::json(self.client.transport(), req, None, None, false).await
@@ -1823,6 +1827,27 @@ impl Deployments<'_> {
     ) -> Result<AccountRequestMade> {
         let body = route::value(&body)?;
         let req = Request::new(Method::POST, "account/requests").json(body);
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// Open an app from a session that may.
+    ///
+    /// `POST /account/requests/{request}/open` (`account_page_open_app`). Who: anyone.
+    pub async fn account_page_open_app(
+        self,
+        request: &str,
+        refresh_token: &str,
+        holder_proof: Option<AccountPageOpenAppRequestHolderProof>,
+    ) -> Result<AccountRequestOpened> {
+        let mut fields = Map::new();
+        route::put(&mut fields, "refreshToken", &refresh_token)?;
+        route::put_some(&mut fields, "holderProof", holder_proof)?;
+        let body = Value::Object(fields);
+        let req = Request::new(
+            Method::POST,
+            format!("account/requests/{}/open", route::segment(request)),
+        )
+        .json(body);
         route::json(self.client.transport(), req, None, None, false).await
     }
 

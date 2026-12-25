@@ -629,6 +629,7 @@ fn unsigned_actor(cmd: &SystemCmd) -> Option<&str> {
         | SystemCmd::SetBackupKey { .. }
         | SystemCmd::CreateRefresh { .. }
         | SystemCmd::UseRefresh { .. }
+        | SystemCmd::OpenAppSession { .. }
         | SystemCmd::RevokeSession { .. }
         | SystemCmd::SetQuotas { .. }
         | SystemCmd::SetOrgQuotas { .. }

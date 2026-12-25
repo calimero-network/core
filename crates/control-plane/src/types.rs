@@ -1353,6 +1353,13 @@ pub struct RefreshRecord {
     /// records without one read, write and are signed as they were.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub holder: Option<String>,
+    /// The packages this session may open in the same browser without asking the passkey again
+    /// (`OpenAppSession`), as the passkey that opened it approved them. An exchange may drop
+    /// some, never add one; a session opened this way has none. Left out when empty, so records
+    /// without any read, write and are signed as they were.
+    /// Spec: [Sessions that open other apps](https://calimero-network.github.io/core/protocol/identities/#sessions-that-open-other-apps)
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub opens: std::collections::BTreeSet<String>,
 }
 
 /// A holder's proof that it uses a refresh token: `signature` (base64url, the 64-byte `r ‖ s`

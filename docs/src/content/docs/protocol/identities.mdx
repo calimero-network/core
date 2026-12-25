@@ -171,6 +171,54 @@ on fresh system state — the node checks that the session is not revoked and
 that its passkey still belongs to the account. See
 [Keys & their lifetimes](/protocol/key-rotation/) for revocation.
 
+### Sessions that open other apps
+
+One sign-in can open a publisher's other apps in the same browser. The sign-in
+names them (`opens` on `/auth/passkey/login/begin` or `POST
+/account/requests`, at most 32 packages); the challenge states the list with
+the session, so the passkey approves exactly those (`RefreshRecord::opens`).
+Only a session bound to a holder key may have such a list.
+
+To be opened, an app's page makes a `signIn` account request as it would for
+[the account page](/protocol/consent-page/#the-account-page), with its own
+holder key and seal key, and sends the person to the page that holds the
+session. That page answers the request with its refresh token and holder proof
+(`POST /account/requests/{request}/open`), and the node sends the person back
+with a session of the app's own, sealed to the app's key. So the page that
+opens an app never reads the app's session, and gains nothing on the
+app's data: each session stays
+[bound to its package](#package-bound-sessions).
+
+The node opens an app only when
+
+- the list the passkey signed names the app, judged again where the log
+  applies it (`OpenAppSession`, signed with the refresh token's key);
+- one publisher signs both packages: whatever a page asks for at sign-in, it
+  opens no other publisher's app;
+- the passkey is still the account's, and is one that answers on the app's
+  site: a passkey made inside one app never signs in to another;
+- the request's page is one the cluster serves the app on or registered for it.
+
+Anything else is `403 APP_NOT_APPROVED`, and the app signs the person in
+itself. An opened app opens none in turn.
+
+The opened app's token belongs to the **same session**: signing out of either,
+ending the session, removing the passkey or an account recovery ends them all.
+It has a holder key and a lifetime of its own, so a copy of it is as useless
+as any other. A session keeps at most 32 live tokens. A refresh that names
+`opens` keeps only the packages it names, for good: how a person turns this
+off. Nothing else about the passkey changes: every change that asks for it
+still does.
+
+What it trusts: code running on the page that holds the session can open the
+approved apps while the person uses that page, without another prompt. A
+publisher leaves out of the list an app that should always ask, such as a
+password manager.
+
+This is the `openApps` feature (1.0.3): below that cluster version a sign-in
+naming `opens` is refused `409 FEATURE_NOT_ACTIVE`, and the client signs in
+without.
+
 ### Failover
 
 Every node attests each registered peer's signing key ahead of time: at start,

@@ -25,6 +25,17 @@ async fn internal_challenge_take(
     ))
 }
 
+/// A peer opens the app of an account request this node holds: hand it over, once.
+async fn internal_account_take(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    key: Option<Extension<calimero_sealed::PeerKey>>,
+    Json(body): Json<TakeChallengeBody>,
+) -> ApiResult<Json<crate::account_page::Opening>> {
+    let _caller = peer(&node, &headers, key).await?;
+    crate::account_page::take_opening(&node, &body.id).map(Json)
+}
+
 /// A presence update another node took (and authenticated).
 async fn internal_presence(
     State(node): State<Arc<Node>>,
@@ -1300,6 +1311,7 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         )
         .route("/internal/blob", post(internal_blob_put))
         .route("/internal/challenge/take", post(internal_challenge_take))
+        .route("/internal/account/take", post(internal_account_take))
         .route(
             "/internal/segment/{hash}",
             put(internal_segment_put).get(internal_segment_get),

@@ -1439,9 +1439,18 @@ async fn ops_secret_usage(
                     units: used.units,
                 }
             };
+            // Under `perOrg`, the organizations it reached through another grant too.
+            let reached = s.deployments.operator_secret_use.get(&name);
+            let reached: Vec<crate::system::Grantee> = reached
+                .into_iter()
+                .flatten()
+                .filter(|(_, used)| used.month == month)
+                .filter_map(|(row, _)| crate::system::Grantee::try_from(row.clone()).ok())
+                .collect();
             let grantees: Vec<GranteeUsageItem> = o
                 .grants
                 .iter()
+                .chain(&reached)
                 .map(|g| (String::from(g.clone()), spent(Some(g))))
                 .collect::<BTreeMap<_, _>>()
                 .into_iter()
