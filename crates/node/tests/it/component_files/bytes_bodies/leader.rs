@@ -399,8 +399,9 @@ async fn a_follower_that_did_not_get_the_body_passes_the_call_on() {
     assert!(f.mark(f.leader(), &id).is_some());
 }
 
-/// A follower without a leader cannot catch up: it judges no caller, and answers a member and a
-/// stranger alike that the call is to be tried again.
+/// A stranger is told there is no such app while the group has a leader. A follower without one
+/// cannot catch up: it judges no caller, and answers a member and a stranger alike that the call is
+/// to be tried again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_follower_without_a_leader_judges_no_one_and_refuses_as_retryable() {
     let mut f = start().await;
@@ -411,14 +412,16 @@ async fn a_follower_without_a_leader_judges_no_one_and_refuses_as_retryable() {
         sys_index: Some(0),
         ..body_call_of(&f, "putBody", None, (mark, account))
     };
-    drop(hold);
-    for i in (0..3).filter(|i| *i != via) {
-        f.c.stop(i).await;
-    }
     let mut strangers = call.clone();
     strangers.caller = Caller::Account {
         account: "stranger".to_owned(),
     };
+    let refused = f.node(via).call_component(&strangers).await.unwrap();
+    assert_eq!(refused.error, json!("no such app"));
+    drop(hold);
+    for i in (0..3).filter(|i| *i != via) {
+        f.c.stop(i).await;
+    }
     for call in [strangers, call] {
         let e = f.node(via).call_component(&call).await.unwrap_err();
         assert_eq!((e.status, e.code.as_str()), (503, "UNAVAILABLE"), "{e}");
