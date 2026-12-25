@@ -270,6 +270,7 @@ async fn an_asked_backup_says_how_many_segments_the_next_pass_copies() {
 async fn a_state_is_backed_up_while_a_pass_waits_for_a_replicas_bytes() {
     let w = open(false).await;
     let (at, node) = leader(&w).await;
+    let _here = new_segment(&w, &node, "95").await;
     (node.engine.delete_segment(&sha256_hex(&file_bytes()))).unwrap();
     let slow = |secs| {
         for config in &w.c.configs {
@@ -278,8 +279,10 @@ async fn a_state_is_backed_up_while_a_pass_waits_for_a_replicas_bytes() {
     };
     slow(60);
     let pass = spawn_pass(&node);
+    let waiting = "calimero_backup_segments_waiting";
     let copies = async {
-        while status(&w, at).await["reason"] != "files" {
+        // What is here is copied first, and counts no more.
+        while copied(&w, at) == 0 || metric_if_there(&w, at, waiting).await != Some(1) {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     };
@@ -291,11 +294,10 @@ async fn a_state_is_backed_up_while_a_pass_waits_for_a_replicas_bytes() {
 
     // The pass keeps what was noted while it copied.
     pass.await.unwrap().unwrap();
-    let waiting = "calimero_backup_segments_waiting";
     assert_eq!(metric(&w, at, waiting).await, 2);
     slow(0);
     let _report = node.backup().await.unwrap();
-    assert_eq!(copied(&w, at), 2);
+    assert_eq!(copied(&w, at), 3);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
