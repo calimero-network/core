@@ -91,6 +91,8 @@ rocksdb.workspace = true
 tracing-subscriber.workspace = true
 # The cluster scenario runner reads `cluster.settings` (TOML) and crate manifests.
 toml.workspace = true
+# Paused time.
+tokio = { workspace = true, features = ["test-util"] }
 rand_chacha.workspace = true
 # A TLS server signed by its own CA, for the peer client's extra roots (`peer_tls`).
 rcgen.workspace = true

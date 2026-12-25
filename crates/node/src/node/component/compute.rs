@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tracing::{debug, warn};
 
-use super::files::{holds_file, Blob, Stored};
+use super::files::{holds_file, Blob, Stored, PUSH_WAIT};
 use super::{entry_bytes, LoggedRun, Node, Ran, RunExtras};
 use crate::app::{AppMachine, Status};
 use crate::component::blobs::{files_overflow, taint_of, Blobs};
@@ -1728,6 +1728,12 @@ impl Drive<'_> {
             Ok(origins) => origins,
             Err(landed) => return landed,
         };
+        let outputs: Vec<String> = (plan.outputs.iter())
+            .flat_map(|o| o.segments.iter().cloned())
+            .collect();
+        if (node.place_segments(app_id, &outputs, PUSH_WAIT).await).is_err() {
+            return Landed::Retry;
+        }
         let args = finish::result_args(rec, plan, origins.closed);
         let (mut superseded, mut unfit, mut moved) = (false, false, false);
         let mut persisted = Stored::default();
@@ -1754,7 +1760,9 @@ impl Drive<'_> {
                                 egress_epoch,
                                 ..
                             } = run;
-                            if self.taint(&state.1, plan).as_ref() != Some(&origins.sources) {
+                            if self.taint(&state.1, plan).as_ref() != Some(&origins.sources)
+                                || !node.is_placed(app_id, &outputs)
+                            {
                                 moved = true;
                                 return Staged::Done(Proposal::Reply(Vec::new()));
                             }

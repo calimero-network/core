@@ -517,12 +517,16 @@ async fn internal_raft_batch(
 /// node answers its client once its own replica applied it. A forwarding node of an earlier
 /// release ignores them
 /// (<https://calimero-network.github.io/core/protocol/write-path/#forwarded-system-writes-are-read-where-they-were-asked>).
+/// It waits no longer than [`write_within`]. A session's command is `503` while its group is not
+/// open here: root's log would refuse it, which the node that asked takes for the log's decision.
 async fn internal_system(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     key: Option<Extension<calimero_sealed::PeerKey>>,
     Json(cmd): Json<SystemCmd>,
 ) -> ApiResult<Response> {
+    let within = write_within(&headers);
+    let deadline = tokio::time::Instant::now() + within;
     // Any node of the cluster may propose; what it proposes is judged where
     // it applies (`system::authorize` and each command's own checks).
     let _caller = peer(&node, &headers, key).await?;
@@ -533,12 +537,25 @@ async fn internal_system(
     // (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
     let shard = node.shard_of(&cmd);
     let bytes = crate::system::encode_cmd(&cmd).map_err(|e| ApiError::internal(&e.to_string()))?;
+    #[cfg(feature = "testing")]
+    if let Some(refused) = crate::testing::write_refused(&node.config.public_url, &cmd, within) {
+        return Err(refused);
+    }
     // Only the leader answers; a follower refuses rather than forwarding again.
-    let group = node.system_shard(&shard);
-    match group
-        .write(bytes, crate::node::system_write_deadline())
-        .await
+    let Some(group) = node.writes_to(&shard) else {
+        return Err(ApiError::unavailable(
+            "this node has not opened the session's group yet; try again",
+        ));
+    };
+    let written = group.write(bytes, deadline).await;
+    #[cfg(feature = "testing")]
+    if written.is_ok()
+        && matches!(cmd, SystemCmd::UseRefresh { .. })
+        && crate::testing::exchange_answer_lost(&node.config.public_url)
     {
+        return Err(ApiError::unavailable("a test lost this answer"));
+    }
+    match written {
         Ok((index, out)) => {
             // This node leads the tenant group: mirror what the command changed
             // to root before answering, as the local propose path does.
@@ -559,6 +576,17 @@ async fn internal_system(
         }
         Err(e) => Err(ApiError::unavailable(&e.to_string())),
     }
+}
+
+/// How long the node that forwarded a system command waits for it (`node::WRITE_WITHIN_HEADER`):
+/// at most this node's own time, which also holds where the header is missing or unreadable.
+fn write_within(headers: &HeaderMap) -> std::time::Duration {
+    headers
+        .get(crate::node::WRITE_WITHIN_HEADER)
+        .and_then(|v| v.to_str().ok()?.parse().ok())
+        .map_or(crate::node::SYSTEM_WRITE_TIMEOUT, |ms| {
+            crate::node::SYSTEM_WRITE_TIMEOUT.min(std::time::Duration::from_millis(ms))
+        })
 }
 
 /// A system command another node passed on because it holds no copy of the organization the
@@ -1422,4 +1450,31 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route("/internal/app-ready", post(internal_app_ready))
         .route("/internal/events", get(internal_events))
         .route("/internal/action-stream", get(internal_action_stream))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn a_write_waits_as_long_as_it_was_given_and_never_past_this_nodes_own_time() {
+        let own = crate::node::SYSTEM_WRITE_TIMEOUT;
+        assert_eq!(write_within(&HeaderMap::new()), own, "missing");
+        for (given, within) in [
+            ("0", Duration::ZERO),
+            ("1500", Duration::from_millis(1500)),
+            ("18446744073709551615", own),
+            ("99999999999999999999999", own),
+            ("-1", own),
+            ("1.5", own),
+            ("soon", own),
+            ("", own),
+        ] {
+            let mut headers = HeaderMap::new();
+            let _none = headers.insert(crate::node::WRITE_WITHIN_HEADER, given.parse().unwrap());
+            assert_eq!(write_within(&headers), within, "{given:?}");
+        }
+    }
 }

@@ -57,9 +57,9 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   `a_staged_build_runs_off_the_read_lock_and_the_next_proposal_sees_it_applied`.
 - `Group::propose_pipelined` is `propose_led_staged` without waiting for the commit before the
   next proposal builds: the proposal lock is released once the entry is handed to Raft
-  (`client_write_ff`), and the next proposal builds on a copy of the machine
-  (`Machine::fork`, default `None`: no pipelining) with the entries in flight applied ahead of
-  the log, over the group's rows with their writes as an overlay (`GroupState::with_overlay`).
+  (admitted only in the term it was built in, as every `propose_led*` entry is), and the next
+  proposal builds on a copy of the machine (`Machine::fork`, default `None`: no pipelining) with
+  the entries in flight applied ahead of the log, over the group's rows with their writes as an overlay (`GroupState::with_overlay`).
   The overlay is one persistent map (`Ahead`, an `imbl::OrdMap`): each entry built ahead adds
   its rows and each entry the group applied takes out the keys no later entry in flight wrote
   again, so a build reads it with no copy of the rows in flight. Regressions (`lib.rs`,

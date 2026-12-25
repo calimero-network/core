@@ -1,6 +1,8 @@
 use super::*;
 use crate::component::jobs::job_file_id;
 use crate::component::{CallBody, FileMark};
+use crate::node::CallRequest;
+use crate::types::Caller;
 
 #[test]
 fn an_uploader_a_peer_names_is_an_account_id_not_free_text() {
@@ -441,4 +443,72 @@ async fn no_majority_is_refused_though_a_late_replica_was_asked_again() {
 #[test]
 fn no_voters_are_no_majority() {
     assert!(!majority(&targets(1, &[], &[]), &[2]));
+}
+
+#[test]
+fn voters_a_delivery_names_unreadably_are_none() {
+    let call = CallRequest::new("a".into(), "m".into(), json!({}), Caller::System);
+    let mut sent = json!(call);
+    let named = |sent: &Value| {
+        let read: CallRequest = serde_json::from_value(sent.clone()).unwrap();
+        read.refs_on
+    };
+    assert_eq!(named(&sent), None);
+    sent["refsOn"] = json!([[1, 2, 3]]);
+    assert_eq!(named(&sent), Some(vec![[1, 2, 3].into()]));
+    sent["refsOn"] = json!({ "voters": "all" });
+    assert_eq!(named(&sent), None);
+}
+
+/// A replica late with an earlier push is sent the segment and counts, but is not waited for.
+#[tokio::test]
+async fn a_replica_known_as_late_is_waited_for_only_when_it_is_needed() {
+    let t = Targets {
+        known_late: [3].into(),
+        ..targets(1, &[&[1, 2, 3]], &[])
+    };
+    let slow = || Replica::Takes(Duration::from_millis(100));
+    let started = Instant::now();
+    assert!(send(&t, PUSH_WAIT, [AT_ONCE, Replica::Silent]).await);
+    assert!(started.elapsed() < LATE_WAIT / 2, "{:?}", started.elapsed());
+    assert_eq!(t.answers()[&3], answers(0, 0, 1), "it was sent the segment");
+    assert!(send(&t, PUSH_WAIT, [Replica::Refuses, slow()]).await);
+}
+
+/// A push of term 4 that found `late` late and that `took` took.
+fn seen(late: &[NodeId], took: &[NodeId]) -> Targets {
+    let t = Targets {
+        term: 4,
+        ..Targets::default()
+    };
+    t.late().extend(late);
+    t.answers()
+        .extend(took.iter().map(|id| (*id, answers(1, 0, 0))));
+    t
+}
+
+#[test]
+fn a_late_replica_is_known_until_it_answers_or_the_term_ends() {
+    let known = LateReplicas::default();
+    known.note("app", &seen(&[2, 3], &[]));
+    assert_eq!(known.known("app", 4), [2, 3].into());
+    assert!(known.known("other", 4).is_empty());
+    assert!(known.known("app", 5).is_empty(), "a new term");
+    known.note("app", &seen(&[], &[3]));
+    assert_eq!(known.known("app", 4), [2].into());
+}
+
+/// It is waited for again `LATE_FOR` after it was late last, not after it was late first.
+#[tokio::test(start_paused = true)]
+async fn a_late_replica_is_forgotten_after_a_while() {
+    let known = LateReplicas::default();
+    let almost = LATE_FOR - Duration::from_millis(1);
+    known.note("app", &seen(&[2, 3], &[]));
+    tokio::time::advance(almost).await;
+    known.note("app", &seen(&[2], &[]));
+    assert_eq!(known.known("app", 4), [2, 3].into());
+    tokio::time::advance(almost).await;
+    assert_eq!(known.known("app", 4), [2].into());
+    tokio::time::advance(Duration::from_millis(1)).await;
+    assert!(known.known("app", 4).is_empty());
 }

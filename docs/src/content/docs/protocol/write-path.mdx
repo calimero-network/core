@@ -266,6 +266,12 @@ forwarding node waits until its own replica of that group applied the index (`Gr
 before it answers its client, within the write's `SYSTEM_WRITE_TIMEOUT`, so a client that writes
 and then reads on the same node sees its write: a sign-in's session refreshes at once on the node it
 signed in through, with no `read_wait` to hide the lag.
+A token exchange is the exception: nothing is read back after it, so it is answered at once.
+The forwarding node names the time left for the write in `x-calimero-write-within-ms`
+(`node::WRITE_WITHIN_HEADER`), measured once its channel to the leader is open (a channel
+opened again while the request is sent is not counted), and the leader waits
+that long from when the request reaches it, `SYSTEM_WRITE_TIMEOUT` at most.
+A leader that has not opened the session's group yet answers `503` and writes nothing.
 A replica that does not apply the index by the deadline answers anyway: the write did commit, and a
 node that far behind is the [fresh reads](/protocol/reads/) story. A tenant write the leader also
 mirrored to root then catches up root too (`Node::sys_fresh`), since the mirror is a write of its

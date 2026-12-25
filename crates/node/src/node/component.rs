@@ -32,6 +32,8 @@ pub(crate) use self::compute::{JOB_RECEIPT_VIEW, RUN_VIEW};
 pub(crate) use self::files::valid_uploader;
 #[cfg(feature = "testing")]
 pub(super) use self::files::Probes;
+pub use self::files::VoterSets;
+pub(super) use self::files::{readable_voters, LateReplicas, Placed};
 pub(super) use self::files::{MAX_OPEN_FILE_BYTES, MAX_PENDING_FILE_BYTES, MAX_PUSH_BYTES};
 pub use self::uploads::BodyHold;
 pub(crate) use self::uploads::{bytes_unavailable, UploadOp, Uploads};
@@ -552,6 +554,29 @@ fn entry_held(cmd: &ComponentCmd) -> Vec<&FileMark> {
             .collect(),
         _ => Vec::new(),
     }
+}
+
+/// The answer of a call that logged nothing and is to be tried again.
+fn run_again(applied: u64) -> Proposal {
+    let again = Applied {
+        conflict: true,
+        ..Applied::unlogged(applied, Outcome::default())
+    };
+    Proposal::Reply(crate::app::applied_bytes(again.index, &again))
+}
+
+/// The segments of `bodies` that no file of the app lists yet.
+fn unlisted<'b>(
+    g: &Group<AppMachine>,
+    bodies: impl IntoIterator<Item = &'b CallBody>,
+) -> Vec<String> {
+    g.read_local(|m, _| {
+        (bodies.into_iter())
+            .flat_map(|b| &b.mark.segments)
+            .filter(|hash| !m.holds_segment(hash))
+            .cloned()
+            .collect()
+    })
 }
 
 /// The segment hashes of the files `cmd` marks.
@@ -1216,6 +1241,12 @@ impl Node {
     #[cfg(feature = "testing")]
     pub async fn limit_job_control(&self, leave: usize) {
         self.jobs.limit_control(leave).await;
+    }
+
+    /// While `on`, the voters seem to have changed since every push of this node. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn never_placed(&self, on: bool) {
+        self.probes.never_placed.store(on, Ordering::Relaxed);
     }
 
     /// Makes every run final this node logs conflict while `on`. Tests only.
@@ -2516,19 +2547,6 @@ impl Node {
             None => self.sys_fresh_index().await.0,
         };
         let app = self.sys(|s| s.apps.records.get(&req.app_id).cloned());
-        let held = req
-            .body
-            .as_ref()
-            .filter(|b| body_refusal(&prepared, &req.method, b).is_none());
-        if let (Some(app), Some(body)) = (&app, held) {
-            if let Caller::Visitor { link, .. } = &req.caller {
-                self.visitor_body_refusal(&prepared, req, link, body)
-                    .map_err(LocalError::Refused)?;
-            }
-            self.hold_body(app, &req.caller, body)
-                .await
-                .map_err(LocalError::Refused)?;
-        }
         // A visitor's link is judged again here, on the state the round covers: revoked,
         // expired or turned off since the gate, it admits nobody.
         let visitor_out = match &req.caller {
@@ -2561,6 +2579,30 @@ impl Node {
                 },
             );
             return Ok((unreached, Opened::fresh()));
+        }
+        let held = req
+            .body
+            .as_ref()
+            .filter(|b| body_refusal(&prepared, &req.method, b).is_none());
+        if let (Some(app), Some(body)) = (&app, held) {
+            // The body was stored on a majority, which need not have this follower.
+            let status = g.status();
+            if !status.is_leader {
+                let leader = status.leader.and_then(|id| {
+                    self.sys(|s| s.fleet.nodes.get(&id).map(|n| (id, n.addr.clone())))
+                });
+                return Err(LocalError::Write(WriteError::NotLeader { leader }));
+            }
+            if let Caller::Visitor { link, .. } = &req.caller {
+                self.visitor_body_refusal(&prepared, req, link, body)
+                    .map_err(LocalError::Refused)?;
+            }
+            self.hold_body(app, &req.caller, body)
+                .await
+                .map_err(LocalError::Refused)?;
+            self.place_segments(&req.app_id, &unlisted(g, [body]), files::PUSH_WAIT)
+                .await
+                .map_err(|_| LocalError::Refused(bytes_unavailable()))?;
         }
         // A read-only member's call runs, but one that would write keys or emit
         // events is refused (v1 discarded such writes; a client is told).
@@ -2595,7 +2637,16 @@ impl Node {
         // A delivery refused below brings no bytes here.
         let refs_held = match &app {
             Some(app) if self.refs_refusal(&prepared, req).is_none() => {
+                let new = unlisted(g, &req.refs);
+                if let Some(voters) = &req.refs_on {
+                    self.note_placed(&req.app_id, &new, voters);
+                }
                 self.hold_refs(app, &req.refs).await
+                    && (!g.status().is_leader
+                        || (self
+                            .place_segments(&req.app_id, &new, files::PUSH_WAIT)
+                            .await)
+                            .is_ok())
             }
             _ => false,
         };
@@ -2694,6 +2745,11 @@ impl Node {
                             "the sending app has as many refs here as it may leave unreferenced",
                         ));
                         return Staged::Done(Proposal::Reply(Vec::new()));
+                    }
+                    // The voters changed since the push: tried again, which pushes outside this lock.
+                    let segments = unlisted(g, req.body.iter().chain(&req.refs));
+                    if !self.is_placed(&req.app_id, &segments) {
+                        return Staged::Done(run_again(applied));
                     }
                     let ran = if starts_action {
                         // Started, not run here: logged as started, run by the action runner.
@@ -2947,14 +3003,7 @@ impl Node {
             }
             // An upgrade applied since the checks: run it again on the new bundle.
             if m.state.bundle.as_deref() != Some(bundle.as_str()) {
-                let again = Applied {
-                    conflict: true,
-                    ..Applied::unlogged(applied, Outcome::default())
-                };
-                return Staged::Done(Proposal::Reply(crate::app::applied_bytes(
-                    again.index,
-                    &again,
-                )));
+                return Staged::Done(run_again(applied));
             }
             // The ABI checks again, against the bundle this replica runs.
             if let Err(e) = abi_check(
@@ -3516,7 +3565,9 @@ impl Node {
             }
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
-        Err(ApiError::unavailable("the app has no leader"))
+        Err(ApiError::unavailable(
+            "the call could not be logged in time; try again",
+        ))
     }
 
     /// The most blobs an app holds and the most refs one app may leave unreferenced in another.
@@ -4479,14 +4530,16 @@ impl Node {
                 known: false,
             })
             .collect();
+        let mut refs_on = None;
         if !refs.is_empty() {
             // The system may have changed since the send: a release or link that no longer
             // lets the bytes through stops them; the target's replicas hold them before it runs.
             if let Some(why) = self.sys(|s| xcall_bytes_refusal(s, source, &target.app_id)) {
                 return Ok(Some(why.to_owned()));
             }
-            if let Err(e) = self.push_marks_to(source, &target.app_id, &marks).await {
-                return Err(e.message);
+            match self.push_marks_to(source, &target.app_id, &marks).await {
+                Ok(voters) => refs_on = Some(voters),
+                Err(e) => return Err(e.message),
             }
         }
         let req = CallRequest {
@@ -4502,6 +4555,7 @@ impl Node {
             }),
             via,
             refs,
+            refs_on,
             ..CallRequest::new(
                 target.app_id.clone(),
                 msg.method.clone(),

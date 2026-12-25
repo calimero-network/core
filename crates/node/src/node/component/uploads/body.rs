@@ -9,7 +9,7 @@ use std::sync::Arc;
 use axum::body::Bytes;
 use calimero_log::Group;
 
-use super::{mark_of, room, Session, State, UploadOp};
+use super::{mark_of, room, Session, State, UploadOp, UNKNOWN_CODE};
 use crate::app::AppMachine;
 use crate::component::{parse_hex32, FileMark};
 use crate::error::ApiError;
@@ -173,7 +173,8 @@ impl Node {
         }
         .await
         .map_err(|e| {
-            if e.code == FILES_UNAVAILABLE {
+            // A new leader does not know the upload the old one began for this body.
+            if [FILES_UNAVAILABLE, UNKNOWN_CODE].contains(&e.code.as_str()) {
                 bytes_unavailable()
             } else {
                 e

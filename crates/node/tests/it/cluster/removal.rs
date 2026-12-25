@@ -1094,6 +1094,18 @@ async fn a_removal_is_not_done_while_a_group_took_the_node_meanwhile() {
             g.status().is_leader.then_some(g)
         });
         let group = group.unwrap();
+        // Drained, it is still a system member, so the group's leader adds it back as a learner,
+        // and a change of voters is refused while that one is not committed.
+        harness::poll::until(
+            harness::poll::EVENTUALLY,
+            "it is the group's learner",
+            || {
+                let m = group.metrics();
+                group.status().learners.contains(&gone)
+                    && m.membership_config == m.committed_membership_config
+            },
+        )
+        .await;
         let mut voters: std::collections::BTreeSet<u64> =
             group.status().voters.into_iter().collect();
         let _new = voters.insert(gone);

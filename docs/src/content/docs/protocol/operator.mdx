@@ -274,8 +274,9 @@ file name. Only a node holding the cluster's K_c can open either
 A backup lists the groups it takes, then backs each up in turn, and answers
 what it did with each (`backup::BackupReport`): `backedUp`, the groups whose
 backup the directory now holds; `skipped`, the groups the node stopped holding
-or leading while the backup ran, and the organization and session groups it holds
-nothing of yet and does not lead; `behind`, the groups whose fresh snapshot did not come
+or leading while the backup ran, the organization and session groups it holds
+nothing of yet and does not lead, and the organizations' groups it left to their leader,
+which answered while this node's copy was behind; `behind`, the groups whose fresh snapshot did not come
 within 5 seconds, backed up from the one before (`index`, or `null` when there
 was none) of what the node had applied (`applied`), and the control-plane groups
 no leader confirmed as current; an app whose first copy is still on its way to the

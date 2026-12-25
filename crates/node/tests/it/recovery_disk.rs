@@ -534,8 +534,14 @@ async fn a_pass_brings_the_file_an_earlier_one_lacked_and_keeps_an_unchanged_app
             .collect()
     };
 
-    // The app's file is written while this node lacks the segment.
-    node.engine.delete_segment(hash).unwrap();
+    // The app's file is written while this node lacks the segment. A node fetches a listed
+    // segment it lacks from another replica, so every node drops it until none holds it.
+    let nodes: Vec<_> = c.nodes.iter().flatten().map(|n| n.node.clone()).collect();
+    while nodes.iter().any(|n| n.engine.has_segment(hash).unwrap()) {
+        for n in &nodes {
+            n.engine.delete_segment(hash).unwrap();
+        }
+    }
     write_all(&node).await;
     let written = newest(&at, &format!("app-{idle}."));
     assert!(on_disk().is_empty());

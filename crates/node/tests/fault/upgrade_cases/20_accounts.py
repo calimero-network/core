@@ -158,7 +158,9 @@ class Activity(DeepCase):
         # only moves that entry's time).
         ann.cli("account", "api-key", "create", "--label", "on-new", "--dev-passkey", str(ann.passkey))
         ann.sign_in(w.members()[0])
-        after = items(ann.get("auth/activity"), "activity")
+        # Read where she signed in: a write is read at once on the node it went through, and her home
+        # node may not have applied the sign-in's root half yet (reads.mdx, the read-index lease).
+        after = items(ann.get("auth/activity", node=w.members()[0]), "activity")
         # Entries of one second are listed by digest, not arrival (`report::newest_first_page`).
         eq(sorted(e["kind"] for e in after[:2]), ["approval", "signIn"], "the newest activity on the new release")
         eq(len(after), len(before) + 2, "activity entries after an approval and a sign-in on the new release")
