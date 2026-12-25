@@ -196,7 +196,7 @@ async fn an_app_is_restored_from_its_backup_on_every_replica_and_takes_writes() 
         .unwrap();
     assert_eq!(out["backup"]["name"], json!(name));
     assert_eq!(out["backup"]["format"], 1);
-    assert_eq!(out["backup"]["merod"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(out["backup"]["merod"], calimero_node::RELEASE_VERSION);
     let group = out["group"].as_u64().unwrap();
     assert!(group > before, "a new group: {out}");
     assert_eq!(
@@ -546,6 +546,8 @@ async fn a_backup_is_restored_only_where_it_belongs() {
     let original = std::fs::read(&manifest_path).unwrap();
     let manifest =
         calimero_node::backup::open_manifest(node.cluster_key(), &kv, &name, &original).unwrap();
+    assert_eq!(manifest.merod, calimero_node::RELEASE_VERSION);
+    assert_ne!(manifest.merod, "0.0.0", "no crate's version");
     let newer = calimero_node::backup::Manifest {
         merod: "99.0.0".into(),
         ..manifest.clone()

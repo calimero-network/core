@@ -170,7 +170,7 @@ impl Node {
             group: 0,
             index: 0,
             written_at: crate::types::now_secs(),
-            merod: env!("CARGO_PKG_VERSION").to_owned(),
+            merod: crate::RELEASE_VERSION.to_owned(),
             release: self.own_release(),
             node: self.config.node_id,
         }
