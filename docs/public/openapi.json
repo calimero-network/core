@@ -16161,6 +16161,11 @@
                             "type": "integer",
                             "format": "int64",
                             "minimum": 0
+                          },
+                          "maxBodyBytes": {
+                            "type": "integer",
+                            "format": "int64",
+                            "minimum": 0
                           }
                         },
                         "required": [

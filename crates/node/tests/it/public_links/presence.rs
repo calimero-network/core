@@ -66,7 +66,7 @@ pub(super) fn mpk(package: &str, visitors: Option<Value>) -> Vec<u8> {
 
 /// Has the cluster version that brings `feature` logged on every node, as the system leader's
 /// background pass does within seconds, so a test does not race it.
-pub(super) async fn activate(c: &Cluster, feature: Feature) {
+pub(crate) async fn activate(c: &Cluster, feature: Feature) {
     let logged = |i: usize| {
         let v = c.nodes[i]
             .as_ref()

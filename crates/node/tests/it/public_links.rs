@@ -22,7 +22,7 @@ use harness::{kv_wasm, signed_up, typed, wire, Cluster};
 
 mod bodies;
 mod events;
-mod presence;
+pub(crate) mod presence;
 
 fn s(v: &Value) -> String {
     v.as_str()
