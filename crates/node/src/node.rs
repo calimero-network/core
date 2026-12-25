@@ -1275,8 +1275,8 @@ pub(crate) enum StillMember {
     NotChanged(WriteError),
 }
 
-/// How long one reconcile pass waits for a placed group's new voters to catch up: they go on
-/// meanwhile, and the next pass looks again.
+/// How long one reconcile pass waits for a placed group's new voters to catch up. They stay
+/// learners after it, and the next pass looks again.
 const PLACED_CATCH_UP: Duration = Duration::from_secs(1);
 
 /// The deadline of a system-family write made now ([`SYSTEM_WRITE_TIMEOUT`]).
@@ -5826,10 +5826,9 @@ impl Node {
         // (`Node::tend_placed_voters`), so they hold the group; root keeps naming them while
         // one is still a learner catching up, that is while the move is under way: a voter
         // still has to go (unregistered or draining) or the group is short of voters. Once
-        // the voters are settled, a learner root still names is left from a move that chose
-        // another node (it re-picks by load, which its own naming raised, and names nothing
-        // when the node it picks is a learner already): kept, root would name it, and the node
-        // being drained, for good, and that node's removal would wait forever
+        // the voters are settled, a learner root still names is left from a move that passed
+        // it over because it did not answer: kept, root would name it, and the node being
+        // drained, for good, and that node's removal would wait forever
         // ([placement design](https://github.com/calimero-network/core/blob/master/docs/design/system-group-placement.md)).
         let settled = voters.len() >= crate::placement::FAMILY_VOTERS
             && self.sys(|s| {
@@ -5863,8 +5862,8 @@ impl Node {
     /// `placement::family_voters` (zones the kept voters do not cover first, then the least
     /// loaded). A voter that is down but registered stays, as an app's replica does: three
     /// voters keep their quorum through one failure, and only a removal moves one. The new
-    /// voters join as learners first (every system member is one already) and are caught up by
-    /// the voter change.
+    /// voters join as learners first and vote once they caught up; until then each pass chooses
+    /// them again while they answer.
     async fn tend_placed_voters(&self, g: &Group<SystemMachine>) {
         let st = g.status();
         // A leader that voted itself out leads only until the group elects another: it changes
@@ -5901,17 +5900,28 @@ impl Node {
             return;
         }
         let mut members = self.placeable_members();
-        let choose = |members: &[NodeId]| {
-            self.sys(|s| crate::placement::family_voters(s, members, &keep, &load, need, g.id()))
-        };
-        let mut added = choose(&members);
-        // A learner that does not answer is passed over while enough other members can vote.
+        let recorded = self.sys(|s| s.group_voters.get(&g.id()).cloned());
         let learns = |id: &NodeId| st.learners.contains(id);
+        // The nodes that this move, on an earlier pass, chose.
+        let mut moving = recorded.clone().unwrap_or_default();
+        moving.retain(|id| learns(id) && members.contains(id));
+        let choose = |members: &[NodeId], keep: &[NodeId]| {
+            let count = crate::placement::FAMILY_VOTERS.saturating_sub(keep.len());
+            self.sys(|s| crate::placement::family_voters(s, members, keep, &load, count, g.id()))
+        };
+        let mut added = choose(&members, &keep);
+        // A learner that does not answer is passed over while enough other members can vote.
         let answering = self
-            .answering(g, |a| added.iter().all(|id| !learns(id) || a.contains(id)))
+            .answering(g, |a| {
+                let asked = added.iter().filter(|id| learns(id)).chain(&moving);
+                asked.copied().all(|id| a.contains(&id))
+            })
             .await;
         members.retain(|id| !learns(id) || answering.contains(id));
-        let heard = choose(&members);
+        // One chosen earlier goes first: this move raised its load, and it is catching up.
+        let going = Vec::from_iter(moving.iter().copied().filter(|id| answering.contains(id)));
+        let mut heard = choose(&going, &keep);
+        heard.extend(choose(&members, &[&keep[..], &heard].concat()));
         if heard.len() == added.len() {
             added = heard;
         }
@@ -5928,11 +5938,13 @@ impl Node {
             .filter_map(|id| self.sys(|s| s.fleet.nodes.get(id).map(|n| (*id, n.addr.clone()))))
             .collect();
         // The new voters hold the group only once root names them (`Node::meant_to_hold`):
-        // name the old and new voters together first.
+        // name the old and new voters together first. One passed over stays named, and so a learner
+        // known not to answer, until the move ends (`Node::record_group_voters`).
         if !joining.is_empty() {
-            let named: Vec<NodeId> = have.union(&want).copied().collect();
+            let mut named = &have | &want;
+            named.extend(moving);
+            let named = Vec::from_iter(named);
             let group = g.id();
-            let recorded = self.sys(|s| s.group_voters.get(&group).cloned());
             if recorded.as_ref() != Some(&named) {
                 let cmd = SystemCmd::NoteGroupVoters {
                     group,

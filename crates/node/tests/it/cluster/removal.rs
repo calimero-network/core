@@ -1559,6 +1559,124 @@ async fn a_drain_passes_over_a_learner_that_answers_no_more() {
     a_drain_passes_over_a_silent_learner(true).await;
 }
 
+/// The status of organization `org`'s group where a node leads it.
+fn org_group(c: &Cluster, org: &str) -> Option<calimero_log::Status> {
+    let copies = others(c, 0)
+        .into_iter()
+        .filter_map(|n| n.tenant_status(org));
+    copies.into_iter().find(|st| st.is_leader)
+}
+
+/// An organization on three of five nodes, one of them draining. The other two are equally loaded,
+/// answer its group and catch up with nothing. Answers its group's id, the learner chosen to take
+/// the vote and the last node.
+async fn a_vote_that_waits_for_a_learner() -> (Cluster, String, u64, u64, u64) {
+    // Dense, never sparse (`CALIMERO_TEST_SPARSE`): it needs two nodes with no copy, by id.
+    let c = Cluster::start_dense(5).await;
+    let leader = leads_with(&c, 5, 0).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let org = alice.orgs().create("Acme", None, None).await;
+    let org = org.unwrap().org_id;
+    let mut placed = None;
+    harness::poll::until(harness::poll::EVENTUALLY, "it has three voters", || {
+        placed = org_group(&c, &org).filter(|st| st.voters.len() == 3 && st.learners.is_empty());
+        placed.is_some()
+    })
+    .await;
+    let placed = placed.unwrap();
+    let spare: Vec<u64> = (1..=5).filter(|id| !placed.voters.contains(id)).collect();
+    for id in &spare {
+        testing::hold_raft(&c.urls[*id as usize - 1], placed.group, true);
+    }
+    let mut gone = placed.voters.iter().filter(|v| Some(**v) != placed.leader);
+    let gone = *gone.next().unwrap();
+    start_draining(&c, leader, gone).await;
+    // Both vote in as many other groups, or the lower id, which wins a tie, in one more: this
+    // move's own count makes the other one the better choice each time.
+    let others_on = |id: u64| {
+        let voting = at(&c, leader).family_groups_voting_on(id);
+        voting.iter().filter(|g| **g != placed.group).count()
+    };
+    for i in 0.. {
+        harness::poll::until(
+            harness::poll::EVENTUALLY,
+            "the other groups are placed",
+            || others_on(gone) == 0,
+        )
+        .await;
+        let ahead = others_on(spare[0]).checked_sub(others_on(spare[1]));
+        if ahead.is_some_and(|more| more <= 1) {
+            break;
+        }
+        assert!(i < 12, "the load never evens out");
+        let more = alice.orgs().create(&format!("More {i}"), None, None).await;
+        let _more = more.unwrap();
+    }
+    let chosen = learner_among(&c, &org, &spare).await;
+    let other = spare.into_iter().find(|id| *id != chosen).unwrap();
+    (c, org, placed.group, chosen, other)
+}
+
+/// Waits until one of `ids` is a learner of `org`'s group, and answers it.
+async fn learner_among(c: &Cluster, org: &str, ids: &[u64]) -> u64 {
+    let mut found = None;
+    harness::poll::until(harness::poll::EVENTUALLY, "a learner is chosen", || {
+        let learners = org_group(c, org).map(|st| st.learners).unwrap_or_default();
+        found = ids.iter().copied().find(|id| learners.contains(id));
+        found.is_some()
+    })
+    .await;
+    found.unwrap()
+}
+
+/// `chosen` stays a learner of the group for longer than several passes, with root naming it (and
+/// `also`) all the while, and votes once it can catch up.
+async fn stays_until_it_votes(c: &Cluster, org: &str, group: u64, chosen: u64, also: Option<u64>) {
+    let root = &others(c, 0)[0];
+    let named = || {
+        let voters = root.sys(|s| s.group_voters.get(&group).cloned());
+        voters.unwrap_or_default()
+    };
+    let held =
+        |voters: &[u64]| voters.contains(&chosen) && also.is_none_or(|id| voters.contains(&id));
+    harness::poll::until(
+        harness::poll::EVENTUALLY,
+        "root names it",
+        || held(&named()),
+    )
+    .await;
+    let since = std::time::Instant::now();
+    while since.elapsed() < Duration::from_secs(5) {
+        let voters = named();
+        assert!(held(&voters), "{chosen}, {also:?} not in {voters:?}");
+        if let Some(st) = org_group(c, org) {
+            assert!(st.learners.contains(&chosen), "{chosen} left: {st:?}");
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    testing::hold_raft(&c.urls[chosen as usize - 1], group, false);
+    harness::poll::until(harness::poll::EVENTUALLY, "it votes, alone", || {
+        org_group(c, org).is_some_and(|st| st.voters.contains(&chosen) && st.learners.is_empty())
+    })
+    .await;
+}
+
+/// Its own move counts toward a chosen node's load, and an equally good node does not replace it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_learner_that_catches_up_slowly_keeps_its_place() {
+    let (c, org, group, chosen, _) = a_vote_that_waits_for_a_learner().await;
+    stays_until_it_votes(&c, &org, group, chosen, None).await;
+}
+
+/// A learner that stops answering loses its place to the other node, and does not take it back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_learner_that_answers_no_more_is_replaced_for_good() {
+    let (c, org, group, silent, other) = a_vote_that_waits_for_a_learner().await;
+    testing::silence_raft(&c.urls[silent as usize - 1], group, true);
+    let _chosen = learner_among(&c, &org, &[other]).await;
+    stays_until_it_votes(&c, &org, group, other, Some(silent)).await;
+}
+
 /// While a drain waits for the one node that can take the votes, the nodes go on with the rest: a
 /// new app is hosted at once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
