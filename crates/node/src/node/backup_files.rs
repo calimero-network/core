@@ -140,6 +140,7 @@ fn disk_is_low(at: &Path) -> bool {
     free_percent(at).is_some_and(|free| free < LOW_DISK_PERCENT)
 }
 
+#[allow(clippy::useless_conversion, reason = "u32 on macOS")]
 fn free_percent(at: &Path) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt as _;
 
