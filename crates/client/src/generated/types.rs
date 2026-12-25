@@ -1525,15 +1525,12 @@ pub struct JobCancelled {
     pub extra: Map<String, Value>,
 }
 
-/// An app's group and replica nodes; `replicaCount` is how many the operator wants it on (absent: the cluster's own count); `moving` says a move of it began and has not ended, so `replicas` names the old nodes and the new ones.
+/// An app's group and replica nodes; `moving` says a move of it began and has not ended, so `replicas` names the old nodes and the new ones.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PlacedApp {
     pub app: String,
     pub group: u64,
     pub replicas: Vec<u64>,
-    #[serde(rename = "replicaCount")]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub replica_count: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moving: Option<bool>,
     /// The fields this client does not name, as the node sent them.
@@ -4918,7 +4915,7 @@ pub struct Quotas {
     pub extra: Map<String, Value>,
 }
 
-/// One payer's limits in place of the cluster's; a limit left out is the cluster's. `maxOrgs`, read for an `account:{id}` payer, is the organizations that account owns, in place of `maxOrgsPerAccount`; `replicasPerApp` is the replicas each app made for the payer from here on is kept on.
+/// One payer's limits in place of the cluster's; a limit left out is the cluster's. `maxOrgs`, read for an `account:{id}` payer, is the organizations that account owns, in place of `maxOrgsPerAccount`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct OrgQuotas {
     #[serde(rename = "maxConcurrentRuns")]
@@ -4934,9 +4931,6 @@ pub struct OrgQuotas {
     #[serde(rename = "maxOrgs")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_orgs: Option<u64>,
-    #[serde(rename = "replicasPerApp")]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub replicas_per_app: Option<u64>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -6258,9 +6252,6 @@ pub struct App {
     pub egress_off: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lineage: Option<AppLineage>,
-    #[serde(rename = "replicaCount")]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub replica_count: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moving: Option<String>,
     /// The fields this client does not name, as the node sent them.
@@ -7571,7 +7562,7 @@ pub struct ConfirmOnly {
     pub confirm: Option<Confirm>,
 }
 
-/// The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`, `replicasPerApp`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
+/// The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct QuotaChanges {
@@ -7680,13 +7671,6 @@ pub struct QuotaChanges {
         with = "crate::route::present"
     )]
     pub max_orgs: Option<Option<u64>>,
-    #[serde(rename = "replicasPerApp")]
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        with = "crate::route::present"
-    )]
-    pub replicas_per_app: Option<Option<u64>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -8737,19 +8721,19 @@ pub struct OpsPricesSetRequestTable {
     pub egress_gib: u64,
 }
 
-/// The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`, `replicasPerApp`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
+/// The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`, `maxOrgs`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OpsQuotasSetRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub org: Option<String>,
-    #[serde(rename = "replicasPerApp")]
+    #[serde(rename = "maxOrgs")]
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         with = "crate::route::present"
     )]
-    pub replicas_per_app: Option<Option<u64>>,
+    pub max_orgs: Option<Option<u64>>,
     /// Free-form JSON: its shape is not this API's (see the description around it for whose it is).
     #[serde(
         default,
@@ -8843,13 +8827,6 @@ pub struct OpsQuotasSetRequest {
         with = "crate::route::present"
     )]
     pub max_file_bytes: Option<Option<u64>>,
-    #[serde(rename = "maxOrgs")]
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        with = "crate::route::present"
-    )]
-    pub max_orgs: Option<Option<u64>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

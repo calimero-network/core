@@ -569,29 +569,10 @@ pub struct AppRecord {
     /// `lineage: pinned` and never cleared (`SystemState::within_lineage`). Left out when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lineage: Option<AppLineage>,
-    /// How many replicas the operator wants it on ([`crate::system::OrgQuotas::replicas_per_app`]
-    /// at its create, then a move's `count`); `None`, and left out: the cluster's own count.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub replica_count: Option<u32>,
     /// The move under way ([`crate::system::MoveStep`]): the hash of the operator's signature
     /// over it. Only that move may end; left out when none is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moving: Option<String>,
-}
-
-impl AppRecord {
-    /// How many nodes a restore puts it back on: the operator's count, else as many as it is on.
-    #[must_use]
-    pub fn replicas_wanted(&self) -> usize {
-        self.replicas_or(self.replicas.len())
-    }
-
-    /// How many nodes it is on in a cluster that gives an app `cluster`: the operator's count
-    /// where there is one.
-    #[must_use]
-    pub fn replicas_or(&self, cluster: usize) -> usize {
-        self.replica_count.map_or(cluster, |n| n as usize).max(1)
-    }
 }
 
 /// What a pinned instance stays on ([`AppRecord::lineage`]).

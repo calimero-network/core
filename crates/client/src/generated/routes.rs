@@ -3037,12 +3037,10 @@ impl Ops<'_> {
         self,
         app: &str,
         replicas: Vec<u64>,
-        count: Option<u64>,
         operator: Option<&OperatorSigner<'_>>,
     ) -> Result<ReplicasSet> {
         let mut fields = Map::new();
         route::put(&mut fields, "replicas", &replicas)?;
-        route::put_some(&mut fields, "count", count)?;
         let body = Value::Object(fields);
         let req = Request::new(
             Method::POST,

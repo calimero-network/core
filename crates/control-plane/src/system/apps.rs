@@ -475,10 +475,9 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
         SystemCmd::SetReplicas {
             app_id,
             replicas,
-            count,
             step,
             proof,
-        } => authorize_replicas(proofs, app_id, replicas, *count, *step, proof),
+        } => authorize_replicas(proofs, app_id, replicas, *step, proof),
         SystemCmd::RestoreApp {
             app_id,
             source,
@@ -671,12 +670,11 @@ fn authorize_replicas(
     proofs: &Proofs<'_>,
     app_id: &str,
     replicas: &[u64],
-    count: Option<u32>,
     step: Option<MoveStep>,
     proof: &Value,
 ) -> Result<Option<String>, Rejection> {
     let state = proofs.s;
-    let steps = state.cluster_brings(cluster_version::Feature::AppReplicaCount);
+    let steps = state.cluster_brings(cluster_version::Feature::ReplicaMoveSteps);
     // So no write without a step applies after one with a step, in any log.
     if step.is_some() && !steps {
         return Err(MOVE_STEPS_TOO_EARLY);
@@ -698,10 +696,7 @@ fn authorize_replicas(
     };
     let target: BTreeSet<u64> = serde_json::from_value(statement.args()["replicas"].clone())
         .map_err(|_| CONSENT_FOR_ANOTHER_CHANGE)?;
-    let mut args = json!({ "replicas": target });
-    if let Some(count) = count {
-        args["count"] = json!(count);
-    }
+    let args = json!({ "replicas": target });
     proofs.states(&statement, app_id, "__set_replicas", &|a| *a == args)?;
     let wanted: BTreeSet<u64> = replicas.iter().copied().collect();
     if wanted.len() != replicas.len() {
@@ -866,10 +861,9 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
         SystemCmd::SetReplicas {
             app_id,
             replicas,
-            count,
             step,
             proof,
-        } => set_replicas(state, app_id, replicas, count, step, &proof),
+        } => set_replicas(state, app_id, replicas, step, &proof),
         SystemCmd::RestoreApp {
             app_id,
             replicas,
@@ -955,11 +949,6 @@ fn create_app(
     app.restore = None;
     app.moving = None;
     app.lineage = state.lineage_of(app.release.as_ref(), &app.bundle, app.created_at);
-    // The operator's setting as logged, never what the entry says: a caller chooses neither.
-    app.replica_count = state.replicas_for_new_app(&app.org, app.deployment.as_deref());
-    if app.replica_count.is_some() {
-        app.replicas.truncate(app.replicas_wanted());
-    }
     let out = json!({ "appId": app.app_id, "group": app.group, "replicas": app.replicas });
     // Made where root applies it: the instance counts itself against its deployment's cap
     // from here on, so the place its install held goes (`ReserveInstance`).
@@ -1717,23 +1706,15 @@ fn set_replicas(
     state: &mut SystemState,
     app_id: AppId,
     replicas: Vec<u64>,
-    count: Option<u32>,
     step: Option<MoveStep>,
     proof: &Value,
 ) -> Result<Value, Rejection> {
-    if count.is_some_and(|n| !super::is_replica_count(n)) {
-        return Err(super::BAD_REPLICA_COUNT);
-    }
     let begins = match step {
         Some(MoveStep::Begin) => Some(Proofs { s: state }.operator(proof)?.1),
         Some(MoveStep::Finish) | None => None,
     };
     let app = state.apps.records.get_mut(&app_id).ok_or(NO_SUCH_APP)?;
     app.replicas = replicas;
-    // A move cut short leaves the count it began with, as it leaves the old nodes.
-    if step == Some(MoveStep::Finish) {
-        app.replica_count = count.or(app.replica_count);
-    }
     app.moving.clone_from(&begins);
     Ok(begins.map_or(Value::Null, |id| json!({ "move": id })))
 }

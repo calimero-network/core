@@ -67,12 +67,7 @@ async fn a_node_added_to_a_running_cluster_hosts_replicas() {
     ops_leader.use_api_key("ops-secret").await;
     let _ = ops_leader
         .ops()
-        .set_replicas(
-            &app,
-            typed(json!(new_set)),
-            None,
-            Some(&harness::operator_sign),
-        )
+        .set_replicas(&app, typed(json!(new_set)), Some(&harness::operator_sign))
         .await
         .unwrap();
     let session = alice.session().await.unwrap();
@@ -104,32 +99,14 @@ async fn a_node_added_to_a_running_cluster_hosts_replicas() {
     assert!(c.nodes[new].as_ref().unwrap().node.hosted(&app).is_some());
 }
 
-/// The operator's replica count for an organization's new apps holds from their create on: one
-/// node, which a move naming three does not change, until the operator raises it. The app is
-/// written to and read all through the raise, and every new replica holds what it wrote.
+/// An app made while the cluster had one node is on that node until the operator moves it onto
+/// three. It is written to and read all through that move, and every new replica holds what it
+/// wrote.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn an_app_stays_on_one_replica_until_the_operator_raises_it() {
+async fn an_app_takes_writes_all_through_a_raise_from_one_replica() {
     // Dense: the raise names the nodes, and must include the one the app is on.
-    let c = Cluster::start_dense(3).await;
+    let c = Cluster::start_dense_with(3, |cfg| cfg.replicas = 1).await;
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
-    let ops = |i: usize| {
-        let client = c.client(i);
-        async move {
-            client.use_api_key("ops-secret").await;
-            client
-        }
-    };
-    let (other, _) = deploy(&alice, "three", kv_wasm(), json!({})).await;
-    let org = alice.apps().get(&other).await.map(wire).unwrap()["org"].clone();
-    let _ok = ops(0)
-        .await
-        .ops()
-        .quotas_set(
-            typed(json!({ "org": org, "replicasPerApp": 1 })),
-            Some(&harness::operator_sign),
-        )
-        .await
-        .unwrap();
     let (app, _) = deploy(&alice, "one", kv_wasm(), json!({})).await;
     let set = |key: String| {
         let args = json!({ "key": key, "value": "1" });
@@ -140,48 +117,13 @@ async fn an_app_stays_on_one_replica_until_the_operator_raises_it() {
         }
     };
     let _ok = set("before".into()).await.unwrap();
-    let placed = |i: usize, app: &str| {
-        c.nodes[i].as_ref().unwrap().node.sys(|s| {
-            let a = &s.apps.records[app];
-            (a.replicas.clone(), a.replica_count)
-        })
-    };
-    let (on, count) = placed(0, &app);
-    assert_eq!((on.len(), count), (1, Some(1)));
-    let (elsewhere, count) = placed(0, &other);
-    assert_eq!(
-        (elsewhere.len(), count),
-        (3, None),
-        "made before the setting"
-    );
-
+    let on = (c.nodes[0].as_ref().unwrap().node).sys(|s| s.apps.records[&app].replicas.clone());
+    assert_eq!(on.len(), 1);
     let leader = on[0] as usize - 1;
-    let all = vec![1, 2, 3];
-    let e = ops(leader)
-        .await
-        .ops()
-        .set_replicas(&app, all.clone(), None, Some(&harness::operator_sign))
-        .await
-        .unwrap_err();
-    assert_eq!(e.code(), Some("WRONG_REPLICA_COUNT"), "{e}");
-    for (nodes, count) in [(all.clone(), 1), (vec![1, 2], 2)] {
-        let e = ops(leader)
-            .await
-            .ops()
-            .set_replicas(&app, nodes, Some(count), Some(&harness::operator_sign))
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(e.code(), Some("WRONG_REPLICA_COUNT" | "REJECTED")),
-            "{count}: {e}"
-        );
-    }
-    assert_eq!(placed(0, &app), (on, Some(1)), "nothing changed");
-
-    let raising = ops(leader).await;
+    let raising = ops_at(&c, leader).await;
     let raised = raising
         .ops()
-        .set_replicas(&app, all, Some(3), Some(&harness::operator_sign));
+        .set_replicas(&app, vec![1, 2, 3], Some(&harness::operator_sign));
     let mut raised = std::pin::pin!(raised);
     let mut wrote = 0;
     let moved = loop {
@@ -198,7 +140,6 @@ async fn an_app_stays_on_one_replica_until_the_operator_raises_it() {
         json!([1, 2, 3])
     );
     assert!(wrote > 0, "no write overlapped the move");
-    assert_eq!(placed(0, &app).1, Some(3));
     let applied = |i: usize| {
         let hosted = c.nodes[i].as_ref().unwrap().node.hosted(&app);
         hosted.map(|g| g.applied())
@@ -270,12 +211,7 @@ async fn a_replica_move_sent_to_a_node_without_the_app_is_made_by_a_replica() {
     outside.use_api_key("ops-secret").await;
     let _ = outside
         .ops()
-        .set_replicas(
-            &app,
-            typed(json!(target)),
-            None,
-            Some(&harness::operator_sign),
-        )
+        .set_replicas(&app, typed(json!(target)), Some(&harness::operator_sign))
         .await
         .unwrap();
     assert!(
@@ -405,12 +341,7 @@ async fn a_node_is_removed_once_no_app_keeps_a_replica_on_it() {
     let _ = ops(app_leader)
         .await
         .ops()
-        .set_replicas(
-            &app,
-            typed(json!(keep)),
-            None,
-            Some(&harness::operator_sign),
-        )
+        .set_replicas(&app, typed(json!(keep)), Some(&harness::operator_sign))
         .await
         .unwrap();
     // The tenant and session groups that vote on it move off it first (a drain): the removal
@@ -486,12 +417,7 @@ async fn replica_moves_are_idempotent_and_one_at_a_time() {
 
     let same = lead
         .ops()
-        .set_replicas(
-            &app,
-            typed(json!([1, 2, 3])),
-            None,
-            Some(&harness::operator_sign),
-        )
+        .set_replicas(&app, typed(json!([1, 2, 3])), Some(&harness::operator_sign))
         .await
         .map(wire)
         .unwrap();
@@ -502,18 +428,11 @@ async fn replica_moves_are_idempotent_and_one_at_a_time() {
     let others: Vec<u64> = (1..=3).filter(|id| *id != me).collect();
     let second = ops_at(&c, leader).await;
     let (ra, rb) = tokio::join!(
-        lead.ops().set_replicas(
-            &app,
-            vec![me, others[0], 4],
-            None,
-            Some(&harness::operator_sign)
-        ),
-        second.ops().set_replicas(
-            &app,
-            vec![me, others[1], 4],
-            None,
-            Some(&harness::operator_sign)
-        )
+        lead.ops()
+            .set_replicas(&app, vec![me, others[0], 4], Some(&harness::operator_sign)),
+        second
+            .ops()
+            .set_replicas(&app, vec![me, others[1], 4], Some(&harness::operator_sign))
     );
     let (ra, rb) = (ra.map(wire), rb.map(wire));
     let (won, lost) = match (ra, rb) {
@@ -584,12 +503,7 @@ async fn a_replica_move_onto_lower_id_nodes_never_forms_a_second_group() {
         let app = app.clone();
         async move {
             lead.ops()
-                .set_replicas(
-                    &app,
-                    typed(json!([1, 2, 3])),
-                    None,
-                    Some(&harness::operator_sign),
-                )
+                .set_replicas(&app, typed(json!([1, 2, 3])), Some(&harness::operator_sign))
                 .await
                 .map(wire)
                 .map_err(|e| e.to_string())
@@ -633,12 +547,7 @@ async fn a_replica_move_onto_lower_id_nodes_never_forms_a_second_group() {
         moved = ops_at(&c, 2)
             .await
             .ops()
-            .set_replicas(
-                &app,
-                typed(json!([1, 2, 3])),
-                None,
-                Some(&harness::operator_sign),
-            )
+            .set_replicas(&app, typed(json!([1, 2, 3])), Some(&harness::operator_sign))
             .await
             .map(wire)
             .map_err(|e| e.to_string());

@@ -1252,12 +1252,7 @@ async fn dead_letters_move_with_the_app_and_any_node_lists_them() {
     ops.use_api_key("ops-secret").await;
     let _ = ops
         .ops()
-        .set_replicas(
-            &source,
-            typed(json!(moved)),
-            None,
-            Some(&common::operator_sign),
-        )
+        .set_replicas(&source, typed(json!(moved)), Some(&common::operator_sign))
         .await
         .unwrap();
 

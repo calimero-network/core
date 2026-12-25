@@ -184,22 +184,19 @@ pub(super) async fn recover_holder(
         code.push((hash, bytes));
     }
 
-    // This node first, then the other replica nodes, as many as the app is kept on, else as
-    // the cluster gives one.
-    let nodes: Vec<u64> = node.sys(|s| {
-        let others = s.replica_nodes().map(|n| n.id).filter(|id| *id != me);
-        std::iter::once(me).chain(others).collect()
+    // This node first, then the other replica nodes, as many as the cluster
+    // gives an app.
+    let replicas: Vec<u64> = node.sys(|s| {
+        let mut ids = vec![me];
+        ids.extend(s.replica_nodes().map(|n| n.id).filter(|id| *id != me));
+        ids.truncate(node.config.replicas.max(1));
+        ids
     });
-    let replicas = |app_id: &str| -> Vec<u64> {
-        let cluster = node.config.replicas;
-        let count = (slice.apps.get(app_id)).map_or(cluster, |a| a.replicas_or(cluster));
-        nodes.iter().copied().take(count).collect()
-    };
     let imported: Vec<ImportedApp> = files
         .iter()
         .map(|(app_id, opened, ..)| ImportedApp {
             app_id: app_id.clone(),
-            replicas: replicas(app_id),
+            replicas: replicas.clone(),
             source: RestoreSource {
                 name: opened
                     .path
@@ -436,7 +433,7 @@ async fn ops_restore_recovery(
             .filter(|id| *id != me && s.replica_node(id).is_some())
             .collect::<Vec<_>>()
     }));
-    replicas.truncate(app.replicas_wanted());
+    replicas.truncate(app.replicas.len().max(1));
     for id in &replicas {
         let release = node.release_of_node(*id).await;
         if !node.sys(|s| s.release_may_hold(&app, release.as_deref())) {
@@ -597,7 +594,7 @@ pub(super) async fn ops_restore(
             .filter(|id| *id != me && s.replica_node(id).is_some())
             .collect::<Vec<_>>()
     }));
-    replicas.truncate(app.replicas_wanted());
+    replicas.truncate(app.replicas.len().max(1));
     // The restored state reaches only nodes on a release its owner approved,
     // as a move's does.
     for id in &replicas {

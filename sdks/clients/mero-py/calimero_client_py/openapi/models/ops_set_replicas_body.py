@@ -21,13 +21,11 @@ class OpsSetReplicasBody:
     """
     Attributes:
         replicas (list[int]):
-        count (Union[Unset, int]):
         operator_proof (Union[Unset, OperatorProof]): The operator key's Ed25519 signature (hex) over the statement a
             `428 OPERATOR_SIGNATURE_REQUIRED` named, with that statement's nonce.
     """
 
     replicas: list[int]
-    count: Union[Unset, int] = UNSET
     operator_proof: Union[Unset, "OperatorProof"] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
@@ -35,8 +33,6 @@ class OpsSetReplicasBody:
         from ..models.operator_proof import OperatorProof
 
         replicas = self.replicas
-
-        count = self.count
 
         operator_proof: Union[Unset, dict[str, Any]] = UNSET
         if not isinstance(self.operator_proof, Unset):
@@ -49,8 +45,6 @@ class OpsSetReplicasBody:
                 "replicas": replicas,
             }
         )
-        if count is not UNSET:
-            field_dict["count"] = count
         if operator_proof is not UNSET:
             field_dict["operatorProof"] = operator_proof
 
@@ -63,8 +57,6 @@ class OpsSetReplicasBody:
         d = dict(src_dict)
         replicas = cast(list[int], d.pop("replicas"))
 
-        count = d.pop("count", UNSET)
-
         _operator_proof = d.pop("operatorProof", UNSET)
         operator_proof: Union[Unset, OperatorProof]
         if isinstance(_operator_proof, Unset):
@@ -74,7 +66,6 @@ class OpsSetReplicasBody:
 
         ops_set_replicas_body = cls(
             replicas=replicas,
-            count=count,
             operator_proof=operator_proof,
         )
 

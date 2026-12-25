@@ -4426,12 +4426,11 @@ class Ops(Group):
         compute_fuel=UNSET,
         max_file_bytes=UNSET,
         max_orgs=UNSET,
-        replicas_per_app=UNSET,
         operator_proof=None,
     ):
         """Change quotas (`POST /ops/quotas`, `ops_quotas_set`).
 
-        Changes the limits the body names, the others keep their value; signed over `cluster / __set_quotas / { quotas }` with every limit after the change. Without `org`, the cluster's limits (`GET /ops/quotas` names them); `orgs`, which that answer carries, is ignored, so its answer may be sent back changed. With `org`: one payer's `maxConcurrentRuns`, `computeFuel` (decimal string), `maxFileBytes` and `maxOrgs` (the organizations an `account:{id}` payer owns, in place of `maxOrgsPerAccount`) (`null` clears one, back to the cluster's), `replicasPerApp` (1, or 3 to 16: the replicas each app made for that payer from here on is kept on; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.4), and no other limit. A deployment owner's payer id holds one pool for its instances, and each customer organization's own limits cap its share of it. A property that is no limit (of the cluster's, or with `org` of a payer's) is refused `400 UNKNOWN_QUOTA`.
+        Changes the limits the body names, the others keep their value; signed over `cluster / __set_quotas / { quotas }` with every limit after the change. Without `org`, the cluster's limits (`GET /ops/quotas` names them); `orgs`, which that answer carries, is ignored, so its answer may be sent back changed. With `org`: one payer's `maxConcurrentRuns`, `computeFuel` (decimal string), `maxFileBytes` and `maxOrgs` (the organizations an `account:{id}` payer owns, in place of `maxOrgsPerAccount`) (`null` clears one, back to the cluster's), and no other limit. A deployment owner's payer id holds one pool for its instances, and each customer organization's own limits cap its share of it. A property that is no limit (of the cluster's, or with `org` of a payer's) is refused `400 UNKNOWN_QUOTA`.
 
         **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
 
@@ -4463,7 +4462,6 @@ class Ops(Group):
             compute_fuel: body `computeFuel`
             max_file_bytes: body `maxFileBytes`
             max_orgs: body `maxOrgs`
-            replicas_per_app: body `replicasPerApp`
             operator_proof: an operator seed (hex), a signer, a ready `operatorProof`, or False
 
         Returns: OpsQuotasSetResponse200
@@ -4500,7 +4498,6 @@ class Ops(Group):
                 "computeFuel": compute_fuel,
                 "maxFileBytes": max_file_bytes,
                 "maxOrgs": max_orgs,
-                "replicasPerApp": replicas_per_app,
             },
             operator_proof=operator_proof,
         )
@@ -4894,17 +4891,16 @@ class Ops(Group):
             operator_proof=operator_proof,
         )
 
-    def set_replicas(self, *, app, replicas, count=UNSET, operator_proof=None):
+    def set_replicas(self, *, app, replicas, operator_proof=None):
         """Move an app's replicas (`POST /ops/apps/{app}/replicas`, `ops_set_replicas`).
 
-        Signed over `<app> / __set_replicas / { replicas }` (sorted), with `count` where the body gives it; registered nodes, each on a release the app's owner approved. `count` (1, or 3 to 16) is how many replicas the app is kept on from here on, by restores too; without it an app that has one (`GET /ops/placement`, `replicaCount`) is moved only onto that many nodes (`400 WRONG_REPLICA_COUNT`), and any other onto at least `min(3, nodes)`. An app on one replica is unavailable while its node is down, and a lost disk loses what it wrote since its last backup. The set it already has answers `unchanged: true`. `status` is the app group's Raft status when the move finished (as the leader saw it).
+        Signed over `<app> / __set_replicas / { replicas }` (sorted); at least `min(3, nodes)` registered nodes, each on a release the app's owner approved. The set it already has answers `unchanged: true`. `status` is the app group's Raft status when the move finished (as the leader saw it).
 
         **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
 
         Args:
             app: path
             replicas: body `replicas`
-            count: body `count`
             operator_proof: an operator seed (hex), a signer, a ready `operatorProof`, or False
 
         Returns: ReplicasSet
@@ -4913,7 +4909,7 @@ class Ops(Group):
             _OPS_SET_REPLICAS,
             (app,),
             {},
-            {"replicas": replicas, "count": count},
+            {"replicas": replicas},
             operator_proof=operator_proof,
         )
 

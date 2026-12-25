@@ -157,7 +157,6 @@ async fn ops_placement(
                 app: a.app_id.clone(),
                 group: a.group,
                 replicas: a.replicas.clone(),
-                replica_count: a.replica_count,
                 moving: a.moving.is_some(),
             })
             .collect();
@@ -550,43 +549,8 @@ async fn ops_remove_node(
 #[derive(Deserialize)]
 pub(super) struct ReplicaBody {
     replicas: Vec<u64>,
-    #[serde(default)]
-    count: Option<u32>,
     #[serde(default, rename = "operatorProof")]
     operator_proof: Option<OperatorProofBody>,
-}
-
-/// Refuse a move onto another number of nodes than the app is kept on, so a tool that names
-/// three nodes for every app never grows a one-replica app.
-fn check_replica_target(
-    node: &Node,
-    app: &crate::types::AppRecord,
-    named: usize,
-    count: Option<u32>,
-) -> Result<(), ApiError> {
-    if count.is_some_and(|n| !crate::system::is_replica_count(n)) {
-        return Err(crate::node::rejected(crate::system::BAD_REPLICA_COUNT));
-    }
-    let nodes = node.sys(|s| s.replica_nodes().count());
-    let Some(count) = count.or(app.replica_count) else {
-        if named < 3.min(nodes) {
-            return Err(ApiError::bad_request(
-                "TOO_FEW",
-                "an app with no replica count of its own keeps at least 3 replicas; `count` sets one",
-            ));
-        }
-        return Ok(());
-    };
-    let want = nodes.min(count as usize);
-    if named != want {
-        return Err(ApiError::bad_request(
-            "WRONG_REPLICA_COUNT",
-            &format!(
-                "the app is kept on {count} replicas: name {want} nodes, or change it with `count`"
-            ),
-        ));
-    }
-    Ok(())
 }
 
 /// The `503` of a system voter change that did not commit in time, naming the voters whose
@@ -638,8 +602,12 @@ async fn ops_set_replicas(
             "a node is named twice",
         ));
     }
-    let app = node.app(&app_id).await?;
-    check_replica_target(&node, &app, target.len(), b.count)?;
+    if target.len() < 3.min(node.sys(|s| s.replica_nodes().count())) {
+        return Err(ApiError::bad_request(
+            "TOO_FEW",
+            "an app keeps at least 3 replicas",
+        ));
+    }
     if let Some(id) = node.sys(|s| {
         target
             .iter()
@@ -662,16 +630,17 @@ async fn ops_set_replicas(
             &format!("node {id} is a job node: it holds no app"),
         ));
     }
-    let mut signed = json!({ "replicas": target });
-    if let Some(count) = b.count {
-        node.require_features(&[crate::system::cluster_version::Feature::AppReplicaCount])
-            .await?;
-        signed["count"] = json!(count);
-    }
     // One signature over the target covers both of the move's writes
     // (`system::authorize`); asked for before the leader redirect, so the
     // signed retry goes to the leader as it is.
-    let proof = operator_proof(&node, &app_id, "__set_replicas", &signed, b.operator_proof)?;
+    let proof = operator_proof(
+        &node,
+        &app_id,
+        "__set_replicas",
+        &json!({ "replicas": target }),
+        b.operator_proof,
+    )?;
+    let app = node.app(&app_id).await?;
     // The operator moves an app only onto nodes on a release its owner
     // approved: a move is how data would reach a new image.
     for id in &target {
@@ -724,7 +693,7 @@ async fn ops_set_replicas(
     };
     // The move runs to the end in a task of its own, which holds the guard:
     // a caller that disconnects does not leave it half done and unguarded.
-    tokio::spawn(move_replicas(node, app_id, target, b.count, proof, moving))
+    tokio::spawn(move_replicas(node, app_id, target, proof, moving))
         .await
         .map_err(|e| ApiError::internal(&e.to_string()))?
 }
@@ -771,17 +740,15 @@ async fn move_replicas(
     node: Arc<Node>,
     app_id: String,
     target: std::collections::BTreeSet<u64>,
-    count: Option<u32>,
     proof: Value,
     _moving: crate::node::MoveGuard,
 ) -> ApiResult {
     // The replica set as of now, not as of before the guard.
     crate::node::require_caught_up(node.sys_fresh().await)?;
     let app = node.app_caught_up(&app_id).await?;
-    check_replica_target(&node, &app, target.len(), count)?;
     // Asked of the nodes where the log does not say yet: a move without steps could undo another.
     let steps = node
-        .require_features(&[crate::system::cluster_version::Feature::AppReplicaCount])
+        .require_features(&[crate::system::cluster_version::Feature::ReplicaMoveSteps])
         .await
         .is_ok();
     let g = node
@@ -790,8 +757,7 @@ async fn move_replicas(
     let current: std::collections::BTreeSet<u64> = app.replicas.iter().copied().collect();
     let st = g.status();
     let voters: std::collections::BTreeSet<u64> = st.voters.iter().copied().collect();
-    let counted = count.is_none() || count == app.replica_count;
-    if current == target && voters == target && counted && app.moving.is_none() {
+    if current == target && voters == target && app.moving.is_none() {
         return Ok(Json(json!(ReplicasSet {
             status: st,
             unchanged: true,
@@ -821,7 +787,6 @@ async fn move_replicas(
         .sys_write(&SystemCmd::SetReplicas {
             app_id: app_id.clone(),
             replicas: union,
-            count,
             step: steps.then_some(crate::system::MoveStep::Begin),
             proof: proof.clone(),
         })
@@ -892,7 +857,6 @@ async fn move_replicas(
             .sys_write(&SystemCmd::SetReplicas {
                 app_id: app_id.clone(),
                 replicas: kept(&target),
-                count,
                 step: steps.then_some(crate::system::MoveStep::Finish),
                 proof,
             })
@@ -907,7 +871,6 @@ async fn move_replicas(
                         .copied()
                         .collect::<std::collections::BTreeSet<_>>()
                         == target
-                    && (count.is_none() || a.replica_count == count)
             });
             if !done {
                 return Err(e);
@@ -1040,7 +1003,6 @@ async fn ops_org_quotas_set(
             "computeFuel",
             "maxFileBytes",
             "maxOrgs",
-            "replicasPerApp",
         ]
         .contains(&k.as_str())
         {
@@ -1057,14 +1019,6 @@ async fn ops_org_quotas_set(
     }
     let quotas: crate::system::OrgQuotas = serde_json::from_value(merged)
         .map_err(|e| ApiError::bad_request("BAD_REQUEST", &e.to_string()))?;
-    // Judged before the operator is asked to sign, as the cluster's caps below.
-    if let Some(count) = quotas.replicas_per_app {
-        if !crate::system::is_replica_count(count) {
-            return Err(crate::node::rejected(crate::system::BAD_REPLICA_COUNT));
-        }
-        node.require_features(&[crate::system::cluster_version::Feature::AppReplicaCount])
-            .await?;
-    }
     let proof = operator_proof(
         node,
         "cluster",
@@ -1666,15 +1620,13 @@ pub(super) struct Placement {
     cluster_version: Option<String>,
 }
 
-/// An app's group and replica nodes, with how many the operator wants it on where they said.
+/// An app's group and replica nodes.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct PlacedApp {
     app: String,
     group: u64,
     replicas: Vec<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    replica_count: Option<u32>,
     /// A move of it began and has not ended: one cut short goes on when it is sent again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     moving: bool,

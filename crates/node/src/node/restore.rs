@@ -877,11 +877,9 @@ impl Node {
                 .filter_map(|id| s.fleet.nodes.get(id).map(|n| (*id, n.addr.clone())))
                 .collect()
         });
-        if !others.is_empty() {
-            let _held = self
-                .hand_over_bytes(app, g, &others, &std::collections::HashSet::new())
-                .await?;
-        }
+        let _held = self
+            .hand_over_bytes(app, g, &others, &std::collections::HashSet::new())
+            .await?;
         for (id, addr) in others {
             match g
                 .add_learner(id, addr, tokio::time::Instant::now() + JOIN_WAIT)

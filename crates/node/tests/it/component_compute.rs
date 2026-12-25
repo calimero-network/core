@@ -73,28 +73,22 @@ fn leader_record(c: &Cluster, app: &str, run: &str) -> (RunRecord, Vec<String>) 
     g.read_local(|m, _| (m.run_record(run).unwrap(), m.active_runs()))
 }
 
-/// A move hands the joining node the app's compute bundle as well as its own: the node that
-/// leaves may hold the only copy.
+/// A move hands the joining nodes the app's compute bundle as well as its own: the node it was
+/// on may hold the only copy. The app was made while the cluster had one node.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_replica_move_brings_the_compute_bundle_along() {
     let r = releases();
-    let (c, alice, _pk) = cluster_with_releases(&r).await;
+    let c = Cluster::start_with(3, |cfg| {
+        cfg.allow_unsigned_bundles = false;
+        cfg.replicas = 1;
+    })
+    .await;
+    let (alice, _pk) = signed_up(&c, 0, "owner").await;
+    install(&alice, "1.0.0", &r.app, &r.compute[0]).await;
     let app = create(&alice, "1.0.0").await;
     let leader = c.app_leader(&app).unwrap();
-    let joins = (leader + 1) % 3;
-    let ops = c.client(leader);
-    ops.use_api_key("ops-secret").await;
-    let to = |node: usize, count| {
-        let (ops, app) = (&ops, &app);
-        async move {
-            let to = vec![node as u64 + 1];
-            let sign = Some(&crate::common::operator_sign as &(dyn Fn(&[u8]) -> Vec<u8> + Sync));
-            ops.ops().set_replicas(app, to, count, sign).await.unwrap()
-        }
-    };
-    let _one = to(leader, Some(1)).await;
-    let engine = &c.nodes[joins].as_ref().unwrap().node.engine;
-    let bundles: Vec<String> = c.nodes[leader].as_ref().unwrap().node.sys(|s| {
+    let node = |i: usize| &c.nodes[i].as_ref().unwrap().node;
+    let bundles: Vec<String> = node(leader).sys(|s| {
         let a = &s.apps.records[&app];
         [Some(a.bundle.clone()), a.compute_bundle.clone()]
             .into_iter()
@@ -102,14 +96,26 @@ async fn a_replica_move_brings_the_compute_bundle_along() {
             .collect()
     });
     assert_eq!(bundles.len(), 2);
-    for b in &bundles {
-        // The test drops a node's stored bytes directly, off any runtime path.
-        #[allow(clippy::disallowed_methods)]
-        engine.delete_blob(b).unwrap();
+    let joins: Vec<usize> = (0..3).filter(|i| *i != leader).collect();
+    for i in &joins {
+        for b in &bundles {
+            // The test drops a node's stored bytes directly, off any runtime path.
+            #[allow(clippy::disallowed_methods)]
+            node(*i).engine.delete_blob(b).unwrap();
+        }
     }
-    let _moved = to(joins, None).await;
-    for b in &bundles {
-        assert!(engine.get_blob(b).unwrap().is_some(), "bundle {b}");
+    let ops = c.client(leader);
+    ops.use_api_key("ops-secret").await;
+    let _moved = ops
+        .ops()
+        .set_replicas(&app, vec![1, 2, 3], Some(&common::operator_sign))
+        .await
+        .unwrap();
+    for i in &joins {
+        for b in &bundles {
+            let held = node(*i).engine.get_blob(b).unwrap();
+            assert!(held.is_some(), "node {i}, bundle {b}");
+        }
     }
 }
 

@@ -77,11 +77,6 @@ pub enum OpsCmd {
         context: String,
         #[arg(long, value_delimiter = ',')]
         replicas: Vec<u64>,
-        /// Keep the instance on this many replicas from here on: 1, or 3 to 16.
-        /// On 1 it is down while its node is, and a lost disk loses what it
-        /// wrote since its last backup.
-        #[arg(long)]
-        count: Option<u32>,
     },
     /// Write encrypted snapshots of the instances this node leads, and of the
     /// system group when it leads it.
@@ -279,23 +274,14 @@ pub async fn run(cmd: OpsCmd, env: &Env) -> eyre::Result<Value> {
                 Ok(v) => to_json(&v)?,
             }
         }
-        OpsCmd::Move {
-            context,
-            replicas,
-            count,
-        } => {
-            let count = count.map(u64::from);
-            match (ops.set_replicas(&context, replicas.clone(), count, operator)).await {
+        OpsCmd::Move { context, replicas } => {
+            match ops.set_replicas(&context, replicas.clone(), operator).await {
                 // Replica moves run on the context's leader.
                 Err(e) => match leader_of(&e) {
                     Some(leader) => {
                         let at = env.at(&leader)?;
                         at.use_api_key(token).await;
-                        decided(
-                            at.ops()
-                                .set_replicas(&context, replicas, count, operator)
-                                .await,
-                        )?
+                        decided(at.ops().set_replicas(&context, replicas, operator).await)?
                     }
                     None => decided::<()>(Err(e))?,
                 },

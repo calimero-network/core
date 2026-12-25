@@ -16008,8 +16008,6 @@ public enum Components {
             }
             /// - Remark: Generated from `#/components/schemas/App/lineage`.
             public var lineage: Components.Schemas.App.LineagePayload?
-            /// - Remark: Generated from `#/components/schemas/App/replicaCount`.
-            public var replicaCount: Swift.Int64?
             /// - Remark: Generated from `#/components/schemas/App/moving`.
             public var moving: Swift.String?
             /// Creates a new `App`.
@@ -16041,7 +16039,6 @@ public enum Components {
             ///   - egressEpoch:
             ///   - egressOff:
             ///   - lineage:
-            ///   - replicaCount:
             ///   - moving:
             public init(
                 appId: Swift.String,
@@ -16070,7 +16067,6 @@ public enum Components {
                 egressEpoch: Swift.Int64? = nil,
                 egressOff: Swift.Bool? = nil,
                 lineage: Components.Schemas.App.LineagePayload? = nil,
-                replicaCount: Swift.Int64? = nil,
                 moving: Swift.String? = nil
             ) {
                 self.appId = appId
@@ -16099,7 +16095,6 @@ public enum Components {
                 self.egressEpoch = egressEpoch
                 self.egressOff = egressOff
                 self.lineage = lineage
-                self.replicaCount = replicaCount
                 self.moving = moving
             }
             public enum CodingKeys: String, CodingKey {
@@ -16129,7 +16124,6 @@ public enum Components {
                 case egressEpoch
                 case egressOff
                 case lineage
-                case replicaCount
                 case moving
             }
         }

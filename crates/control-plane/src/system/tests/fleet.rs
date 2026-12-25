@@ -300,31 +300,6 @@ fn a_node_an_app_keeps_a_replica_on_is_not_drained() {
     assert!(m.state.fleet.draining_nodes.is_empty());
 }
 
-/// Founding a cluster again leaves an app on the replica count the operator set, one caught
-/// mid-move by the backup included, and fills the others up to the cluster's.
-#[test]
-fn a_cluster_founded_again_keeps_each_apps_replica_count() {
-    let (m, ..) = proven_cluster();
-    let mut s = m.state;
-    let founders: Vec<_> = s.fleet.nodes.values().cloned().collect();
-    let mut app = |id: &str, replicas: &[u64], count: Option<u32>| {
-        let mut record = s.apps.records["app"].clone();
-        record.replicas = replicas.to_vec();
-        record.replica_count = count;
-        let _prev = s.apps.records.insert(id.into(), record);
-    };
-    app("one", &[2], Some(1));
-    app("moving", &[3, 1, 2], Some(1));
-    app("four", &[2], Some(4));
-    app("unset", &[2], None);
-    super::refound(&mut s, &founders, 3);
-    let on = |id: &str| s.apps.records[id].replicas.clone();
-    assert_eq!(on("one"), [2]);
-    assert_eq!(on("moving"), [3]);
-    assert_eq!(on("four"), [2, 1, 3, 4]);
-    assert_eq!(on("unset"), [2, 1, 3]);
-}
-
 /// A cluster founded again keeps who is who and what is installed, takes
 /// the founders as its replica nodes, removes the others (job nodes
 /// stay), and leaves every app waiting for its own backup on replicas it

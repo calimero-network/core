@@ -1243,7 +1243,6 @@ async fn roots_record_drops_a_learner_left_over_from_a_move_once_the_voters_are_
         .set_replicas(
             &app,
             vec![voters[0], voters[1], learner],
-            None,
             Some(&harness::operator_sign),
         )
         .await

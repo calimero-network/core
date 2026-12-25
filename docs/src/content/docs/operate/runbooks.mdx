@@ -139,18 +139,7 @@ and grow:
 
 </Steps>
 
-To keep the app on one replica, or raise it from one to three, name the count with the nodes; for three, one of them is the node it is on:
-
-```bash
-meroctl ops move <app-or-context-id> --replicas 2 --count 1
-meroctl ops move <app-or-context-id> --replicas 2,3,4 --count 3
-```
-
-An app on one replica is unavailable while its node is down, and a lost disk loses what it wrote since its last backup ([How many replicas an app has](/protocol/replication/#how-many-replicas-an-app-has)).
-Before restarting or retiring the node of such an app, move it to another one (`--replicas 5`, with no `--count`).
-
 Refusals: `TOO_FEW` (fewer than `min(3, nodes in the cluster)` replicas),
-`WRONG_REPLICA_COUNT` (another number of nodes than the app's replica count),
 `DUPLICATE_REPLICA`, `UNKNOWN_NODE` (an id not registered), `403` naming a node
 whose release the app's owner has not approved, `NOT_HOSTED` when the node
 asked does not hold the app, or `409 MOVE_IN_PROGRESS` while another move of
@@ -249,6 +238,10 @@ state a bad release or a bad write corrupted, or one whose replicas were lost.
    makes them voters. The answer is `{ app, group, rows, backup: { name,
    index, format, merod, release }, status }`. The old group is dropped on
    every node. Calls and views answer `409 APP_RESTORING` until then.
+
+6. If the restore took the place of an unfinished move, the app is on the old
+   nodes and the new ones: check its nodes in `GET /ops/placement` and
+   [move it](#move-an-apps-replicas) back to three.
 
 </Steps>
 

@@ -381,39 +381,10 @@ rest, deleting their data from that node.
   sends them every 200 ms, a sixth of `election_min_ms` (1200 ms), so a
   follower hears from its leader more often, never less.
 
-## How many replicas an app has
-
-An app is on as many nodes as the cluster gives one (`--replicas`, three by default), unless the operator said otherwise for it.
-Only the operator says so, never an app, its owner or a caller:
-
-- `POST /ops/quotas { org, replicasPerApp }` sets it for every app made from then on whose files and runs that payer pays for (an organization, or the owner of the deployment the app was made from).
-  Apps that payer has already stay as they are.
-- `POST /ops/apps/{app}/replicas { replicas, count }` sets it for one app, with the nodes it moves to.
-
-The count is `1`, or `3` to `16`.
-Two is refused: a group of two stops when either node is down, so it costs more than one replica and is up less.
-It is kept in the app's record (`replicaCount`, in `GET /ops/placement` too), and every path that picks nodes reads it: a move that names another number of nodes is refused `400 WRONG_REPLICA_COUNT`, and a restore, an undo, an import and a cluster founded again put the app back on that many.
-An app without one follows the cluster's count.
-
-**What one replica costs.**
-An app on one replica is unavailable while its node is down, a restart or an upgrade of that node included: no other node can answer for it.
-If that node's disk is lost, everything the app wrote since its last backup is lost with it, its files included.
-Three replicas lose neither to one failed node.
-
-**Raising one to three** (`{ replicas: [a, b, c], count: 3 }`, `a` being the node it is on) does not stop the app, apart from the hold on writes every move ends with ([step 5](#replica-moves)).
-The two new nodes get its bundle and files, join as learners and catch up together while the first still answers alone; they vote only once both have caught up, and the first node is never dropped.
-**Lowering three to one** waits until the node that stays has every entry, and hands it every file it lacks before the others stop voting, since a file is only ever promised to a majority.
-
-A move cut short, in either direction, answers an error, leaves the voters as they were or already changed, and keeps every old node and its copies.
-Nothing resumes it: until a move of the app is sent again and ends, the app does not have the replicas it names.
-`GET /ops/placement` shows `moving: true` on such an app (from cluster version 1.0.4 on), and its `replicaCount` is still the one from before.
-
-The counts are refused `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.4, since an older node would drop them.
-
 ## Replica moves
 
 `POST /ops/apps/{app}/replicas { replicas }` moves an app to a new replica set
-(as many nodes as its replica count, and at least three where it has none and the cluster has three nodes). It runs on the app group's
+(at least three when the cluster has three nodes). It runs on the app group's
 leader; any other replica answers `421 NOT_LEADER` with `details.leaderUrl`
 before writing anything. The leader:
 
@@ -459,7 +430,7 @@ applies only while the record still names that move. A newer move, sent to a new
 leader, and a restore take its place; the older move then ends `400 REJECTED`
 and records nothing, or it would name nodes the app has left since, and the
 node holding the only copy would delete it.
-A node drops the group only on a record it has just read fresh, once more for each group it drops: a node that is behind keeps it, since the app may be back on it, alone.
+A node drops the group only on a record it has just read fresh, once more for each group it drops: a node that is behind keeps it, since the app may be back on it.
 It reads the root group, and the organization's own group too where it is meant to hold that one; a node that is not judges by root's copy of the record alone, which can be a moment older.
 It keeps the group, whatever the record says, while it leads it as a voter or is its only voter.
 An end whose first answer was lost is no refusal: the leader reads the record again, and one that names the move's target with no move under way is success.
@@ -469,6 +440,11 @@ sets without one: two moves of one app sent to two leaders at about the same
 time can still end on the older one's nodes, so send the next move once the one
 before has answered.
 A move under way as the cluster version rises to 1.0.4 is refused `400 REJECTED` at its end, since it began without an id, and keeps every old node: send it again.
+
+**A move cut short.**
+It answers an error, leaves the voters as they were or already changed, and keeps every old node and its copies.
+Nothing resumes it: until the move is sent again and ends, or a restore takes its place, `GET /ops/placement` shows `moving: true` on the app (from cluster version 1.0.4 on).
+A restore puts the app on every node its record names then, the old ones and the new ones.
 
 **Files after a move.**
 A move hands the new voters what they lack of the app's files as it runs.
