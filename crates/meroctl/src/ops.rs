@@ -5,6 +5,7 @@
 //! operator`) are made here; the node refuses the others.
 
 use calimero_client::pages::all_pages;
+use calimero_client::recovery::Header;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -297,13 +298,7 @@ pub async fn run(cmd: OpsCmd, env: &Env) -> eyre::Result<Value> {
         } => {
             let secret = read_secret(&key_file)?;
             let files = recovery_files(env, client).await?;
-            let prefix = format!("app-{context}.");
-            let (name, header) = files
-                .into_iter()
-                .rfind(|(n, _)| match &recovery_file {
-                    Some(want) => n == want,
-                    None => n.starts_with(&prefix),
-                })
+            let (name, header) = app_file(files, &context, recovery_file.as_deref())
                 .ok_or_else(|| eyre::eyre!("no recovery file of {context} on that node"))?;
             let key = calimero_client::recovery::open_key(&header, &secret)?;
             let recovery = OpsRestoreRequestRecovery {
@@ -334,9 +329,7 @@ pub async fn run(cmd: OpsCmd, env: &Env) -> eyre::Result<Value> {
             use calimero_client::recovery::Kind;
             let secret = read_secret(&key_file)?;
             let files = recovery_files(env, client).await?;
-            let open = |name: &str,
-                        header: &calimero_client::recovery::Header|
-             -> eyre::Result<(String, String)> {
+            let open = |name: &str, header: &Header| -> eyre::Result<(String, String)> {
                 let key = calimero_client::recovery::open_key(header, &secret)?;
                 Ok((name.to_owned(), hex::encode(*key)))
             };
@@ -459,13 +452,10 @@ pub async fn run(cmd: OpsCmd, env: &Env) -> eyre::Result<Value> {
     })
 }
 
-/// The operator's recovery files on that node, oldest first, each checked
+/// The operator's recovery files on that node, by name, each checked
 /// here: the node's signature over its header and the attestation of the key
 /// that made it, under this client's trust policy.
-async fn recovery_files(
-    env: &Env,
-    client: &Client,
-) -> eyre::Result<Vec<(String, calimero_client::recovery::Header)>> {
+async fn recovery_files(env: &Env, client: &Client) -> eyre::Result<Vec<(String, Header)>> {
     let listed = client.ops().recovery_files(Some("operator")).await?;
     let mut out = Vec::new();
     for f in listed.files {
@@ -482,6 +472,18 @@ async fn recovery_files(
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(out)
+}
+
+/// The recovery file of `app` named `wanted`, else its newest.
+fn app_file(
+    mut files: Vec<(String, Header)>,
+    app: &str,
+    wanted: Option<&str>,
+) -> Option<(String, Header)> {
+    let prefix = format!("app-{app}.");
+    files.retain(|(n, _)| wanted.map_or_else(|| n.starts_with(&prefix), |w| n == w));
+    calimero_client::recovery::sort_oldest_first(&mut files, |(_, h)| h);
+    files.pop()
 }
 
 /// A backup key's private half, from the file `ops recovery-keygen` wrote.
@@ -547,4 +549,35 @@ fn leader_of(e: &calimero_client::Error) -> Option<String> {
         return None;
     }
     e.details()?["leaderUrl"].as_str().map(str::to_owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A listed recovery file of `app`, by what `ops restore` picks one by.
+    fn listed(app: &str, group: u64, index: u64, written_at: u64) -> (String, Header) {
+        let header = json!({
+            "format": 1, "kind": "app", "holder": { "kind": "operator" }, "cluster": "test",
+            "app": app, "group": group, "index": index, "writtenAt": written_at, "merod": "",
+            "release": "", "node": 1, "recipient": "", "enc": "", "wrappedKey": "", "size": 0,
+            "sha256": "", "bodyBytes": 0, "bodySha256": "", "signingKey": "", "attestation": null,
+        });
+        let name = format!("app-{app}.{index:020}.0.crb");
+        (name, serde_json::from_value(header).unwrap())
+    }
+
+    #[test]
+    fn a_restore_takes_the_newest_file_of_the_group_written_last() {
+        let files = [
+            listed("a", 3, 90, 100),
+            listed("a", 5, 7, 200),
+            listed("a", 5, 8, 150),
+            listed("ab", 9, 99, 900),
+        ];
+        let taken = |app, wanted| app_file(files.to_vec(), app, wanted).map(|(n, _)| n);
+        assert_eq!(taken("a", None).as_ref(), Some(&files[2].0));
+        assert_eq!(taken("a", Some(&*files[0].0)).as_ref(), Some(&files[0].0));
+        assert_eq!(taken("c", None), None);
+    }
 }

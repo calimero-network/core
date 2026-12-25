@@ -1,0 +1,592 @@
+//! A pack: the log entries one node's apps applied since its last pack, one piece for each app that
+//! has any, and a table that names every app it writes for.
+//!
+//! The file is a [`calimero_log::sealed_file`]: the pieces one after another, then the table, which
+//! is read first. A pack is authentic once its table opened, a piece once it was read to its end.
+
+use std::collections::BTreeSet;
+use std::io::{Read, Seek, Write};
+
+use calimero_log::sealed_file::{
+    damaged, list_items, FileError, Frame, FrameAt, FrameSink, FrameSource, ListFrames,
+};
+use calimero_log::types::{Entry, LogId};
+use calimero_log::{DigestAt, NodeId, StateDigest};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+use super::check_release;
+
+/// Raised by a change an older reader must not pass over that [`Head::needed_to_read`] cannot say.
+pub const PACK_FORMAT: u32 = 1;
+const PACK: u8 = 2; // the kind of file
+const ENTRIES: u8 = 2;
+const PARTS_ADDED: u8 = 3;
+const PARTS_REMOVED: u8 = 4;
+const DIGESTS: u8 = 5;
+const TABLE: u8 = 6;
+// Every reader of this format refuses more than these: larger ones need another format number.
+/// An entry is never split, and its command alone is up to [`calimero_log::MAX_ENTRY_BYTES`].
+const MAX_FRAME_BYTES: u32 = 4 << 20;
+const MAX_TABLE_BYTES: usize = 16 << 20;
+/// Room for the last app a table takes and for its [`Head`].
+const TABLE_SPARE: usize = 64 << 10;
+const MAX_APPS: usize = 65_536;
+const MAX_PIECES: usize = 65_536;
+/// What a pack may need its reader to know, beyond [`PACK_FORMAT`].
+const KNOWN: [&str; 0] = [];
+
+/// The hash that names a part (a segment) of a file.
+pub type PartHash = [u8; 32];
+
+/// Which history of an app: its log's group, in the founding of the cluster it ran in.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct History {
+    pub app: String,
+    pub group: u64,
+    pub founding: String,
+}
+
+/// Which voters agreed on a state, and where.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Proof {
+    pub at: DigestAt,
+    /// What the digest is taken over: another release may take the same state's otherwise.
+    pub digest_version: u32,
+    pub agreed: BTreeSet<NodeId>,
+    /// The voters at that index: one set, or both during a change of members, and then a majority
+    /// of each has to agree. A single voter has nobody to agree with.
+    pub voters: Vec<BTreeSet<NodeId>>,
+}
+
+impl Proof {
+    /// Whether it names voters at all: one set, or the two of a change.
+    pub(super) fn names_voters(&self) -> bool {
+        matches!(self.voters.len(), 1 | 2) && self.voters.iter().all(|v| !v.is_empty())
+    }
+}
+
+/// What the table says of a piece.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Piece {
+    /// Where its first frame is, and how many it has.
+    offset: u64,
+    position: u64,
+    frames: u64,
+    pub entries: u64,
+    /// The entry before its first: what it goes on from. `None` at the start of a log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<LogId>,
+    pub first: LogId,
+    pub last: LogId,
+    pub end: End,
+}
+
+/// Where a piece leaves the app.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct End {
+    /// The state's digest before the first entry, when the writer knows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest_before: Option<StateDigest>,
+    pub digest: StateDigest,
+    pub digest_version: u32,
+    pub state_bytes: u64,
+    pub state_rows: u64,
+    /// When the last entry was applied, Unix seconds.
+    pub at: u64,
+}
+
+/// What the table says of an app.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Row {
+    /// One row for each history, whatever a release adds.
+    pub of: History,
+    /// The last entry known to be committed when the pack was written, and whether nothing was
+    /// after it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub committed: Option<LogId>,
+    pub complete: bool,
+    /// The newest state of it that is proven, of this pack's piece or of one before: an app that
+    /// went idle is proven later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof: Option<Proof>,
+    /// What a reader has to know to read this row and its pieces. It refuses those, and reads the
+    /// others'. A row is decoded before these are looked at: a field that changes its type needs
+    /// [`Head::needed_to_read`] instead, or another [`PACK_FORMAT`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub needed_to_read: Vec<String>,
+    pub pieces: Vec<Piece>,
+}
+
+/// The first item of the table.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Head {
+    /// The minute it was written for, in Unix minutes: the file's name may say another.
+    pub minute: u64,
+    pub node: NodeId,
+    /// The `merod` version that wrote it: an older one does not read it.
+    pub merod: String,
+    /// What a reader has to know to read this pack: it refuses a name it does not.
+    #[serde(default)]
+    pub needed_to_read: Vec<String>,
+    apps: u64,
+}
+
+/// The bytes a piece's frames are bound to. A part's length comes before it, so two never read alike.
+fn of_piece(of: &History, number: u64, first: LogId) -> eyre::Result<Vec<u8>> {
+    let first = calimero_cbor::to_vec(&first)?;
+    let mut out = b"piece".to_vec();
+    for part in [of.app.as_bytes(), of.founding.as_bytes(), &first] {
+        out.extend_from_slice(&(part.len() as u64).to_be_bytes());
+        out.extend_from_slice(part);
+    }
+    out.extend_from_slice(&of.group.to_be_bytes());
+    out.extend_from_slice(&number.to_be_bytes());
+    Ok(out)
+}
+
+fn of_table(name: &str) -> Vec<u8> {
+    [b"table", name.as_bytes()].concat()
+}
+
+fn follows(before: Option<LogId>, next: LogId) -> bool {
+    // Raft's first entry of a group, its first membership, has index 0.
+    let index = before.map_or(Some(0), |b| b.index.checked_add(1));
+    index == Some(next.index) && Some(next) > before
+}
+
+/// Refuses what this release does not know of `needed`.
+fn known(needed: &[String]) -> eyre::Result<()> {
+    let unknown = needed.iter().find(|n| !KNOWN.contains(&n.as_str()));
+    unknown.map_or(Ok(()), |n| Err(FileError::NeedsLater(n.clone()).into()))
+}
+
+/// Whether `last` is `committed` or before it. By order alone an entry of an older term would be,
+/// at an index past it that was never committed.
+fn is_committed(last: LogId, committed: Option<LogId>) -> bool {
+    committed.is_some_and(|c| last == c || (last < c && last.index < c.index))
+}
+
+/// Whether what a row says of its log's end fits, for a piece that ends at `last`.
+fn ends_well(committed: Option<LogId>, complete: bool, last: Option<LogId>) -> bool {
+    (!complete || committed.is_some()) && last.is_none_or(|l| is_committed(l, committed))
+}
+
+/// A pack being written. Its bytes are the caller's to sync and to name.
+pub struct PackWriter<W> {
+    out: FrameSink<W>,
+    name: String,
+    minute: u64,
+    node: NodeId,
+    merod: String,
+    rows: Vec<Vec<u8>>,
+    table_bytes: usize,
+    named: BTreeSet<History>,
+    pieces: u64,
+    /// An app was not written to its end: the file may hold frames no row names.
+    broken: bool,
+}
+
+impl<W: Write> PackWriter<W> {
+    /// `name` is the one the file will have: its table opens under no other.
+    pub fn new(
+        out: W,
+        cluster_key: &[u8; 32],
+        name: &str,
+        minute: u64,
+        node: NodeId,
+        merod: &str,
+    ) -> eyre::Result<Self> {
+        Ok(Self {
+            out: FrameSink::new(out, cluster_key, (PACK_FORMAT, PACK), MAX_FRAME_BYTES)?,
+            name: name.to_owned(),
+            minute,
+            node,
+            merod: merod.to_owned(),
+            rows: Vec::new(),
+            table_bytes: 0,
+            named: BTreeSet::new(),
+            pieces: 0,
+            broken: false,
+        })
+    }
+
+    /// Whether no other app fits: the caller ends this pack and begins another.
+    #[must_use]
+    pub fn full(&self) -> bool {
+        self.rows.len() >= MAX_APPS
+            || self.pieces as usize >= MAX_PIECES
+            || self.table_bytes > MAX_TABLE_BYTES - TABLE_SPARE
+    }
+
+    /// Names an app, with its piece unless it has none. After an error the pack cannot be finished:
+    /// the caller begins another without that app.
+    ///
+    /// The apps lie in the file as they are named: a caller draws their order anew for each pack,
+    /// or whoever sees the files could follow one app by its place.
+    pub fn app(&mut self, row: RowOf<'_>) -> eyre::Result<()> {
+        let whole = !std::mem::replace(&mut self.broken, true);
+        eyre::ensure!(whole, "a pack goes on after an app that failed");
+        self.add(row)?;
+        self.broken = false;
+        Ok(())
+    }
+
+    fn add(&mut self, row: RowOf<'_>) -> eyre::Result<()> {
+        let RowOf {
+            of,
+            committed,
+            complete,
+            proof,
+            piece,
+        } = row;
+        eyre::ensure!(!self.full(), "a pack holds no more apps");
+        eyre::ensure!(self.named.insert(of.clone()), "a pack names an app once");
+        let pieces = match piece {
+            Some(p) => vec![self.piece(&of, p)?],
+            None => Vec::new(),
+        };
+        let last = pieces.last().map(|p| p.last);
+        eyre::ensure!(
+            ends_well(committed, complete, last),
+            "an app's log does not end where it is said to"
+        );
+        eyre::ensure!(
+            proof.as_ref().is_none_or(Proof::names_voters),
+            "a proof names no voters"
+        );
+        let row = calimero_cbor::to_vec(&Row {
+            of,
+            committed,
+            complete,
+            proof,
+            needed_to_read: Vec::new(),
+            pieces,
+        })?;
+        eyre::ensure!(row.len() < TABLE_SPARE / 2, "an app's names are too long");
+        self.table_bytes += row.len() + 4;
+        self.rows.push(row);
+        Ok(())
+    }
+
+    fn piece(&mut self, of: &History, p: PieceOf<'_>) -> eyre::Result<Piece> {
+        let from = self.out.at();
+        let mut entries = p.entries;
+        let Some(head) = entries.next().transpose()? else {
+            eyre::bail!("a piece has entries");
+        };
+        let first = head.log_id;
+        let context = of_piece(of, self.pieces, first)?;
+        let (mut last, mut count) = (p.before, 0);
+        let mut list = ListFrames::default();
+        for entry in std::iter::once(Ok(head)).chain(entries) {
+            let entry = entry?;
+            eyre::ensure!(follows(last, entry.log_id), "a piece's entries have a hole");
+            last = Some(entry.log_id);
+            count += 1;
+            if let Some(frame) = list.push(&calimero_cbor::to_vec(&entry)?)? {
+                self.out.frame(ENTRIES, &context, &frame)?;
+            }
+        }
+        if let Some(frame) = list.end() {
+            self.out.frame(ENTRIES, &context, &frame)?;
+        }
+        eyre::ensure!(
+            last == Some(p.last),
+            "a piece ends elsewhere than it should"
+        );
+        self.list(PARTS_ADDED, &context, p.added.iter().map(|h| h.to_vec()))?;
+        self.list(
+            PARTS_REMOVED,
+            &context,
+            p.removed.iter().map(|h| h.to_vec()),
+        )?;
+        let digests = p.digests.iter().map(|d| {
+            let mut item = d.index.to_be_bytes().to_vec();
+            item.extend_from_slice(&d.digest.to_bytes());
+            item
+        });
+        self.list(DIGESTS, &context, digests)?;
+        self.pieces += 1;
+        Ok(Piece {
+            offset: from.offset,
+            position: from.position,
+            frames: self.out.at().position - from.position,
+            entries: count,
+            before: p.before,
+            first,
+            last: p.last,
+            end: p.end,
+        })
+    }
+
+    fn list(
+        &mut self,
+        kind: u8,
+        context: &[u8],
+        items: impl Iterator<Item = Vec<u8>>,
+    ) -> eyre::Result<()> {
+        let mut list = ListFrames::default();
+        for item in items {
+            if let Some(frame) = list.push(&item)? {
+                self.out.frame(kind, context, &frame)?;
+            }
+        }
+        if let Some(frame) = list.end() {
+            self.out.frame(kind, context, &frame)?;
+        }
+        Ok(())
+    }
+
+    pub fn finish(mut self) -> eyre::Result<W> {
+        eyre::ensure!(!self.broken, "a pack ends after an app that failed");
+        let head = Head {
+            minute: self.minute,
+            node: self.node,
+            merod: self.merod.clone(),
+            needed_to_read: Vec::new(),
+            apps: self.rows.len() as u64,
+        };
+        let head = calimero_cbor::to_vec(&head)?;
+        let items = std::iter::once(head).chain(std::mem::take(&mut self.rows));
+        let (context, at) = (of_table(&self.name), self.out.at());
+        self.list(TABLE, &context, items)?;
+        self.out.finish(&context, Some(at))
+    }
+}
+
+/// An app to name, as [`Row`] has it.
+pub struct RowOf<'a> {
+    pub of: History,
+    pub committed: Option<LogId>,
+    pub complete: bool,
+    pub proof: Option<Proof>,
+    pub piece: Option<PieceOf<'a>>,
+}
+
+/// A piece to write.
+pub struct PieceOf<'a> {
+    pub before: Option<LogId>,
+    /// The last of `entries`: a log read that ends sooner is an error, not a shorter piece.
+    pub last: LogId,
+    pub entries: Box<dyn Iterator<Item = eyre::Result<Entry>> + 'a>,
+    /// The parts of files the app lists since, and those it lists no more.
+    pub added: &'a [PartHash],
+    pub removed: &'a [PartHash],
+    /// The writer's digests at the indexes other replicas know too.
+    pub digests: &'a [DigestAt],
+    pub end: End,
+}
+
+/// A pack being read: its table was opened and says nothing that contradicts itself.
+pub struct Pack<R> {
+    from: FrameSource<R>,
+    pub head: Head,
+    rows: Vec<Row>,
+}
+
+fn read<T: DeserializeOwned>(item: &[u8]) -> eyre::Result<T> {
+    calimero_cbor::from_slice(item).map_err(|e| damaged(format!("a pack does not read: {e}")))
+}
+
+impl<R: Read + Seek> Pack<R> {
+    /// The pack the file `name` is, for a node that runs `own`. One a newer `merod` wrote is
+    /// [`super::BackupError::NewerRelease`], whatever else this release would find wrong with it.
+    pub fn open(from: R, cluster_key: &[u8; 32], name: &str, own: &str) -> eyre::Result<Self> {
+        let mut from = FrameSource::open(from, cluster_key, PACK_FORMAT, MAX_FRAME_BYTES)?;
+        eyre::ensure!(
+            from.header().kind == PACK,
+            damaged("a backup file, but not a pack")
+        );
+        let pieces_from = from.at();
+        from.go_to_table()?;
+        let table_at = from.at();
+        let context = of_table(name);
+        let (mut head, mut rows, mut bytes) = (None::<Head>, Vec::new(), 0);
+        while let Frame::Of(kind, plain) = from.next(&context)? {
+            bytes += plain.len();
+            eyre::ensure!(
+                bytes <= MAX_TABLE_BYTES,
+                damaged("a pack's table is too large")
+            );
+            if kind != TABLE {
+                continue;
+            }
+            for item in list_items(&plain)? {
+                if head.is_some() {
+                    eyre::ensure!(rows.len() < MAX_APPS, damaged("a pack names too many apps"));
+                    rows.push(read::<Row>(item)?);
+                    continue;
+                }
+                let first: Head = read(item)?;
+                check_release(name, &first.merod, own)?;
+                known(&first.needed_to_read)?;
+                head = Some(first);
+            }
+        }
+        let head = head.ok_or_else(|| damaged("a pack has no table"))?;
+        eyre::ensure!(
+            head.apps == rows.len() as u64,
+            damaged("a pack's table is not whole")
+        );
+        check(&rows, pieces_from, table_at)?;
+        Ok(Self { from, head, rows })
+    }
+
+    /// How many apps it names.
+    #[must_use]
+    pub fn apps(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// Which app row `n` is of, whether or not this release can read the rest.
+    #[must_use]
+    pub fn named(&self, n: usize) -> Option<&History> {
+        self.rows.get(n).map(|r| &r.of)
+    }
+
+    /// What it says of app `n`: [`FileError::NeedsLater`] when this release cannot tell what that
+    /// means, for an idle app too.
+    pub fn row(&self, n: usize) -> eyre::Result<&Row> {
+        let row = (self.rows.get(n)).ok_or_else(|| eyre::eyre!("no such app"))?;
+        known(&row.needed_to_read)?;
+        Ok(row)
+    }
+
+    /// Reads piece `number` of `row` to its end, a frame at a time. What `each` was given is
+    /// proven whole only once this answers.
+    pub fn piece(
+        &mut self,
+        row: usize,
+        number: usize,
+        mut each: impl FnMut(Content) -> eyre::Result<()>,
+    ) -> eyre::Result<()> {
+        let before: usize = self.rows.iter().take(row).map(|r| r.pieces.len()).sum();
+        let of = self.row(row)?;
+        let piece = (of.pieces.get(number).cloned()).ok_or_else(|| eyre::eyre!("no such piece"))?;
+        let context = of_piece(&of.of, (before + number) as u64, piece.first)?;
+        self.from.go_to(FrameAt {
+            offset: piece.offset,
+            position: piece.position,
+        })?;
+        let (mut last, mut entries) = (piece.before, 0);
+        for _ in 0..piece.frames {
+            let Frame::Of(kind, plain) = self.from.next(&context)? else {
+                eyre::bail!(damaged("a pack ends inside a piece"));
+            };
+            match kind {
+                ENTRIES => {
+                    let mut out = Vec::new();
+                    for item in list_items(&plain)? {
+                        let entry: Entry = read(item)?;
+                        eyre::ensure!(
+                            follows(last, entry.log_id),
+                            damaged("a piece's entries have a hole")
+                        );
+                        last = Some(entry.log_id);
+                        out.push(entry);
+                    }
+                    entries += out.len() as u64;
+                    each(Content::Entries(out))?;
+                }
+                PARTS_ADDED => each(Content::Added(parts(&plain)?))?,
+                PARTS_REMOVED => each(Content::Removed(parts(&plain)?))?,
+                DIGESTS => each(Content::Digests(digests(&plain)?))?,
+                // Of a later release, which would have named it if it mattered.
+                _ => {}
+            }
+        }
+        eyre::ensure!(
+            last == Some(piece.last) && entries == piece.entries,
+            damaged("a piece is not the one its table names")
+        );
+        Ok(())
+    }
+}
+
+/// What a frame of a piece holds.
+#[derive(Debug, PartialEq)]
+pub enum Content {
+    Entries(Vec<Entry>),
+    Added(Vec<PartHash>),
+    Removed(Vec<PartHash>),
+    Digests(Vec<DigestAt>),
+}
+
+fn parts(frame: &[u8]) -> eyre::Result<Vec<PartHash>> {
+    let part = |i: &[u8]| {
+        i.try_into()
+            .map_err(|_| damaged("a part's name is not one"))
+    };
+    list_items(frame)?.into_iter().map(part).collect()
+}
+
+fn digests(frame: &[u8]) -> eyre::Result<Vec<DigestAt>> {
+    let digest = |i: &[u8]| {
+        let (index, digest) = (i.split_first_chunk::<8>())
+            .filter(|(_, d)| d.len() == 32)
+            .ok_or_else(|| damaged("a digest in a pack is not one"))?;
+        Ok(DigestAt {
+            index: u64::from_be_bytes(*index),
+            digest: StateDigest::from_bytes(digest),
+        })
+    };
+    list_items(frame)?.into_iter().map(digest).collect()
+}
+
+/// Whether the pieces `rows` name fill the file from `from` to the table at `to`, in order. Of a
+/// row that needs a later release only that is asked, and that its app has no other: the rest may
+/// mean something else.
+fn check(rows: &[Row], from: FrameAt, to: FrameAt) -> eyre::Result<()> {
+    let bad = |why: &str| damaged(format!("a pack's table contradicts itself: {why}"));
+    let pieces = || rows.iter().flat_map(|r| &r.pieces);
+    eyre::ensure!(pieces().count() <= MAX_PIECES, bad("too many pieces"));
+    let apps: BTreeSet<&History> = rows.iter().map(|r| &r.of).collect();
+    eyre::ensure!(apps.len() == rows.len(), bad("an app twice"));
+    for r in rows.iter().filter(|r| known(&r.needed_to_read).is_ok()) {
+        eyre::ensure!(
+            r.proof.as_ref().is_none_or(Proof::names_voters),
+            bad("a proof without voters")
+        );
+        let last = r.pieces.last().map(|p| p.last);
+        eyre::ensure!(
+            ends_well(r.committed, r.complete, last),
+            bad("the end of a log")
+        );
+        let joined = |two: &[Piece]| two[1].before == Some(two[0].last);
+        eyre::ensure!(
+            r.pieces.windows(2).all(joined),
+            bad("pieces that do not join")
+        );
+        for p in &r.pieces {
+            let length =
+                p.entries > 0 && p.last.index.checked_sub(p.entries - 1) == Some(p.first.index);
+            eyre::ensure!(
+                length && follows(p.before, p.first),
+                bad("a piece's entries")
+            );
+        }
+    }
+    let first = pieces().next().map_or(to, |p| FrameAt {
+        offset: p.offset,
+        position: p.position,
+    });
+    eyre::ensure!(first == from, bad("frames no piece has"));
+    // The offset of a later piece needs no check: at another one its frames do not open.
+    let mut at = from.position;
+    for p in pieces() {
+        eyre::ensure!(p.position == at, bad("a piece's frames"));
+        at = (at.checked_add(p.frames)).ok_or_else(|| bad("a piece's frames"))?;
+    }
+    eyre::ensure!(at == to.position, bad("a piece's frames"));
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

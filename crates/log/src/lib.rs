@@ -37,6 +37,7 @@ pub mod network;
 pub mod quiet;
 pub mod sealed_file;
 mod sizes;
+pub mod state_copy;
 pub mod store;
 #[cfg(feature = "testing")]
 pub mod testing;

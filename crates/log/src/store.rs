@@ -473,6 +473,11 @@ pub(crate) static FAILING: std::sync::Mutex<Vec<(PathBuf, GroupId, u32)>> =
 pub(crate) static HELD_BUILDS: std::sync::Mutex<Vec<crate::testing::HeldBuild>> =
     std::sync::Mutex::new(Vec::new());
 
+/// Groups whose next replace fails (see [`crate::testing::fail_replace`]).
+#[cfg(feature = "testing")]
+pub(crate) static FAILING_REPLACES: std::sync::Mutex<Vec<(PathBuf, GroupId)>> =
+    std::sync::Mutex::new(Vec::new());
+
 /// Groups whose state reads fail, by the directory their node opened
 /// (feature `testing`; see [`crate::testing::fail_state_reads`]).
 #[cfg(feature = "testing")]
@@ -659,6 +664,15 @@ impl Db {
             let _done = f.remove(i);
         }
         true
+    }
+
+    /// Whether a replace of `group`'s state fails now ([`crate::testing::fail_replace`]).
+    #[cfg(feature = "testing")]
+    pub(crate) fn replace_fails(&self, group: GroupId) -> bool {
+        FAILING_REPLACES.lock().is_ok_and(|mut f| {
+            let i = f.iter().position(|(d, g)| *g == group && *d == self.dir);
+            i.map(|i| f.remove(i)).is_some()
+        })
     }
 
     /// Wait here while a build of `group` is held at `at` on this node
