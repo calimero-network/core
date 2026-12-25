@@ -2220,7 +2220,7 @@ impl Node {
     /// it confirmed it leads (asked of the leader when this node is not it), applied here.
     /// `false` when this node holds no such group or could not catch up within `read_wait`.
     pub(crate) async fn tenant_group_fresh(&self, org: &str) -> bool {
-        self.tenant_fresh_with(org, Duration::ZERO).await
+        self.tenant_fresh_with(org, Duration::ZERO).await == Some(true)
     }
 
     /// Organization `org`'s own state, fresh for an access check or a standing a command
@@ -2258,7 +2258,7 @@ impl Node {
             let deadline = tokio::time::Instant::now() + self.config.read_wait;
             self.await_tenant_ready(&org.to_owned(), deadline).await;
         }
-        self.tenant_fresh_with(org, lease).await
+        self.tenant_fresh_with(org, lease).await == Some(true)
     }
 
     /// Root, and organization `org`'s tenant group when given, as of rounds begun after the
@@ -2283,11 +2283,10 @@ impl Node {
     }
 
     /// [`Node::tenant_group_fresh`] with a read-index lease of `lease` (zero: a round begun
-    /// after the call).
-    async fn tenant_fresh_with(&self, org: &str, lease: Duration) -> bool {
-        let Some(g) = self.hosted_tenant(org) else {
-            return false;
-        };
+    /// after the call): whether this node caught up with the group's leader, `None` when no
+    /// leader answered.
+    async fn tenant_fresh_with(&self, org: &str, lease: Duration) -> Option<bool> {
+        let g = self.hosted_tenant(org)?;
         let rounds = self.tenant_round(org);
         let deadline = tokio::time::Instant::now() + self.config.read_wait;
         loop {
@@ -2310,10 +2309,10 @@ impl Node {
             };
             let index = rounds.round(lease, Box::pin(read)).await;
             if let Some(i) = index {
-                return g.wait_applied(i, self.config.read_wait).await;
+                return Some(g.wait_applied(i, self.config.read_wait).await);
             }
             if tokio::time::Instant::now() >= deadline {
-                return false;
+                return None;
             }
             tokio::time::sleep(SYS_FRESH_RETRY).await;
         }
@@ -8084,20 +8083,24 @@ impl Node {
         // Asked together: a pass on a node cut off from every leader waits once, not once each.
         let fresh = futures_util::future::join_all(listed.iter().map(|item| async move {
             match item {
-                Listed::Root => self.sys_fresh().await,
-                Listed::Session(k, _) => self.session_group_fresh(*k).await,
-                Listed::Tenant(org, _) => self.tenant_group_fresh(org).await,
-                Listed::App(..) => true,
+                Listed::Root => Some(self.sys_fresh().await),
+                Listed::Session(k, _) => Some(self.session_group_fresh(*k).await),
+                Listed::Tenant(org, _) => self.tenant_fresh_with(org, Duration::ZERO).await,
+                Listed::App(..) => Some(true),
             }
         }))
         .await;
         let mut covered: Vec<Covered> = Vec::new();
-        for ((item, ours), caught_up) in listed.iter().zip(ours).zip(fresh) {
+        for ((item, ours), fresh) in listed.iter().zip(ours).zip(fresh) {
+            let caught_up = fresh == Some(true);
+            let subject = item.subject();
             // Its leader answered, and is another node: that one backs it up.
-            if caught_up && !everything && self.led_elsewhere(item) {
+            if fresh.is_some() && !everything && self.led_elsewhere(item) {
+                if !caught_up {
+                    report.skipped.push(subject);
+                }
                 continue;
             }
-            let subject = item.subject();
             // Asked after the catch-up above, which may have brought the first of it.
             if self.holds_nothing_of(item) {
                 info!(
@@ -8309,8 +8312,8 @@ impl Node {
         self.feature_logged(crate::system::cluster_version::Feature::TenantLeaderBackups)
     }
 
-    /// Whether `item` is a tenant group its own leader backs up, another node: judged once this
-    /// node caught up with it, as the leader a replica names may be long gone.
+    /// Whether `item` is a tenant group its own leader backs up, another node: judged once that
+    /// leader answered, as the one a replica names may be long gone.
     fn led_elsewhere(&self, item: &Listed) -> bool {
         matches!(item, Listed::Tenant(_, g) if !g.status().is_leader)
             && self.tenant_leaders_back_up()
