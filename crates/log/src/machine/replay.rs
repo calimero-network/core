@@ -4,9 +4,11 @@
 //! It keeps the group's id and indexes, so its rows are the group's rows, byte for byte, and its
 //! digest is the group's digest at the same index.
 
+use std::io::Seek;
 use std::path::Path;
 
 use super::*;
+use crate::state_copy::read_copy;
 use crate::store::MemoryBudget;
 
 const MIB: usize = 1024 * 1024;
@@ -21,8 +23,8 @@ pub const REPLAY_MEMORY: MemoryBudget = MemoryBudget {
 /// Why a replay did not go on.
 #[derive(Debug, thiserror::Error)]
 pub enum ReplayError {
-    /// What it was given is not of the state: an entry that does not follow, or that the machine
-    /// cannot apply.
+    /// What it was given is not of the state: a damaged copy, an entry that does not follow, or one
+    /// that the machine cannot apply.
     #[error("{0:#}")]
     Given(eyre::Report),
     /// Its own store failed, as on a full disk.
@@ -99,6 +101,51 @@ impl<M: Machine> Replay<M> {
             self.standing()?.1 == digest,
             "the snapshot is not of the state it is said to be"
         );
+        self.failed = false;
+        Ok(())
+    }
+
+    /// [`Self::load`] from the full copy `from`, bound to `context`.
+    pub fn load_copy(
+        &mut self,
+        from: impl Read + Seek,
+        storage_key: &[u8; 32],
+        context: &[u8],
+        last: LogId,
+        digest: StateDigest,
+    ) -> Result<(), ReplayError> {
+        if self.stands_at()?.0.is_some() {
+            return Err(eyre::eyre!("the replay has begun already").into());
+        }
+        self.failed = true;
+        let shared = self.sm.shared();
+        shared.write().map_err(|e| eyre::eyre!("{e}"))?.last_applied = Some(last);
+        let (mut unwritten, mut unread) = (false, false);
+        let replaced = replace_state_with(&self.sm.state, &shared, |put| {
+            let each = |k: &[u8], v| put(k, v).inspect_err(|_| unwritten = true);
+            let read = read_copy(from, storage_key, context, each);
+            let read = read.and_then(|rows| {
+                eyre::ensure!(rows.count > 0, "the copy holds no state");
+                Ok(())
+            });
+            unread = read.is_err() && !unwritten;
+            read
+        });
+        if unread {
+            return replaced.map(drop).map_err(ReplayError::Given);
+        }
+        let _rows = replaced.map_err(|e| {
+            let of_store = e.chain().any(|c| c.is::<rocksdb::Error>());
+            if e.is::<NotRestored>() && !of_store {
+                ReplayError::Given(e)
+            } else {
+                ReplayError::Store(e)
+            }
+        })?;
+        if self.standing()?.1 != digest {
+            let why = eyre::eyre!("the copy is not of the state it is said to be");
+            return Err(ReplayError::Given(why));
+        }
         self.failed = false;
         Ok(())
     }
@@ -311,9 +358,69 @@ mod tests {
         assert_eq!(recorded(&mut one), at);
     }
 
-    /// A full disk is no fault of the entries.
+    /// The same from a backup's full copy, which must be of the state and the place it is said to
+    /// be.
+    #[test]
+    fn a_replay_starts_from_a_full_copy() {
+        let Scratch(_live, mut live) = scratch();
+        live.apply(entries(0..=9)).unwrap();
+        let (last, digest) = live.stands_at().unwrap();
+        let mut copy = crate::state_copy::CopyWriter::new(Vec::new(), &KEY, b"at 9").unwrap();
+        for (k, v) in rows(&live) {
+            copy.row(&k, &v).unwrap();
+        }
+        let (copy, wrote) = copy.finish().unwrap();
+        assert_eq!(wrote.digest, digest);
+        let load = |context: &[u8], digest| {
+            let Scratch(dir, mut replay) = scratch();
+            let from = std::io::Cursor::new(&copy);
+            replay.load_copy(from, &KEY, context, last.unwrap(), digest)?;
+            eyre::Ok(Scratch(dir, replay))
+        };
+        assert!(load(b"at 8", digest).is_err());
+        let other = load(b"at 9", StateDigest::default()).err().unwrap();
+        assert!(other.to_string().contains("said to be"), "{other}");
+
+        let Scratch(_dir, mut replay) = load(b"at 9", digest).unwrap();
+        for r in [&mut live, &mut replay] {
+            r.apply(entries(7..=23)).unwrap();
+        }
+        assert_eq!(replay.stands_at().unwrap(), live.stands_at().unwrap());
+        assert_eq!(rows(&replay), rows(&live));
+        let again = std::io::Cursor::new(&copy);
+        let e = replay.load_copy(again, &KEY, b"at 9", last.unwrap(), digest);
+        assert!(e.unwrap_err().to_string().contains("begun already"));
+    }
+
+    /// A full disk is no fault of the copy or of the entries.
     #[test]
     fn an_error_of_the_store_is_told_apart_from_one_of_what_it_was_given() {
+        let Scratch(_live, mut live) = scratch();
+        live.apply(entries(0..=9)).unwrap();
+        let (last, digest) = live.stands_at().unwrap();
+        let mut copy = crate::state_copy::CopyWriter::new(Vec::new(), &KEY, b"at 9").unwrap();
+        for (k, v) in rows(&live) {
+            copy.row(&k, &v).unwrap();
+        }
+        let (copy, _) = copy.finish().unwrap();
+        let cut = &copy[..copy.len() - 1];
+        let empty = crate::state_copy::CopyWriter::new(Vec::new(), &KEY, b"at 9").unwrap();
+        let (empty, _) = empty.finish().unwrap();
+        for (bytes, digest, fails, given) in [
+            (&copy[..], digest, true, false),
+            (cut, digest, false, true),
+            (&empty[..], StateDigest::default(), false, true),
+        ] {
+            let Scratch(dir, mut replay) = scratch();
+            if fails {
+                crate::testing::fail_replace(dir.path(), GROUP);
+            }
+            let from = std::io::Cursor::new(bytes);
+            let e = replay.load_copy(from, &KEY, b"at 9", last.unwrap(), digest);
+            let e = e.unwrap_err();
+            assert_eq!(matches!(e, ReplayError::Given(_)), given, "{e}");
+        }
+
         let Scratch(dir, mut replay) = scratch();
         crate::testing::fail_applies(dir.path(), GROUP, 1);
         let e = replay.apply(entries(0..=3)).unwrap_err();
@@ -382,9 +489,16 @@ mod tests {
         let Scratch(dir, mut applied) = scratch();
         crate::testing::fail_applies(dir.path(), GROUP, 1);
         let _e = applied.apply(entries(0..=3)).unwrap_err();
-        for replay in [&mut loaded, &mut other, &mut applied] {
+        let Scratch(_c, mut copied) = scratch();
+        let none = || std::io::Cursor::new(&[][..]);
+        let _e = copied
+            .load_copy(none(), &KEY, b"at 8", last, digest)
+            .unwrap_err();
+        for replay in [&mut loaded, &mut other, &mut applied, &mut copied] {
+            let copy = replay.load_copy(none(), &KEY, b"at 8", last, digest);
             let said = [
                 replay.load(&id, &file, last, digest).err(),
+                copy.err().map(Into::into),
                 replay.apply(entries(0..=3)).err().map(Into::into),
                 replay.stands_at().err(),
                 replay.take_recorded().err(),
