@@ -1938,7 +1938,7 @@ impl<M: Machine> Group<M> {
 
     /// Every voter and learner of the group, as the leader holds it once a majority confirmed that
     /// it leads: of its last committed membership and of one it wrote since, each with whether it
-    /// votes for good ([`members_of`]).
+    /// votes for good (`members_of`).
     pub async fn confirmed_members(&self) -> Result<BTreeMap<NodeId, bool>, WriteError> {
         self.read_strong(|_, _| ()).await?;
         self.raft()
