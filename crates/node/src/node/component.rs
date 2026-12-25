@@ -973,6 +973,25 @@ impl Node {
         crate::api::ops::HOLD_WRITES_WITHIN
     }
 
+    /// Make a replica move wait `wait` for a leader it removes to lead no more, instead of
+    /// `LEAD_ON_WITHIN`. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn set_move_lead_on_wait(&self, wait: Duration) {
+        *(self.probes.move_lead_on_wait.lock())
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = wait;
+    }
+
+    #[cfg(feature = "testing")]
+    pub(crate) fn move_lead_on_wait(&self) -> Duration {
+        *(self.probes.move_lead_on_wait.lock()).unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    #[cfg(not(feature = "testing"))]
+    #[allow(clippy::unused_self)]
+    pub(crate) fn move_lead_on_wait(&self) -> Duration {
+        crate::api::ops::LEAD_ON_WITHIN
+    }
+
     /// Make a replica move give up on a node that got no further for `stall`, instead of
     /// `JOIN_WAIT`. Tests only.
     #[cfg(feature = "testing")]

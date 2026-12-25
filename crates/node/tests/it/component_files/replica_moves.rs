@@ -141,9 +141,23 @@ async fn a_move_overtaken_by_another_never_ends() {
 /// last hand-over.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_file_committed_while_the_app_moves_reaches_the_node_that_joins() {
+    file_committed_while_moved(None).await;
+}
+
+/// The same where the removed leader still leads when the move stops waiting for it: the move
+/// ends, and that leader commits nothing more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_move_ends_though_the_leader_it_removes_is_slow_to_hand_leadership_on() {
+    file_committed_while_moved(Some(Duration::ZERO)).await;
+}
+
+async fn file_committed_while_moved(lead_on: Option<Duration>) {
     let f = start_with(Cluster::start_with(4, more_fuel).await).await;
     let (leader, target) = away(&f);
     let joins = target[2];
+    if let Some(wait) = lead_on {
+        f.node(leader).set_move_lead_on_wait(wait);
+    }
     f.node(leader).stop_move_at(Some("voted"), false);
     let (reached, release) = f.node(leader).hold_next_file_push();
     let written = f.put(150_000, 42);
@@ -174,6 +188,98 @@ async fn a_file_committed_while_the_app_moves_reaches_the_node_that_joins() {
         holds_all(&f, joins, &id),
         "the node that joined lacks a file the app acknowledged"
     );
+}
+
+/// Nobody waits out an election when a move takes the app off its leader: elections here take
+/// longer than the write after the move may.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_leader_moved_away_hands_the_app_on_without_an_election() {
+    let slow_elections = |cfg: &mut calimero_node::Config| {
+        more_fuel(cfg);
+        cfg.raft.election_min_ms = 8_000;
+        cfg.raft.election_max_ms = 9_000;
+    };
+    let f = start_with(Cluster::start_with(4, slow_elections).await).await;
+    let (leader, target) = away(&f);
+    let _moved = moved(&f, leader, &target).await.unwrap();
+    let written = tokio::time::timeout(Duration::from_secs(4), f.put(1_000, 43)).await;
+    assert!(written.is_ok(), "the app waited for an election");
+    assert!(f.leader() != leader);
+}
+
+/// Raft lets a removed leader lead for a heartbeat and 150 ms more.
+fn slow_to_leave(cfg: &mut calimero_node::Config) {
+    more_fuel(cfg);
+    cfg.raft.heartbeat_ms = 2_000;
+    cfg.raft.election_min_ms = 6_000;
+    cfg.raft.election_max_ms = 7_000;
+}
+
+/// The node that leads the app, once it leads the system group too: the move's own writes then
+/// wait for no heartbeat.
+async fn leads_both(f: &Fixture) -> usize {
+    crate::harness::poll::eventually(Duration::from_secs(20), "one node leads both", || async {
+        let app = f.c.app_leader(&f.app).ok_or("no app leader")?;
+        let system = (0..f.c.nodes.len())
+            .find(|i| f.node(*i).system.status().is_leader)
+            .ok_or("no system leader")?;
+        if app != system {
+            let raft = f.node(system).system.raft();
+            let _sent = raft.trigger().transfer_leader(app as u64 + 1).await;
+            return Err("two leaders");
+        }
+        Ok(app)
+    })
+    .await
+}
+
+/// A leader the move removed, and that still leads when the move goes on, commits nothing more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_removed_leader_that_still_leads_commits_nothing() {
+    let f = start_with(Cluster::start_with(4, slow_to_leave).await).await;
+    let _leader = leads_both(&f).await;
+    let (leader, target) = away(&f);
+    f.node(leader)
+        .set_move_lead_on_wait(Duration::from_millis(100));
+    f.node(leader).stop_move_at(Some("voted"), false);
+    let g = f.node(leader).hosted(&f.app).unwrap();
+    let write = async {
+        until_held(&f, leader, "voted").await;
+        let before = g.status();
+        let written = tokio::time::timeout(Duration::from_secs(1), f.put(1_000, 44)).await;
+        let after = g.status();
+        f.node(leader).stop_move_at(None, false);
+        assert!(before.is_leader && after.is_leader, "it stepped down");
+        assert!(written.is_err(), "it answered a write");
+        assert_eq!(after.last_log, before.last_log);
+    };
+    let (moved, ()) = tokio::join!(moved(&f, leader, &target), write);
+    let _moved = moved.unwrap();
+}
+
+/// A write goes through each node, `left` that the app moved off among them, and an ordinary read
+/// there comes to see it.
+async fn writes_and_reads_through_every_node(f: &Fixture, left: usize) {
+    for i in 0..f.c.nodes.len() {
+        let put = f.put_through(i, 1_000, 70 + i as u64);
+        let put = tokio::time::timeout(Duration::from_secs(5), put).await;
+        let (id, ..) = put.unwrap_or_else(|_| panic!("no write through node {i}; {left} left"));
+        crate::harness::poll::eventually(
+            Duration::from_secs(5),
+            &format!("node {i} reads what was written; {left} left"),
+            || async {
+                let views = f.clients[i].apps();
+                let args = Some(json!({ "id": id }));
+                let stale = Some(ViewsRequestConsistency::Stale);
+                let read = views.view(&f.app, "fileInfo", args, stale, None).await;
+                match read {
+                    Ok(info) if !info.result.is_null() => Ok(()),
+                    other => Err(format!("{other:?}")),
+                }
+            },
+        )
+        .await;
+    }
 }
 
 /// Sends the move to whichever node leads, again while it is refused as one under way or cut
@@ -794,52 +900,33 @@ async fn a_record_check_that_hangs_ends_with_the_hold() {
     assert!(holds_all(&f, leader, &id));
 }
 
-/// So does the wait for a leader that leaves to step down, which takes longer than is left here:
-/// the move answers `503`, writes go on, and it ends when it is sent again.
+/// A leader that leaves takes longer to step down than writes may still be held here: its voters
+/// are changed, so the move ends all the same. A write answered while it still leads is on the
+/// new replicas.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_step_down_that_outlasts_the_hold_ends_the_move() {
-    let f = start_with(Cluster::start_with(4, more_fuel).await).await;
+async fn a_move_ends_though_the_step_down_outlasts_the_hold() {
+    let f = start_with(Cluster::start_with(4, slow_to_leave).await).await;
+    let _leader = leads_both(&f).await;
     let (leader, target) = away(&f);
-    let limit = Duration::from_secs(2);
-    f.node(leader).set_move_hold_limit(limit);
-    f.node(leader).stop_move_at(Some("voting"), false);
-    let late = async {
-        until_held(&f, leader, "voting").await;
-        // Openraft lets a removed leader lead for 150 ms more.
-        tokio::time::sleep(limit - Duration::from_millis(120)).await;
-        f.node(leader).stop_move_at(None, false);
-    };
-    let (moved, ()) = tokio::join!(moved(&f, leader, &target), late);
-    assert_eq!(moved.unwrap_err().code(), Some("UNAVAILABLE"));
-    let leads = || f.c.app_leader(&f.app).filter(|i| target.contains(i));
-    f.until("a node it was moved onto leads", || leads().is_some())
-        .await;
-    // Also through the node that left, which the app's record still names.
-    for i in 0..4 {
-        let put = f.put_through(i, 1_000, 70 + i as u64);
-        let put = tokio::time::timeout(Duration::from_secs(5), put).await;
-        let (id, ..) = put.unwrap_or_else(|_| panic!("no write through node {i}; {leader} left"));
-        // An ordinary read there comes to see it too.
-        crate::harness::poll::eventually(
-            Duration::from_secs(5),
-            &format!("node {i} reads what was written; {leader} left"),
-            || async {
-                let views = f.clients[i].apps();
-                let args = Some(json!({ "id": id }));
-                let stale = Some(ViewsRequestConsistency::Stale);
-                let read = views.view(&f.app, "fileInfo", args, stale, None).await;
-                match read {
-                    Ok(info) if !info.result.is_null() => Ok(()),
-                    other => Err(format!("{other:?}")),
-                }
-            },
-        )
-        .await;
-    }
+    f.node(leader).set_move_hold_limit(Duration::from_secs(1));
+    let g = f.node(leader).hosted(&f.app).unwrap();
+    // The node drops the group once the move ends.
+    let dir = f.node(leader).config.data_dir.clone();
+    calimero_node::testing::keep_app_groups(&dir, true);
+    let _moved = moved(&f, leader, &target).await.unwrap();
+    assert!(g.status().is_leader, "it stepped down within the hold");
+    calimero_node::testing::keep_app_groups(&dir, false);
     let (id, ..) = f.put(150_000, 64).await;
-    let _moved = moved_in_the_end(&f, &target).await;
-    assert_eq!(placed(&f, target[0]), ids(&target));
-    assert!(holds_all(&f, target[0], &id));
+    f.until("a new replica leads", || {
+        f.c.app_leader(&f.app).is_some_and(|l| target.contains(&l))
+    })
+    .await;
+    let leads = f.c.app_leader(&f.app).unwrap();
+    assert_eq!(placed(&f, leads), ids(&target));
+    assert!(f.mark(leads, &id).is_some(), "the write it answered");
+    let on = target.iter().filter(|i| holds_all(&f, **i, &id)).count();
+    assert!(on >= 2, "{on} of the new replicas hold it");
+    writes_and_reads_through_every_node(&f, leader).await;
 }
 
 /// A move a restore onto the same nodes took the place of is refused, not answered as done with

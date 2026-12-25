@@ -15,6 +15,9 @@ const LAST_HAND_OVER_PAUSE: Duration = Duration::from_millis(500);
 /// The longest a replica move holds the app's writes at a time: about three times the longest
 /// measured, and half of what a call waits for its own write.
 pub(crate) const HOLD_WRITES_WITHIN: Duration = Duration::from_secs(10);
+/// How long a replica move waits for a leader it removes to hand leadership on: three times what
+/// Raft takes for it.
+pub(crate) const LEAD_ON_WITHIN: Duration = Duration::from_secs(1);
 
 /// Prometheus metrics, behind the operator token: counts,
 /// this node's groups and its streams. Never names, state or credentials.
@@ -941,10 +944,12 @@ async fn move_replicas(
     let change_by = until.min(tokio::time::Instant::now() + node.move_voters_wait());
     let held = (g.change_voters_held(held, target.clone(), change_by).await)
         .map_err(|e| membership_err(&e))?;
-    if !target.contains(&node.config.node_id) {
-        (g.wait_stepped_down(until).await).map_err(|e| membership_err(&e))?;
-    }
-    drop(held);
+    // A leader that leaves hands leadership on before the last write below takes it off the app.
+    let lead_by = until.min(tokio::time::Instant::now() + node.move_lead_on_wait());
+    let leads_on =
+        !target.contains(&node.config.node_id) && g.wait_stepped_down(lead_by).await.is_err();
+    // Until the hold runs out, a removed leader that still leads commits nothing.
+    let held = held.filter(|_| leads_on);
     info!(app = %app_id, held_ms = since.elapsed().as_millis() as u64, "replica move changed the voters");
     node.move_step("voted").await?;
     if steps || !grows {
@@ -956,6 +961,10 @@ async fn move_replicas(
                 proof,
             })
             .await;
+        if leads_on {
+            let _led = g.wait_stepped_down(until).await;
+        }
+        drop(held);
         if let Err(e) = ended {
             // Refused the second time where the first one's answer was lost: the record tells.
             let done = node.app_caught_up(&app_id).await.is_ok_and(|a| {
