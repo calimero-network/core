@@ -818,7 +818,7 @@ pub struct AppsReport {
     pub extra: Map<String, Value>,
 }
 
-/// What `POST /ops/backup` answers: how many backups were written (`written`), the subjects (an app id, `system`, a session or tenant group's subject) whose backup the directory now holds (`backedUp`), the groups it skipped because the node stopped holding or leading them while the backup ran, or holds nothing of them yet (`skipped`), and the groups backed up from a snapshot behind what the node applied, or with none, or that no leader confirmed as current (`behind`). Each list is left out when empty, as a node before 1.0.0-rc.43 leaves all three.
+/// What `POST /ops/backup` answers: how many backups were written (`written`), the subjects (an app id, `system`, a session or tenant group's subject) whose backup the directory now holds (`backedUp`), the groups it skipped because the node stopped holding or leading them while the backup ran, or holds nothing of them yet (`skipped`), and the groups backed up from a snapshot behind what the node applied, or with none, or that no leader confirmed as current (`behind`). Each list is left out when empty, as a node before 1.0.0-rc.43 leaves all three. `filesWaiting`: how many pieces of files the backups on this node still wait for, which its next passes copy; left out while that is not known.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct BackupWritten {
     pub written: u64,
@@ -829,6 +829,9 @@ pub struct BackupWritten {
     pub skipped: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub behind: Option<Vec<BackupBehind>>,
+    #[serde(rename = "filesWaiting")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files_waiting: Option<u64>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,

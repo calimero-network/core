@@ -1270,7 +1270,7 @@ async fn ops_instance_cap_set(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct BackupQuery {
-    /// Every group this node holds, leader or not (`Node::backup_everything`).
+    /// Every group this node holds, leader or not (`Node::backup_states`).
     #[serde(default)]
     all: bool,
 }

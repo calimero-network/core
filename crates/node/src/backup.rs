@@ -226,8 +226,12 @@ impl CheckedGroup {
     /// Not good while some of the newest backup's segments are among those `waiting` to be copied,
     /// and good again once none is.
     pub(crate) fn lacks_files(&mut self, waiting: Option<&Waiting>) {
+        // Without them it is not known what it lacks.
+        let Some((segments, _)) = self.segments() else {
+            return;
+        };
         let waits = |h: &String| waiting.is_some_and(|w| w.segments.contains_key(h));
-        let lacks = (self.segments()).is_some_and(|(segments, _)| segments.iter().any(waits));
+        let lacks = segments.iter().any(waits);
         let lacked = self.found.reason.as_deref() == Some(reason::FILES);
         if lacks && self.found.good {
             self.found.good = false;
@@ -2321,6 +2325,35 @@ mod tests {
             (covered, good)
         };
         subjects.iter().map(check).collect()
+    }
+
+    #[test]
+    fn a_backup_is_good_again_only_once_its_segments_are_known_not_to_wait() {
+        let mut group = CheckedGroup {
+            found: GroupBackup {
+                written_at: Some(5),
+                good: true,
+                ..GroupBackup::default()
+            },
+            opened: Some(Opened {
+                files: [None, None],
+                segments: vec!["listed".to_owned()],
+            }),
+            ..CheckedGroup::default()
+        };
+        let waiting = Waiting {
+            segments: [("listed".to_owned(), (5, 5))].into(),
+            ..Waiting::default()
+        };
+        group.lacks_files(Some(&waiting));
+        assert_eq!(group.found.reason.as_deref(), Some(reason::FILES));
+        group.lacks_files(None);
+        assert!(group.found.good && group.found.reason.is_none());
+
+        group.lacks_files(Some(&waiting));
+        group.read_again();
+        group.lacks_files(Some(&waiting));
+        assert_eq!(group.found.reason.as_deref(), Some(reason::FILES));
     }
 
     #[test]
