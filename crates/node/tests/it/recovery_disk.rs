@@ -560,6 +560,54 @@ async fn a_pass_brings_the_file_an_earlier_one_lacked_and_keeps_an_unchanged_app
     );
 }
 
+/// A pass that fails on an app's code, after it listed the app's segments, drops none of them,
+/// not even one no list names; the next pass that ends does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_pass_that_fails_after_it_listed_an_apps_segments_drops_none_of_them() {
+    let c = Cluster::start(1).await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let mine = home_org(&alice).await;
+    let (_secret, public) = disk::new_keypair();
+    let _set = alice
+        .orgs()
+        .set_backup_key(&mine, &hex::encode(public), Some(&mut pk))
+        .await
+        .unwrap();
+    let app = deploy(&alice).await;
+    let _file = alice
+        .call_with_body(&app, "putBody", &json!({}), None, vec![7; 5_000])
+        .await
+        .unwrap();
+    let node = c.nodes[0].as_ref().unwrap().node.clone();
+    write_all(&node).await;
+
+    let at = disk::holder_dir(
+        node.config.recovery_dir.as_deref().unwrap(),
+        &BackupHolder::Org(mine),
+    );
+    let segment = at.join(format!("seg-{app}.{}", segments_of(&node, &app)[0]));
+    let unlisted = at.join(format!("seg-{app}.{}", "0".repeat(64)));
+    let _bytes = std::fs::copy(&segment, &unlisted).unwrap();
+    let long_ago = std::time::SystemTime::now() - Duration::from_secs(8 * 24 * 3600);
+    for file in [&segment, &unlisted] {
+        let opened = std::fs::File::options().write(true).open(file).unwrap();
+        opened.set_modified(long_ago).unwrap();
+    }
+
+    // A directory where the code's file is made: that write fails.
+    let code = newest(&at, "code-");
+    std::fs::remove_file(at.join(&code)).unwrap();
+    let in_the_way = at.join(format!(".{code}.body"));
+    std::fs::create_dir(&in_the_way).unwrap();
+    let _failed = node.write_recovery().await.unwrap_err();
+    assert!(segment.exists() && unlisted.exists());
+
+    std::fs::remove_dir(&in_the_way).unwrap();
+    write_all(&node).await;
+    assert!(at.join(&code).exists());
+    assert!(segment.exists() && !unlisted.exists());
+}
+
 /// An app restored into a new group is on the recovery disk at that group's low index, beside the
 /// files of the group before, which stand at higher ones.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
