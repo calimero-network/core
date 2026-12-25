@@ -3198,6 +3198,37 @@ mod snapshot_leases {
         assert_eq!(sent, 1, "{:?}", c.net.snapshots.lock().unwrap());
     }
 
+    /// The leader writes the whole state for a snapshot, a follower only a record.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_leader_writes_no_file_for_less_log_than_its_state() {
+        const STATE: u64 = 2 * 1024 * 1024;
+        let mut config = config();
+        config.snapshot_every = 1_000_000;
+        config.snapshot_scale_bytes = Some(u64::MAX);
+        let c = DiskCluster::with(3, &[], config).await;
+        let value = "v".repeat(32 * 1024);
+        for i in 0..STATE / value.len() as u64 {
+            let _index = c.put(&format!("k{i}"), &value).await;
+        }
+        let (leader, follower) = c.follower().await;
+        let covered = |id: NodeId| c.groups[&id].metrics().snapshot.map_or(0, |l| l.index);
+        while covered(leader) == 0 {
+            let _index = c.put("k0", &value).await;
+        }
+        let (file, record) = (covered(leader), covered(follower));
+        let writes = |part: u64| part * STATE / 4 / value.len() as u64;
+        for _ in 0..writes(3) {
+            let _index = c.put("k0", &value).await;
+        }
+        wait_for("the follower's cut", || covered(follower) > record).await;
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        assert_eq!(covered(leader), file, "a file for less than the state");
+        for _ in 0..writes(2) {
+            let _index = c.put("k0", &value).await;
+        }
+        wait_for("the leader's file", || covered(leader) > file).await;
+    }
+
     /// Holds each count of a size on one node, until dropped: a test that fails would wait for it.
     struct HeldCount(PathBuf);
 
