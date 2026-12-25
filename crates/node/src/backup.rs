@@ -161,6 +161,8 @@ pub(crate) struct CheckedGroup {
     found: GroupBackup,
     /// The newest file and its manifest as they last opened: unchanged, they are not read again.
     opened: Option<[Option<FileStamp>; 2]>,
+    /// The newest backup's file, when it does not open.
+    pub(crate) damaged: Option<String>,
     /// Its directory when it was last listed, and when that was.
     listed: Option<(Directory, Instant)>,
     seen: Seen,
@@ -516,7 +518,7 @@ pub const MAX_NAME_LEN: usize = 160;
 pub const MAX_MANIFEST_BYTES: u64 = 16 * 1024;
 
 const SETTLED: Duration = Duration::from_secs(3); // longer than any file system's clock ticks
-const RELIST_AFTER: Duration = Duration::from_secs(10 * 60); // operator.mdx names it
+pub(crate) const RELIST_AFTER: Duration = Duration::from_secs(10 * 60); // operator.mdx names it
 const MANIFEST_MAGIC: &[u8] = b"calimero.backup-manifest.v1\n";
 const MANIFEST_LABEL: &str = "calimero.backup.manifest.v1";
 
@@ -914,7 +916,7 @@ pub(crate) fn check_newest(
         Some(group),
         last.map_or(&none, |l| &l.seen),
     );
-    let mut opened = None;
+    let (mut opened, mut damaged) = (None, None);
     let (found, wrong) = match newest {
         Err(e) => {
             let unclear = matches!(e, BackupError::Unclear { .. });
@@ -931,6 +933,7 @@ pub(crate) fn check_newest(
             let opens = last.is_some_and(|l| l.opened.as_ref() == Some(&files))
                 || opens_whole(&at, cluster_key, subject, &c.name).unwrap_or(false);
             opened = opens.then_some(files);
+            damaged = (!opens).then(|| c.name.clone());
             let wrong = if !opens {
                 Some(reason::UNREADABLE)
             } else if covered.index.is_some_and(|i| i != c.index) {
@@ -950,6 +953,7 @@ pub(crate) fn check_newest(
         group,
         found,
         opened,
+        damaged,
         listed,
         seen,
     };
@@ -981,7 +985,7 @@ impl Directory {
 
 /// Whether backup `name` in `app_dir` is the file its manifest names and every frame of it opens,
 /// read once from the disk.
-fn opens_whole(
+pub(crate) fn opens_whole(
     app_dir: &Path,
     cluster_key: &[u8; 32],
     app_id: &str,
@@ -1142,7 +1146,8 @@ pub fn stored_id(app: &str, id: &str) -> String {
 
 /// Copy the snapshot file `snapshot` of `manifest.app` into `dir` as a backup, with its manifest
 /// beside it.
-/// Answers whether it wrote one (`false`: that backup is there already, and good).
+/// Answers whether it wrote one (`false`: that backup is there already, and good or as good as
+/// `snapshot`).
 pub fn write(
     dir: &Path,
     cluster_key: &[u8; 32],
@@ -1156,8 +1161,21 @@ pub fn write(
     manifest.snapshot_id = stored_id(&manifest.app, &live_id);
     let name = file_name(manifest.index, manifest.group, &manifest.snapshot_id);
     let out = path.join(&name);
-    if find(dir, cluster_key, &manifest.app, &name).is_ok_and(|f| f.manifest.is_some()) {
-        return Ok(false);
+    if out.exists() {
+        let good = opens_whole(&path, cluster_key, &manifest.app, &name).unwrap_or(false);
+        let source = || {
+            calimero_log::read_snapshot_file(
+                cluster_key,
+                manifest.group,
+                &live_id,
+                snapshot,
+                |_, _| Ok(()),
+            )
+        };
+        // Another copy of a snapshot that does not open is no better.
+        if good || source().is_err() {
+            return Ok(false);
+        }
     }
     // The manifest first, the file it names last: a backup is listed only
     // once both are there.
@@ -1246,6 +1264,25 @@ mod tests {
         assert!(write(dir.path(), key, &snap, &m).unwrap());
         assert!(!write(dir.path(), key, &snap, &m).unwrap());
         dir
+    }
+
+    #[test]
+    fn a_damaged_backup_is_written_again_only_from_a_snapshot_that_opens() {
+        let key = [7; 32];
+        let name = file_name(9, 3, "9-9-9");
+        let dir = backed_up(&key, SYSTEM, &name);
+        let (snap, m) = (dir.path().join("source.snap"), manifest(SYSTEM, &name));
+        let copy = dir.path().join(SYSTEM).join(&name);
+        let good = std::fs::read(&snap).unwrap();
+        let mut damaged = good.clone();
+        *damaged.last_mut().unwrap() ^= 1;
+
+        std::fs::write(&copy, &damaged).unwrap();
+        std::fs::write(&snap, &damaged).unwrap();
+        assert!(!write(dir.path(), &key, &snap, &m).unwrap());
+        std::fs::write(&snap, &good).unwrap();
+        assert!(write(dir.path(), &key, &snap, &m).unwrap());
+        assert_eq!(std::fs::read(&copy).unwrap(), good);
     }
 
     fn backed_up(key: &[u8; 32], app: &str, name: &str) -> tempfile::TempDir {

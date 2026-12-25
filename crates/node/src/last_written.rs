@@ -7,8 +7,9 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
 
-use crate::backup::{stamp, FileStamp};
+use crate::backup::{stamp, FileStamp, RELIST_AFTER};
 
 /// By directory and subject.
 #[derive(Default)]
@@ -20,8 +21,8 @@ struct Written {
     index: u64,
     /// The stored file first.
     files: Vec<FileStamp>,
-    /// Found good since: unchanged, it is not read again.
-    opened: bool,
+    /// When it was last found good: unchanged, it is not read again for a while.
+    opened: Option<Instant>,
 }
 
 impl LastWritten {
@@ -46,26 +47,32 @@ impl LastWritten {
             group,
             index,
             files,
-            opened: false,
+            opened: None,
         };
         let _earlier = self.lock().insert(subject, written);
     }
 
-    /// Forgets what was stored under `subject` unless the file `opens`, asked by its name: the
-    /// next pass then stores the group again, though it has not moved.
-    pub(crate) fn recheck(&self, subject: &Path, opens: impl FnOnce(&str) -> bool) {
+    /// Forgets what was stored under `subject` if its file is `damaged`, or does not open
+    /// (`opens`, asked by its name): the next pass then stores the group again, though it has not
+    /// moved.
+    pub(crate) fn recheck(
+        &self,
+        subject: &Path,
+        damaged: Option<&str>,
+        opens: impl FnOnce(&str) -> bool,
+    ) {
         // Read without the lock, as in `holds`.
-        let last = self.lock().get(subject).filter(|w| !w.opened).cloned();
-        let Some(last) = last else {
+        let Some(last) = self.lock().get(subject).cloned() else {
             return;
         };
         let name = last.files.first().and_then(|f| f.0.file_name()?.to_str());
-        let good = name.is_some_and(opens);
+        let lately = last.opened.is_some_and(|at| at.elapsed() < RELIST_AFTER);
+        let good = name.is_some() && name != damaged && (lately || name.is_some_and(opens));
         let mut notes = self.lock();
         if !good {
             let _last = notes.remove(subject);
-        } else if let Some(w) = notes.get_mut(subject) {
-            w.opened = true;
+        } else if let Some(w) = notes.get_mut(subject).filter(|_| !lately) {
+            w.opened = Some(Instant::now());
         }
     }
 
@@ -112,20 +119,33 @@ mod tests {
         std::fs::remove_file(&file).unwrap();
         assert!(!holds(8, 1), "the file is gone");
         store(8, 1);
-        last.recheck(&subject, |name| name != "a");
+        last.recheck(&subject, None, |name| name != "a");
         assert!(!holds(8, 1), "the file does not open");
     }
 
     #[test]
-    fn a_file_found_good_is_not_read_again() {
+    fn a_file_found_good_is_not_read_again_for_a_while() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("a");
         std::fs::write(&file, "rows").unwrap();
         let last = LastWritten::default();
         last.note(dir.path().to_owned(), 1, 5, vec![file]);
-        last.recheck(dir.path(), |_| true);
-        last.recheck(dir.path(), |_| panic!("read again"));
+        last.recheck(dir.path(), None, |_| true);
+        let since = || last.lock()[dir.path()].opened.unwrap();
+        let read = since();
+        last.recheck(dir.path(), Some("b"), |_| panic!("read again"));
+        assert_eq!(since(), read, "not read, so no newer");
         assert!(last.holds(dir.path(), 1, 5));
+        last.recheck(dir.path(), Some("a"), |_| panic!("read again"));
+        assert!(!last.holds(dir.path(), 1, 5), "found damaged since");
+
+        last.note(dir.path().to_owned(), 1, 5, vec![dir.path().join("a")]);
+        last.recheck(dir.path(), None, |_| true);
+        let mut notes = last.lock();
+        *notes.get_mut(dir.path()).unwrap().opened.as_mut().unwrap() -= RELIST_AFTER;
+        drop(notes);
+        last.recheck(dir.path(), None, |_| false);
+        assert!(!last.holds(dir.path(), 1, 5), "read again after a while");
     }
 
     #[test]

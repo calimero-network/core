@@ -262,7 +262,8 @@ With `--backup-dir`, every node writes, every 60 seconds (and on
 each organization's tenant group it leads.
 A group is left alone, nothing sealed or written, while the last backup this process wrote of it, or found good, is at exactly the index the node has applied, and its file and manifest still have the size and time they had.
 When a pass finds that the group's newest backup does not open, or cannot tell which it is, it opens the last one this process wrote; if that one does not open, the next pass writes the group again, though it has not moved.
-A file this process did not write is never replaced, and causes no further copy.
+It does not where the snapshot it would copy does not open either: the status goes on saying `unreadable` until the group has a newer one.
+A file this process did not write causes no further copy.
 No other file in the directory counts: a cluster founded again starts its log at a low index beside older backups at higher ones.
 So each group is backed up once more after a restart, unless the leader still has the same snapshot file.
 For any other group the node takes the snapshot file it has, or seals a new one if that is older than what it has applied.

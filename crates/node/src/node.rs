@@ -7920,10 +7920,13 @@ impl Node {
                 crate::backup::check_newest(&dir, &self.cluster_key, &c, last)
             });
             if !newest.newest_opens() {
+                let at = dir.join(&c.subject);
                 let opens = |name: &str| {
-                    crate::backup::find(&dir, &self.cluster_key, &c.subject, name).is_ok()
+                    crate::backup::opens_whole(&at, &self.cluster_key, &c.subject, name)
+                        .unwrap_or(false)
                 };
-                off_workers(|| self.backups_written.recheck(&dir.join(&c.subject), opens));
+                let damaged = newest.damaged.as_deref();
+                off_workers(|| self.backups_written.recheck(&at, damaged, opens));
             }
             let _none = checked.groups.insert(c.subject, newest);
         }
