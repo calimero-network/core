@@ -360,7 +360,7 @@ pub fn fresh_without_copy() {
     registry().fresh_without_copy += 1;
 }
 
-/// Count one wait to catch up on a group of `family` (`root`, `tenant`) that failed.
+/// Count one wait to catch up on a group of `family` (`root`, `tenant`, `session`) that failed.
 pub fn catch_up_failed(family: &'static str) {
     *registry().catch_up_failures.entry(family).or_default() += 1;
 }
@@ -764,7 +764,7 @@ pub fn render(out: &mut String) {
     );
     let _w = writeln!(
         out,
-        "# HELP calimero_catch_up_failures_total Waits to catch up on a system-family group that failed within the read wait, by family (root, tenant: an organization's): a request answered 503, or a run put off, because this node could not tell what the group holds now, or a caller that stopped waiting. GET /ops/groups shows which group has no leader or lags.\n# TYPE calimero_catch_up_failures_total counter"
+        "# HELP calimero_catch_up_failures_total Waits to catch up on a system-family group that failed within the read wait, by family (root, tenant: an organization's, session: a session group): a request answered 503, or a run put off, because this node could not tell what the group holds now, or a caller that stopped waiting. GET /ops/groups shows which group has no leader or lags.\n# TYPE calimero_catch_up_failures_total counter"
     );
     for (family, n) in &r.catch_up_failures {
         let _w = writeln!(

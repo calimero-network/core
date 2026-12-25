@@ -1430,17 +1430,31 @@ pub(crate) enum Releases<'a> {
     Shown,
 }
 
-/// A wait to catch up on a system-family group: an organization's (`tenant`), or root. One that
-/// fails, or is dropped by a caller that waits no longer, is counted and names its group in the log.
+/// A wait to catch up on a system-family group: root, an organization's (`tenant`) or a session
+/// group. One that fails, or is dropped by a caller that waits no longer, is counted and names its
+/// group in the log.
 struct CatchUp {
-    tenant: Option<GroupId>,
+    family: &'static str,
+    group: GroupId,
     done: bool,
 }
 
 impl CatchUp {
     fn on(tenant: Option<GroupId>) -> Self {
-        let done = false;
-        Self { tenant, done }
+        Self {
+            family: tenant.map_or("root", |_| "tenant"),
+            group: tenant.unwrap_or(SYSTEM_GROUP),
+            done: false,
+        }
+    }
+
+    /// ... on session group `k`.
+    fn on_session(k: u32) -> Self {
+        Self {
+            family: "session",
+            group: crate::system::shard::session_group(k),
+            done: false,
+        }
     }
 
     fn ended(mut self, caught_up: bool) -> bool {
@@ -1454,8 +1468,7 @@ impl Drop for CatchUp {
         if self.done {
             return;
         }
-        let family = self.tenant.map_or("root", |_| "tenant");
-        let group = self.tenant.unwrap_or(SYSTEM_GROUP);
+        let Self { family, group, .. } = *self;
         crate::metrics::catch_up_failed(family);
         debug!(family, group, "did not catch up with the group in time");
     }
@@ -2373,7 +2386,7 @@ impl Node {
         match crate::system::shard::refresh_shard(token) {
             Some(k) => {
                 let by = tokio::time::Instant::now() + self.config.read_wait;
-                self.session_group_opens(k, by).await
+                CatchUp::on_session(k).ended(self.session_group_opens(k, by).await)
                     && self.session_group_fresh_with(k, Duration::ZERO).await
             }
             None => self.sys_fresh_with(Duration::ZERO).await.1,
@@ -2414,6 +2427,7 @@ impl Node {
     /// [`Node::session_group_fresh`] with a read-index lease of `lease` (zero:
     /// a round of its own).
     async fn session_group_fresh_with(&self, k: u32, lease: Duration) -> bool {
+        let wait = CatchUp::on_session(k);
         // A system voter that has not opened the group since it started (its
         // reconcile has not run yet) opens it now, as a write does.
         self.host_session_by(k, tokio::time::Instant::now() + self.catch_up_wait())
@@ -2433,7 +2447,7 @@ impl Node {
             let read = self.index_of_leader(&g, read_index::IndexOf::Session { shard: k });
             let index = rounds.round(lease, Box::pin(read)).await;
             if let Some(i) = index {
-                return g.wait_applied(i, self.catch_up_wait()).await;
+                return wait.ended(g.wait_applied(i, self.catch_up_wait()).await);
             }
             if tokio::time::Instant::now() >= deadline {
                 return false;
