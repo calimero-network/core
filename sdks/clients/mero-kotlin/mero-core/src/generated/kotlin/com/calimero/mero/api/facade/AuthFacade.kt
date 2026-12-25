@@ -314,6 +314,26 @@ class AuthFacade internal constructor(
         api(passkey, null, emptySet()).accounts.jointAccept(account = account)
 
     /**
+     * Approve a waiting action
+     *
+     * As a member of the joint account, the action `GET /joint-accounts` lists with this `id`: with your passkey (`412` first). It records the approval and carries nothing out: once `needed` is 0, the request that proposed the action goes through when a member sends it again. `404` when the action was done or expired.
+     *
+     * **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+     *
+     * `POST /joint-accounts/{account}/approve` (`joint_approve`).
+     *
+     * Answers `412 CONFIRM_REQUIRED` first: approved with [passkey], else the client's ([CalimeroClient.passkey]); with neither, [com.calimero.mero.ConfirmRequired] reaches the caller.
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun jointApprove(
+        account: kotlin.String,
+        action: kotlin.String,
+        passkey: PasskeyProvider? = null,
+    ): JointApprovals =
+        api(passkey, null, emptySet()).accounts.jointApprove(account = account, jointApproveRequest = JointApproveRequest(action = action))
+
+    /**
      * Make a joint account
      *
      * An account 2 to 10 accounts hold together (`members`, you among them), which acts only when `threshold` of them (all when left out, at least 2) approve the same action with their own passkeys. Nobody signs in to it, and its members and threshold never change. It holds and does nothing until every other member accepts it. `412` first. `400 REJECTED` where the operator upgrades the cluster's apps; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.3.

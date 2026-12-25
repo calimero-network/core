@@ -23,18 +23,20 @@
 
 package com.calimero.mero.api.models
 
+import com.calimero.mero.api.models.JointActionRelease
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * An action of a joint account its members are approving: `method` on `subject` (an app) with `args`, until `expiresAt`, and the members who approved it. `id` names it in `POST /joint-accounts/{account}/withdraw`.
+ * An action of a joint account its members are approving: `method` on `subject` (an app) with `args`, until `expiresAt`, and the members who approved it. `id` names it in `POST /joint-accounts/{account}/approve` and `/withdraw`; `release` is the one an upgrade moves the app to, `null` for any other action and a raw bundle.
  *
  * @param id 
  * @param subject 
  * @param method 
  * @param args Free-form JSON: its shape is not this API's (see the description around it for whose it is).
+ * @param release 
  * @param expiresAt 
  * @param approvedBy 
  */
@@ -54,6 +56,9 @@ data class JointAction (
     /* Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
     @Contextual @SerialName(value = "args")
     val args: kotlinx.serialization.json.JsonElement?,
+
+    @SerialName(value = "release")
+    val release: JointActionRelease?,
 
     @SerialName(value = "expiresAt")
     val expiresAt: kotlin.Long,

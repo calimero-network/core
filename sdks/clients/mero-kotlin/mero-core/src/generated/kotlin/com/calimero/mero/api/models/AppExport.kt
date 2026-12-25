@@ -30,13 +30,21 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * 
+ * What an export carries: `confirm` after a `412`; for a joint account's, `jointAccount` and the member who receives it (`to`, the caller when left out).
  *
+ * @param jointAccount 
+ * @param to 
  * @param confirm 
  */
 @Serializable
 
-data class ExportAppRequest (
+data class AppExport (
+
+    @SerialName(value = "jointAccount")
+    val jointAccount: kotlin.String? = null,
+
+    @SerialName(value = "to")
+    val to: kotlin.String? = null,
 
     @SerialName(value = "confirm")
     val confirm: Confirm? = null

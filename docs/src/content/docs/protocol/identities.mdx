@@ -707,14 +707,25 @@ without public links and without a grant to `anyone`, and one that is part of
 another app (a unit) only after that app. The transfer turns
 [bytes egress](/protocol/blobs/#bytes-egress) off, so public file links stop.
 
-**Acting.** Today it does two things, upgrade an app and transfer one. Each
-member makes the same request naming the account (`{ jointAccount }` on
-`POST /apps/{app}/upgrade` and `POST /apps/{app}/transfer`). The first proposes
-the action; each request records its member's approval and answers `409
-JOINT_APPROVALS_NEEDED` with who approved and how many more must. The request
-that completes the approvals carries the action out. If that fails, any member
-may send it again. Approvals last 7 days, count for exactly that action once,
-and stop counting if the passkey that gave them is removed. They also satisfy a
+**Acting.** It upgrades an app, transfers one, and [exports](#joint-exports)
+one or a file of it. Each member makes the same request naming the account
+(`{ jointAccount }` on `POST /apps/{app}/upgrade`, `/transfer`, `/export` and
+`/export/{ref}`). The first proposes the action; each request records its
+member's approval and answers `409 JOINT_APPROVALS_NEEDED` with who approved and
+how many more must. The request that completes the approvals carries the action
+out. If that fails, any member may send it again.
+
+A member may also approve what waits without making the
+request (`POST /joint-accounts/{account}/approve`, by the action's `id` in
+`GET /joint-accounts`): from the command line with
+[`meroctl joint`](/operate/meroctl/#joint), or on the node's
+[account screens](/protocol/consent-page/#the-account-screens), which show the
+app, the release or receiver, and the ids behind the names. That only records
+the approval; whoever asked then sends the request once more. Approvals last 7
+days, count for exactly that action once, and stop counting if the passkey that
+gave them is removed.
+
+The approvals also satisfy a
 [second approver policy](/protocol/upgrades/#a-second-approver), since there are
 always at least two; an ordinary owner or admin still needs another person.
 
@@ -745,11 +756,27 @@ list. An action that already had enough approvals may still go through, and
 whoever kept a copy of an approval given earlier can use it, with enough others,
 until the action expires.
 
-**What stops working under a joint owner.** Everything else an owner does,
-until joint accounts can approve it:
+### Joint exports
 
-- Nobody exports an app whole or deletes it. A member still exports the single
-  files their own access reaches.
+An app a joint account owns leaves the cluster only by its members' approval:
+the whole app (`POST /apps/{app}/export`), and any one file
+(`POST /apps/{app}/export/{ref}`), which elsewhere every member of the
+organization exports alone. What members see through the app stays the app's
+own code to decide, which they approved.
+
+Each approval names who receives the export (`to`, a member) and, for one file,
+the file. Only that member's request streams it: anyone else's records an
+approval, and answers `needed: 0` once there are enough. Before the first byte
+the organization's log marks the approvals used (`SpendJointExport`), so they
+are good for one export. A stream cut short needs new ones; an export refused
+before it started does not. Every member reads the export log
+(`GET /apps/{app}/export/log`), which names the receiver.
+
+### Under a joint owner
+
+Everything else an owner does stops working, until joint accounts can approve it:
+
+- Nobody deletes an app.
 - Nobody changes the organization's roles, settings, recovery key or outbound
   approvals, and the joint account cannot hand the organization back.
 - Nobody adds people, changes teams or access, or makes private channels under
@@ -877,7 +904,8 @@ Code: `system/joint.rs`, `api/joint.rs`.
 - `joint::check_org_role` (with `ways_in`) and `check_new_owner` judge what one may own; `SystemState::joint_owns` turns off updates on their own, restores and new recovery files.
 - `recovery::forget_joint_backup_key` drops the organization's backup key when the role changes and when root mirrors the organization.
 - `approve` checks a proposal and keeps the list within each member's share (`make_room`); `withdraw` (`WithdrawJointApproval`) takes one approval back.
-- `api::joint::as_joint` turns the caller into the account, only in the handlers of those two methods; `api::consent` then answers with the approvals (`joint::approvals`).
+- `joint::authorize_export` and `joint::export` judge `SpendJointExport`; `api/app_export.rs` streams once it applied (`spend_approvals`).
+- `api::joint::as_joint` turns the caller into the account, only in the handlers of those methods; `api::consent` then answers with the approvals (`joint::approvals`).
 
 ### Members' security
 
