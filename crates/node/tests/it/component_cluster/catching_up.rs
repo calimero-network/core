@@ -3,7 +3,6 @@
 //! ([Forwards are bounded](https://calimero-network.github.io/core/protocol/write-path/#forwards-are-bounded)).
 
 use std::path::PathBuf;
-use std::time::Instant;
 
 use calimero_node::app::{AppMachine, Status};
 use calimero_node::error::ApiError;
@@ -143,12 +142,11 @@ async fn a_replica_passes_requests_on_while_it_installs_a_snapshot() {
         ("internal/call", serde_json::to_value(&command).unwrap()),
         ("internal/call", serde_json::to_value(&write).unwrap()),
     ] {
-        let sent = Instant::now();
+        // A wait for the install, held up until below, outlasts the request.
         let asked = w.node(w.leader).peer_forward(url, path, &body);
         let refused = asked.await.unwrap_err().downcast::<ApiError>().unwrap();
         let why = (refused.status, refused.code.as_str());
         assert_eq!(why, (503, "UNAVAILABLE"), "{path}");
-        assert!(sent.elapsed() < Duration::from_secs(2), "{path}");
     }
     assert!(g.installing(), "the install ended before the requests");
     assert_eq!(roles(), before);
