@@ -1141,10 +1141,19 @@ async fn an_output_stored_before_a_raise_needs_a_majority_of_the_new_voters() {
         (node(at).conflicts).load(std::sync::atomic::Ordering::Relaxed) > 0
     })
     .await;
-    let _raised = place(vec![at, others[0], others[1]]).await;
-    for i in &others {
-        node(*i).set_peer_blobs(PeerBlobs::Refuse);
-    }
+    node(at).stop_move_at(Some("voting"), false);
+    let refused = async {
+        rig.until("the new nodes were given the app's files", || {
+            node(at).move_held_at() == Some("voting")
+        })
+        .await;
+        // Not after the raise: a voter can take the output before the raise is answered.
+        for i in &others {
+            node(*i).set_peer_blobs(PeerBlobs::Refuse);
+        }
+        node(at).stop_move_at(None, false);
+    };
+    let (_raised, ()) = tokio::join!(place(vec![at, others[0], others[1]]), refused);
     node(at).conflict_finals(false);
     tokio::time::sleep(Duration::from_secs(6)).await;
     assert!(rig.record(&run).final_.is_none(), "one node has the output");

@@ -603,11 +603,7 @@ async fn a_file_no_replica_holds_cannot_be_read() {
     let f = start().await;
     let (id, _sha, index) = f.put(100_000, 5).await;
     f.read_on(0, &id, index).await.unwrap();
-    for i in 0..3 {
-        for h in f.segments_of(&id) {
-            f.node(i).engine.delete_segment(&h).unwrap();
-        }
-    }
+    f.c.forget_segments(&f.segments_of(&id));
     let e = f.read_on(1, &id, index).await.unwrap_err();
     assert!(e.contains("not available"), "{e}");
 }
