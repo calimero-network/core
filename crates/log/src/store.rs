@@ -1261,6 +1261,8 @@ pub struct GroupState {
     /// when the engine removes the group: a snapshot build still running then
     /// writes and records nothing more for it.
     pub(crate) removed: Arc<AtomicBool>,
+    /// Set while memory does not hold the disk's state: [`GroupState::begin_install`].
+    pub(crate) installing: Arc<AtomicBool>,
     /// The rows a speculative copy of the machine wrote ahead of the log (a pipelined
     /// proposal's, [`crate::Group::propose_pipelined`]), read before the database. `None`
     /// for the group's own state.
@@ -1282,8 +1284,19 @@ impl GroupState {
             generation: Arc::new(AtomicU32::new(generation)),
             snapshot_record: Arc::default(),
             removed: Arc::default(),
+            installing: Arc::default(),
             overlay: None,
         }
+    }
+
+    /// Says that the applied state is being read from the disk ([`crate::Group::installing`]),
+    /// until [`Self::end_install`]: never called after a read that failed half way.
+    pub(crate) fn begin_install(&self) {
+        self.installing.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn end_install(&self) {
+        self.installing.store(false, Ordering::Release);
     }
 
     /// This state with `overlay`'s rows over it: what a speculative copy of the machine reads.

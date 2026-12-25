@@ -40,7 +40,7 @@ seconds for the replica to apply that entry and answers `503 NOT_CAUGHT_UP`
 otherwise: read-your-writes without going through the leader.
 
 A node that holds no replica of the app, or whose replica is still getting its
-copy, forwards a view to one that has it, with the same bounds as calls
+copy or a newer one, forwards a view to one that has it, with the same bounds as calls
 ([Forwards are bounded](/protocol/write-path/#forwards-are-bounded)).
 
 Who may run a view is judged on fresh system state: the node that takes the
