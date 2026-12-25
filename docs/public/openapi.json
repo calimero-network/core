@@ -38557,6 +38557,9 @@
               "format": "int64",
               "minimum": 0
             }
+          },
+          "moving": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -38564,7 +38567,7 @@
           "group",
           "replicas"
         ],
-        "description": "An app's group and replica nodes."
+        "description": "An app's group and replica nodes; `moving` says a move of it began and has not ended, so `replicas` names the old nodes and the new ones."
       },
       "PlacedNode": {
         "type": "object",
@@ -45602,6 +45605,9 @@
               "signerId",
               "floor"
             ]
+          },
+          "moving": {
+            "type": "string"
           }
         },
         "required": [

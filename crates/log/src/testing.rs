@@ -129,6 +129,22 @@ pub fn release_build(dir: &Path, group: GroupId) {
     }
 }
 
+/// Refuse every message of `group` that reaches the node at `dir` but its batched heartbeats,
+/// until [`reconnect`]: a replica that lags and starts no election, on a node that serves
+/// everything else.
+pub fn cut_off(dir: &Path, group: GroupId) {
+    if let Ok(mut c) = crate::store::CUT_OFF.lock() {
+        c.push((dir.to_owned(), group));
+    }
+}
+
+/// Let `group`'s messages reach the node at `dir` again.
+pub fn reconnect(dir: &Path, group: GroupId) {
+    if let Ok(mut c) = crate::store::CUT_OFF.lock() {
+        c.retain(|(d, g)| !(*g == group && d == dir));
+    }
+}
+
 /// Make the syncs of the write-ahead log that an append or a restart asks for fail on the node at
 /// `dir`, as a disk answering EIO would, until [`heal_syncs`]: what was written stays readable. A
 /// write synced as it is made, such as a vote, still succeeds.

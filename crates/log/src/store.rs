@@ -468,6 +468,12 @@ pub(crate) static HELD_BUILDS: std::sync::Mutex<Vec<crate::testing::HeldBuild>> 
 pub(crate) static FAILING_READS: std::sync::Mutex<Vec<(PathBuf, GroupId)>> =
     std::sync::Mutex::new(Vec::new());
 
+/// Groups whose messages a node refuses, by the directory it opened
+/// (feature `testing`; see [`crate::testing::cut_off`]).
+#[cfg(feature = "testing")]
+pub(crate) static CUT_OFF: std::sync::Mutex<Vec<(PathBuf, GroupId)>> =
+    std::sync::Mutex::new(Vec::new());
+
 /// Groups whose synced writes take longer, by the directory their node opened
 /// (feature `testing`; see [`crate::testing::slow_synced_writes`]).
 #[cfg(feature = "testing")]
@@ -702,6 +708,14 @@ impl Db {
             self.note_synced(covers);
         }
         synced
+    }
+
+    /// Whether a test has this node refuse `group`'s messages.
+    #[cfg(feature = "testing")]
+    pub(crate) fn cut_off(&self, group: GroupId) -> bool {
+        CUT_OFF
+            .lock()
+            .is_ok_and(|c| c.iter().any(|(d, g)| *g == group && *d == self.dir))
     }
 
     /// Note that a sync covered the write-ahead log's newest file this far (feature `testing`).

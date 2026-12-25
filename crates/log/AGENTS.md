@@ -14,6 +14,13 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   `ensure_linearizable` and built again if entries committed meanwhile, so the
   builder may run twice (`FnMut`). Regression:
   `a_stale_build_by_a_deposed_leader_never_applies`.
+- A membership change of the node's replica moves waits with `Group::wait_following` (until a
+  follower has an entry, for as long as it gets further, by its log or by the snapshot pieces it
+  answered, `network::SnapshotsSent`), keeps this node's proposals out with
+  `Group::hold_proposals` (the proposal lock, the pipeline drained and the whole log applied)
+  and, where the leader leaves, waits for `Group::wait_stepped_down`: a removed leader goes on
+  committing for a moment. Regressions: `a_learner_is_waited_for_while_it_gets_further`,
+  `held_proposals_wait_and_the_ones_before_are_applied`.
 - Read leases (`Group::set_read_lease`, off by default): after a majority round that confirmed it
   leads, a leader serves `read_strong` at its commit index without a round until the round's start
   plus `lease_len` (the shortest election timeout less a tenth, at least 50 ms), while it still
@@ -106,6 +113,7 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   `unique_ids_survive_a_crash_before_the_commit_index_reaches_the_disk`;
   `testing::slow_close(dir, delay)` makes closing that node's store wait first,
   as a stalled last holder would (`tests/store_close.rs`);
+  `testing::cut_off(dir, group)` / `reconnect` make a node refuse a group's messages;
   `testing::hold_build(dir, group, BuildPoint)` / `build_waiting` /
   `release_build` hold a snapshot build before it reads the applied state or
   before it records its file (`machine::build_races`);

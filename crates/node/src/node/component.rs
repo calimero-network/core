@@ -894,12 +894,89 @@ impl Node {
     }
 
     /// How long creating an app here waits for its `init` to commit.
-    /// Make a replica move wait `wait` for its voter change to commit instead of
-    /// `APP_WRITE_TIMEOUT`. Tests only.
+    /// Make a replica move wait `wait` for its voter change to commit, instead of all that is
+    /// left of the time it may hold writes. Tests only.
     #[cfg(feature = "testing")]
     pub fn set_move_voters_wait(&self, wait: Duration) {
         *(self.probes.move_voters_wait.lock()).unwrap_or_else(std::sync::PoisonError::into_inner) =
             wait;
+    }
+
+    /// Make a replica move hold the app's writes for `limit` at most, instead of
+    /// `HOLD_WRITES_WITHIN`. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn set_move_hold_limit(&self, limit: Duration) {
+        *(self.probes.move_hold_limit.lock()).unwrap_or_else(std::sync::PoisonError::into_inner) =
+            limit;
+    }
+
+    #[cfg(feature = "testing")]
+    pub(crate) fn move_hold_limit(&self) -> Duration {
+        *(self.probes.move_hold_limit.lock()).unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    #[cfg(not(feature = "testing"))]
+    #[allow(clippy::unused_self)]
+    pub(crate) fn move_hold_limit(&self) -> Duration {
+        crate::api::ops::HOLD_WRITES_WITHIN
+    }
+
+    /// Make a replica move give up on a node that got no further for `stall`, instead of
+    /// `JOIN_WAIT`. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn set_move_join_stall(&self, stall: Duration) {
+        *(self.probes.move_join_stall.lock()).unwrap_or_else(std::sync::PoisonError::into_inner) =
+            stall;
+    }
+
+    #[cfg(feature = "testing")]
+    pub(crate) fn move_join_stall(&self) -> Duration {
+        *(self.probes.move_join_stall.lock()).unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    #[cfg(not(feature = "testing"))]
+    #[allow(clippy::unused_self)]
+    pub(crate) fn move_join_stall(&self) -> Duration {
+        crate::node::restore::JOIN_WAIT
+    }
+
+    /// Hold a replica move this node runs at the step named, or fail it there; `None` lets it
+    /// go on. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn stop_move_at(&self, step: Option<&'static str>, fails: bool) {
+        *(self.probes.move_stop.lock()).unwrap_or_else(std::sync::PoisonError::into_inner) =
+            step.map(|at| (at, fails));
+    }
+
+    /// The step a replica move is held at here. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn move_held_at(&self) -> Option<&'static str> {
+        *(self.probes.move_held.lock()).unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Stops a replica move, or a pass that removes app groups, at `step` when a test asked for it.
+    #[cfg(feature = "testing")]
+    pub(crate) async fn move_step(&self, step: &'static str) -> Result<(), ApiError> {
+        let stop =
+            || *(self.probes.move_stop.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        let held = |at| {
+            *(self.probes.move_held.lock()).unwrap_or_else(std::sync::PoisonError::into_inner) = at;
+        };
+        while stop() == Some((step, false)) {
+            held(Some(step));
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        held(None);
+        if stop() == Some((step, true)) {
+            return Err(ApiError::unavailable("the test fails the move here"));
+        }
+        Ok(())
+    }
+
+    #[cfg(not(feature = "testing"))]
+    #[allow(clippy::unused_self, clippy::unused_async)]
+    pub(crate) async fn move_step(&self, _step: &'static str) -> Result<(), ApiError> {
+        Ok(())
     }
 
     #[cfg(feature = "testing")]
@@ -2469,6 +2546,13 @@ impl Node {
                 return Err(LocalError::Refused(ApiError::forbidden(why)));
             }
         }
+        // A delivery refused below brings no bytes here.
+        let refs_held = match &app {
+            Some(app) if self.refs_refusal(&prepared, req).is_none() => {
+                self.hold_refs(app, &req.refs).await
+            }
+            _ => false,
+        };
         let kind = if source.is_some() {
             InvocationKind::XcallDeliver
         } else {
@@ -2530,6 +2614,11 @@ impl Node {
                         })
                         .collect();
                     let new = received.iter().filter(|b| !b.known).count();
+                    // Judged past the replay: one of a call that committed needs no bytes.
+                    if new > 0 && !refs_held {
+                        refused = Some(files::files_unavailable());
+                        return Staged::Done(Proposal::Reply(Vec::new()));
+                    }
                     let records = Arc::clone(&state.1);
                     let (max_blobs, backlog) = self.received_limits();
                     if new > 0 && over_blob_limit(max_blobs, state.1.len(), new) {
