@@ -262,26 +262,29 @@ async fn by<T>(
 
 /// `answer`, asked of the Raft core behind `raft`, or `Unavailable` once that core has ended: a
 /// request that reaches the core's queue as it closes is never answered, and `answer` itself
-/// keeps the queue alive. No time limit: a slow core is waited for.
-async fn from_core<M: Machine, T>(
+/// keeps the queue alive. No time limit: a slow core is waited for. On the heap: openraft's
+/// futures are large, and every caller up to a request's handler would hold them on its stack.
+fn from_core<'a, M: Machine, T: 'a>(
     raft: &Raft<M>,
-    answer: impl std::future::Future<Output = T>,
-) -> Result<T, WriteError> {
+    answer: impl std::future::Future<Output = T> + Send + 'a,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<T, WriteError>> + Send + 'a>> {
     let mut core = raft.server_metrics();
-    let ended = async {
-        while core.borrow_and_update().state != ServerState::Shutdown {
-            if core.changed().await.is_err() {
-                break;
+    Box::pin(async move {
+        let ended = async {
+            while core.borrow_and_update().state != ServerState::Shutdown {
+                if core.changed().await.is_err() {
+                    break;
+                }
             }
+        };
+        tokio::select! {
+            biased;
+            answer = answer => Ok(answer),
+            () = ended => Err(WriteError::Unavailable(
+                "the group's Raft core ended before it answered".into(),
+            )),
         }
-    };
-    tokio::select! {
-        biased;
-        answer = answer => Ok(answer),
-        () = ended => Err(WriteError::Unavailable(
-            "the group's Raft core ended before it answered".into(),
-        )),
-    }
+    })
 }
 
 /// The largest command a log entry carries. Every replica stores and applies each entry whole,

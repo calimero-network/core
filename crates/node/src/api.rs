@@ -12,6 +12,8 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -3349,6 +3351,12 @@ pub(crate) fn owner_holds(
 struct OperatorProofBody {
     nonce: String,
     signature: String,
+}
+
+/// The future `make` makes, on the heap and never in its caller's frame: in a debug build a match
+/// that awaits many futures has a frame with room for every one of them.
+pub(crate) fn boxed<F: Future>(make: impl FnOnce() -> F) -> Pin<Box<F>> {
+    Box::pin(make())
 }
 
 /// `421 NOT_LEADER`: send it to the group's leader at `leader_url`, node `leader` where it

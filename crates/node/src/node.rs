@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::Duration;
 
@@ -3022,7 +3023,17 @@ impl Node {
     /// FEATURE_NOT_ACTIVE` for one that uses a feature above the cluster
     /// version ([`Node::require_features`]), and the refusal `apply` would
     /// answer for one it judges refused already (`Node::sys_prejudge`).
-    pub async fn sys_write(&self, cmd: &SystemCmd) -> Result<Value, ApiError> {
+    ///
+    /// On the heap: so many handlers write that its state would fill their frames in a debug build.
+    pub fn sys_write<'a>(
+        &'a self,
+        cmd: &'a SystemCmd,
+    ) -> Pin<Box<dyn Future<Output = Result<Value, ApiError>> + Send + 'a>> {
+        Box::pin(self.sys_write_routed(cmd))
+    }
+
+    /// [`Node::sys_write`], on this node or on one that holds the organization it is about.
+    async fn sys_write_routed(&self, cmd: &SystemCmd) -> Result<Value, ApiError> {
         self.refuse_once_removed()?;
         // An organization's command, on a node that holds no copy of it, is written by a node
         // that does: judging it and bringing the tenant's replica of root in step need the
