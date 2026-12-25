@@ -11,8 +11,8 @@ on:
 
 env:
   APPS: 51651744732 # the run that built the kv app
-  BASE: 42d7dc827dd00f300b35267fea2e39df3095f38f # the base branch
-  CHANGE: d79d12231a # the branch, set to the final code before the run
+  BASE: 42d7dc827dd00f300b35267fea2e39df3095f38f # the branch without it
+  CHANGE: df677e9beb38494c43bce0a1f9d2d3cf3c132904 # the branch with the read lease of the organizations' and session groups
 
 jobs:
   build:
