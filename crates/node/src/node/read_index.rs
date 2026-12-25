@@ -71,6 +71,25 @@ async fn unless<T>(
     }
 }
 
+/// What a group's leader answers `ask`, which gives `None` once another leads: that one is asked
+/// too, a third is not. All of it within [`FORWARD_TIMEOUT`], which starts before this node's own
+/// read: a leader found after a slow election has less of it left to answer in.
+async fn following<T, F>(mut ask: impl FnMut() -> F) -> Option<T>
+where
+    F: Future<Output = Option<Option<T>>>,
+{
+    let asked = async {
+        match ask().await {
+            Some(answer) => answer,
+            None => ask().await.flatten(),
+        }
+    };
+    tokio::time::timeout(FORWARD_TIMEOUT, asked)
+        .await
+        .ok()
+        .flatten()
+}
+
 /// A system-family group whose leader is asked for its read index.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "group", rename_all = "camelCase")]
@@ -368,41 +387,25 @@ impl Node {
     }
 
     /// The applied index of `g`, the group `of`, once its leader confirmed it leads, asked of the
-    /// leader when that is another node. One leader that follows during the question is asked
-    /// instead. All of it within [`FORWARD_TIMEOUT`], which starts before this node's own read: a
-    /// leader found after a slow election has less of it left to answer in.
+    /// leader when that is another node, or of the one that follows it meanwhile ([`following`]).
     pub(super) async fn index_of_leader(
         &self,
         g: &Group<SystemMachine>,
         of: IndexOf,
     ) -> Option<u64> {
-        let followed = async {
-            for _leader in 0..2 {
-                let term = g.status().term;
-                let (id, addr) = match g.read_strong(|_, applied| applied).await {
-                    Ok(index) => return Some(index),
-                    Err(WriteError::NotLeader {
-                        leader: Some((id, addr)),
-                    }) if id != self.config.node_id && !addr.is_empty() => (id, addr),
-                    Err(_) => return None,
-                };
-                let asked = self.leader_index(&addr, of.clone());
-                if let Some(index) = unless(g.led_anew(id, term), asked).await {
-                    return index;
-                }
-            }
-            None
-        };
-        tokio::time::timeout(FORWARD_TIMEOUT, followed)
-            .await
-            .ok()
-            .flatten()
-    }
-
-    /// [`Node::index_of_leader`] of root, in no round shared with others. Tests only.
-    #[cfg(feature = "testing")]
-    pub async fn root_index_for_test(&self) -> Option<u64> {
-        self.index_of_leader(&self.system, IndexOf::Root).await
+        let of = &of;
+        following(|| async move {
+            let term = g.status().term;
+            let (id, addr) = match g.read_strong(|_, applied| applied).await {
+                Ok(index) => return Some(Some(index)),
+                Err(WriteError::NotLeader {
+                    leader: Some((id, addr)),
+                }) if id != self.config.node_id && !addr.is_empty() => (id, addr),
+                Err(_) => return Some(None),
+            };
+            unless(g.led_anew(id, term), self.leader_index(&addr, of.clone())).await
+        })
+        .await
     }
 
     /// Group `of`'s read index as its leader at `addr` names it once it confirmed it leads,
@@ -556,9 +559,13 @@ enum Together {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::future::{pending, ready};
 
-    use super::{in_time, unless, IndexOf, LeaderIndexes, GROUP_ROUND, MAX_READ_INDEXES};
+    use super::{
+        following, in_time, unless, IndexOf, LeaderIndexes, FORWARD_TIMEOUT, GROUP_ROUND,
+        MAX_READ_INDEXES,
+    };
 
     fn waiting(of: IndexOf) -> super::Waiting {
         (of, tokio::sync::oneshot::channel().0)
@@ -569,6 +576,44 @@ mod tests {
         assert_eq!(unless(ready(()), ready(7)).await, None);
         assert_eq!(unless(ready(()), pending::<u64>()).await, None);
         assert_eq!(unless(pending(), ready(7)).await, Some(7));
+    }
+
+    /// What `following` answers when each question ends as `ends` says, and how many were asked.
+    async fn asked_in_turn(ends: &[Option<Option<u64>>]) -> (Option<u64>, usize) {
+        let asked = Cell::new(0);
+        let answer = following(|| {
+            let end = ends[asked.replace(asked.get() + 1)];
+            ready(end)
+        });
+        (answer.await, asked.get())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_question_follows_one_new_leader() {
+        let (answer, asked) = asked_in_turn(&[Some(Some(7)), Some(Some(8))]).await;
+        assert_eq!((answer, asked), (Some(7), 1), "none leads anew");
+        let (answer, asked) = asked_in_turn(&[None, Some(Some(8))]).await;
+        assert_eq!((answer, asked), (Some(8), 2), "one leads anew");
+        let (answer, asked) = asked_in_turn(&[None, None, Some(Some(9))]).await;
+        assert_eq!((answer, asked), (None, 2), "two lead anew");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_new_leader_adds_no_time_to_a_question() {
+        let began = tokio::time::Instant::now();
+        let mut first = true;
+        let answer: Option<u64> = following(|| {
+            let replaced = std::mem::take(&mut first);
+            async move {
+                if !replaced {
+                    pending::<()>().await;
+                }
+                tokio::time::sleep(FORWARD_TIMEOUT / 2).await;
+                None
+            }
+        })
+        .await;
+        assert_eq!((answer, began.elapsed()), (None, FORWARD_TIMEOUT));
     }
 
     #[tokio::test(start_paused = true)]

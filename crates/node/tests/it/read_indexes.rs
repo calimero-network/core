@@ -8,7 +8,6 @@ use std::time::Duration;
 
 use calimero_client::Client;
 use calimero_log::Group;
-use calimero_node::node::FORWARD_TIMEOUT;
 use calimero_node::system::SystemMachine;
 use calimero_node::{testing, Node};
 use serde_json::json;
@@ -248,48 +247,4 @@ async fn a_call_sent_as_its_groups_leader_freezes_is_served_by_the_next() {
     testing::freeze(&old.config.public_url, false);
     assert!(early.is_err(), "no question was held: {early:?}");
     assert!(served.is_ok(), "{served:?} after {:?}", sent.elapsed());
-}
-
-/// A question follows one leader that takes over, not a second.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_question_follows_one_new_leader_within_its_wait() {
-    let c = Cluster::start(3).await;
-    let node = |i: usize| Arc::clone(&c.nodes[i].as_ref().unwrap().node);
-    let root: Vec<Replica> = (0..3).map(|i| Arc::clone(&node(i).system)).collect();
-    let (first, second, asker) = (node(0).config.node_id, node(1).config.node_id, node(2));
-    hand_lead(&root, first, &root[2]).await;
-    asker.hold_leader_indexes(true);
-    let sent = std::time::Instant::now();
-    let mut asked = std::pin::pin!(asker.root_index_for_test());
-    let held = tokio::time::timeout(ASKED_WITHIN, &mut asked).await;
-    assert!(held.is_err(), "the first leader's question is held");
-    hand_lead(&root, second, &root[2]).await;
-    let followed = tokio::time::timeout(ASKED_WITHIN, &mut asked).await;
-    assert!(followed.is_err(), "the next leader is asked");
-    hand_lead(&root, first, &root[2]).await;
-    let answer = asked.await;
-    let took = sent.elapsed();
-    asker.hold_leader_indexes(false);
-    assert_eq!(answer, None);
-    assert!(took < FORWARD_TIMEOUT, "it followed a second: {took:?}");
-}
-
-/// A question to a leader that took over has only what is left of the wait.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_new_leader_adds_no_time_to_a_question() {
-    let c = Cluster::start(3).await;
-    let node = |i: usize| Arc::clone(&c.nodes[i].as_ref().unwrap().node);
-    let root: Vec<Replica> = (0..3).map(|i| Arc::clone(&node(i).system)).collect();
-    let (first, second, asker) = (node(0).config.node_id, node(1).config.node_id, node(2));
-    hand_lead(&root, first, &root[2]).await;
-    asker.hold_leader_indexes(true);
-    let mut asked = std::pin::pin!(asker.root_index_for_test());
-    let sent = std::time::Instant::now();
-    let held = tokio::time::timeout(FORWARD_TIMEOUT / 2, &mut asked).await;
-    assert!(held.is_err(), "the first leader's question is held");
-    hand_lead(&root, second, &root[2]).await;
-    let limit = FORWARD_TIMEOUT + ASKED_WITHIN;
-    let answer = tokio::time::timeout(limit.saturating_sub(sent.elapsed()), asked).await;
-    asker.hold_leader_indexes(false);
-    assert_eq!(answer, Ok(None), "after {:?}", sent.elapsed());
 }
