@@ -7,8 +7,10 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use axum::body::Bytes;
+use calimero_log::Group;
 
 use super::{mark_of, room, Session, State, UploadOp};
+use crate::app::AppMachine;
 use crate::component::{parse_hex32, FileMark};
 use crate::error::ApiError;
 use crate::files::PART_BYTES;
@@ -200,12 +202,8 @@ impl Node {
     }
 
     /// What the bodies no file kept add up to at `now`: `key`'s, and its whole app's.
-    pub(super) fn unused_now(&self, key: &(String, String), now: u64) -> (u64, u64) {
-        let g = self.hosted(&key.0);
-        let held = |id: &[u8; 32]| {
-            g.as_ref()
-                .is_some_and(|g| g.read_local(|m, _| m.holds_blob(id)))
-        };
+    fn unused_now(&self, g: &Group<AppMachine>, key: &(String, String), now: u64) -> (u64, u64) {
+        let held = |id: &[u8; 32]| g.read_local(|m, _| m.holds_blob(id));
         let mut unused =
             (self.uploads.unused.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
         let mine = unused_bytes(&mut unused, key, now, held);
@@ -231,7 +229,8 @@ impl Node {
     #[cfg(feature = "testing")]
     pub fn unused_body_bytes(&self, app_id: &str, account: &str) -> u64 {
         let key = (app_id.to_owned(), account.to_owned());
-        self.unused_now(&key, self.app_clock().now_ms()).0
+        let g = self.hosted(app_id).expect("the app is here");
+        self.unused_now(&g, &key, self.app_clock().now_ms()).0
     }
 
     /// Rejects a body that passes its account's or its app's caps on bodies in flight and bodies
@@ -254,7 +253,10 @@ impl Node {
             held.map(|s| unused_cost(s.size)).sum()
         };
         let key = (app.app_id.clone(), owner.to_owned());
-        let (unused, app_unused) = self.unused_now(&key, now);
+        // Which bodies a file kept is the app's to say, which it cannot while a snapshot installs.
+        let g = (self.hosted(&app.app_id))
+            .ok_or_else(|| ApiError::unavailable("this replica installs a snapshot"))?;
+        let (unused, app_unused) = self.unused_now(&g, &key, now);
         unused_room(self.unused_cap(), unused, in_flight(&mut mine()), cost)?;
         let app_cap = self.unused_cap().saturating_mul(APP_UNUSED_BODY_CAPS);
         unused_room(app_cap, app_unused, in_flight(&mut bodies()), cost)

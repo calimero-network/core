@@ -137,7 +137,8 @@ pub const TIMER_POLL: Duration = Duration::from_millis(100);
 pub const USAGE_REFRESH: Duration = Duration::from_secs(5);
 
 /// What each peer's replicas said its apps used on `day` ([`Node::refresh_usage`]).
-/// A peer that does not answer keeps its last figures; a new day starts empty.
+/// A peer that does not answer keeps its last figures, and so does an app its answer leaves out,
+/// as that of a replica that installs a snapshot; a new day starts empty.
 #[derive(Debug, Default)]
 pub struct PeerUsage {
     day: u64,
@@ -885,13 +886,13 @@ impl Node {
     }
 
     #[cfg(feature = "testing")]
-    pub(super) fn request_wait(&self) -> Duration {
+    pub(crate) fn request_wait(&self) -> Duration {
         *(self.probes.request_wait.lock()).unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     #[cfg(not(feature = "testing"))]
     #[allow(clippy::unused_self)]
-    pub(super) fn request_wait(&self) -> Duration {
+    pub(crate) fn request_wait(&self) -> Duration {
         crate::node::APP_WRITE_TIMEOUT
     }
 
@@ -1300,7 +1301,7 @@ impl Node {
             groups
                 .iter()
                 // A joining node's copy runs its bundle before it serves.
-                .filter(|g| g.applied() > 0)
+                .filter(|g| g.applied() > 0 && !g.installing())
                 .filter_map(|g| g.read_local(|m, _| m.state.bundle.clone())),
         );
         live
@@ -1921,7 +1922,7 @@ impl Node {
             .read()
             .map(|a| {
                 a.iter()
-                    .filter(|(_, g)| g.status().is_leader)
+                    .filter(|(_, g)| g.status().is_leader && !g.installing())
                     .filter(|(_, g)| {
                         g.read_local(|m, _| m.state.executor() == Some(Executor::Component))
                     })
@@ -2908,7 +2909,7 @@ impl Node {
         }
         for (id, answer) in answers {
             if let Some(apps) = answer {
-                let _prev = known.peers.insert(id, apps);
+                known.peers.entry(id).or_default().extend(apps);
             }
         }
     }
@@ -2956,16 +2957,21 @@ impl Node {
     }
 
     /// `developer`'s fuel today as the cap sees it, without asking any peer: the apps
-    /// this node replicates read from the replica, the others from the last
-    /// [`Self::refresh_usage`] (so up to [`USAGE_REFRESH`] old).
+    /// this node replicates read from the replica, the others, and one whose replica installs a
+    /// snapshot, from the last [`Self::refresh_usage`] (so up to [`USAGE_REFRESH`] old).
     fn developer_fuel_cached(&self, developer: &str) -> u64 {
         let today = utc_day(self.clock.now_ms());
         let apps = self.developer_apps(developer);
+        // Read before the lock is taken: a read of a replica may wait for its apply.
+        let here: Vec<Option<u64>> = (apps.iter())
+            .map(|app| self.replica_group(app))
+            .map(|g| Some(g?.read_local(|m, _| m.state.component.head.usage.on(today).fuel)))
+            .collect();
         let known = self.peer_usage.lock().ok();
-        apps.iter()
-            .map(|app| match self.replica_group(app) {
-                Some(g) => g.read_local(|m, _| m.state.component.head.usage.on(today).fuel),
-                None => known.as_ref().map_or(0, |k| k.of(&app.app_id, today).fuel),
+        (apps.iter().zip(here))
+            .map(|(app, here)| {
+                let there = || (known.as_ref()).map_or(0, |k| k.of(&app.app_id, today).fuel);
+                here.unwrap_or_else(there)
             })
             .fold(0, u64::saturating_add)
     }
@@ -3813,9 +3819,12 @@ impl Node {
             .usage
             .units(&meter.app, &meter.billed)
             .tapped(spend.tap());
-        // An action runs outside the machine's lock: the instance's own secrets as applied here.
+        #[cfg(feature = "testing")]
+        crate::testing::action_starts(&self.config.public_url).await;
+        // An action runs outside the machine's lock: the instance's own secrets as applied here,
+        // after an install that holds them, since without them the deployment's would be used.
         let own_secrets = self
-            .hosted(app_id)
+            .hosted_even_empty(app_id)
             .map(|g| g.read_local(|m, _| m.instance_secrets()))
             .unwrap_or_default();
         let texts =

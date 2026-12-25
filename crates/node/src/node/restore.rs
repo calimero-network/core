@@ -410,9 +410,9 @@ impl Node {
                 Ok(())
             })
         })?;
-        let index = self.system.applied();
-        self.system.snapshot_through(index, SEED_WAIT).await?;
-        self.system.purge_log_through(index, SEED_WAIT).await?;
+        self.system
+            .hand_on_replaced(tokio::time::Instant::now() + SEED_WAIT)
+            .await?;
         Ok(counts)
     }
 
@@ -732,6 +732,9 @@ impl Node {
             .await
             .map_err(unavailable)?;
         g.purge_log_through(index, SEED_WAIT)
+            .await
+            .map_err(unavailable)?;
+        g.hand_on_replaced(tokio::time::Instant::now() + SEED_WAIT)
             .await
             .map_err(unavailable)?;
         self.grow_restored(app, g).await?;
