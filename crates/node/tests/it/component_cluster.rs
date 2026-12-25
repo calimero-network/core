@@ -587,6 +587,29 @@ fn usage_totals(u: &Value) -> (u64, u64) {
     })
 }
 
+/// The finished WASM runs of `kind` on the test's nodes, and their wall time together
+/// (`calimero_wasm_run_duration_seconds`: one registry per process).
+async fn runs_of(c: &Cluster, kind: &str) -> (u64, Duration) {
+    let addr = c.nodes[0].as_ref().unwrap().metrics_addr.unwrap();
+    let text = reqwest::get(format!("http://{addr}/metrics"))
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let sample = |what: &str| {
+        let head = format!("calimero_wasm_run_duration_seconds_{what}{{kind=\"{kind}\"}} ");
+        text.lines()
+            .find_map(|l| l.strip_prefix(&head))
+            .map_or("0", str::trim)
+            .to_owned()
+    };
+    (
+        sample("count").parse().unwrap(),
+        Duration::from_secs_f64(sample("sum").parse().unwrap()),
+    )
+}
+
 /// Sets the cluster's `maxFuelPerDeveloperPerDay` through the ops API (a decimal
 /// string).
 async fn set_fuel_limit(ops: &Client, limit: u64) {
