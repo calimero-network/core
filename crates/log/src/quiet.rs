@@ -2,7 +2,8 @@
 //! ([design note](https://github.com/calimero-network/core/blob/master/docs/design/quiet-groups.md)).
 //!
 //! A leader whose group's log has not grown for [`QUIET_AFTER`] ticks, applied in full and
-//! matched by every follower, sends each follower a [`QuietNotice`]. A follower that holds the
+//! matched by every follower, sends each follower a [`QuietNotice`], once it knows when that
+//! follower started (else it asks with an [`AliveNotice`] first). A follower that holds the
 //! same leader, term and last index turns the group's elections off and answers yes; once every
 //! follower has, the leader's tick skips the group. Any other message for the group wakes it
 //! where it arrives (elections back on), and the leader's tick wakes it when its log grows, its
@@ -56,7 +57,8 @@ pub struct WakeNotice {
 }
 
 /// A node's notice that it lives, sent once a tick to every other member of the quiet groups it
-/// leads; `started` is when it started (ms since the epoch), so a restart shows.
+/// leads, and to a follower before its first [`QuietNotice`]; `started` is when it started (ms
+/// since the epoch), so a restart shows.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AliveNotice {
     pub from: NodeId,
@@ -343,15 +345,22 @@ impl Quiet {
                     chunk.to_vec(),
                 );
                 drop(tokio::spawn(async move {
+                    // Known before its groups are quiet, so that a restart from then on shows.
+                    let known = this.state().peer_started.contains_key(&peer);
+                    let known = known || this.say_alive(peer, addr.clone(), &transport).await;
                     let groups: Vec<GroupId> = chunk.iter().map(|(g, _)| *g).collect();
                     let items = chunk
                         .into_iter()
                         .map(|(g, n)| (g, RpcRequest::Quiet(n)))
                         .collect();
-                    let answers = transport.send_batch(peer, addr, items).await;
+                    let answers = if known {
+                        transport.send_batch(peer, addr, items).await.ok()
+                    } else {
+                        None
+                    };
                     for (i, group) in groups.into_iter().enumerate() {
                         let yes = matches!(
-                            answers.as_ref().ok().and_then(|a| a.get(i)),
+                            answers.as_ref().and_then(|a| a.get(i)),
                             Some(Ok(RpcResponse::Quiet(true)))
                         );
                         this.answered(group, yes);
@@ -359,21 +368,27 @@ impl Quiet {
                 }));
             }
         }
-        let alive = AliveNotice {
-            from: self.node,
-            started: self.started,
-        };
         for (peer, addr) in peers {
             let (this, transport) = (Arc::clone(self), Arc::clone(transport));
             drop(tokio::spawn(async move {
-                if let Ok(RpcResponse::Alive { started }) = transport
-                    .send(peer, addr, ALIVE_GROUP, RpcRequest::Alive(alive))
-                    .await
-                {
-                    this.peer_started(peer, started);
-                }
+                let _answered = this.say_alive(peer, addr, &transport).await;
             }));
         }
+    }
+
+    /// Send `peer` this node's [`AliveNotice`] and note when it says it started; whether it
+    /// answered.
+    async fn say_alive(&self, peer: NodeId, addr: String, transport: &Arc<dyn Transport>) -> bool {
+        let alive = RpcRequest::Alive(AliveNotice {
+            from: self.node,
+            started: self.started,
+        });
+        let answer = transport.send(peer, addr, ALIVE_GROUP, alive).await;
+        let Ok(RpcResponse::Alive { started }) = answer else {
+            return false;
+        };
+        self.peer_started(peer, started);
+        true
     }
 
     /// One follower's answer to a group's quiet notice; the group goes quiet once every
