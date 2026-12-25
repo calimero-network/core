@@ -1,6 +1,7 @@
 //! Nodes behind on system or organization state do not decide egress for a run or a stream.
 
 use super::*;
+use crate::harness::poll;
 
 /// A node behind on system state does not read the move as not having happened: a stream
 /// it would serve on the old epoch is refused until it catches up.
@@ -8,27 +9,33 @@ use super::*;
 async fn a_node_behind_on_system_state_starts_no_stream_after_a_move() {
     let mut w = open_with(true, |cfg| cfg.read_wait = SHORT_READ_WAIT).await;
     set(&mut w, true).await;
+    let node = |i: usize| w.c.nodes[i].as_ref().unwrap().node.clone();
     let behind = (0..3)
-        .find(|i| {
-            !w.c.nodes[*i]
-                .as_ref()
-                .unwrap()
-                .node
-                .system
-                .status()
-                .is_leader
-        })
+        .find(|i| !node(*i).system.status().is_leader && !node(*i).leads_org(&w.org))
         .unwrap();
+    // The three groups' leaders spread over the three nodes, so a target led by another node
+    // than the held one is made, not found: the move would wait on the held one.
+    let target = loop {
+        let org = s(&w
+            .alice
+            .orgs()
+            .create("Target", None, None)
+            .await
+            .map(wire)
+            .unwrap()["orgId"]);
+        let mut leader = None;
+        poll::until(poll::EVENTUALLY, "the target's group has a leader", || {
+            leader = (0..3).find(|i| node(*i).leads_org(&org));
+            leader.is_some() && node(behind).sys(|st| st.tenant_groups.contains_key(&org))
+        })
+        .await;
+        if leader != Some(behind) {
+            break org;
+        }
+    };
     assert_eq!(stream(&w, &w.carol[behind]).await.unwrap(), file_bytes());
     let dir = w.c.configs[behind].data_dir.clone();
     calimero_log::testing::hold_apply(&dir, calimero_node::node::SYSTEM_GROUP);
-    let target = s(&w
-        .alice
-        .orgs()
-        .create("Target", None, None)
-        .await
-        .map(wire)
-        .unwrap()["orgId"]);
     let _moved = w
         .alice
         .apps()
