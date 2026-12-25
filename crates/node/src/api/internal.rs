@@ -837,10 +837,13 @@ async fn internal_storage(
     // `egress`: the app's bytes egress switch and, with `log`, its egress log instead.
     if body["egress"].as_bool().unwrap_or(false) {
         let log = body["log"].as_bool().unwrap_or(false);
-        let state = g
+        let mut state = g
             .read_strong(|m, _| m.bytes_egress(log))
             .await
             .map_err(|e| ApiError::unavailable(&e.to_string()))?;
+        if !log {
+            node.judge_switch(app, &mut state).await?;
+        }
         return Ok(Json(json!(state)));
     }
     // `strong`: answered only by the app's leader, after it confirmed it leads.

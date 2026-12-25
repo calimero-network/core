@@ -11,10 +11,11 @@ use reqwest::Method;
 use serde_json::{json, Value};
 
 use crate::common::egress::{
-    applied_everywhere, big_file, file_bytes, log, open, open_with, s, set, set_everywhere, World,
-    BIG_LEN, BIG_PARTS, FILE_LEN, PACKAGE, SHORT_READ_WAIT,
+    applied_everywhere, big_file, file_bytes, hold_mirrors, log, open, open_in, open_with, s, set,
+    set_everywhere, World, BIG_LEN, BIG_PARTS, FILE_LEN, PACKAGE, SHORT_READ_WAIT,
 };
 use crate::common::{self, drain, sha256_hex, typed, wire};
+use crate::harness::poll::{self, EVENTUALLY};
 
 const CSP: &str = "sandbox; default-src 'none'";
 const RATE_BURST: usize = 7_000; // past the node's 6,000 reads a minute
@@ -792,6 +793,123 @@ async fn a_looping_public_view_is_stopped() {
             .status,
         200
     );
+}
+
+fn node_at(w: &World, i: usize) -> std::sync::Arc<calimero_node::Node> {
+    std::sync::Arc::clone(&w.c.nodes[i].as_ref().unwrap().node)
+}
+
+/// What node `behind` answers, asked while it takes nothing of `group`: it says nothing until it does.
+async fn once_caught_up(w: &World, behind: usize, group: u64) -> Got {
+    let echo = args(&json!({ "text": "x" }));
+    let mut got = std::pin::pin!(get(w, behind, "publicEcho", &echo));
+    // Long enough for an answer that waits for nothing.
+    let early = tokio::time::timeout(SHORT_READ_WAIT, &mut got).await;
+    calimero_node::testing::hold_raft(&w.c.urls[behind], group, false);
+    assert!(early.is_err(), "answered {}", early.unwrap().status);
+    got.await
+}
+
+/// A node whose copy of the app's organization does not have the app yet serves its public view
+/// once the copy has it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_public_view_waits_for_the_organizations_copy_to_have_the_app() {
+    let mut w = open_with(true, |c| c.read_wait = EVENTUALLY).await;
+    let behind = (1..3).find(|i| !node_at(&w, *i).leads_org(&w.org)).unwrap();
+    let at = node_at(&w, behind);
+    let group = at.sys(|s| s.tenant_groups[&w.org]);
+    calimero_node::testing::hold_raft(&w.c.urls[behind], group, true);
+    w.app = another_app(&w).await;
+    set(&mut w, true).await;
+    poll::until(EVENTUALLY, "root's record names the app", || {
+        at.sys(|s| s.apps.records.contains_key(&w.app))
+    })
+    .await;
+    assert_eq!(at.tenant_app_org(&w.org, &w.app), None);
+    let got = once_caught_up(&w, behind, group).await;
+    assert_eq!((got.status, got.json()), (200, json!("x")));
+}
+
+/// The switch counts under the epoch the organization's own group has for the app, which a move
+/// ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_public_view_is_judged_on_the_epoch_of_the_organizations_group() {
+    let mut w = open_with(true, |c| c.read_wait = EVENTUALLY).await;
+    set_everywhere(&mut w, true).await;
+    let target = w.alice.orgs().create("Target", None, None).await.unwrap();
+    let behind = (1..3).find(|i| !node_at(&w, *i).leads_org(&w.org)).unwrap();
+    let group = node_at(&w, behind).sys(|s| s.tenant_groups[&w.org]);
+    hold_mirrors(&w.c, true);
+    calimero_node::testing::hold_raft(&w.c.urls[behind], group, true);
+    let _moved = w
+        .alice
+        .apps()
+        .app_move(&w.app, &target.org_id, Some(false), Some(&mut w.alice_pk))
+        .await
+        .unwrap();
+    let got = once_caught_up(&w, behind, group).await;
+    hold_mirrors(&w.c, false);
+    assert_eq!(got.status, 404);
+    guarded(&got, "no-store");
+}
+
+/// A node that holds no copy of the organization goes by the app's leader, which judges the epoch
+/// on the organization's group, whatever root's record says.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_node_without_the_organization_serves_a_public_view_as_the_apps_leader_judges_it() {
+    let mut w = open_in(common::Cluster::start(5).await, true).await;
+    set_everywhere(&mut w, true).await;
+    let outside = |i: &usize| {
+        let at = node_at(&w, *i);
+        at.reads_org_remotely_for_test(&w.org) && at.hosted(&w.app).is_none()
+    };
+    poll::until(EVENTUALLY, "a node holds neither", || {
+        (0..5).any(|i| outside(&i))
+    })
+    .await;
+    let asked = (0..5).find(outside).unwrap();
+    let target = w.alice.orgs().create("Target", None, None).await.unwrap();
+    let echo = args(&json!({ "text": "x" }));
+    assert_eq!(get(&w, asked, "publicEcho", &echo).await.status, 200);
+    hold_mirrors(&w.c, true);
+    let _moved = w
+        .alice
+        .apps()
+        .app_move(&w.app, &target.org_id, Some(false), Some(&mut w.alice_pk))
+        .await
+        .unwrap();
+    let got = get(&w, asked, "publicEcho", &echo).await;
+    let mirrored = node_at(&w, asked).sys(|s| s.apps.records[&w.app].org.clone());
+    hold_mirrors(&w.c, false);
+    assert_eq!(mirrored, w.org, "root's record is still the former one");
+    assert_eq!(got.status, 404);
+    guarded(&got, "no-store");
+}
+
+/// A node that cannot catch up says what its own copy does: `503` for a view that copy serves,
+/// else the `404` of an app nobody has.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_node_that_cannot_catch_up_serves_no_public_view() {
+    let mut w = open_with(true, |cfg| cfg.read_wait = SHORT_READ_WAIT).await;
+    set_everywhere(&mut w, true).await;
+    let missing = missing_app(&w).await;
+    let behind = (1..3).find(|i| !node_at(&w, *i).leads_org(&w.org)).unwrap();
+    let at = node_at(&w, behind);
+    let group = at.sys(|s| s.tenant_groups[&w.org]);
+    calimero_node::testing::hold_raft(&w.c.urls[behind], group, true);
+    let new = another_app(&w).await;
+    poll::until(EVENTUALLY, "root's record names the app", || {
+        at.sys(|s| s.apps.records.contains_key(&new))
+    })
+    .await;
+    let echo = args(&json!({ "text": "x" }));
+    let served = get(&w, behind, "publicEcho", &echo).await;
+    let u = url(&w, behind, &new, "publicEcho", &echo);
+    let unknown = send(&reqwest::Client::new(), Method::GET, u).await;
+    calimero_node::testing::hold_raft(&w.c.urls[behind], group, false);
+    assert_eq!(served.status, 503);
+    guarded(&served, "no-store");
+    identical(&unknown, &missing, "an app its copy does not have");
 }
 
 /// A percent-escaped method or app is refused with the route's headers, never served without them.

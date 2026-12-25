@@ -433,6 +433,22 @@ impl Node {
         Err(ApiError::unavailable("no replica answered"))
     }
 
+    /// Turns the switch of `state` off unless it was set under the epoch the app's organization has
+    /// for it: the node asking may hold no copy of that organization to judge it on.
+    pub(crate) async fn judge_switch(
+        &self,
+        app_id: &str,
+        state: &mut EgressState,
+    ) -> Result<(), ApiError> {
+        if let Some(switch) = state.switch.as_mut().filter(|s| s.on) {
+            let org = self.app(app_id).await?.org;
+            require_caught_up(self.caught_up_within_read_wait(&org).await)?;
+            let app = self.authoritative_app(app_id);
+            switch.on = app.is_some_and(|a| a.egress_epoch == switch.epoch);
+        }
+        Ok(())
+    }
+
     /// Whether the release running `bundle` declares `bytes.egress` and the owner's switch is on
     /// under the app's current `egress_epoch` (`on_under`: the one it is on under).
     pub(crate) fn egress_open(&self, app_id: &str, bundle: &str, on_under: Option<u64>) -> bool {
