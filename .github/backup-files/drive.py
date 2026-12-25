@@ -54,6 +54,8 @@ ROUND_LIMIT = 900  # seconds one round of backups may take
 class Cluster(rv2.Cluster):
     """Each node with its own backup directory, as in production."""
 
+    copies = False  # whether the side that runs copies the bytes of files
+
     def backups(self, i):
         return self.workdir / f"backups{i}"
 
@@ -101,12 +103,13 @@ class Cluster(rv2.Cluster):
             return list(pool.map(one, self.ids))
 
     def waiting(self):
-        """The segments not copied yet, on all nodes; 0 on a side that copies none."""
+        """The segments not copied yet, on all nodes, once a round ran; 0 on the side that copies none."""
         n = 0
         for i in self.ids:
             with urllib.request.urlopen(f"http://127.0.0.1:{self.base_port + 50 + i}/metrics", timeout=60) as r:
                 text = r.read().decode()
             found = re.search(r"^calimero_backup_segments_waiting (\d+)", text, re.M)
+            assert found or not self.copies, f"node {i} does not know what waits"
             n += int(found[1]) if found else 0
         return n
 
@@ -261,6 +264,7 @@ def wait(c, apps, figures, leader):
 
 def one_run(c, apps, side):
     figures = {}
+    c.copies = side == "pr"
     for i in c.ids:
         shutil.rmtree(c.backups(i), ignore_errors=True)
         c.binaries[i] = str(A.bin / f"merod-{side}")
