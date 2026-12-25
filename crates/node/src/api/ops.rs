@@ -939,7 +939,8 @@ async fn move_replicas(
         return Err(crate::node::rejected(crate::system::MOVE_REPLACED));
     }
     let change_by = until.min(tokio::time::Instant::now() + node.move_voters_wait());
-    (g.change_voters(target.clone(), change_by).await).map_err(|e| membership_err(&e))?;
+    let held = (g.change_voters_held(held, target.clone(), change_by).await)
+        .map_err(|e| membership_err(&e))?;
     if !target.contains(&node.config.node_id) {
         (g.wait_stepped_down(until).await).map_err(|e| membership_err(&e))?;
     }

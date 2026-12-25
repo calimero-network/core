@@ -18,9 +18,11 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   follower has an entry, for as long as it gets further, by its log or by the snapshot pieces it
   answered, `network::SnapshotsSent`), keeps this node's proposals out with
   `Group::hold_proposals` (the proposal lock, the pipeline drained and the whole log applied)
+  until the change ends (`Group::change_voters_held`, which names the hold's leader term)
   and, where the leader leaves, waits for `Group::wait_stepped_down`: a removed leader goes on
   committing for a moment. Regressions: `a_learner_is_waited_for_while_it_gets_further`,
-  `held_proposals_wait_and_the_ones_before_are_applied`.
+  `held_proposals_wait_and_the_ones_before_are_applied`,
+  `proposals_stay_held_until_a_voter_change_given_up_on_ends`.
 - Read leases (`Group::set_read_lease`, off by default): after a majority round that confirmed it
   leads, a leader serves `read_strong` at its commit index without a round until the round's start
   plus `lease_len` (the shortest election timeout less a tenth, at least 50 ms), while it still

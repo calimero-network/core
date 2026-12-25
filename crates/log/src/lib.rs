@@ -27,7 +27,7 @@ use futures_util::FutureExt;
 use openraft::error::{ClientWriteError, InitializeError, LinearizableReadError, RaftError};
 use openraft::impls::leader_id_adv::LeaderId;
 use openraft::raft::WriteOption;
-use openraft::{BasicNode, ReadPolicy, ServerState};
+use openraft::{BasicNode, Precondition, ReadPolicy, ServerState};
 use tokio::sync::{watch, Mutex, Semaphore};
 
 pub mod digest;
@@ -163,6 +163,12 @@ pub enum WriteError {
 /// machine's base check refuses one built on a state the earlier entry changes, should it
 /// commit after all.
 pub type Deadline = tokio::time::Instant;
+/// This node's proposals on a group, held back until it drops ([`Group::hold_proposals`]).
+#[derive(Debug)]
+pub struct HeldProposals {
+    _lock: tokio::sync::OwnedMutexGuard<()>,
+    leader: LeaderId<u64, NodeId>, // the group's as the hold began
+}
 
 // What a write was waiting for when its deadline passed ([`WriteError::TimedOut`]).
 const LOCK: &str = "waiting for the group's earlier proposal";
@@ -602,7 +608,7 @@ pub struct Group<M: Machine> {
     shared: Shared<M>,
     state: GroupState,
     applied_rx: watch::Receiver<u64>,
-    propose_lock: Mutex<()>,
+    propose_lock: Arc<Mutex<()>>,
     /// Entries proposed ahead of the log ([`Group::propose_pipelined`]): the machine as they
     /// leave it, while any is in flight.
     spec: std::sync::Mutex<Option<Spec<M>>>,
@@ -1902,16 +1908,17 @@ impl<M: Machine> Group<M> {
 
     /// Hold back this node's proposals on the group until the answer drops: every entry it
     /// proposed before is applied here, and a later one waits its own deadline.
-    pub async fn hold_proposals(
-        &self,
-        deadline: Deadline,
-    ) -> Result<tokio::sync::MutexGuard<'_, ()>, WriteError> {
-        let held = by(deadline, LOCK, self.propose_lock.lock()).await?;
+    pub async fn hold_proposals(&self, deadline: Deadline) -> Result<HeldProposals, WriteError> {
+        let lock = Arc::clone(&self.propose_lock).lock_owned();
+        let lock = by(deadline, LOCK, lock).await?;
         by(deadline, DRAIN, self.pipeline.drained()).await?;
         // A proposal whose caller gave up may have left its entry in the log.
         let raft = self.raft();
-        let last = raft.with_raft_state(|st| st.log_ids.last().map_or(0, |id| id.index));
-        let last = (by(deadline, DRAIN, last).await?)
+        let state = raft.with_raft_state(|st| {
+            let last = st.log_ids.last().map_or(0, |id| id.index);
+            (last, *st.vote_ref().leader_id())
+        });
+        let (last, leader) = (by(deadline, DRAIN, state).await?)
             .map_err(|e| WriteError::Unavailable(e.to_string()))?;
         let left = deadline.saturating_duration_since(tokio::time::Instant::now());
         if !self.wait_applied(last, left).await {
@@ -1920,7 +1927,10 @@ impl<M: Machine> Group<M> {
                 late: Late::never(),
             });
         }
-        Ok(held)
+        Ok(HeldProposals {
+            _lock: lock,
+            leader,
+        })
     }
 
     /// Wait, until `deadline`, for this node to lead the group no more: a leader voted out goes
@@ -1976,22 +1986,65 @@ impl<M: Machine> Group<M> {
         voters: BTreeSet<NodeId>,
         deadline: Deadline,
     ) -> Result<(), WriteError> {
+        self.change_voters_with(None, voters, deadline)
+            .await
+            .map(drop)
+    }
+
+    /// [`Self::change_voters`] with this node's proposals held back until the change ends, past
+    /// `deadline` too: it may still come then, and an entry before it would not count its voters.
+    /// Refused where the group has had another leader since the hold began, which held nothing.
+    /// Answers the hold, or none where this node leads no more, which ends it at once.
+    pub async fn change_voters_held(
+        &self,
+        held: HeldProposals,
+        voters: BTreeSet<NodeId>,
+        deadline: Deadline,
+    ) -> Result<Option<HeldProposals>, WriteError> {
+        self.change_voters_with(Some(held), voters, deadline).await
+    }
+
+    async fn change_voters_with(
+        &self,
+        mut held: Option<HeldProposals>,
+        voters: BTreeSet<NodeId>,
+        deadline: Deadline,
+    ) -> Result<Option<HeldProposals>, WriteError> {
         by(deadline, LEAD, self.renew_quorum_if_lapsed()).await??;
         let raft = self.raft();
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "in its own task so the two steps finish together; the caller's wait for \
-                      it is bounded by `deadline`"
-        )]
-        let change =
-            tokio::spawn(
-                async move { from_core(&raft, raft.change_membership(voters, false)).await },
+        let led = held.as_ref().map(|h| h.leader);
+        let term = led.map_or_else(|| raft.metrics().borrow_watched().current_term, |l| l.term);
+        let still_led = led.map(|committed_leader_id| Precondition::CommittedLeaderId {
+            committed_leader_id,
+        });
+        let change = tokio::spawn(async move {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "in its own task so the two steps finish together; the caller's wait for \
+                          it is bounded by `deadline`"
+            )]
+            let mut change = from_core(&raft, raft.change_membership_if(voters, false, still_led));
+            let wait = raft.wait(None);
+            let led_on = wait.metrics(
+                |m| m.state != ServerState::Leader || m.current_term != term,
+                "it leads this term no more",
             );
-        match by(deadline, MEMBERSHIP, change)
+            let changed = tokio::select! {
+                biased;
+                changed = &mut change => changed,
+                // Raft answers a change left undecided in the log only once a leader decides it.
+                _ = led_on => {
+                    drop(held.take());
+                    change.await
+                }
+            };
+            (changed, held)
+        });
+        let (changed, held) = by(deadline, MEMBERSHIP, change)
             .await?
-            .map_err(|e| WriteError::Unavailable(e.to_string()))??
-        {
-            Ok(_) => Ok(()),
+            .map_err(|e| WriteError::Unavailable(e.to_string()))?;
+        match changed? {
+            Ok(_) => Ok(held),
             Err(RaftError::APIError(ClientWriteError::ForwardToLeader(f))) => {
                 forward(f.leader_id, f.leader_node)
             }
@@ -2881,7 +2934,7 @@ impl Engine {
             shared,
             state,
             applied_rx,
-            propose_lock: Mutex::new(()),
+            propose_lock: Arc::default(),
             spec: std::sync::Mutex::new(None),
             pipeline: Arc::new(Pipeline {
                 inflight: watch::channel(0).0,
