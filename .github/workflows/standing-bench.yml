@@ -75,7 +75,7 @@ jobs:
           retention-days: 7
 
   measure:
-    name: write at the leader, ${{ matrix.clients }}, ${{ matrix.what }}, machine ${{ matrix.machine }}
+    name: synchronous calls, ${{ matrix.clients }}, ${{ matrix.what }}, machine ${{ matrix.machine }}
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     strategy:
@@ -85,14 +85,14 @@ jobs:
         clock: [tsc]
         machine: [1, 2, 3]
         case: [calls]
-        clients: [1, 64]
+        clients: [16]
         access: [50] # --sys-read-lease-ms, the default
     env:
       WHAT: ${{ matrix.what }}
       CLOCK: ${{ matrix.clock }}
       CASE: ${{ matrix.case }}
       ACCESS: ${{ matrix.access }}
-      ONLY: write, leader, ${{ matrix.clients }}
+      ONLY: synchronous call, ${{ matrix.clients }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -184,7 +184,7 @@ jobs:
       - name: Apply the rule
         run: |
           set -o pipefail
-          for clients in 1 64; do
+          for clients in 16; do
             mkdir "of-$clients" && mv results/result-"$clients"-* "of-$clients"/
             python3 .github/standing-bench/pairs.py judge "of-$clients" | tee -a "$GITHUB_STEP_SUMMARY"
           done
