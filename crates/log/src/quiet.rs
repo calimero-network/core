@@ -2,7 +2,8 @@
 //! ([design note](https://github.com/calimero-network/core/blob/master/docs/design/quiet-groups.md)).
 //!
 //! A leader whose group's log has not grown for [`QUIET_AFTER`] ticks, applied in full and
-//! matched by every follower, sends each follower a [`QuietNotice`]. A follower that holds the
+//! matched by every follower, sends each follower a [`QuietNotice`], once it knows when that
+//! follower started (else it asks with an [`AliveNotice`] first). A follower that holds the
 //! same leader, term and last index turns the group's elections off and answers yes; once every
 //! follower has, the leader's tick skips the group. Any other message for the group wakes it
 //! where it arrives (elections back on), and the leader's tick wakes it when its log grows, its
@@ -56,7 +57,8 @@ pub struct WakeNotice {
 }
 
 /// A node's notice that it lives, sent once a tick to every other member of the quiet groups it
-/// leads; `started` is when it started (ms since the epoch), so a restart shows.
+/// leads, and to a follower before its first [`QuietNotice`]; `started` is when it started (ms
+/// since the epoch), so a restart shows.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AliveNotice {
     pub from: NodeId,
@@ -343,20 +345,22 @@ impl Quiet {
                     chunk.to_vec(),
                 );
                 drop(tokio::spawn(async move {
-                    // Its start is known before its groups go quiet: learned after, it would
-                    // wake them all.
-                    if !this.state().peer_started.contains_key(&peer) {
-                        this.say_alive(peer, addr.clone(), &transport).await;
-                    }
+                    // Known before its groups are quiet, so that a restart from then on shows.
+                    let known = this.state().peer_started.contains_key(&peer);
+                    let known = known || this.say_alive(peer, addr.clone(), &transport).await;
                     let groups: Vec<GroupId> = chunk.iter().map(|(g, _)| *g).collect();
                     let items = chunk
                         .into_iter()
                         .map(|(g, n)| (g, RpcRequest::Quiet(n)))
                         .collect();
-                    let answers = transport.send_batch(peer, addr, items).await;
+                    let answers = if known {
+                        transport.send_batch(peer, addr, items).await.ok()
+                    } else {
+                        None
+                    };
                     for (i, group) in groups.into_iter().enumerate() {
                         let yes = matches!(
-                            answers.as_ref().ok().and_then(|a| a.get(i)),
+                            answers.as_ref().and_then(|a| a.get(i)),
                             Some(Ok(RpcResponse::Quiet(true)))
                         );
                         this.answered(group, yes);
@@ -367,22 +371,24 @@ impl Quiet {
         for (peer, addr) in peers {
             let (this, transport) = (Arc::clone(self), Arc::clone(transport));
             drop(tokio::spawn(async move {
-                this.say_alive(peer, addr, &transport).await;
+                let _answered = this.say_alive(peer, addr, &transport).await;
             }));
         }
     }
 
-    /// Send `peer` this node's [`AliveNotice`] and take its answer.
-    async fn say_alive(&self, peer: NodeId, addr: String, transport: &Arc<dyn Transport>) {
+    /// Send `peer` this node's [`AliveNotice`] and note when it says it started; whether it
+    /// answered.
+    async fn say_alive(&self, peer: NodeId, addr: String, transport: &Arc<dyn Transport>) -> bool {
         let alive = RpcRequest::Alive(AliveNotice {
             from: self.node,
             started: self.started,
         });
-        if let Ok(RpcResponse::Alive { started }) =
-            transport.send(peer, addr, ALIVE_GROUP, alive).await
-        {
-            self.peer_started(peer, started);
-        }
+        let answer = transport.send(peer, addr, ALIVE_GROUP, alive).await;
+        let Ok(RpcResponse::Alive { started }) = answer else {
+            return false;
+        };
+        self.peer_started(peer, started);
+        true
     }
 
     /// One follower's answer to a group's quiet notice; the group goes quiet once every
@@ -426,13 +432,17 @@ impl Quiet {
 
     /// A peer's answer to this node's [`AliveNotice`]: a peer that started again since it
     /// last answered wakes the groups quiet here that it follows, so their heartbeats reach
-    /// its newly started cores before their election timers fire. So does its first answer:
-    /// it may have started again since it agreed to the quiet.
+    /// its newly started cores before their election timers fire, and refuses the quiet notices
+    /// still waiting for answers.
     fn peer_started(&self, peer: NodeId, started: u64) {
         let mut s = self.state();
-        if s.peer_started.insert(peer, started) != Some(started) {
-            s.led
-                .retain(|_, led| !led.members.iter().any(|(id, _)| *id == peer));
+        let before = s.peer_started.insert(peer, started);
+        if before.is_some_and(|b| b != started) {
+            let follows = |members: &[(NodeId, String)]| members.iter().any(|(id, _)| *id == peer);
+            s.led.retain(|_, led| !follows(&led.members));
+            for p in s.pending.values_mut() {
+                p.refused |= follows(&p.members);
+            }
         }
     }
 
@@ -608,34 +618,47 @@ mod tests {
         assert_eq!(v.caught_up(), None, "not the leader");
     }
 
-    /// Node 1's quiet groups: 1 and 2 with node 2 in them, 3 without.
-    fn leads_quiet_groups(quiet: &Quiet) {
-        let mut s = quiet.state();
+    #[test]
+    fn a_follower_that_restarts_while_its_group_waits_for_answers_keeps_it_awake() {
+        for (now, quiet_after) in [(100, true), (200, false)] {
+            let quiet = Quiet::new(1);
+            quiet.peer_started(2, 100);
+            {
+                let mut s = quiet.state();
+                let _prev = s.idle.insert(7, (Some(9), QUIET_AFTER));
+                let pending = Pending {
+                    term: 3,
+                    index: 9,
+                    members: leader_view(9).members,
+                    sent: true,
+                    waiting: 2,
+                    refused: false,
+                };
+                let _prev = s.pending.insert(7, pending);
+            }
+            quiet.answered(7, true);
+            quiet.peer_started(2, now);
+            quiet.answered(7, true);
+            assert_eq!(quiet.is_quiet(7), quiet_after, "started at {now}");
+        }
+    }
+
+    #[test]
+    fn a_peers_restart_wakes_only_its_groups_and_the_same_answer_again_none() {
+        let quiet = Quiet::new(1);
+        quiet.peer_started(2, 100);
         for (group, peer) in [(1, 2), (2, 2), (3, 3)] {
             let led = Led {
                 term: 1,
                 index: 1,
                 members: vec![(peer, String::new())],
             };
-            let _prev = s.led.insert(group, led);
+            let _prev = quiet.state().led.insert(group, led);
         }
-    }
-
-    #[test]
-    fn a_peers_first_answer_wakes_its_groups_and_the_same_one_again_does_not() {
-        let quiet = Quiet::new(1);
-        leads_quiet_groups(&quiet);
-        let awake = |quiet: &Quiet| (1..=3).filter(|g| !quiet.is_quiet(*g)).collect::<Vec<_>>();
+        let awake = || (1..=3).filter(|g| !quiet.is_quiet(*g)).collect::<Vec<_>>();
         quiet.peer_started(2, 100);
-        assert_eq!(
-            awake(&quiet),
-            [1, 2],
-            "it may have restarted since it agreed"
-        );
-        leads_quiet_groups(&quiet);
-        quiet.peer_started(2, 100);
-        assert_eq!(awake(&quiet), [0; 0], "once for a pair of nodes");
+        assert_eq!(awake(), [0; 0], "the same start");
         quiet.peer_started(2, 200);
-        assert_eq!(awake(&quiet), [1, 2], "it restarted");
+        assert_eq!(awake(), [1, 2], "it restarted");
     }
 }
