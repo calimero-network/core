@@ -1056,6 +1056,285 @@ pub(crate) fn raft_held(public_url: &str, group: u64) -> bool {
         .is_ok_and(|h| h.iter().any(|(u, g)| u == public_url && *g == group))
 }
 
+/// Refreshes held between reading their token and exchanging it, by the node's public URL: how
+/// many more to hold, and how many wait there now.
+static HELD_REFRESHES: Mutex<Vec<(String, u32, u32)>> = Mutex::new(Vec::new());
+
+/// Make the next `refreshes` refreshes that would exchange a token on the node at `public_url`
+/// wait once they read it, until [`release_refreshes`].
+pub fn hold_refreshes(public_url: &str, refreshes: u32) {
+    release_refreshes(public_url);
+    if let Ok(mut h) = HELD_REFRESHES.lock() {
+        h.push((public_url.to_owned(), refreshes, 0));
+    }
+}
+
+/// Lets go what [`hold_refreshes`] holds on the node at `public_url`.
+pub fn release_refreshes(public_url: &str) {
+    if let Ok(mut h) = HELD_REFRESHES.lock() {
+        h.retain(|(u, ..)| u != public_url);
+    }
+}
+
+/// How many refreshes wait on the node at `public_url` ([`hold_refreshes`]).
+#[must_use]
+pub fn refreshes_waiting(public_url: &str) -> u32 {
+    HELD_REFRESHES
+        .lock()
+        .ok()
+        .and_then(|h| h.iter().find(|(u, ..)| u == public_url).map(|h| h.2))
+        .unwrap_or_default()
+}
+
+/// Waits while [`hold_refreshes`] holds this refresh.
+pub(crate) async fn pass_refresh(public_url: &str) {
+    let held = HELD_REFRESHES.lock().is_ok_and(|mut h| {
+        let mine = h
+            .iter_mut()
+            .find(|(u, more, _)| u == public_url && *more > 0);
+        mine.map(|(_, more, waiting)| (*more, *waiting) = (*more - 1, *waiting + 1))
+            .is_some()
+    });
+    while held && refreshes_waiting(public_url) > 0 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Nodes that open no session group, by their public URL.
+static CLOSED_SESSIONS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Make the node at `public_url` find no session group open on it while `closed`, as one that
+/// just started.
+pub fn close_session_groups(public_url: &str, closed: bool) {
+    if let Ok(mut c) = CLOSED_SESSIONS.lock() {
+        c.retain(|u| u != public_url);
+        if closed {
+            c.push(public_url.to_owned());
+        }
+    }
+}
+
+/// Whether [`close_session_groups`] closed them on the node at `public_url`.
+pub(crate) fn session_groups_closed(public_url: &str) -> bool {
+    CLOSED_SESSIONS
+        .lock()
+        .is_ok_and(|c| c.iter().any(|u| u == public_url))
+}
+
+/// How many forwarded token exchanges a node still answers as if it had not, by its public URL.
+static LOST_EXCHANGES: Mutex<Vec<(String, u32)>> = Mutex::new(Vec::new());
+
+/// Lose the node at `public_url`'s next `answers` answers to a token exchange another node
+/// forwarded to it, after it decided each.
+pub fn lose_exchange_answers(public_url: &str, answers: u32) {
+    if let Ok(mut l) = LOST_EXCHANGES.lock() {
+        l.retain(|(u, _)| u != public_url);
+        l.push((public_url.to_owned(), answers));
+    }
+}
+
+/// How many answers the node at `public_url` still loses ([`lose_exchange_answers`]).
+#[must_use]
+pub fn exchange_answers_to_lose(public_url: &str) -> u32 {
+    LOST_EXCHANGES
+        .lock()
+        .ok()
+        .and_then(|l| l.iter().find(|(u, _)| u == public_url).map(|l| l.1))
+        .unwrap_or_default()
+}
+
+/// Whether [`lose_exchange_answers`] loses this answer.
+pub(crate) fn exchange_answer_lost(public_url: &str) -> bool {
+    LOST_EXCHANGES.lock().is_ok_and(|mut l| {
+        let left = l.iter_mut().find(|(u, n)| u == public_url && *n > 0);
+        left.map(|(_, n)| *n -= 1).is_some()
+    })
+}
+
+/// Which forwarded system writes a node refuses, by its public URL, and the time each it
+/// refused was given.
+static REFUSED_WRITES: Mutex<Vec<(String, WriteFilter, Vec<Duration>)>> = Mutex::new(Vec::new());
+
+/// What [`refuse_writes`] answers a system write with, if it refuses it.
+pub type WriteFilter = fn(&crate::system::SystemCmd) -> Option<crate::error::ApiError>;
+
+/// Make the node at `public_url` answer the system writes another node forwards to it as
+/// `refused` does, before it proposes them, until `None`.
+pub fn refuse_writes(public_url: &str, refused: Option<WriteFilter>) {
+    if let Ok(mut r) = REFUSED_WRITES.lock() {
+        r.retain(|(u, ..)| u != public_url);
+        r.extend(refused.map(|f| (public_url.to_owned(), f, Vec::new())));
+    }
+}
+
+/// The time each write the node at `public_url` refused since [`refuse_writes`] was given.
+#[must_use]
+pub fn refused_writes(public_url: &str) -> Vec<Duration> {
+    let refused = REFUSED_WRITES.lock().ok();
+    refused
+        .and_then(|r| {
+            r.iter()
+                .find(|(u, ..)| u == public_url)
+                .map(|r| r.2.clone())
+        })
+        .unwrap_or_default()
+}
+
+/// The answer [`refuse_writes`] gives `cmd`, which there was `within` for.
+pub(crate) fn write_refused(
+    public_url: &str,
+    cmd: &crate::system::SystemCmd,
+    within: Duration,
+) -> Option<crate::error::ApiError> {
+    let mut refused = REFUSED_WRITES.lock().ok()?;
+    let (_, answer, given) = refused.iter_mut().find(|(u, ..)| u == public_url)?;
+    let answer = answer(cmd)?;
+    given.push(within);
+    Some(answer)
+}
+
+/// Nodes whose channels to a peer take a time to open, by their public URL.
+static SLOW_CHANNELS: Mutex<Vec<(String, Duration)>> = Mutex::new(Vec::new());
+
+/// Make each request the node at `public_url` posts to a peer wait `delay` for its channel.
+pub fn slow_channels(public_url: &str, delay: Duration) {
+    if let Ok(mut s) = SLOW_CHANNELS.lock() {
+        s.retain(|(u, _)| u != public_url);
+        s.push((public_url.to_owned(), delay));
+    }
+}
+
+/// Waits as [`slow_channels`] says.
+pub(crate) async fn pass_channel(public_url: &str) {
+    let delay = SLOW_CHANNELS.lock().ok().and_then(|s| {
+        let mine = s.iter().find(|(u, _)| u == public_url);
+        mine.map(|(_, d)| *d)
+    });
+    if let Some(delay) = delay {
+        tokio::time::sleep(delay).await;
+    }
+}
+
+/// How many token exchanges a node sent to the log, by its public URL.
+static EXCHANGES_SENT: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Counts an exchange the node at `public_url` begins to send.
+pub(crate) fn note_exchange(public_url: &str) {
+    if let Ok(mut e) = EXCHANGES_SENT.lock() {
+        e.push(public_url.to_owned());
+    }
+}
+
+/// How many exchanges the refreshes on the node at `public_url` began to send so far.
+#[must_use]
+pub fn exchanges_sent(public_url: &str) -> usize {
+    EXCHANGES_SENT
+        .lock()
+        .map_or(0, |e| e.iter().filter(|u| *u == public_url).count())
+}
+
+/// How long a refresh may take on a node, by its public URL.
+static REFRESH_LIMITS: Mutex<Vec<(String, Duration)>> = Mutex::new(Vec::new());
+
+/// Give a refresh on the node at `public_url` `limit` instead of its own, until `None`.
+pub fn limit_refreshes(public_url: &str, limit: Option<Duration>) {
+    if let Ok(mut l) = REFRESH_LIMITS.lock() {
+        l.retain(|(u, _)| u != public_url);
+        l.extend(limit.map(|limit| (public_url.to_owned(), limit)));
+    }
+}
+
+/// How long each write of a refresh may take on a node, by its public URL.
+static REFRESH_WRITE_LIMITS: Mutex<Vec<(String, Duration)>> = Mutex::new(Vec::new());
+
+/// Give each write a refresh makes on the node at `public_url` at most `limit`, in place of
+/// [`crate::node::SYSTEM_WRITE_TIMEOUT`]: on a node that is behind, one lasts until its limit.
+pub fn limit_refresh_writes(public_url: &str, limit: Duration) {
+    if let Ok(mut l) = REFRESH_WRITE_LIMITS.lock() {
+        l.retain(|(u, _)| u != public_url);
+        l.push((public_url.to_owned(), limit));
+    }
+}
+
+/// The limit [`limit_refresh_writes`] set.
+pub(crate) fn refresh_write_limit(public_url: &str) -> Option<Duration> {
+    let limits = REFRESH_WRITE_LIMITS.lock().ok()?;
+    limits
+        .iter()
+        .find(|(u, _)| u == public_url)
+        .map(|(_, limit)| *limit)
+}
+
+/// The limit [`limit_refreshes`] set.
+pub(crate) fn refresh_limit(public_url: &str) -> Option<Duration> {
+    let limits = REFRESH_LIMITS.lock().ok()?;
+    limits
+        .iter()
+        .find(|(u, _)| u == public_url)
+        .map(|(_, l)| *l)
+}
+
+/// Nodes whose openings of a session group for a refresh wait, or fail so many times first, and
+/// how many began.
+static HELD_OPENINGS: Mutex<Vec<(String, usize, Option<usize>)>> = Mutex::new(Vec::new());
+
+/// Make the tasks that open a session group for a refresh on the node at `public_url` wait
+/// while `hold`.
+pub fn hold_openings(public_url: &str, hold: bool) {
+    if let Ok(mut h) = HELD_OPENINGS.lock() {
+        h.retain(|(u, ..)| u != public_url);
+        if hold {
+            h.push((public_url.to_owned(), 0, None));
+        }
+    }
+}
+
+/// Close the session groups of the node at `public_url` until a refresh opened one there, which
+/// fails `failures` times first.
+pub fn open_after(public_url: &str, failures: usize) {
+    if let Ok(mut h) = HELD_OPENINGS.lock() {
+        h.retain(|(u, ..)| u != public_url);
+        h.push((public_url.to_owned(), 0, Some(failures)));
+    }
+    close_session_groups(public_url, true);
+}
+
+/// How many openings began on the node at `public_url` since [`hold_openings`] or
+/// [`open_after`]; `None` without either.
+#[must_use]
+pub fn openings_begun(public_url: &str) -> Option<usize> {
+    let held = HELD_OPENINGS.lock().ok()?;
+    held.iter()
+        .find(|(u, ..)| u == public_url)
+        .map(|(_, n, _)| *n)
+}
+
+/// Waits while [`hold_openings`] holds this opening; one that [`open_after`] fails finds its
+/// group closed.
+pub(crate) async fn pass_opening(public_url: &str) {
+    let opens = HELD_OPENINGS.lock().is_ok_and(|mut h| {
+        let mine = h.iter_mut().find(|(u, ..)| u == public_url);
+        mine.is_some_and(|(_, begun, failures)| {
+            *begun += 1;
+            failures.is_some_and(|f| *begun > f)
+        })
+    });
+    if opens {
+        close_session_groups(public_url, false);
+    }
+    while opening_held(public_url) {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Whether [`hold_openings`] holds the openings on the node at `public_url`.
+fn opening_held(public_url: &str) -> bool {
+    HELD_OPENINGS.lock().is_ok_and(|h| {
+        h.iter()
+            .any(|(u, _, failures)| u == public_url && failures.is_none())
+    })
+}
+
 /// Nodes that bring no tenant's records to root's mirror, by their public URL.
 static HELD_MIRRORS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 

@@ -84,7 +84,7 @@ pub use recovery::Recovery;
 pub use recovery::{RecoveryFinished, RecoveryStarted};
 pub use sessions::{
     RefreshRows, RevokedAtRows, Rotated, RotatedRows, Sessions, SessionsRevoked,
-    MAX_ROTATED_PER_SESSION, REVOKED_SESSION_KEEP_SECS,
+    MAX_ROTATED_PER_SESSION, REFRESH_EXCHANGED, REVOKED_SESSION_KEEP_SECS,
 };
 
 /// What `ScopeApps` answers: the organization's mode after, and each package's app team.
@@ -7706,10 +7706,8 @@ pub enum SystemCmd {
     PutSession {
         hash: String,
         record: RefreshRecord,
-        /// The token was exchanged already (root holds it among its exchanged
-        /// tokens, after a cluster was founded again from its backups): it goes
-        /// to the group's exchanged tokens, so a copy presented again is a
-        /// reuse there (`RefreshReused`), as it was before the backup.
+        /// It goes to the group's exchanged tokens: with it the group remembers a session root
+        /// still holds a copy of, for as long as that copy lasts.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         exchanged: bool,
     },

@@ -266,6 +266,11 @@ pub const PEER_NODE_HEADER: &str = "x-calimero-node";
 /// Spec: <https://calimero-network.github.io/core/protocol/write-path/#forwarded-system-writes-are-read-where-they-were-asked>
 pub const APPLIED_INDEX_HEADER: &str = "x-calimero-applied-index";
 
+/// The header a forwarded system write (`internal/system`) names the milliseconds left for it
+/// with, so the leader stops waiting when the node that asked does. Without it the
+/// leader waits its own time.
+pub const WRITE_WITHIN_HEADER: &str = "x-calimero-write-within-ms";
+
 /// The group [`APPLIED_INDEX_HEADER`]'s index is in: the forwarding node waits only when its own
 /// replica of the command's shard is that group (a node that hosts no tenant group yet routes an
 /// organization's command to root).
@@ -304,6 +309,16 @@ pub const MAX_CONCURRENT_ISSUER_ATTESTS: usize = 8;
 /// How often [`Node::warm_issuers`] runs besides on each system change: a
 /// peer that could not be attested is tried again.
 pub const ISSUER_WARM_EVERY: Duration = Duration::from_secs(2);
+
+/// A peer's answer `v`, or the refusal it is.
+fn answered(status: reqwest::StatusCode, v: Value) -> eyre::Result<Value> {
+    if status.is_success() {
+        return Ok(v);
+    }
+    let err: ApiError = serde_json::from_value(v)
+        .unwrap_or_else(|_| ApiError::unavailable(&format!("peer answered {status}")));
+    Err(err.into())
+}
 
 impl Node {
     /// `attestor` for a peer of this cluster: its quote queues apart from
@@ -441,26 +456,22 @@ impl Node {
         path: &str,
         body: &(impl Serialize + ?Sized),
     ) -> eyre::Result<Value> {
-        self.peer_post_applied(addr, path, body)
-            .await
-            .map(|(v, _applied)| v)
+        let (status, _applied, v) = self.peer_answer(addr, path, body, None).await?;
+        answered(status, v)
     }
 
-    /// [`Self::peer_post`] with the group and log index the peer's answer names in
-    /// [`APPLIED_GROUP_HEADER`] and [`APPLIED_INDEX_HEADER`], when it names both.
+    /// [`Self::peer_post`] of a write that ends by `deadline` ([`WRITE_WITHIN_HEADER`]), with the
+    /// group and log index the peer's answer names in [`APPLIED_GROUP_HEADER`] and
+    /// [`APPLIED_INDEX_HEADER`], when it names both.
     pub(crate) async fn peer_post_applied(
         &self,
         addr: &str,
         path: &str,
         body: &(impl Serialize + ?Sized),
+        deadline: tokio::time::Instant,
     ) -> eyre::Result<(Value, Option<(GroupId, u64)>)> {
-        let (status, applied, v) = self.peer_answer(addr, path, body).await?;
-        if !status.is_success() {
-            let err: ApiError = serde_json::from_value(v.clone())
-                .unwrap_or_else(|_| ApiError::unavailable(&format!("peer answered {status}")));
-            return Err(err.into());
-        }
-        Ok((v, applied))
+        let (status, applied, v) = self.peer_answer(addr, path, body, Some(deadline)).await?;
+        Ok((answered(status, v)?, applied))
     }
 
     /// [`Self::peer_post`] answering the status and body as the peer sent them, refusals
@@ -472,7 +483,7 @@ impl Node {
         path: &str,
         body: &(impl Serialize + ?Sized),
     ) -> eyre::Result<(reqwest::StatusCode, Value)> {
-        let (status, _applied, v) = self.peer_answer(addr, path, body).await?;
+        let (status, _applied, v) = self.peer_answer(addr, path, body, None).await?;
         Ok((status, v))
     }
 
@@ -483,17 +494,22 @@ impl Node {
         addr: &str,
         path: &str,
         body: &(impl Serialize + ?Sized),
+        deadline: Option<tokio::time::Instant>,
     ) -> eyre::Result<(reqwest::StatusCode, Option<(GroupId, u64)>, Value)> {
         let peer = self.connected(addr).await?;
+        #[cfg(feature = "testing")]
+        crate::testing::pass_channel(&self.config.public_url).await;
         let url = calimero_sealed::client::resolve_path(&addr.parse()?, path)?;
-        let req = self
+        let mut req = self
             .http
             .post(url)
             .header("x-cluster-auth", &self.cluster_secret)
-            .header(PEER_NODE_HEADER, self.config.node_id.to_string())
-            .json(body)
-            .build()?;
-        let resp = peer.execute(req).await?;
+            .header(PEER_NODE_HEADER, self.config.node_id.to_string());
+        if let Some(deadline) = deadline {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            req = req.header(WRITE_WITHIN_HEADER, left.as_millis().to_string());
+        }
+        let resp = peer.execute(req.json(body).build()?).await?;
         let status = resp.status();
         let number = |name: &str| {
             resp.headers()
