@@ -346,7 +346,7 @@ async fn take_delivery(State(w): State<Arc<Waiting>>, Json(d): Json<Delivery>) -
 }
 
 /// Serve [`waiting_router`] on `listener` and ask the peers, in turn, until
-/// one delivers K_c or [`WAIT`] passes; then hand the address back.
+/// one delivers K_c or [`WAIT`] passes; then hand the listener back, its address kept throughout.
 async fn receive(config: &Config, listener: TcpListener) -> eyre::Result<([u8; 32], TcpListener)> {
     let peers: Vec<&String> = config
         .peers
@@ -361,6 +361,10 @@ async fn receive(config: &Config, listener: TcpListener) -> eyre::Result<([u8; 3
         );
     }
     let addr = listener.local_addr()?;
+    // The server drops its listener before its open requests end: this one keeps the address.
+    let served = listener.into_std()?;
+    let kept = served.try_clone()?;
+    let listener = TcpListener::from_std(served)?;
     let (tx, mut rx) = oneshot::channel();
     let token: [u8; 32] = calimero_identity::random();
     let waiting = Arc::new(Waiting {
@@ -430,11 +434,7 @@ async fn receive(config: &Config, listener: TcpListener) -> eyre::Result<([u8; 3
     };
     stop.cancel();
     let _served = server.await;
-    let key = key?;
-    let listener = TcpListener::bind(addr)
-        .await
-        .wrap_err_with(|| format!("cannot listen on {addr} again"))?;
-    Ok((key, listener))
+    Ok((key?, TcpListener::from_std(kept)?))
 }
 
 /// One request to one peer, over a sealed channel to its attested key.
