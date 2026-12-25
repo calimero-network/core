@@ -4,7 +4,11 @@
     pairs.py judge RESULTS_DIR
     pairs.py demo
 
-Each run prints the machine's clock source.
+Each run prints the machine's clock source and, before and after the load, how many organization and
+session groups the nodes led and how many of those held the read lease (`show-leases.py`).
+A pair counts only when that is as the clock calls for: on `tsc` every led group of the branch is
+leased, on another clock none, and never one of the base. In the case `kill` only the state before
+the load counts: a node that is gone reports no clock, so the groups it votes in take no lease.
 WHAT is `change` (the base's merod against the branch's), `wait` (the branch's with a gate wait of 2 s
 against that of 5 s) or `control` (the base's against itself).
 A run is a new cluster of its own. The two runs of a pair follow each other, in turned order from
@@ -56,7 +60,7 @@ def run(bin_dir, what, case, lease, pairs, secs, out):
     out.mkdir(parents=True, exist_ok=True)
     kept, before = [], ticks()
     for i in range(pairs):
-        pair = {}
+        pair = {"what": what}
         for side in ("base", "other") if i % 2 == 0 else ("other", "base"):
             pair[side] = once(bin_dir, base if side == "base" else other, case, lease, secs, 7640)
             print(what, case, lease, i, side, clock(), json.dumps(pair[side]), flush=True)
@@ -70,6 +74,15 @@ def middle(changes):
     rng = random.Random(1)
     boots = sorted(statistics.median(rng.choices(changes, k=len(changes))) for _ in range(2000))
     return statistics.median(changes), boots[50], boots[1949]
+
+
+def counts(pair, source):
+    """Whether the organizations' and session groups held the lease as `source` calls for."""
+    def held(side, want):
+        whens = ("before",) if pair[side]["case"] == "kill" else ("before", "after")
+        seen = [pair[side]["readLease"][when] for when in whens]
+        return all(s["led"] > 0 and s["leased"] == (s["led"] if want else 0) for s in seen)
+    return held("base", False) and held("other", source == "tsc" and pair["what"] == "change")
 
 
 def judged(pairs):
@@ -103,6 +116,11 @@ def verdict(reports):
         kept = [r for r in mine if r["steal"] <= 2]
         pairs = [p for r in kept for p in r["pairs"]]
         case, lease, what, source = kind
+        if case in ("clients", "kill"):
+            for p in pairs:
+                told = [[p[side]["readLease"][w] for w in ("before", "after")] for side in ("base", "other")]
+                print(f"- leases of the base, of the branch: `{json.dumps(told)}`{'' if counts(p, source) else ' NOT COUNTED'}")
+            pairs = [p for p in pairs if counts(p, source)]
         print(f"\n### {case}, lease {lease} ms, {what}, clock {source}: {len(pairs)} pairs, {len(kept)} of {len(mine)} machines kept\n")
         if not pairs:
             continue
@@ -126,6 +144,13 @@ def verdict(reports):
 def demo():
     """The rule on made-up pairs: equal sides pass, 5 % fewer calls fail."""
     side = lambda f: {"rows": [{"name": "w", "rate": 100 * f, "cpuMs": 1, "p99": 5, "p50": 2, "rounds": 1, "errors": 0}]}
+    held = lambda n, case="clients", after=None: {"case": case, "readLease": {
+        "before": {"led": 5, "leased": n}, "after": {"led": 5, "leased": n if after is None else after}}}
+    killed = {"what": "change", "base": held(0, "kill"), "other": held(5, "kill", 0)}
+    assert counts(killed, "tsc") and not counts({**killed, "other": held(5, "clients", 0)}, "tsc")
+    pair = lambda base, other, what="change": {"what": what, "base": held(base), "other": held(other)}
+    assert counts(pair(0, 5), "tsc") and not counts(pair(0, 4), "tsc") and not counts(pair(5, 5), "tsc")
+    assert counts(pair(0, 0), "other") and not counts(pair(0, 5), "other") and counts(pair(0, 0, "control"), "tsc")
     for factor, want in ((1, True), (0.98, True), (0.95, False)):
         report = {"what": "change", "case": "calls", "lease": 50, "clock": "tsc", "steal": 0, "pairs": [{"base": side(1), "other": side(factor)}] * 5}
         assert verdict([report]) == {("calls", "50", "change", "tsc"): want}, factor

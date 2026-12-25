@@ -70,6 +70,17 @@ async fn rounds(http: &reqwest::Client, urls: &[String]) -> u64 {
     }
     n
 }
+/// How many organization and session groups the nodes lead, and how many of those hold the lease.
+async fn family_leases(c: &Cluster) -> Value {
+    let (mut led, mut leased) = (0, 0);
+    for u in &c.urls {
+        let t = get(&c.http, format!("{u}ops/metrics")).await.unwrap_or_default();
+        let of = |name: &str| t.lines().find_map(|l| l.strip_prefix(name)).map_or(0, |n| n.trim().parse::<u64>().unwrap());
+        led += of("bench_groups_led ");
+        leased += of("bench_groups_leased ");
+    }
+    json!({"led":led,"leased":leased})
+}
 async fn leader(http: &reqwest::Client, urls: &[String], app: &str) -> usize {
     for _ in 0..100 {
         for (i, u) in urls.iter().enumerate() {
@@ -414,7 +425,11 @@ async fn main() {
     let (port, secs, out, case) = (a[4].parse::<u16>().unwrap(), a[5].parse::<f64>().unwrap(), &a[6], a[8].as_str());
     let count = if case == "stuck" { 5 } else { 3 };
     let mut c = start(&a[1], &a[2], &a[3], port, count, &a[7]).await;
-    let lease = if case == "clients" { lease_settled(&c).await } else { Value::Null };
+    let mut lease = Value::Null;
+    if ["clients", "kill"].contains(&case) {
+        lease = lease_settled(&c).await;
+        lease["before"] = family_leases(&c).await;
+    }
     let load0 = load();
     let rows = match case {
         "calls" => calls(&c, secs, false).await,
@@ -425,6 +440,7 @@ async fn main() {
         "timersN" => timers(&mut c, 1_000, secs).await,
         other => panic!("no case {other}"),
     };
+    if !lease.is_null() { lease["after"] = family_leases(&c).await; }
     std::fs::write(out, json!({"case":case,"lease":a[7],"readLease":lease,"rows":rows,"loadBefore":load0,"loadAfter":load()}).to_string()).unwrap();
 }
 

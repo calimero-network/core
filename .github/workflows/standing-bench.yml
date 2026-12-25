@@ -59,7 +59,8 @@ jobs:
           git worktree add --detach "$RUNNER_TEMP/tree" "$BASE"
           cd "$RUNNER_TEMP/tree"
           for side in base change; do
-            [ "$side" = base ] || git checkout --detach "$CHANGE"
+            [ "$side" = base ] || git checkout --force --detach "$CHANGE"
+            python3 "$GITHUB_WORKSPACE/.github/standing-bench/show-leases.py"
             cargo build --release -p merod
             cp "$CARGO_TARGET_DIR/release/merod" "$RUNNER_TEMP/bin/merod-$side"
           done
@@ -72,7 +73,7 @@ jobs:
           retention-days: 7
 
   measure:
-    name: ${{ matrix.what }}, clock ${{ matrix.clock }}, machine ${{ matrix.machine }}
+    name: ${{ matrix.case }}, ${{ matrix.what }}, access ${{ matrix.access }} ms, clock ${{ matrix.clock }}, machine ${{ matrix.machine }}
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 180
@@ -82,9 +83,16 @@ jobs:
         what: [change, control]
         clock: [tsc, other]
         machine: [1, 2]
+        case: [clients]
+        access: [50, 0] # --sys-read-lease-ms: the default, and a round for every check
+        include:
+          - { what: change, clock: tsc, machine: 1, case: kill, access: 50 }
+          - { what: change, clock: tsc, machine: 2, case: kill, access: 50 }
     env:
       WHAT: ${{ matrix.what }}
       CLOCK: ${{ matrix.clock }}
+      CASE: ${{ matrix.case }}
+      ACCESS: ${{ matrix.access }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -113,13 +121,13 @@ jobs:
         run: |
           chmod +x "$RUNNER_TEMP"/bin/*
           ulimit -n 65536
-          python3 .github/standing-bench/pairs.py run "$RUNNER_TEMP/bin" "$WHAT" clients 50 8 10 "$RUNNER_TEMP/out"
+          python3 .github/standing-bench/pairs.py run "$RUNNER_TEMP/bin" "$WHAT" "$CASE" "$ACCESS" 8 10 "$RUNNER_TEMP/out"
 
       - name: Upload the figures
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: result-${{ matrix.what }}-${{ matrix.clock }}-${{ matrix.machine }}
+          name: result-${{ matrix.case }}-${{ matrix.what }}-${{ matrix.access }}-${{ matrix.clock }}-${{ matrix.machine }}
           path: ${{ runner.temp }}/out/report.json
           retention-days: 30
 
