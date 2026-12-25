@@ -9,7 +9,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -31,8 +30,6 @@ def look():
                 key = line.split("{")[0].split(" ")[0]
                 if key in seen:
                     seen[key] += float(line.rsplit(" ", 1)[1])
-    except urllib.error.HTTPError:
-        raise
     except OSError:
         return None
     return time.monotonic(), seen
@@ -54,6 +51,8 @@ def once(bin_dir, merod):
             raise SystemExit(f"{merod}: exit {load.returncode}")
         row = json.loads(out.read_text())["rows"][0]
     looks = [x for x in looks if x]
+    if not looks:
+        raise SystemExit("the nodes showed no metrics")
     last = looks[-1]
     first = next(x for x in reversed(looks) if last[0] - x[0] >= WINDOW)
     calls = row["rate"] * (last[0] - first[0])
