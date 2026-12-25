@@ -356,19 +356,16 @@ fn consent(pk: &mut SoftAuthenticator, subject: &str, method: &str, args: &Value
 }
 
 /// Every node's view of alice's approvals (her app's organization's, made with it) and
-/// her app's owner.
-async fn settled(c: &Cluster, app: &str) -> Vec<(Value, String)> {
-    tokio::time::sleep(Duration::from_millis(500)).await;
+/// her app's owner; `None` on a node that does not hold the app yet.
+fn decisions(c: &Cluster, app: &str) -> Vec<Option<(Value, String)>> {
     c.nodes
         .iter()
         .flatten()
         .map(|r| {
             r.node.sys(|s| {
-                let mine = &s.apps.records[app].org;
-                (
-                    json!(s.orgs.records[mine].approved_releases),
-                    s.apps.records[app].owner.clone(),
-                )
+                let app = s.apps.records.get(app)?;
+                let org = s.orgs.records.get(&app.org)?;
+                Some((json!(org.approved_releases), app.owner.clone()))
             })
         })
         .collect()
@@ -388,8 +385,15 @@ async fn forged_decisions_are_refused_where_they_apply_on_every_node() {
         .as_str()
         .unwrap()
         .to_owned();
-    let before = settled(&c, &app).await;
-    assert_eq!(before[0], (json!(["1.0.0"]), alice.clone()));
+    let on_every_node = |approved: Value| vec![Some((approved, alice.clone())); 3];
+    let before = on_every_node(json!(["1.0.0"]));
+    harness::poll::settles(
+        harness::poll::EVENTUALLY,
+        "every node's approvals and owner",
+        before.clone(),
+        || async { decisions(&c, &app) },
+    )
+    .await;
 
     let mine = c.nodes[0]
         .as_ref()
@@ -466,18 +470,21 @@ async fn forged_decisions_are_refused_where_they_apply_on_every_node() {
     )
     .await;
     assert_eq!(status, 400, "{v}");
-    assert_eq!(settled(&c, &app).await, before, "nothing applied anywhere");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(decisions(&c, &app), before, "nothing applied anywhere");
 
     // Alice's own consent over exactly this decision applies, once.
     let real = approve(consent(&mut alice_pk, &subject, "__approve_release", &args));
     let _ok = append(&c, &real).await.unwrap();
     let e = append(&c, &real).await.unwrap_err();
     assert!(e.contains("used already"), "{e}");
-    let after = settled(&c, &app).await;
-    assert!(
-        after.iter().all(|(r, _)| *r == json!(["1.0.0", "2.0.0"])),
-        "{after:?}"
-    );
+    harness::poll::settles(
+        harness::poll::EVENTUALLY,
+        "every node's approvals and owner",
+        on_every_node(json!(["1.0.0", "2.0.0"])),
+        || async { decisions(&c, &app) },
+    )
+    .await;
 }
 
 /// Every node's view of `account`'s passkeys and `org`'s members.
