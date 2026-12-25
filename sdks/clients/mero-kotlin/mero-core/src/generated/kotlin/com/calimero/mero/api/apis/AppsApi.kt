@@ -4400,7 +4400,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/presence
      * Who is present
-     * One entry per present device (a session&#39;s passkey, or an API key): its account, device and state (hex).  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * One entry per present device (a session&#39;s passkey, or an API key): its account, device and state (hex). A visitor through one of the instance&#39;s public links, where its release declares &#x60;visitors.presence&#x60;, sees only the members&#39; entries addressed to it (&#x60;403 VISITOR_ONLY&#x60; where the release does not, &#x60;409 FEATURE_NOT_ACTIVE&#x60; below the cluster version that brings &#x60;visitorPresence&#x60;); each request takes one of the link&#39;s &#x60;ratePerMinute&#x60; (&#x60;429 TOO_MANY_VISITS&#x60;).  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
      * @param app 
      * @return PresenceList
      * @throws IllegalStateException If the request is not correctly configured
@@ -4432,7 +4432,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/presence
      * Who is present
-     * One entry per present device (a session&#39;s passkey, or an API key): its account, device and state (hex).  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * One entry per present device (a session&#39;s passkey, or an API key): its account, device and state (hex). A visitor through one of the instance&#39;s public links, where its release declares &#x60;visitors.presence&#x60;, sees only the members&#39; entries addressed to it (&#x60;403 VISITOR_ONLY&#x60; where the release does not, &#x60;409 FEATURE_NOT_ACTIVE&#x60; below the cluster version that brings &#x60;visitorPresence&#x60;); each request takes one of the link&#39;s &#x60;ratePerMinute&#x60; (&#x60;429 TOO_MANY_VISITS&#x60;).  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
      * @param app 
      * @return ApiResponse<PresenceList?>
      * @throws IllegalStateException If the request is not correctly configured
@@ -4473,7 +4473,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/presence
      * Publish presence
-     * The caller&#39;s presence state (hex), in sequence; not logged. A &#x60;null&#x60; (or absent) &#x60;state&#x60; retracts it.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * The caller&#39;s presence state (hex), in sequence; not logged. A &#x60;null&#x60; (or absent) &#x60;state&#x60; retracts it. A member&#39;s &#x60;to&#x60; (at most 16 visitor keys, 64 lowercase hex) addresses the entry to those visitors too, once the cluster version brings &#x60;visitorPresence&#x60; (&#x60;409 FEATURE_NOT_ACTIVE&#x60; before). A visitor through one of the instance&#39;s public links publishes as &#x60;(visitor:&lt;key&gt;, link:&lt;link&gt;)&#x60;, where the release declares &#x60;visitors.presence&#x60;: members see it, no visitor does, and it addresses no one (&#x60;400 BAD_REQUEST&#x60; with &#x60;to&#x60;).  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
      * @param app 
      * @param presencePublishRequest 
      * @return kotlinx.serialization.json.JsonObject
@@ -4506,7 +4506,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/presence
      * Publish presence
-     * The caller&#39;s presence state (hex), in sequence; not logged. A &#x60;null&#x60; (or absent) &#x60;state&#x60; retracts it.  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * The caller&#39;s presence state (hex), in sequence; not logged. A &#x60;null&#x60; (or absent) &#x60;state&#x60; retracts it. A member&#39;s &#x60;to&#x60; (at most 16 visitor keys, 64 lowercase hex) addresses the entry to those visitors too, once the cluster version brings &#x60;visitorPresence&#x60; (&#x60;409 FEATURE_NOT_ACTIVE&#x60; before). A visitor through one of the instance&#39;s public links publishes as &#x60;(visitor:&lt;key&gt;, link:&lt;link&gt;)&#x60;, where the release declares &#x60;visitors.presence&#x60;: members see it, no visitor does, and it addresses no one (&#x60;400 BAD_REQUEST&#x60; with &#x60;to&#x60;).  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
      * @param app 
      * @param presencePublishRequest 
      * @return ApiResponse<kotlinx.serialization.json.JsonObject?>
@@ -4550,7 +4550,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/presence/stream
      * Presence as server-sent events
-     * **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * A &#x60;snapshot&#x60;, then a &#x60;presence&#x60; diff per change, as &#x60;GET /apps/{app}/presence&#x60; shows them: a visitor sees only the entries addressed to it, and an author leave (&#x60;state: null&#x60;) once it no longer is. A visitor holds at most 4 such streams on a node and a link&#39;s visitors 256 (&#x60;429 RATE_LIMITED&#x60;).  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
      * @param app 
      * @return kotlin.String
      * @throws IllegalStateException If the request is not correctly configured
@@ -4582,7 +4582,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/presence/stream
      * Presence as server-sent events
-     * **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
+     * A &#x60;snapshot&#x60;, then a &#x60;presence&#x60; diff per change, as &#x60;GET /apps/{app}/presence&#x60; shows them: a visitor sees only the entries addressed to it, and an author leave (&#x60;state: null&#x60;) once it no longer is. A visitor holds at most 4 such streams on a node and a link&#39;s visitors 256 (&#x60;429 RATE_LIMITED&#x60;).  **Who:** whoever the app&#39;s grants admit (&#x60;anyone&#x60;: any signed-in account).
      * @param app 
      * @return ApiResponse<kotlin.String?>
      * @throws IllegalStateException If the request is not correctly configured
