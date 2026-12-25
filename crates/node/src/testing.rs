@@ -997,25 +997,6 @@ pub(crate) fn raft_held(public_url: &str, group: u64) -> bool {
         .is_ok_and(|h| h.iter().any(|(u, g)| u == public_url && *g == group))
 }
 
-/// Raft groups a node refuses every message of, by its public URL.
-static CUT_RAFT: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::new());
-
-/// Make the node at `public_url` refuse the heartbeats of `group` too, which [`hold_raft`] lets
-/// through in a batch: on every node, its leader cannot confirm that it leads.
-pub fn cut_raft(public_url: &str, group: u64) {
-    hold_raft(public_url, group, true);
-    if let Ok(mut c) = CUT_RAFT.lock() {
-        c.push((public_url.to_owned(), group));
-    }
-}
-
-/// Whether [`cut_raft`] cut `group` off on the node at `public_url`.
-pub(crate) fn raft_cut(public_url: &str, group: u64) -> bool {
-    CUT_RAFT
-        .lock()
-        .is_ok_and(|c| c.iter().any(|(u, g)| u == public_url && *g == group))
-}
-
 /// Refreshes held between reading their token and exchanging it, by the node's public URL: how
 /// many more to hold, and how many wait there now.
 static HELD_REFRESHES: Mutex<Vec<(String, u32, u32)>> = Mutex::new(Vec::new());
@@ -1202,6 +1183,27 @@ pub fn limit_refreshes(public_url: &str, limit: Option<Duration>) {
         l.retain(|(u, _)| u != public_url);
         l.extend(limit.map(|limit| (public_url.to_owned(), limit)));
     }
+}
+
+/// How long each write of a refresh may take on a node, by its public URL.
+static REFRESH_WRITE_LIMITS: Mutex<Vec<(String, Duration)>> = Mutex::new(Vec::new());
+
+/// Give each write a refresh makes on the node at `public_url` at most `limit`, in place of
+/// [`crate::node::SYSTEM_WRITE_TIMEOUT`]: on a node that is behind, one lasts until its limit.
+pub fn limit_refresh_writes(public_url: &str, limit: Duration) {
+    if let Ok(mut l) = REFRESH_WRITE_LIMITS.lock() {
+        l.retain(|(u, _)| u != public_url);
+        l.push((public_url.to_owned(), limit));
+    }
+}
+
+/// The limit [`limit_refresh_writes`] set.
+pub(crate) fn refresh_write_limit(public_url: &str) -> Option<Duration> {
+    let limits = REFRESH_WRITE_LIMITS.lock().ok()?;
+    limits
+        .iter()
+        .find(|(u, _)| u == public_url)
+        .map(|(_, limit)| *limit)
 }
 
 /// The limit [`limit_refreshes`] set.

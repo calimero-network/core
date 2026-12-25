@@ -254,6 +254,7 @@ async fn an_exchange_whose_last_answer_is_lost_too_keeps_its_session() {
     let (c, leader, asking, session) = signed_in_beside_the_leader().await;
     let group = session_group(refresh_shard(&session.refresh_token).unwrap());
     testing::hold_raft(&c.urls[asking], group, true);
+    testing::limit_refresh_writes(&c.urls[asking], Duration::from_secs(3));
     testing::lose_exchange_answers(&c.urls[leader], u32::MAX);
     let owner = holding(&c, asking, session).await;
     let catches_up = async {
@@ -790,6 +791,7 @@ async fn a_reuse_the_log_did_not_decide_is_to_be_tried_again() {
     let owner = holding(&c, leader, session.clone()).await;
     let _exchanged = owner.refresh().await.unwrap();
 
+    testing::limit_refresh_writes(&c.urls[asking], Duration::from_secs(3));
     let limit = Duration::from_secs(12);
     testing::limit_refreshes(&c.urls[asking], Some(limit));
     let copy = holding(&c, asking, session).await;

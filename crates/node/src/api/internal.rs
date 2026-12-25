@@ -400,10 +400,6 @@ fn admit_raft(
     if group == crate::node::SYSTEM_GROUP && node.system_log_held() {
         return Err(ApiError::unavailable("the system log is held by a test"));
     }
-    #[cfg(feature = "testing")]
-    if crate::testing::raft_cut(&node.config.public_url, group) {
-        return Err(ApiError::unavailable("a test cut this group off"));
-    }
     Ok(None)
 }
 

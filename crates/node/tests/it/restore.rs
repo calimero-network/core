@@ -2075,6 +2075,7 @@ async fn a_token_used_twice_on_a_node_that_is_behind_ends_its_session_for_good()
     let f = founded_with_alice_on(3, Duration::ZERO).await;
     let live = f.alice.session().await.unwrap();
     let (leader, behind) = f.moves_with_one_behind(f.copy()).await;
+    testing::limit_refresh_writes(&f.c.urls[behind], Duration::from_secs(3));
     let other = f.c.client(leader);
     other.use_session(live.clone()).await;
     let next = refresh_caught_up(&other).await.unwrap();
@@ -2271,7 +2272,7 @@ async fn opens_none_while_silent(of: impl Fn(&str) -> u64) {
     .await;
     let group = of(&f.session);
     for url in &f.c.urls {
-        calimero_node::testing::cut_raft(url, group);
+        calimero_node::testing::silence_raft(url, group, true);
     }
     // Past the leader's lease, within which it still answers.
     tokio::time::sleep(Duration::from_secs(4)).await;

@@ -3224,7 +3224,10 @@ impl Node {
                 "too little time was left for this write; try again",
             ));
         }
-        self.sys_write_until(cmd, by.min(system_write_deadline()))
+        let limit = SYSTEM_WRITE_TIMEOUT;
+        #[cfg(feature = "testing")]
+        let limit = crate::testing::refresh_write_limit(&self.config.public_url).unwrap_or(limit);
+        self.sys_write_until(cmd, by.min(tokio::time::Instant::now() + limit))
             .await
             .map_err(|e| {
                 if e.status >= 500 || LOG_REFUSALS.contains(&e.code.as_str()) {
