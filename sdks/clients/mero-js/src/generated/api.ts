@@ -16733,6 +16733,8 @@ export interface operations {
                         expiresAt?: number;
                         /** Format: int64 */
                         ratePerMinute?: number;
+                        /** Format: int64 */
+                        maxBodyBytes?: number;
                     };
                     returnTo: string;
                 } | {

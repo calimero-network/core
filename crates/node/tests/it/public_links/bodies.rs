@@ -67,6 +67,17 @@ async fn link(
         .map(|made| s(&wire(made)["token"]))
 }
 
+/// A public link's token of `app` taking visitors' bodies of up to 1 MiB, at `rate` calls a
+/// minute per visitor.
+async fn link_at(alice: &Client, pk: &mut SoftAuthenticator, app: &str, rate: u64) -> String {
+    alice
+        .apps()
+        .public_link_create(app, None, None, Some(rate), Some(1 << 20), Some(pk))
+        .await
+        .map(|made| s(&wire(made)["token"]))
+        .unwrap()
+}
+
 /// A call of `method` with `body` as `c`; `keep` false makes the kv fixture fail after reading it.
 async fn send(
     c: &Client,
@@ -230,4 +241,110 @@ async fn visitors_bodies_wait_for_their_cluster_version() {
     send(&alice, &app, "putVisitorBody", true, vec![1; 10])
         .await
         .unwrap();
+}
+
+/// A visitor's call takes one token of its bucket of the link, and its body one more per started
+/// MiB: on a link of four a minute a small body and a whole MiB spend the bucket of one key, while
+/// another key's bucket is its own and pays for calls without a body, but not for a body beside
+/// the call its last token pays for (`429 TOO_MANY_VISITS`). A body never costs more than a full
+/// bucket holds beside its call's token, so on a link of one a minute a visitor still sends one.
+/// Dense: the buckets are each node's, so every request is answered where it is sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_visitors_body_spends_its_bucket_by_the_started_mib() {
+    let c = Cluster::start_dense(3).await;
+    activate(&c, Feature::VisitorBodies).await;
+    let (alice, mut a) = signed_up(&c, 0, "alice").await;
+    let app = instance(&alice, OPEN).await;
+    let four = link_at(&alice, &mut a, &app, 4).await;
+
+    let v = as_visitor(&c, 1, &Visitor::new(&four, [1; 32])).await;
+    send(&v, &app, "putVisitorBody", true, vec![1; 1000])
+        .await
+        .unwrap();
+    send(&v, &app, "putVisitorBody", true, vec![2; METHOD_MAX])
+        .await
+        .unwrap();
+    let spent = send(&v, &app, "putVisitorBody", true, vec![3; 10]).await;
+    assert_eq!(code(&spent.unwrap_err()), "TOO_MANY_VISITS");
+
+    let w = as_visitor(&c, 1, &Visitor::new(&four, [2; 32])).await;
+    for _ in 0..3 {
+        let plain = w
+            .apps()
+            .call(
+                &app,
+                "putVisitorBody",
+                Some(json!({ "keep": true })),
+                None,
+                None,
+                None,
+            )
+            .await
+            .map(wire)
+            .unwrap();
+        assert_eq!(plain["result"], Value::Null, "{plain}");
+    }
+    let e = send(&w, &app, "putVisitorBody", true, vec![4; 10])
+        .await
+        .unwrap_err();
+    assert_eq!(code(&e), "TOO_MANY_VISITS");
+    assert!(e.to_string().contains("too many bytes"), "{e}");
+
+    let one = link_at(&alice, &mut a, &app, 1).await;
+    let z = as_visitor(&c, 1, &Visitor::new(&one, [3; 32])).await;
+    send(&z, &app, "putVisitorBody", true, vec![5; METHOD_MAX])
+        .await
+        .unwrap();
+    let again = send(&z, &app, "putVisitorBody", true, vec![6; 10]).await;
+    assert_eq!(code(&again.unwrap_err()), "TOO_MANY_VISITS");
+}
+
+/// A link revoked after the call's gate admitted its visitor, while the node prepares the
+/// component, admits no body: the body's own check refuses it `401` before any byte is stored,
+/// so nothing counts against the link's bodies no call kept; the visitor's next call is refused
+/// at its credential, the link gone. Dense: which node has prepared the component is the point.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_link_revoked_before_its_visitors_body_is_stored_stores_nothing() {
+    let c = Cluster::start_dense(3).await;
+    activate(&c, Feature::VisitorBodies).await;
+    let (alice, mut a) = signed_up(&c, 0, "alice").await;
+    let app = instance(&alice, OPEN).await;
+    let token = link(&alice, &mut a, &app, Some(1 << 20)).await.unwrap();
+    let visitor = Visitor::new(&token, [1; 32]);
+    let uploader = calimero_node::component::link_uploader(&visitor.link());
+    let leader =
+        crate::harness::poll::found(crate::harness::poll::EVENTUALLY, "the app's leader", || {
+            c.app_leader(&app)
+        })
+        .await;
+    // Node 0 compiled the release as it was uploaded and the leader ran its init: the other
+    // node has never prepared it, so its first call waits there between the gate and the body.
+    let x = (1..3).find(|i| *i != leader).unwrap();
+    let url = c.nodes[x].as_ref().unwrap().node.config.public_url.clone();
+    calimero_node::testing::slow_prepares(&url, Duration::from_secs(5));
+    let v = as_visitor(&c, x, &visitor).await;
+    let sending = {
+        let app = app.clone();
+        tokio::spawn(async move { send(&v, &app, "putVisitorBody", true, vec![1; 1000]).await })
+    };
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let _ok = alice
+        .apps()
+        .public_link_revoke(&app, &visitor.link(), Some(&mut a))
+        .await
+        .unwrap();
+    let e = sending.await.unwrap().unwrap_err();
+    calimero_node::testing::slow_prepares(&url, Duration::ZERO);
+    assert_eq!(code(&e), "UNAUTHENTICATED", "{e}");
+    assert!(e.to_string().contains("no longer admits visitors"), "{e}");
+    let node = &c.nodes[leader].as_ref().unwrap().node;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(node.unused_body_bytes(&app, &uploader), 0);
+
+    let v = as_visitor(&c, x, &visitor).await;
+    let e = send(&v, &app, "putVisitorBody", true, vec![2; 10])
+        .await
+        .unwrap_err();
+    assert_eq!(code(&e), "UNAUTHENTICATED", "{e}");
+    assert!(e.to_string().contains("revoked or never existed"), "{e}");
 }

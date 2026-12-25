@@ -471,7 +471,7 @@ mod tests {
     /// `node::rejected` answered for it when it matched the message.
     #[test]
     fn each_named_refusal_keeps_its_status_and_code() {
-        let named: [(&Rejection, u16, &str); 39] = [
+        let named: [(&Rejection, u16, &str); 40] = [
             (&system::NOT_A_DEPLOYER, 403, "DEPLOY_NOT_GRANTED"),
             (&system::GUESTS_NOT_ALLOWED, 409, "GUESTS_NOT_ALLOWED"),
             (&system::CANNOT_GRANT_UNHELD, 403, "CANNOT_GRANT_UNHELD"),

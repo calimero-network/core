@@ -21457,6 +21457,8 @@ public enum Components {
                 public var expiresAt: Swift.Int64?
                 /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyCreatePublicLink/subject/ratePerMinute`.
                 public var ratePerMinute: Swift.Int64?
+                /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyCreatePublicLink/subject/maxBodyBytes`.
+                public var maxBodyBytes: Swift.Int64?
                 /// Creates a new `SubjectPayload`.
                 ///
                 /// - Parameters:
@@ -21464,22 +21466,26 @@ public enum Components {
                 ///   - label:
                 ///   - expiresAt:
                 ///   - ratePerMinute:
+                ///   - maxBodyBytes:
                 public init(
                     app: Swift.String,
                     label: Swift.String? = nil,
                     expiresAt: Swift.Int64? = nil,
-                    ratePerMinute: Swift.Int64? = nil
+                    ratePerMinute: Swift.Int64? = nil,
+                    maxBodyBytes: Swift.Int64? = nil
                 ) {
                     self.app = app
                     self.label = label
                     self.expiresAt = expiresAt
                     self.ratePerMinute = ratePerMinute
+                    self.maxBodyBytes = maxBodyBytes
                 }
                 public enum CodingKeys: String, CodingKey {
                     case app
                     case label
                     case expiresAt
                     case ratePerMinute
+                    case maxBodyBytes
                 }
             }
             /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodyCreatePublicLink/subject`.

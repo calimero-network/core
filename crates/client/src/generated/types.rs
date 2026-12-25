@@ -8582,6 +8582,9 @@ pub struct ConsentPageCreateRequestCreatePublicLinkSubject {
     #[serde(rename = "ratePerMinute")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rate_per_minute: Option<u64>,
+    #[serde(rename = "maxBodyBytes")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_body_bytes: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

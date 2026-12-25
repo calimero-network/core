@@ -22,7 +22,7 @@ use calimero_client::{Client, Policy};
 use calimero_control_plane::system::shard::SYSTEM_GROUP;
 use calimero_log::testing::{build_waiting, hold_build, release_build, BuildPoint};
 use calimero_node::recovery_disk::{self as disk, Kind};
-use calimero_node::system::{Authority, BackupHolder};
+use calimero_node::system::{Authority, BackupHolder, SystemState};
 use futures_util::StreamExt;
 use serde_json::{json, Value};
 
@@ -106,6 +106,40 @@ fn opened(dir: &Path, name: &str, secret: &[u8; 32]) -> Value {
     json!({ "file": name, "key": hex::encode(*key) })
 }
 
+/// A pass writes what changed since the last file, though both changes fell within one second and
+/// left root at one index.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_change_in_the_second_of_the_last_recovery_file_is_in_the_next() {
+    let c = Cluster::start_with(1, operator_upgrades).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let (secret, public) = disk::new_keypair();
+    let _set = ops(&c.urls[0])
+        .await
+        .ops()
+        .set_backup_key(&hex::encode(public), Some(&operator_sign))
+        .await
+        .unwrap();
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let into_second = Duration::from_nanos(now.unwrap().subsec_nanos().into());
+    tokio::time::sleep(Duration::from_secs(1) - into_second).await;
+    for _ in 0..2 {
+        let _token = alice.refresh().await.unwrap();
+        let _pass = node.write_recovery().await.unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let _pass = node.write_recovery().await.unwrap();
+
+    let at = disk::holder_dir(
+        node.config.recovery_dir.as_deref().unwrap(),
+        &BackupHolder::Operator,
+    );
+    let file = disk::read(&at.join(newest(&at, "system."))).unwrap();
+    let key = disk::open_key(&file.header, &secret).unwrap();
+    let state: SystemState = serde_json::from_slice(&file.whole(&key).unwrap()).unwrap();
+    assert_eq!(state.sessions.rotated_refresh.len(), 2);
+}
+
 /// Every mero-kms of a cluster is gone: no node's K_r, no copy of its K_c.
 /// The operator, who upgrades its apps, holds the key one surviving recovery
 /// disk opens with: the cluster is founded again from it under a new K_c,
@@ -139,21 +173,22 @@ async fn a_cluster_comes_back_from_its_recovery_disk_after_every_kms_is_gone() {
     assert_eq!(set["apps"], 1);
 
     // The survivor's recovery disk, once it knows the key.
-    let mut written = 0;
-    for _ in 0..100 {
-        written += survivor.write_recovery().await.unwrap().written;
-        if written >= 3 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    assert!(written >= 3, "the system, the app and its code: {written}");
     let recovery: PathBuf = survivor.config.recovery_dir.clone().unwrap();
     let at = disk::holder_dir(&recovery, &BackupHolder::Operator);
-    // A second pass with nothing new writes nothing.
-    assert_eq!(survivor.write_recovery().await.unwrap().written, 0);
+    let app = format!("app-{kv}.");
+    let written = |kind: &str| disk::files_of(&at, kind).is_ok_and(|files| !files.is_empty());
+    let what =
+        "the system, the app and its code are written, and a pass with nothing new writes nothing";
+    harness::poll::eventually(harness::poll::EVENTUALLY, what, || async {
+        // A file is named by the second it was written in.
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        let wrote = survivor.write_recovery().await.unwrap().written;
+        let whole = ["system.", &app, "code-"].into_iter().all(written);
+        (whole && wrote == 0).then_some(()).ok_or((whole, wrote))
+    })
+    .await;
     // Only the holder's key opens a file.
-    let app_file = newest(&at, &format!("app-{kv}."));
+    let app_file = newest(&at, &app);
     let header = disk::read(&at.join(&app_file)).unwrap().header;
     assert_eq!(header.kind, Kind::App);
     let (stranger, _) = disk::new_keypair();

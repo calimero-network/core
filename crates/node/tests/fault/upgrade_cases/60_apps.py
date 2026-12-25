@@ -1090,6 +1090,13 @@ not_covered("Apps", "The consent page's install sheet (`install`), update sheets
             "`an_install_sheet_shows_what_gets_created_and_where_data_can_go` (`consent_page/install.rs`) and "
             "`an_update_shows_its_class_and_takes_two_approvers_on_the_pages` (`consent_page/update_classes.rs`) "
             "cover them on one build")
+not_covered("Apps", "A public link that takes visitors' bodies made from an app's frontend on the consent page "
+            "(`createPublicLink { maxBodyBytes }`, the sheet stating the limit)",
+            "a page stores nothing of its own: a consent request lives in one node's memory for minutes, and "
+            "approving it runs `POST /apps/{app}/public-links`'s own function, which logs the same "
+            "`CreatePublicLink` with `maxBodyBytes` that the `visitor-bodies` case seeds and reads back. "
+            "`an_apps_frontend_makes_a_link_that_takes_visitors_bodies_on_the_page` "
+            "(`consent_page/public_links.rs`) covers the page on one build")
 not_covered("Apps", "A view's arguments held to `MAX_ARGS_BYTES` (`413 ARGS_TOO_LARGE` before it runs, as a call's)",
             "it adds a refusal of a request, not a stored shape: a view logs nothing, and the API refuses before any "
             "node runs it, so there is no data to carry across releases. "

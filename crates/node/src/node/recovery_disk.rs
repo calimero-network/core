@@ -372,9 +372,11 @@ impl Node {
             subject.index = index;
             let wrote =
                 super::off_workers(|| disk::write(&at, subject, &to, &signer, |out| out(&body)))?;
-            if wrote.is_some() {
-                pass.written += 1;
+            // A file of this index and second is there already: a later pass writes this body.
+            if wrote.is_none() {
+                continue;
             }
+            pass.written += 1;
             let _pruned = disk::prune(&at, &format!("{}.", kind.name()), self.system.id())?;
             if let Ok(mut l) = self.recovery.last.lock() {
                 let _prev = l.insert(name.clone(), digest);

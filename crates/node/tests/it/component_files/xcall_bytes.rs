@@ -674,6 +674,7 @@ fn delivery_on(w: &World, seq: u64, refs_on: Option<Vec<BTreeSet<u64>>>) -> Call
         refs: vec![CallBody {
             mark,
             uploader: format!("app:{}", w.sender),
+            visitor: None,
             sources: vec![w.sender.clone()],
             known: false,
         }],

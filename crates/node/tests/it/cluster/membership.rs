@@ -617,6 +617,59 @@ async fn a_replica_move_onto_lower_id_nodes_never_forms_a_second_group() {
     );
 }
 
+/// A joining node keeps its address from its first bind on: nothing else takes it between the
+/// cluster key's arrival and the node's own start, though a request to it is still open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_joining_node_keeps_its_address_until_it_serves() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let peers: std::collections::BTreeMap<u64, String> = (1..=2)
+        .map(|id| (id, format!("http://127.0.0.1:{}/", harness::free_port())))
+        .collect();
+    let dirs = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let config = |id: u64| harness::node_config(id, &peers, dirs[id as usize - 1].path());
+    let at = config(2).listen;
+    let probe = reqwest::Client::builder()
+        .timeout(Duration::from_secs(1))
+        .build()
+        .unwrap();
+    let waits = || async {
+        let health = probe.get(format!("{}health", peers[&2])).send().await?;
+        Ok::<_, reqwest::Error>(health.json::<Value>().await?["waiting"].is_string())
+    };
+
+    let joining = tokio::spawn(calimero_node::run(config(2)));
+    harness::poll::eventually(harness::poll::EVENTUALLY, "it waits for its key", waits).await;
+    // The node asks for the body, which does not come: this request stays open.
+    let mut open = tokio::net::TcpStream::connect(at).await.unwrap();
+    let head = "POST /sealed/handshake HTTP/1.1\r\nhost: node\r\ncontent-length: 64\r\n\
+                expect: 100-continue\r\n\r\n";
+    open.write_all(head.as_bytes()).await.unwrap();
+    let mut asked = [0; 12];
+    let _n = open.read_exact(&mut asked).await.unwrap();
+    assert_eq!(&asked, b"HTTP/1.1 100");
+
+    let founder = calimero_node::run(config(1)).await.unwrap();
+    let has_key = || async {
+        match waits().await {
+            Ok(_) => Err("it still answers"),
+            Err(_) => Ok(()),
+        }
+    };
+    harness::poll::eventually(harness::poll::EVENTUALLY, "it has its key", has_key).await;
+    let taken = std::net::TcpListener::bind(at).map(drop);
+    assert_eq!(
+        taken.unwrap_err().kind(),
+        std::io::ErrorKind::AddrInUse,
+        "the address is the node's"
+    );
+
+    drop(open);
+    let node = joining.await.unwrap().unwrap();
+    assert!(!waits().await.unwrap(), "it serves as a node");
+    node.stop().await;
+    founder.stop().await;
+}
+
 /// `internal/cluster-key` is reached without the cluster secret (a node of the
 /// next release has none yet), so it judges the request alone, and never
 /// answers with the key: it delivers it to the address the cluster has for the
