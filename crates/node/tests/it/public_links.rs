@@ -20,6 +20,8 @@ use crate::harness;
 
 use harness::{kv_wasm, signed_up, typed, wire, Cluster};
 
+mod presence;
+
 fn s(v: &Value) -> String {
     v.as_str()
         .unwrap_or_else(|| panic!("not a string: {v}"))

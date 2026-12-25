@@ -375,7 +375,7 @@ fn slot_of(
 fn refusal(full: Full) -> ApiError {
     match full {
         Full::Node => ApiError::busy("this node serves as many streams as it can; try again"),
-        Full::Account => ApiError::at_cap(
+        Full::Account | Full::Visitor => ApiError::at_cap(
             "RATE_LIMITED",
             "this caller has reached its share of streams on this node; close one or try later",
         ),

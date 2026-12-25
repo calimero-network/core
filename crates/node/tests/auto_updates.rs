@@ -108,6 +108,7 @@ fn release_sending(
         services: None,
         files: None,
         bytes: None,
+        visitors: None,
         recipes: Vec::new(),
         signature: None,
     };

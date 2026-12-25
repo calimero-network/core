@@ -145,3 +145,35 @@ fn bytes_egress_is_a_declared_bool() {
         assert!(parse(json!({ "bytes": bad })).is_err(), "{bad}");
     }
 }
+
+/// `visitors.presence` is a bool and the only thing under `visitors`; absent declares nothing
+/// and is written back absent, so a manifest without it signs as before.
+#[test]
+fn visitors_presence_is_a_declared_bool() {
+    let presence = |block: Value| {
+        parse(json!({ "visitors": block }))
+            .unwrap()
+            .visitors
+            .unwrap()
+            .presence
+    };
+    assert_eq!(parse(json!({})).unwrap().visitors, None);
+    assert_absent_stays_absent("visitors");
+    assert!(presence(json!({ "presence": true })));
+    assert!(!presence(json!({ "presence": false })));
+    for bad in [
+        json!({ "presence": "yes" }),
+        json!({ "presence": true, "more": 1 }),
+        json!({}),
+    ] {
+        assert!(parse(json!({ "visitors": bad })).is_err(), "{bad}");
+    }
+    assert_signature_covers(
+        manifest_json(
+            "com.example.policy",
+            json!({ "visitors": { "presence": false } }),
+        ),
+        "visitors",
+        json!({ "presence": true }),
+    );
+}

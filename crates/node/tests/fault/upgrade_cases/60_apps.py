@@ -844,3 +844,11 @@ not_covered("Apps", "An action started by a delivered xcall (`env::start_action`
 not_covered("Apps", ("The TXT record that proves an origin's domain (`422 ORIGIN_NOT_PROVEN`)"),
             "the upgrade path runs `--dev` nodes, which ask for no proof; the check is the proposing node's and "
             "changes no stored data or entry, and `origin_proof.rs` (`tests/it`) covers it on one build")
+
+not_covered("Apps", "Visitors on the presence routes (`visitors.presence` in the manifest, since 1.0.3): a visitor's "
+            "entry members see, a member's entry addressed to visitors (`to`), and a visitor's snapshot and stream "
+            "of what is addressed to it",
+            "presence is node memory, never logged or stored, so a roll has nothing to carry (the `presence` case "
+            "says the same of a member's), and the routes refuse visitors (`409 FEATURE_NOT_ACTIVE`) until the "
+            "cluster version brings `visitorPresence`; the manifest field is read from the signed `.mpk`, never "
+            "recorded. `public_links::presence` (`tests/it`) covers it, the refusals included, on one build")

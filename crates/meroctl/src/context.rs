@@ -663,7 +663,7 @@ pub async fn run(cmd: ContextCmd, env: &Env) -> eyre::Result<Value> {
             let state = state.map(|s| hex::decode(s).map(hex::encode)).transpose()?;
             to_json(
                 &apps
-                    .presence_publish(&env.app(&context).await?, seq, Some(state.as_deref()))
+                    .presence_publish(&env.app(&context).await?, seq, Some(state.as_deref()), None)
                     .await?,
             )?
         }

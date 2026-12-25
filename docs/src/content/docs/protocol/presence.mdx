@@ -34,10 +34,11 @@ seconds later, so it never goes into a log (`crates/node/src/presence.rs`).
   ]}
 />
 
-- `POST /apps/{app}/presence { seq, state }` — `state` is hex (at most 4 KiB of
+- `POST /apps/{app}/presence { seq, state, to? }` — `state` is hex (at most 4 KiB of
   bytes), `null` to retract. Anyone who reaches the app may publish, and the
   author is the caller the node authenticated: their account, and as the
-  device, the session's passkey (or the API key).
+  device, the session's passkey (or the API key). `to` addresses the entry to
+  visitors too ([Visitors](#visitors)).
 - The node that takes the update applies it to its own in-memory table and
   passes it to every other node (`internal/presence`), without waiting for
   them. A client on any node therefore sees the whole cluster.
@@ -56,6 +57,45 @@ seconds later, so it never goes into a log (`crates/node/src/presence.rs`).
 | The same `seq` and state again is a heartbeat: it refreshes the entry and is passed on too | Staying present costs one small message |
 | An entry not refreshed within `PRESENCE_TTL_MS` (7 s) is swept, checked every second | A closed tab leaves without saying goodbye |
 | At most `MAX_AUTHORS_PER_APP` (512) per app; a new author evicts the stalest | Bounded memory per app |
+
+## Visitors
+
+A [public link](/protocol/organizations/#public-links)'s visitor, who has no
+account, takes part in presence when the instance's release says so: its
+crate's `[package.metadata.calimero.visitors] presence = true`, which
+`meroctl app pack` signs into the manifest as `visitors: { presence: true }`.
+Without it the presence routes answer a visitor `403 VISITOR_ONLY`, as every
+route but the public methods does. With it, the instance is a place a person
+from outside and its members can see each other, as in a support chat where
+"Dee is typing" reaches the one visitor Dee answers:
+
+- **A visitor publishes.** `POST /apps/{app}/presence { seq, state }` with a
+  visitor's credential writes the entry `(visitor:<key>, link:<link>)`. Members
+  see it as any other; no visitor ever does, so visitors of one link cannot
+  watch each other.
+- **A member addresses visitors.** A member's update may carry `to`, at most 16
+  visitor keys (`MAX_ADDRESSED`). Members see the entry as usual, and so do the
+  visitors it names. A visitor's update addresses no one (`400`).
+- **A visitor reads what is addressed to it.** `GET .../presence` and
+  `GET .../presence/stream` show a visitor only the members' entries whose `to`
+  names it. An update that stops naming it reaches it as the author leaving
+  (`state: null`).
+
+| Limit | Why |
+| --- | --- |
+| At most `MAX_VISITOR_AUTHORS_PER_APP` (128) visitor authors per app, of the 512; a new visitor evicts the stalest visitor, never a member, and finds no room in an app full of members | Anonymous callers never crowd out the people who belong |
+| Each visitor request (publish, read, opening a stream) takes a token from the visitor's bucket of its link (`ratePerMinute`, `429 TOO_MANY_VISITS`), as a call does | A heartbeat is a request like any other |
+| A visitor holds at most 4 presence streams on a node (`MAX_STREAMS_PER_VISITOR`) and one link's visitors 256 (`MAX_VISITOR_STREAMS_PER_LINK`), each also one of the streams callers without an account share per app (`429 RATE_LIMITED`) | One link, or one visitor, cannot take every stream of a node |
+| A visitor's stream ends once its link is revoked, expires, is turned off, or the instance's release no longer declares `visitors.presence`, judged on fresh state with each batch it sends | A member's stream ends the same way when they are removed |
+
+Nodes pass the new fields (`to`, and `visitor` on a visitor's entry) on through
+`internal/presence`. A node of an earlier release would drop them and show an
+addressed or a visitor's entry as an ordinary one, so the routes refuse a
+visitor and a member's `to` `409 FEATURE_NOT_ACTIVE` until the logged cluster
+version brings `visitorPresence` (1.0.3,
+[The cluster version](/protocol/upgrades/#the-cluster-version)). An update
+without them is the bytes an earlier node sends and reads. Presence stays out
+of the log, so no entry or stored shape changes.
 
 ## What it is not
 
@@ -78,6 +118,15 @@ In memory on every node, never in a log.
 `POST /apps/{app}/presence { seq, state }` (anyone who reaches the app; one entry per account and
 device) applies it here and passes it to every other node (`internal/presence`); `GET.../presence`
 and `GET.../presence/stream` (SSE: `snapshot`, then `presence` diffs).
-Rules: newest seq wins, a retract is a tombstone, a heartbeat (same seq and state) refreshes and is
-passed on too, `PRESENCE_TTL_MS` (7 s) sweep each second, `MAX_AUTHORS_PER_APP` (512, the stalest
-evicted), 4 KiB of state.
+Rules: newest seq wins, a retract is a tombstone, a heartbeat (same seq, state and `to`) refreshes
+and is passed on too, `PRESENCE_TTL_MS` (7 s) sweep each second, `MAX_AUTHORS_PER_APP` (512, the
+stalest evicted), 4 KiB of state.
+
+Visitors: `api::presence_gate` admits a visitor through `public_links::visitor_presence_gate` (the
+link admitted on fresh state, the release's `visitors.presence` read from its manifest through
+`consent_page::declared_visitor_presence`, `Feature::VisitorPresence` on the logged version, the
+link's `VisitorLimits` bucket). `presence::Update::{to, visitor}` ride `internal/presence`;
+`presence::Viewer` and `Change::seen_by` decide what a member and a visitor see;
+`MAX_VISITOR_AUTHORS_PER_APP` (128) bounds visitor authors; `EventStreams::take_visitor` holds a
+visitor's streams to `MAX_STREAMS_PER_VISITOR` and `MAX_VISITOR_STREAMS_PER_LINK`, and
+`public_links::visitor_still_present` judges each batch.
