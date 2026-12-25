@@ -948,6 +948,17 @@ impl Node {
         self.probes.logged_runs.load(Ordering::Relaxed)
     }
 
+    /// The wall time of each call run this node finished, in order. Tests only.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn call_runs(&self) -> Vec<Duration> {
+        self.probes
+            .call_runs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
     /// Makes the next call or run final this node logs conflict with the state it was built on. Tests only.
     #[cfg(feature = "testing")]
     pub fn conflict_next_call(&self) {

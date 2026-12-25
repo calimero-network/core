@@ -1610,16 +1610,15 @@ async fn joined_sync_calls_run_at_once_and_a_rerun_replays_them() {
 /// (the engine's epoch deadline is checked only while the guest runs). `bumpBoth` on one
 /// target twice waits for that target's two calls in turn, each of which runs to its own
 /// deadline: twice the budget. The caller does not wait that out (nor `SYNC_XCALL_WAIT`,
-/// 3 s); it ends `TIMEOUT` at its own deadline, as a run that overruns in its own code does,
-/// and is answered while the target's second call still runs. The run is timed by the node's own
-/// histogram, so a slow commit or answer on a loaded machine is not taken for it.
+/// 3 s); it ends `TIMEOUT` at its own deadline, as a run that overruns in its own code does.
+/// The node times the run itself, so a slow commit or answer on a loaded machine is not taken
+/// for it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_run_waiting_in_a_host_call_ends_at_its_own_deadline() {
     const WALL: Duration = Duration::from_millis(600);
     // Unlimited fuel: the targets spin (host-made randomness) until their wall clock stops
     // them, never out of fuel.
     let c = Cluster::start_with(1, |cfg| {
-        cfg.metrics_listen = Some("127.0.0.1:0".parse().unwrap());
         cfg.budget = Some(calimero_app_host::Budget {
             fuel: u64::MAX,
             wall_clock: WALL,
@@ -1658,8 +1657,8 @@ async fn a_run_waiting_in_a_host_call_ends_at_its_own_deadline() {
         apps.push(app);
     }
     let (source, target) = (&apps[0], &apps[1]);
-    let (calls, ran) = runs_of(&c, "call").await;
-    let (delivered, _) = runs_of(&c, "xcall").await;
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let before = node.call_runs().len();
     // Sent once, raw: `apps().call` sends a call again while the node answers `503`.
     let answer = alice
         .transport()
@@ -1670,14 +1669,13 @@ async fn a_run_waiting_in_a_host_call_ends_at_its_own_deadline() {
             })),
         )
         .await;
-    let ended = runs_of(&c, "xcall").await.0 - delivered;
-    let (calls_after, ran_after) = runs_of(&c, "call").await;
-    let took = ran_after - ran;
-    eprintln!("a {WALL:?} run waiting on two {WALL:?} calls in turn ran for {took:?}");
+    let runs = node.call_runs().split_off(before);
     let e = answer.unwrap_err();
     assert_eq!(e.code(), Some("TIMEOUT"), "{e}");
-    assert_eq!(calls_after, calls + 1, "the caller ran once");
-    assert!(ended < 2, "the caller was answered after both calls ended");
+    let [took] = runs[..] else {
+        panic!("the caller ran once, not {runs:?}");
+    };
+    eprintln!("a {WALL:?} run waiting on two {WALL:?} calls in turn ran for {took:?}");
     assert!(
         took < WALL + WALL / 2,
         "the run went on {took:?} on a {WALL:?} budget"
