@@ -365,9 +365,10 @@ async fn an_empty_replica_that_knows_the_leader_passes_requests_on() {
         };
         let read = m.node(joining).view(&view).await.unwrap();
         assert_eq!(read.result, json!("during"), "strong {strong}");
-        let sent = Instant::now();
         let body = serde_json::to_value(&view).unwrap();
-        let refused = (m.node(0))
+        let leader = m.c.app_leader(&m.app).unwrap();
+        let sent = Instant::now();
+        let refused = (m.node(leader))
             .peer_forward(&m.c.urls[joining], "internal/view", &body)
             .await
             .unwrap_err();
@@ -812,7 +813,8 @@ async fn an_empty_replica_exports_nothing() {
     let e = exported.expect_err("an export of an empty copy");
     assert_eq!(e.code(), Some("UNAVAILABLE"), "{e}");
     let dir = tempfile::tempdir().unwrap();
-    let whole = (m.clients[0].export_app(&m.app, dir.path(), Some(&mut w.alice_pk))).await;
+    let holder = &m.clients[m.c.app_leader(&m.app).unwrap()];
+    let whole = (holder.export_app(&m.app, dir.path(), Some(&mut w.alice_pk))).await;
     assert_eq!(whole.unwrap().refs.len(), 1);
     m.still_empty();
 }
