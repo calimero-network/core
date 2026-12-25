@@ -20,6 +20,14 @@ pub const SYSTEM_VOTERS: usize = 3;
 /// in flight without promoting one that is still installing a snapshot.
 pub const PROMOTE_MAX_LAG: u64 = 16;
 
+/// Whether a learner that holds the log up to `matched` (`None`: it has not answered this leader)
+/// may vote: it holds the membership entry at `members`, and lags `last` by [`PROMOTE_MAX_LAG`] at
+/// most.
+#[must_use]
+pub fn caught_up(matched: Option<u64>, members: Option<u64>, last: u64) -> bool {
+    matched.is_some_and(|m| Some(m) >= members && last.saturating_sub(m) <= PROMOTE_MAX_LAG)
+}
+
 /// Whether node `me` may hold the only copy of an app group: it leads it as a voter, or is its
 /// one voter, which holds before it leads again after a restart.
 #[must_use]
@@ -159,6 +167,14 @@ mod tests {
             grow_voters(&[1], &zones, &pool),
             Some(BTreeSet::from([1, 3, 4]))
         );
+    }
+
+    #[test]
+    fn a_learner_counts_once_it_answered_with_the_newest_membership() {
+        assert!(!caught_up(None, Some(0), 3));
+        assert!(!caught_up(Some(2), Some(3), 3));
+        assert!(caught_up(Some(3), Some(3), 3 + PROMOTE_MAX_LAG));
+        assert!(!caught_up(Some(3), Some(3), 4 + PROMOTE_MAX_LAG));
     }
 
     #[test]

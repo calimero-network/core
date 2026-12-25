@@ -1077,7 +1077,8 @@ marks and the accounts its commands name, synced before prejudge. Measured at
 the system voters; while they converge:
 
 - A group is initialized once, by its founding voter (`group % voters`, so the
-  groups' first leaders spread over the voters), and root records it
+  groups' first leaders spread over the voters), and root records it once a member applied an
+  entry of its first leader, so most voters have it and it outlives its founder
   (`MarkGroupsFormed`, `SystemState::formed_groups`); a node that starts hosting
   a group root records is never its founder, so a new voter hosting a group
   before its members added it cannot found a second, empty group under the same
@@ -1089,7 +1090,8 @@ the system voters; while they converge:
   voter to write it with itself first; a group still unformed after `founding_grace` (four
   longest election timeouts: its founder is down) is founded by any of them,
   and openraft takes one membership initialized on several nodes as one group. The
-  `MarkGroupsFormed` write is made again on every pass until it lands. Regressions, in
+  `MarkGroupsFormed` write is made again on every pass until it lands, and the group's voters
+  do not change before it. Regressions: `cluster::founding::*` and, in
   `cluster::system_group`:
   `a_new_organization_is_usable_while_the_voter_that_would_found_its_group_is_down`
   (the organization's writes `503`ed until the founder came back, before),

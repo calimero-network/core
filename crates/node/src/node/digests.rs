@@ -78,7 +78,7 @@ impl Node {
             .map(|g| (g.id(), g.status(), app_digests(g)))
             .collect();
         for g in self.system_family() {
-            out.push((g.id(), g.status(), g.digests()));
+            out.push((g.id(), self.family_status(&g), g.digests()));
         }
         out
     }

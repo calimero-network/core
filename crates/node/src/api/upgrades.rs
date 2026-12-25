@@ -157,11 +157,11 @@ async fn app_upgrade(
         // Refuses a `jointAccount` rather than ignoring it.
         let p = joint::as_joint(&node, p, body.joint_account.as_deref())?;
         let key = bearer(&headers).unwrap_or_default();
-        return upgrade_app(&node, &p, app_id, body, Some(key)).await;
+        return boxed(|| upgrade_app(&node, &p, app_id, body, Some(key))).await;
     }
     let p = holder(&node, &headers).await?;
     let p = joint::as_joint(&node, p, body.joint_account.as_deref())?;
-    upgrade_app(&node, &p, app_id, body, None).await
+    boxed(|| upgrade_app(&node, &p, app_id, body, None)).await
 }
 
 /// Upgrade `app_id` as `p`: the route's, and the consent page's for an
@@ -424,30 +424,32 @@ pub(crate) async fn upgrade_app(
         let node = node
             .shared()
             .ok_or_else(|| ApiError::unavailable("the node is shutting down"))?;
-        super::apps::add_unit_members(&node, p, &app, to, &adds).await?;
+        boxed(|| super::apps::add_unit_members(&node, p, &app, to, &adds)).await?;
     }
-    run_upgrade(
-        node,
-        app_id,
-        Target {
-            bundle,
-            compute_bundle,
-            release,
-            class: (!adds.is_empty()).then_some(class),
-        },
-        body.migrate,
-        Upgrader {
-            caller: Caller::Account {
-                account: account.clone(),
+    boxed(|| {
+        run_upgrade(
+            node,
+            app_id,
+            Target {
+                bundle,
+                compute_bundle,
+                release,
+                class: (!adds.is_empty()).then_some(class),
             },
-            actor: account,
-            by_operator: false,
-            consent,
-            run: None,
-            auto: false,
-            from_release: None,
-        },
-    )
+            body.migrate,
+            Upgrader {
+                caller: Caller::Account {
+                    account: account.clone(),
+                },
+                actor: account,
+                by_operator: false,
+                consent,
+                run: None,
+                auto: false,
+                from_release: None,
+            },
+        )
+    })
     .await
 }
 

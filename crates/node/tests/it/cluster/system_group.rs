@@ -451,6 +451,59 @@ async fn a_node_whose_system_group_stopped_on_a_disk_error_rejoins_on_its_own() 
     assert!(status.restarts >= 1, "{status:?}");
 }
 
+/// Reads of the system group on one node take turns. One whose answer is lost holds the turn
+/// while the group's Raft core runs; once the core stopped on a disk error, on a node that runs
+/// on, it ends, and the next read runs against the restarted core and sees what the cluster
+/// wrote meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_lost_system_read_gives_its_turn_back_when_the_core_restarts() {
+    let c = Cluster::start(3).await;
+    let (_alice, _pk) = signed_up(&c, 0, "alice").await;
+    let leader = system_leader(&c).await;
+    let follower = (leader + 1) % 3;
+    let node = std::sync::Arc::clone(&c.nodes[follower].as_ref().unwrap().node);
+    let before = node.sys(|s| s.accounts.records.len());
+    let (dir, group) = (c._dirs[follower].path(), calimero_node::node::SYSTEM_GROUP);
+    let fresh = || {
+        let node = std::sync::Arc::clone(&node);
+        tokio::spawn(async move { node.sys_fresh().await })
+    };
+    calimero_log::testing::lose_answers(dir, group, calimero_log::testing::Asked::Read);
+    let mut lost = fresh();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), &mut lost)
+            .await
+            .is_err(),
+        "the read was answered"
+    );
+    calimero_log::testing::stop_losing_answers(dir, group);
+    let mut queued = fresh();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), &mut queued)
+            .await
+            .is_err(),
+        "the second read did not wait for the turn"
+    );
+    calimero_log::testing::fail_applies(dir, group, 1);
+    let (_bob, _pk) = signed_up(&c, leader, "bob").await;
+    let ended = tokio::time::timeout(Duration::from_secs(5), async {
+        (lost.await.unwrap(), queued.await.unwrap())
+    });
+    let _answers = ended.await.expect("the reads outlive the core they asked");
+    let restarted = within(Duration::from_secs(10), || {
+        let status = node.system.status();
+        status.restarts > 0 && status.stopped.is_none()
+    });
+    assert!(restarted.await, "the group stays stopped");
+    let next = tokio::time::timeout(Duration::from_secs(5), async {
+        while !node.sys_fresh().await {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    });
+    next.await.expect("the restarted core serves no fresh read");
+    assert_eq!(node.sys(|s| s.accounts.records.len()), before + 1);
+}
+
 /// Whether `done` holds within `limit`, looking every 20 ms.
 async fn within(limit: Duration, done: impl Fn() -> bool) -> bool {
     let deadline = tokio::time::Instant::now() + limit;

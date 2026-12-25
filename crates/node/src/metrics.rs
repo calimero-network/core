@@ -985,18 +985,19 @@ pub struct RaftSample {
     pub restarts: u64,
 }
 
-/// Read `g`'s Raft metrics.
+/// Read `g`'s Raft metrics; `status` says whether this node counts as its leader.
 pub fn raft_sample<M: calimero_log::Machine>(
     group: String,
     g: &calimero_log::Group<M>,
+    status: &calimero_log::Status,
 ) -> RaftSample {
-    let status = g.status();
     let m = g.metrics();
     let last = m.last_log_index.unwrap_or(0);
     let applied = m.last_applied.map_or(0, |l| l.index);
     let follower_lag = m
         .replication
         .iter()
+        .filter(|_| status.is_leader)
         .flatten()
         .filter(|(peer, _)| Some(**peer) != status.leader)
         .map(|(peer, matched)| (*peer, last.saturating_sub(matched.map_or(0, |l| l.index))))

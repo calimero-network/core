@@ -12,6 +12,8 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -1692,7 +1694,7 @@ fn session_answer(
 // ---------------------------------------------------------------- public
 
 async fn health(State(node): State<Arc<Node>>) -> Json<Health> {
-    let s = node.system.status();
+    let s = node.system_status();
     Json(Health {
         ok: true,
         node: node.config.node_id,
@@ -2947,7 +2949,7 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
             s.packages.bundles.values().map(|b| b.size).sum::<u64>(),
         )
     });
-    let system = node.system.status();
+    let system = node.system_status();
     let hosted: Vec<(String, calimero_log::Status)> = node
         .sys(|s| s.apps.records.keys().cloned().collect::<Vec<_>>())
         .into_iter()
@@ -3139,12 +3141,14 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
     let mut samples = vec![crate::metrics::raft_sample(
         "system".to_owned(),
         &node.system,
+        &system,
     )];
     for app in node.sys(|s| s.apps.records.keys().cloned().collect::<Vec<_>>()) {
         if let Some(g) = node.hosted_even_empty(&app) {
             samples.push(crate::metrics::raft_sample(
-                g.status().group.to_string(),
+                g.id().to_string(),
                 &g,
+                &g.status(),
             ));
         }
     }
@@ -3427,6 +3431,12 @@ pub(crate) fn owner_holds(
 struct OperatorProofBody {
     nonce: String,
     signature: String,
+}
+
+/// The future `make` makes, on the heap and never in its caller's frame: in a debug build a match
+/// that awaits many futures has a frame with room for every one of them.
+pub(crate) fn boxed<F: Future>(make: impl FnOnce() -> F) -> Pin<Box<F>> {
+    Box::pin(make())
 }
 
 /// `421 NOT_LEADER`: send it to the group's leader at `leader_url`, node `leader` where it

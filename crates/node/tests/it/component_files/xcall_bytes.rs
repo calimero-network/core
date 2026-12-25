@@ -872,11 +872,7 @@ async fn a_delivery_commits_only_where_its_bytes_are() {
     let mark = w.record(0, &w.sender, &w.id).unwrap().mark(&raw).unwrap();
     let hash = &mark.segments[0];
     let bytes = w.node(0).engine.get_segment(hash).unwrap().unwrap();
-    let drop_everywhere = || {
-        for i in 0..3 {
-            w.node(i).engine.delete_segment(hash).unwrap();
-        }
-    };
+    let drop_everywhere = || w.c.forget_segments(std::slice::from_ref(hash));
     let deliver = || w.try_deliver(&w.id, vec![w.sender.clone()], 1);
     drop_everywhere();
     let e = deliver().await.unwrap_err();

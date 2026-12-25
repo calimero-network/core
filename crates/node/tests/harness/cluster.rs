@@ -291,7 +291,18 @@ impl Cluster {
     /// for a test about which nodes hold what (placement, replica moves, a group's quorum),
     /// which names the nodes it stops or asks by index. Say why at the call.
     pub async fn start_dense_with(n: u64, configure: impl Fn(&mut Config)) -> Self {
+        Self::start_unled_with(n, configure).await.led().await
+    }
+
+    /// [`Self::start_dense_with`] without the wait for its session groups' leaders: for a test
+    /// that keeps those groups from having one.
+    pub async fn start_unled_with(n: u64, configure: impl Fn(&mut Config)) -> Self {
         Self::start_on(n, None, configure).await
+    }
+
+    async fn led(self) -> Self {
+        session_groups_led(&self.nodes.iter().flatten().collect::<Vec<_>>()).await;
+        self
     }
 
     /// [`Self::start_dense_with`] with no change to the nodes' configuration.
@@ -302,7 +313,8 @@ impl Cluster {
     /// `n` nodes that hold no copy of any organization and [`SPARSE_HOLDERS`] that hold them
     /// all (see [`Cluster`]).
     pub async fn start_sparse_with(n: u64, configure: impl Fn(&mut Config)) -> Self {
-        Self::start_on(n + SPARSE_HOLDERS as u64, Some(n as usize), configure).await
+        let started = Self::start_on(n + SPARSE_HOLDERS as u64, Some(n as usize), configure);
+        started.await.led().await
     }
 
     async fn start_on(n: u64, sparse: Option<usize>, configure: impl Fn(&mut Config)) -> Self {
@@ -370,7 +382,6 @@ impl Cluster {
                 .flatten()
                 .all(|r| r.node.sys(|s| s.fleet.nodes.len() == n as usize));
             if ready {
-                session_groups_led(&c.nodes.iter().flatten().collect::<Vec<_>>()).await;
                 return c;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
