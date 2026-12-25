@@ -91,8 +91,9 @@ def sync_detailed(
     --restore-from`). `written`: how many snapshots it wrote; `backedUp`, `skipped` and `behind` name
     the groups it backed up, the ones the node stopped holding or leading while it ran or holds nothing
     of yet (skipped, not an error) and the ones backed up from a snapshot behind what the node applied.
-    Any other group's failure fails the backup. One asked for while an earlier one asked for still runs
-    is refused.
+    It answers once the states are written: `filesWaiting` counts the pieces of files the node's next
+    passes have yet to copy. Any other group's failure fails the backup. One asked for while an earlier
+    one asked for still runs is refused.
 
     **Who:** the ops token.
 
@@ -130,8 +131,9 @@ def sync(
     --restore-from`). `written`: how many snapshots it wrote; `backedUp`, `skipped` and `behind` name
     the groups it backed up, the ones the node stopped holding or leading while it ran or holds nothing
     of yet (skipped, not an error) and the ones backed up from a snapshot behind what the node applied.
-    Any other group's failure fails the backup. One asked for while an earlier one asked for still runs
-    is refused.
+    It answers once the states are written: `filesWaiting` counts the pieces of files the node's next
+    passes have yet to copy. Any other group's failure fails the backup. One asked for while an earlier
+    one asked for still runs is refused.
 
     **Who:** the ops token.
 
@@ -164,8 +166,9 @@ async def asyncio_detailed(
     --restore-from`). `written`: how many snapshots it wrote; `backedUp`, `skipped` and `behind` name
     the groups it backed up, the ones the node stopped holding or leading while it ran or holds nothing
     of yet (skipped, not an error) and the ones backed up from a snapshot behind what the node applied.
-    Any other group's failure fails the backup. One asked for while an earlier one asked for still runs
-    is refused.
+    It answers once the states are written: `filesWaiting` counts the pieces of files the node's next
+    passes have yet to copy. Any other group's failure fails the backup. One asked for while an earlier
+    one asked for still runs is refused.
 
     **Who:** the ops token.
 
@@ -201,8 +204,9 @@ async def asyncio(
     --restore-from`). `written`: how many snapshots it wrote; `backedUp`, `skipped` and `behind` name
     the groups it backed up, the ones the node stopped holding or leading while it ran or holds nothing
     of yet (skipped, not an error) and the ones backed up from a snapshot behind what the node applied.
-    Any other group's failure fails the backup. One asked for while an earlier one asked for still runs
-    is refused.
+    It answers once the states are written: `filesWaiting` counts the pieces of files the node's next
+    passes have yet to copy. Any other group's failure fails the backup. One asked for while an earlier
+    one asked for still runs is refused.
 
     **Who:** the ops token.
 

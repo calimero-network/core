@@ -22,19 +22,23 @@ class BackupWritten:
     session or tenant group's subject) whose backup the directory now holds (`backedUp`), the groups it skipped because
     the node stopped holding or leading them while the backup ran, or holds nothing of them yet (`skipped`), and the
     groups backed up from a snapshot behind what the node applied, or with none, or that no leader confirmed as current
-    (`behind`). Each list is left out when empty, as a node before 1.0.0-rc.43 leaves all three.
+    (`behind`). Each list is left out when empty, as a node before 1.0.0-rc.43 leaves all three. `filesWaiting`: how
+    many pieces of files the backups on this node still wait for, which its next passes copy; left out while that is not
+    known.
 
         Attributes:
             written (int):
             backed_up (Union[Unset, list[str]]):
             skipped (Union[Unset, list[str]]):
             behind (Union[Unset, list['BackupBehind']]):
+            files_waiting (Union[Unset, int]):
     """
 
     written: int
     backed_up: Union[Unset, list[str]] = UNSET
     skipped: Union[Unset, list[str]] = UNSET
     behind: Union[Unset, list["BackupBehind"]] = UNSET
+    files_waiting: Union[Unset, int] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -57,6 +61,8 @@ class BackupWritten:
                 behind_item = behind_item_data.to_dict()
                 behind.append(behind_item)
 
+        files_waiting = self.files_waiting
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -70,6 +76,8 @@ class BackupWritten:
             field_dict["skipped"] = skipped
         if behind is not UNSET:
             field_dict["behind"] = behind
+        if files_waiting is not UNSET:
+            field_dict["filesWaiting"] = files_waiting
 
         return field_dict
 
@@ -91,11 +99,14 @@ class BackupWritten:
 
             behind.append(behind_item)
 
+        files_waiting = d.pop("filesWaiting", UNSET)
+
         backup_written = cls(
             written=written,
             backed_up=backed_up,
             skipped=skipped,
             behind=behind,
+            files_waiting=files_waiting,
         )
 
         backup_written.additional_properties = d

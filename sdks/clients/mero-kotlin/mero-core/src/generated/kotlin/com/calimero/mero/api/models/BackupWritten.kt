@@ -30,12 +30,13 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * What `POST /ops/backup` answers: how many backups were written (`written`), the subjects (an app id, `system`, a session or tenant group's subject) whose backup the directory now holds (`backedUp`), the groups it skipped because the node stopped holding or leading them while the backup ran, or holds nothing of them yet (`skipped`), and the groups backed up from a snapshot behind what the node applied, or with none, or that no leader confirmed as current (`behind`). Each list is left out when empty, as a node before 1.0.0-rc.43 leaves all three.
+ * What `POST /ops/backup` answers: how many backups were written (`written`), the subjects (an app id, `system`, a session or tenant group's subject) whose backup the directory now holds (`backedUp`), the groups it skipped because the node stopped holding or leading them while the backup ran, or holds nothing of them yet (`skipped`), and the groups backed up from a snapshot behind what the node applied, or with none, or that no leader confirmed as current (`behind`). Each list is left out when empty, as a node before 1.0.0-rc.43 leaves all three. `filesWaiting`: how many pieces of files the backups on this node still wait for, which its next passes copy; left out while that is not known.
  *
  * @param written 
  * @param backedUp 
  * @param skipped 
  * @param behind 
+ * @param filesWaiting 
  */
 @Serializable
 
@@ -51,7 +52,10 @@ data class BackupWritten (
     val skipped: kotlin.collections.List<kotlin.String>? = null,
 
     @SerialName(value = "behind")
-    val behind: kotlin.collections.List<BackupBehind>? = null
+    val behind: kotlin.collections.List<BackupBehind>? = null,
+
+    @SerialName(value = "filesWaiting")
+    val filesWaiting: kotlin.Long? = null
 
 ) {
 
