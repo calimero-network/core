@@ -673,6 +673,39 @@ async fn where_an_app_is_is_recorded_though_its_group_has_a_learner_left_over() 
     assert!(learners(&f, first).is_empty());
 }
 
+/// An app made while the cluster had one node may be moved onto that node alone while it alone
+/// votes and its majority confirms it: a raise cut short ends that way. Nowhere else, and not
+/// unconfirmed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_app_may_stay_on_fewer_nodes_only_where_they_vote_already() {
+    let f = start_with(Cluster::start_with(4, alone).await).await;
+    let (first, others) = on_one(&f);
+    let same = moved(&f, first, &[first]).await.unwrap();
+    assert_eq!(same["unchanged"], json!(true), "{same}");
+    let refused = async |target: &[usize]| {
+        for on in [first, others[0]] {
+            let e = moved(&f, on, target).await.unwrap_err();
+            assert_eq!(e.code(), Some("TOO_FEW"), "{target:?} on node {on}: {e}");
+        }
+    };
+    refused(&others[..1]).await;
+    refused(&[first, others[0]]).await;
+
+    f.node(first).stop_move_at(Some("joining"), true);
+    let cut = moved(&f, first, &[first, others[0], others[1]]).await;
+    assert!(cut.is_err(), "{cut:?}");
+    f.node(first).stop_move_at(None, false);
+    assert!(moving(&f, first).await);
+    let dir = &f.node(first).config.data_dir;
+    calimero_node::testing::confirm_no_group(dir, true);
+    refused(&[first]).await;
+    calimero_node::testing::confirm_no_group(dir, false);
+    let _ended = moved(&f, first, &[first]).await.unwrap();
+    assert!(!moving(&f, first).await);
+    assert_eq!(placed(&f, first), ids(&[first]));
+    assert_eq!(voters(&f, first), ids(&[first]));
+}
+
 /// A node whose own record names other nodes keeps the app until it has read the record fresh, in
 /// root's group and in the organization's: the app may be back on it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

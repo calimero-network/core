@@ -663,6 +663,31 @@ fn membership_err(e: &calimero_log::WriteError) -> ApiError {
     }
 }
 
+/// Whether `target` is fewer nodes than an app is kept on.
+fn too_few(node: &Node, target: &std::collections::BTreeSet<u64>) -> bool {
+    target.len() < 3.min(node.sys(|s| s.replica_nodes().count()))
+}
+
+fn too_few_err() -> ApiError {
+    ApiError::bad_request(
+        "TOO_FEW",
+        "an app keeps at least 3 replicas: fewer are taken only where a majority of its group confirms that exactly those nodes vote now",
+    )
+}
+
+/// Whether exactly `target` votes in the app's group, as its majority confirms: an app made while
+/// the cluster was smaller. Not during a restore, whose seed votes alone only at first.
+async fn votes_there(
+    node: &Node,
+    app_id: &str,
+    target: &std::collections::BTreeSet<u64>,
+) -> Result<bool, ApiError> {
+    let app = node.app(app_id).await?;
+    let led = node.app_group_leader(app.group).await?;
+    let voters = led.and_then(|(_, members)| settled_voters(&members));
+    Ok(app.restore.is_none() && voters.as_ref() == Some(target))
+}
+
 /// Move an app to a new replica set: add learners, wait, then switch voters.
 /// Runs on the app group's leader; any other replica answers `421 NOT_LEADER`.
 /// Safe for a rebalancer to repeat or race: a move to the set the app already
@@ -683,11 +708,8 @@ async fn ops_set_replicas(
             "a node is named twice",
         ));
     }
-    if target.len() < 3.min(node.sys(|s| s.replica_nodes().count())) {
-        return Err(ApiError::bad_request(
-            "TOO_FEW",
-            "an app keeps at least 3 replicas",
-        ));
+    if too_few(&node, &target) && !votes_there(&node, &app_id, &target).await? {
+        return Err(too_few_err());
     }
     if let Some(id) = node.sys(|s| {
         target
@@ -976,6 +998,10 @@ async fn move_replicas(
     let current: std::collections::BTreeSet<u64> = app.replicas.iter().copied().collect();
     let st = g.status();
     let voters: std::collections::BTreeSet<u64> = st.voters.iter().copied().collect();
+    // The voters may have changed since the request was let in.
+    if too_few(&node, &target) && (voters != target || app.restore.is_some()) {
+        return Err(too_few_err());
+    }
     let on_target = voters == target && st.learners.iter().all(|id| target.contains(id));
     if on_target && recorded(&app, &target) {
         return answer(true);

@@ -1537,6 +1537,9 @@ async fn a_move_waits_for_a_resumed_restore() {
         record().restore.is_none() && node.begin_move(&w.app).is_some()
     })
     .await;
+    let voters = node.hosted(&w.app).unwrap().status().voters;
+    assert_eq!(sorted(voters), sorted(replicas.clone()));
+    assert_eq!(sorted(record().replicas), sorted(replicas));
     let _moved = ops
         .ops()
         .set_replicas(&w.app, target.clone(), Some(&harness::operator_sign))
@@ -1732,6 +1735,12 @@ async fn where_an_app_is_is_not_recorded_while_its_restore_is_under_way() {
 
     let ops = w.c.client(usize::try_from(named).unwrap() - 1);
     ops.use_api_key("ops-secret").await;
+    // Its seed votes alone only until the restore's other nodes follow.
+    let few = (ops.ops())
+        .set_replicas(&w.app, vec![seed], Some(&harness::operator_sign))
+        .await
+        .unwrap_err();
+    assert_eq!(few.code(), Some("TOO_FEW"), "{few}");
     let e = ops
         .ops()
         .set_replicas(&w.app, target.clone(), Some(&harness::operator_sign))
