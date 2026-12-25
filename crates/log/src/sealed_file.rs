@@ -1,7 +1,7 @@
 //! A backup file: a header, frames sealed one by one under a key of the file's own, a closing frame
 //! and, where a table is read first, a footer that says where it is.
 //!
-//! All numbers are big-endian. The header is [`MAGIC`], the format number (4 bytes), the kind of
+//! All numbers are big-endian. The header is `MAGIC`, the format number (4 bytes), the kind of
 //! file (1), three zero bytes and a random salt (32). A frame is its kind (1), the length of what
 //! follows (4), and the nonce, ciphertext and tag. The header, the frame's position in the file,
 //! its kind, its length and the caller's context are bound to it, so a frame moved, dropped,
