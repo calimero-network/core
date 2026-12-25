@@ -161,6 +161,8 @@ pub fn effect_of(cmd: &SystemCmd) -> SysEffect {
         | C::CreateJointAccount { .. }
         | C::AcceptJointAccount { .. }
         | C::ApproveJointAction { .. }
+        // Only that an export's approvals are used.
+        | C::SpendJointExport { .. }
         | C::WithdrawJointApproval { .. }
         | C::PutSession { .. }
         | C::NoteSignIn { .. }

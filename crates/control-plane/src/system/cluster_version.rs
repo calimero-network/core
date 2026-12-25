@@ -92,7 +92,7 @@ pub enum Feature {
     /// back from the ring. An older node would keep the copy, so the replicas' rows differ.
     RingReplayEvents,
     /// Joint accounts (`CreateJointAccount`, `AcceptJointAccount`, `ApproveJointAction`,
-    /// `WithdrawJointApproval`): an older node knows neither the commands nor the consent such an account acts with
+    /// `WithdrawJointApproval`, `SpendJointExport`): an older node knows neither the commands nor the consent such an account acts with
     /// ([Joint accounts](https://calimero-network.github.io/core/protocol/identities/#joint-accounts)).
     JointAccounts,
     /// Public-link visitors on the presence routes, and a member's presence addressed to
@@ -468,6 +468,7 @@ impl SystemCmd {
             | Self::AcceptJointAccount { .. }
             | Self::ApproveJointAction { .. }
             | Self::WithdrawJointApproval { .. }
+            | Self::SpendJointExport { .. }
             | Self::SetJointAccounts { .. } => vec![Feature::JointAccounts],
             _ => Vec::new(),
         }

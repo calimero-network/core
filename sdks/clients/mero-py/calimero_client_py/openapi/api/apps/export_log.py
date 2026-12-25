@@ -104,7 +104,7 @@ def sync_detailed(
     or drop a row), the last 1,000 (a single-file row goes before a whole-export row), with `by` as
     `account:<id>`, `refs` the file's id or for a whole export the state's SHA-256 followed by the first
     files, and `bytes`; the egress log holds none of them. The app's owner or an admin of its
-    organization.
+    organization, and every member of a joint account that is either.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend).
 
@@ -148,7 +148,7 @@ def sync(
     or drop a row), the last 1,000 (a single-file row goes before a whole-export row), with `by` as
     `account:<id>`, `refs` the file's id or for a whole export the state's SHA-256 followed by the first
     files, and `bytes`; the egress log holds none of them. The app's owner or an admin of its
-    organization.
+    organization, and every member of a joint account that is either.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend).
 
@@ -187,7 +187,7 @@ async def asyncio_detailed(
     or drop a row), the last 1,000 (a single-file row goes before a whole-export row), with `by` as
     `account:<id>`, `refs` the file's id or for a whole export the state's SHA-256 followed by the first
     files, and `bytes`; the egress log holds none of them. The app's owner or an admin of its
-    organization.
+    organization, and every member of a joint account that is either.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend).
 
@@ -229,7 +229,7 @@ async def asyncio(
     or drop a row), the last 1,000 (a single-file row goes before a whole-export row), with `by` as
     `account:<id>`, `refs` the file's id or for a whole export the state's SHA-256 followed by the first
     files, and `bytes`; the egress log holds none of them. The app's owner or an admin of its
-    organization.
+    organization, and every member of a joint account that is either.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend).
 
