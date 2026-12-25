@@ -550,7 +550,8 @@ static SLOW_BACKUP_FILES: Mutex<Vec<(std::path::PathBuf, Duration, usize)>> =
 
 /// Make each file a backup writes into `dir` (a snapshot copy, kept code, the
 /// kept cluster key) hold the thread that writes it for `delay`, or until
-/// [`heal_backup_files`], as a slow or contended disk's copy and fsync would.
+/// [`heal_backup_files`], as a slow or contended disk's copy and fsync would; a new `delay` counts
+/// for a write held now too.
 /// [`backup_file_waiting`] says whether one waits meanwhile.
 pub fn slow_backup_files(dir: &std::path::Path, delay: Duration) {
     if let Ok(mut s) = SLOW_BACKUP_FILES.lock() {
@@ -613,11 +614,11 @@ pub(crate) fn backup_file_write(dir: &std::path::Path) {
         e.2 = e.2.saturating_add_signed(n);
         Some(e.1)
     };
-    let Some(delay) = slowed(1) else {
+    if slowed(1).is_none() {
         return;
-    };
+    }
     let started = std::time::Instant::now();
-    while started.elapsed() < delay && slowed(0).is_some() {
+    while slowed(0).is_some_and(|delay| started.elapsed() < delay) {
         std::thread::sleep(Duration::from_millis(1));
     }
     let _left = slowed(-1);

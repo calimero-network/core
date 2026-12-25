@@ -333,7 +333,7 @@ that an app holds a known file; the sizes and how many there are show. A segment
 newest backup no longer lists stays until every backup written before that one is gone
 from the directory (`.unlisted` notes since when).
 
-A segment waits from the first backup that lists it until it is copied, over restarts too
+A segment waits from just before the first backup that lists it is written until it is copied, over restarts too
 (`.waiting`, sealed), also once the app deleted the file or another node backs the app up.
 One the node lacks is asked of the app's other replicas in the same pass, which serve it
 while the app lists it. Meanwhile the node's own clean-up leaves it

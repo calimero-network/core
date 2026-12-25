@@ -7917,7 +7917,12 @@ impl Node {
                 Listed::Session(_, g) | Listed::Tenant(_, g) => {
                     self.back_up_group(&dir, &subject, g, ours).await
                 }
-                Listed::App(_, g) => self.back_up_group(&dir, &subject, g, ours).await,
+                Listed::App(_, g) => {
+                    let before = last.as_ref().and_then(|l| l.groups.get(&subject));
+                    let segments = g.read_local(|m, _| m.listed_segments());
+                    off_workers(|| self.hold_for_backup(&dir, &subject, segments, before));
+                    self.back_up_group(&dir, &subject, g, ours).await
+                }
             };
             if self.is_stopped(item) {
                 fault = Some(reason::STOPPED);

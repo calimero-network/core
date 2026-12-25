@@ -11,7 +11,7 @@ use tracing::warn;
 
 use super::segments::{to_fetch, want, REPAIR_PER_PASS};
 use super::{off_workers, Node};
-use crate::backup::{self, Checked, Found, Span, Waiting};
+use crate::backup::{self, Checked, CheckedGroup, Found, Span, Waiting};
 use crate::types::now_secs;
 
 /// How long one backup pass copies the bytes of apps' files into `--backup-dir`.
@@ -26,7 +26,7 @@ const LOW_DISK_PERCENT: u64 = 15;
 /// What backups list and the directory lacks, and what became of it.
 #[derive(Default)]
 pub(crate) struct BackupFiles {
-    /// By app; `None` until the first pass read what the last run of this node left.
+    /// By app; `None` until [`Node::know_waiting`] read what the last run of this node left.
     waiting: Mutex<Option<BTreeMap<String, Waiting>>>,
     /// The segments the last sweep left only for a backup.
     pub(super) held: AtomicU64,
@@ -54,7 +54,7 @@ impl BackupFiles {
     }
 
     /// Whether a backup waits to copy `hash`, for less than [`BACKUP_HOLD_SECS`].
-    pub(super) fn waits_for(&self, hash: &str) -> bool {
+    fn waits_for(&self, hash: &str) -> bool {
         let now = now_secs();
         (self.waiting().iter().flatten())
             .any(|(_, w)| w.segments.get(hash).is_some_and(|s| is_held(*s, now)))
@@ -116,9 +116,28 @@ fn free_percent(at: &Path) -> Option<u64> {
 }
 
 impl Node {
+    /// Reads what the last run of this node left waiting, once: a deletion may come before the
+    /// first backup pass.
+    fn know_waiting(&self) {
+        let Some(dir) = &self.config.backup_dir else {
+            return;
+        };
+        if self.backup_files.waiting().is_none() {
+            let left = off_workers(|| backup::all_waiting(dir, &self.cluster_key));
+            let _known = self.backup_files.waiting().get_or_insert(left);
+        }
+    }
+
+    /// Whether a backup waits to copy `hash`, so that it must not be deleted yet.
+    pub(super) fn backup_waits_for(&self, hash: &str) -> bool {
+        self.know_waiting();
+        self.backup_files.waits_for(hash)
+    }
+
     /// What the sweep must leave for a backup now: nothing while the disk is low, so a backup
     /// directory that takes no more files does not fill it.
     pub(super) fn held_for_backups(&self) -> HashSet<String> {
+        self.know_waiting();
         let held = self.backup_files.all_held();
         if !held.is_empty() && disk_is_low(&self.config.data_dir) {
             warn!(
@@ -128,6 +147,47 @@ impl Node {
             return HashSet::new();
         }
         held
+    }
+
+    /// Holds those of the `listed` segments `dir` lacks for the backup of `app` about to be written,
+    /// also over a restart: an app deleted before the pass has copied them takes its files with it.
+    /// A pass that fails leaves them held, until a later one copied them. `last` is what the pass
+    /// before found of the app: what its backup lists is copied, or waits already.
+    pub(super) fn hold_for_backup(
+        &self,
+        dir: &Path,
+        app: &str,
+        listed: Vec<String>,
+        last: Option<&CheckedGroup>,
+    ) {
+        let known: HashSet<&String> = (last.and_then(CheckedGroup::segments))
+            .map_or_else(HashSet::new, |(segments, _)| segments.iter().collect());
+        let mut new: Vec<&String> = listed.iter().filter(|h| !known.contains(h)).collect();
+        if new.is_empty() {
+            return;
+        }
+        let key = backup::file_key(&self.cluster_key, app);
+        let kept = backup::kept_segments(dir, app);
+        new.retain(|hash| !kept.contains(&backup::segment_name(&key, hash)));
+        if new.is_empty() {
+            return;
+        }
+        self.know_waiting();
+        let now = now_secs();
+        let waits = {
+            let mut waiting = self.backup_files.waiting();
+            let waits = (waiting.get_or_insert_default())
+                .entry(app.to_owned())
+                .or_default();
+            for hash in new {
+                let _span = waits.segments.entry(hash.clone()).or_insert((now, now));
+            }
+            waits.clone()
+        };
+        // The end of the pass writes it again, and says so if that fails too.
+        if backup::note_waiting(dir, &self.cluster_key, app, &waits).is_err() {
+            warn!(app = %app, "which file bytes wait for a backup was not written down yet");
+        }
     }
 
     /// Keep in `dir` the bytes of the files each app's backups list, for at most
@@ -141,11 +201,12 @@ impl Node {
         checked: &mut Checked,
     ) -> Vec<(String, eyre::Report)> {
         let until = tokio::time::Instant::now() + SEGMENT_COPY_PER_PASS;
-        let known = self.backup_files.waiting().clone();
-        let before =
-            known.unwrap_or_else(|| off_workers(|| backup::all_waiting(dir, &self.cluster_key)));
+        self.know_waiting();
+        let before = self.backup_files.waiting().clone().unwrap_or_default();
         let mut waiting = before.clone();
-        for (app, group) in &checked.groups {
+        // The others are as the last pass left them: nothing to list, on a node of many idle apps.
+        let to_do = |app: &String, group: &CheckedGroup| group.relisted || before.contains_key(app);
+        for (app, group) in checked.groups.iter().filter(|(a, g)| to_do(a, g)) {
             if let Some((segments, written_at)) = group.segments() {
                 let waits = waiting.entry(app.clone()).or_default();
                 for hash in segments {
@@ -170,7 +231,7 @@ impl Node {
         self.fetch_waiting(&waiting, until).await;
         let mut failed = self.copy_waiting(dir, &mut waiting, until);
         self.mark_lost(checked, &mut waiting);
-        for (app, group) in &mut checked.groups {
+        for (app, group) in checked.groups.iter_mut().filter(|(a, g)| to_do(a, g)) {
             if let Some(waits) = waiting.get(app) {
                 group.lacks_files(waits);
             }
@@ -182,7 +243,9 @@ impl Node {
         let none = Waiting::default();
         for app in before.keys().chain(waiting.keys()).collect::<HashSet<_>>() {
             let now = waiting.get(app).unwrap_or(&none);
-            if before.get(app).unwrap_or(&none) == now {
+            // As it is on disk: the last pass may have failed to write it.
+            let noted = off_workers(|| backup::waiting_of(dir, &self.cluster_key, app));
+            if noted.as_ref().unwrap_or(&none) == now {
                 continue;
             }
             if let Err(e) = off_workers(|| backup::note_waiting(dir, &self.cluster_key, app, now)) {

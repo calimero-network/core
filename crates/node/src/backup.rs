@@ -167,6 +167,8 @@ pub(crate) struct CheckedGroup {
     seen: Seen,
     /// When the oldest backup of the subject was written; `None`: one of them does not say.
     oldest: Option<u64>,
+    /// Whether this pass looked at the directory again ([`Self::stands`]).
+    pub(crate) relisted: bool,
 }
 
 /// What reading a backup whole found.
@@ -1188,9 +1190,11 @@ pub(crate) fn check_newest(
         Directory::settled(&dir.join(subject), SystemTime::now()).map(|d| (d, Instant::now()));
     if let Some(last) = last.filter(|l| l.stands(group, listed.as_ref())) {
         let elsewhere = covered.index.is_some() && covered.index != last.found.index;
-        return last
-            .clone()
-            .judge(covered.fault.or(elsewhere.then_some(reason::UNCLEAR)));
+        let same = CheckedGroup {
+            relisted: false,
+            ..last.clone()
+        };
+        return same.judge(covered.fault.or(elsewhere.then_some(reason::UNCLEAR)));
     }
     let none = Seen::new();
     let (seen, oldest, newest) = newest(
@@ -1244,6 +1248,7 @@ pub(crate) fn check_newest(
         listed,
         seen,
         oldest,
+        relisted: true,
     };
     checked.judge(covered.fault.or(wrong))
 }

@@ -15,6 +15,8 @@ use crate::common::egress::{applied_everywhere, file_bytes, open, stream, World}
 use crate::common::{ops_signed, sha256_hex};
 use crate::harness::poll::{found, until, EVENTUALLY};
 
+type Pass = tokio::task::JoinHandle<eyre::Result<()>>;
+
 const PAST_IDLE_MS: i64 = 3_700_000; // past the idle time of an unreferenced file
 
 /// The app's leader, which backs it up.
@@ -201,6 +203,9 @@ async fn a_restarted_node_still_copies_what_an_older_backup_waits_for() {
     for r in w.c.nodes.iter().flatten() {
         r.node.engine.delete_segment(&hash).unwrap();
     }
+    // What waits could not be written down at first.
+    let blocked = backed_up_while_blocked(&w, at, &node).await;
+    std::fs::remove_file(&blocked).unwrap();
     let _report = node.backup_everything().await.unwrap();
     assert_eq!(copied(&w, at), 0);
     node.engine.put_segment(&hash, &bytes).unwrap();
@@ -230,18 +235,136 @@ async fn a_deleted_apps_files_still_reach_the_backup_that_lists_them() {
     let w = open(false).await;
     let (at, node) = leader(&w).await;
     let blocked = backed_up_while_blocked(&w, at, &node).await;
-    let _deleted = w.alice.apps().delete(&w.app).await.unwrap();
-    let dropped = || {
-        let others =
-            w.c.nodes
-                .iter()
-                .flatten()
-                .filter(|r| !Arc::ptr_eq(&r.node, &node));
-        node.hosted(&w.app).is_none() && others.into_iter().all(|r| !holds(&r.node))
-    };
-    until(EVENTUALLY, "the app and its files are gone", dropped).await;
+    delete_app(&w, &node).await;
     assert!(holds(&node), "a backup still waits for the bytes");
     std::fs::remove_file(&blocked).unwrap();
     let _report = node.backup_everything().await.unwrap();
     assert_eq!(copied(&w, at), 1);
+}
+
+/// Deletes the app, and waits until its files are gone from the other nodes.
+async fn delete_app(w: &World, node: &Arc<Node>) {
+    let _deleted = w.alice.apps().delete(&w.app).await.unwrap();
+    let dropped = || {
+        let mut others = (w.c.nodes.iter().flatten()).filter(|r| !Arc::ptr_eq(&r.node, node));
+        node.hosted(&w.app).is_none() && others.all(|r| !holds(&r.node))
+    };
+    until(EVENTUALLY, "the app and its files are gone", dropped).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_deleted_right_after_a_restart_leaves_the_bytes_a_backup_waits_for() {
+    let mut w = open(false).await;
+    let (at, node) = leader(&w).await;
+    let hash = sha256_hex(&file_bytes());
+    let bytes = node.engine.get_segment(&hash).unwrap().unwrap();
+    for r in w.c.nodes.iter().flatten() {
+        r.node.engine.delete_segment(&hash).unwrap();
+    }
+    let _report = node.backup_everything().await.unwrap();
+    node.engine.put_segment(&hash, &bytes).unwrap();
+    drop(node);
+    w.c.stop(at).await;
+    w.c.restart(at, |_| {}).await;
+    let node = Arc::clone(&w.c.nodes[at].as_ref().unwrap().node);
+    let hosted = || node.hosted(&w.app).is_some();
+    until(EVENTUALLY, "the app is back", hosted).await;
+
+    delete_app(&w, &node).await;
+    assert!(holds(&node), "a backup still waits for the bytes");
+    let _report = node.backup_everything().await.unwrap();
+    assert_eq!(copied(&w, at), 1);
+}
+
+/// A pass held where it writes the app's backup, which is the second one and lists one file more
+/// than the first. Answers the pass and that file's segment.
+async fn held_at_the_copy(w: &World, at: usize, node: &Arc<Node>) -> (Pass, String) {
+    let dir = w.c.configs[at].backup_dir.clone().unwrap();
+    let _report = node.backup_everything().await.unwrap();
+    assert_eq!((backups(w, at).len(), copied(w, at)), (1, 1));
+    // Backups are told apart by the second they were written in.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let before = node.engine.list_segments().unwrap();
+    write(w, "putUnkept", json!({ "len": "8", "seed": "96" })).await;
+    let mut new = node.engine.list_segments().unwrap();
+    new.retain(|hash| !before.contains(hash));
+    // Long enough to be seen here, and short for the groups before the app's.
+    calimero_node::testing::slow_backup_files(&dir, Duration::from_secs(1));
+    let pass = tokio::spawn({
+        let node = Arc::clone(node);
+        async move { node.backup_everything().await.map(drop) }
+    });
+    let writes = || {
+        let mut names = std::fs::read_dir(app_dir(w, at)).unwrap().flatten();
+        names.any(|e| e.path().extension().is_some_and(|x| x == "tmp"))
+    };
+    until(EVENTUALLY, "the app's copy is held", writes).await;
+    calimero_node::testing::slow_backup_files(&dir, Duration::from_secs(60));
+    (pass, new.pop().expect("a new segment"))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_deleted_while_its_backup_is_written_leaves_the_bytes_it_lists() {
+    let w = open(false).await;
+    let (at, node) = leader(&w).await;
+    let (pass, _new) = held_at_the_copy(&w, at, &node).await;
+    delete_app(&w, &node).await;
+    calimero_node::testing::heal_backup_files(w.c.configs[at].backup_dir.as_ref().unwrap());
+    pass.await.unwrap().unwrap();
+    assert_eq!((backups(&w, at).len(), copied(&w, at)), (2, 2));
+}
+
+/// The directory as a stop between the copy and the end of the pass leaves it: the backup is
+/// there, and beside it what was written down before the copy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_node_stopped_before_its_pass_ended_still_holds_what_the_backup_lists() {
+    let mut w = open(false).await;
+    let (at, node) = leader(&w).await;
+    let (pass, new) = held_at_the_copy(&w, at, &node).await;
+    let segments = app_dir(&w, at).join("segments");
+    let noted = std::fs::read(segments.join(".waiting"));
+    calimero_node::testing::heal_backup_files(w.c.configs[at].backup_dir.as_ref().unwrap());
+    pass.await.unwrap().unwrap();
+    drop(node);
+    w.c.stop(at).await;
+    std::fs::remove_dir_all(&segments).unwrap();
+    std::fs::create_dir(&segments).unwrap();
+    if let Ok(noted) = noted {
+        std::fs::write(segments.join(".waiting"), noted).unwrap();
+    }
+    w.c.restart(at, |_| {}).await;
+    let node = Arc::clone(&w.c.nodes[at].as_ref().unwrap().node);
+    let hosted = || node.hosted(&w.app).is_some();
+    until(EVENTUALLY, "the app is back", hosted).await;
+
+    delete_app(&w, &node).await;
+    let held = || node.engine.get_segment(&new).unwrap().is_some();
+    assert!(held(), "the backup still waits for the bytes");
+    let _report = node.backup_everything().await.unwrap();
+    assert_eq!(copied(&w, at), 1);
+    sweep_past_grace(&node);
+    assert!(!held(), "nothing waits for them any more");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn copied_bytes_are_looked_at_again_only_once_the_apps_directory_changed() {
+    let w = open(false).await;
+    let (at, node) = leader(&w).await;
+    let settled = Duration::from_secs(5); // a directory that changed just now is listed again
+    let _report = node.backup_everything().await.unwrap();
+    tokio::time::sleep(settled).await;
+    let _report = node.backup_everything().await.unwrap();
+    std::fs::remove_dir_all(app_dir(&w, at).join("segments")).unwrap();
+    std::fs::create_dir(app_dir(&w, at).join("segments")).unwrap();
+    tokio::time::sleep(settled).await;
+    let _report = node.backup_everything().await.unwrap();
+    assert_eq!(copied(&w, at), 1, "the directory changed");
+
+    tokio::time::sleep(settled).await;
+    let _report = node.backup_everything().await.unwrap();
+    for segment in std::fs::read_dir(app_dir(&w, at).join("segments")).unwrap() {
+        std::fs::remove_file(segment.unwrap().path()).unwrap();
+    }
+    let _report = node.backup_everything().await.unwrap();
+    assert_eq!(copied(&w, at), 0, "it did not");
 }
