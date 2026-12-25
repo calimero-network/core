@@ -7858,7 +7858,7 @@ impl Node {
                 Ok(None) => {
                     info!(
                         group = item.group(),
-                        "skipped backing up a group that is no longer this node's to back up"
+                        "skipped backing up a group that is not this node's to back up now"
                     );
                     report.skipped.push(subject);
                     continue;
@@ -8043,6 +8043,13 @@ impl Node {
         }
     }
 
+    /// Whether `item` is an app whose restore is not done: its group may hold a part of the backup.
+    fn is_being_filled(&self, item: &Listed) -> bool {
+        matches!(item, Listed::App(_, g) if self.sys_machine(|m| {
+            m.app_of_group(g.id()).is_some_and(|a| a.restore.is_some())
+        }))
+    }
+
     /// Asked again just before `item`, just listed, is written: whether it is still this node's to
     /// back up, and no other leader was elected since. A node that lost the group would write an
     /// older state later than its new leader.
@@ -8063,7 +8070,7 @@ impl Node {
             let served = !matches!(item, Listed::App(_, g) if !self.serves_app(g));
             let elected = || leader(item).filter(|l| Some(*l) != before).is_some();
             let ours = || self.backs_up(item) && !(self.tenant_leaders_back_up() && elected());
-            served && (everything || ours())
+            served && !self.is_being_filled(item) && (everything || ours())
         }
     }
 
@@ -8153,6 +8160,9 @@ impl Node {
         g: &Group<M>,
         ours: impl Fn() -> bool,
     ) -> eyre::Result<Option<GroupBackedUp>> {
+        if !ours() {
+            return Ok(None);
+        }
         let applied = g.applied();
         let snap = self.fresh_snapshot(g).await?;
         if !ours() {

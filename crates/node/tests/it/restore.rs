@@ -267,11 +267,11 @@ async fn an_app_is_restored_from_its_backup_on_every_replica_and_takes_writes() 
     assert_eq!(v, json!("1"));
 }
 
-/// While a restore is under way, a backup of the group it fills is not taken for its source, by
-/// no name nor by its own: the same restore sent again is filled from the same backup.
+/// Until a restore is done its app is not backed up, and a backup of the group it fills is no
+/// source: a restore without a name takes the app's newest backup, however many stopped before it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_restore_is_never_filled_from_the_group_it_fills() {
-    use crate::common::egress::open;
+    use crate::common::egress::{file_bytes, open};
     use calimero_node::node::PeerBlobs;
     let w = open(false).await;
     let node = |i: usize| &w.c.nodes[i].as_ref().unwrap().node;
@@ -291,31 +291,82 @@ async fn a_restore_is_never_filled_from_the_group_it_fills() {
                 .await
         }
     };
-    let of_group = |group: u64| {
-        let dir = node(at).config.backup_dir.clone().unwrap().join(&w.app);
-        std::fs::read_dir(dir)
-            .unwrap()
-            .map(|f| f.unwrap().file_name().into_string().unwrap())
-            .filter(|f| f.contains(&format!(".{group}.")) && f.ends_with(".snap"))
-            .max()
-            .expect("a backup of the group")
-    };
-    let _written = node(at).backup().await.unwrap();
-    let source = of_group(node(at).hosted(&w.app).unwrap().id());
+    let dir = node(at).config.backup_dir.clone().unwrap();
+    let key = *node(at).cluster_key();
+    let mut backups = Vec::new();
+    for _ in 0..2 {
+        let _put = (w.alice)
+            .call_with_body(&w.app, "putBody", &json!({}), None, file_bytes())
+            .await
+            .unwrap();
+        let _report = node(at).backup_everything().await.unwrap();
+        let found = calimero_node::backup::find_newest(&dir, &key, &w.app, |_, _| true);
+        backups.push(found.unwrap());
+        next_second().await;
+    }
+    let (older, newest) = (&backups[0], &backups[1]);
+    assert!(older.index < newest.index, "{backups:?}");
     let others: Vec<usize> = (0..3).filter(|i| *i != at).collect();
-    for i in &others {
-        node(*i).set_peer_blobs(PeerBlobs::Refuse);
+    let accept = |accept: bool| {
+        for i in &others {
+            node(*i).set_peer_blobs(if accept {
+                PeerBlobs::Accept
+            } else {
+                PeerBlobs::Refuse
+            });
+        }
+    };
+    accept(false);
+    let filling = || node(at).sys(|s| s.apps.records[&w.app].group);
+    for body in [json!({ "backup": older.name }), json!({})] {
+        let e = restore(body).await.unwrap_err();
+        assert!(e.is_unavailable(), "{e}");
+        let report = node(at).backup_everything().await.unwrap();
+        assert!(report.skipped.contains(&w.app), "{report:?}");
+        let of_it = calimero_node::backup::find_newest(&dir, &key, &w.app, |g, _| g == filling());
+        assert_eq!(of_it.unwrap_err().code(), "BACKUP_NOT_FOUND");
     }
-    let e = restore(json!({})).await.unwrap_err();
-    assert!(e.is_unavailable(), "{e}");
-    let _written = node(at).backup_everything().await.unwrap();
-    let filled = of_group(node(at).sys(|s| s.apps.records[&w.app].group));
 
-    let e = restore(json!({ "backup": filled })).await.unwrap_err();
+    // One that is there all the same is no source, by its name or as the newest.
+    let mut rows = Vec::new();
+    let row = |k: &[u8], v: &[u8]| {
+        rows.push((k.to_vec(), v.to_vec()));
+        Ok(())
+    };
+    calimero_log::read_snapshot_file(&key, newest.group, &newest.snapshot_id, &newest.path, row)
+        .unwrap();
+    let plant = |group: u64| {
+        let snap = dir.join("source.snap");
+        calimero_log::write_snapshot_file(&key, group, "9-1-a", &snap, &rows).unwrap();
+        let manifest = calimero_node::backup::Manifest {
+            group,
+            index: 9,
+            snapshot_id: "9-1-a".to_owned(),
+            written_at: calimero_node::types::now_secs(),
+            ..newest.manifest.clone().unwrap()
+        };
+        assert!(calimero_node::backup::write(&dir, &key, &snap, &manifest).unwrap());
+        let of_group = |g, _: &str| g == group;
+        let found = calimero_node::backup::find_newest(&dir, &key, &w.app, of_group);
+        found.unwrap().name
+    };
+    let e = restore(json!({ "backup": plant(filling()) }))
+        .await
+        .unwrap_err();
     assert_eq!(e.code(), Some("BAD_BACKUP"), "{e}");
-    for i in &others {
-        node(*i).set_peer_blobs(PeerBlobs::Accept);
-    }
+    accept(true);
+    let out = restore(json!({})).await.unwrap();
+    assert_eq!(out["backup"]["name"], json!(newest.name), "{out}");
+
+    // What a restore is filled from stays its source where a founding gave its group's number out
+    // again.
+    let again = filling() + 1;
+    let source = plant(again);
+    accept(false);
+    let e = restore(json!({ "backup": source })).await.unwrap_err();
+    assert!(e.is_unavailable(), "{e}");
+    assert_eq!(filling(), again);
+    accept(true);
     let out = restore(json!({})).await.unwrap();
     assert_eq!(out["backup"]["name"], json!(source), "{out}");
 }

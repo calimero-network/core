@@ -283,7 +283,8 @@ group and drops it: that group's snapshot fails, the group is skipped and
 named, and the rest are still backed up. An app a restore or an undo moved to a
 new group is backed up from that group alone: the node holds the old group until
 its next pass drops it, and a backup neither lists it nor writes its snapshot
-under the app (one the app leaves after the backup listed it is skipped). Any other group's failure fails the
+under the app (one the app leaves after the backup listed it is skipped). An app is
+skipped too while a restore of it is not done. Any other group's failure fails the
 backup once the rest have been tried: one group that fails every time (a Raft
 core stopped on an entry it cannot decode) does not keep the groups after it
 from being backed up. A group named in `behind` misses what the node applied since its
