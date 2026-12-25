@@ -124,18 +124,16 @@ pub(crate) fn decide(
     }
     let wanted = log.leaving(budget - budget / CUTS_PER_BUDGET);
     // One already cut past needs a snapshot whatever is kept now.
-    let hold = holds
-        .into_iter()
-        .filter(|h| h.after >= log.purged)
-        .min_by_key(|h| h.after);
+    let holds = holds.into_iter().filter(|h| h.after >= log.purged);
+    let holds: Vec<Hold> = holds.collect();
+    let hold = holds.iter().min_by_key(|h| h.after).copied();
     let through = hold.map_or(wanted, |h| {
-        // What is before the file goes first: large entries there would pass for ones after it.
-        if h.fixed && h.after > log.purged {
-            return wanted.min(h.after);
-        }
         let most = log.leaving(budget.saturating_mul(HELD_BUDGETS));
         wanted.min(h.after.max(most))
     });
+    // What is before a file goes first: large entries there would pass for ones after it.
+    let ahead = holds.iter().filter(|h| h.fixed && h.after > log.purged);
+    let through = ahead.map(|h| h.after).fold(through, u64::min);
     let cut = through.min(covered);
     Some(Cut {
         through: cut,
@@ -282,6 +280,22 @@ mod tests {
         assert_eq!((kept.through, kept.broken), (300, None));
         let past = sent(log(300, 1100, 16));
         assert_eq!((past.through, past.broken.unwrap().after), (700, 300));
+        // A follower behind the file loses its hold; the file keeps its own.
+        let both = [hold(100, false), hold(300, true)];
+        let budget = LogBudget::default();
+        let slow = decide(log(100, 1100, 16), 0, 0, 1100, budget, both).unwrap();
+        assert_eq!((slow.through, slow.broken.unwrap().after), (300, 100));
+    }
+
+    #[test]
+    fn a_file_is_fresh_with_at_most_a_budget_of_log_after_it() {
+        let from = |mib, state| fresh_from(log(0, 1000, mib), state * MIB, LogBudget::default());
+        assert_eq!([from(3, 0), from(8, 0)], [0, 500], "4 MiB at the least");
+        assert_eq!(
+            [from(16, 100), from(40, 100)],
+            [0, 500],
+            "a fifth of the state"
+        );
     }
 
     #[test]

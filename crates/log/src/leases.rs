@@ -165,6 +165,32 @@ impl SealRetry {
     }
 }
 
+/// What a group's file has to cover to be sent to a follower, and when one was last sealed for one.
+#[derive(Default)]
+pub(crate) struct FreshFrom(Mutex<(u64, Option<Instant>)>);
+
+impl FreshFrom {
+    pub(crate) fn get(&self) -> u64 {
+        self.lock().0
+    }
+
+    /// A file sealed for a follower less than `sent_for` ago is sent whatever was written since,
+    /// so a group that takes writes faster than it seals still sends one.
+    pub(crate) fn set(&self, index: u64, sent_for: Duration) {
+        let mut fresh = self.lock();
+        let recent = fresh.1.is_some_and(|at| at.elapsed() < sent_for);
+        fresh.0 = if recent { 0 } else { index };
+    }
+
+    pub(crate) fn sealed(&self) {
+        *self.lock() = (0, Some(Instant::now()));
+    }
+
+    fn lock(&self) -> MutexGuard<'_, (u64, Option<Instant>)> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,6 +199,21 @@ mod tests {
         let file = leases.create(path.to_owned());
         std::fs::write(&file, b"sealed").unwrap();
         file
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_file_sealed_for_a_follower_is_fresh_for_its_time() {
+        let (fresh, time) = (FreshFrom::default(), Duration::from_secs(10));
+        fresh.set(5, time);
+        assert_eq!(fresh.get(), 5);
+        fresh.sealed();
+        assert_eq!(fresh.get(), 0);
+        tokio::time::advance(time / 2).await;
+        fresh.set(9, time);
+        assert_eq!(fresh.get(), 0);
+        tokio::time::advance(time / 2).await;
+        fresh.set(9, time);
+        assert_eq!(fresh.get(), 9);
     }
 
     #[test]

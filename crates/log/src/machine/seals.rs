@@ -152,7 +152,7 @@ async fn failed_seals_are_tried_ever_less_often_until_one_succeeds() {
 }
 
 /// The log after a transfer's file is kept for two budgets: an old one leaves it too little.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn followers_are_sent_one_new_file_in_place_of_an_old_one() {
     let dir = tempfile::tempdir().unwrap();
     let db = Db::open(dir.path(), &[3; 32]).unwrap();
@@ -166,7 +166,7 @@ async fn followers_are_sent_one_new_file_in_place_of_an_old_one() {
         log_id: LogId::new(id, index),
         payload: EntryPayload::Blank,
     };
-    let fresh_from = |at| sm.state.flags.fresh_from.store(at, Ordering::Release);
+    let fresh_from = |at| sm.state.flags.fresh_from.set(at, Duration::ZERO);
     sm.clone().apply_entries(vec![entry(1)]).await.unwrap();
     drop(sm.clone().build().unwrap());
     let sent = |s: Snapshot| match s.snapshot {
@@ -202,7 +202,8 @@ async fn followers_are_sent_one_new_file_in_place_of_an_old_one() {
     hold_build(dir.path(), 1, BuildPoint::Record);
     let sealed = tokio::spawn(futures_util::future::join_all(both));
     while !build_waiting(dir.path(), 1) {
-        tokio::time::sleep(Duration::from_millis(1)).await;
+        // The paused clock stands while a file is written.
+        tokio::task::yield_now().await;
     }
     // Writes outrun the seal: the file it makes is sent all the same.
     sm.clone().apply_entries(vec![entry(4)]).await.unwrap();

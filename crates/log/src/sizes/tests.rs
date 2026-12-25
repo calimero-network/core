@@ -18,7 +18,7 @@ use crate::machine::{
 use crate::store::{log_key, LogStore, CUT_READ_BYTES};
 use crate::types::{Bytes, Entry, LogId};
 use crate::{BoxFuture, Config, Engine, Machine, NodeId, Proposal, RpcRequest, RpcResponse};
-use crate::{StateTx, Transport};
+use crate::{LogBudget, StateTx, Transport};
 
 const KEY: [u8; 32] = [3; 32];
 const GROUP: GroupId = 7;
@@ -754,7 +754,11 @@ impl Transport for Nowhere {
 }
 
 async fn engine(dir: &Path) -> (Arc<Engine>, Arc<crate::Group<Rows>>) {
-    let engine = Engine::open(1, dir, &KEY, Arc::new(Nowhere), Config::default()).unwrap();
+    engine_with(dir, Config::default()).await
+}
+
+async fn engine_with(dir: &Path, config: Config) -> (Arc<Engine>, Arc<crate::Group<Rows>>) {
+    let engine = Engine::open(1, dir, &KEY, Arc::new(Nowhere), config).unwrap();
     let group = engine.start_group(GROUP, Rows).await.unwrap();
     let voters = BTreeMap::from([(1, "node-1".to_owned())]);
     group.initialize(voters).await.unwrap();
@@ -861,6 +865,10 @@ async fn a_group_whose_count_never_ends_still_cuts_its_log() {
     let held = HeldCount::at(dir.path());
     let (engine, group) = engine(dir.path()).await;
     assert_eq!(engine.log_bytes(GROUP).unwrap(), None);
+    let fresh_from = &group.state.flags.fresh_from;
+    fresh_from.set(u64::MAX, Duration::ZERO);
+    crate::RpcTarget::cut_log(&*group, LogBudget::default()).await;
+    assert_eq!(fresh_from.get(), 0, "any file is sent meanwhile");
     for i in 0..1100 {
         propose(&group, &format!("a={i}")).await;
     }
@@ -868,6 +876,71 @@ async fn a_group_whose_count_never_ends_still_cuts_its_log() {
     until("the log is cut", || entries() < 300).await;
     until("both sizes are known", || both_known(&engine)).await;
     drop(held);
+    engine.shutdown().await;
+}
+
+/// Which file a follower is sent, by the log after it: the one there is, or one sealed for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_with_over_a_budget_of_log_after_it_is_sealed_anew() {
+    let dir = tempfile::tempdir().unwrap();
+    let log_budget = LogBudget {
+        min: 4096,
+        max: 1 << 20,
+    };
+    let config = Config {
+        election_min_ms: 300,
+        election_max_ms: 1000,
+        log_budget,
+        ..Config::default()
+    };
+    let sent_for = Duration::from_secs(4);
+    let (engine, group) = engine_with(dir.path(), config).await;
+    // A budget of 12 KiB, and a file larger than all the log written after it here.
+    propose(&group, &format!("a={}", "v".repeat(60 * 1024))).await;
+    group.snapshot_now().await.unwrap();
+    until("the log is cut up to the file", || {
+        engine.log_bytes(GROUP).unwrap().is_some_and(|b| b < 1024)
+    })
+    .await;
+    let mut asked = StateMachine::reopened(
+        GROUP,
+        Arc::clone(&engine.db),
+        group.state.clone(),
+        Arc::clone(&group.shared),
+        Arc::new(watch::channel(0).0),
+    );
+    let check = || crate::RpcTarget::cut_log(&*group, log_budget);
+    let small = format!("b={}", "v".repeat(1024));
+
+    propose(&group, &small).await;
+    group.state.flags.fresh_from.set(u64::MAX, Duration::ZERO);
+    check().await;
+    let file = asked.get_current_snapshot().await.unwrap().unwrap();
+    assert!(
+        matches!(file.snapshot, SnapshotData::File(_)),
+        "a short log"
+    );
+
+    for _ in 0..20 {
+        propose(&group, &small).await;
+    }
+    tokio::time::sleep(sent_for).await;
+    check().await;
+    let old = asked.get_current_snapshot().await.unwrap().unwrap();
+    let SnapshotData::Pending(new) = old.snapshot else {
+        panic!("a file with 20 KiB of log after it is sent");
+    };
+    new.seal().await.unwrap();
+    // Over a budget again before openraft asks for the file it had sealed.
+    for _ in 0..14 {
+        propose(&group, &small).await;
+    }
+    check().await;
+    let file = asked.get_current_snapshot().await.unwrap().unwrap();
+    assert!(
+        matches!(file.snapshot, SnapshotData::File(_)),
+        "the new file"
+    );
     engine.shutdown().await;
 }
 
