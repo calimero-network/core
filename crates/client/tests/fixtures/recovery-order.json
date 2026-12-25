@@ -1,0 +1,45 @@
+[
+  {
+    "name": "in a group the highest index, whatever the times",
+    "files": [{ "group": 5, "index": 8, "writtenAt": 150 }, { "group": 5, "index": 7, "writtenAt": 200 }],
+    "newest": 0
+  },
+  {
+    "name": "between groups the one written last, whatever the indexes",
+    "files": [{ "group": 5, "index": 4, "writtenAt": 200 }, { "group": 3, "index": 90, "writtenAt": 100 }],
+    "newest": 0
+  },
+  {
+    "name": "the one written last, whatever the group numbers",
+    "files": [{ "group": 3, "index": 4, "writtenAt": 200 }, { "group": 5, "index": 90, "writtenAt": 100 }],
+    "newest": 0
+  },
+  {
+    "name": "a group's time is that of its file at the highest index",
+    "files": [
+      { "group": 4, "index": 1, "writtenAt": 160 },
+      { "group": 5, "index": 7, "writtenAt": 200 },
+      { "group": 5, "index": 8, "writtenAt": 150 }
+    ],
+    "newest": 0
+  },
+  {
+    "name": "of groups written at one time the higher",
+    "files": [
+      { "group": 3, "index": 90, "writtenAt": 100 },
+      { "group": 5, "index": 7, "writtenAt": 100 },
+      { "group": 4, "index": 50, "writtenAt": 100 }
+    ],
+    "newest": 1
+  },
+  {
+    "name": "of two files at one index the later, which also gives the group's time",
+    "files": [
+      { "group": 3, "index": 7, "writtenAt": 100 },
+      { "group": 3, "index": 7, "writtenAt": 300 },
+      { "group": 3, "index": 7, "writtenAt": 50 },
+      { "group": 4, "index": 1, "writtenAt": 200 }
+    ],
+    "newest": 1
+  }
+]

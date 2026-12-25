@@ -267,6 +267,156 @@ async fn an_app_is_restored_from_its_backup_on_every_replica_and_takes_writes() 
     assert_eq!(v, json!("1"));
 }
 
+/// Until a restore is done its app is not backed up, and a backup of the group it fills is no
+/// source: a restore without a name takes the app's newest backup, however many stopped before it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_restore_is_never_filled_from_the_group_it_fills() {
+    use crate::common::egress::{file_bytes, open};
+    use calimero_node::node::PeerBlobs;
+    let w = open(false).await;
+    let node = |i: usize| &w.c.nodes[i].as_ref().unwrap().node;
+    let at = crate::harness::poll::found(
+        crate::harness::poll::EVENTUALLY,
+        "the app has a leader",
+        || w.c.app_leader(&w.app),
+    )
+    .await;
+    let ops = w.c.client(at);
+    ops.use_api_key("ops-secret").await;
+    let restore = |body: Value| {
+        let request = Request::new(Method::POST, format!("ops/apps/{}/restore", w.app)).json(body);
+        async {
+            let ops = ops.transport();
+            ops.approved(request, None, Some(&crate::common::operator_sign))
+                .await
+        }
+    };
+    let dir = node(at).config.backup_dir.clone().unwrap();
+    let key = *node(at).cluster_key();
+    let mut backups = Vec::new();
+    for _ in 0..2 {
+        let _put = (w.alice)
+            .call_with_body(&w.app, "putBody", &json!({}), None, file_bytes())
+            .await
+            .unwrap();
+        let _report = node(at).backup_everything().await.unwrap();
+        let found = calimero_node::backup::find_newest(&dir, &key, &w.app, |_, _| true);
+        backups.push(found.unwrap());
+        next_second().await;
+    }
+    let (older, newest) = (&backups[0], &backups[1]);
+    assert!(older.index < newest.index, "{backups:?}");
+    let others: Vec<usize> = (0..3).filter(|i| *i != at).collect();
+    let accept = |accept: bool| {
+        for i in &others {
+            node(*i).set_peer_blobs(if accept {
+                PeerBlobs::Accept
+            } else {
+                PeerBlobs::Refuse
+            });
+        }
+    };
+    accept(false);
+    let filling = || node(at).sys(|s| s.apps.records[&w.app].group);
+    for body in [json!({ "backup": older.name }), json!({})] {
+        let e = restore(body).await.unwrap_err();
+        assert!(e.is_unavailable(), "{e}");
+        let report = node(at).backup_everything().await.unwrap();
+        assert!(report.skipped.contains(&w.app), "{report:?}");
+        let of_it = calimero_node::backup::find_newest(&dir, &key, &w.app, |g, _| g == filling());
+        assert_eq!(of_it.unwrap_err().code(), "BACKUP_NOT_FOUND");
+    }
+
+    // One that is there all the same is no source, by its name or as the newest.
+    let mut rows = Vec::new();
+    let row = |k: &[u8], v: &[u8]| {
+        rows.push((k.to_vec(), v.to_vec()));
+        Ok(())
+    };
+    calimero_log::read_snapshot_file(&key, newest.group, &newest.snapshot_id, &newest.path, row)
+        .unwrap();
+    let plant = |group: u64| {
+        let snap = dir.join("source.snap");
+        calimero_log::write_snapshot_file(&key, group, "9-1-a", &snap, &rows).unwrap();
+        let manifest = calimero_node::backup::Manifest {
+            group,
+            index: 9,
+            snapshot_id: "9-1-a".to_owned(),
+            written_at: calimero_node::types::now_secs(),
+            ..newest.manifest.clone().unwrap()
+        };
+        assert!(calimero_node::backup::write(&dir, &key, &snap, &manifest).unwrap());
+        let of_group = |g, _: &str| g == group;
+        let found = calimero_node::backup::find_newest(&dir, &key, &w.app, of_group);
+        found.unwrap().name
+    };
+    let e = restore(json!({ "backup": plant(filling()) }))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("BAD_BACKUP"), "{e}");
+    accept(true);
+    let out = restore(json!({})).await.unwrap();
+    assert_eq!(out["backup"]["name"], json!(newest.name), "{out}");
+
+    // What a restore is filled from stays its source where a founding gave its group's number out
+    // again.
+    let again = filling() + 1;
+    let source = plant(again);
+    accept(false);
+    let e = restore(json!({ "backup": source })).await.unwrap_err();
+    assert!(e.is_unavailable(), "{e}");
+    assert_eq!(filling(), again);
+    accept(true);
+    let out = restore(json!({})).await.unwrap();
+    assert_eq!(out["backup"]["name"], json!(source), "{out}");
+}
+
+/// A backup pass makes no snapshot of a group a restore still fills: one it waited for could
+/// be there only once the restore is done, and hold the state of before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_backup_makes_no_snapshot_of_a_group_a_restore_fills() {
+    use crate::common::egress::open;
+    use crate::harness::poll;
+    use calimero_log::testing::{build_waiting, hold_build, release_build, BuildPoint};
+    use calimero_node::testing::hold_raft;
+    let w = open(false).await;
+    let leader = || w.c.app_leader(&w.app);
+    let at = poll::found(poll::EVENTUALLY, "the app has a leader", leader).await;
+    let node = &w.c.nodes[at].as_ref().unwrap().node;
+    let _report = node.backup().await.unwrap();
+    let ops = w.c.client(at);
+    ops.use_api_key("ops-secret").await;
+
+    // The new replicas get nothing, so the restore stays under way with entries past its snapshot.
+    let group = node.sys(|s| s.apps.records[&w.app].group) + 1;
+    let hold = |on| {
+        for url in w.c.urls.iter().filter(|u| **u != w.c.urls[at]) {
+            hold_raft(url, group, on);
+        }
+    };
+    hold(true);
+    let request = Request::new(Method::POST, format!("ops/apps/{}/restore", w.app)).json(json!({}));
+    let transport = ops.transport();
+    let restore = transport.approved(request, None, Some(&crate::common::operator_sign));
+    let backup = async {
+        poll::until(poll::EVENTUALLY, "the restore adds a replica", || {
+            let filled = node.hosted(&w.app).filter(|g| g.id() == group);
+            filled.is_some_and(|g| !g.status().learners.is_empty())
+        })
+        .await;
+        let data = &node.config.data_dir;
+        hold_build(data, group, BuildPoint::Record);
+        let report = node.backup_everything().await.unwrap();
+        let built = build_waiting(data, group);
+        release_build(data, group);
+        hold(false);
+        assert!(report.skipped.contains(&w.app), "{report:?}");
+        assert!(!built, "the pass made a snapshot of the group");
+    };
+    let (restored, ()) = tokio::join!(restore, backup);
+    assert_eq!(restored.unwrap()["group"], json!(group));
+}
+
 /// A restore brings a file's bytes back, not only its record: the restored app streams the body
 /// that was sent before the backup, on every node.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -918,6 +1068,10 @@ async fn a_restore_without_a_name_takes_a_backup_of_the_apps_current_group() {
     let _out = restore(&c, 0, &kv, json!({ "backup": first }))
         .await
         .unwrap();
+    // The group it is in now has no backup yet: an earlier group's is only offered.
+    let e = restore(&c, 0, &kv, json!({})).await.unwrap_err();
+    assert_eq!(e.code(), Some("BACKUP_NOT_FOUND"), "{e}");
+    assert!(e.to_string().contains("earlier group"), "{e}");
     let _i = set(&alice, &kv, "a", "since").await;
     let (_at, highest) = back_up(&c, &kv).await;
     assert_eq!(highest, first, "the old group's is at the highest index");
@@ -1074,6 +1228,43 @@ async fn a_survivor_that_was_behind_does_not_pass_for_the_newest_backup() {
         accounts_founded(&name, store.path()).await,
         ["alice", "bob"]
     );
+}
+
+/// A cluster founded again from a system backup of before an app was restored: the app comes back
+/// from the backup written last, of the group the system backup does not know yet. The founder
+/// backs up into the directory it is founded from.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_cluster_founded_from_an_older_system_backup_takes_an_apps_last_backup() {
+    let mut old = Cluster::start(3).await;
+    let (alice, _pk) = signed_up(&old, 0, "alice").await;
+    let kv = deploy(&alice, "kv").await;
+    for n in 0..30 {
+        let _i = set(&alice, &kv, "a", &format!("old{n}")).await;
+    }
+    let store = tempfile::tempdir().unwrap();
+    let mut at = 0;
+    for i in 0..3 {
+        let node = &old.nodes[i].as_ref().unwrap().node;
+        let _n = node.backup().await.unwrap();
+        collect(&backup_dir(&old, i), store.path());
+        if old.app_leader(&kv) == Some(i) {
+            at = i;
+        }
+    }
+    let out = restore(&old, at, &kv, json!({})).await.unwrap();
+    restore_finished_on(&old, at, &kv, out["group"].as_u64().unwrap()).await;
+    let index = set(&alice, &kv, "a", "1").await;
+    let _seen = on_replica(&old, at, &alice, &kv, "a", index).await;
+    let node = &old.nodes[at].as_ref().unwrap().node;
+    let _n = node.backup_everything().await.unwrap();
+    collect(&backup_dir(&old, at).join(&kv), &store.path().join(&kv));
+    let name = old.name.clone();
+    for i in 0..3 {
+        old.stop(i).await;
+    }
+
+    let new = found_again(&name, store.path()).await;
+    alice_and_her_app_come_back(&new, &alice, &kv, &[("a", "1")]).await;
 }
 
 /// The cluster key the store keeps for the test release, as its nodes wrapped it.

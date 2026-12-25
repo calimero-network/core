@@ -47,6 +47,14 @@ pub fn fail_applies(dir: &Path, group: GroupId, n: u32) {
     }
 }
 
+/// Make the first row put fail, as on a full disk, when `group`'s state in the store at `dir` is
+/// next replaced.
+pub fn fail_replace(dir: &Path, group: GroupId) {
+    if let Ok(mut f) = crate::store::FAILING_REPLACES.lock() {
+        f.push((dir.to_owned(), group));
+    }
+}
+
 /// Make closing the store of the node at `dir` wait `delay` before RocksDB
 /// closes, as a thread descheduled in the middle of dropping the last handle
 /// would.
@@ -285,5 +293,20 @@ pub fn entry(term: u64, index: u64, command: Option<Vec<u8>>) -> crate::types::E
         payload: command.map_or(openraft::EntryPayload::Blank, |c| {
             openraft::EntryPayload::Normal(crate::types::Bytes(c))
         }),
+    }
+}
+
+/// A log entry of `term` at `index` that sets the members: one set of voters, or both during a
+/// change.
+#[must_use]
+pub fn members(
+    term: u64,
+    index: u64,
+    voters: Vec<std::collections::BTreeSet<u64>>,
+) -> crate::types::Entry {
+    let members = openraft::Membership::new_with_defaults(voters, []);
+    crate::types::Entry {
+        payload: openraft::EntryPayload::Membership(members),
+        ..entry(term, index, None)
     }
 }

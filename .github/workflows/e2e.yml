@@ -1129,7 +1129,11 @@ jobs:
           shared-key: release
           save-if: ${{ github.event_name == 'schedule' }}
 
+      # As `build-release`: the nightly builds the release profile, which its cache is for.
       - name: Build merod for macOS
+        env:
+          CARGO_PROFILE_RELEASE_LTO: ${{ (github.event_name == 'schedule' || inputs.nightly) && 'fat' || 'false' }}
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ (github.event_name == 'schedule' || inputs.nightly) && '1' || '16' }}
         run: cargo build -p merod --release --target aarch64-apple-darwin
 
       - name: Download the kv fixture

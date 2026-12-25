@@ -38,8 +38,9 @@ use zeroize::{Zeroize, Zeroizing};
 
 use calimero_client::recovery::signing_message;
 pub use calimero_client::recovery::{
-    attestation_nonce, new_keypair, open_key, public_of, seal_key, verify_header, BackupHolder,
-    Header, Kind, FORMAT, HPKE_AAD, HPKE_INFO, MAGIC, MAX_HEADER_BYTES, SIGNING_LABEL, SUFFIX,
+    attestation_nonce, new_keypair, open_key, public_of, seal_key, sort_oldest_first,
+    verify_header, BackupHolder, Header, Kind, FORMAT, HPKE_AAD, HPKE_INFO, MAGIC,
+    MAX_HEADER_BYTES, SIGNING_LABEL, SUFFIX,
 };
 
 use crate::files::{FileOpener, FileSealer};
@@ -102,7 +103,7 @@ pub struct NodeSigner<'a> {
 }
 
 /// A file's name: what it holds, then the index and time, so names sort
-/// oldest first within one subject.
+/// oldest first within one group of a subject.
 #[must_use]
 pub fn file_name(subject: &Subject) -> String {
     let what = match (subject.kind, &subject.app, &subject.org, &subject.hash) {
@@ -489,7 +490,7 @@ pub fn path_in(dir: &Path, name: &str) -> EyreResult<PathBuf> {
 }
 
 /// The recovery files in `dir` of one subject (`prefix`, a [`file_name`]
-/// up to its index), oldest first.
+/// up to its index), by name.
 pub fn files_of(dir: &Path, prefix: &str) -> EyreResult<Vec<PathBuf>> {
     let mut out = Vec::new();
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -505,14 +506,32 @@ pub fn files_of(dir: &Path, prefix: &str) -> EyreResult<Vec<PathBuf>> {
     Ok(out)
 }
 
-/// Keep the newest [`KEEP`] files of one subject; answers how many went.
-pub fn prune(dir: &Path, prefix: &str) -> EyreResult<usize> {
-    let files = files_of(dir, prefix)?;
+/// Whether `dir` holds a file of the subject `prefix` at `index` of `group`.
+pub fn holds(dir: &Path, prefix: &str, index: u64, group: u64) -> EyreResult<bool> {
+    let at_index = files_of(dir, &format!("{prefix}{index:020}."))?;
+    Ok(at_index
+        .iter()
+        .any(|f| read(f).is_ok_and(|o| o.header.group == group)))
+}
+
+/// Keep the newest [`KEEP`] files of one subject ([`sort_oldest_first`]) and the newest of
+/// `group`, which it is in now; a file that does not read stays. Answers how many went.
+pub fn prune(dir: &Path, prefix: &str, group: u64) -> EyreResult<usize> {
+    let mut files: Vec<Opened> = files_of(dir, prefix)?
+        .iter()
+        .filter_map(|f| read(f).ok())
+        .collect();
+    sort_oldest_first(&mut files, |f| &f.header);
+    let present = files.iter().rposition(|f| f.header.group == group);
     let excess = files.len().saturating_sub(KEEP);
-    for old in &files[..excess] {
-        std::fs::remove_file(old)?;
+    let mut gone = 0;
+    for (i, old) in files.iter().enumerate().take(excess) {
+        if Some(i) != present {
+            std::fs::remove_file(&old.path)?;
+            gone += 1;
+        }
     }
-    Ok(excess)
+    Ok(gone)
 }
 
 #[cfg(test)]
@@ -667,10 +686,41 @@ mod tests {
             s.index = index;
             let _path = write(dir.path(), s, &public, &signer, |out| out(b"")).unwrap();
         }
-        assert_eq!(prune(dir.path(), "app-app.").unwrap(), 2);
+        assert_eq!(prune(dir.path(), "app-app.", 7).unwrap(), 2);
         let left = files_of(dir.path(), "app-app.").unwrap();
         assert_eq!(left.len(), KEEP);
         assert!(left[0].to_string_lossy().contains(&format!("{:020}", 3)));
+
+        // A restored app: its group's log starts again, and one file does not read.
+        let file = |group, index, written_at| {
+            let s = Subject {
+                group,
+                index,
+                written_at,
+                ..subject(Kind::App)
+            };
+            write(dir.path(), s, &public, &signer, |out| out(b"")).unwrap()
+        };
+        let kept = || -> Vec<(u64, u64)> {
+            let files = files_of(dir.path(), "app-app.").unwrap();
+            let read = files.iter().filter_map(|f| read(f).ok());
+            read.map(|o| (o.header.group, o.header.index)).collect()
+        };
+        let unread = dir.path().join(format!("app-app.{:020}.0{SUFFIX}", 0));
+        std::fs::write(&unread, b"cut").unwrap();
+        let then = 1_700_000_000;
+        assert!(!holds(dir.path(), "app-app.", 4, 8).unwrap());
+        let _new = file(8, 4, then + 1).unwrap();
+        assert!(holds(dir.path(), "app-app.", 4, 8).unwrap());
+        assert_eq!(prune(dir.path(), "app-app.", 8).unwrap(), 1);
+        assert_eq!(kept(), [(7, 4), (8, 4), (7, 5)]);
+        // Of the group it is in now one stays, also where this node's clock went back.
+        for index in 1..=2 {
+            let _new = file(9, index, then - 1).unwrap();
+        }
+        assert_eq!(prune(dir.path(), "app-app.", 9).unwrap(), 1);
+        assert_eq!(kept(), [(9, 2), (7, 4), (8, 4), (7, 5)]);
+        assert!(unread.exists());
     }
 
     #[test]

@@ -549,3 +549,55 @@ async fn a_pass_brings_the_file_an_earlier_one_lacked_and_keeps_an_unchanged_app
         "an unchanged app keeps its segment"
     );
 }
+
+/// An app restored into a new group is on the recovery disk at that group's low index, beside the
+/// files of the group before, which stand at higher ones.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_restored_app_stays_on_the_recovery_disk_at_its_new_groups_index() {
+    let c = Cluster::start(3).await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let mine = home_org(&alice).await;
+    let (_secret, public) = disk::new_keypair();
+    let _set = alice
+        .orgs()
+        .set_backup_key(&mine, &hex::encode(public), Some(&mut pk))
+        .await
+        .unwrap();
+    let kv = deploy(&alice).await;
+    for n in 0..20 {
+        put(&alice, &kv, "a", &n.to_string()).await;
+    }
+    let at = c.app_leader(&kv).unwrap();
+    let node = c.nodes[at].as_ref().unwrap().node.clone();
+    for n in 0..disk::KEEP {
+        put(&alice, &kv, "b", &n.to_string()).await;
+        write_all(&node).await;
+    }
+    let dir = disk::holder_dir(
+        node.config.recovery_dir.as_deref().unwrap(),
+        &BackupHolder::Org(mine),
+    );
+    let groups = || -> Vec<u64> {
+        let files = disk::files_of(&dir, &format!("app-{kv}.")).unwrap();
+        (files.iter().map(|f| disk::read(f).unwrap().header.group)).collect()
+    };
+    let before = node.hosted(&kv).unwrap().id();
+    assert_eq!(groups(), [before; disk::KEEP]);
+
+    let _written = node.backup_everything().await.unwrap();
+    let restored = ops(&c.urls[at])
+        .await
+        .ops()
+        .restore(&kv, None, None, Some(&operator_sign))
+        .await
+        .map(wire)
+        .unwrap();
+    let now = restored["group"].as_u64().unwrap();
+    harness::poll::until(harness::poll::EVENTUALLY, "the restore ended here", || {
+        node.sys(|s| s.apps.records[&kv].restore.is_none())
+    })
+    .await;
+    write_all(&node).await;
+    let kept = groups();
+    assert!(kept.contains(&now), "{kept:?} holds none of group {now}");
+}
