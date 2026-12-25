@@ -1,6 +1,7 @@
 //! Nodes behind on system or organization state do not decide egress for a run or a stream.
 
 use super::*;
+use crate::harness;
 
 /// A node behind on system state does not read the move as not having happened: a stream
 /// it would serve on the old epoch is refused until it catches up.
@@ -8,17 +9,17 @@ use super::*;
 async fn a_node_behind_on_system_state_starts_no_stream_after_a_move() {
     let mut w = open_with(true, |cfg| cfg.read_wait = SHORT_READ_WAIT).await;
     set(&mut w, true).await;
-    let behind = (0..3)
-        .find(|i| {
-            !w.c.nodes[*i]
-                .as_ref()
-                .unwrap()
-                .node
-                .system
-                .status()
-                .is_leader
-        })
-        .unwrap();
+    // The node held back must lead neither organization of the move: it leads the spare, so the
+    // next one, the target, is led by another.
+    let node = |i: usize| w.c.nodes[i].as_ref().unwrap().node.clone();
+    let behind = loop {
+        let spare = w.alice.orgs().create("Spare", None, None).await.unwrap();
+        let led = || (0..3).find(|i| node(*i).leads_org(&spare.org_id));
+        let led = harness::poll::found(harness::poll::EVENTUALLY, "it has a leader", led).await;
+        if !node(led).system.status().is_leader && !node(led).leads_org(&w.org) {
+            break led;
+        }
+    };
     assert_eq!(stream(&w, &w.carol[behind]).await.unwrap(), file_bytes());
     let dir = w.c.configs[behind].data_dir.clone();
     calimero_log::testing::hold_apply(&dir, calimero_node::node::SYSTEM_GROUP);
@@ -29,6 +30,10 @@ async fn a_node_behind_on_system_state_starts_no_stream_after_a_move() {
         .await
         .map(wire)
         .unwrap()["orgId"]);
+    let group = (0..3).find_map(|i| node(i).sys(|s| s.tenant_groups.get(&target).copied()));
+    let mut in_turn = vec![1, 2, 3];
+    calimero_node::placement::order_for_leader(&mut in_turn, group.unwrap());
+    assert_ne!(in_turn[0], behind as u64 + 1, "it leads the target");
     let _moved = w
         .alice
         .apps()
