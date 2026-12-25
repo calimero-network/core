@@ -245,9 +245,9 @@ class EventRingBytes(DeepCase):
         self.check(w, s)
         first = None
         for n in w.members():
-            # Only the first read waits out the idle stream: the others stop at as many events.
-            count = len(first) if first else self.FILLS * self.EACH + s["told"]
-            got = events(yuri, s["app"], 0, count, node=n, timeout=5)
+            # The stream stays open, so a read ends at the newest event; 8 MiB takes a while under load.
+            got = events(yuri, s["app"], 0, self.FILLS * self.EACH + s["told"], node=n, timeout=30,
+                         last={"text": "limited"})
             eq(got[-1], {"text": "limited"}, f"the last event through node {n}")
             eq(got[0], {}, f"the first frame through node {n} is events-reset")
             size = sum(len(json.dumps(e)) for e in got)

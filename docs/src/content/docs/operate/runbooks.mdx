@@ -415,6 +415,7 @@ cluster (the cluster identity and every app's keys derive from K_c).
    signed answer `401` once. A sign-out made after the session backup used was
    written (its `written_at` in the founder's log) is undone: ask the people it
    concerns to sign in and sign out everywhere.
+   Found a cluster with every node on one release: finish an upgrade first.
 
 5. Every app waits for its own backup (`409 APP_RESTORING`, hosted nowhere).
    Restore each one as in [Restore an app](#restore-an-app), on the founder or

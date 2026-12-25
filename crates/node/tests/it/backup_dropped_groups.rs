@@ -426,6 +426,7 @@ async fn one_node_backs_an_organization_up_before_and_after_every_node_is_upgrad
 struct Five {
     c: Cluster,
     alice: calimero_client::Client,
+    pk: calimero_identity::testing::SoftAuthenticator,
     system: Arc<calimero_node::Node>,
     stay: Vec<u64>,
     stop: Vec<u64>,
@@ -434,7 +435,7 @@ struct Five {
 async fn five() -> Five {
     let wait = Duration::from_millis(500);
     let c = Cluster::start_dense_with(5, |config| config.read_wait = wait).await;
-    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let (alice, pk) = signed_up(&c, 0, "alice").await;
     let nodes = nodes(&c);
     tenant_leaders_back_up(&nodes).await;
     let system = system_leader(&nodes);
@@ -446,6 +447,7 @@ async fn five() -> Five {
     Five {
         c,
         alice,
+        pk,
         system,
         stay,
         stop,
@@ -464,6 +466,26 @@ impl Five {
         })
         .await;
         made.org_id
+    }
+
+    /// A new organization the system group's leader learns, for an app it hosts, and has no vote in.
+    async fn org_it_learns(&self) -> String {
+        let id = self.system.config.node_id;
+        let org = self.org(&[id, self.stay[0]]).await;
+        let others: Vec<u64> = (1..=5).filter(|n| *n != id).collect();
+        testing::never_place(&self.c.name, &others);
+        let bundle = self.alice.packages().bundle_put(harness::kv_wasm()).await;
+        let made = self.alice.apps().create(harness::typed(
+            json!({ "name": "kv", "bundle": bundle.unwrap().hash, "org": &org }),
+        ));
+        let app = made.await.unwrap().app_id;
+        harness::poll::until(FOUNDED, "the system leader learns the organization", || {
+            let status = self.system.tenant_status(&org);
+            self.system.hosted(&app).is_some()
+                && status.is_some_and(|s| !s.voters.contains(&id) && s.leader.is_some())
+        })
+        .await;
+        org
     }
 
     /// Stops the two nodes of `stop`, two of `org`'s three voters, so no leader of it answers,
@@ -506,25 +528,41 @@ async fn the_system_leader_backs_up_an_organization_it_votes_in_whose_leader_is_
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn the_system_leader_backs_up_an_organization_it_learns_from_a_leader_that_is_gone() {
     let five = five().await;
-    let id = five.system.config.node_id;
-    let org = five.org(&[id, five.stay[0]]).await;
-    // Its app is on the system group's leader, which holds the organization for that alone.
-    let others: Vec<u64> = (1..=5).filter(|n| *n != id).collect();
-    testing::never_place(&five.c.name, &others);
-    let bundle = five.alice.packages().bundle_put(harness::kv_wasm()).await;
-    let made = five.alice.apps().create(harness::typed(
-        json!({ "name": "kv", "bundle": bundle.unwrap().hash, "org": &org }),
-    ));
-    let app = made.await.unwrap().app_id;
+    let org = five.org_it_learns().await;
     let system = Arc::clone(&five.system);
-    harness::poll::until(FOUNDED, "the system leader learns the organization", || {
-        let status = system.tenant_status(&org);
-        system.hosted(&app).is_some()
-            && status.is_some_and(|s| !s.voters.contains(&id) && s.leader.is_some())
-    })
-    .await;
     five.stands_in(&org).await;
     assert!(system.tenant_status(&org).unwrap().leader.is_some());
+}
+
+/// ... and leaves the organization to its leader while that one answers, also where its own copy
+/// is behind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_system_leader_leaves_an_organization_it_learns_slowly_to_the_groups_leader() {
+    let mut five = five().await;
+    let org = five.org_it_learns().await;
+    let (nodes, system) = (nodes(&five.c), &five.system);
+    let id = system.config.node_id;
+    harness::poll::until(FOUNDED, "the system leader holds some of it", || {
+        (system.tenant_status(&org)).is_some_and(|s| s.applied > 0)
+    })
+    .await;
+    let group = system.tenant_status(&org).unwrap().group;
+    testing::hold_raft(&five.c.urls[usize::try_from(id).unwrap() - 1], group, true);
+    let _renamed = five
+        .alice
+        .orgs()
+        .rename(&org, "Acme 2", Some(&mut five.pk))
+        .await
+        .unwrap();
+    let leads = |n: &&Arc<calimero_node::Node>| n.tenant_status(&org).is_some_and(|s| s.is_leader);
+    let leader = nodes.iter().find(leads).unwrap();
+    assert_eq!(backed_up_by(&nodes, &org).await, [leader.config.node_id]);
+    let report = system.backup().await.unwrap();
+    let subject = calimero_node::backup::tenant_subject(&org);
+    assert!(report.skipped.contains(&subject), "{report:?}");
+    let applied = |n: &calimero_node::Node| n.tenant_status(&org).unwrap().applied;
+    assert!(applied(system) < applied(leader), "its copy was not behind");
+    assert!(system.system.status().is_leader, "the system leader moved");
 }
 
 /// A node whose organization gets another leader after its backup listed it leaves it to that

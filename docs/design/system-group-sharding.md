@@ -1314,9 +1314,23 @@ disk's system file holds root's state with the sessions folded in
 (`Node::sys_with_sessions`). A session root holds but its group does not moves
 into its group on its first refresh (`PutSession`); one root holds revoked stays
 refused, and the gate checks root's revocations as well as the group's. A
-refresh token exchanged before the backup and presented again afterwards goes
-into its group as exchanged and its reuse is logged there (`RefreshReused`),
-which ends the session, as before the backup. Each tenant group is backed up
+refresh token exchanged before the backup and presented again afterwards ends
+its session in the group (`RevokeSession`), as before the backup; the token
+itself stays out of the group, which keeps only so many exchanged tokens of a
+session. Root keeps its copy of a session that moved, and the copy counts, for a
+refresh, the session list and the usage report, only while the group holds
+nothing of the session: no live token, no exchanged one and no end. So before
+such a session ends, its group takes an exchanged token of it
+(`PutSession { exchanged }`, `Node::note_session_moved`) that lasts longer than
+root's copy by `REVOKED_SESSION_KEEP_SECS`, more than two nodes' clocks differ.
+It goes in first, because a group takes nothing of an ended session. A node
+reads root's copy only once its replicas of root and of the group caught up, and
+answers `503` otherwise, also while it has not opened the group. An exchange the
+log refuses is judged again on the group's latest state: a token still live there
+gets that refusal, and one that no longer is ends its session by name. An exchange
+sent again because its answer was lost is refused as made already
+(`REFRESH_EXCHANGED`), and the refresh goes on with the token it made. A node that
+cannot catch up asks the log, and answers `503` where the log does not decide. Each tenant group is backed up
 too (`backup::tenant_subject`); the founder puts back what root's mirror does
 not hold, the organization's pending invites and used proofs, once the tenant
 is seeded (`RestoreTenant`). Regression:
