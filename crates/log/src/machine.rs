@@ -161,6 +161,9 @@ struct SnapshotRecord {
 /// ([`DigestAt`]), committed with every batch that moves it.
 pub(crate) const DIGEST_META: &str = "digest";
 
+/// The `meta` row there from a replace until its state is handed on ([`crate::Group::hand_on_replaced`]).
+pub(crate) const REPLACED_META: &str = "replaced";
+
 /// Keep `at` among the recorded digests, at most [`DIGEST_KEPT`] of them.
 fn record(recorded: &mut VecDeque<DigestAt>, at: DigestAt) {
     recorded.push_back(at);
@@ -1221,10 +1224,14 @@ pub(crate) fn replace_state<M: Machine>(
     // A build that read the old generation sees the switch when it comes to
     // record its file, and never brings back the snapshot dropped here.
     let _held = state.lock_snapshot_record();
+    let served = db.get_meta::<SnapshotRecord>(group, "snapshot")?;
     {
         let mut st = shared.write().map_err(|e| eyre::eyre!("{e}"))?;
         let mut switch = Transaction::default();
         db.stage_meta(&mut switch, group, "generation", &next)?;
+        db.stage_meta(&mut switch, group, REPLACED_META, &true)?;
+        // So a snapshot served from here on holds the replaced state.
+        db.stage_drop_meta(&mut switch, group, "snapshot");
         let at = DigestAt {
             index: st.applied_index(),
             digest,
@@ -1238,8 +1245,7 @@ pub(crate) fn replace_state<M: Machine>(
         st.recorded.clear();
     }
     db.drop_generation(group, old)?;
-    if let Some(served) = db.get_meta::<SnapshotRecord>(group, "snapshot")? {
-        db.drop_meta(group, "snapshot")?;
+    if let Some(served) = served {
         let _removed = std::fs::remove_file(db.snapshot_dir.join(&served.file));
     }
     Ok(rows)
@@ -1249,21 +1255,6 @@ pub(crate) fn replace_state<M: Machine>(
 fn holds_rows(rows: u64) -> eyre::Result<()> {
     eyre::ensure!(rows > 0, "the backup holds no state");
     Ok(())
-}
-
-/// Replace an in-memory machine's whole state with `data` (what
-/// [`Machine::snapshot`] answers), keeping where the group stands in its log:
-/// the caller then builds a snapshot, which checkpoints it. Only the group's
-/// sole voter may do this (`calimero_log::Group::replace_machine_data`).
-pub(crate) fn replace_machine_data<M: Machine>(
-    shared: &Shared<M>,
-    data: &[u8],
-) -> eyre::Result<()> {
-    if !M::IN_MEMORY {
-        eyre::bail!("a disk machine's state is replaced from a snapshot file");
-    }
-    let mut st = shared.write().map_err(|e| eyre::eyre!("{e}"))?;
-    st.machine.restore(data)
 }
 
 /// Where a row of group `from` lives in group `to`: a hidden key (its row is an
@@ -1510,10 +1501,14 @@ pub(crate) fn replace_state_rows<M: Machine>(
     // A build that read the old generation sees the switch when it comes to
     // record its file, and never brings back the snapshot dropped here.
     let _held = state.lock_snapshot_record();
+    let served = db.get_meta::<SnapshotRecord>(group, "snapshot")?;
     {
         let mut st = shared.write().map_err(|e| eyre::eyre!("{e}"))?;
         let mut switch = Transaction::default();
         db.stage_meta(&mut switch, group, "generation", &next)?;
+        db.stage_meta(&mut switch, group, REPLACED_META, &true)?;
+        // So a snapshot served from here on holds the replaced state.
+        db.stage_drop_meta(&mut switch, group, "snapshot");
         let at = DigestAt {
             index: st.applied_index(),
             digest,
@@ -1527,8 +1522,7 @@ pub(crate) fn replace_state_rows<M: Machine>(
         st.recorded.clear();
     }
     db.drop_generation(group, old)?;
-    if let Some(served) = db.get_meta::<SnapshotRecord>(group, "snapshot")? {
-        db.drop_meta(group, "snapshot")?;
+    if let Some(served) = served {
         let _removed = std::fs::remove_file(db.snapshot_dir.join(&served.file));
     }
     Ok(count)

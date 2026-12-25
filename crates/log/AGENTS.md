@@ -186,6 +186,11 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   build (logged with the group) and keeps the last checkpoint, never an empty one that
   a receiving node fails to restore. Regression:
   `a_state_that_does_not_serialize_builds_no_snapshot_and_keeps_the_checkpoint`.
+- A node that joins after a replace (`Group::replace_state`, `replace_state_rows`) gets the
+  replaced state by snapshot: the replace writes the `replaced` meta row in the batch that
+  switches the state, and adding a learner first settles that row (`Group::hand_on_replaced`:
+  a served snapshot of that state, the log purged through it).
+  Regression: `a_node_that_joins_after_a_replace_holds_the_replaced_state`.
 - Snapshots: files of sealed frames under `<data-dir>/snapshots`, streamed from a
   RocksDB snapshot (never the whole state in memory). openraft hands the network the
   whole snapshot (`RaftNetworkV2::full_snapshot`, its data a `SnapshotFile`: the path and

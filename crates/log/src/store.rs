@@ -7,7 +7,7 @@
 //! | Column | Key | Holds |
 //! | --- | --- | --- |
 //! | `log` | `group ‖ index` | Raft entries |
-//! | `meta` | `group ‖ name` | vote, committed, purged, applied, generation, snapshot |
+//! | `meta` | `group ‖ name` | vote, committed, purged, applied, generation, snapshot, replaced |
 //! | `state` | `group ‖ generation ‖ machine key` | the state machines |
 //! | `blobs` | `name` | content kept outside every log |
 //!

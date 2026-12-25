@@ -283,6 +283,9 @@ cluster (the cluster identity and every app's keys derive from K_c).
    that are not in it are removed, job nodes stay. Start the other `--peers`
    as in [Add a node](#add-a-node), without `--bootstrap`: they get K_c from
    the founder and join as learners, and the first two become voters.
+   Do not stop the founder before `system.voters` in `meroctl ops status` shows
+   `[1, 2, 3]` on every node and `GET /ops/groups` on the founder lists three
+   `voters` for every organization and session group, which get theirs later.
 
 4. People sign in again with their passkeys, or refresh their sessions:
    refresh tokens come back with the system state; sessions the old nodes
@@ -399,6 +402,9 @@ are kept.
    People, organizations and packages are back; every app waits for its own
    file (`409 APP_RESTORING`). Start the other `--peers` without
    `--bootstrap`; they join as on any founding.
+   Do not stop the founder before `system.voters` in `meroctl ops status` shows
+   `[1, 2, 3]` on every node and `GET /ops/groups` on the founder lists three
+   `voters` for every organization and session group, which get theirs later.
 
 4. Restore each app from its file, signed with the operator key:
 
