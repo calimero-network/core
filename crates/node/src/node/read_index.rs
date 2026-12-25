@@ -29,6 +29,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use calimero_log::{Group, WriteError};
+use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::oneshot;
@@ -79,10 +80,9 @@ where
     F: Future<Output = Option<Option<T>>>,
 {
     let asked = async {
-        // Boxed: every request waits in here, on top of its own stack.
-        match Box::pin(ask()).await {
+        match ask().await {
             Some(answer) => answer,
-            None => Box::pin(ask()).await.flatten(),
+            None => ask().await.flatten(),
         }
     };
     tokio::time::timeout(FORWARD_TIMEOUT, asked)
@@ -395,16 +395,19 @@ impl Node {
         of: IndexOf,
     ) -> Option<u64> {
         let of = &of;
-        following(|| async move {
-            let term = g.status().term;
-            let (id, addr) = match g.read_strong(|_, applied| applied).await {
-                Ok(index) => return Some(Some(index)),
-                Err(WriteError::NotLeader {
-                    leader: Some((id, addr)),
-                }) if id != self.config.node_id && !addr.is_empty() => (id, addr),
-                Err(_) => return Some(None),
-            };
-            unless(g.led_anew(id, term), self.leader_index(&addr, of.clone())).await
+        // Boxed, as `leader_index` is: every request waits in here, on top of its own stack.
+        following(|| {
+            Box::pin(async move {
+                let term = g.status().term;
+                let (id, addr) = match g.read_strong(|_, applied| applied).await {
+                    Ok(index) => return Some(Some(index)),
+                    Err(WriteError::NotLeader {
+                        leader: Some((id, addr)),
+                    }) if id != self.config.node_id && !addr.is_empty() => (id, addr),
+                    Err(_) => return Some(None),
+                };
+                unless(g.led_anew(id, term), self.leader_index(&addr, of.clone())).await
+            })
         })
         .await
     }
@@ -413,7 +416,15 @@ impl Node {
     /// asked together with this node's other requests to that leader (the module doc). `None`
     /// when the leader did not answer for it; the caller's round then tries again, as it did
     /// when every request went on its own.
-    pub(crate) async fn leader_index(&self, addr: &str, of: IndexOf) -> Option<u64> {
+    pub(crate) fn leader_index<'a>(
+        &'a self,
+        addr: &'a str,
+        of: IndexOf,
+    ) -> BoxFuture<'a, Option<u64>> {
+        Box::pin(self.queued_leader_index(addr, of))
+    }
+
+    async fn queued_leader_index(&self, addr: &str, of: IndexOf) -> Option<u64> {
         if self.leader_indexes.is_unheard(&of) {
             #[cfg(feature = "testing")]
             self.leader_indexes_held().await;
