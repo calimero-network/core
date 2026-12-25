@@ -39,11 +39,22 @@ async fn the_owner_and_an_admin_export_the_whole_app_with_a_fresh_passkey_step_u
     let first = send(confirm.clone()).await.unwrap();
     assert_eq!(first.status().as_u16(), 200, "the signed challenge, once");
     drop(first);
-    let replay = send(confirm).await.unwrap();
+    // `BUSY` until the node notices that the first was dropped.
+    let mut tries = 0;
+    let replay = loop {
+        let replay = send(confirm.clone()).await.unwrap();
+        let status = replay.status();
+        if status.as_u16() != 503 || tries == 50 {
+            break status;
+        }
+        let why: serde_json::Value = replay.json().await.unwrap();
+        assert_eq!(why["error"], "BUSY", "{why}");
+        tries += 1;
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    };
     assert!(
-        replay.status().is_client_error(),
-        "a spent step-up is refused: {}",
-        replay.status()
+        replay.is_client_error(),
+        "a spent step-up is refused: {replay}"
     );
 }
 
