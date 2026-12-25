@@ -19,14 +19,17 @@ use std::time::Duration;
 
 use calimero_client::types::ViewsRequestConsistency;
 use calimero_client::{Client, Policy};
+use calimero_control_plane::system::shard::SYSTEM_GROUP;
+use calimero_log::testing::{build_waiting, hold_build, release_build, BuildPoint};
 use calimero_node::recovery_disk::{self as disk, Kind};
-use calimero_node::system::{Authority, BackupHolder};
+use calimero_node::system::{Authority, BackupHolder, SystemState};
 use serde_json::{json, Value};
 
 use crate::common::egress::{join, post};
 use crate::common::ExportFile;
 use crate::harness;
 
+use harness::poll::EVENTUALLY;
 use harness::{home_org, kv_wasm, operator_sign, signed_up, typed, wire, Cluster};
 
 fn operator_upgrades(config: &mut calimero_node::Config) {
@@ -102,6 +105,40 @@ fn opened(dir: &Path, name: &str, secret: &[u8; 32]) -> Value {
     json!({ "file": name, "key": hex::encode(*key) })
 }
 
+/// A pass writes what changed since the last file, though both changes fell within one second and
+/// left root at one index.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_change_in_the_second_of_the_last_recovery_file_is_in_the_next() {
+    let c = Cluster::start_with(1, operator_upgrades).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let (secret, public) = disk::new_keypair();
+    let _set = ops(&c.urls[0])
+        .await
+        .ops()
+        .set_backup_key(&hex::encode(public), Some(&operator_sign))
+        .await
+        .unwrap();
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let into_second = Duration::from_nanos(now.unwrap().subsec_nanos().into());
+    tokio::time::sleep(Duration::from_secs(1) - into_second).await;
+    for _ in 0..2 {
+        let _token = alice.refresh().await.unwrap();
+        let _pass = node.write_recovery().await.unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let _pass = node.write_recovery().await.unwrap();
+
+    let at = disk::holder_dir(
+        node.config.recovery_dir.as_deref().unwrap(),
+        &BackupHolder::Operator,
+    );
+    let file = disk::read(&at.join(newest(&at, "system."))).unwrap();
+    let key = disk::open_key(&file.header, &secret).unwrap();
+    let state: SystemState = serde_json::from_slice(&file.whole(&key).unwrap()).unwrap();
+    assert_eq!(state.sessions.rotated_refresh.len(), 2);
+}
+
 /// Every mero-kms of a cluster is gone: no node's K_r, no copy of its K_c.
 /// The operator, who upgrades its apps, holds the key one surviving recovery
 /// disk opens with: the cluster is founded again from it under a new K_c,
@@ -135,21 +172,22 @@ async fn a_cluster_comes_back_from_its_recovery_disk_after_every_kms_is_gone() {
     assert_eq!(set["apps"], 1);
 
     // The survivor's recovery disk, once it knows the key.
-    let mut written = 0;
-    for _ in 0..100 {
-        written += survivor.write_recovery().await.unwrap().written;
-        if written >= 3 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    assert!(written >= 3, "the system, the app and its code: {written}");
     let recovery: PathBuf = survivor.config.recovery_dir.clone().unwrap();
     let at = disk::holder_dir(&recovery, &BackupHolder::Operator);
-    // A second pass with nothing new writes nothing.
-    assert_eq!(survivor.write_recovery().await.unwrap().written, 0);
+    let app = format!("app-{kv}.");
+    let written = |kind: &str| disk::files_of(&at, kind).is_ok_and(|files| !files.is_empty());
+    let what =
+        "the system, the app and its code are written, and a pass with nothing new writes nothing";
+    harness::poll::eventually(harness::poll::EVENTUALLY, what, || async {
+        // A file is named by the second it was written in.
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        let wrote = survivor.write_recovery().await.unwrap().written;
+        let whole = ["system.", &app, "code-"].into_iter().all(written);
+        (whole && wrote == 0).then_some(()).ok_or((whole, wrote))
+    })
+    .await;
     // Only the holder's key opens a file.
-    let app_file = newest(&at, &format!("app-{kv}."));
+    let app_file = newest(&at, &app);
     let header = disk::read(&at.join(&app_file)).unwrap().header;
     assert_eq!(header.kind, Kind::App);
     let (stranger, _) = disk::new_keypair();
@@ -181,6 +219,10 @@ async fn a_cluster_comes_back_from_its_recovery_disk_after_every_kms_is_gone() {
     let mut founder_config = config(1);
     founder_config.recover_from = Some(disk_copy.path().to_owned());
     let founder = calimero_node::run(founder_config).await.unwrap();
+    let mut others = Vec::new();
+    for id in [2, 3] {
+        others.push(calimero_node::run(config(id)).await.unwrap());
+    }
     let op = ops(&peers[&1]).await;
 
     let disk_at = disk::holder_dir(disk_copy.path(), &BackupHolder::Operator);
@@ -199,15 +241,20 @@ async fn a_cluster_comes_back_from_its_recovery_disk_after_every_kms_is_gone() {
         .await
         .unwrap_err();
     assert_eq!(e.code(), Some("BAD_RECOVERY_FILE"), "{e}");
-    let out = op
-        .ops()
-        .recover(
-            typed(opened(&disk_at, &system, &secret)),
-            Some(typed(json!(code))),
-        )
-        .await
-        .map(wire)
-        .unwrap();
+    // The other nodes, up already, get the founder's state by snapshot.
+    let at_founder = dirs[0].path();
+    hold_build(at_founder, SYSTEM_GROUP, BuildPoint::Read);
+    let building = async {
+        let waiting = || build_waiting(at_founder, SYSTEM_GROUP);
+        harness::poll::until(EVENTUALLY, "the founder builds its snapshot", waiting).await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        release_build(at_founder, SYSTEM_GROUP);
+    };
+    let ops_api = op.ops();
+    let system_file = typed(opened(&disk_at, &system, &secret));
+    let recovering = ops_api.recover(system_file, Some(typed(json!(code))));
+    let (out, ()) = tokio::join!(recovering, building);
+    let out = out.map(wire).unwrap();
     assert_eq!(out["apps"], 1, "{out}");
     // Once is all: the state is no longer empty.
     let e = op
@@ -220,17 +267,14 @@ async fn a_cluster_comes_back_from_its_recovery_disk_after_every_kms_is_gone() {
         .unwrap_err();
     assert_eq!(e.code(), Some("NOT_RECOVERING"), "{e}");
 
-    let mut others = Vec::new();
-    for id in [2, 3] {
-        others.push(calimero_node::run(config(id)).await.unwrap());
-    }
     crate::harness::poll::until(
-        Duration::from_millis(30000),
-        "the restarted nodes know all three nodes",
+        EVENTUALLY,
+        "each other node holds the founder's state",
         || {
-            others
-                .iter()
-                .all(|r| r.node.sys(|s| s.fleet.nodes.len() == 3))
+            others.iter().all(|r| {
+                r.node
+                    .sys(|s| s.fleet.nodes.len() == 3 && s.apps.records.contains_key(&kv))
+            })
         },
     )
     .await;

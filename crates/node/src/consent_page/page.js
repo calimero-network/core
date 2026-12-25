@@ -554,6 +554,7 @@
     t.appendChild(el("h3", "The link"));
     var rows = [["Instance", l.app], ["Label", l.label], ["Key", l.link], ["Requests a minute, per visitor", l.ratePerMinute]];
     if (kind === "createPublicLink") rows.push(["Expires", l.expiresAt ? new Date(l.expiresAt * 1000).toLocaleString() : "when revoked"]);
+    if (l.maxBodyBytes) rows.push(["Largest file a visitor may send, in bytes", l.maxBodyBytes]);
     t.appendChild(facts(rows));
   }
   function techDelegate(t, d) {

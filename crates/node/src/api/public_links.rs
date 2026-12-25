@@ -208,7 +208,8 @@ async fn visitor_events_gate(
 /// `visitors.bodies` (`403 VISITOR_ONLY`), the logged cluster version brings `visitorBodies`
 /// (`409 FEATURE_NOT_ACTIVE`), the link allows bodies (`maxBodyBytes`, `403 FORBIDDEN` when 0),
 /// the body fits both the method's and the link's largest (`413 TOO_LARGE`), and the visitor's
-/// bucket of the link holds one more token per started MiB (`429 TOO_MANY_VISITS`). The link's
+/// bucket of the link holds one more token per started MiB, at most what a full bucket holds
+/// beside the call's token (`429 TOO_MANY_VISITS`). The link's
 /// budget of bodies no call kept is the leader's, under [`crate::component::link_uploader`]
 /// ([Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors)).
 pub(super) async fn visitor_body_gate(
@@ -249,7 +250,11 @@ pub(super) async fn visitor_body_gate(
     if size > method_max.min(link_max) {
         return Err(crate::node::part_too_large());
     }
-    let weight = u32::try_from(size.div_ceil(BODY_TOKEN_BYTES)).unwrap_or(u32::MAX);
+    // At most what a full bucket holds beside the token the call took, so a body larger than
+    // the bucket waits for a full one rather than being refused for good.
+    let weight = u32::try_from(size.div_ceil(BODY_TOKEN_BYTES))
+        .unwrap_or(u32::MAX)
+        .min(rate.max(1) - 1);
     if weight > 0 && !node.api_limits.visitors().take_n(link, key, rate, weight) {
         return Err(ApiError::new(
             429,
@@ -510,6 +515,19 @@ fn link_body_terms(max_body_bytes: u64) -> ApiResult<u64> {
     Ok(max_body_bytes)
 }
 
+/// A new link's `maxBodyBytes` (absent: 0) as `POST /apps/{app}/public-links` and the consent
+/// page's `createPublicLink` take it: at most 16 MiB (`400`), and above 0 only once the logged
+/// cluster version brings `visitorBodies` (`409 FEATURE_NOT_ACTIVE`), refused before the passkey
+/// is asked for, as `sys_write` would refuse the entry
+/// ([Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors)).
+pub(crate) fn public_link_body_terms(node: &Node, max_body_bytes: Option<u64>) -> ApiResult<u64> {
+    let max_body_bytes = link_body_terms(max_body_bytes.unwrap_or(0))?;
+    if max_body_bytes > 0 {
+        node.require_logged(crate::system::cluster_version::Feature::VisitorBodies)?;
+    }
+    Ok(max_body_bytes)
+}
+
 /// [`public_link_create`] for principal `p`, the API's and the consent page's.
 pub(crate) async fn create_public_link(
     node: &Node,
@@ -527,11 +545,7 @@ pub(crate) async fn create_public_link(
         body.rate_per_minute,
         now,
     )?;
-    let max_body_bytes = link_body_terms(body.max_body_bytes.unwrap_or(0))?;
-    if max_body_bytes > 0 {
-        // Refused before the passkey is asked for, as `sys_write` would refuse the entry.
-        node.require_logged(crate::system::cluster_version::Feature::VisitorBodies)?;
-    }
+    let max_body_bytes = public_link_body_terms(node, body.max_body_bytes)?;
     let token = format!("pl_{}", b64url(&random::<32>()));
     let link = PublicLink {
         app: app_id.clone(),

@@ -1,9 +1,10 @@
 //! Requests through a replica that is still getting its copy of an app go on to one that has it
 //! ([Replica moves](https://calimero-network.github.io/core/protocol/replication/#replica-moves)).
 
+use std::sync::mpsc;
 use std::time::Instant;
 
-use calimero_node::app::Status;
+use calimero_node::app::{AppMachine, Status};
 use calimero_node::backup;
 use calimero_node::error::ApiError;
 use calimero_node::node::{CallRequest, Node, ViewRequest, FORWARD_TIMEOUT, SEGMENT_GRACE};
@@ -46,7 +47,7 @@ pub(super) struct Moving {
 }
 
 /// A cluster of `n` nodes, with alice signed in through each.
-async fn signed_in(n: u64) -> (Cluster, Vec<Client>, SoftAuthenticator) {
+pub(super) async fn signed_in(n: u64) -> (Cluster, Vec<Client>, SoftAuthenticator) {
     let c = Cluster::start(n).await;
     let (alice, mut pk) = signed_up(&c, 0, "alice").await;
     let mut clients = vec![alice];
@@ -59,7 +60,7 @@ async fn signed_in(n: u64) -> (Cluster, Vec<Client>, SoftAuthenticator) {
 }
 
 /// Creates a kv app with the further fields `with`.
-async fn create(alice: &Client, with: Value) -> String {
+pub(super) async fn create(alice: &Client, with: Value) -> String {
     let bundle = alice.packages().bundle_put(kv_wasm()).await.unwrap().hash;
     let mut body = json!({ "name": "kv", "bundle": bundle });
     body.as_object_mut()
@@ -79,7 +80,7 @@ impl Moving {
 
     pub(super) async fn of(
         c: Cluster,
-        clients: Vec<Client>,
+        mut clients: Vec<Client>,
         app: String,
         held: Held,
         to: impl Fn(&[u64], u64) -> Vec<u64>,
@@ -92,6 +93,12 @@ impl Moving {
             .map(|n| *n as usize - 1)
             .collect();
         for i in &new {
+            // A client that learnt which node holds the app asks that one, not its own.
+            if let Some(client) = clients.get_mut(*i) {
+                let session = client.session().await.unwrap();
+                *client = c.client(*i);
+                client.use_session(session).await;
+            }
             match held {
                 Held::Messages => {
                     calimero_node::testing::hold_raft(&c.urls[*i], record.group, true);
@@ -160,8 +167,12 @@ impl Drop for Moving {
     }
 }
 
-fn node(c: &Cluster, i: usize) -> &Node {
+pub(super) fn node(c: &Cluster, i: usize) -> &Node {
     &c.nodes[i].as_ref().unwrap().node
+}
+
+pub(super) fn shared_node(c: &Cluster, i: usize) -> Arc<Node> {
+    Arc::clone(&c.nodes[i].as_ref().unwrap().node)
 }
 
 /// Stops node `i` and leaves in its place a listener that takes connections and answers nothing.
@@ -192,14 +203,14 @@ async fn get(
     Ok(view.await?.result)
 }
 
-async fn account(client: &Client) -> Caller {
+pub(super) async fn account(client: &Client) -> Caller {
     let account = client.auth().me().await.unwrap().account_id;
     Caller::Account { account }
 }
 
 /// One of the node's own commands that asks nothing of the app: its open jobs, of which there
 /// are none, change owner.
-fn command(app: &str) -> CallRequest {
+pub(super) fn command(app: &str) -> CallRequest {
     CallRequest::host(app.into(), "__jobs_transferred", json!({}), Caller::System)
 }
 
@@ -360,15 +371,15 @@ async fn an_empty_replica_that_knows_the_leader_passes_requests_on() {
         };
         let read = m.node(joining).view(&view).await.unwrap();
         assert_eq!(read.result, json!("during"), "strong {strong}");
-        let sent = Instant::now();
         let body = serde_json::to_value(&view).unwrap();
-        let refused = (m.node(0))
+        let leader = m.c.app_leader(&m.app).unwrap();
+        // A wait for the copy, held back until the test ends, outlasts the request.
+        let refused = (m.node(leader))
             .peer_forward(&m.c.urls[joining], "internal/view", &body)
             .await
             .unwrap_err();
         let e = refused.downcast::<ApiError>().unwrap();
         assert_eq!((e.status, e.code.as_str()), (503, "UNAVAILABLE"));
-        assert!(sent.elapsed() < Duration::from_secs(2), "strong {strong}");
     }
     let ran = m.node(joining).call(&command(&m.app)).await.unwrap();
     assert_eq!(ran.status, Status::Ok, "{:?}", ran.error);
@@ -414,6 +425,11 @@ async fn a_public_view_through_an_empty_replica_is_served() {
     let mut w = egress::open_in(Cluster::start(4).await, true).await;
     egress::set_everywhere(&mut w, true).await;
     let m = Moving::of(w.c, vec![w.alice], w.app, Held::Messages, one_exchanged).await;
+    poll::until(EVENTUALLY, "the new node holds the app's record", || {
+        let here = m.node(m.new[0]).tenant_app_org(&w.org, &m.app);
+        here.is_some()
+    })
+    .await;
     let url = format!("{}apps/{}/public/publicEcho", m.c.urls[m.new[0]], m.app);
     let query = [("args", json!({ "text": "hello" }).to_string())];
     let url = reqwest::Url::parse_with_params(&url, query).unwrap();
@@ -555,9 +571,10 @@ async fn an_empty_replica_refuses_what_a_peer_passed_on() {
     };
     let (from, to) = (m.node(m.new[0]), &m.c.urls[m.new[1]]);
     let of_app = json!({ "app": m.app });
-    // Not even while it installs its copy, which holds the app's state.
+    // It waits neither for its copy's install nor for the app's component: each outlasts a request.
     let g = m.node(m.new[1]).hosted_even_empty(&m.app).unwrap();
     let _installing = g.hold_state();
+    calimero_node::testing::slow_prepares(to, FORWARD_TIMEOUT * 6);
     let args = json!({ "key": "k", "value": "v" });
     let call = CallRequest::new(m.app.clone(), "set".into(), args, caller.clone());
     for (path, body) in [
@@ -572,11 +589,9 @@ async fn an_empty_replica_refuses_what_a_peer_passed_on() {
         ),
         ("internal/call", serde_json::to_value(call).unwrap()),
     ] {
-        let sent = Instant::now();
         let refused = from.peer_forward(to, path, &body).await.unwrap_err();
         let e = refused.downcast::<ApiError>().unwrap();
         assert_eq!((e.status, e.code.as_str()), (503, "UNAVAILABLE"), "{path}");
-        assert!(sent.elapsed() < Duration::from_secs(2), "{path}");
     }
 }
 
@@ -811,7 +826,8 @@ async fn an_empty_replica_exports_nothing() {
     let e = exported.expect_err("an export of an empty copy");
     assert_eq!(e.code(), Some("UNAVAILABLE"), "{e}");
     let dir = tempfile::tempdir().unwrap();
-    let whole = (m.clients[0].export_app(&m.app, dir.path(), Some(&mut w.alice_pk))).await;
+    let holder = &m.clients[m.c.app_leader(&m.app).unwrap()];
+    let whole = (holder.export_app(&m.app, dir.path(), Some(&mut w.alice_pk))).await;
     assert_eq!(whole.unwrap().refs.len(), 1);
     m.still_empty();
 }
@@ -847,32 +863,143 @@ async fn an_upgrade_through_an_empty_replica_is_undone_to_the_apps_state() {
 /// What a node does for all its apps in the background goes on while one of them is installed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn no_pass_over_a_nodes_apps_waits_for_an_install_to_end() {
-    async fn ends(what: &str, pass: impl std::future::Future<Output = ()> + Send + 'static) {
-        // On a task of its own: a pass that waits for the install blocks its thread.
-        let done = tokio::time::timeout(FORWARD_TIMEOUT * 2, tokio::spawn(pass)).await;
-        done.unwrap_or_else(|_| panic!("{what} waited for the install"))
-            .unwrap();
-    }
     let m = moving_with_recovery_key().await;
-    let node = Arc::clone(&m.c.nodes[m.new[0]].as_ref().unwrap().node);
+    no_pass_waits(&m.c, m.new[0], &m.app).await;
+}
+
+/// An app moving to a new node, which can get its first copy only as a snapshot.
+async fn moving_by_snapshot() -> Moving {
+    let m = Moving::start(4, one_exchanged).await;
+    let record = m.node(0).sys(|s| s.apps.records[&m.app].clone());
+    let holders = (record.replicas.iter().map(|id| *id as usize - 1)).filter(|i| *i != m.new[0]);
+    let _through = cut_log(&m.c, &m.app, holders).await;
+    m
+}
+
+/// A backup of everything names an app whose first copy is still being written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_backup_names_an_app_whose_first_copy_is_still_written() {
+    let m = moving_by_snapshot().await;
+    let node = shared_node(&m.c, m.new[0]);
+    let g = node.hosted_even_empty(&m.app).unwrap();
+    let copying = g.hold_switch();
+    calimero_node::testing::hold_raft(&m.c.urls[m.new[0]], m.group, false);
+    poll::until(EVENTUALLY, "the first copy's rows are written", || {
+        node.engine.state_rows(m.group).unwrap() > 0
+    })
+    .await;
+    assert!(!g.installing());
+
+    let report = node.backup_everything().await.unwrap();
+    let named = backup::BehindGroup {
+        subject: m.app.clone(),
+        index: None,
+        applied: 0,
+    };
+    assert!(report.behind.contains(&named), "{report:?}");
+    assert!(!report.backed_up.contains(&m.app), "{report:?}");
+    drop(copying);
+}
+
+/// A backup of everything waits for the first copy a replica installs, and takes it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_backup_waits_for_a_first_copy_that_is_installed() {
+    let m = moving_by_snapshot().await;
+    let node = shared_node(&m.c, m.new[0]);
+    let g = node.hosted_even_empty(&m.app).unwrap();
+    let stop_reading = read_until_told(Arc::clone(&g));
+    calimero_node::testing::hold_raft(&m.c.urls[m.new[0]], m.group, false);
+    poll::until(EVENTUALLY, "the first copy is installed", || g.installing()).await;
+    assert_eq!(g.applied(), 0);
+
+    let dir = node.config.backup_dir.clone().unwrap();
+    let n = Arc::clone(&node);
+    let backup = tokio::spawn(async move { n.backup_everything().await });
+    poll::until(EVENTUALLY, "the system is backed up", || {
+        dir.join(backup::SYSTEM).exists() || backup.is_finished()
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!backup.is_finished(), "it left the app out");
+    stop_reading();
+    let report = backup.await.unwrap().unwrap();
+    assert!(report.backed_up.contains(&m.app), "{report:?}");
+}
+
+/// Cuts `app`'s log on each of `nodes` at the leader's newest entry, so that a replica that lacks
+/// it is sent a snapshot. Answers that entry's index.
+pub(super) async fn cut_log(c: &Cluster, app: &str, nodes: impl Iterator<Item = usize>) -> u64 {
+    let on = |i: usize| node(c, i).hosted_even_empty(app).unwrap();
+    let through = on(c.app_leader(app).unwrap()).applied();
+    for g in nodes.map(on) {
+        g.snapshot_through(through, EVENTUALLY).await.unwrap();
+        g.purge_log_through(through, EVENTUALLY).await.unwrap();
+    }
+    through
+}
+
+/// Reads the state of `g`, which holds up an install as it begins to take that state's place, until
+/// the answer is called.
+pub(super) fn read_until_told(g: Arc<calimero_log::Group<AppMachine>>) -> impl FnOnce() {
+    let (end, ended) = mpsc::channel::<()>();
+    let (reads, reading) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        g.read_local(|_, _| {
+            reads.send(()).unwrap();
+            let _dropped = ended.recv();
+        });
+    });
+    reading.recv().unwrap();
+    move || {
+        drop(end);
+        reader.join().unwrap();
+    }
+}
+
+/// What `work` gives, which must not wait for an install that goes on.
+pub(super) async fn at_once<T: Send + 'static>(
+    what: &str,
+    work: impl std::future::Future<Output = T> + Send + 'static,
+) -> T {
+    // On a task of its own: work that waits for the install blocks its thread.
+    let done = tokio::time::timeout(FORWARD_TIMEOUT * 2, tokio::spawn(work)).await;
+    done.unwrap_or_else(|_| panic!("{what} waited for the install"))
+        .unwrap()
+}
+
+/// Every pass over the apps of node `i` ends while an install holds `app`'s state there.
+pub(super) async fn no_pass_waits(c: &Cluster, i: usize, app: &str) {
+    let node = shared_node(c, i);
     let stored = b"a segment of no app";
     let hash = common::sha256_hex(stored);
     #[expect(clippy::disallowed_methods, reason = "off any runtime path")]
     node.engine.put_segment(&hash, stored).unwrap();
-    let g = node.hosted_even_empty(&m.app).unwrap();
+    let g = node.hosted_even_empty(app).unwrap();
     let _installing = g.hold_state();
 
     let n = Arc::clone(&node);
-    ends("tending the apps", async move { n.reconcile().await }).await;
-    let (n, group) = (Arc::clone(&node), m.group);
-    ends("comparing digests", async move {
+    at_once("tending the apps", async move { n.reconcile().await }).await;
+    node.track_run(app, "run", 1);
+    let n = Arc::clone(&node);
+    at_once("the timers and compute runs", async move {
+        n.tick_timers();
+        n.drive_runs();
+    })
+    .await;
+    let n = Arc::clone(&node);
+    at_once("a peer's question for the usage", async move {
+        let _used = n.replicas_usage_on(0);
+    })
+    .await;
+    let (n, group) = (Arc::clone(&node), g.id());
+    at_once("comparing digests", async move {
         let _compared = n.compare_digests().await;
         let _answer = n.digests_for(1, &[group]);
     })
     .await;
     let n = Arc::clone(&node);
     let swept = Instant::now() + SEGMENT_GRACE * 2;
-    ends("sweeping segments", async move {
+    at_once("sweeping segments", async move {
         n.sweep_segments();
         n.sweep_segments_at(swept);
     })
@@ -882,25 +1009,20 @@ async fn no_pass_over_a_nodes_apps_waits_for_an_install_to_end() {
         "deleted though the app that arrives may list it"
     );
     let n = Arc::clone(&node);
-    ends("the backups", async move {
-        let _report = n.backup_everything().await.unwrap();
-    })
-    .await;
-    let n = Arc::clone(&node);
-    ends("the recovery disk", async move {
+    at_once("the recovery disk", async move {
         let _pass = n.write_recovery().await.unwrap();
     })
     .await;
     let n = Arc::clone(&node);
-    ends("sampling the usage", async move { n.sample_usage() }).await;
+    at_once("sampling the usage", async move { n.sample_usage() }).await;
     let n = Arc::clone(&node);
-    ends(
+    at_once(
         "repairing segments",
         async move { n.repair_segments().await },
     )
     .await;
     let n = Arc::clone(&node);
-    ends("sweeping compiled components", async move {
+    at_once("sweeping compiled components", async move {
         let _swept = n.sweep_component_cache();
     })
     .await;
@@ -915,12 +1037,12 @@ async fn moving_with_recovery_key() -> Moving {
     Moving::of(c, vec![alice], app, Held::Messages, one_exchanged).await
 }
 
-fn operator_upgrades(cfg: &mut calimero_node::Config) {
+pub(super) fn operator_upgrades(cfg: &mut calimero_node::Config) {
     cfg.governance.app_upgrades = Authority::Operator;
 }
 
 /// The operator's recovery key, known to every node of a cluster with one app.
-async fn set_recovery_key(c: &Cluster) {
+pub(super) async fn set_recovery_key(c: &Cluster) {
     let ops = c.client(0);
     ops.use_api_key("ops-secret").await;
     let (_secret, public) = recovery_disk::new_keypair();

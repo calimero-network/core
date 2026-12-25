@@ -1084,12 +1084,18 @@ the system voters; while they converge:
   id (the split brain the rolling-replacement test exposed). A group the first
   voter could not initialize yet is retried on a later reconcile. The membership it is
   founded with is root's first `FoundGroup` for it (`SystemState::founding`), so every
-  founder uses the same voters; a group still unformed after `founding_grace` (four
-  longest election timeouts: its preferred founder is down) is founded by any of them,
+  founder uses the same voters; a tenant group's founder that has not written it within
+  `FOUNDER_HEAD_START` (500 ms: it is down, or behind on root) is replaced by the first other
+  voter to write it with itself first; a group still unformed after `founding_grace` (four
+  longest election timeouts: its founder is down) is founded by any of them,
   and openraft takes one membership initialized on several nodes as one group. The
-  `MarkGroupsFormed` write is made again on every pass until it lands. Regression:
-  `cluster::system_group::a_new_organization_is_usable_while_the_voter_that_would_found_its_group_is_down`
-  (the organization's writes `503`ed until the founder came back, before).
+  `MarkGroupsFormed` write is made again on every pass until it lands. Regressions, in
+  `cluster::system_group`:
+  `a_new_organization_is_usable_while_the_voter_that_would_found_its_group_is_down`
+  (the organization's writes `503`ed until the founder came back, before),
+  `a_new_organization_answers_at_once_while_its_founder_is_behind`,
+  `a_group_is_founded_by_another_voter_when_its_recorded_founder_does_not` and
+  `session_groups_spread_their_leaders_when_the_other_founders_are_late`.
 - A node that leads such a group keeps tending it even after it left the system
   voters, so it hands the group on before it goes.
 - `DELETE /ops/nodes/{id}` answers `503` (retry) while a hosted tenant or session

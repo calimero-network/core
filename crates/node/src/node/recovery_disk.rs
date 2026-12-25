@@ -11,7 +11,7 @@
 //! did not move since the last file is not written again; the newest
 //! [`crate::recovery_disk::KEEP`] files of each subject are kept.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -203,8 +203,7 @@ impl Node {
         };
 
         // The segments each holder's directory must keep, by directory.
-        let mut listed: HashMap<std::path::PathBuf, std::collections::HashSet<String>> =
-            HashMap::new();
+        let mut listed: HashMap<std::path::PathBuf, HashSet<String>> = HashMap::new();
         // Each app this node holds, at its latest snapshot.
         let groups: Vec<_> = self
             .apps
@@ -213,45 +212,49 @@ impl Node {
             .unwrap_or_default();
         // A failing app (its Raft core stopped on an entry this release cannot decode, a write
         // that fails) is logged and the pass goes on to the next: one such app kept every app
-        // listed after it off the recovery disk. Its holder's directory is not pruned this
-        // pass, so the segments the failed app's earlier files name stay.
+        // listed after it off the recovery disk.
         let mut failed: Vec<(String, eyre::Report)> = Vec::new();
-        let mut unpruned: std::collections::HashSet<std::path::PathBuf> =
-            std::collections::HashSet::new();
-        // A replica still getting its copy has nothing of the app to write.
-        for g in groups.into_iter().filter(|g| has_copy(g)) {
-            let mut tried_at = None;
+        // A replica still getting its copy, or a newer one, has nothing of the app to write.
+        let (groups, skipped): (Vec<_>, Vec<_>) = groups.into_iter().partition(|g| has_copy(g));
+        // The apps whose segments this pass lists, and those whose segments it cannot.
+        let mut read = HashSet::new();
+        let mut unread: HashSet<String> = self.sys_machine(|m| {
+            (skipped.iter().filter_map(|g| m.app_of_group(g.id())))
+                .map(|app| app.app_id.clone())
+                .collect()
+        });
+        for g in groups {
+            let app_id = g.read_local(|m, _| m.app_id.clone());
+            // Answers whether it listed the app's segments.
             let one = async {
-                let app_id = g.read_local(|m, _| m.app_id.clone());
                 let found = self.sys(|s| {
                     let app = s.apps.records.get(&app_id)?.clone();
                     let holder = s.backup_holder(&app);
                     Some((app, holder))
                 });
                 let Some((app, holder)) = found else {
-                    return Ok(());
+                    return Ok(false);
                 };
                 // A group being restored, or one this node keeps after the app
                 // moved on, is not the app's state.
                 if app.restore.is_some() || app.group != g.id() {
-                    return Ok(());
+                    return Ok(false);
                 }
                 // The leader of an app that never started holds nothing to recover.
                 if g.read_local(|m, _| m.state.bundle.is_none()) {
-                    return Ok(());
+                    return Ok(false);
                 }
                 let Some(to) = recipient(&holder) else {
                     pass.without_key += 1;
-                    return Ok(());
+                    return Ok(false);
                 };
                 let at = disk::holder_dir(&dir, &holder);
-                tried_at = Some(at.clone());
                 let Some((index, snapshot_id, file)) = self.fresh_snapshot(&g).await? else {
-                    return Ok(());
+                    return Ok(false);
                 };
                 let prefix = format!("app-{app_id}.");
                 if !disk::files_of(&at, &format!("{prefix}{index:020}."))?.is_empty() {
-                    return Ok(());
+                    return Ok(false);
                 }
                 let mut subject = self.recovery_subject(Kind::App, &holder);
                 subject.app = Some(app_id.clone());
@@ -304,21 +307,31 @@ impl Node {
                     pass.written +=
                         usize::from(self.write_recovery_code(&at, &holder, &to, &signer, hash)?);
                 }
-                Ok::<(), eyre::Report>(())
+                Ok::<bool, eyre::Report>(true)
             };
-            if let Err(e) = one.await {
-                let app_id = g.read_local(|m, _| m.app_id.clone());
+            let one = one.await;
+            let _new = if matches!(one, Ok(true)) {
+                read.insert(app_id.clone())
+            } else {
+                unread.insert(app_id.clone())
+            };
+            if let Err(e) = one {
                 let error_kind = crate::log_safe::kind(e.as_ref());
                 warn!(group = g.id(), error_kind = %error_kind, "an app was not written to the recovery disk; the pass goes on");
-                if let Some(at) = tried_at {
-                    let _new = unpruned.insert(at);
-                }
                 failed.push((app_id, e));
             }
         }
 
-        for (at, keep) in listed.iter().filter(|(at, _)| !unpruned.contains(*at)) {
-            let _gone = super::off_workers(|| prune_segments(at, keep))?;
+        // An app may have no group here: one of this node that did not start, or one that waits
+        // to be restored from a file that may list them.
+        self.sys(|s| {
+            let unlisted = (s.apps.records.values())
+                .filter(|a| a.restore.is_some() || a.replicas.contains(&self.config.node_id))
+                .filter(|a| !read.contains(&a.app_id));
+            unread.extend(unlisted.map(|a| a.app_id.clone()));
+        });
+        for (at, keep) in &listed {
+            let _gone = super::off_workers(|| prune_segments(at, keep, &unread))?;
         }
 
         // Each holder's slice of the system state; the operator's is the
@@ -356,9 +369,11 @@ impl Node {
             subject.index = index;
             let wrote =
                 super::off_workers(|| disk::write(&at, subject, &to, &signer, |out| out(&body)))?;
-            if wrote.is_some() {
-                pass.written += 1;
+            // A file of this index and second is there already: a later pass writes this body.
+            if wrote.is_none() {
+                continue;
             }
+            pass.written += 1;
             let _pruned = disk::prune(&at, &format!("{}.", kind.name()))?;
             if let Ok(mut l) = self.recovery.last.lock() {
                 let _prev = l.insert(name.clone(), digest);
@@ -426,8 +441,13 @@ impl Node {
 }
 
 /// Delete the segments in `at` no held app lists (`keep`) that were written
-/// more than [`SEGMENT_KEEP`] ago. Answers how many went.
-fn prune_segments(at: &Path, keep: &std::collections::HashSet<String>) -> EyreResult<usize> {
+/// more than [`SEGMENT_KEEP`] ago, but none of an app in `unread`: what those list
+/// is not known. Answers how many went.
+fn prune_segments(
+    at: &Path,
+    keep: &HashSet<String>,
+    unread: &HashSet<String>,
+) -> EyreResult<usize> {
     let Ok(entries) = std::fs::read_dir(at) else {
         return Ok(0);
     };
@@ -438,7 +458,8 @@ fn prune_segments(at: &Path, keep: &std::collections::HashSet<String>) -> EyreRe
         let Some(named) = name.strip_prefix("seg-") else {
             continue;
         };
-        if keep.contains(named) {
+        let of_unread = (named.rsplit_once('.')).is_some_and(|(app, _)| unread.contains(app));
+        if of_unread || keep.contains(named) {
             continue;
         }
         let age = entry.metadata()?.modified()?.elapsed().unwrap_or_default();

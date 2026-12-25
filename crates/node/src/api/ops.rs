@@ -702,7 +702,7 @@ async fn move_replicas(
     crate::node::require_caught_up(node.sys_fresh().await)?;
     let app = node.app(&app_id).await?;
     let g = node
-        .hosted(&app_id)
+        .hosted_even_empty(&app_id)
         .ok_or_else(|| ApiError::bad_request("NOT_HOSTED", "send this to a current replica"))?;
     let current: std::collections::BTreeSet<u64> = app.replicas.iter().copied().collect();
     let st = g.status();

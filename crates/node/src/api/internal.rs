@@ -6,6 +6,8 @@
 )]
 use super::*;
 
+const INSTALL_POLL: std::time::Duration = std::time::Duration::from_millis(50); // between two looks at a replica that installs
+
 #[derive(Deserialize)]
 struct TakeChallengeBody {
     id: String,
@@ -119,34 +121,49 @@ pub(super) async fn caller_may_hold_app(
     caller_may_hold(node, caller, &app)
 }
 
-/// The apps hosted here whose state marks blob `hash`.
-fn hosted_holders(node: &Node, hash: &str) -> Vec<crate::types::AppRecord> {
-    let Some(raw) = hex::decode(hash)
-        .ok()
-        .and_then(|v| <[u8; 32]>::try_from(v).ok())
-    else {
-        return Vec::new();
-    };
-    let apps: Vec<crate::types::AppRecord> =
+/// The apps hosted here whose state `holds` what a peer asks for, and whether the state of
+/// another cannot be read now, as its replica here installs a snapshot.
+fn hosted_holders(
+    node: &Node,
+    holds: impl Fn(&crate::app::AppMachine) -> bool,
+) -> (Vec<crate::types::AppRecord>, bool) {
+    let mut unread = false;
+    let mut apps: Vec<crate::types::AppRecord> =
         node.sys(|s| s.apps.records.values().cloned().collect());
-    apps.into_iter()
-        .filter(|a| {
-            node.hosted(&a.app_id)
-                .is_some_and(|g| g.read_local(|m, _| m.holds_blob(&raw)))
-        })
-        .collect()
+    apps.retain(|a| {
+        let Some(g) = node.hosted_even_empty(&a.app_id) else {
+            return false;
+        };
+        // Read before and after: an install may begin or end in between.
+        let installs = g.installing();
+        let copy = node.hosted(&a.app_id).filter(|_| !installs);
+        let held = copy.is_some_and(|g| g.read_local(|m, _| holds(m)));
+        unread |= installs || (!held && g.installing());
+        held
+    });
+    (apps, unread)
 }
 
-/// The apps hosted here whose sealed files list segment `hash`.
-fn hosted_segment_holders(node: &Node, hash: &str) -> Vec<crate::types::AppRecord> {
-    let apps: Vec<crate::types::AppRecord> =
-        node.sys(|s| s.apps.records.values().cloned().collect());
-    apps.into_iter()
-        .filter(|a| {
-            node.hosted(&a.app_id)
-                .is_some_and(|g| g.read_local(|m, _| m.holds_segment(hash)))
-        })
-        .collect()
+/// Whether an app hosted here that `holds` the bytes `caller` asks for lets it have them; `None`
+/// if no app here holds them. An installing replica cannot say: it is asked again for as long as
+/// a request may wait, then `503`.
+async fn may_have(
+    node: &Node,
+    caller: &PeerCaller,
+    holds: impl Fn(&crate::app::AppMachine) -> bool,
+) -> Result<Option<bool>, ApiError> {
+    let until = tokio::time::Instant::now() + node.request_wait();
+    loop {
+        let (holders, unread) = hosted_holders(node, &holds);
+        let allowed = (holders.iter()).any(|app| caller_may_hold(node, caller, app).is_ok());
+        if allowed || !unread {
+            return Ok((!holders.is_empty()).then_some(allowed));
+        }
+        if tokio::time::Instant::now() >= until {
+            return Err(ApiError::unavailable("a replica here installs a snapshot"));
+        }
+        tokio::time::sleep(INSTALL_POLL).await;
+    }
 }
 
 /// `POST /internal/cluster-key`: a new node (often of another mero-tee
@@ -535,10 +552,9 @@ async fn internal_blob_get(
     // Code goes to any node of the cluster; an app's blob only to a node
     // approved for an app hosted here that marks it.
     if !node.is_code_blob(&body.hash) {
-        let allowed = hosted_holders(&node, &body.hash)
-            .iter()
-            .any(|app| caller_may_hold(&node, &caller, app).is_ok());
-        if !allowed {
+        let raw: Option<[u8; 32]> = (hex::decode(&body.hash).ok()).and_then(|v| v.try_into().ok());
+        let holds = |m: &crate::app::AppMachine| raw.is_some_and(|raw| m.holds_blob(&raw));
+        if may_have(&node, &caller, holds).await? != Some(true) {
             return Err(ApiError::forbidden(
                 "the calling node's release is not approved for an app that holds this blob here",
             ));
@@ -606,13 +622,9 @@ async fn internal_segment_get(
     if let Some(delay) = crate::testing::segment_read_delay(&node.config.public_url) {
         tokio::time::sleep(delay).await;
     }
-    let holders = hosted_segment_holders(&node, &hash);
-    if holders.is_empty() {
-        return Err(ApiError::not_found("no such segment here"));
-    }
-    let allowed = holders
-        .iter()
-        .any(|app| caller_may_hold(&node, &caller, app).is_ok());
+    let allowed = may_have(&node, &caller, |m| m.holds_segment(&hash))
+        .await?
+        .ok_or_else(|| ApiError::not_found("no such segment here"))?;
     if !allowed {
         return Err(ApiError::forbidden(
             "the calling node's release is not approved for an app that holds this segment here",

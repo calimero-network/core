@@ -479,7 +479,9 @@ Tenant and session groups are placed across the fleet once the cluster version b
 - **Founding.** A new group is founded on three voters `placement::family_voters` picks among the
   system group's members: registered replica nodes, not draining, zones first, then the fewest
   such groups voted in, the founder (its first leader) rotated by group id. Root logs them
-  (`FoundGroup`), so every node that founds it uses the same voters. A node places one group at a
+  (`FoundGroup`), so every node that founds it uses the same voters. When an organization's founder has not
+  logged them within 500 ms (`FOUNDER_HEAD_START`: it is down, or behind on root), another of the
+  voters logs them with itself as the founder; the first entry stands. A node places one group at a
   time, counting the voters root recorded for groups not yet formed.
 - **Keeping.** Its leader keeps its voters (`Node::tend_placed_voters`): one removed or draining is
   replaced (a learner first, then the voter change), a group with fewer than three is topped up as

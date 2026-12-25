@@ -1186,12 +1186,18 @@ fn from_empty_copy(a: &Applied) -> bool {
     matches!(a.status, Status::AppError) && a.error.as_str() == Some(crate::app::WASMER_GONE)
 }
 
-/// Whether `g`'s copy can answer: it is the leader's, or a voter's that holds the app's state. A
-/// node joining the group has part of it until it is made a voter.
+/// Whether `g`'s copy can answer now: it is the leader's, or a voter's that holds the app's state,
+/// and no install of a snapshot holds it. A node joining the group has part of it until it is made
+/// a voter.
 fn has_copy(g: &Group<AppMachine>) -> bool {
-    // An install holds the state while it reads all of it back, with nothing applied until then.
     let holds = || g.applied() > 0 && g.read_local(|m, _| m.component_bundle().is_some());
-    g.status().is_leader || (g.leads_or_applied_as_voter() && holds())
+    !g.installing() && (g.status().is_leader || (g.leads_or_applied_as_voter() && holds()))
+}
+
+/// The index of `g`'s state itself: [`Group::applied`] follows an install only once its file is
+/// kept, after the state can be read.
+fn applied_here<M: calimero_log::Machine>(g: &Group<M>) -> u64 {
+    g.read_local(|_, applied| applied)
 }
 
 /// `replicas` but `me`: the leader first, then the voters, each in the order listed.
@@ -1213,6 +1219,10 @@ pub const FORWARD_TIMEOUT: Duration = Duration::from_secs(5);
 /// before it drops its copy: long enough that a move of the group's voters, or of an app's
 /// replicas, settles in between, so a copy is not dropped and caught up again in a turn.
 pub const TENANT_DROP_GRACE: Duration = Duration::from_secs(10);
+
+/// How long a new organization's tenant group's picked founder has to record its voters
+/// (`FoundGroup`) before another of them does.
+pub const FOUNDER_HEAD_START: Duration = Duration::from_millis(500);
 
 /// How long a read of what an app holds waits for its leader to answer, an election included.
 pub const LEADER_ANSWER_WAIT: Duration = Duration::from_secs(5);
@@ -2620,7 +2630,7 @@ impl Node {
     }
 
     /// Host session group `k` (`shard::session_group`), formed on the system
-    /// voters as a tenant group is (`Node::ensure_tenant_group`).
+    /// voters as a tenant group is (`Node::ensure_tenant_group`), without [`FOUNDER_HEAD_START`].
     async fn ensure_session_group(&self, k: u32) -> eyre::Result<Arc<Group<SystemMachine>>> {
         if let Some(g) = self.hosted_session(k) {
             // Hosted but never initialized (the voters were not all known yet
@@ -2696,7 +2706,7 @@ impl Node {
         // a group has waited `founding_grace` unformed (its founder is down), any of the voters
         // founds it instead.
         let prefers = |voters: &[NodeId]| voters.first() == Some(&me);
-        let waited = {
+        let seen_for = {
             let mut seen = self
                 .founding_seen
                 .lock()
@@ -2704,8 +2714,8 @@ impl Node {
             seen.entry(group)
                 .or_insert_with(tokio::time::Instant::now)
                 .elapsed()
-                >= self.founding_grace()
         };
+        let waited = seen_for >= self.founding_grace();
         // The membership is root's first `FoundGroup` for the group: every node that founds
         // it uses those voters, so two founders make one group (openraft takes the same
         // membership initialized on several nodes as one), never two.
@@ -2713,7 +2723,15 @@ impl Node {
         let _placing = self.placing.lock().await;
         let mut recorded = self.sys(|s| s.founding.get(&group).cloned());
         if recorded.is_none() {
-            let members = self.placed_voters(group);
+            let mut members = self.placed_voters(group);
+            // The picked founder has not even recorded the voters: it is down or behind on root.
+            // This voter puts itself first, so root's one record still names one founder. Not for
+            // the session groups: founded once, at first boot, while the nodes are still starting.
+            if seen_for >= FOUNDER_HEAD_START && crate::system::shard::is_tenant_group(group) {
+                if let Some(at) = members.iter().position(|id| *id == me) {
+                    members.rotate_left(at);
+                }
+            }
             if !(prefers(&members) || waited) || members.is_empty() {
                 return;
             }
@@ -2764,8 +2782,8 @@ impl Node {
         }
     }
 
-    /// How long a system-family group may wait unformed for its preferred founder before
-    /// any of its voters founds it: a few elections, long enough for a founder that is up
+    /// How long a system-family group may wait unformed for its founder, recorded on root or
+    /// not, before any of its voters founds it: a few elections, long enough for a founder that is up
     /// to have done it.
     fn founding_grace(&self) -> Duration {
         Duration::from_millis(self.config.raft.election_max_ms.saturating_mul(4))
@@ -3407,7 +3425,8 @@ impl Node {
     /// belongs to. So must a replica whose core stopped (a disk error, an entry
     /// it could not apply): its state stays where the disk left it until the
     /// group restarts (`calimero_log::RESTART_FIRST`), while the others go on.
-    /// Its copy may still be empty: only for what asks who the replicas or the leader are.
+    /// Its copy may be empty, or held by an install: only for what asks who the replicas or the
+    /// leader are.
     pub(crate) fn replica_group_even_empty(
         &self,
         app: &AppRecord,
@@ -3419,7 +3438,8 @@ impl Node {
     }
 
     /// [`Self::replica_group_even_empty`], unless this node is still getting its copy of the
-    /// app: then its requests go to another replica ([`Self::next_replica`]).
+    /// app or installs a newer one: then its requests go to another replica
+    /// ([`Self::next_replica`]).
     pub(crate) fn replica_group(&self, app: &AppRecord) -> Option<Arc<Group<AppMachine>>> {
         self.replica_group_even_empty(app).filter(|g| has_copy(g))
     }
@@ -3950,9 +3970,10 @@ impl Node {
     /// Host an organization's tenant system group, forming it when this node is
     /// its initializer. Tenant groups are hosted by the system voters and
     /// mirror the system group's membership; the voter at `group % voters` forms the
-    /// group (any of root's recorded founding voters once it waited
-    /// `Node::founding_grace`), and the others host their own replica on their next
-    /// reconcile, Raft bringing them in (openraft treats an already-formed group as done).
+    /// group (another once it waited [`FOUNDER_HEAD_START`], any of root's recorded founding
+    /// voters once it waited `Node::founding_grace`), and the others host their own replica
+    /// on their next reconcile, Raft bringing them in (openraft treats an already-formed
+    /// group as done).
     /// A later slice spreads a tenant group's voters across zones instead of
     /// pinning them to the system voters
     /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
@@ -4377,6 +4398,7 @@ impl Node {
             let needs_init = app.executor == Kind::Component
                 && app.restore.is_none()
                 && g.status().is_leader
+                && !g.installing()
                 && g.read_local(|m, _| {
                     !m.state.initialized
                         && (m.state.bundle.is_none()
@@ -6965,6 +6987,10 @@ impl Node {
         g: &Group<AppMachine>,
         req: &ViewRequest,
     ) -> Result<ViewAnswer, ApiError> {
+        // An install may have begun while the view waited for its index.
+        if g.installing() {
+            return Err(ApiError::unavailable("this replica installs a snapshot"));
+        }
         match g.read_local(|m, _| m.state.executor()) {
             Some(Kind::Component) => self.view_local_component(g, req).await,
             Some(Kind::Wasmer) => Err(ApiError::unsupported_engine()),
@@ -7015,6 +7041,10 @@ impl Node {
         ) {
             crate::types::require_app_component(&app)?;
         }
+        // Before the ABI check: a node without a copy may have to fetch and compile the app for it.
+        if passed_on {
+            self.refuse_without_copy(&app)?;
+        }
         if !answered_by_node(req) {
             self.abi_gate_view(&app, req).await?;
         }
@@ -7025,12 +7055,8 @@ impl Node {
             if tokio::time::Instant::now() >= until {
                 break;
             }
-            if passed_on && self.replica_group(&app).is_none() {
-                #[cfg(feature = "testing")]
-                if crate::testing::empty_copies_answer_as_earlier(&self.config.data_dir) {
-                    return Err(ApiError::unsupported_engine());
-                }
-                return Err(ApiError::unavailable("app not hosted here"));
+            if passed_on {
+                self.refuse_without_copy(&app)?;
             }
             match self.view_once(req, &mut tried).await {
                 Err(e) if e.code == "UNAVAILABLE" => last = Some(e),
@@ -7039,6 +7065,18 @@ impl Node {
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
         Err(last.unwrap_or_else(|| ApiError::unavailable("the app has no leader")))
+    }
+
+    /// `503` while this node holds no copy of `app` that can answer.
+    fn refuse_without_copy(&self, app: &AppRecord) -> Result<(), ApiError> {
+        if self.replica_group(app).is_some() {
+            return Ok(());
+        }
+        #[cfg(feature = "testing")]
+        if crate::testing::empty_copies_answer_as_earlier(&self.config.data_dir) {
+            return Err(ApiError::unsupported_engine());
+        }
+        Err(ApiError::unavailable("app not hosted here"))
     }
 
     async fn view_once(
@@ -7126,14 +7164,15 @@ impl Node {
         serde_json::from_value(v).map_err(|e| ApiError::internal(&e.to_string()))
     }
 
-    /// The app's group, if this node holds a copy of the app; `None` while it is still getting it.
+    /// The app's group, if this node holds a copy of the app; `None` while it is still getting it
+    /// or installs a newer one.
     #[must_use]
     pub fn hosted(&self, app_id: &str) -> Option<Arc<Group<AppMachine>>> {
         self.hosted_even_empty(app_id).filter(|g| has_copy(g))
     }
 
-    /// The app's group on this node, though its copy may still be empty: only for what asks who
-    /// the replicas or the leader are.
+    /// The app's group on this node, though its copy may be empty or held by an install: only for
+    /// what asks who the replicas or the leader are.
     #[must_use]
     pub fn hosted_even_empty(&self, app_id: &str) -> Option<Arc<Group<AppMachine>>> {
         let group = self.sys(|s| s.apps.records.get(app_id).map(|a| a.group))?;
@@ -7208,7 +7247,8 @@ impl Node {
     /// group's, the code its state names (`backup::keep_code`). Answers what
     /// it did with each group ([`crate::backup::BackupReport`]).
     ///
-    /// It lists the groups first, then backs each up in turn. A group the node
+    /// It lists the groups first, then backs each up in turn, last the apps whose replica installs
+    /// a snapshot, each once that ended ([`Self::copy_to_back_up`]). A group the node
     /// stopped holding meanwhile (an organization's tenant group it is no longer
     /// meant to hold, an app deleted or moved off) fails its snapshot with the
     /// group stopped: that group is skipped and named, and the rest are backed
@@ -7241,6 +7281,7 @@ impl Node {
         #[cfg(feature = "testing")]
         crate::testing::backup_listed(&dir).await;
         let mut failed: Vec<(String, eyre::Report)> = Vec::new();
+        let mut until = None;
         for item in listed {
             let subject = item.subject();
             let done = match &item {
@@ -7265,10 +7306,17 @@ impl Node {
                 Listed::Tenant(_, g) => self.back_up_group(&dir, &subject, g).await,
                 // Checked again here: a restore or an undo may have moved the app to a new
                 // group since the list was taken, and this group's snapshot is not the app's.
-                Listed::App(_, g) if !self.serves_app(g) => {
-                    Err(eyre::eyre!("the app moved to another group"))
-                }
-                Listed::App(_, g) => self.back_up_group(&dir, &subject, g).await,
+                Listed::App(_, g) => match self.copy_to_back_up(&item, g, &mut until).await {
+                    Ok(true) => self.back_up_group(&dir, &subject, g).await,
+                    Ok(false) => Ok(GroupBackedUp {
+                        written: false,
+                        behind: Some(crate::backup::BehindGroup {
+                            applied: applied_here(g),
+                            ..Default::default()
+                        }),
+                    }),
+                    Err(e) => Err(e),
+                },
             };
             match done {
                 Ok(b) => {
@@ -7350,28 +7398,57 @@ impl Node {
                     .map(|(o, g)| Listed::Tenant(o.clone(), Arc::clone(g))),
             );
         }
-        let groups: Vec<Arc<Group<AppMachine>>> = self
+        let mut groups: Vec<Arc<Group<AppMachine>>> = self
             .apps
             .read()
             .map(|a| a.values().cloned().collect())
             .unwrap_or_default();
+        groups.sort_by_key(|g| g.installing());
         for g in groups {
-            // A replica still getting its copy has nothing of the app to back up.
-            if (!everything && !g.status().is_leader) || !self.serves_app(&g) || !has_copy(&g) {
+            if !everything && !g.status().is_leader {
                 continue;
             }
-            let app_id = g.read_local(|m, _| m.app_id.clone());
-            listed.push(Listed::App(app_id, g));
+            if let Some(app_id) = self.served_app(&g) {
+                listed.push(Listed::App(app_id, g));
+            }
         }
         listed
+    }
+
+    /// Whether `g`, the group of `item`, has something of its app to back up, which a replica
+    /// still getting its first copy has not. Waits until no install holds its state, so the
+    /// backup is of the newer copy: all the waits of one backup end at `until`, set by the
+    /// first, within a client's own timeout.
+    async fn copy_to_back_up(
+        &self,
+        item: &Listed,
+        g: &Group<AppMachine>,
+        until: &mut Option<tokio::time::Instant>,
+    ) -> eyre::Result<bool> {
+        while g.installing() && self.still_holds(item) {
+            let now = tokio::time::Instant::now();
+            let until = *until.get_or_insert(now + self.request_wait() * 2);
+            eyre::ensure!(now < until, "its replica still installs a snapshot");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        eyre::ensure!(
+            self.still_holds(item),
+            "this node stopped holding the group"
+        );
+        Ok(g.status().is_leader || g.read_local(|m, _| m.component_bundle().is_some()))
     }
 
     /// Whether app group `g` is the group its app is in, with this node one of its
     /// replicas: what keeps it held here (`Node::reconcile`).
     fn serves_app(&self, g: &Group<AppMachine>) -> bool {
+        self.served_app(g).is_some()
+    }
+
+    /// The app [`Self::serves_app`] says `g` is the group of.
+    fn served_app(&self, g: &Group<AppMachine>) -> Option<String> {
         self.sys_machine(|m| {
-            m.app_of_group(g.id())
-                .is_some_and(|a| a.replicas.contains(&self.config.node_id))
+            let app = m.app_of_group(g.id())?;
+            (app.replicas.contains(&self.config.node_id)).then(|| app.app_id.clone())
         })
     }
 
@@ -7411,7 +7488,7 @@ impl Node {
         &self,
         g: &Group<M>,
     ) -> eyre::Result<Option<(u64, String, PathBuf)>> {
-        let applied = g.applied();
+        let applied = applied_here(g);
         let fresh = |s: &Option<(u64, String, PathBuf)>| s.as_ref().is_some_and(|s| s.0 >= applied);
         let mut snap = self.engine.snapshot_file(g.id())?;
         if !fresh(&snap) {
@@ -7452,7 +7529,7 @@ impl Node {
         subject: &str,
         g: &Group<M>,
     ) -> eyre::Result<GroupBackedUp> {
-        let applied = g.applied();
+        let applied = applied_here(g);
         let snap = self.fresh_snapshot(g).await?;
         let behind = match &snap {
             Some((index, ..)) if *index >= applied => None,

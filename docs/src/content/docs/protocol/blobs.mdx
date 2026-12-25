@@ -266,11 +266,11 @@ Anonymous bytes cost the organization storage and its replicas disk, so three pa
   `acceptsBody` alone keeps meaning accounts' bodies only, and a visitor's body to such a method, or to any other, is `403 FORBIDDEN`.
   The key is a key of its own, not a new shape of `acceptsBody`, so a node that does not know it reads the method as one that takes accounts' bodies and refuses visitors', as it always did, instead of refusing the whole ABI.
 - **The release** declares `[package.metadata.calimero.visitors] bodies = true` (`visitors.bodies` in its signed manifest), as it declares presence and events; without it a visitor's body is `403 VISITOR_ONLY`.
-- **The link's owner** sets the link's `maxBodyBytes` (0 to 16 MiB), when making it (`POST /apps/{app}/public-links { maxBodyBytes }`) or later (`POST /apps/{app}/public-links/{link} { maxBodyBytes }`, whoever may change the instance's access, with a passkey over `<app> / __set_public_link_bodies / { linkKey, maxBodyBytes }`).
+- **The link's owner** sets the link's `maxBodyBytes` (0 to 16 MiB), when making it (`POST /apps/{app}/public-links { maxBodyBytes }`, or an app's frontend's `createPublicLink` on the [consent page](/protocol/consent-page/#moderation-and-settings), whose sheet states the limit) or later (`POST /apps/{app}/public-links/{link} { maxBodyBytes }`, whoever may change the instance's access, with a passkey over `<app> / __set_public_link_bodies / { linkKey, maxBodyBytes }`).
   The default is 0: no bodies through that link (`403 FORBIDDEN`).
   A link that takes bodies states `maxBodyBytes` in its creation consent too; one that takes none states what links always did.
 
-The node judges a visitor's body after the call's gate admitted the visitor and before any byte is stored, in this order: the method (`403 FORBIDDEN`), the release (`403 VISITOR_ONLY`), the cluster version (`409 FEATURE_NOT_ACTIVE` until it brings `visitorBodies`), the link (`403 FORBIDDEN` while its `maxBodyBytes` is 0), the size against the smaller of the method's and the link's largest (`413 TOO_LARGE`), then the visitor's bucket of the link: one more token per started MiB, at most the whole bucket (`429 TOO_MANY_VISITS`), beside the one the call took.
+The node judges a visitor's body after the call's gate admitted the visitor and before any byte is stored, in this order: the method (`403 FORBIDDEN`), the release (`403 VISITOR_ONLY`), the cluster version (`409 FEATURE_NOT_ACTIVE` until it brings `visitorBodies`), the link (`403 FORBIDDEN` while its `maxBodyBytes` is 0), the size against the smaller of the method's and the link's largest (`413 TOO_LARGE`), then the visitor's bucket of the link (per link and visitor key, on each node): one more token per started MiB beside the one the call took, at most what a full bucket holds beside that one, so a body larger than the bucket waits for a full bucket rather than being refused for good (`429 TOO_MANY_VISITS`).
 Then it is a body like any other, with the link in place of the account:
 
 - It is stored, and counted against the bounds above, under the link (`link:<link key>`): two in flight on a leader for all of a link's visitors (`429 TOO_MANY_BODIES`), and 256 MiB of bodies no call kept in the last day per app and link (`MAX_UNUSED_LINK_BODY_BYTES`, `429 TOO_MANY_UNUSED_BODIES`), inside the app's 4 GiB, whatever key each visitor signs with.
@@ -469,6 +469,7 @@ Code: `node/component/files.rs`.
 - A file's record is `BlobRecord::file`, a `FileSeal` in `rows::CBLOB`, so snapshots and `restore` carry it.
 - Each segment is stored in the `blobs` column under `seg.<hex hash>`, with an empty index row `seg/<hash>` in `meta` in the same batch (`Engine::put_segment`, `list_segments`); there is no whole-file row.
 - Segments travel raw: `PUT /internal/segment/{hash}` (checked: the body's SHA-256, at most `SEGMENT_BYTES`) and `GET /internal/segment/{hash}`.
+  A replica that installs a snapshot answers a `GET` once its state can be read, or `503` after 20 s (`may_have`).
 - A fetch is served only to a node approved for an app hosted here whose files list the hash (`caller_may_hold`), else `404`.
 - A job transfer still sends the joined segments in one request.
 - `Outcome::files` carries marks only; `apply` records them as unreferenced blobs before the diff, for status `Ok` only.
