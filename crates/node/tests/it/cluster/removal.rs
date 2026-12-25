@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use super::*;
+use crate::backup_dropped_groups::{nodes, tenant_leaders_back_up};
 use calimero_control_plane::system::cluster_version::Feature;
 use calimero_control_plane::system::SystemCmd;
 use calimero_node::error::ApiError;
@@ -290,15 +291,56 @@ async fn a_removed_leader_refuses_requests_at_once() {
 }
 
 /// A removed node counts itself as no leader of the system group, though its own Raft core heard of
-/// no other: not in its metrics, its list of groups, its status or its health, and it backs up nothing.
+/// no other: not in its metrics, its list of groups, its status or its health. It backs up nothing,
+/// though it still leads an organization's group and an app's by their Raft cores.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_removed_leader_counts_itself_as_no_leader() {
-    let (c, gone, _) = a_leader_on_its_way_out(None).await;
+    let (c, gone) = three_voters_and_a_learner().await;
     let old = at(&c, gone);
-    testing::silence_raft(&old.config.public_url, SYSTEM_GROUP, true);
-    for n in others(&c, gone) {
-        testing::hold_raft_from(&n.config.public_url, gone, true);
-    }
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    tenant_leaders_back_up(&nodes(&c)).await;
+    let org = org_led_by(&c, &alice, gone).await;
+    let app = app_led_by(&c, &alice, &org, gone).await;
+    let backed_up = old.backup().await.unwrap().backed_up;
+    let tenant = calimero_node::backup::tenant_subject(&org);
+    assert!(
+        backed_up.contains(&tenant) && backed_up.contains(&app),
+        "{backed_up:?}"
+    );
+
+    let groups = [
+        SYSTEM_GROUP,
+        old.tenant_status(&org).unwrap().group,
+        old.hosted(&app).unwrap().id(),
+    ];
+    let cut_off = |cut| {
+        for group in groups {
+            testing::silence_raft(&old.config.public_url, group, cut);
+        }
+        for n in others(&c, gone) {
+            testing::hold_raft_from(&n.config.public_url, gone, cut);
+        }
+    };
+    cut_off(true);
+    let next = harness::poll::found(harness::poll::EVENTUALLY, "the others elect", || {
+        let mut left = others(&c, gone).into_iter();
+        left.find(|n| n.system.status().is_leader)
+    })
+    .await;
+    // An app keeps a node from being removed until it has moved off it.
+    let app_leads = harness::poll::found(harness::poll::EVENTUALLY, "the others lead it", || {
+        let leads = |n: &Arc<Node>| n.hosted(&app).is_some_and(|g| g.status().is_leader);
+        others(&c, gone).into_iter().find(leads)
+    })
+    .await;
+    let left: Vec<u64> = (others(&c, gone).iter().map(|n| n.config.node_id)).collect();
+    let _moved = ops_at(&c, app_leads.config.node_id as usize - 1)
+        .await
+        .ops()
+        .set_replicas(&app, left, Some(&harness::operator_sign))
+        .await
+        .unwrap();
+    remove(&c, next.config.node_id, gone).await.unwrap();
     goes_on_without(&c, gone).await;
     let ops = ops_at(&c, gone as usize - 1).await;
     let health = async || -> Value {
@@ -315,6 +357,8 @@ async fn a_removed_leader_counts_itself_as_no_leader() {
     }
 
     assert!(old.system.status().is_leader, "its Raft core leads no more");
+    assert!(old.tenant_status(&org).unwrap().is_leader);
+    assert!(old.hosted(&app).unwrap().status().is_leader);
     let metrics = ops.ops().metrics().await.unwrap();
     assert!(
         metrics.contains("\ncalimero_system_leader 0\n"),
@@ -329,16 +373,49 @@ async fn a_removed_leader_counts_itself_as_no_leader() {
     assert_ne!(root.role, "leader");
     let status = ops.ops().status(None, None).await.unwrap();
     assert!(!status.system.is_leader, "{:?}", status.system);
-    assert_eq!(old.backup().await.unwrap().backed_up, [""; 0]);
+    let report = old.backup().await.unwrap();
+    assert_eq!(report.backed_up, [""; 0]);
+    assert_eq!(report.skipped, [""; 0], "it took a group for its own");
 
     let next = others(&c, gone);
     let next = next.iter().find(|n| n.system.status().is_leader).unwrap();
     let backed_up = next.backup().await.unwrap().backed_up;
     assert!(backed_up.contains(&"system".to_owned()), "{backed_up:?}");
-    for n in others(&c, gone) {
-        testing::hold_raft_from(&n.config.public_url, gone, false);
+    cut_off(false);
+}
+
+/// A new organization whose group node `id` leads.
+async fn org_led_by(c: &Cluster, alice: &Client, id: u64) -> String {
+    let nodes = others(c, 0);
+    for i in 0..20 {
+        let name = format!("Org {i}");
+        let org = alice.orgs().create(&name, None, None).await.unwrap().org_id;
+        let leads = |n: &Arc<Node>| n.tenant_status(&org).is_some_and(|s| s.is_leader);
+        let leader = harness::poll::found(harness::poll::EVENTUALLY, "it has a leader", || {
+            nodes.iter().find(|n| leads(n))
+        })
+        .await;
+        if leader.config.node_id == id {
+            return org;
+        }
     }
-    testing::silence_raft(&old.config.public_url, SYSTEM_GROUP, false);
+    panic!("no organization led by node {id}");
+}
+
+/// A new app in `org` whose group node `id` leads.
+async fn app_led_by(c: &Cluster, alice: &Client, org: &str, id: u64) -> String {
+    for i in 0..8 {
+        let options = json!({ "org": org });
+        let (app, _) = deploy(alice, &format!("kv {i}"), harness::kv_wasm(), options).await;
+        let leader = harness::poll::found(harness::poll::EVENTUALLY, "it has a leader", || {
+            c.app_leader(&app)
+        })
+        .await;
+        if leader as u64 + 1 == id {
+            return app;
+        }
+    }
+    panic!("no app led by node {id}");
 }
 
 /// A node to remove: its part in the system group, whether the `--peers` of the others name it, and

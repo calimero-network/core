@@ -8103,11 +8103,13 @@ impl Node {
             .unwrap_or_default();
         listed.retain(|item| everything || self.backs_up(item));
         for g in groups {
-            if (!everything && !g.status().is_leader) || !self.serves_app(&g) {
+            if !self.serves_app(&g) {
                 continue;
             }
-            let app_id = g.read_local(|m, _| m.app_id.clone());
-            listed.push(Listed::App(app_id, g));
+            let item = Listed::App(g.read_local(|m, _| m.app_id.clone()), g);
+            if everything || self.backs_up(&item) {
+                listed.push(item);
+            }
         }
         listed
     }
@@ -8116,8 +8118,12 @@ impl Node {
     /// tenant group's own leader, the system group's for that group and the session groups. The
     /// system group's leader also stands in for a tenant group it is meant to hold, unless
     /// another leader answers ([`Self::led_elsewhere`]); below
-    /// [`Self::tenant_leaders_back_up`] it alone backs up tenant groups, every one it holds.
+    /// [`Self::tenant_leaders_back_up`] it alone backs up tenant groups, every one it holds. A node
+    /// that was told it is removed backs up none.
     fn backs_up(&self, item: &Listed) -> bool {
+        if self.was_told_removed() {
+            return false;
+        }
         let leads_system = self.system_status().is_leader;
         match item {
             Listed::Root | Listed::Session(..) => leads_system,
