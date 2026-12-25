@@ -136,7 +136,11 @@ impl Fixture {
     /// Writes a file through node 0; answers its id, the plaintext SHA-256 and the
     /// entry's index.
     async fn put(&self, len: usize, seed: u64) -> (String, String, u64) {
-        let r = self.clients[0]
+        self.put_through(0, len, seed).await
+    }
+
+    async fn put_through(&self, i: usize, len: usize, seed: u64) -> (String, String, u64) {
+        let r = self.clients[i]
             .apps()
             .call(
                 &self.app,
