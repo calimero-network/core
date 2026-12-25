@@ -369,7 +369,7 @@ async fn usage_survives_a_leader_change_and_a_snapshot_install() {
         set(&alice, &app, v).await.unwrap();
         calls += 1;
     }
-    let lagging_applied = c.applied_on(lagging, &app);
+    let lagging_applied = c.caught_up_on(lagging, &app).await;
     c.stop(lagging).await;
 
     // While it is down: a tick and some calls, then the two live nodes snapshot and purge

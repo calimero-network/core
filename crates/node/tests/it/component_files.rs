@@ -1299,7 +1299,7 @@ async fn a_snapshot_install_carries_the_marks() {
     .await;
     let leader = f.c.app_leader(&f.app).unwrap();
     let lagging = (leader + 1) % 3;
-    let lagging_applied = f.c.applied_on(lagging, &f.app);
+    let lagging_applied = f.c.caught_up_on(lagging, &f.app).await;
     f.c.stop(lagging).await;
 
     let writer = &f.clients[(leader + 2) % 3];
