@@ -645,7 +645,7 @@ async fn a_view_of_an_action_is_sent_no_index_of_its_node() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_action_does_not_start_on_a_node_that_leads_no_more() {
     let p = Placed::start(0, "fixture-kv", Reach::Org, "member").await;
-    let target = p.app_led_by(p.entry, Reach::Org).await;
+    let (target, _) = p.app_led_by(|n| n == p.entry, Reach::Org).await;
     let (was, asked) = (p.node(p.behind), p.node(p.entry));
     // Its question stays open, so the action is still pending when the old leader catches up.
     let open = Held::new(asked, asked.sys(|s| s.apps.records[&target].group));

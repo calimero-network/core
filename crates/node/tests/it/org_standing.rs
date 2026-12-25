@@ -21,7 +21,7 @@ use calimero_node::Node;
 use reqwest::Method;
 use serde_json::{json, Value};
 
-use crate::access_gate::{rounds, shared_org, signed_up, ProxiedCluster};
+use crate::access_gate::{join, org_of, rounds, shared_org, signed_up, ProxiedCluster};
 use crate::harness::poll::{eventually, found, until, EVENTUALLY};
 use crate::harness::{typed, wire};
 
@@ -113,14 +113,20 @@ impl Placed {
         let bob_id = id_of(&bob.auth().me().await.map(wire).unwrap(), "accountId");
         let mut org = String::new();
         for _ in 0..12 {
-            org = shared_org(&alice, &mut a, &bob).await;
-            let _placed = c.follower_of(&org).await;
-            if c.nodes[through].node.leads_org(&org) {
+            // Three at once: their leaders spread over the nodes.
+            let made = [org_of(&alice), org_of(&alice), org_of(&alice)];
+            for made in futures_util::future::join_all(made).await {
+                let _placed = c.follower_of(&made).await;
+                if c.nodes[through].node.leads_org(&made) {
+                    org = made;
+                }
+            }
+            if !org.is_empty() {
                 break;
             }
         }
         assert!(c.nodes[through].node.leads_org(&org));
-        let behind = c.follower_of(&org).await;
+        join(&alice, &mut a, &bob, &org).await;
         let made = alice
             .orgs()
             .team_create(&org, "Team", calimero_client::types::TeamJoin::Invite, None)
@@ -134,7 +140,7 @@ impl Placed {
             .map(|b| b.hash)
             .unwrap();
         let mut p = Self {
-            entry: 3 - behind - through,
+            entry: through,
             team: id_of(&made, "teamId"),
             app: String::new(),
             alice,
@@ -144,14 +150,15 @@ impl Placed {
             bob_id,
             org,
             bundle,
-            behind,
+            behind: through,
             b: SoftAuthenticator::new("localhost", crate::harness::ORIGIN),
         };
         if bob_role != "member" {
             p.role(bob_role).await;
         }
         p.team_row("member").await;
-        p.app = p.app_led_by(behind, reach).await;
+        (p.app, p.behind) = p.app_led_by(|n| n != through, reach).await;
+        p.entry = 3 - p.behind - through;
         p.bob = p.c.client(p.entry);
         let _s = p.bob.sign_in(&mut b).await.unwrap();
         p.b = b;
@@ -165,8 +172,9 @@ impl Placed {
         p
     }
 
-    /// An app of the organization led by node `i`: placement spreads the leaders, so some are.
-    async fn app_led_by(&self, i: usize, reach: Reach) -> String {
+    /// An app of the organization led by a node that `suits`, and that node: placement spreads the
+    /// leaders, so some are.
+    async fn app_led_by(&self, suits: impl Fn(usize) -> bool, reach: Reach) -> (String, usize) {
         let grants = match reach {
             Reach::Team => json!([{ "kind": "team", "team": self.team }]),
             Reach::Org => json!([{ "kind": "org" }]),
@@ -190,11 +198,11 @@ impl Placed {
                 })
             })
             .await;
-            if leader == i {
-                return app;
+            if suits(leader) {
+                return (app, leader);
             }
         }
-        panic!("no app was led by node {i}");
+        panic!("no app was led by a node that suits");
     }
 
     fn node(&self, i: usize) -> &Arc<Node> {
@@ -722,7 +730,7 @@ async fn a_view_handed_to_a_leader_behind_waits_for_the_organization() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_synchronous_call_sees_the_organization_as_its_caller_does() {
     let mut p = Placed::start(0, "fixture-kv", Reach::Org, "admin").await;
-    let source = p.app_led_by(p.entry, Reach::Org).await;
+    let (source, _) = p.app_led_by(|n| n == p.entry, Reach::Org).await;
     let ask = json!({ "app": p.app, "account": p.bob_id });
     let seen = call(&p.bob, &source, "askRole", ask.clone()).await.unwrap();
     assert_eq!(seen, json!("admin"));
@@ -816,7 +824,7 @@ async fn the_nodes_own_work_waits_out_a_long_lag() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn runs_that_serve_nobody_wait_for_the_organization() {
     let mut p = Placed::start(0, "fixture-kv", Reach::Org, "admin").await;
-    let source = p.app_led_by(p.entry, Reach::Org).await;
+    let (source, _) = p.app_led_by(|n| n == p.entry, Reach::Org).await;
     let leader = Arc::clone(p.node(p.behind));
     let ask = p.as_app("roleOf", json!({ "account": p.bob_id }));
     let out = leader.call_component(&ask).await.unwrap();
@@ -859,7 +867,7 @@ async fn runs_that_serve_nobody_wait_for_the_organization() {
 /// Started by an app: for a person the calling node waits for the organization on each call.
 async fn an_actions_question_waits(viewed: bool, wrote: &str) {
     let mut p = Placed::start(0, "fixture-kv", Reach::Org, "admin").await;
-    let target = p.app_led_by(p.entry, Reach::Org).await;
+    let (target, _) = p.app_led_by(|n| n == p.entry, Reach::Org).await;
     let leader = Arc::clone(p.node(p.behind));
     let asked = Arc::clone(p.node(p.entry));
     let group = |app: &str| leader.sys(|s| s.apps.records[app].group);

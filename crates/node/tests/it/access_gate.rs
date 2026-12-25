@@ -130,6 +130,11 @@ impl ProxiedCluster {
                     .unwrap()
                     .socket_addrs(|| None)
                     .unwrap()[0];
+                // One cache of compiled components: each is compiled once here, not on every node.
+                if let Some(first) = dirs.first().map(tempfile::TempDir::path) {
+                    let shared = first.join("components");
+                    std::os::unix::fs::symlink(shared, dir.path().join("components")).unwrap();
+                }
                 config.raft.election_min_ms = ELECTION_MIN_MS;
                 config.raft.election_max_ms = ELECTION_MAX_MS;
                 configure(&mut config);
@@ -264,18 +269,22 @@ pub(crate) async fn signed_up(
 /// An organization `owner` makes with `who` as a member: an `accounts` list reaches the
 /// organization's members (a sign-up makes no organization any more).
 pub(crate) async fn shared_org(owner: &Client, pk: &mut SoftAuthenticator, who: &Client) -> String {
-    let org = owner
-        .orgs()
-        .create("Acme", None, None)
-        .await
-        .map(wire)
-        .unwrap()["orgId"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let org = org_of(owner).await;
+    join(owner, pk, who, &org).await;
+    org
+}
+
+pub(crate) async fn org_of(owner: &Client) -> String {
+    let made = owner.orgs().create("Acme", None, None).await;
+    let made = made.map(wire).unwrap();
+    made["orgId"].as_str().unwrap().to_owned()
+}
+
+/// `who` joins `owner`'s organization `org` as a member.
+pub(crate) async fn join(owner: &Client, pk: &mut SoftAuthenticator, who: &Client, org: &str) {
     let token = owner
         .orgs()
-        .invite_create(&org, typed(json!({ "role": "member" })), Some(pk))
+        .invite_create(org, typed(json!({ "role": "member" })), Some(pk))
         .await
         .map(wire)
         .unwrap()["token"]
@@ -283,7 +292,6 @@ pub(crate) async fn shared_org(owner: &Client, pk: &mut SoftAuthenticator, who: 
         .unwrap()
         .to_owned();
     let _r = who.orgs().invite_redeem(&token).await.unwrap();
-    org
 }
 
 /// `k` as `cl` reads it, through a strong view, or the refusal as text.
