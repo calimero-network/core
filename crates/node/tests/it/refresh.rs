@@ -290,9 +290,14 @@ async fn an_exchange_is_answered_at_once_on_a_node_that_is_behind() {
     let _next = owner.refresh().await.unwrap();
     let took = asked.elapsed();
     assert!(took < SYSTEM_WRITE_TIMEOUT / 2, "{took:?}");
-    let _me = owner.auth().me().await.unwrap();
+    // The new token's session is judged at its group's index, which this node cannot reach yet.
+    assert_eq!(
+        owner.auth().me().await.unwrap_err().code(),
+        Some("UNAVAILABLE")
+    );
     testing::hold_raft(&c.urls[asking], group, false);
     let _again = refresh_caught_up(&owner).await.unwrap();
+    let _me = owner.auth().me().await.unwrap();
 }
 
 /// The exchanges and the reuses, for [`testing::refuse_writes`]: undecided, or refused by the

@@ -6,7 +6,7 @@
 
 use calimero_client::Request;
 use calimero_node::proof::{OperatorProof, Statement};
-use calimero_node::system::SystemCmd;
+use calimero_node::system::{MoveStep, SystemCmd};
 use futures_util::StreamExt;
 use reqwest::header::HeaderMap;
 use reqwest::Method;
@@ -945,13 +945,15 @@ async fn an_app_leader_without_the_organization_does_not_judge_the_switch() {
         statement,
         signature,
     };
-    let leaves = SystemCmd::SetReplicas {
-        app_id: w.app.clone(),
-        replicas: others,
-        step: None,
-        proof: serde_json::to_value(signed).unwrap(),
-    };
-    let _ok = at.sys_write(&leaves).await.unwrap();
+    for (step, replicas) in [(MoveStep::Begin, vec![1, 2, 3]), (MoveStep::Finish, others)] {
+        let leaves = SystemCmd::SetReplicas {
+            app_id: w.app.clone(),
+            replicas,
+            step: Some(step),
+            proof: json!(signed),
+        };
+        let _ok = at.sys_write(&leaves).await.unwrap();
+    }
     poll::until(EVENTUALLY, "root names it a replica no longer", || {
         at.sys(|s| !s.apps.records[&w.app].replicas.contains(&id))
     })
