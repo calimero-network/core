@@ -734,6 +734,8 @@ async fn a_file_written_before_a_late_change_is_handed_over(raise: bool) {
     };
     let (moved, ()) = tokio::join!(moved(&f, runs, &target), cuts);
     assert_eq!(moved.unwrap_err().code(), Some("UNAVAILABLE"));
+    f.node(runs)
+        .set_app_write_wait(calimero_node::node::APP_WRITE_TIMEOUT);
     let late = async {
         tokio::time::sleep(Duration::from_millis(300)).await;
         for i in &cut {

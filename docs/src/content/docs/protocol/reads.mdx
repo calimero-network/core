@@ -534,7 +534,8 @@ Regression: `an_access_check_lease_past_the_shortest_election_timeout_is_refused
 The owner, admin and read-only checks made after `gate` (`manages_app`, `may_handle_files`,
 `read_only_in`) read the app's record again from that state (`api::fresh_record`), never the one the
 handler read before the round, so a transfer or move committed elsewhere holds too.
-A session is judged at its session group's index too: a node that cannot catch up with that group within `read_wait` (`Config::gate_wait` in an app's gate) answers `503`, never as a session that may have ended.
+A session is judged at its session group's index too: a node that cannot catch up with that group answers `503`, never as a session that may have ended.
+It waits up to `read_wait` each for the group to open, for its index and to apply it; in an app's gate all of it ends within `Config::gate_wait`.
 The replica that runs a call, a view handed to it, an action or a timer reads the organization no older than the node the request entered, or than a round of its own where no request came in (`Node::caught_up_for`), and a change that carries a standing (`Node::standing`) never reads it from a copy that is behind: either answers `503` instead.
 Regressions: `org_standing::*`.
 
