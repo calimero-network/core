@@ -5087,7 +5087,8 @@ impl Node {
             let _r = self.engine.remove_group(group).await;
             info!(group, "stopped hosting app group");
         }
-        self.engines.keep_cuts_of(|app| self.hosted(app).is_some());
+        self.engines
+            .keep_cuts_of(|app| self.hosted_even_empty(app).is_some());
         // Host the tenant system groups this node is a voter of: an
         // organization's own control plane lives in its tenant group, placed on
         // the system voters alongside the root system group. Nothing routes to
