@@ -43,6 +43,8 @@ SHAPES = {
 }
 WRITERS = 16
 ROUND_EVERY = 10  # seconds between rounds while writers run
+COPYING = 18  # seconds of writes beside a copying pass, which takes 20
+OWN_PASSES = 150  # seconds in which a node makes two passes of its own, one a minute
 APPS_PER_OWNER = 90
 IDLE_ROUNDS = 20  # one takes a few clock ticks
 LISTING_ROUNDS = 3
@@ -138,15 +140,23 @@ def measured_round(c, name, figures):
 
 
 def settle(c):
-    """Rounds until one writes nothing and nothing waits. Answers how many backups each wrote."""
-    written = []
-    while not written or written[-1] or c.waiting():
-        assert len(written) < 60, f"it does not settle: {written}, {c.waiting()} segments wait"
-        written.append(sum(r["written"] for r in c.round()))
-    return written
+    """Rounds until one writes nothing and the nodes' own passes copied all that waits."""
+    deadline = time.monotonic() + ROUND_LIMIT
+    while sum(r["written"] for r in c.round()) or c.waiting():
+        assert time.monotonic() < deadline, f"it does not settle: {c.waiting()} segments wait"
+        time.sleep(1)
 
 
-def write_load(c, leader, app, name, figures, beside=None):
+def copying_begins(c):
+    """Waits until a pass of a node's own copies what waits."""
+    before, deadline = c.waiting(), time.monotonic() + OWN_PASSES
+    assert before, "nothing waits"
+    while c.waiting() >= before:
+        assert time.monotonic() < deadline, f"no pass copied any of {before} segments"
+        time.sleep(0.2)
+
+
+def write_load(c, leader, app, name, figures, beside=None, secs=A.secs):
     """16 writers on `app`; `beside` runs meanwhile. Answers the failed writes."""
     out = Path(tempfile.mkstemp(suffix=".json")[1])
     cpu = c.used()[0]
@@ -154,7 +164,7 @@ def write_load(c, leader, app, name, figures, beside=None):
     if background:
         background.start()
     bench("--write-records", "--urls", c.url(leader), "--app", app["app"], "--api-key", app["key"],
-          "--writers", WRITERS, "--secs", A.secs, "--out", out)
+          "--writers", WRITERS, "--secs", secs, "--out", out)
     cpu = c.used()[0] - cpu
     if background:
         background.join()
@@ -213,7 +223,7 @@ def idle(c, apps, figures):
 
 
 def copy(c, apps, figures, leader):
-    """Writes beside rounds that copy every file again."""
+    """Writes while a pass copies every file again."""
     segments = c.backups(leader) / apps[0]["app"] / "segments"
     t = time.monotonic()
     settle(c)
@@ -222,21 +232,24 @@ def copy(c, apps, figures, leader):
     size = sum(f.stat().st_size for f in segments.glob("*")) if segments.is_dir() else 0
     figures["first copy of all bytes: MB/s, not judged"] = size / 1e6 / took
     errors = write_load(c, leader, apps[0], "16 writers alone, not judged", figures)
+    shutil.rmtree(segments, ignore_errors=True)
+    c.round()
+    left = c.waiting()
+    if c.copies:
+        copying_begins(c)
     rounds = []
 
-    def copy_again():
+    def back_up_too():
         t = time.monotonic()
-        for n in range(A.secs // ROUND_EVERY):
+        for n in range(-(-COPYING // ROUND_EVERY)):
             time.sleep(max(0, t + n * ROUND_EVERY - time.monotonic()))
-            shutil.rmtree(segments, ignore_errors=True)
             r = time.monotonic()
             c.round()
             rounds.append(time.monotonic() - r)
 
-    errors += write_load(c, leader, apps[0], "16 writers beside the backup", figures, copy_again)
-    # The next backup of a state waits as long as a round takes.
+    errors += write_load(c, leader, apps[0], "16 writers beside the backup", figures, back_up_too, COPYING)
+    figures["segments copied beside writers, not judged"] = left - c.waiting()
     figures["round beside writers: seconds, not judged"] = max(rounds)
-    figures["time beside a round: %, not judged"] = 100 * sum(rounds) / A.secs
     return errors
 
 
@@ -252,13 +265,15 @@ def wait(c, apps, figures, leader):
         c.round(may_fail=True)
     figures["round while all wait: seconds, not judged"] = (time.monotonic() - t) / 5
     figures["round while all wait: CPU s, not judged"] = (c.used()[0] - before) / 5
+    time.sleep(OWN_PASSES)
     figures["leader's peak memory: MiB"] = c.peak_mib(leader)
-    # Now it takes them: the pass looks each of them up.
+    # Now it takes them: a pass of its own looks each of them up.
     (at / "segments").unlink()
-    t = time.monotonic()
     c.round()
-    figures["first round that copies: seconds, not judged"] = time.monotonic() - t
-    figures["segments left after it, not judged"] = c.waiting()
+    before = c.waiting()
+    if c.copies:
+        time.sleep(OWN_PASSES)
+    figures["segments copied in 150 s, not judged"] = before - c.waiting()
     return 0
 
 
