@@ -334,6 +334,14 @@ and a manifest left without its file. Only a group whose directory is missing, o
 lists no backup of it, has none. A file not named as a backup is ignored, with a
 warning when it looks like a renamed one.
 
+All of that is within one group. Each restore moves an app to a new group, whose log
+starts again, so a restore that names no backup takes the newest of the app's present
+group, and answers `BACKUP_NOT_FOUND` where that has none: an earlier group's is
+taken only when named. While an earlier restore of the app is not done, or while the
+app waits for its backup after a founding, it takes of each group's newest the one
+written last, on a tie the higher group's. A backup of the group a restore is filling
+is not a source, named or not.
+
 ### Restore
 
 `POST /ops/apps/{app}/restore` puts an app back to a backup the receiving node

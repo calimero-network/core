@@ -267,6 +267,59 @@ async fn an_app_is_restored_from_its_backup_on_every_replica_and_takes_writes() 
     assert_eq!(v, json!("1"));
 }
 
+/// While a restore is under way, a backup of the group it fills is not taken for its source, by
+/// no name nor by its own: the same restore sent again is filled from the same backup.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_restore_is_never_filled_from_the_group_it_fills() {
+    use crate::common::egress::open;
+    use calimero_node::node::PeerBlobs;
+    let w = open(false).await;
+    let node = |i: usize| &w.c.nodes[i].as_ref().unwrap().node;
+    let at = crate::harness::poll::found(
+        crate::harness::poll::EVENTUALLY,
+        "the app has a leader",
+        || w.c.app_leader(&w.app),
+    )
+    .await;
+    let ops = w.c.client(at);
+    ops.use_api_key("ops-secret").await;
+    let restore = |body: Value| {
+        let request = Request::new(Method::POST, format!("ops/apps/{}/restore", w.app)).json(body);
+        async {
+            let ops = ops.transport();
+            ops.approved(request, None, Some(&crate::common::operator_sign))
+                .await
+        }
+    };
+    let of_group = |group: u64| {
+        let dir = node(at).config.backup_dir.clone().unwrap().join(&w.app);
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|f| f.unwrap().file_name().into_string().unwrap())
+            .filter(|f| f.contains(&format!(".{group}.")) && f.ends_with(".snap"))
+            .max()
+            .expect("a backup of the group")
+    };
+    let _written = node(at).backup().await.unwrap();
+    let source = of_group(node(at).hosted(&w.app).unwrap().id());
+    let others: Vec<usize> = (0..3).filter(|i| *i != at).collect();
+    for i in &others {
+        node(*i).set_peer_blobs(PeerBlobs::Refuse);
+    }
+    let e = restore(json!({})).await.unwrap_err();
+    assert!(e.is_unavailable(), "{e}");
+    let _written = node(at).backup_everything().await.unwrap();
+    let filled = of_group(node(at).sys(|s| s.apps.records[&w.app].group));
+
+    let e = restore(json!({ "backup": filled })).await.unwrap_err();
+    assert_eq!(e.code(), Some("BAD_BACKUP"), "{e}");
+    for i in &others {
+        node(*i).set_peer_blobs(PeerBlobs::Accept);
+    }
+    let out = restore(json!({})).await.unwrap();
+    assert_eq!(out["backup"]["name"], json!(source), "{out}");
+}
+
 /// A restore brings a file's bytes back, not only its record: the restored app streams the body
 /// that was sent before the backup, on every node.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -918,6 +971,10 @@ async fn a_restore_without_a_name_takes_a_backup_of_the_apps_current_group() {
     let _out = restore(&c, 0, &kv, json!({ "backup": first }))
         .await
         .unwrap();
+    // The group it is in now has no backup yet: an earlier group's is only offered.
+    let e = restore(&c, 0, &kv, json!({})).await.unwrap_err();
+    assert_eq!(e.code(), Some("BACKUP_NOT_FOUND"), "{e}");
+    assert!(e.to_string().contains("earlier group"), "{e}");
     let _i = set(&alice, &kv, "a", "since").await;
     let (_at, highest) = back_up(&c, &kv).await;
     assert_eq!(highest, first, "the old group's is at the highest index");
@@ -1074,6 +1131,43 @@ async fn a_survivor_that_was_behind_does_not_pass_for_the_newest_backup() {
         accounts_founded(&name, store.path()).await,
         ["alice", "bob"]
     );
+}
+
+/// A cluster founded again from a system backup of before an app was restored: the app comes back
+/// from the backup written last, of the group the system backup does not know yet. The founder
+/// backs up into the directory it is founded from.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_cluster_founded_from_an_older_system_backup_takes_an_apps_last_backup() {
+    let mut old = Cluster::start(3).await;
+    let (alice, _pk) = signed_up(&old, 0, "alice").await;
+    let kv = deploy(&alice, "kv").await;
+    for n in 0..30 {
+        let _i = set(&alice, &kv, "a", &format!("old{n}")).await;
+    }
+    let store = tempfile::tempdir().unwrap();
+    let mut at = 0;
+    for i in 0..3 {
+        let node = &old.nodes[i].as_ref().unwrap().node;
+        let _n = node.backup().await.unwrap();
+        collect(&backup_dir(&old, i), store.path());
+        if old.app_leader(&kv) == Some(i) {
+            at = i;
+        }
+    }
+    let out = restore(&old, at, &kv, json!({})).await.unwrap();
+    restore_finished_on(&old, at, &kv, out["group"].as_u64().unwrap()).await;
+    let index = set(&alice, &kv, "a", "1").await;
+    let _seen = on_replica(&old, at, &alice, &kv, "a", index).await;
+    let node = &old.nodes[at].as_ref().unwrap().node;
+    let _n = node.backup_everything().await.unwrap();
+    collect(&backup_dir(&old, at).join(&kv), &store.path().join(&kv));
+    let name = old.name.clone();
+    for i in 0..3 {
+        old.stop(i).await;
+    }
+
+    let new = found_again(&name, store.path()).await;
+    alice_and_her_app_come_back(&new, &alice, &kv, &[("a", "1")]).await;
 }
 
 /// The cluster key the store keeps for the test release, as its nodes wrapped it.

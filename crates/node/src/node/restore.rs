@@ -260,7 +260,7 @@ fn founding_state(
     group: u64,
 ) -> eyre::Result<Option<(SystemState, u64)>> {
     let refused = |e: crate::backup::BackupError| eyre::eyre!("{}: {e}", e.code());
-    let found = match crate::backup::find_newest(dir, cluster_key, subject, Some(group)) {
+    let found = match crate::backup::find_newest(dir, cluster_key, subject, |g, _| g == group) {
         Err(crate::backup::BackupError::NotFound(_)) => {
             warn!(group, subject = %subject, "a cluster founded again has no backup of a group");
             return Ok(None);
@@ -1048,7 +1048,7 @@ mod founding_tests {
             node: 1,
         };
         assert!(crate::backup::write(dir, &KEY, &source, &manifest).unwrap());
-        let found = crate::backup::find_newest(dir, &KEY, subject, Some(GROUP));
+        let found = crate::backup::find_newest(dir, &KEY, subject, |g, _| g == GROUP);
         found.unwrap().path
     }
 
