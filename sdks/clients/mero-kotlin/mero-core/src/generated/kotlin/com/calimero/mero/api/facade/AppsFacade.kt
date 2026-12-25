@@ -1041,7 +1041,7 @@ class AppsFacade internal constructor(
     /**
      * Who is present
      *
-     * One entry per present device (a session's passkey, or an API key): its account, device and state (hex).
+     * One entry per present device (a session's passkey, or an API key): its account, device and state (hex). A visitor through one of the instance's public links, where its release declares `visitors.presence`, sees only the members' entries addressed to it (`403 VISITOR_ONLY` where the release does not, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings `visitorPresence`); each request takes one of the link's `ratePerMinute` (`429 TOO_MANY_VISITS`).
      *
      * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
      *
@@ -1057,7 +1057,7 @@ class AppsFacade internal constructor(
     /**
      * Publish presence
      *
-     * The caller's presence state (hex), in sequence; not logged. A `null` (or absent) `state` retracts it.
+     * The caller's presence state (hex), in sequence; not logged. A `null` (or absent) `state` retracts it. A member's `to` (at most 16 visitor keys, 64 lowercase hex) addresses the entry to those visitors too, once the cluster version brings `visitorPresence` (`409 FEATURE_NOT_ACTIVE` before). A visitor through one of the instance's public links publishes as `(visitor:<key>, link:<link>)`, where the release declares `visitors.presence`: members see it, no visitor does, and it addresses no one (`400 BAD_REQUEST` with `to`).
      *
      * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
      *
@@ -1069,11 +1069,14 @@ class AppsFacade internal constructor(
         app: kotlin.String,
         seq: kotlin.Long,
         state: com.calimero.mero.Explicit<kotlin.String>? = null,
+        to: kotlin.collections.List<kotlin.String>? = null,
     ): kotlinx.serialization.json.JsonObject =
-        api(null, null, setOfNotNull("state".takeIf { state != null && state.value == null })).apps.presencePublish(app = app, presencePublishRequest = PresencePublishRequest(seq = seq, state = state?.value))
+        api(null, null, setOfNotNull("state".takeIf { state != null && state.value == null })).apps.presencePublish(app = app, presencePublishRequest = PresencePublishRequest(seq = seq, state = state?.value, to = to))
 
     /**
      * Presence as server-sent events
+     *
+     * A `snapshot`, then a `presence` diff per change, as `GET /apps/{app}/presence` shows them: a visitor sees only the entries addressed to it, and an author leave (`state: null`) once it no longer is. A visitor holds at most 4 such streams on a node and a link's visitors 256 (`429 RATE_LIMITED`).
      *
      * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
      *

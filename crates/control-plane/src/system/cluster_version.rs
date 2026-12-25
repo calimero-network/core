@@ -95,6 +95,12 @@ pub enum Feature {
     /// `WithdrawJointApproval`, `SpendJointExport`): an older node knows neither the commands nor the consent such an account acts with
     /// ([Joint accounts](https://calimero-network.github.io/core/protocol/identities/#joint-accounts)).
     JointAccounts,
+    /// Public-link visitors on the presence routes, and a member's presence addressed to
+    /// visitors (`to`): `internal/presence` then carries fields an older node drops, so the
+    /// routes refuse visitors and `to` until the logged cluster version brings it. A route
+    /// rule; no log entry carries it
+    /// ([Visitors](https://calimero-network.github.io/core/protocol/presence/#visitors)).
+    VisitorPresence,
     /// `SetAppNames`: names the operator gives packages under the apps domain.
     AppNames,
     /// `RefreshRecord::opens` and `OpenAppSession`: an older node would drop the packages a
@@ -131,6 +137,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::UnitJoin,
     Feature::RingReplayEvents,
     Feature::JointAccounts,
+    Feature::VisitorPresence,
     Feature::AppNames,
     Feature::OpenApps,
     Feature::SecretLimitsPerOrg,
@@ -165,6 +172,7 @@ impl Feature {
             Self::UnitJoin => "unitJoin",
             Self::RingReplayEvents => "ringReplayEvents",
             Self::JointAccounts => "jointAccounts",
+            Self::VisitorPresence => "visitorPresence",
             Self::AppNames => "appNames",
             Self::OpenApps => "openApps",
             Self::SecretLimitsPerOrg => "secretLimitsPerOrg",
@@ -198,6 +206,7 @@ impl Feature {
             // Above 1.0.2, which rc.47 already advertises.
             Self::RingReplayEvents
             | Self::JointAccounts
+            | Self::VisitorPresence
             | Self::AppNames
             | Self::OpenApps
             | Self::SecretLimitsPerOrg => "1.0.3",

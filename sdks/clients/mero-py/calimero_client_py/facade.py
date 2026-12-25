@@ -1550,7 +1550,7 @@ class Apps(Group):
     def presence_get(self, *, app):
         """Who is present (`GET /apps/{app}/presence`, `presence_get`).
 
-        One entry per present device (a session's passkey, or an API key): its account, device and state (hex).
+        One entry per present device (a session's passkey, or an API key): its account, device and state (hex). A visitor through one of the instance's public links, where its release declares `visitors.presence`, sees only the members' entries addressed to it (`403 VISITOR_ONLY` where the release does not, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings `visitorPresence`); each request takes one of the link's `ratePerMinute` (`429 TOO_MANY_VISITS`).
 
         **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -1561,10 +1561,10 @@ class Apps(Group):
         """
         return self._run(_PRESENCE_GET, (app,), {}, None)
 
-    def presence_publish(self, *, app, seq, state=UNSET):
+    def presence_publish(self, *, app, seq, state=UNSET, to=UNSET):
         """Publish presence (`POST /apps/{app}/presence`, `presence_publish`).
 
-        The caller's presence state (hex), in sequence; not logged. A `null` (or absent) `state` retracts it.
+        The caller's presence state (hex), in sequence; not logged. A `null` (or absent) `state` retracts it. A member's `to` (at most 16 visitor keys, 64 lowercase hex) addresses the entry to those visitors too, once the cluster version brings `visitorPresence` (`409 FEATURE_NOT_ACTIVE` before). A visitor through one of the instance's public links publishes as `(visitor:<key>, link:<link>)`, where the release declares `visitors.presence`: members see it, no visitor does, and it addresses no one (`400 BAD_REQUEST` with `to`).
 
         **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -1572,10 +1572,13 @@ class Apps(Group):
             app: path
             seq: body `seq`
             state: body `state`
+            to: body `to`
 
         Returns: PresencePublishResponse200
         """
-        return self._run(_PRESENCE_PUBLISH, (app,), {}, {"seq": seq, "state": state})
+        return self._run(
+            _PRESENCE_PUBLISH, (app,), {}, {"seq": seq, "state": state, "to": to}
+        )
 
     def public_link_create(
         self, *, app, label=UNSET, expires_at=UNSET, rate_per_minute=UNSET, confirm=None

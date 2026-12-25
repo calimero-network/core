@@ -334,6 +334,7 @@ fn mpk_full(
         guests: None,
         files: None,
         bytes: None,
+        visitors: None,
         lineage: None,
         outbound: outbound.iter().map(|u| (*u).to_owned()).collect(),
         secrets: None,

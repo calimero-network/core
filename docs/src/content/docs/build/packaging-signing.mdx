@@ -129,6 +129,20 @@ detail.
    instance's owner can move it to another package
    ([When the publisher's key changes](/protocol/upgrades/#when-the-publishers-key-changes)).
 
+   `visitors`, from `[package.metadata.calimero]` only, lets the visitors of
+   an instance's public links take part in its presence: with
+
+   ```toml
+   [package.metadata.calimero.visitors]
+   presence = true
+   ```
+
+   `pack` signs `visitors: { presence: true }` into the manifest, and a visitor
+   then publishes presence its members see and hears what a member addresses to
+   it ([Visitors](/protocol/presence/#visitors)). Absent, or `false`, the field
+   is left out and the presence routes refuse visitors (`403 VISITOR_ONLY`);
+   anything else under `visitors` is refused at pack.
+
    One more comes only from the crate's `[package.metadata.calimero]`:
 
    - `uses`: the other apps the release calls, by the name its code knows each by.

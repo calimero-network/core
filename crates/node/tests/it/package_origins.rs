@@ -88,6 +88,7 @@ fn release_with(package: &str, version: &str, frontend: &[(&str, &[u8])]) -> Vec
         guests: None,
         files: None,
         bytes: None,
+        visitors: None,
         lineage: None,
         outbound: Vec::new(),
         secrets: None,

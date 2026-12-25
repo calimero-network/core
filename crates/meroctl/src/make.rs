@@ -1212,6 +1212,9 @@ pub fn pack(a: &PackArgs) -> eyre::Result<Value> {
     if bytes_egress_of(&meta.table)? {
         let _ = manifest.insert("bytes".into(), json!({ "egress": true }));
     }
+    if visitors_presence_of(&meta.table)? {
+        let _ = manifest.insert("visitors".into(), json!({ "presence": true }));
+    }
 
     let key = signing_key(a.key.as_deref())?;
     if a.key.is_none() {
@@ -1505,6 +1508,23 @@ fn bytes_egress_of(t: &toml::Table) -> eyre::Result<bool> {
     }
 }
 
+/// Whether the crate lets its visitors use presence (`[package.metadata.calimero.visitors]`,
+/// `presence = true`); left out of the manifest when false.
+fn visitors_presence_of(t: &toml::Table) -> eyre::Result<bool> {
+    let Some(visitors) = t.get("visitors") else {
+        return Ok(false);
+    };
+    let presence = visitors
+        .as_table()
+        .filter(|v| v.keys().all(|k| k == "presence"))
+        .and_then(|v| v.get("presence"))
+        .and_then(toml::Value::as_bool);
+    match presence {
+        Some(declared) => Ok(declared),
+        None => bail!("[package.metadata.calimero.visitors] takes only presence = true or false"),
+    }
+}
+
 #[cfg(test)]
 mod lineage_tests {
     /// `lineage` is copied as written when it is `pinned` or `free`, and refused otherwise.
@@ -1533,6 +1553,23 @@ mod lineage_tests {
             "[bytes]",
         ] {
             assert!(super::bytes_egress_of(&table(bad)).is_err(), "{bad}");
+        }
+    }
+
+    /// `visitors.presence` is read as a bool; anything else under `visitors` is refused.
+    #[test]
+    fn visitors_presence_is_a_bool() {
+        let table = |s: &str| -> toml::Table { s.parse().unwrap() };
+        assert!(!super::visitors_presence_of(&table("")).unwrap());
+        assert!(super::visitors_presence_of(&table("[visitors]\npresence = true")).unwrap());
+        assert!(!super::visitors_presence_of(&table("[visitors]\npresence = false")).unwrap());
+        for bad in [
+            "[visitors]\npresence = \"yes\"",
+            "[visitors]\npresence = true\nmore = 1",
+            "visitors = 1",
+            "[visitors]",
+        ] {
+            assert!(super::visitors_presence_of(&table(bad)).is_err(), "{bad}");
         }
     }
 
