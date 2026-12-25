@@ -56,7 +56,7 @@ impl BackupFiles {
         (self.last_copied.lock()).unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The segments that wait to be copied (`None` while a note of them does not read), those held
+    /// The segments that wait to be copied (`None` until every note of them was read), those held
     /// for it, and those given up since the start.
     pub(crate) fn counts(&self) -> (Option<u64>, u64, u64) {
         let waiting = self.waiting();
@@ -65,7 +65,7 @@ impl BackupFiles {
             .flatten()
             .map(|(_, w)| w.segments.len())
             .sum::<usize>();
-        let known = !self.not_listed.load(Ordering::Relaxed) && self.unread().is_empty();
+        let known = waiting.is_some() && self.unread().is_empty();
         (
             known.then_some(waits as u64),
             self.held.load(Ordering::Relaxed),
@@ -597,6 +597,14 @@ impl Node {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_waits_is_not_counted_before_the_notes_were_read() {
+        let files = BackupFiles::default();
+        assert_eq!(files.counts(), (None, 0, 0));
+        *files.waiting() = Some(BTreeMap::new());
+        assert_eq!(files.counts(), (Some(0), 0, 0));
+    }
 
     #[test]
     fn a_segment_is_held_for_seven_days_after_its_backup() {

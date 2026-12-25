@@ -216,7 +216,8 @@ backup --all` backs up every group the node holds, leader or not.
   less than 15 % of the directory's disk is free (log line `the backup directory's disk is low`);
   the directory takes no files (log line `the bytes of an app's files were not backed up`, with the app);
   or no replica gives bytes this node lacks (no log line: look at the other replicas' `/health` and `calimero_segments_missing`).
-  The metric is absent while a `segments/.waiting` does not read: backups and copying go on, but the node deletes no file bytes until it reads or is moved away.
+  The metric is absent without `--backup-dir`, and after a start until the node read what waits.
+  It is absent too while a `segments/.waiting` does not read: backups and copying go on, but the node deletes no file bytes until it reads or is moved away.
   The node keeps
   the bytes of a deleted file for a backup that waits for them, for 7 days at most and
   only while 15 % of its data disk is free; after that
