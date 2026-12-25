@@ -2227,6 +2227,10 @@ impl Node {
             .as_ref()
             .filter(|b| body_refusal(&prepared, &req.method, b).is_none());
         if let (Some(app), Some(body)) = (&app, held) {
+            if let Caller::Visitor { link, .. } = &req.caller {
+                self.visitor_body_refusal(&prepared, req, link, body)
+                    .map_err(LocalError::Refused)?;
+            }
             self.hold_body(app, &req.caller, body)
                 .await
                 .map_err(LocalError::Refused)?;
@@ -3241,6 +3245,33 @@ impl Node {
             .find_map(|b| body_refusal(prepared, &req.method, b))
     }
 
+    /// Why the leader refuses a visitor's body, judged again on its own state: the logged
+    /// cluster version does not bring `visitorBodies` (`409`), the method takes no visitor's body
+    /// in the release it runs (`403`), or the body is larger than the method or the link allows
+    /// (`413`) ([Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors)).
+    fn visitor_body_refusal(
+        &self,
+        prepared: &Prepared,
+        req: &CallRequest,
+        link: &str,
+        body: &CallBody,
+    ) -> Result<(), ApiError> {
+        self.require_logged(Feature::VisitorBodies)?;
+        let Some(max) = (prepared.abi.methods.get(&req.method)).and_then(|m| m.visitor_body) else {
+            return Err(ApiError::forbidden(
+                "this method takes no request body from a visitor",
+            ));
+        };
+        let link_max = self.sys(|s| {
+            s.public_link_admits(link, crate::types::now_secs())
+                .map_or(0, |(_, l)| l.max_body_bytes)
+        });
+        if body.mark.size > max.min(link_max) {
+            return Err(crate::node::part_too_large());
+        }
+        Ok(())
+    }
+
     /// The body's segment on this node, fetched from a replica when missing, checked against the
     /// mark and the caller's uploader name: `400 BAD_BODY` on a mismatch, `503` if no replica has it.
     async fn hold_body(
@@ -3258,14 +3289,21 @@ impl Node {
             .segment_from(hash, &self.other_replicas(app))
             .await
             .map_err(|_| bytes_unavailable())?;
-        let uploader = match caller {
-            Caller::Account { account } => Some(account.clone()),
-            Caller::ApiKey { account, .. } => Some(account.clone()),
-            _ => None,
+        // The sender the body names is the call's caller: its account, or the visitor's link
+        // and key.
+        let (uploader, visitor) = match caller {
+            Caller::Account { account } => (Some(account.clone()), None),
+            Caller::ApiKey { account, .. } => (Some(account.clone()), None),
+            Caller::Visitor { link, key } => (
+                Some(crate::component::link_uploader(link)),
+                Some(key.as_str()),
+            ),
+            _ => (None, None),
         };
         let sound = mark.size == bytes.len() as u64
             && hex::encode(&mark.sha256.0) == *hash
-            && uploader.as_deref() == Some(body.uploader.as_str());
+            && uploader.as_deref() == Some(body.uploader.as_str())
+            && body.visitor.as_deref() == visitor;
         sound.then_some(()).ok_or_else(bad)
     }
 
@@ -4104,6 +4142,7 @@ impl Node {
             .map(|r| CallBody {
                 mark: r.mark.clone(),
                 uploader: format!("app:{source}"),
+                visitor: None,
                 sources: r.via(source),
                 known: false,
             })

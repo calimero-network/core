@@ -114,7 +114,7 @@ async fn instance_with_link(
         .app_id;
     let token = s(&alice
         .apps()
-        .public_link_create(&app, None, None, Some(600), Some(pk))
+        .public_link_create(&app, None, None, Some(600), None, Some(pk))
         .await
         .map(wire)
         .unwrap()["token"]);

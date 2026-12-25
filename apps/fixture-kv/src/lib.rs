@@ -502,6 +502,22 @@ impl Kv {
         Ok(Some(blob.id()))
     }
 
+    /// Keeps a byte body of at most 1 MiB, a public link visitor's included, under its id;
+    /// answers `<id> <who sent it>`, none for a call without one. Without `keep` it fails after
+    /// reading the body, so no call keeps it.
+    #[app::public]
+    #[app::accepts_body(visitors, max = "1MiB")]
+    pub fn put_visitor_body(&mut self, keep: bool) -> app::Result<Option<String>> {
+        let Some(blob) = files::body() else {
+            return Ok(None);
+        };
+        if !keep {
+            app::bail!(Error::BeatFailed);
+        }
+        self.files.insert(&blob.id(), &blob)?;
+        Ok(Some(format!("{} {}", blob.id(), who())))
+    }
+
     /// Answers the id of the call's byte body and keeps nothing: the file goes after its hold.
     #[app::accepts_body]
     pub fn drop_body(&mut self) -> app::Result<Option<String>> {

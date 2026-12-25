@@ -235,6 +235,14 @@ const BAD_LINK_RATE: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "a public link admits 1 to 600 calls a minute per visitor",
 );
+const BAD_LINK_BODY: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "a public link takes visitors' bodies of at most 16 MiB",
+);
+const ONLY_MANAGERS_SET_LINK_BODIES: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "only whoever may change the instance's access sets what its public links take",
+);
 /// A public link's label that is too long or not one line.
 const BAD_LINK_LABEL: Rejection = Rejection::new(
     RejectionKind::Rejected,
@@ -428,6 +436,20 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
             let (statement, used) = proofs.fresh(proofs.consent_of(actor, consent)?)?;
             let args = json!({ "linkKey": link_key });
             proofs.states(&statement, app_id, "__revoke_public_link", &|a| *a == args)?;
+            Ok(Some(used))
+        }
+        SystemCmd::SetPublicLinkBodies {
+            app_id,
+            link_key,
+            max_body_bytes,
+            actor,
+            consent,
+        } => {
+            let (statement, used) = proofs.fresh(proofs.consent_of(actor, consent)?)?;
+            let args = super::public_link_bodies_args(link_key, *max_body_bytes);
+            proofs.states(&statement, app_id, "__set_public_link_bodies", &|a| {
+                *a == args
+            })?;
             Ok(Some(used))
         }
         SystemCmd::RevokeAppInvite {
@@ -900,6 +922,13 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             actor,
             ..
         } => revoke_public_link(state, app_id, link_key, actor),
+        SystemCmd::SetPublicLinkBodies {
+            app_id,
+            link_key,
+            max_body_bytes,
+            actor,
+            ..
+        } => set_public_link_bodies(state, &app_id, &link_key, max_body_bytes, &actor),
         SystemCmd::RevokeAppInvite {
             app_id,
             invite_key,
@@ -1966,6 +1995,9 @@ fn create_public_link(
     if link.rate_per_minute == 0 || link.rate_per_minute > super::MAX_PUBLIC_LINK_RATE {
         return Err(BAD_LINK_RATE);
     }
+    if link.max_body_bytes > super::MAX_PUBLIC_LINK_BODY_BYTES {
+        return Err(BAD_LINK_BODY);
+    }
     if link.label.as_ref().is_some_and(|l| {
         l.chars().count() > super::MAX_PUBLIC_LINK_LABEL_CHARS || l.chars().any(super::hidden_char)
     }) {
@@ -2012,6 +2044,39 @@ fn revoke_public_link(
     }
     let access = app.access.without_link(&link_key);
     if let Some(app) = state.apps.records.get_mut(&app_id) {
+        app.access = access;
+    }
+    Ok(Value::Null)
+}
+
+/// Set the largest byte body a public link's visitor may send, by whoever may change the
+/// instance's access
+/// ([Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors)).
+fn set_public_link_bodies(
+    state: &mut SystemState,
+    app_id: &str,
+    link_key: &str,
+    max_body_bytes: u64,
+    actor: &str,
+) -> Result<Value, Rejection> {
+    let app = state
+        .apps
+        .records
+        .get(app_id)
+        .ok_or(super::PUBLIC_LINK_GONE)?;
+    let link = app.access.link(link_key).ok_or(super::PUBLIC_LINK_GONE)?;
+    if !state.manages_grants_self(app, actor) {
+        return Err(ONLY_MANAGERS_SET_LINK_BODIES);
+    }
+    if max_body_bytes > super::MAX_PUBLIC_LINK_BODY_BYTES {
+        return Err(BAD_LINK_BODY);
+    }
+    let grant = crate::types::LinkGrant {
+        max_body_bytes,
+        ..link.clone()
+    };
+    let access = app.access.replacing_link(grant);
+    if let Some(app) = state.apps.records.get_mut(app_id) {
         app.access = access;
     }
     Ok(Value::Null)

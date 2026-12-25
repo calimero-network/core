@@ -365,6 +365,41 @@ fn only_a_call_accepts_a_body() {
     }
 }
 
+/// `visitorBody` names the largest body a public `acceptsBody` call takes from a visitor, as a
+/// decimal string of 1 to 16 MiB; `acceptsBody: true` alone takes no visitor's body, and the key
+/// on any other method, or with another value, is refused.
+#[test]
+fn a_public_body_method_declares_the_largest_body_it_takes_from_a_visitor() {
+    use calimero_app_host::MAX_VISITOR_BODY_BYTES;
+    let with = |extra: Value| {
+        let mut m = json!({ "kind": "call", "public": true, "acceptsBody": true });
+        m.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        abi(json!({ "x": m }))
+    };
+    let read = with(json!({ "visitorBody": { "maxBytes": "10485760" } })).unwrap();
+    assert_eq!(read.methods["x"].visitor_body, Some(10 << 20));
+    assert_eq!(with(json!({})).unwrap().methods["x"].visitor_body, None);
+    let max = MAX_VISITOR_BODY_BYTES.to_string();
+    assert!(with(json!({ "visitorBody": { "maxBytes": max } })).is_ok());
+    for bad in [
+        json!({ "visitorBody": true }),
+        json!({ "visitorBody": {} }),
+        json!({ "visitorBody": { "maxBytes": 1024 } }),
+        json!({ "visitorBody": { "maxBytes": "0" } }),
+        json!({ "visitorBody": { "maxBytes": "01" } }),
+        json!({ "visitorBody": { "maxBytes": (MAX_VISITOR_BODY_BYTES + 1).to_string() } }),
+        json!({ "visitorBody": { "maxBytes": "1" }, "public": false }),
+        json!({ "visitorBody": { "maxBytes": "1" }, "acceptsBody": false }),
+    ] {
+        assert!(
+            matches!(with(bad.clone()), Err(PrepareError::BadAbi(_))),
+            "{bad}"
+        );
+    }
+}
+
 /// A `confirm` call's body would be lost across the step-up, so the ABI refuses both flags.
 #[test]
 fn a_confirm_method_cannot_accept_a_body() {

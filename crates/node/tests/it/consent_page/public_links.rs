@@ -217,7 +217,7 @@ async fn members_who_may_not_make_links_get_no_page_and_no_link() {
         .unwrap();
     let link = alice
         .apps()
-        .public_link_create(&app, Some("Survey"), None, None, Some(&mut alice_key))
+        .public_link_create(&app, Some("Survey"), None, None, None, Some(&mut alice_key))
         .await
         .unwrap()
         .link;

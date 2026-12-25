@@ -124,8 +124,11 @@ def sync_detailed(
     `\"calimero.visitor.v1\0\" ‖ link ‖ 0 ‖ key ‖ 0 ‖ at` (hex) with `at` within 5 minutes of the node's
     clock. Whoever may change the instance's access, while its organization allows public links (`409
     PUBLIC_LINKS_OFF`). `ratePerMinute` (1 to 600, default 60) bounds each visitor's calls on each node;
-    `expiresAt` (Unix seconds) is optional. The token is answered once; the log keeps only its public
-    key (`link`). At most 16 per instance. `412` first;
+    `expiresAt` (Unix seconds) is optional. `maxBodyBytes` (default 0, at most 16 MiB) is the largest
+    byte body one visitor's call may send through it, to a method that takes visitors' bodies in a
+    release that declares `visitors.bodies`; more than 0 needs a cluster version that brings
+    `visitorBodies` (`409 FEATURE_NOT_ACTIVE`). The token is answered once; the log keeps only its
+    public key (`link`). At most 16 per instance. `412` first;
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -169,8 +172,11 @@ def sync(
     `\"calimero.visitor.v1\0\" ‖ link ‖ 0 ‖ key ‖ 0 ‖ at` (hex) with `at` within 5 minutes of the node's
     clock. Whoever may change the instance's access, while its organization allows public links (`409
     PUBLIC_LINKS_OFF`). `ratePerMinute` (1 to 600, default 60) bounds each visitor's calls on each node;
-    `expiresAt` (Unix seconds) is optional. The token is answered once; the log keeps only its public
-    key (`link`). At most 16 per instance. `412` first;
+    `expiresAt` (Unix seconds) is optional. `maxBodyBytes` (default 0, at most 16 MiB) is the largest
+    byte body one visitor's call may send through it, to a method that takes visitors' bodies in a
+    release that declares `visitors.bodies`; more than 0 needs a cluster version that brings
+    `visitorBodies` (`409 FEATURE_NOT_ACTIVE`). The token is answered once; the log keeps only its
+    public key (`link`). At most 16 per instance. `412` first;
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -209,8 +215,11 @@ async def asyncio_detailed(
     `\"calimero.visitor.v1\0\" ‖ link ‖ 0 ‖ key ‖ 0 ‖ at` (hex) with `at` within 5 minutes of the node's
     clock. Whoever may change the instance's access, while its organization allows public links (`409
     PUBLIC_LINKS_OFF`). `ratePerMinute` (1 to 600, default 60) bounds each visitor's calls on each node;
-    `expiresAt` (Unix seconds) is optional. The token is answered once; the log keeps only its public
-    key (`link`). At most 16 per instance. `412` first;
+    `expiresAt` (Unix seconds) is optional. `maxBodyBytes` (default 0, at most 16 MiB) is the largest
+    byte body one visitor's call may send through it, to a method that takes visitors' bodies in a
+    release that declares `visitors.bodies`; more than 0 needs a cluster version that brings
+    `visitorBodies` (`409 FEATURE_NOT_ACTIVE`). The token is answered once; the log keeps only its
+    public key (`link`). At most 16 per instance. `412` first;
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -252,8 +261,11 @@ async def asyncio(
     `\"calimero.visitor.v1\0\" ‖ link ‖ 0 ‖ key ‖ 0 ‖ at` (hex) with `at` within 5 minutes of the node's
     clock. Whoever may change the instance's access, while its organization allows public links (`409
     PUBLIC_LINKS_OFF`). `ratePerMinute` (1 to 600, default 60) bounds each visitor's calls on each node;
-    `expiresAt` (Unix seconds) is optional. The token is answered once; the log keeps only its public
-    key (`link`). At most 16 per instance. `412` first;
+    `expiresAt` (Unix seconds) is optional. `maxBodyBytes` (default 0, at most 16 MiB) is the largest
+    byte body one visitor's call may send through it, to a method that takes visitors' bodies in a
+    release that declares `visitors.bodies`; more than 0 needs a cluster version that brings
+    `visitorBodies` (`409 FEATURE_NOT_ACTIVE`). The token is answered once; the log keeps only its
+    public key (`link`). At most 16 per instance. `412` first;
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over

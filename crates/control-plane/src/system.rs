@@ -1754,20 +1754,36 @@ pub const MAX_PUBLIC_LINK_LABEL_CHARS: usize = 64;
 pub const MAX_PUBLIC_LINK_RATE: u32 = 600;
 /// A public link's `ratePerMinute` when its request names none.
 pub const DEFAULT_PUBLIC_LINK_RATE: u32 = 60;
+/// The largest `maxBodyBytes` a public link may set: a call's byte body is one segment of
+/// 16 MiB at most
+/// ([Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors)).
+pub const MAX_PUBLIC_LINK_BODY_BYTES: u64 = 16 << 20;
 /// A refusal: the instance's organization turned public links off.
 pub const PUBLIC_LINKS_OFF: &str = "the instance's organization does not allow public links";
 /// A refusal: a public link gone, revoked or never made.
 pub const PUBLIC_LINK_GONE: &str = "this public link was revoked or never existed";
 
-/// The arguments a public link's consent states: its key and terms.
+/// The arguments a public link's consent states: its key and terms, `maxBodyBytes` only when
+/// the link takes bodies, so a link without them states what it always did.
 #[must_use]
 pub fn public_link_args(link_key: &str, link: &crate::types::PublicLink) -> Value {
-    json!({
+    let mut args = json!({
         "linkKey": link_key,
         "label": link.label,
         "expiresAt": link.expires_at,
         "ratePerMinute": link.rate_per_minute,
-    })
+    });
+    if link.max_body_bytes > 0 {
+        args["maxBodyBytes"] = link.max_body_bytes.into();
+    }
+    args
+}
+
+/// The arguments the consent of a public link's new body allowance states
+/// (`<app> / __set_public_link_bodies`).
+#[must_use]
+pub fn public_link_bodies_args(link_key: &str, max_body_bytes: u64) -> Value {
+    json!({ "linkKey": link_key, "maxBodyBytes": max_body_bytes })
 }
 
 /// The arguments an instance invite's consent states: its key and terms, and its scope when
@@ -6744,6 +6760,7 @@ impl SystemCmd {
             Self::RedeemAppInvite { .. } => Area::Apps,
             Self::CreatePublicLink { .. } => Area::Apps,
             Self::RevokePublicLink { .. } => Area::Apps,
+            Self::SetPublicLinkBodies { .. } => Area::Apps,
             Self::ScopeApps { .. } => Area::Orgs,
             Self::SetRecoveryKey { .. } => Area::Recovery,
             Self::StartRecovery { .. } => Area::Recovery,
@@ -6947,6 +6964,7 @@ impl SystemCmd {
             | Self::UpgradeFailed { app_id, .. }
             | Self::RevokeAppInvite { app_id, .. }
             | Self::RevokePublicLink { app_id, .. }
+            | Self::SetPublicLinkBodies { app_id, .. }
             | Self::ChargeFileBytes { app_id, .. } => Scope::OfApp(app_id.clone()),
             // Fleet, packages, compute queue, cluster governance, sign-up,
             // account identity + recovery, and the session/invite commands whose
@@ -9203,6 +9221,18 @@ pub enum SystemCmd {
     RevokePublicLink {
         app_id: AppId,
         link_key: String,
+        actor: AccountId,
+        #[serde(default)]
+        consent: Value,
+    },
+    /// Set the largest byte body a public link's visitor may send (`maxBodyBytes`, 0: none):
+    /// whoever may change the instance's access, with passkey consent over
+    /// [`public_link_bodies_args`] (`<app> / __set_public_link_bodies`)
+    /// ([Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors)).
+    SetPublicLinkBodies {
+        app_id: AppId,
+        link_key: String,
+        max_body_bytes: u64,
         actor: AccountId,
         #[serde(default)]
         consent: Value,

@@ -70,6 +70,9 @@ struct Attrs {
     job_delivery: bool,
     /// `accepts_body`: the call may carry a byte body, read with `bytes::body()`.
     accepts_body: bool,
+    /// `accepts_body(visitors, max = "10MiB")`: the largest body a public link's visitor may
+    /// send it, in bytes (16 MiB when `max` is left out).
+    visitor_body: Option<u64>,
     /// `public_view`: the view is served to anyone at `GET /apps/{app}/public/{method}`.
     public_view: bool,
     /// `answers_stream`: the view answers with `files::stream`, not a value.
@@ -178,6 +181,58 @@ fn watch_interval_ms(text: &str) -> Option<u64> {
         .then_some(ms)
 }
 
+/// The largest byte body a method may take from a visitor: one segment (the host checks it).
+const MAX_VISITOR_BODY_BYTES: u64 = 16 << 20;
+
+/// `"<n>"`, `"<n>B"`, `"<n>KiB"` or `"<n>MiB"` in bytes, 1 to [`MAX_VISITOR_BODY_BYTES`].
+fn body_bytes(text: &str) -> Option<u64> {
+    let (n, unit) = if let Some(n) = text.strip_suffix("MiB") {
+        (n, 1 << 20)
+    } else if let Some(n) = text.strip_suffix("KiB") {
+        (n, 1 << 10)
+    } else {
+        (text.strip_suffix('B').unwrap_or(text), 1)
+    };
+    if n.is_empty() || n.starts_with('0') || !n.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    n.parse::<u64>()
+        .ok()?
+        .checked_mul(unit)
+        .filter(|b| (1..=MAX_VISITOR_BODY_BYTES).contains(b))
+}
+
+/// `#[app::accepts_body(visitors)]` or `#[app::accepts_body(visitors, max = "<size>")]`: the
+/// largest body the method takes from a visitor.
+fn visitor_body(attr: &Attribute) -> syn::Result<u64> {
+    let mut visitors = false;
+    let mut max = None;
+    attr.parse_nested_meta(|meta| {
+        if meta.path.is_ident("visitors") {
+            visitors = true;
+            Ok(())
+        } else if meta.path.is_ident("max") {
+            let lit: LitStr = meta.value()?.parse()?;
+            max = Some(body_bytes(&lit.value()).ok_or_else(|| {
+                syn::Error::new(
+                    lit.span(),
+                    "a body's max is \"<n>\", \"<n>KiB\" or \"<n>MiB\", 1 byte to 16MiB",
+                )
+            })?);
+            Ok(())
+        } else {
+            Err(meta.error("expected `visitors` or `max = \"<n>MiB\"`"))
+        }
+    })?;
+    if !visitors {
+        return Err(syn::Error::new_spanned(
+            attr,
+            "`accepts_body(max = ..)` bounds visitors' bodies: write `accepts_body(visitors, max = ..)`",
+        ));
+    }
+    Ok(max.unwrap_or(MAX_VISITOR_BODY_BYTES))
+}
+
 fn valid_every(text: &str) -> bool {
     let Some(unit) = text.chars().last() else {
         return false;
@@ -279,7 +334,12 @@ fn parse_attrs(f: &mut ImplItemFn) -> syn::Result<Attrs> {
                 }
             }
             "confirm" => attrs.confirm = true,
-            "accepts_body" => attrs.accepts_body = true,
+            "accepts_body" => {
+                attrs.accepts_body = true;
+                if matches!(attr.meta, syn::Meta::List(_)) {
+                    attrs.visitor_body = Some(visitor_body(&attr)?);
+                }
+            }
             "public_view" => attrs.public_view = true,
             "answers_stream" => attrs.answers_stream = true,
             "public" => {
@@ -443,6 +503,9 @@ fn method(f: &mut ImplItemFn) -> syn::Result<Option<Method>> {
     if attrs.accepts_body && attrs.confirm {
         return fail("`accepts_body` does not go on a `confirm` method: the body would be lost across the step-up");
     }
+    if attrs.visitor_body.is_some() && !attrs.public {
+        return fail("`accepts_body(visitors)` goes on an `#[app::public]` method: only those admit visitors");
+    }
     if attrs.public_view && (kind != Kind::View || attrs.confirm) {
         return fail("`public_view` goes on a view");
     }
@@ -574,6 +637,12 @@ fn abi_entry(m: &Method) -> Value {
     }
     if m.attrs.accepts_body {
         let _ = entry.insert("acceptsBody".into(), true.into());
+    }
+    if let Some(max) = m.attrs.visitor_body {
+        // A key of its own beside `acceptsBody`, which stays a bool: a node that does not know it
+        // ignores it and takes no visitor's body, where a new shape of `acceptsBody` would make
+        // it refuse the whole ABI.
+        let _ = entry.insert("visitorBody".into(), json!({ "maxBytes": max.to_string() }));
     }
     if m.attrs.public_view {
         let _ = entry.insert("publicView".into(), true.into());
@@ -1242,6 +1311,63 @@ mod tests {
             impl S { #[app::view] #[app::accepts_body] pub fn m(&self) -> Result<()> { Ok(()) } }
         });
         assert!(msg.contains("accepts_body"), "{msg}");
+    }
+
+    #[test]
+    fn a_public_body_method_names_the_largest_body_it_takes_from_visitors() {
+        let item: ItemImpl = parse_quote! {
+            impl S {
+                #[app::public]
+                #[app::accepts_body(visitors, max = "10MiB")]
+                pub fn upload(&mut self) -> Result<()> { Ok(()) }
+                #[app::public]
+                #[app::accepts_body(visitors)]
+                pub fn whole(&mut self) -> Result<()> { Ok(()) }
+            }
+        };
+        let out = expand(item).unwrap().to_string().replace(r#"\""#, "\"");
+        assert!(
+            out.contains(r#""visitorBody":{"maxBytes":"10485760"}"#),
+            "{out}"
+        );
+        assert!(
+            out.contains(r#""visitorBody":{"maxBytes":"16777216"}"#),
+            "{out}"
+        );
+        assert!(out.contains(r#""acceptsBody":true"#), "{out}");
+        for (attrs, says) in [
+            (
+                quote::quote! { #[app::accepts_body(visitors)] },
+                "app::public",
+            ),
+            (
+                quote::quote! { #[app::public] #[app::accepts_body(max = "1MiB")] },
+                "visitors",
+            ),
+            (
+                quote::quote! { #[app::public] #[app::accepts_body(visitors, max = "17MiB")] },
+                "16MiB",
+            ),
+            (
+                quote::quote! { #[app::public] #[app::accepts_body(visitors, max = "0")] },
+                "16MiB",
+            ),
+            (
+                quote::quote! { #[app::public] #[app::accepts_body(everyone)] },
+                "visitors",
+            ),
+        ] {
+            let item: ItemImpl = syn::parse2(quote::quote! {
+                impl S { #attrs pub fn m(&mut self) -> Result<()> { Ok(()) } }
+            })
+            .unwrap();
+            let msg = refused(item);
+            assert!(msg.contains(says), "{attrs}: {msg}");
+        }
+        assert_eq!(super::body_bytes("512KiB"), Some(512 << 10));
+        assert_eq!(super::body_bytes("1024B"), Some(1024));
+        assert_eq!(super::body_bytes("7"), Some(7));
+        assert_eq!(super::body_bytes("MiB"), None);
     }
 
     #[test]

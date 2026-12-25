@@ -125,6 +125,12 @@ pub struct BundleVisitors {
     /// false (or absent): `/events` refuses them `403 VISITOR_ONLY`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub events: bool,
+    /// Visitors send a byte body to a method that takes visitors' bodies, through a link
+    /// whose owner allows them
+    /// ([Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors));
+    /// false (or absent): such a body is refused `403 VISITOR_ONLY`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bodies: bool,
 }
 
 #[cfg(test)]

@@ -738,6 +738,33 @@ impl Apps<'_> {
         route::json(self.client.transport(), req, None, None, false).await
     }
 
+    /// Set the bodies a public link takes.
+    ///
+    /// `POST /apps/{app}/public-links/{link}` (`public_link_bodies`). Who: an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// Step-up: answers `412 CONFIRM_REQUIRED` first; `passkey` answers it (user verification `required`), without one the refusal is returned.
+    pub async fn public_link_bodies(
+        self,
+        app: &str,
+        link: &str,
+        max_body_bytes: u64,
+        passkey: Option<&mut dyn Passkey>,
+    ) -> Result<Map<String, Value>> {
+        let mut fields = Map::new();
+        route::put(&mut fields, "maxBodyBytes", &max_body_bytes)?;
+        let body = Value::Object(fields);
+        let req = Request::new(
+            Method::POST,
+            format!(
+                "apps/{}/public-links/{}",
+                route::segment(app),
+                route::segment(link)
+            ),
+        )
+        .json(body);
+        route::json(self.client.transport(), req, passkey, None, false).await
+    }
+
     /// Make a public link of an instance.
     ///
     /// `POST /apps/{app}/public-links` (`public_link_create`). Who: an account holder (a passkey session not bound to an app's frontend).
@@ -749,12 +776,14 @@ impl Apps<'_> {
         label: Option<&str>,
         expires_at: Option<u64>,
         rate_per_minute: Option<u64>,
+        max_body_bytes: Option<u64>,
         passkey: Option<&mut dyn Passkey>,
     ) -> Result<PublicLinkMade> {
         let mut fields = Map::new();
         route::put_some(&mut fields, "label", label)?;
         route::put_some(&mut fields, "expiresAt", expires_at)?;
         route::put_some(&mut fields, "ratePerMinute", rate_per_minute)?;
+        route::put_some(&mut fields, "maxBodyBytes", max_body_bytes)?;
         let body = Value::Object(fields);
         let req = Request::new(
             Method::POST,

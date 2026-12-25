@@ -224,6 +224,23 @@ pub enum PublicLinkCmd {
         /// Calls a visitor may make a minute; default the node's.
         #[arg(long)]
         rate_per_minute: Option<u64>,
+        /// The largest byte body a visitor's call may send through it (at most 16 MiB);
+        /// default 0, none.
+        #[arg(long)]
+        max_body_bytes: Option<u64>,
+        #[arg(long)]
+        dev_passkey: Option<PathBuf>,
+    },
+    /// Set the largest byte body a visitor's call may send through a link (0: none), to a
+    /// method that takes visitors' bodies. Approved as `create`.
+    Bodies {
+        #[arg(value_name = "INSTANCE")]
+        context: String,
+        /// The link's id, as `create` and `list` show it.
+        link: String,
+        /// At most 16777216 (16 MiB).
+        #[arg(long)]
+        max_body_bytes: u64,
         #[arg(long)]
         dev_passkey: Option<PathBuf>,
     },
@@ -605,6 +622,7 @@ pub async fn run(cmd: ContextCmd, env: &Env) -> eyre::Result<Value> {
             label,
             expires_at,
             rate_per_minute,
+            max_body_bytes,
             dev_passkey,
         }) => {
             let app = env.app(&context).await?;
@@ -615,6 +633,7 @@ pub async fn run(cmd: ContextCmd, env: &Env) -> eyre::Result<Value> {
                     label.as_deref(),
                     expires_at,
                     rate_per_minute,
+                    max_body_bytes,
                     pk.get(),
                 )
                 .await;
@@ -639,6 +658,20 @@ pub async fn run(cmd: ContextCmd, env: &Env) -> eyre::Result<Value> {
                 })
                 .await?
             })
+        }
+        ContextCmd::PublicLink(PublicLinkCmd::Bodies {
+            context,
+            link,
+            max_body_bytes,
+            dev_passkey,
+        }) => {
+            let app = env.app(&context).await?;
+            let mut pk = DevPasskey::load(dev_passkey.as_deref())?;
+            let out = apps
+                .public_link_bodies(&app, &link, max_body_bytes, pk.get())
+                .await;
+            pk.save()?;
+            to_json(&out?)?
         }
         ContextCmd::PublicLink(PublicLinkCmd::Revoke {
             context,

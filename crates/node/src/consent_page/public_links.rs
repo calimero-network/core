@@ -226,6 +226,7 @@ pub(super) async fn act(
                     label: label.clone(),
                     expires_at: *expires_at,
                     rate_per_minute: *rate_per_minute,
+                    max_body_bytes: None,
                     confirm,
                 },
             )

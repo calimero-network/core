@@ -589,6 +589,8 @@ from .price_table_view import PriceTableView
 from .proof_only import ProofOnly
 from .public_deployment import PublicDeployment
 from .public_deployment_app import PublicDeploymentApp
+from .public_link_bodies_body import PublicLinkBodiesBody
+from .public_link_bodies_response_200 import PublicLinkBodiesResponse200
 from .public_link_create_body import PublicLinkCreateBody
 from .public_link_made import PublicLinkMade
 from .public_link_revoke_response_200 import PublicLinkRevokeResponse200
@@ -1361,6 +1363,8 @@ __all__ = (
     "ProofOnly",
     "PublicDeployment",
     "PublicDeploymentApp",
+    "PublicLinkBodiesBody",
+    "PublicLinkBodiesResponse200",
     "PublicLinkCreateBody",
     "PublicLinkMade",
     "PublicLinkRevokeResponse200",

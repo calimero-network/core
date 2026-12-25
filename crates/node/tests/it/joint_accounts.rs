@@ -526,7 +526,7 @@ async fn an_organization_goes_to_a_joint_account_only_once_nobody_else_has_a_way
             denied(got, no, &what("new team"));
         }
         let got = (who.client.apps())
-            .public_link_create(&app, None, None, None, Some(&mut who.pk))
+            .public_link_create(&app, None, None, None, None, Some(&mut who.pk))
             .await;
         let no = why("makes its public links", hidden);
         denied(got, no, &what("public link"));

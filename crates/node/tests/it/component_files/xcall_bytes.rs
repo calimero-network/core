@@ -264,6 +264,7 @@ impl World {
             refs: vec![CallBody {
                 mark,
                 uploader: format!("app:{}", self.sender),
+                visitor: None,
                 sources,
                 known: false,
             }],
@@ -614,6 +615,7 @@ async fn a_redelivered_send_is_counted_once_and_a_ref_the_receiver_holds_costs_n
         refs: vec![CallBody {
             mark: mark.clone(),
             uploader: format!("app:{}", w.sender),
+            visitor: None,
             sources: vec![w.sender.clone()],
             known: false,
         }],
@@ -672,6 +674,7 @@ async fn a_delivery_whose_ref_names_another_uploader_or_comes_from_no_source_is_
         refs: vec![CallBody {
             mark: mark.clone(),
             uploader,
+            visitor: None,
             sources,
             known,
         }],

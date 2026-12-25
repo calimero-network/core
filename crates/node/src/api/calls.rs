@@ -261,7 +261,8 @@ async fn component_intents(
             {
                 return Ok(done);
             }
-            let (call_body, hold) = store_body(node, app, &p, bytes, body.body_type.take()).await?;
+            let (call_body, hold) =
+                store_body(node, app, &p, method.as_ref(), bytes, body.body_type.take()).await?;
             (Some(call_body), Some(hold))
         }
         None => (None, None),
