@@ -334,7 +334,8 @@ On a replica that does not lead, that file goes with its last reader.
 A file sealed for one of them also serves as the group's next snapshot: openraft takes it without a second file being written, and may cut the log up to it.
 Whoever reads the file (a transfer to a follower, a backup, an export, a restore point, the recovery disk) holds a **lease** on it: a newer snapshot replaces it in the group's record at once, and the file is deleted when its last reader is done.
 If the leader has no file when a follower needs one, or its file is older than one budget of log (below), it asks the follower whether it answers, seals a new file and sends that one.
-While no seal succeeds, it sends the old file.
+A file just sealed for a follower is sent whatever was written meanwhile, and while no seal succeeds, the old file is.
+Each new file writes the whole state once: a follower that answers, but whose transfers keep failing, costs the leader one for each budget of log written meanwhile.
 Followers that wait together share one seal, a node seals at most two files at once for followers, and the group goes on taking writes meanwhile.
 A seal that fails (a full disk) is tried again after a second, then ever less often, up to once a minute.
 
@@ -345,8 +346,8 @@ Until then, or until the next regular snapshot, the log stays longer.
 The leader keeps entries longer for two reasons: a snapshot is being sent, whose receiver needs every entry after it next, and a follower still needs entries.
 Either counts only while the node in question answers: a heartbeat, or a piece of the snapshot, within the last four election timeouts.
 A node answers neither while it installs a snapshot, so an install that takes longer than that no longer holds the log, and may need a second snapshot.
-Both hold the log only until it takes twice its budget.
 The entries before a file being sent are let go first, so only those after it count.
+Both hold the log only until it takes twice its budget.
 Then the leader cuts it all the same, logs that once with the group and the reason, counts it in `calimero_group_log_holds_broken_total`, and the follower gets a new snapshot.
 A follower that is down, or hangs, holds nothing: back soon, it gets the entries it missed; back after a cut, one snapshot and the entries since.
 A log whose size is still being counted (after an upgrade from a release that did not keep it) is cut up to 100 entries behind its last snapshot, as those releases cut it, until the size is known.

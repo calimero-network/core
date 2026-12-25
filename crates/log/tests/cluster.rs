@@ -3314,13 +3314,13 @@ mod snapshot_leases {
     async fn a_slow_transfer_holds_the_log_by_the_pieces_answered() {
         let mut c = DiskCluster::new(3).await;
         let value = "v".repeat(256 * 1024);
-        for i in 0..24 {
+        for i in 0..48 {
             let _index = c.put(&format!("k{i}"), &format!("{i}{value}")).await;
         }
         let leader = c.leader().await;
         let purged = |c: &DiskCluster| c.groups[&leader].metrics().purged.map_or(0, |l| l.index);
         wait_for("a log cut", || purged(&c) > 0).await;
-        (c.net.piece_ms).store(1500, std::sync::atomic::Ordering::Relaxed);
+        (c.net.piece_ms).store(750, std::sync::atomic::Ordering::Relaxed);
         let adding = c.join(leader, 4).await;
         wait_for("the transfer", || {
             !c.net.snapshots.lock().unwrap().is_empty()
@@ -3332,7 +3332,7 @@ mod snapshot_leases {
         let small = &value[..16 * 1024];
         // Past the time a heartbeat's answer counts, so only the pieces hold the log.
         tokio::time::sleep(Duration::from_secs(3)).await;
-        // More than the log's budget of about 1.2 MiB after the snapshot, less than twice that.
+        // More than the log's budget of 1 MiB after the snapshot, less than twice that.
         for _ in 0..84 {
             let _index = c.put("n", small).await;
         }

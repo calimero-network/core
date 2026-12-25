@@ -284,7 +284,8 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   `Hold`. A follower is sent no file with more than a budget of log after it (`cut::fresh_from`):
   the leader seals a new one first. `trigger().purge_log` goes no further than the snapshot
   openraft knows. Regressions: `cut::tests`,
-  `followers_are_sent_one_new_file_in_place_of_an_old_one`, and in
+  `followers_are_sent_one_new_file_in_place_of_an_old_one`,
+  `a_file_with_over_a_budget_of_log_after_it_is_sealed_anew`, and in
   `tests/cluster.rs` `every_replica_cuts_its_log_when_the_cadence_is_size_aware`,
   `a_leader_writes_no_file_for_less_log_than_its_state`,
   `a_transfer_holds_the_log_past_its_budget`,

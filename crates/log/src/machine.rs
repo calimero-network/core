@@ -70,6 +70,13 @@ impl Pending {
     /// while it waits its turn, it seals nothing; once begun, a seal runs to its end.
     pub(crate) async fn seal(self) -> eyre::Result<()> {
         let flags = Arc::clone(&self.state.flags);
+        self.seal_or_wait().await?;
+        flags.fresh_from.sealed();
+        Ok(())
+    }
+
+    async fn seal_or_wait(self) -> eyre::Result<()> {
+        let flags = Arc::clone(&self.state.flags);
         let (turn, place) = loop {
             eyre::ensure!(!self.waits_to_retry(), "the last seal failed just now");
             // Listened for before the look, so a file recorded in between is not missed.
@@ -1007,8 +1014,7 @@ impl<M: Machine> StateMachine<M> {
                 let mut sm = self.clone();
                 SnapshotData::Pending(Pending {
                     state: self.state.clone(),
-                    through: index_of(&record.meta)
-                        .max(self.state.flags.fresh_from.load(Ordering::Acquire)),
+                    through: index_of(&record.meta).max(self.state.flags.fresh_from.get()),
                     build: Box::new(move || {
                         // Only a leader is asked for one: a new one may not have noted yet
                         // that it leads, and would throw the file away.
@@ -1064,8 +1070,6 @@ impl<M: Machine> StateMachine<M> {
         // (whose file a build no newer is not kept beside).
         let (served, file) = self.keep_snapshot(record, Some(file))?;
         self.state.flags.seal_retry.note(false);
-        // Else a group that writes a budget in less time than a seal takes is sealed forever.
-        self.state.flags.fresh_from.store(0, Ordering::Release);
         self.state.flags.file_recorded.notify_waiters();
         Ok(self.as_snapshot(served, file))
     }
@@ -1412,8 +1416,7 @@ impl<M: Machine> RaftStateMachine<TypeConfig> for StateMachine<M> {
         };
         // An old file is better than none while no seal succeeds.
         let flags = &self.state.flags;
-        let sendable = index_of(&record.meta) >= flags.fresh_from.load(Ordering::Acquire)
-            || flags.seal_retry.waits();
+        let sendable = index_of(&record.meta) >= flags.fresh_from.get() || flags.seal_retry.waits();
         let file = file.filter(|_| sendable);
         Ok(Some(self.as_snapshot(record, file)))
     }
