@@ -371,6 +371,52 @@ async fn a_restore_is_never_filled_from_the_group_it_fills() {
     assert_eq!(out["backup"]["name"], json!(source), "{out}");
 }
 
+/// A backup pass makes no snapshot of a group a restore still fills: one it waited for could
+/// be there only once the restore is done, and hold the state of before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_backup_makes_no_snapshot_of_a_group_a_restore_fills() {
+    use crate::common::egress::open;
+    use crate::harness::poll;
+    use calimero_log::testing::{build_waiting, hold_build, release_build, BuildPoint};
+    use calimero_node::testing::hold_raft;
+    let w = open(false).await;
+    let leader = || w.c.app_leader(&w.app);
+    let at = poll::found(poll::EVENTUALLY, "the app has a leader", leader).await;
+    let node = &w.c.nodes[at].as_ref().unwrap().node;
+    let _report = node.backup().await.unwrap();
+    let ops = w.c.client(at);
+    ops.use_api_key("ops-secret").await;
+
+    // The new replicas get nothing, so the restore stays under way with entries past its snapshot.
+    let group = node.sys(|s| s.apps.records[&w.app].group) + 1;
+    let hold = |on| {
+        for url in w.c.urls.iter().filter(|u| **u != w.c.urls[at]) {
+            hold_raft(url, group, on);
+        }
+    };
+    hold(true);
+    let request = Request::new(Method::POST, format!("ops/apps/{}/restore", w.app)).json(json!({}));
+    let transport = ops.transport();
+    let restore = transport.approved(request, None, Some(&crate::common::operator_sign));
+    let backup = async {
+        poll::until(poll::EVENTUALLY, "the restore adds a replica", || {
+            let filled = node.hosted(&w.app).filter(|g| g.id() == group);
+            filled.is_some_and(|g| !g.status().learners.is_empty())
+        })
+        .await;
+        let data = &node.config.data_dir;
+        hold_build(data, group, BuildPoint::Record);
+        let report = node.backup_everything().await.unwrap();
+        let built = build_waiting(data, group);
+        release_build(data, group);
+        hold(false);
+        assert!(report.skipped.contains(&w.app), "{report:?}");
+        assert!(!built, "the pass made a snapshot of the group");
+    };
+    let (restored, ()) = tokio::join!(restore, backup);
+    assert_eq!(restored.unwrap()["group"], json!(group));
+}
+
 /// A restore brings a file's bytes back, not only its record: the restored app streams the body
 /// that was sent before the backup, on every node.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
