@@ -75,8 +75,7 @@ jobs:
           retention-days: 7
 
   measure:
-    if: false # run 51826604663 has the timers
-    name: ${{ matrix.case }}, ${{ matrix.what }}, access ${{ matrix.access }} ms, clock ${{ matrix.clock }}, machine ${{ matrix.machine }}
+    name: write at the leader, ${{ matrix.clients }}, ${{ matrix.what }}, machine ${{ matrix.machine }}
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     strategy:
@@ -84,14 +83,16 @@ jobs:
       matrix:
         what: [change, control]
         clock: [tsc]
-        machine: [1, 2]
-        case: [timers1, timersN]
+        machine: [1, 2, 3]
+        case: [calls]
+        clients: [1, 64]
         access: [50] # --sys-read-lease-ms, the default
     env:
       WHAT: ${{ matrix.what }}
       CLOCK: ${{ matrix.clock }}
       CASE: ${{ matrix.case }}
       ACCESS: ${{ matrix.access }}
+      ONLY: write, leader, ${{ matrix.clients }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -129,12 +130,13 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: result-${{ matrix.case }}-${{ matrix.what }}-${{ matrix.access }}-${{ matrix.clock }}-${{ matrix.machine }}
+          name: result-${{ matrix.clients }}-${{ matrix.what }}-${{ matrix.access }}-${{ matrix.clock }}-${{ matrix.machine }}
           path: ${{ runner.temp }}/out/report.json
           retention-days: 30
 
   disk:
     name: Disk work of a write, machine ${{ matrix.machine }}
+    if: false # run 51827521962 has it
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -165,6 +167,7 @@ jobs:
   judge:
     name: Judge
     needs: measure
+    if: always()
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout code
@@ -181,4 +184,7 @@ jobs:
       - name: Apply the rule
         run: |
           set -o pipefail
-          python3 .github/standing-bench/pairs.py judge results | tee -a "$GITHUB_STEP_SUMMARY"
+          for clients in 1 64; do
+            mkdir "of-$clients" && mv results/result-"$clients"-* "of-$clients"/
+            python3 .github/standing-bench/pairs.py judge "of-$clients" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
