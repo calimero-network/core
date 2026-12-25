@@ -561,9 +561,10 @@ async fn an_empty_replica_refuses_what_a_peer_passed_on() {
     };
     let (from, to) = (m.node(m.new[0]), &m.c.urls[m.new[1]]);
     let of_app = json!({ "app": m.app });
-    // Not even while it installs its copy, which holds the app's state.
+    // It waits neither for its copy's install nor for the app's component: each outlasts a request.
     let g = m.node(m.new[1]).hosted_even_empty(&m.app).unwrap();
     let _installing = g.hold_state();
+    calimero_node::testing::slow_prepares(to, FORWARD_TIMEOUT * 6);
     let args = json!({ "key": "k", "value": "v" });
     let call = CallRequest::new(m.app.clone(), "set".into(), args, caller.clone());
     for (path, body) in [
@@ -578,11 +579,9 @@ async fn an_empty_replica_refuses_what_a_peer_passed_on() {
         ),
         ("internal/call", serde_json::to_value(call).unwrap()),
     ] {
-        let sent = Instant::now();
         let refused = from.peer_forward(to, path, &body).await.unwrap_err();
         let e = refused.downcast::<ApiError>().unwrap();
         assert_eq!((e.status, e.code.as_str()), (503, "UNAVAILABLE"), "{path}");
-        assert!(sent.elapsed() < Duration::from_secs(2), "{path}");
     }
 }
 

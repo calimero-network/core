@@ -7024,6 +7024,10 @@ impl Node {
         ) {
             crate::types::require_app_component(&app)?;
         }
+        // Before the ABI check: a node without a copy may have to fetch and compile the app for it.
+        if passed_on {
+            self.refuse_without_copy(&app)?;
+        }
         if !answered_by_node(req) {
             self.abi_gate_view(&app, req).await?;
         }
@@ -7034,12 +7038,8 @@ impl Node {
             if tokio::time::Instant::now() >= until {
                 break;
             }
-            if passed_on && self.replica_group(&app).is_none() {
-                #[cfg(feature = "testing")]
-                if crate::testing::empty_copies_answer_as_earlier(&self.config.data_dir) {
-                    return Err(ApiError::unsupported_engine());
-                }
-                return Err(ApiError::unavailable("app not hosted here"));
+            if passed_on {
+                self.refuse_without_copy(&app)?;
             }
             match self.view_once(req, &mut tried).await {
                 Err(e) if e.code == "UNAVAILABLE" => last = Some(e),
@@ -7048,6 +7048,18 @@ impl Node {
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
         Err(last.unwrap_or_else(|| ApiError::unavailable("the app has no leader")))
+    }
+
+    /// `503` while this node holds no copy of `app` that can answer.
+    fn refuse_without_copy(&self, app: &AppRecord) -> Result<(), ApiError> {
+        if self.replica_group(app).is_some() {
+            return Ok(());
+        }
+        #[cfg(feature = "testing")]
+        if crate::testing::empty_copies_answer_as_earlier(&self.config.data_dir) {
+            return Err(ApiError::unsupported_engine());
+        }
+        Err(ApiError::unavailable("app not hosted here"))
     }
 
     async fn view_once(

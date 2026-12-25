@@ -242,7 +242,8 @@ A replica that fell behind and gets a snapshot does the same while that snapshot
 its copy (`Group::installing`): until the whole state is read back, which takes seconds for a large
 app, nothing can read it.
 A replica that is still getting its copy, or a newer one, refuses what a peer sent it with a `503`,
-and the peer tries the next one, so no request goes back and forth.
+before it prepares the app's component, and the peer tries the next one, so no request goes back
+and forth.
 A leader elected in the middle of its install refuses too: the app's requests are tried again as in
 an election, for about 4.5 s, then answered `503`.
 The node's passes over its apps (timers, digests, sweeps, recovery files) leave the app out until then;
