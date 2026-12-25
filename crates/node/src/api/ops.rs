@@ -1295,9 +1295,9 @@ async fn ops_backup(
         } else {
             node.backup().await
         };
-        let opens = |r: crate::backup::BackupReport| match r.unreadable.first() {
-            Some(s) => Err(eyre::eyre!("the backup written of {s} does not open")),
-            None => Ok(r),
+        let opens = |r: crate::backup::BackupReport| match r.unreadable.join(", ") {
+            s if s.is_empty() => Ok(r),
+            s => Err(eyre::eyre!("the backup of {s} does not open")),
         };
         done.and_then(opens).map_err(|e| {
             tracing::warn!(error = %e, "a backup the operator asked for failed");

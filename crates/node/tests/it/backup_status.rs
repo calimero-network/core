@@ -247,14 +247,20 @@ async fn a_survivor_s_backup_that_does_not_open_is_written_again() {
     c.stop(1).await;
     back_up_until_idle(&node).await;
 
-    let file = newest_file(&subject);
-    damage(&file);
-    let _above = without_manifest_above(&file);
-    let report = node.backup_everything().await.unwrap();
-    assert_eq!(report.written, 0, "the group has not moved");
+    let session = backup::session_subject(0);
+    for subject in [subject.clone(), subject.with_file_name(&session)] {
+        let file = newest_file(&subject);
+        damage(&file);
+        let _above = without_manifest_above(&file);
+    }
+    let failed = ops.ops().backup(Some(true)).await.unwrap_err().to_string();
+    assert!(
+        failed.contains(&format!("system, {session}")),
+        "{failed}, though neither group moved"
+    );
     assert_eq!(system_backup(&ops).await["reason"], "behind");
     let report = node.backup_everything().await.unwrap();
-    assert_eq!(report.written, 1, "{report:?}");
+    assert_eq!(report.written, 2, "{report:?}");
 }
 
 /// So is one whose manifest does not open the first time it is read back.

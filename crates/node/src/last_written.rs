@@ -54,16 +54,16 @@ impl LastWritten {
 
     /// Forgets what was stored under `subject` if its file is `damaged`, or does not open
     /// (`opens`, asked by its name): the next pass then stores the group again, though it has not
-    /// moved.
+    /// moved. Answers whether it did.
     pub(crate) fn recheck(
         &self,
         subject: &Path,
         damaged: Option<&str>,
         opens: impl FnOnce(&str) -> bool,
-    ) {
+    ) -> bool {
         // Read without the lock, as in `holds`.
         let Some(last) = self.lock().get(subject).cloned() else {
-            return;
+            return false;
         };
         let name = last.files.first().and_then(|f| f.0.file_name()?.to_str());
         let lately = last.opened.is_some_and(|at| at.elapsed() < RELIST_AFTER);
@@ -74,6 +74,7 @@ impl LastWritten {
         } else if let Some(w) = notes.get_mut(subject).filter(|_| !lately) {
             w.opened = Some(Instant::now());
         }
+        !good
     }
 
     fn lock(&self) -> MutexGuard<'_, HashMap<PathBuf, Written>> {
@@ -119,7 +120,7 @@ mod tests {
         std::fs::remove_file(&file).unwrap();
         assert!(!holds(8, 1), "the file is gone");
         store(8, 1);
-        last.recheck(&subject, None, |name| name != "a");
+        assert!(last.recheck(&subject, None, |name| name != "a"));
         assert!(!holds(8, 1), "the file does not open");
     }
 
@@ -130,21 +131,21 @@ mod tests {
         std::fs::write(&file, "rows").unwrap();
         let last = LastWritten::default();
         last.note(dir.path().to_owned(), 1, 5, vec![file]);
-        last.recheck(dir.path(), None, |_| true);
+        assert!(!last.recheck(dir.path(), None, |_| true));
         let since = || last.lock()[dir.path()].opened.unwrap();
         let read = since();
-        last.recheck(dir.path(), Some("b"), |_| panic!("read again"));
+        assert!(!last.recheck(dir.path(), Some("b"), |_| panic!("read again")));
         assert_eq!(since(), read, "not read, so no newer");
         assert!(last.holds(dir.path(), 1, 5));
-        last.recheck(dir.path(), Some("a"), |_| panic!("read again"));
+        assert!(last.recheck(dir.path(), Some("a"), |_| panic!("read again")));
         assert!(!last.holds(dir.path(), 1, 5), "found damaged since");
 
         last.note(dir.path().to_owned(), 1, 5, vec![dir.path().join("a")]);
-        last.recheck(dir.path(), None, |_| true);
+        assert!(!last.recheck(dir.path(), None, |_| true));
         let mut notes = last.lock();
         *notes.get_mut(dir.path()).unwrap().opened.as_mut().unwrap() -= RELIST_AFTER;
         drop(notes);
-        last.recheck(dir.path(), None, |_| false);
+        assert!(last.recheck(dir.path(), None, |_| false));
         assert!(!last.holds(dir.path(), 1, 5), "read again after a while");
     }
 

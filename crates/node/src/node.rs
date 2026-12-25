@@ -8211,6 +8211,7 @@ impl Node {
                 let last = last.as_ref().and_then(|l| l.groups.get(&c.subject));
                 crate::backup::check_newest(&dir, &self.cluster_key, &c, last)
             });
+            let mut unreadable = newest.damaged.is_some() && newest.found.index == c.index;
             if !newest.newest_opens() {
                 let at = dir.join(&c.subject);
                 let opens = |name: &str| {
@@ -8218,9 +8219,9 @@ impl Node {
                         .unwrap_or(false)
                 };
                 let damaged = newest.damaged.as_deref();
-                off_workers(|| self.backups_written.recheck(&at, damaged, opens));
+                unreadable |= off_workers(|| self.backups_written.recheck(&at, damaged, opens));
             }
-            if newest.damaged.is_some() && newest.found.index == c.index {
+            if unreadable {
                 report.unreadable.push(c.subject.clone());
             }
             let _none = checked.groups.insert(c.subject, newest);
