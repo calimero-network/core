@@ -111,7 +111,7 @@ async fn ops_status(
     // credentials (`/ops/placement` is the same: ids, zones, releases, counts).
     Ok(Json(OpsStatus {
         node: node.config.node_id,
-        system: node.system.status(),
+        system: node.system_status(),
         governance: node.sys(crate::system::SystemState::governance),
         items: groups,
         next,
@@ -563,7 +563,7 @@ async fn ops_remove_node(
         return Err(still_voting(&node, id, &voting).await);
     }
     Ok(Json(json!(NodeRemoved {
-        status: node.system.status(),
+        status: node.system_status(),
     })))
 }
 

@@ -96,6 +96,9 @@ and grow:
    ops move APP --replicas ...` with a set that leaves it out (run against the
    app's leader). The node refuses to be removed while an app keeps a replica on it.
 
+   Add a replacement first when fewer than three nodes would be left: the system group and each
+   tenant and session group keep three voters only while three nodes can vote.
+
 2. Remove it, against the system leader (another node answers `421 NOT_LEADER`
    with `details.leaderUrl`): `meroctl --ops-token T --operator-key-file F ops remove-node ID`
    (`DELETE /ops/nodes/{id}`). It leaves the directory and the system group; a
@@ -110,7 +113,9 @@ and grow:
    learner) can go at any time.
    When the `503` goes on naming the same tenant or session groups, see whether it also names nodes
    that do not answer: a vote that moves to one of them waits until that node answers, or is
-   removed. Start that node again, or remove it the same way, and then send the request again.
+   removed. A node is named when it did not answer the system leader within a short wait, so check
+   that it is really down. Then start it again, or remove it the same way, and send the request
+   again. When the removals of the two nodes wait for each other, start the silent one.
    When it names no such node, restart the node being removed.
 
 3. Go on once the request answered `200`: the system group's committed membership then

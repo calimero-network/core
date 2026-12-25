@@ -1766,7 +1766,7 @@ impl<M: Machine> Group<M> {
     ) -> Result<(), WriteError> {
         let raft = self.raft();
         let lag = raft.config().replication_lag_threshold;
-        // The lag alone passes a learner that never answered, while the log is short.
+        // However short the log, a learner answers this leader before it counts.
         let members = *raft.metrics().borrow_watched().membership_config.log_id();
         let through = through.max(members.map(|l| l.index));
         let left = deadline.saturating_duration_since(tokio::time::Instant::now());

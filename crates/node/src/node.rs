@@ -20,7 +20,7 @@ use url::Url;
 use crate::app::{AppMachine, Applied, Status};
 use crate::attest::{HttpAttestor, Mode, Policy};
 use crate::error::ApiError;
-use crate::membership::{grow_voters, PROMOTE_MAX_LAG, SYSTEM_VOTERS};
+use crate::membership::{caught_up, grow_voters, SYSTEM_VOTERS};
 use crate::system::{output, Rejection, SystemCmd, SystemMachine, SystemState};
 use crate::types::{AppRecord, Caller, Executor as Kind, NodeRecord, NodeRole};
 use crate::usage::{Meter, Usage};
@@ -1274,6 +1274,10 @@ pub(crate) enum StillMember {
     #[error(transparent)]
     NotChanged(WriteError),
 }
+
+/// How long one reconcile pass waits for a placed group's new voters to catch up: they go on
+/// meanwhile, and the next pass looks again.
+const PLACED_CATCH_UP: Duration = Duration::from_secs(1);
 
 /// The deadline of a system-family write made now ([`SYSTEM_WRITE_TIMEOUT`]).
 pub(crate) fn system_write_deadline() -> calimero_log::Deadline {
@@ -4176,11 +4180,12 @@ impl Node {
         };
         let metrics = self.system.metrics();
         let last = metrics.last_log_index.unwrap_or(0);
-        let matched: BTreeMap<NodeId, u64> = metrics
+        let members = metrics.membership_config.log_id().map(|l| l.index);
+        let matched: BTreeMap<NodeId, Option<u64>> = metrics
             .replication
             .iter()
             .flatten()
-            .map(|(peer, log)| (*peer, log.map_or(0, |l| l.index)))
+            .map(|(peer, log)| (*peer, log.map(|l| l.index)))
             .collect();
         let (voter_zones, candidates) = self.sys(|s| {
             let zone = |id: &NodeId| {
@@ -4196,9 +4201,8 @@ impl Node {
                 .iter()
                 .filter(|l| s.replica_node(l).is_some() && !s.fleet.removed_nodes.contains(l))
                 .filter(|l| {
-                    matched
-                        .get(l)
-                        .is_some_and(|m| last.saturating_sub(*m) <= PROMOTE_MAX_LAG)
+                    let held = matched.get(l).copied().flatten();
+                    caught_up(held, members, last)
                 })
                 .map(|l| (*l, zone(l)))
                 .collect();
@@ -4588,22 +4592,33 @@ impl Node {
         Ok(voters)
     }
 
-    /// The system group's members that do not answer this leader. An idle group's members are asked
-    /// first, and given two heartbeats, as in [`Node::most_answer`].
+    /// The members of `g` that answer this leader, itself among them. While `enough` do not, they
+    /// are asked, as a quiet group's leader does not by itself, and given two heartbeats.
+    async fn answering(
+        &self,
+        g: &Group<SystemMachine>,
+        enough: impl Fn(&BTreeSet<NodeId>) -> bool,
+    ) -> BTreeSet<NodeId> {
+        for _ in 0..2 {
+            let answering = g.answering();
+            if enough(&answering) {
+                return answering;
+            }
+            // A stopped core has no members that answer.
+            let _asked = g.raft().trigger().heartbeat().await;
+            tokio::time::sleep(Duration::from_millis(self.config.raft.heartbeat_ms)).await;
+        }
+        g.answering()
+    }
+
+    /// The system group's members that do not answer this leader ([`Node::answering`]).
     pub(crate) async fn silent_members(&self) -> Vec<NodeId> {
         if !self.sys_caught_up().await {
             return Vec::new();
         }
         let members: BTreeSet<NodeId> = self.system_members().into_iter().collect();
-        let mut looks_left = 2;
-        loop {
-            let answering = self.system.answering();
-            if looks_left == 0 || members.is_subset(&answering) {
-                return members.difference(&answering).copied().collect();
-            }
-            looks_left -= 1;
-            tokio::time::sleep(Duration::from_millis(self.config.raft.heartbeat_ms)).await;
-        }
+        let answering = self.answering(&self.system, |a| members.is_subset(a)).await;
+        members.difference(&answering).copied().collect()
     }
 
     /// Refused unless most of `voters` answer in the system group ([`Node::most_answer`]).
@@ -4615,25 +4630,19 @@ impl Node {
         most.map_err(StillMember::VotersSilent)
     }
 
-    /// Whether most of `voters` answer this leader of `g`; else those that do not. Looked at again
-    /// after each of two heartbeats: a quiet group's voters answer only the round just made, each
-    /// in its own time.
+    /// Whether most of `voters` answer this leader of `g` ([`Node::answering`]); else those that
+    /// do not.
     async fn most_answer(
         &self,
         g: &Group<SystemMachine>,
         voters: &BTreeSet<NodeId>,
     ) -> Result<(), Vec<NodeId>> {
-        let mut looks_left = 2;
-        loop {
-            let answering = g.answering();
-            if crate::membership::live_majority(voters, &answering) {
-                return Ok(());
-            }
-            if looks_left == 0 {
-                return Err(voters.difference(&answering).copied().collect());
-            }
-            looks_left -= 1;
-            tokio::time::sleep(Duration::from_millis(self.config.raft.heartbeat_ms)).await;
+        let most = |a: &BTreeSet<NodeId>| crate::membership::live_majority(voters, a);
+        let answering = self.answering(g, most).await;
+        if most(&answering) {
+            Ok(())
+        } else {
+            Err(voters.difference(&answering).copied().collect())
         }
     }
 
@@ -5881,9 +5890,21 @@ impl Node {
         if keep.len() == st.voters.len() && need == 0 {
             return;
         }
-        let members = self.placeable_members();
-        let added =
-            self.sys(|s| crate::placement::family_voters(s, &members, &keep, &load, need, g.id()));
+        let mut members = self.placeable_members();
+        let choose = |members: &[NodeId]| {
+            self.sys(|s| crate::placement::family_voters(s, members, &keep, &load, need, g.id()))
+        };
+        let mut added = choose(&members);
+        // A learner that does not answer is passed over while enough other members can vote.
+        let learns = |id: &NodeId| st.learners.contains(id);
+        let answering = self
+            .answering(g, |a| added.iter().all(|id| !learns(id) || a.contains(id)))
+            .await;
+        members.retain(|id| !learns(id) || answering.contains(id));
+        let heard = choose(&members);
+        if heard.len() == added.len() {
+            added = heard;
+        }
         let want: std::collections::BTreeSet<NodeId> = keep.iter().chain(&added).copied().collect();
         let have: std::collections::BTreeSet<NodeId> = st.voters.iter().copied().collect();
         // Never to no voters, and only for a change: a group whose voters all drain with no
@@ -5914,8 +5935,8 @@ impl Node {
             }
         }
         // Bounded: a new voter that is down, or slow to catch up, holds this pass no
-        // longer than the deadline, and is made a voter on a later pass once it has caught up,
-        // never before (a learner added on an earlier pass is checked as well).
+        // longer than `PLACED_CATCH_UP`, and is made a voter on a later pass once it has caught
+        // up, never before (a learner added on an earlier pass is checked as well).
         let deadline = system_write_deadline();
         let joined = futures_util::future::join_all(
             joining
@@ -5927,15 +5948,18 @@ impl Node {
             debug!(error = %e, "placed group voters not yet added as learners");
             return;
         }
+        let caught_up_by = tokio::time::Instant::now() + PLACED_CATCH_UP;
         let caught_up = futures_util::future::join_all(
-            added.iter().map(|id| g.wait_caught_up(*id, None, deadline)),
+            added
+                .iter()
+                .map(|id| g.wait_caught_up(*id, None, caught_up_by)),
         )
         .await;
         if let Some(Err(e)) = caught_up.into_iter().find(Result::is_err) {
             debug!(error = %e, "placed group voters not caught up yet");
             return;
         }
-        // A quiet group's voters answer only when asked.
+        // Only a leader that a majority follows changes the voters.
         if let Err(e) = g.read_strong(|_, _| ()).await {
             debug!(error = %e, "placed group did not confirm its leader");
             return;

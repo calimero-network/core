@@ -9,6 +9,7 @@ use calimero_control_plane::system::cluster_version::Feature;
 use calimero_control_plane::system::SystemCmd;
 use calimero_node::error::ApiError;
 use calimero_node::node::{Node, SYSTEM_GROUP};
+use calimero_node::system::SystemMachine;
 use calimero_node::testing::{self, RemovalStep};
 use reqwest::StatusCode;
 use serde_json::to_value;
@@ -283,7 +284,7 @@ async fn a_removed_leader_refuses_requests_at_once() {
 }
 
 /// A removed node counts itself as no leader of the system group, though its own Raft core heard of
-/// no other: not in its metrics, its list of groups or its health, and it backs up nothing.
+/// no other: not in its metrics, its list of groups, its status or its health, and it backs up nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_removed_leader_counts_itself_as_no_leader() {
     let (c, gone, _) = a_leader_on_its_way_out(None).await;
@@ -320,6 +321,8 @@ async fn a_removed_leader_counts_itself_as_no_leader() {
     let groups = ops.ops().groups(None, None).await.unwrap();
     let root = groups.items.iter().find(|g| g.family == "root").unwrap();
     assert_ne!(root.role, "leader");
+    let status = ops.ops().status(None, None).await.unwrap();
+    assert!(!status.system.is_leader, "{:?}", status.system);
     assert_eq!(old.backup().await.unwrap().backed_up, [""; 0]);
 
     let next = others(&c, gone);
@@ -1478,6 +1481,152 @@ async fn a_drain_moves_votes_only_to_a_node_that_answers() {
             && groups
                 .iter()
                 .all(|st| st.voters.contains(&joined) && !st.voters.contains(&gone))
+    })
+    .await;
+}
+
+/// The session groups' copies on the nodes that lead them.
+fn session_leaders(c: &Cluster) -> Vec<Arc<calimero_log::Group<SystemMachine>>> {
+    let nodes = others(c, 0);
+    let copies = (0..4).flat_map(|k| nodes.iter().map(move |n| n.session_replica(k)));
+    copies.flatten().filter(|g| g.status().is_leader).collect()
+}
+
+/// Three voters and two learners, of which the one with the lower id does not answer the session
+/// groups, though it did if `heard_before`. Answers the system leader, that learner and the other.
+async fn a_silent_learner_and_one_that_answers(heard_before: bool) -> (Cluster, u64, u64, u64) {
+    // Dense, never sparse (`CALIMERO_TEST_SPARSE`): it names the voters by id.
+    let mut c = Cluster::start_dense(3).await;
+    let _ = leads_with(&c, 3, 0).await;
+    let silent = c
+        .join_with(|cfg| {
+            for group in Node::session_group_ids() {
+                testing::silence_raft(&cfg.public_url, group, !heard_before);
+            }
+        })
+        .await as u64
+        + 1;
+    let answers = c.join().await as u64 + 1;
+    let leader = leads_with(&c, 3, 2).await;
+    let learners_in = |heard: &[u64]| {
+        let groups = session_leaders(&c);
+        groups.len() == 4
+            && groups.iter().all(|g| {
+                let answering = g.answering();
+                g.status().learners.len() == 2 && heard.iter().all(|id| answering.contains(id))
+            })
+    };
+    let heard = [answers, silent];
+    let heard = &heard[..if heard_before { 2 } else { 1 }];
+    harness::poll::until(harness::poll::EVENTUALLY, "the learners are in", || {
+        learners_in(heard)
+    })
+    .await;
+    silence_sessions(&at(&c, silent), true);
+    harness::poll::until(harness::poll::EVENTUALLY, "it is silent", || {
+        let mut groups = session_leaders(&c).into_iter();
+        groups.all(|g| !g.answering().contains(&silent))
+    })
+    .await;
+    (c, leader, silent, answers)
+}
+
+/// A drain moves the votes to a learner that answers, past one with a lower id that does not.
+async fn a_drain_passes_over_a_silent_learner(heard_before: bool) {
+    let (c, leader, silent, answers) = a_silent_learner_and_one_that_answers(heard_before).await;
+    let gone = leader % 3 + 1;
+    start_draining(&c, leader, gone).await;
+    harness::poll::until(harness::poll::EVENTUALLY, "the votes moved", || {
+        let groups = session_groups(&c);
+        for st in &groups {
+            assert!(!st.voters.contains(&silent), "{st:?}");
+        }
+        groups.len() == 4
+            && groups
+                .iter()
+                .all(|st| st.voters.contains(&answers) && !st.voters.contains(&gone))
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_drain_passes_over_a_learner_that_never_answered() {
+    a_drain_passes_over_a_silent_learner(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_drain_passes_over_a_learner_that_answers_no_more() {
+    a_drain_passes_over_a_silent_learner(true).await;
+}
+
+/// While a drain waits for the one node that can take the votes, the nodes go on with the rest: a
+/// new app is hosted at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_drain_that_waits_holds_up_nothing_else() {
+    // Dense, never sparse (`CALIMERO_TEST_SPARSE`): it names the voters by id.
+    let mut c = Cluster::start_dense(3).await;
+    let _ = leads_with(&c, 3, 0).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let _silent = c
+        .join_with(|cfg| {
+            for group in Node::session_group_ids() {
+                testing::silence_raft(&cfg.public_url, group, true);
+            }
+        })
+        .await;
+    let leader = leads_with(&c, 3, 1).await;
+    start_draining(&c, leader, leader % 3 + 1).await;
+    // The passes that meet the drain have begun.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    for i in 0..3 {
+        let (app, _) = deploy(&alice, &format!("kv{i}"), kv_wasm(), json!({})).await;
+        let replicas: Vec<u64> = at(&c, leader).sys(|s| s.apps.records[&app].replicas.clone());
+        harness::poll::until(Duration::from_secs(5), "every replica hosts it", || {
+            replicas.iter().all(|id| at(&c, *id).hosted(&app).is_some())
+        })
+        .await;
+    }
+}
+
+/// A group with one voter, idle since before the vote moves, takes a node that answers as a voter.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_quiet_group_of_one_voter_takes_a_node_that_is_back() {
+    // Dense, never sparse (`CALIMERO_TEST_SPARSE`): it starts one node alone.
+    let mut c = Cluster::start_dense(1).await;
+    testing::hold_placed_voters(&c.name, true);
+    let joined = c
+        .join_with(|cfg| {
+            for group in Node::session_group_ids() {
+                testing::silence_raft(&cfg.public_url, group, true);
+            }
+        })
+        .await as u64
+        + 1;
+    harness::poll::until(harness::poll::EVENTUALLY, "it is a learner", || {
+        let groups = session_groups(&c);
+        groups.len() == 4 && groups.iter().all(|st| st.learners == [joined])
+    })
+    .await;
+    silence_sessions(&at(&c, joined), false);
+    let lead = at(&c, 1);
+    harness::poll::until(harness::poll::EVENTUALLY, "it has caught up", || {
+        (0..4).all(|k| {
+            let last = lead.session_status(k).and_then(|st| st.last_log);
+            let copy = at(&c, joined).session_status(k);
+            copy.is_some_and(|st| Some(st.applied) >= last)
+        })
+    })
+    .await;
+    harness::poll::until(harness::poll::EVENTUALLY, "the groups are idle", || {
+        (0..4).all(|k| {
+            let copy = lead.session_replica(k).unwrap();
+            lead.engine.is_quiet(copy.id()) && !copy.answering().contains(&joined)
+        })
+    })
+    .await;
+    testing::hold_placed_voters(&c.name, false);
+    harness::poll::until(harness::poll::EVENTUALLY, "it votes", || {
+        session_groups(&c).iter().all(|st| st.voters.len() == 2)
     })
     .await;
 }

@@ -99,7 +99,8 @@ fn system_voters(c: &Cluster) -> BTreeSet<u64> {
 /// group commits, and every node reads it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn new_groups_vote_on_nodes_across_the_fleet() {
-    let c = Cluster::start(5).await;
+    // Dense, never sparse (`CALIMERO_TEST_SPARSE`): it names the nodes by number.
+    let c = Cluster::start_dense(5).await;
     let (alice, mut pk) = signed_up(&c, 0, "alice").await;
     let made = orgs(&alice).await;
     assert_eq!(
@@ -150,7 +151,8 @@ async fn new_groups_vote_on_nodes_across_the_fleet() {
 /// turn, without a quorum).
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_node_is_drained_of_its_votes_before_it_is_removed() {
-    let c = Cluster::start(5).await;
+    // Dense, never sparse (`CALIMERO_TEST_SPARSE`): it names the nodes by number.
+    let c = Cluster::start_dense(5).await;
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
     let made = orgs(&alice).await;
     let sys_leader = (0..5)
@@ -625,7 +627,8 @@ async fn without_a_copy() -> (
     String,
     usize,
 ) {
-    let c = Cluster::start(5).await;
+    // Dense, never sparse (`CALIMERO_TEST_SPARSE`): it names the nodes by number.
+    let c = Cluster::start_dense(5).await;
     let (alice, alice_pk) = signed_up(&c, 0, "alice").await;
     let org = alice
         .orgs()
@@ -1119,7 +1122,8 @@ async fn an_organization_is_held_by_its_voters_and_its_apps_replicas_only() {
 /// (`calimero_org_fresh_reads_without_copy_total` went up).
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_app_moves_through_its_replica_to_an_organization_the_replica_holds_no_copy_of() {
-    let c = Cluster::start(5).await;
+    // Dense, never sparse (`CALIMERO_TEST_SPARSE`): it names the nodes by number.
+    let c = Cluster::start_dense(5).await;
     let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
     let from = alice
         .orgs()
