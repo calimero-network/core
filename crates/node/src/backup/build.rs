@@ -477,7 +477,7 @@ struct Scratch(PathBuf);
 impl Drop for Scratch {
     fn drop(&mut self) {
         if let Err(e) = std::fs::remove_dir_all(&self.0) {
-            tracing::warn!(dir = %self.0.display(), error = %e, "a build's files were not removed");
+            tracing::warn!(dir = %self.0.display(), error_kind = ?e.kind(), "a build's files were not removed");
         }
     }
 }
