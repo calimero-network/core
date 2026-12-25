@@ -35,6 +35,7 @@ mod leases;
 pub mod machine;
 pub mod network;
 pub mod quiet;
+pub mod sealed_file;
 mod sizes;
 pub mod store;
 #[cfg(feature = "testing")]
@@ -46,6 +47,7 @@ pub mod types;
 pub use digest::{Comparison, DigestAt, Digests, StateDigest, DIGEST_VERSION};
 pub use format::{OtherStore, STORE_FORMAT};
 pub use leases::SnapshotLease;
+pub use machine::replay::{Replay, ReplayError};
 pub use machine::{
     filter_snapshot_file, read_snapshot, read_snapshot_file, read_snapshot_rows, Applied, Machine,
     PortableRow, Shared, SNAPSHOT_FORMAT,
