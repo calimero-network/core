@@ -1220,6 +1220,10 @@ pub const FORWARD_TIMEOUT: Duration = Duration::from_secs(5);
 /// replicas, settles in between, so a copy is not dropped and caught up again in a turn.
 pub const TENANT_DROP_GRACE: Duration = Duration::from_secs(10);
 
+/// How long a new organization's tenant group's picked founder has to record its voters
+/// (`FoundGroup`) before another of them does.
+pub const FOUNDER_HEAD_START: Duration = Duration::from_millis(500);
+
 /// How long a read of what an app holds waits for its leader to answer, an election included.
 pub const LEADER_ANSWER_WAIT: Duration = Duration::from_secs(5);
 
@@ -2626,7 +2630,7 @@ impl Node {
     }
 
     /// Host session group `k` (`shard::session_group`), formed on the system
-    /// voters as a tenant group is (`Node::ensure_tenant_group`).
+    /// voters as a tenant group is (`Node::ensure_tenant_group`), without [`FOUNDER_HEAD_START`].
     async fn ensure_session_group(&self, k: u32) -> eyre::Result<Arc<Group<SystemMachine>>> {
         if let Some(g) = self.hosted_session(k) {
             // Hosted but never initialized (the voters were not all known yet
@@ -2702,7 +2706,7 @@ impl Node {
         // a group has waited `founding_grace` unformed (its founder is down), any of the voters
         // founds it instead.
         let prefers = |voters: &[NodeId]| voters.first() == Some(&me);
-        let waited = {
+        let seen_for = {
             let mut seen = self
                 .founding_seen
                 .lock()
@@ -2710,8 +2714,8 @@ impl Node {
             seen.entry(group)
                 .or_insert_with(tokio::time::Instant::now)
                 .elapsed()
-                >= self.founding_grace()
         };
+        let waited = seen_for >= self.founding_grace();
         // The membership is root's first `FoundGroup` for the group: every node that founds
         // it uses those voters, so two founders make one group (openraft takes the same
         // membership initialized on several nodes as one), never two.
@@ -2719,7 +2723,15 @@ impl Node {
         let _placing = self.placing.lock().await;
         let mut recorded = self.sys(|s| s.founding.get(&group).cloned());
         if recorded.is_none() {
-            let members = self.placed_voters(group);
+            let mut members = self.placed_voters(group);
+            // The picked founder has not even recorded the voters: it is down or behind on root.
+            // This voter puts itself first, so root's one record still names one founder. Not for
+            // the session groups: founded once, at first boot, while the nodes are still starting.
+            if seen_for >= FOUNDER_HEAD_START && crate::system::shard::is_tenant_group(group) {
+                if let Some(at) = members.iter().position(|id| *id == me) {
+                    members.rotate_left(at);
+                }
+            }
             if !(prefers(&members) || waited) || members.is_empty() {
                 return;
             }
@@ -2770,8 +2782,8 @@ impl Node {
         }
     }
 
-    /// How long a system-family group may wait unformed for its preferred founder before
-    /// any of its voters founds it: a few elections, long enough for a founder that is up
+    /// How long a system-family group may wait unformed for its founder, recorded on root or
+    /// not, before any of its voters founds it: a few elections, long enough for a founder that is up
     /// to have done it.
     fn founding_grace(&self) -> Duration {
         Duration::from_millis(self.config.raft.election_max_ms.saturating_mul(4))
@@ -3958,9 +3970,10 @@ impl Node {
     /// Host an organization's tenant system group, forming it when this node is
     /// its initializer. Tenant groups are hosted by the system voters and
     /// mirror the system group's membership; the voter at `group % voters` forms the
-    /// group (any of root's recorded founding voters once it waited
-    /// `Node::founding_grace`), and the others host their own replica on their next
-    /// reconcile, Raft bringing them in (openraft treats an already-formed group as done).
+    /// group (another once it waited [`FOUNDER_HEAD_START`], any of root's recorded founding
+    /// voters once it waited `Node::founding_grace`), and the others host their own replica
+    /// on their next reconcile, Raft bringing them in (openraft treats an already-formed
+    /// group as done).
     /// A later slice spreads a tenant group's voters across zones instead of
     /// pinning them to the system voters
     /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
