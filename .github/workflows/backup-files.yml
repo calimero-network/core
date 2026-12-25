@@ -192,7 +192,10 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
+          failed=0
           for shape in results/*/; do
             done=("$shape"machine-*/machine.json)
-            { echo "### $(basename "$shape")"; python3 .github/backup-files/compare.py verdict "${done[@]%/machine.json}"; echo; } | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "### $(basename "$shape")" | tee -a "$GITHUB_STEP_SUMMARY"
+            python3 .github/backup-files/compare.py verdict "${done[@]%/machine.json}" | tee -a "$GITHUB_STEP_SUMMARY" || failed=1
           done
+          exit "$failed"
