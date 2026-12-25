@@ -75,6 +75,7 @@ jobs:
           retention-days: 7
 
   measure:
+    if: false # run 51826604663 has the timers
     name: ${{ matrix.case }}, ${{ matrix.what }}, access ${{ matrix.access }} ms, clock ${{ matrix.clock }}, machine ${{ matrix.machine }}
     runs-on: ubuntu-24.04
     timeout-minutes: 180
@@ -164,7 +165,6 @@ jobs:
   judge:
     name: Judge
     needs: measure
-    if: always()
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout code

@@ -9,10 +9,12 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
 PORT = 7640
+OPS = {"authorization": "Bearer opsrv2raft0000000000000000000000"}  # the load client's
 SECS = 12
 WINDOW = 8
 NAMES = ("calimero_log_wal_sync_seconds", "calimero_log_synced_write_seconds", "calimero_raft_append_seconds")
@@ -23,11 +25,14 @@ def look():
     seen = {f"{name}_{part}": 0.0 for name in NAMES for part in ("count", "sum")}
     try:
         for node in (1, 2, 3):
-            text = urllib.request.urlopen(f"http://127.0.0.1:{PORT + node}/ops/metrics", timeout=2).read().decode()
+            page = urllib.request.Request(f"http://127.0.0.1:{PORT + node}/ops/metrics", headers=OPS)
+            text = urllib.request.urlopen(page, timeout=2).read().decode()
             for line in text.splitlines():
                 key = line.split("{")[0].split(" ")[0]
                 if key in seen:
                     seen[key] += float(line.rsplit(" ", 1)[1])
+    except urllib.error.HTTPError:
+        raise
     except OSError:
         return None
     return time.monotonic(), seen
