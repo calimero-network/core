@@ -7794,8 +7794,8 @@ impl Node {
         self.back_up_with_files(true).await
     }
 
-    /// The states alone, for one who asks and waits (with `everything` as [`Self::back_up`]): the
-    /// bytes of files they lack are noted, and the next [`Self::backup`] copies them.
+    /// The states alone, for one who asks and waits (`everything`: of every group held, leader or
+    /// not): the bytes of files they lack are noted, and the next [`Self::backup`] copies them.
     pub async fn backup_states(
         &self,
         everything: bool,
