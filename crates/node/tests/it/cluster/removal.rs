@@ -174,7 +174,7 @@ async fn sends(
 async fn a_leader_is_removed_though_the_answers_to_it_are_lost_once() {
     let (c, gone) = three_voters_and_a_learner().await;
     for n in others(&c, gone) {
-        calimero_node::testing::lose_removal_answers(&n.config.public_url, 1);
+        calimero_node::testing::lose_removal_answers(&n.config.public_url, gone, 1);
     }
     remove(&c, gone, gone).await.unwrap();
     goes_on_without(&c, gone).await;
@@ -196,15 +196,21 @@ async fn a_leader_is_removed_though_the_answers_to_it_are_lost_once() {
 /// it.
 async fn a_leader_on_its_way_out(version: Option<&str>) -> (Cluster, u64, Vec<Arc<Node>>) {
     let (c, gone) = three_voters_and_a_learner_at(version).await;
-    for n in others(&c, gone) {
-        testing::lose_removal_answers(&n.config.public_url, u32::MAX);
+    let wrote = leaves_its_removal_open(&c, gone).await;
+    (c, gone, wrote)
+}
+
+/// Have leader `gone` write its removal and not commit it; the nodes that wrote it.
+async fn leaves_its_removal_open(c: &Cluster, gone: u64) -> Vec<Arc<Node>> {
+    for n in others(c, gone) {
+        testing::lose_removal_answers(&n.config.public_url, gone, u32::MAX);
     }
-    let late = remove(&c, gone, gone).await.unwrap_err();
+    let late = remove(c, gone, gone).await.unwrap_err();
     assert!(late.contains("did not commit"), "{late}");
-    let mut wrote = others(&c, gone);
+    let mut wrote = others(c, gone);
     wrote.retain(|n| !is_member(n, gone));
     assert!(!wrote.is_empty());
-    (c, gone, wrote)
+    wrote
 }
 
 /// The others elect once a leader on its way out stops; until then it sends them its log and
@@ -744,10 +750,17 @@ async fn stands_for_election<'a>(c: &Cluster, gone: u64, wrote: &'a [Arc<Node>])
 }
 
 /// A leader on its way out leads no more once a node answers it with a newer term, and the others
-/// elect.
+/// elect; a voter that had not taken the removal gets it from the next leader.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_leader_on_its_way_out_steps_down_for_a_newer_term() {
-    let (c, gone, wrote) = a_leader_on_its_way_out(None).await;
+    let (c, gone) = three_voters_and_a_learner().await;
+    let voters = at(&c, gone).system.status().voters;
+    let mut behind = others(&c, gone);
+    behind.retain(|n| voters.contains(&n.config.node_id));
+    let behind = behind.pop().unwrap();
+    testing::hold_raft(&behind.config.public_url, SYSTEM_GROUP, true);
+    let wrote = leaves_its_removal_open(&c, gone).await;
+    assert!(is_member(&behind, gone));
     let n = stands_for_election(&c, gone, &wrote).await;
     // Its vote would elect another node, and the old leader is told nothing once its removal commits.
     hears_only(&c, n, gone, true);
@@ -775,14 +788,14 @@ async fn a_leader_is_removed_though_one_of_two_voters_left_is_cut_off_once() {
     let old = at(&c, gone);
     let rest = others(&c, gone);
     let cut = &rest[0];
-    testing::lose_removal_answers(&cut.config.public_url, u32::MAX);
+    testing::lose_removal_answers(&cut.config.public_url, gone, u32::MAX);
     let cut_off = async {
         harness::poll::until(harness::poll::EVENTUALLY, "it wrote the removal", || {
             !is_member(cut, gone)
         })
         .await;
         testing::silence_raft(&cut.config.public_url, SYSTEM_GROUP, true);
-        testing::lose_removal_answers(&cut.config.public_url, 0);
+        testing::lose_removal_answers(&cut.config.public_url, gone, 0);
         let term = old.system.metrics().current_term;
         harness::poll::until(harness::poll::EVENTUALLY, "it stands for election", || {
             cut.system.metrics().current_term > term

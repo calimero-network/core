@@ -745,15 +745,16 @@ pub(crate) fn misled_read_round(public_url: &str) -> Option<(String, Duration)> 
         .map(|(_, l, d)| (l.clone(), *d))
 }
 
-/// How many more answers a node loses to appends that remove their sender, by public URL.
-static LOST_REMOVALS: Mutex<Vec<(String, u32)>> = Mutex::new(Vec::new());
+/// How many more answers a node loses to appends by which a leader removes itself, by public URL and
+/// that leader's id.
+static LOST_REMOVALS: Mutex<Vec<(String, u64, u32)>> = Mutex::new(Vec::new());
 
-/// Lose the next `answers` of the node at `public_url` to a system leader's append that removes
-/// that leader: the entry is written, and the leader gets `503`, as when an answer is late.
-pub fn lose_removal_answers(public_url: &str, answers: u32) {
+/// Lose the next `answers` of the node at `public_url` to an append by which `leader` removes itself
+/// from the system group: the entry is written, and the leader gets `503`, as when an answer is late.
+pub fn lose_removal_answers(public_url: &str, leader: u64, answers: u32) {
     if let Ok(mut l) = LOST_REMOVALS.lock() {
-        l.retain(|(u, _)| u != public_url);
-        l.push((public_url.to_owned(), answers));
+        l.retain(|(u, ..)| u != public_url);
+        l.push((public_url.to_owned(), leader, answers));
     }
 }
 
@@ -765,8 +766,10 @@ pub(crate) fn removal_answer_lost(public_url: &str, rpc: &calimero_log::RpcReque
     let Ok(mut l) = LOST_REMOVALS.lock() else {
         return false;
     };
-    let left = l.iter_mut().find(|(u, n)| u == public_url && *n > 0);
-    left.map(|(_, n)| *n -= 1).is_some()
+    let left = l
+        .iter_mut()
+        .find(|(u, leader, n)| u == public_url && rpc.sender() == Some(*leader) && *n > 0);
+    left.map(|(.., n)| *n -= 1).is_some()
 }
 
 /// Where [`park_removal`] stops a removal's second step.
