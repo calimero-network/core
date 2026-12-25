@@ -1674,6 +1674,8 @@ pub struct StateTx<'a> {
     staged: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
     /// The first fault recorded; set through `&self` too, by a read.
     error: Mutex<Option<String>>,
+    /// Whether the store could not read a row.
+    unreadable: AtomicBool,
     /// How the batch's writes so far move the group's state digest
     /// ([`crate::digest`]): each row it writes less the row that write replaces.
     delta: crate::digest::StateDigest,
@@ -1690,6 +1692,7 @@ impl<'a> StateTx<'a> {
             state,
             staged: BTreeMap::new(),
             error: Mutex::new(None),
+            unreadable: AtomicBool::new(false),
             delta: crate::digest::StateDigest::default(),
             grown: 0,
             base: crate::digest::StateDigest::default(),
@@ -1745,6 +1748,7 @@ impl<'a> StateTx<'a> {
             Ok(v) => v,
             Err(e) => {
                 self.fail(format_args!("state read failed: {e}"));
+                self.unreadable.store(true, Ordering::Relaxed);
                 None
             }
         }
@@ -1766,6 +1770,7 @@ impl<'a> StateTx<'a> {
                 Ok(v) => v,
                 Err(e) => {
                     self.fail(format_args!("state read failed: {e}"));
+                    self.unreadable.store(true, Ordering::Relaxed);
                     None
                 }
             },
@@ -1842,6 +1847,11 @@ impl<'a> StateTx<'a> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .is_some()
+    }
+
+    /// Whether a row could not be read from the store.
+    pub(crate) fn store_failed(&self) -> bool {
+        self.unreadable.load(Ordering::Relaxed)
     }
 
     /// Write the batch now, outside any group's apply: for tools and tests

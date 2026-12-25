@@ -234,3 +234,15 @@ pub const TEST_WRITE_WAIT: std::time::Duration = std::time::Duration::from_secs(
 pub fn soon() -> crate::Deadline {
     tokio::time::Instant::now() + TEST_WRITE_WAIT
 }
+
+/// A log entry of `term` at `index`: `command`, or a blank one, as a new leader's first is.
+#[must_use]
+pub fn entry(term: u64, index: u64, command: Option<Vec<u8>>) -> crate::types::Entry {
+    let leader = openraft::impls::leader_id_adv::LeaderId { term, node_id: 1 };
+    crate::types::Entry {
+        log_id: crate::types::LogId::new(leader, index),
+        payload: command.map_or(openraft::EntryPayload::Blank, |c| {
+            openraft::EntryPayload::Normal(crate::types::Bytes(c))
+        }),
+    }
+}
