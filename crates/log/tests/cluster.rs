@@ -748,6 +748,31 @@ async fn new_node_catches_up_and_becomes_voter() {
     c.dirs.push(dir);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_voter_change_under_way_names_the_old_and_the_new_voters() {
+    let mut c = cluster(3).await;
+    let _index = put(&c, "a", "1").await;
+    let old: BTreeSet<NodeId> = [1, 2, 3].into();
+    let lid = leader(&c).await;
+    assert_eq!(c.groups[&lid].voter_sets(), std::slice::from_ref(&old));
+    for id in 4..=6 {
+        let dir = tempfile::tempdir().unwrap();
+        let (_e, _g) = start_node(&c.net, id, &dir).await;
+        c.dirs.push(dir);
+        c.groups[&lid]
+            .add_learner(id, format!("node-{id}"), calimero_log::testing::soon())
+            .await
+            .unwrap();
+    }
+    // Two of the new voters are gone: the change cannot commit and stays under way.
+    c.net.down.lock().unwrap().extend([5, 6]);
+    let new: BTreeSet<NodeId> = [4, 5, 6].into();
+    let within = tokio::time::Instant::now() + Duration::from_secs(1);
+    let change = c.groups[&lid].change_voters(new.clone(), within).await;
+    assert!(change.is_err());
+    assert_eq!(c.groups[&lid].voter_sets(), [old, new]);
+}
+
 /// A learner removed from a group is sent no more entries, and a voter cannot be removed as one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_removed_learner_gets_no_more_entries() {
@@ -2427,6 +2452,24 @@ async fn a_voter_change_that_cannot_commit_ends_at_its_deadline() {
         again.is_err(),
         "a second change committed with its new voters down"
     );
+}
+
+/// A member that stops answering counts as answering for one election timeout, no longer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_counts_as_answering_for_one_election_timeout() {
+    use openraft::Instant as _;
+    let c = cluster(3).await;
+    let lead = &c.groups[&leader(&c).await];
+    wait_for("both followers answer", || lead.answering().len() == 3).await;
+    let gone = lead.node_id() % 3 + 1;
+    let _cut = c.net.down.lock().unwrap().insert(gone);
+    let timeout = Duration::from_millis(config().election_max_ms);
+    wait_for("its last answer to be a timeout old", || {
+        let heard = lead.metrics().heartbeat.unwrap();
+        heard[&gone].as_ref().unwrap().elapsed() > timeout
+    })
+    .await;
+    assert_eq!(lead.answering().len(), 2);
 }
 
 /// Snapshot files are leased: one is sealed when a follower needs it, shared, and never deleted

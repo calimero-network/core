@@ -627,6 +627,11 @@ const COMMON_CODES: &[(u16, &str, &str)] = &[
         "a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`)",
     ),
     (503, "UNAVAILABLE", "the cluster cannot answer now"),
+    (
+        503,
+        "NODE_REMOVED",
+        "this node was removed from the cluster; send it to another node",
+    ),
 ];
 
 const DESCRIPTION: &str = "\
@@ -647,7 +652,8 @@ says more (the challenge of a `412 CONFIRM_REQUIRED`, the statement of a `428 \
 OPERATOR_SIGNATURE_REQUIRED`, `leaderUrl` of a `421 NOT_LEADER`). Each operation lists \
 the codes it raises itself and those its credential implies, per status in \
 `x-calimero-codes` (every error answer is the one `Error` schema); any operation may also answer \
-`400 BAD_REQUEST`, `400 REJECTED`, `421 NOT_LEADER` and `503 UNAVAILABLE`. A request refused \
+`400 BAD_REQUEST`, `400 REJECTED`, `421 NOT_LEADER`, `503 UNAVAILABLE` and `503 NODE_REMOVED` \
+(this node left the cluster: send it to another). A request refused \
 before its handler runs has the same shape: a body, query or path parameter that does not \
 parse is `400 BAD_REQUEST`, a body past its limit `413 TOO_LARGE`, a JSON body sent without \
 `Content-Type: application/json` `415 UNSUPPORTED_MEDIA_TYPE`, a path no route has \
@@ -4942,6 +4948,7 @@ mod tests {
             "REJECTED",
             "NOT_LEADER",
             "UNAVAILABLE",
+            "NODE_REMOVED",
             "INTERNAL",
         ];
         let mut wrong = Vec::new();

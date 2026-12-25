@@ -228,6 +228,7 @@ fn capacity_is_the_job_nodes_places_and_a_removed_node_takes_none_back() {
     assert_eq!(granted(&m).len(), 2 * SLOTS);
     m.run_authorized(SystemCmd::RemoveNode {
         id: 6,
+        fleet_version: None,
         proof: serde_json::Value::Null,
     })
     .unwrap();
@@ -802,6 +803,7 @@ fn a_node_in_an_unknown_pool_adds_no_capacity() {
     assert_eq!(granted(&m).len(), 2);
     m.run_authorized(SystemCmd::RemoveNode {
         id: 6,
+        fleet_version: None,
         proof: serde_json::Value::Null,
     })
     .unwrap();
@@ -827,6 +829,7 @@ fn removing_a_pool_in_use_is_refused() {
     pool_node(&mut m, 7, "highmem");
     m.run_authorized(SystemCmd::RemoveNode {
         id: 5,
+        fleet_version: None,
         proof: serde_json::Value::Null,
     })
     .unwrap();

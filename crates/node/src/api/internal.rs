@@ -62,6 +62,43 @@ pub(crate) async fn peer(
     headers: &HeaderMap,
     key: Option<Extension<calimero_sealed::PeerKey>>,
 ) -> Result<PeerCaller, ApiError> {
+    let (key, claimed) = claimed_peer(node, headers, key)?;
+    node.identify_peer(key, claimed)
+        .await
+        .ok_or_else(|| unproven_peer(node, claimed))
+}
+
+/// [`peer`] for the Raft routes, which also take a node on its way out of the system group
+/// (`Node::is_raft_sender`); [`admit_raft`] holds it to that group.
+async fn raft_sender(
+    node: &Node,
+    headers: &HeaderMap,
+    key: Option<Extension<calimero_sealed::PeerKey>>,
+) -> Result<PeerCaller, ApiError> {
+    let (key, claimed) = claimed_peer(node, headers, key)?;
+    node.identify_raft_sender(key, claimed)
+        .await
+        .ok_or_else(|| unproven_peer(node, claimed))
+}
+
+fn unproven_peer(node: &Node, claimed: calimero_log::NodeId) -> ApiError {
+    if node.has_left(claimed) {
+        return ApiError::new(
+            403,
+            crate::node::CALLER_REMOVED,
+            "the calling node was removed from the cluster",
+        )
+        .with_details(json!({ "applied": node.system.applied() }));
+    }
+    ApiError::forbidden("the calling node's address does not attest the key it proved")
+}
+
+/// The key a peer request's session proved and the node it claims to be, not yet verified.
+fn claimed_peer(
+    node: &Node,
+    headers: &HeaderMap,
+    key: Option<Extension<calimero_sealed::PeerKey>>,
+) -> Result<([u8; 32], calimero_log::NodeId), ApiError> {
     peer_only(node, headers)?;
     let Some(Extension(calimero_sealed::PeerKey(key))) = key else {
         return Err(ApiError::forbidden(
@@ -73,9 +110,7 @@ pub(crate) async fn peer(
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse::<u64>().ok())
         .ok_or_else(|| ApiError::forbidden("name the calling node (x-calimero-node)"))?;
-    node.identify_peer(key, claimed).await.ok_or_else(|| {
-        ApiError::forbidden("the calling node's address does not attest the key it proved")
-    })
+    Ok((key, claimed))
 }
 
 /// The inbound twin of `Node::may_send`: refuse a caller whose verified
@@ -209,7 +244,15 @@ async fn internal_raft(
     key: Option<Extension<calimero_sealed::PeerKey>>,
     Json(body): Json<RaftBody>,
 ) -> ApiResult {
-    let caller = peer(&node, &headers, key).await?;
+    #[cfg(feature = "testing")]
+    crate::testing::raft_delayed(&node.config.public_url).await;
+    let caller = raft_sender(&node, &headers, key).await?;
+    #[cfg(feature = "testing")]
+    if crate::testing::raft_from_held(&node.config.public_url, caller.node) {
+        return Err(ApiError::unavailable(
+            "a test holds this node's Raft messages",
+        ));
+    }
     // The addressee, as the sender checks below check the other end: a message
     // meant for another node (an address now held by another node of this
     // cluster: a reused port, a node moved or replaced) is refused, never
@@ -233,7 +276,9 @@ async fn internal_raft(
         }
     }
     #[cfg(feature = "testing")]
-    if crate::testing::raft_held(&node.config.public_url, body.group) {
+    if crate::testing::raft_held(&node.config.public_url, body.group)
+        || crate::testing::settling_held(&node.config.public_url, body.group, &body.rpc)
+    {
         return Err(ApiError::unavailable(
             "a test holds this group's Raft messages",
         ));
@@ -241,15 +286,24 @@ async fn internal_raft(
     if let calimero_log::RpcRequest::Alive(alive) = &body.rpc {
         // A node's alive notice names no group (calimero_log's `quiet` module): only who
         // sends it is checked, as every Raft message's sender is.
-        if alive.from != caller.node {
+        if alive.from != caller.node || !node.is_peer(caller.node) {
             return Err(ApiError::forbidden(
                 "a Raft message names another node than the one that sent it",
             ));
         }
     } else {
-        admit_raft(&node, &caller, body.group, &body.rpc)?;
+        if let Some(answer) = admit_raft(&node, &caller, body.group, &body.rpc)? {
+            return Ok(Json(serde_json::to_value(answer).unwrap_or_default()));
+        }
     }
+    #[cfg(feature = "testing")]
+    let lost = body.group == crate::node::SYSTEM_GROUP
+        && crate::testing::removal_answer_lost(&node.config.public_url, &body.rpc);
     let r = node.engine.handle_rpc(body.group, body.rpc).await;
+    #[cfg(feature = "testing")]
+    if lost {
+        return Err(ApiError::unavailable("a test lost this answer"));
+    }
     Ok(Json(serde_json::to_value(r).unwrap_or_default()))
 }
 
@@ -268,13 +322,13 @@ fn not_addressee(node: &Node, target: calimero_log::NodeId) -> ApiError {
 
 /// Whether `caller` may hand this node `rpc` for `group`: the checks every
 /// Raft message passes, alone (`internal_raft`) or in a batch
-/// (`internal_raft_batch`).
+/// (`internal_raft_batch`). `Some` is the whole answer: the group is handed nothing.
 fn admit_raft(
     node: &Node,
     caller: &PeerCaller,
     group: u64,
     rpc: &calimero_log::RpcRequest,
-) -> Result<(), ApiError> {
+) -> Result<Option<calimero_log::RpcResponse>, ApiError> {
     // openraft takes the sender an RPC names on trust, and a follower takes
     // an append from any node with a higher term: the sender must be the
     // caller, and a member of the group.
@@ -282,6 +336,25 @@ fn admit_raft(
         return Err(ApiError::forbidden(
             "a Raft message names another node than the one that sent it",
         ));
+    }
+    // A node on its way out of the system group: only as the leader this node follows, which stands
+    // for no election and has a snapshot for no one. An append by a lesser vote is told the newer.
+    if !node.is_peer(caller.node) {
+        let system = group == crate::node::SYSTEM_GROUP;
+        let newer = rpc.outdated_append(node.system.metrics().vote);
+        if system && newer.is_some() {
+            return Ok(newer);
+        }
+        let leads = node.system.status().leader == Some(caller.node)
+            && !matches!(
+                rpc,
+                calimero_log::RpcRequest::Vote(_) | calimero_log::RpcRequest::Snapshot(_)
+            );
+        if !(system && leads) {
+            return Err(ApiError::forbidden(
+                "a node leaving the cluster sends only its log, as the system group's leader",
+            ));
+        }
     }
     if crate::system::shard::is_tenant_group(group) || crate::system::shard::is_session_group(group)
     {
@@ -327,11 +400,7 @@ fn admit_raft(
     if group == crate::node::SYSTEM_GROUP && node.system_log_held() {
         return Err(ApiError::unavailable("the system log is held by a test"));
     }
-    #[cfg(feature = "testing")]
-    if crate::testing::is_cut_off(&node.config.public_url, group) {
-        return Err(ApiError::unavailable("the group is cut off by a test"));
-    }
-    Ok(())
+    Ok(None)
 }
 
 #[derive(Deserialize)]
@@ -358,7 +427,15 @@ async fn internal_raft_batch(
     key: Option<Extension<calimero_sealed::PeerKey>>,
     Json(body): Json<RaftBatchBody>,
 ) -> ApiResult {
-    let caller = peer(&node, &headers, key).await?;
+    #[cfg(feature = "testing")]
+    crate::testing::raft_delayed(&node.config.public_url).await;
+    let caller = raft_sender(&node, &headers, key).await?;
+    #[cfg(feature = "testing")]
+    if crate::testing::raft_from_held(&node.config.public_url, caller.node) {
+        return Err(ApiError::unavailable(
+            "a test holds this node's Raft messages",
+        ));
+    }
     if body.target != node.config.node_id {
         return Err(not_addressee(&node, body.target));
     }
@@ -385,17 +462,21 @@ async fn internal_raft_batch(
             &item.rpc,
             calimero_log::RpcRequest::Quiet(_) | calimero_log::RpcRequest::Wake(_)
         );
-        let refused = if heartbeat {
-            admit_raft(&node, &caller, item.group, &item.rpc).err()
+        #[cfg(feature = "testing")]
+        let heartbeat =
+            heartbeat && !crate::testing::heartbeats_held(&node.config.public_url, item.group);
+        let admission = if heartbeat {
+            admit_raft(&node, &caller, item.group, &item.rpc)
         } else {
-            Some(ApiError::bad_request(
+            Err(ApiError::bad_request(
                 "NOT_A_HEARTBEAT",
                 "only heartbeats travel in a batch",
             ))
         };
-        match refused {
-            Some(e) => answers.push(Some(calimero_log::RpcResponse::Error(e.to_string()))),
-            None => {
+        match admission {
+            Err(e) => answers.push(Some(calimero_log::RpcResponse::Error(e.to_string()))),
+            Ok(Some(answer)) => answers.push(Some(answer)),
+            Ok(None) => {
                 answers.push(None);
                 admitted.push((item.group, item.rpc));
             }

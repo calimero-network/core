@@ -1213,15 +1213,15 @@ async fn a_request_needs_its_callers_session_confirmed() {
         let me = Request::new(Method::GET, "auth/me".to_owned());
         p.bob.transport().json(me).await
     };
-    let cut_off = |on: bool| {
+    let silence = |on: bool| {
         for n in &p.c.nodes {
-            calimero_node::testing::cut_off(&n.node.config.public_url, group, on);
+            calimero_node::testing::silence_raft(&n.node.config.public_url, group, on);
         }
     };
-    cut_off(true);
+    silence(true);
     // The app's gate has a wait of its own, which `auth/me` has not.
     let refused = tokio::join!(set(), me());
-    cut_off(false);
+    silence(false);
     for refused in [refused.0, refused.1] {
         assert!(
             refused.as_ref().is_err_and(Error::is_unavailable),

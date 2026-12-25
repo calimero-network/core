@@ -103,6 +103,8 @@ pub enum Feature {
     /// commands that add and remove an origin, and every node applies them by it.
     /// With it, a failure noted for an app its run moved already changes nothing.
     CarriedStandings,
+    /// Removing a node the fleet already removed succeeds and changes nothing.
+    RepeatedRemovals,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -130,6 +132,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::EventByteBudget,
     Feature::CallUnits,
     Feature::CarriedStandings,
+    Feature::RepeatedRemovals,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -163,6 +166,7 @@ impl Feature {
             Self::EventByteBudget => "eventByteBudget",
             Self::CallUnits => "callUnits",
             Self::CarriedStandings => "carriedStandings",
+            Self::RepeatedRemovals => "repeatedRemovals",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -194,8 +198,8 @@ impl Feature {
             Self::RingReplayEvents => "1.0.3",
             // Above 1.0.3, which builds with `RingReplayEvents` alone advertise.
             Self::EventByteBudget | Self::CallUnits => "1.0.4",
-            // Above 1.0.4, which builds with metered call units advertise.
-            Self::CarriedStandings => "1.0.5",
+            // Above 1.0.4, which builds without these two advertise.
+            Self::CarriedStandings | Self::RepeatedRemovals => "1.0.5",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
@@ -493,6 +497,10 @@ impl SystemCmd {
             | Self::RemoveAppOrigin {
                 standing: Some(_), ..
             } => vec![Feature::CarriedStandings],
+            Self::RemoveNode {
+                fleet_version: Some(_),
+                ..
+            } => vec![Feature::RepeatedRemovals],
             _ => Vec::new(),
         }
     }
@@ -583,6 +591,7 @@ mod tests {
         assert_eq!(set(V1_0, &[]).features(), vec![Feature::ClusterVersion]);
         let remove = SystemCmd::RemoveNode {
             id: 1,
+            fleet_version: None,
             proof: Value::Null,
         };
         assert!(remove.features().is_empty());
@@ -867,6 +876,7 @@ mod tests {
         let _ok = m
             .run_authorized(SystemCmd::RemoveNode {
                 id: 3,
+                fleet_version: Some(m.state.fleet.version()),
                 proof: Value::Null,
             })
             .unwrap();

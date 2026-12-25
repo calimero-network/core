@@ -212,6 +212,7 @@ mod tests {
         let mut tx = crate::system::rows::MemGroup::new(1).tx();
         let entry = crate::system::encode_cmd(&SystemCmd::RemoveNode {
             id: 999,
+            fleet_version: None,
             proof: serde_json::Value::Null,
         })
         .unwrap();
