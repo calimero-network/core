@@ -329,6 +329,15 @@ export function createRoutes(api: RouteClient) {
       presencePublish: (args: operations['presence_publish']['parameters']['path'] & operations['presence_publish']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['presence_publish']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"POST","path":"/apps/{app}/presence","pathParams":["app"],"query":[],"body":"fields","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['presence_publish']['responses'][200]['content']['application/json']>,
       /**
+       * Set the bodies a public link takes.
+       *
+       * `POST /apps/{app}/public-links/{link}` (`public_link_bodies`). **Who:** an account holder (a passkey session not bound to an app's frontend).
+       * Answers `412 CONFIRM_REQUIRED` first: give `confirm` (here or on the client); the passkey must verify the user `required`.
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      publicLinkBodies: (args: operations['public_link_bodies']['parameters']['path'] & operations['public_link_bodies']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['public_link_bodies']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"POST","path":"/apps/{app}/public-links/{link}","pathParams":["app","link"],"query":[],"body":"fields","optionalBody":false,"reply":"json","stepUp":true,"userVerification":"required"}, args as unknown as Record<string, unknown>, options) as Promise<operations['public_link_bodies']['responses'][200]['content']['application/json']>,
+      /**
        * Make a public link of an instance.
        *
        * `POST /apps/{app}/public-links` (`public_link_create`). **Who:** an account holder (a passkey session not bound to an app's frontend).

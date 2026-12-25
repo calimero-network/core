@@ -18,6 +18,15 @@ use crate::types::AppRecord;
 
 /// Bytes of one account's bodies, per app, that no file kept in the window: beyond it, no body begins.
 pub(in crate::node::component) const MAX_UNUSED_BODY_BYTES: u64 = 256 << 20;
+/// The same for one public link's visitors together, per app: their bodies are kept under the
+/// link ([`crate::component::link_uploader`]), never the visitor's key, which a visitor mints
+/// for free, so fresh keys share one budget, inside the app's ceiling below
+/// ([Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors)).
+#[allow(
+    dead_code,
+    reason = "named for the docs: the link's budget is an uploader's, this cap"
+)]
+pub(in crate::node::component) const MAX_UNUSED_LINK_BODY_BYTES: u64 = MAX_UNUSED_BODY_BYTES;
 /// An app's ceiling over all accounts, in account caps: sign-ups do not multiply it past this.
 const APP_UNUSED_BODY_CAPS: u64 = 16;
 /// The least a body counts toward that cap: it holds a segment and an entry, however short.
@@ -72,7 +81,7 @@ fn unused_room(cap: u64, unused: u64, in_flight: u64, size: u64) -> Result<(), A
         return Err(ApiError::new(
             429,
             "TOO_MANY_UNUSED_BODIES",
-            "this account or app has as many request bodies that no call kept as it may; wait or send fewer",
+            "this account, public link or app has as many request bodies that no call kept as it may; wait or send fewer",
         ));
     }
     Ok(())

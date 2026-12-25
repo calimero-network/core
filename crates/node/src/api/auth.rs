@@ -2852,6 +2852,7 @@ mod tests {
             compute_result: false,
             subscribable: false,
             accepts_body: false,
+            visitor_body: None,
             job_delivery: false,
             public_view: false,
             watch_interval: None,

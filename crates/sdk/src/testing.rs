@@ -1396,11 +1396,21 @@ impl As<'_> {
         if let Some(failure) = gated {
             return Err(failure);
         }
-        if !matches!(
-            self.caller,
-            HostCaller::Account(_) | HostCaller::ApiKey { .. }
-        ) {
-            return refuse(403, "FORBIDDEN");
+        match &self.caller {
+            HostCaller::Account(_) | HostCaller::ApiKey { .. } => {}
+            // A visitor's body reaches only a method that names the largest it takes
+            // (`accepts_body(visitors, max = ..)`), within it, as on a node whose link and
+            // release allow visitors' bodies
+            // ([Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors)).
+            HostCaller::Visitor { .. } => {
+                let max = (self.app.prepared.abi.methods.get(method)).and_then(|m| m.visitor_body);
+                match max {
+                    None => return refuse(403, "FORBIDDEN"),
+                    Some(max) if body.len() as u64 > max => return refuse(413, "TOO_LARGE"),
+                    Some(_) => {}
+                }
+            }
+            _ => return refuse(403, "FORBIDDEN"),
         }
         let id = hex32(&Sha256::digest(body).into());
         let held = self.app.files.get(&id).is_some();

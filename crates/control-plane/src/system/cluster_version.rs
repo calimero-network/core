@@ -106,6 +106,12 @@ pub enum Feature {
     /// decode or would apply otherwise, and visitors on `/events`
     /// ([Events addressed to visitors](https://calimero-network.github.io/core/protocol/reads/#events-addressed-to-visitors)).
     VisitorEvents,
+    /// Byte bodies from public link visitors: a link's `maxBodyBytes` (`CreatePublicLink` with
+    /// one, `SetPublicLinkBodies`), which an older node cannot decode, and a call entry whose
+    /// body a visitor sent (`CallBody::visitor`, its uploader the link), which the API and the
+    /// app's leader refuse until the logged cluster version brings it
+    /// ([Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors)).
+    VisitorBodies,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -133,6 +139,7 @@ pub const FEATURES: &[Feature] = &[
     Feature::JointAccounts,
     Feature::VisitorPresence,
     Feature::VisitorEvents,
+    Feature::VisitorBodies,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -166,6 +173,7 @@ impl Feature {
             Self::JointAccounts => "jointAccounts",
             Self::VisitorPresence => "visitorPresence",
             Self::VisitorEvents => "visitorEvents",
+            Self::VisitorBodies => "visitorBodies",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -197,7 +205,8 @@ impl Feature {
             Self::RingReplayEvents
             | Self::JointAccounts
             | Self::VisitorPresence
-            | Self::VisitorEvents => "1.0.3",
+            | Self::VisitorEvents
+            | Self::VisitorBodies => "1.0.3",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
@@ -474,6 +483,10 @@ impl SystemCmd {
                 vec![Feature::DeploymentSignUp]
             }
             Self::CreateApp { join: Some(_), .. } => vec![Feature::UnitJoin],
+            Self::CreatePublicLink { link, .. } if link.max_body_bytes > 0 => {
+                vec![Feature::VisitorBodies]
+            }
+            Self::SetPublicLinkBodies { .. } => vec![Feature::VisitorBodies],
             Self::CreateJointAccount { .. }
             | Self::AcceptJointAccount { .. }
             | Self::ApproveJointAction { .. }
@@ -686,6 +699,45 @@ mod tests {
         assert!(account(None).features().is_empty());
         assert!(policy(SignUp::Invite).features().is_empty());
         assert!(policy(SignUp::Open).features().is_empty());
+    }
+
+    /// A public link that takes visitors' bodies, made so or set later, is a shape an older
+    /// node cannot decode: refused below the version that brings `visitorBodies`; a link
+    /// without them needs nothing.
+    #[test]
+    fn a_link_that_takes_visitors_bodies_needs_visitor_bodies() {
+        let create = |max_body_bytes: u64| SystemCmd::CreatePublicLink {
+            link_key: "k".into(),
+            link: crate::types::PublicLink {
+                app: "a".into(),
+                label: None,
+                expires_at: None,
+                rate_per_minute: 60,
+                max_body_bytes,
+                created_by: String::new(),
+                created_at: 0,
+            },
+            actor: "alice".into(),
+            consent: Value::Null,
+        };
+        let set = SystemCmd::SetPublicLinkBodies {
+            app_id: "a".into(),
+            link_key: "k".into(),
+            max_body_bytes: 0,
+            actor: "alice".into(),
+            consent: Value::Null,
+        };
+        for cmd in [create(1 << 20), set] {
+            assert_gated(&cmd, Feature::VisitorBodies);
+            let refused = check(Some(NEWEST_SHIPPED), &cmd.features()).unwrap_err();
+            assert_eq!(refused.details()["needs"], "1.0.3");
+        }
+        assert!(create(0).features().is_empty());
+        let without = serde_json::to_value(create(0)).unwrap();
+        assert!(
+            without["args"]["link"].get("maxBodyBytes").is_none(),
+            "a link without bodies is written as before: {without}"
+        );
     }
 
     /// A member an upgrade adds links into its instance as it is created: an older node

@@ -395,13 +395,22 @@ public protocol APIProtocol: Sendable {
     func publicLinkList(_ input: Operations.PublicLinkList.Input) async throws -> Operations.PublicLinkList.Output
     /// Make a public link of an instance
     ///
-    /// A link whose token lets anyone call the instance's `#[app::public]` methods as an anonymous visitor (`Caller::Visitor { link, key }`), whatever its access: send `Authorization: Bearer vis1.<token>.<visitor key>.<at>.<signature>`, the visitor's own Ed25519 key (64 hex) signing `"calimero.visitor.v1\0" ‖ link ‖ 0 ‖ key ‖ 0 ‖ at` (hex) with `at` within 5 minutes of the node's clock. Whoever may change the instance's access, while its organization allows public links (`409 PUBLIC_LINKS_OFF`). `ratePerMinute` (1 to 600, default 60) bounds each visitor's calls on each node; `expiresAt` (Unix seconds) is optional. The token is answered once; the log keeps only its public key (`link`). At most 16 per instance. `412` first;
+    /// A link whose token lets anyone call the instance's `#[app::public]` methods as an anonymous visitor (`Caller::Visitor { link, key }`), whatever its access: send `Authorization: Bearer vis1.<token>.<visitor key>.<at>.<signature>`, the visitor's own Ed25519 key (64 hex) signing `"calimero.visitor.v1\0" ‖ link ‖ 0 ‖ key ‖ 0 ‖ at` (hex) with `at` within 5 minutes of the node's clock. Whoever may change the instance's access, while its organization allows public links (`409 PUBLIC_LINKS_OFF`). `ratePerMinute` (1 to 600, default 60) bounds each visitor's calls on each node; `expiresAt` (Unix seconds) is optional. `maxBodyBytes` (default 0, at most 16 MiB) is the largest byte body one visitor's call may send through it, to a method that takes visitors' bodies in a release that declares `visitors.bodies`; more than 0 needs a cluster version that brings `visitorBodies` (`409 FEATURE_NOT_ACTIVE`). The token is answered once; the log keeps only its public key (`link`). At most 16 per instance. `412` first;
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
     /// - Remark: HTTP `POST /apps/{app}/public-links`.
     /// - Remark: Generated from `#/paths//apps/{app}/public-links/post(public_link_create)`.
     func publicLinkCreate(_ input: Operations.PublicLinkCreate.Input) async throws -> Operations.PublicLinkCreate.Output
+    /// Set the bodies a public link takes
+    ///
+    /// `maxBodyBytes` (0 to 16 MiB; 0: none) is the largest byte body one visitor's call may send through the link, to a method that takes visitors' bodies in a release that declares `visitors.bodies`. Whoever may change the instance's access; needs a cluster version that brings `visitorBodies`. The link keeps its other terms. `412` first.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `POST /apps/{app}/public-links/{link}`.
+    /// - Remark: Generated from `#/paths//apps/{app}/public-links/{link}/post(public_link_bodies)`.
+    func publicLinkBodies(_ input: Operations.PublicLinkBodies.Input) async throws -> Operations.PublicLinkBodies.Output
     /// Revoke a public link
     ///
     /// Its creator, or whoever may change the instance's access; it admits nobody from the next request. `412` first.
@@ -2520,7 +2529,7 @@ extension APIProtocol {
     }
     /// Make a public link of an instance
     ///
-    /// A link whose token lets anyone call the instance's `#[app::public]` methods as an anonymous visitor (`Caller::Visitor { link, key }`), whatever its access: send `Authorization: Bearer vis1.<token>.<visitor key>.<at>.<signature>`, the visitor's own Ed25519 key (64 hex) signing `"calimero.visitor.v1\0" ‖ link ‖ 0 ‖ key ‖ 0 ‖ at` (hex) with `at` within 5 minutes of the node's clock. Whoever may change the instance's access, while its organization allows public links (`409 PUBLIC_LINKS_OFF`). `ratePerMinute` (1 to 600, default 60) bounds each visitor's calls on each node; `expiresAt` (Unix seconds) is optional. The token is answered once; the log keeps only its public key (`link`). At most 16 per instance. `412` first;
+    /// A link whose token lets anyone call the instance's `#[app::public]` methods as an anonymous visitor (`Caller::Visitor { link, key }`), whatever its access: send `Authorization: Bearer vis1.<token>.<visitor key>.<at>.<signature>`, the visitor's own Ed25519 key (64 hex) signing `"calimero.visitor.v1\0" ‖ link ‖ 0 ‖ key ‖ 0 ‖ at` (hex) with `at` within 5 minutes of the node's clock. Whoever may change the instance's access, while its organization allows public links (`409 PUBLIC_LINKS_OFF`). `ratePerMinute` (1 to 600, default 60) bounds each visitor's calls on each node; `expiresAt` (Unix seconds) is optional. `maxBodyBytes` (default 0, at most 16 MiB) is the largest byte body one visitor's call may send through it, to a method that takes visitors' bodies in a release that declares `visitors.bodies`; more than 0 needs a cluster version that brings `visitorBodies` (`409 FEATURE_NOT_ACTIVE`). The token is answered once; the log keeps only its public key (`link`). At most 16 per instance. `412` first;
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -2532,6 +2541,25 @@ extension APIProtocol {
         body: Operations.PublicLinkCreate.Input.Body
     ) async throws -> Operations.PublicLinkCreate.Output {
         try await publicLinkCreate(Operations.PublicLinkCreate.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Set the bodies a public link takes
+    ///
+    /// `maxBodyBytes` (0 to 16 MiB; 0: none) is the largest byte body one visitor's call may send through the link, to a method that takes visitors' bodies in a release that declares `visitors.bodies`. Whoever may change the instance's access; needs a cluster version that brings `visitorBodies`. The link keeps its other terms. `412` first.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `POST /apps/{app}/public-links/{link}`.
+    /// - Remark: Generated from `#/paths//apps/{app}/public-links/{link}/post(public_link_bodies)`.
+    public func publicLinkBodies(
+        path: Operations.PublicLinkBodies.Input.Path,
+        headers: Operations.PublicLinkBodies.Input.Headers = .init(),
+        body: Operations.PublicLinkBodies.Input.Body
+    ) async throws -> Operations.PublicLinkBodies.Output {
+        try await publicLinkBodies(Operations.PublicLinkBodies.Input(
             path: path,
             headers: headers,
             body: body
@@ -8034,6 +8062,8 @@ public enum Components {
             public var expired: Swift.Bool
             /// - Remark: Generated from `#/components/schemas/LinkView/ratePerMinute`.
             public var ratePerMinute: Swift.Int64
+            /// - Remark: Generated from `#/components/schemas/LinkView/maxBodyBytes`.
+            public var maxBodyBytes: Swift.Int64
             /// - Remark: Generated from `#/components/schemas/LinkView/createdBy`.
             public var createdBy: Swift.String
             /// - Remark: Generated from `#/components/schemas/LinkView/createdAt`.
@@ -8046,6 +8076,7 @@ public enum Components {
             ///   - expiresAt:
             ///   - expired:
             ///   - ratePerMinute:
+            ///   - maxBodyBytes:
             ///   - createdBy:
             ///   - createdAt:
             public init(
@@ -8054,6 +8085,7 @@ public enum Components {
                 expiresAt: Swift.Int64? = nil,
                 expired: Swift.Bool,
                 ratePerMinute: Swift.Int64,
+                maxBodyBytes: Swift.Int64,
                 createdBy: Swift.String,
                 createdAt: Swift.Int64
             ) {
@@ -8062,6 +8094,7 @@ public enum Components {
                 self.expiresAt = expiresAt
                 self.expired = expired
                 self.ratePerMinute = ratePerMinute
+                self.maxBodyBytes = maxBodyBytes
                 self.createdBy = createdBy
                 self.createdAt = createdAt
             }
@@ -8071,6 +8104,7 @@ public enum Components {
                 case expiresAt
                 case expired
                 case ratePerMinute
+                case maxBodyBytes
                 case createdBy
                 case createdAt
             }
@@ -28510,7 +28544,7 @@ public enum Operations {
     }
     /// Make a public link of an instance
     ///
-    /// A link whose token lets anyone call the instance's `#[app::public]` methods as an anonymous visitor (`Caller::Visitor { link, key }`), whatever its access: send `Authorization: Bearer vis1.<token>.<visitor key>.<at>.<signature>`, the visitor's own Ed25519 key (64 hex) signing `"calimero.visitor.v1\0" ‖ link ‖ 0 ‖ key ‖ 0 ‖ at` (hex) with `at` within 5 minutes of the node's clock. Whoever may change the instance's access, while its organization allows public links (`409 PUBLIC_LINKS_OFF`). `ratePerMinute` (1 to 600, default 60) bounds each visitor's calls on each node; `expiresAt` (Unix seconds) is optional. The token is answered once; the log keeps only its public key (`link`). At most 16 per instance. `412` first;
+    /// A link whose token lets anyone call the instance's `#[app::public]` methods as an anonymous visitor (`Caller::Visitor { link, key }`), whatever its access: send `Authorization: Bearer vis1.<token>.<visitor key>.<at>.<signature>`, the visitor's own Ed25519 key (64 hex) signing `"calimero.visitor.v1\0" ‖ link ‖ 0 ‖ key ‖ 0 ‖ at` (hex) with `at` within 5 minutes of the node's clock. Whoever may change the instance's access, while its organization allows public links (`409 PUBLIC_LINKS_OFF`). `ratePerMinute` (1 to 600, default 60) bounds each visitor's calls on each node; `expiresAt` (Unix seconds) is optional. `maxBodyBytes` (default 0, at most 16 MiB) is the largest byte body one visitor's call may send through it, to a method that takes visitors' bodies in a release that declares `visitors.bodies`; more than 0 needs a cluster version that brings `visitorBodies` (`409 FEATURE_NOT_ACTIVE`). The token is answered once; the log keeps only its public key (`link`). At most 16 per instance. `412` first;
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -28554,6 +28588,8 @@ public enum Operations {
                     public var expiresAt: Swift.Int64?
                     /// - Remark: Generated from `#/paths/apps/{app}/public-links/POST/requestBody/json/ratePerMinute`.
                     public var ratePerMinute: Swift.Int64?
+                    /// - Remark: Generated from `#/paths/apps/{app}/public-links/POST/requestBody/json/maxBodyBytes`.
+                    public var maxBodyBytes: Swift.Int64?
                     /// - Remark: Generated from `#/paths/apps/{app}/public-links/POST/requestBody/json/confirm`.
                     public var confirm: Components.Schemas.Confirm?
                     /// Creates a new `JsonPayload`.
@@ -28562,22 +28598,26 @@ public enum Operations {
                     ///   - label:
                     ///   - expiresAt:
                     ///   - ratePerMinute:
+                    ///   - maxBodyBytes:
                     ///   - confirm:
                     public init(
                         label: Swift.String? = nil,
                         expiresAt: Swift.Int64? = nil,
                         ratePerMinute: Swift.Int64? = nil,
+                        maxBodyBytes: Swift.Int64? = nil,
                         confirm: Components.Schemas.Confirm? = nil
                     ) {
                         self.label = label
                         self.expiresAt = expiresAt
                         self.ratePerMinute = ratePerMinute
+                        self.maxBodyBytes = maxBodyBytes
                         self.confirm = confirm
                     }
                     public enum CodingKeys: String, CodingKey {
                         case label
                         case expiresAt
                         case ratePerMinute
+                        case maxBodyBytes
                         case confirm
                     }
                     public init(from decoder: any Decoder) throws {
@@ -28594,6 +28634,10 @@ public enum Operations {
                             Swift.Int64.self,
                             forKey: .ratePerMinute
                         )
+                        self.maxBodyBytes = try container.decodeIfPresent(
+                            Swift.Int64.self,
+                            forKey: .maxBodyBytes
+                        )
                         self.confirm = try container.decodeIfPresent(
                             Components.Schemas.Confirm.self,
                             forKey: .confirm
@@ -28602,6 +28646,7 @@ public enum Operations {
                             "label",
                             "expiresAt",
                             "ratePerMinute",
+                            "maxBodyBytes",
                             "confirm"
                         ])
                     }
@@ -28666,6 +28711,192 @@ public enum Operations {
             /// - Throws: An error if `self` is not `.ok`.
             /// - SeeAlso: `.ok`.
             public var ok: Operations.PublicLinkCreate.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// Set the bodies a public link takes
+    ///
+    /// `maxBodyBytes` (0 to 16 MiB; 0: none) is the largest byte body one visitor's call may send through the link, to a method that takes visitors' bodies in a release that declares `visitors.bodies`. Whoever may change the instance's access; needs a cluster version that brings `visitorBodies`. The link keeps its other terms. `412` first.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `POST /apps/{app}/public-links/{link}`.
+    /// - Remark: Generated from `#/paths//apps/{app}/public-links/{link}/post(public_link_bodies)`.
+    public enum PublicLinkBodies {
+        public static let id: Swift.String = "public_link_bodies"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/apps/{app}/public-links/{link}/POST/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/public-links/{link}/POST/path/app`.
+                public var app: Swift.String
+                /// - Remark: Generated from `#/paths/apps/{app}/public-links/{link}/POST/path/link`.
+                public var link: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - app:
+                ///   - link:
+                public init(
+                    app: Swift.String,
+                    link: Swift.String
+                ) {
+                    self.app = app
+                    self.link = link
+                }
+            }
+            public var path: Operations.PublicLinkBodies.Input.Path
+            /// - Remark: Generated from `#/paths/apps/{app}/public-links/{link}/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PublicLinkBodies.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PublicLinkBodies.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.PublicLinkBodies.Input.Headers
+            /// - Remark: Generated from `#/paths/apps/{app}/public-links/{link}/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/public-links/{link}/POST/requestBody/json`.
+                public struct JsonPayload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from `#/paths/apps/{app}/public-links/{link}/POST/requestBody/json/maxBodyBytes`.
+                    public var maxBodyBytes: Swift.Int64
+                    /// - Remark: Generated from `#/paths/apps/{app}/public-links/{link}/POST/requestBody/json/confirm`.
+                    public var confirm: Components.Schemas.Confirm?
+                    /// Creates a new `JsonPayload`.
+                    ///
+                    /// - Parameters:
+                    ///   - maxBodyBytes:
+                    ///   - confirm:
+                    public init(
+                        maxBodyBytes: Swift.Int64,
+                        confirm: Components.Schemas.Confirm? = nil
+                    ) {
+                        self.maxBodyBytes = maxBodyBytes
+                        self.confirm = confirm
+                    }
+                    public enum CodingKeys: String, CodingKey {
+                        case maxBodyBytes
+                        case confirm
+                    }
+                    public init(from decoder: any Decoder) throws {
+                        let container = try decoder.container(keyedBy: CodingKeys.self)
+                        self.maxBodyBytes = try container.decode(
+                            Swift.Int64.self,
+                            forKey: .maxBodyBytes
+                        )
+                        self.confirm = try container.decodeIfPresent(
+                            Components.Schemas.Confirm.self,
+                            forKey: .confirm
+                        )
+                        try decoder.ensureNoAdditionalProperties(knownKeys: [
+                            "maxBodyBytes",
+                            "confirm"
+                        ])
+                    }
+                }
+                /// - Remark: Generated from `#/paths/apps/{app}/public-links/{link}/POST/requestBody/content/application\/json`.
+                case json(Operations.PublicLinkBodies.Input.Body.JsonPayload)
+            }
+            public var body: Operations.PublicLinkBodies.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.PublicLinkBodies.Input.Path,
+                headers: Operations.PublicLinkBodies.Input.Headers = .init(),
+                body: Operations.PublicLinkBodies.Input.Body
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/public-links/{link}/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/apps/{app}/public-links/{link}/POST/responses/200/content/application\/json`.
+                    case json(OpenAPIRuntime.OpenAPIObjectContainer)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: OpenAPIRuntime.OpenAPIObjectContainer {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.PublicLinkBodies.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.PublicLinkBodies.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//apps/{app}/public-links/{link}/post(public_link_bodies)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.PublicLinkBodies.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.PublicLinkBodies.Output.Ok {
                 get throws {
                     switch self {
                     case let .ok(response):

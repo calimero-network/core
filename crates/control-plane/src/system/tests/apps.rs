@@ -562,6 +562,7 @@ fn a_public_link_admits_visitors_while_it_and_its_organization_allow() {
         label: Some("Survey".into()),
         expires_at,
         rate_per_minute: 30,
+        max_body_bytes: 0,
         created_by: String::new(),
         created_at: 10,
     };
@@ -641,6 +642,42 @@ fn a_public_link_admits_visitors_while_it_and_its_organization_allow() {
         .unwrap();
     assert!(m.state.public_link_admits("soon", 99).is_some());
     assert!(m.state.public_link_admits("soon", 100).is_none());
+
+    // Whoever may change the instance's access sets what the link takes from visitors, with a
+    // passkey over the new allowance, within 16 MiB; the link keeps its place and terms.
+    let bodies = |max: u64, actor: &str, c: Value| SystemCmd::SetPublicLinkBodies {
+        app_id: "forms".into(),
+        link_key: key.clone(),
+        max_body_bytes: max,
+        actor: actor.into(),
+        consent: c,
+    };
+    assert!(m.run_unproven(bodies(1 << 20, "bob", Value::Null)).is_err());
+    assert!(m
+        .run_unproven(bodies(
+            crate::system::MAX_PUBLIC_LINK_BODY_BYTES + 1,
+            "alice",
+            Value::Null
+        ))
+        .is_err());
+    let grants = m.state.apps.records["forms"].access.grants().len();
+    needs_consent(
+        &mut m,
+        &mut alice,
+        ("forms", "__set_public_link_bodies"),
+        &crate::system::public_link_bodies_args(&key, 1 << 20),
+        &json!({ "linkKey": key, "maxBodyBytes": 1 }),
+        |c| bodies(1 << 20, "alice", c),
+    );
+    let forms = &m.state.apps.records["forms"];
+    let set = forms.access.link(&key).unwrap();
+    assert_eq!((set.max_body_bytes, set.rate_per_minute), (1 << 20, 30));
+    assert_eq!(forms.access.grants().len(), grants);
+    assert_eq!(
+        serde_json::to_value(set).unwrap()["maxBodyBytes"],
+        1 << 20,
+        "kept with the link"
+    );
 
     // Revoked by its creator with a passkey; gone after.
     let revoke = |c: Value| SystemCmd::RevokePublicLink {

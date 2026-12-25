@@ -758,14 +758,27 @@ extension CalimeroClient {
             }
         }
 
-        /// Make a public link of an instance: `POST /apps/{app}/public-links` (`public_link_create`).
+        /// Set the bodies a public link takes: `POST /apps/{app}/public-links/{link}` (`public_link_bodies`).
         ///
-        /// A link whose token lets anyone call the instance's `#[app::public]` methods as an anonymous visitor (`Caller::Visitor { link, key }`), whatever its access: send `Authorization: Bearer vis1.<token>.<visitor key>.<at>.<signature>`, the visitor's own Ed25519 key (64 hex) signing `"calimero.visitor.v1\0" ‖ link ‖ 0 ‖ key ‖ 0 ‖ at` (hex) with `at` within 5 minutes of the node's clock. Whoever may change the instance's access, while its organization allows public links (`409 PUBLIC_LINKS_OFF`). `ratePerMinute` (1 to 600, default 60) bounds each visitor's calls on each node; `expiresAt` (Unix seconds) is optional. The token is answered once; the log keeps only its public key (`link`). At most 16 per instance. `412` first;
+        /// `maxBodyBytes` (0 to 16 MiB; 0: none) is the largest byte body one visitor's call may send through the link, to a method that takes visitors' bodies in a release that declares `visitors.bodies`. Whoever may change the instance's access; needs a cluster version that brings `visitorBodies`. The link keeps its other terms. `412` first.
         ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
         @discardableResult
-        public func publicLinkCreate(app: Swift.String, label: Swift.String? = nil, expiresAt: Swift.Int64? = nil, ratePerMinute: Swift.Int64? = nil, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.PublicLinkMade {
-            let input = Operations.PublicLinkCreate.Input(path: .init(app: app), body: .json(.init(label: label, expiresAt: expiresAt, ratePerMinute: ratePerMinute)))
+        public func publicLinkBodies(app: Swift.String, link: Swift.String, maxBodyBytes: Swift.Int64, passkey: (any PasskeyProvider)? = nil) async throws -> OpenAPIRuntime.OpenAPIObjectContainer {
+            let input = Operations.PublicLinkBodies.Input(path: .init(app: app, link: link), body: .json(.init(maxBodyBytes: maxBodyBytes)))
+            return try await client.perform(passkey: passkey) { api in
+                try await api.publicLinkBodies(input).ok.body.json
+            }
+        }
+
+        /// Make a public link of an instance: `POST /apps/{app}/public-links` (`public_link_create`).
+        ///
+        /// A link whose token lets anyone call the instance's `#[app::public]` methods as an anonymous visitor (`Caller::Visitor { link, key }`), whatever its access: send `Authorization: Bearer vis1.<token>.<visitor key>.<at>.<signature>`, the visitor's own Ed25519 key (64 hex) signing `"calimero.visitor.v1\0" ‖ link ‖ 0 ‖ key ‖ 0 ‖ at` (hex) with `at` within 5 minutes of the node's clock. Whoever may change the instance's access, while its organization allows public links (`409 PUBLIC_LINKS_OFF`). `ratePerMinute` (1 to 600, default 60) bounds each visitor's calls on each node; `expiresAt` (Unix seconds) is optional. `maxBodyBytes` (default 0, at most 16 MiB) is the largest byte body one visitor's call may send through it, to a method that takes visitors' bodies in a release that declares `visitors.bodies`; more than 0 needs a cluster version that brings `visitorBodies` (`409 FEATURE_NOT_ACTIVE`). The token is answered once; the log keeps only its public key (`link`). At most 16 per instance. `412` first;
+        ///
+        /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+        @discardableResult
+        public func publicLinkCreate(app: Swift.String, label: Swift.String? = nil, expiresAt: Swift.Int64? = nil, ratePerMinute: Swift.Int64? = nil, maxBodyBytes: Swift.Int64? = nil, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.PublicLinkMade {
+            let input = Operations.PublicLinkCreate.Input(path: .init(app: app), body: .json(.init(label: label, expiresAt: expiresAt, ratePerMinute: ratePerMinute, maxBodyBytes: maxBodyBytes)))
             return try await client.perform(passkey: passkey) { api in
                 try await api.publicLinkCreate(input).ok.body.json
             }

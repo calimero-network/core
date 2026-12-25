@@ -1509,17 +1509,18 @@ fn bytes_egress_of(t: &toml::Table) -> eyre::Result<bool> {
 }
 
 /// `[package.metadata.calimero.visitors]`: what a public link's visitors may use beyond the
-/// instance's public methods, `presence` and `events`, each `true` or `false`; the manifest's
-/// `visitors` names those set to true, and is left out when none is
+/// instance's public methods, `presence`, `events` and `bodies`, each `true` or `false`; the
+/// manifest's `visitors` names those set to true, and is left out when none is
 /// ([Visitors](https://calimero-network.github.io/core/protocol/presence/#visitors),
-/// [Events addressed to visitors](https://calimero-network.github.io/core/protocol/reads/#events-addressed-to-visitors)).
+/// [Events addressed to visitors](https://calimero-network.github.io/core/protocol/reads/#events-addressed-to-visitors),
+/// [Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors)).
 fn visitors_of(t: &toml::Table) -> eyre::Result<Option<serde_json::Value>> {
     let Some(visitors) = t.get("visitors") else {
         return Ok(None);
     };
     let refused = || {
         eyre::eyre!(
-            "[package.metadata.calimero.visitors] takes only presence and events, each true or false"
+            "[package.metadata.calimero.visitors] takes only presence, events and bodies, each true or false"
         )
     };
     let table = visitors
@@ -1528,7 +1529,7 @@ fn visitors_of(t: &toml::Table) -> eyre::Result<Option<serde_json::Value>> {
         .ok_or_else(refused)?;
     let mut declared = serde_json::Map::new();
     for (key, value) in table {
-        let on = (key == "presence" || key == "events")
+        let on = matches!(key.as_str(), "presence" | "events" | "bodies")
             .then(|| value.as_bool())
             .flatten()
             .ok_or_else(refused)?;
@@ -1590,9 +1591,14 @@ mod lineage_tests {
             of("[visitors]\npresence = true\nevents = true"),
             Some(json!({ "presence": true, "events": true }))
         );
+        assert_eq!(
+            of("[visitors]\nbodies = true\nevents = false"),
+            Some(json!({ "bodies": true }))
+        );
         for bad in [
             "[visitors]\npresence = \"yes\"",
             "[visitors]\nevents = 1",
+            "[visitors]\nbodies = \"yes\"",
             "[visitors]\npresence = true\nmore = 1",
             "visitors = 1",
             "[visitors]",

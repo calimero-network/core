@@ -3,6 +3,7 @@ visitors, xcall, presence, transfer and move, usage and storage figures."""
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import socket
@@ -520,6 +521,70 @@ class VisitorEvents(DeepCase):
         one = Visitor(s["token"], 1)
         vesna.call(s["app"], "tell", {"to": f"visitors:{one.key}", "text": "again"})
         s["heard"]["1"].append("again")
+
+
+VISITOR_BODIES = "com.test.visitor-bodies"
+
+
+def visitor_body(owner, w, v: Visitor, app, data: bytes, node=None):
+    """`data` as the byte body visitor `v` sends to the kv fixture's `putVisitorBody`, which keeps
+    it; the file's id ([Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors))."""
+    h = {"idempotency-key": f"upgrade-{uuid.uuid4().hex}",
+         "x-calimero-args": base64.urlsafe_b64encode(json.dumps({"keep": True}).encode()).rstrip(b"=").decode()}
+    answer = owner.raw_bytes("POST", f"apps/{app}/methods/putVisitorBody", data, key=v.bearer(), node=node,
+                             headers=h)
+    file_id, who = (answer or {}).get("result", " ").split(" ", 1)
+    eq(who, v.name(), "the body's sender, as the app sees it")
+    return file_id
+
+
+@case
+class VisitorBodies(DeepCase):
+    name = "visitor-bodies"
+    area = "Apps"
+    since = "1.0.3"
+    seeds = ("an instance of a release declaring `visitors.bodies`; a public link made with `maxBodyBytes` (logged "
+             "once the cluster brings `visitorBodies`) and one whose `maxBodyBytes` was set later "
+             "(`SetPublicLinkBodies`); a visitor of each sent a byte body the method kept (`CallBody::visitor`)")
+    verifies = ("each link's `maxBodyBytes` as its owner lists it; each kept file's size and hash, as its owner "
+                "reads it through every node; on the new release a visitor sends another body through each link")
+
+    def populate(self, w):
+        bodo = person(w, "bodo")
+        mpk = pack(bodo, w, VISITOR_BODIES, "1.0.0", kv_component(w, "visitor-bodies", self.since),
+                   {"visitors": {"bodies": True}})
+        package, version = w.registry.publish(mpk)
+        bodo.raw("post", "packages/install", {"package": package, "version": version})
+        org = new_org(bodo, "Visitor Bodies Org")
+        app = bodo.raw("post", "apps", {"name": "intake", "package": package, "version": version,
+                                       "org": org})["appId"]
+        # The rolled cluster logs the version that brings `visitorBodies` within seconds.
+        made = until("a link that takes bodies is made",
+                     lambda: bodo.raw("post", f"apps/{app}/public-links",
+                                      {"label": "Intake", "maxBodyBytes": 65536}), 60)
+        later = bodo.raw("post", f"apps/{app}/public-links", {"label": "Later"})
+        bodo.raw("post", f"apps/{app}/public-links/{later['link']}", {"maxBodyBytes": 4096})
+        s = {"app": app, "tokens": [made["token"], later["token"]],
+             "limits": {made["link"]: 65536, later["link"]: 4096}, "files": {}}
+        for seed, token in enumerate(s["tokens"], start=1):
+            self._send(w, s, Visitor(token, seed), f"from visitor {seed}".encode() * 32)
+        return s
+
+    def _send(self, w, s, v, data):
+        file_id = visitor_body(person(w, "bodo"), w, v, s["app"], data, node=w.members()[0])
+        s["files"][file_id] = {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+
+    def check(self, w, s):
+        bodo = person(w, "bodo")
+        listed = items(scrub(bodo.get(f"apps/{s['app']}/public-links")), "links")
+        eq({x["link"]: x.get("maxBodyBytes") for x in listed}, s["limits"], "each link's maxBodyBytes")
+        for file_id, info in s["files"].items():
+            for n in w.members():
+                eq(bodo.file_info(s["app"], file_id, node=n), info, f"the visitor's file through node {n}")
+
+    def exercise(self, w, s):
+        for seed, token in enumerate(s["tokens"], start=1):
+            self._send(w, s, Visitor(token, seed + 10), f"again from {seed}".encode() * 16)
 
 
 def _xcalls(w, s, node=None):
