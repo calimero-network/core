@@ -73,13 +73,13 @@ struct App {
     state: BTreeMap<Vec<u8>, Vec<u8>>,
     seq: u64,
     budget: Budget,
-    _cache: tempfile::TempDir,
 }
 
 impl App {
     fn new() -> Self {
-        let cache = tempfile::tempdir().expect("tempdir");
-        let engine = WasmtimeEngine::new(cache.path().to_path_buf(), &[1; 32]).expect("engine");
+        let cache = Path::new(env!("CARGO_TARGET_TMPDIR")).join("compiled");
+        let engine = WasmtimeEngine::new(cache, &[1; 32]).expect("engine");
+        let _swept = engine.sweep_cache(|_| false);
         let prepared = engine
             .prepare("sample-hash", &built().component)
             .unwrap_or_else(|e| panic!("prepare sample: {e}"));
@@ -89,7 +89,6 @@ impl App {
             state: BTreeMap::new(),
             seq: 0,
             budget: Budget::call(),
-            _cache: cache,
         }
     }
 

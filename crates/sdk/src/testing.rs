@@ -426,12 +426,28 @@ pub struct SentXcall {
     pub on_behalf_of: Option<crate::env::Caller>,
 }
 
-/// One engine and compile cache for the whole test process: compiled components are keyed by
-/// their SHA-256, so tests share them. The cache directory lives until the process ends.
+/// The engine over compiled components kept beside the test binary, so the processes nextest
+/// starts for one test each share them; `None` when that directory cannot be made.
+fn engine_beside_binary() -> Option<WasmtimeEngine> {
+    let dir = std::env::current_exe()
+        .ok()?
+        .with_file_name("calimero-compiled");
+    // Who can write here can replace the test binary itself, so a fixed key is enough.
+    let engine = WasmtimeEngine::new(dir, &[0; 32]).ok()?;
+    // Earlier builds of an app leave theirs; one still in use is only compiled again.
+    let _swept = engine.sweep_cache(|_| false);
+    Some(engine)
+}
+
+/// One engine for the whole test process: compiled components are keyed by their SHA-256, so
+/// tests share them. A cache directory made here lives until the process ends.
 fn shared_engine() -> &'static WasmtimeEngine {
-    static ENGINE: OnceLock<(WasmtimeEngine, tempfile::TempDir)> = OnceLock::new();
+    static ENGINE: OnceLock<(WasmtimeEngine, Option<tempfile::TempDir>)> = OnceLock::new();
     &ENGINE
         .get_or_init(|| {
+            if let Some(engine) = engine_beside_binary() {
+                return (engine, None);
+            }
             // SAFETY: a test harness cannot continue without its engine; panicking fails the test.
             let dir = tempfile::tempdir().expect("harness cache dir");
             // The cache lives in a directory this process just created and owns, so a
@@ -440,7 +456,7 @@ fn shared_engine() -> &'static WasmtimeEngine {
             // SAFETY: as above.
             let engine =
                 WasmtimeEngine::new(dir.path().to_path_buf(), &[0; 32]).expect("wasmtime engine");
-            (engine, dir)
+            (engine, Some(dir))
         })
         .0
 }
