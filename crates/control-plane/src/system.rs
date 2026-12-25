@@ -984,9 +984,11 @@ pub fn refound(s: &mut SystemState, founders: &[NodeRecord], replicas: usize) {
         let _prev = s.fleet.nodes.insert(node.id, node.clone());
     }
     // The new fleet forms the tenant and session groups afresh (each tenant is
-    // seeded from root's mirror, `SeedTenant`); root's record that the old
-    // fleet formed them would keep it from founding any.
+    // seeded from root's mirror, `SeedTenant`), on voters of its own; root's record that the
+    // old fleet formed them would keep it from founding any.
     s.formed_groups.clear();
+    s.founding.clear();
+    s.group_voters.clear();
     let fleet: Vec<u64> = s.replica_nodes().map(|n| n.id).collect();
     let want = replicas.min(fleet.len()).max(1);
     for app in s.apps.records.values_mut() {
