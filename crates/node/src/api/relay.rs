@@ -378,6 +378,14 @@ pub(super) async fn relay(
         return next.run(req).await;
     }
     let ops = path.starts_with("/ops/");
+    if super::is_a_clients(path) {
+        if let Err(removed) = node.refuse_clients_once_struck() {
+            // What a peer passed on is for a group this node may still lead.
+            if node.refuse_once_removed().is_err() || !from_peer(&node, &mut req).await {
+                return removed.into_response();
+            }
+        }
+    }
     settle_vouch(&node, &mut req).await;
     let route = req
         .extensions()
@@ -434,6 +442,15 @@ fn vouch_secret() -> &'static str {
     &SECRET
 }
 
+/// Whether an identified peer of this cluster sent `req`.
+async fn from_peer(node: &Node, req: &mut Request) -> bool {
+    let key = req.extensions().get::<calimero_sealed::PeerKey>();
+    let key = key.copied().map(axum::Extension);
+    super::internal::peer(node, req.headers(), key)
+        .await
+        .is_ok()
+}
+
 /// Settle [`OPERATOR_HEADER`] on a request before any handler reads it: from an identified
 /// peer of this cluster (a relaying node, over its attested channel and with the cluster
 /// secret) it becomes [`vouch_secret`]; from anyone else it is removed.
@@ -441,14 +458,7 @@ async fn settle_vouch(node: &Node, req: &mut Request) {
     if !req.headers().contains_key(OPERATOR_HEADER) {
         return;
     }
-    let key = req
-        .extensions()
-        .get::<calimero_sealed::PeerKey>()
-        .copied()
-        .map(axum::Extension);
-    let from_peer = super::internal::peer(node, req.headers(), key)
-        .await
-        .is_ok();
+    let from_peer = from_peer(node, req).await;
     let headers = req.headers_mut();
     let _was = headers.remove(OPERATOR_HEADER);
     if from_peer {

@@ -788,6 +788,14 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             if *m.role != crate::system::shard::ShardId::Root {
                 return Err("founding voters are recorded only on root".into());
             }
+            // Only registered nodes found a group, and only one that is in use.
+            let gone = |id: &u64| !m.state.fleet.nodes.contains_key(id);
+            if m.state
+                .cluster_brings(super::cluster_version::Feature::RepeatedRemovals)
+                && (voters.iter().any(gone) || !m.state.is_family_group(group))
+            {
+                return Ok(Value::Null);
+            }
             if !m.state.formed_groups.contains(&group) && !voters.is_empty() {
                 let _first = m.state.founding.entry(group).or_insert(voters);
             }
@@ -1133,10 +1141,7 @@ fn note_group_voters(
         return Err(format!("a group's voters number 1 to {}", super::MAX_GROUP_VOTERS).into());
     }
     let s = &mut *m.state;
-    let known = s.formed_groups.contains(&group)
-        && (shard::is_session_group(group)
-            || (shard::is_tenant_group(group) && s.tenant_groups.values().any(|g| *g == group)));
-    if !known {
+    if !s.formed_groups.contains(&group) || !s.is_family_group(group) {
         return Err("no such formed tenant or session group".into());
     }
     if s.group_voters.get(&group) != Some(&voters) {

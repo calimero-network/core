@@ -14,6 +14,7 @@ fn job_nodes_are_listed_apart_from_replicas() {
     assert!(m.state.replica_node(&1).is_some());
     m.run_authorized(SystemCmd::RemoveNode {
         id: 2,
+        fleet_version: None,
         proof: serde_json::Value::Null,
     })
     .unwrap();
@@ -51,6 +52,7 @@ fn re_registering_a_node_never_changes_its_role() {
     assert_eq!(m.state.fleet.nodes[&2].addr, "v");
     m.run_authorized(SystemCmd::RemoveNode {
         id: 2,
+        fleet_version: None,
         proof: serde_json::Value::Null,
     })
     .unwrap();
@@ -122,6 +124,7 @@ fn a_nodes_epoch_moves_with_every_registration_and_removal() {
     let second = epoch(&m);
     m.run_authorized(SystemCmd::RemoveNode {
         id: 2,
+        fleet_version: None,
         proof: serde_json::Value::Null,
     })
     .unwrap();
@@ -213,7 +216,11 @@ fn the_fleet_and_quotas_need_the_operators_signature() {
         ("cluster", "__remove_node"),
         &json!({ "id": 9 }),
         &json!({ "id": 4 }),
-        |proof| SystemCmd::RemoveNode { id: 9, proof },
+        |proof| SystemCmd::RemoveNode {
+            id: 9,
+            fleet_version: None,
+            proof,
+        },
     );
     assert!(!m.state.fleet.nodes.contains_key(&9));
     let mut quotas = m.state.fleet.quotas.clone();
@@ -255,6 +262,7 @@ fn a_drain_takes_the_removals_signature_without_spending_it() {
     m.run(drain(&proof)).unwrap();
     m.run(SystemCmd::RemoveNode {
         id: 4,
+        fleet_version: None,
         proof: proof.clone(),
     })
     .unwrap();
@@ -321,7 +329,15 @@ fn a_cluster_founded_again_keeps_its_people_and_waits_for_its_apps() {
         slots: 0,
     };
     let mut s = before.clone();
+    s.formed_groups.insert(902);
+    s.founding.insert(901, vec![2, 4]);
+    s.group_voters.insert(902, vec![1, 2, 4]);
     super::refound(&mut s, &[node(1), node(5)], 3);
+    assert!(s.formed_groups.is_empty());
+    assert!(
+        s.founding.is_empty() && s.group_voters.is_empty(),
+        "its groups vote on its own nodes"
+    );
     let ids: Vec<u64> = s.fleet.nodes.keys().copied().collect();
     assert_eq!(ids, [1, 5, 9]);
     assert_eq!(s.fleet.nodes[&1].addr, "http://new1/");
@@ -348,4 +364,124 @@ fn a_cluster_founded_again_keeps_its_people_and_waits_for_its_apps() {
     super::refound(&mut s, &[1, 2, 3, 4].map(node), 3);
     let app = &s.apps.records["app"];
     assert_eq!((&app.replicas[..], &app.moving), (&[1, 2, 3, 4][..], &None));
+}
+
+/// Removing a removed node again takes a signature of its own and changes nothing, from the
+/// cluster version that brings it; the signature is spent, so it does not remove the node once
+/// it is registered again.
+#[test]
+fn a_removed_node_is_removed_again_on_a_signature_of_its_own() {
+    let (mut m, ..) = proven_cluster();
+    let sign = || signed("cluster", "__remove_node", &json!({ "id": 4 }));
+    let remove = |proof: &serde_json::Value| SystemCmd::RemoveNode {
+        id: 4,
+        fleet_version: None,
+        proof: proof.clone(),
+    };
+    let (first, second) = (sign(), sign());
+    m.run(remove(&first)).unwrap();
+    *m.state.cluster_version = Some("1.0.4".into());
+    assert_eq!(m.run(remove(&second)).unwrap_err(), "no such node");
+
+    *m.state.cluster_version = Some(
+        crate::system::cluster_version::Feature::RepeatedRemovals
+            .since()
+            .into(),
+    );
+    assert_eq!(
+        m.run(remove(&first)).unwrap_err(),
+        "that consent was used already"
+    );
+    let before = serde_json::to_value(&m.state.fleet).unwrap();
+    m.run(remove(&second)).unwrap();
+    assert_eq!(serde_json::to_value(&m.state.fleet).unwrap(), before);
+    let never = signed("cluster", "__remove_node", &json!({ "id": 9 }));
+    let never = SystemCmd::RemoveNode {
+        id: 9,
+        fleet_version: None,
+        proof: never,
+    };
+    assert_eq!(m.run(never).unwrap_err(), "no such node");
+
+    register(&mut m, 4, "replica");
+    assert_eq!(
+        m.run(remove(&second)).unwrap_err(),
+        "that consent was used already"
+    );
+    assert!(m.state.fleet.nodes.contains_key(&4));
+}
+
+/// Two removals checked on the same fleet: the log takes one, whichever leader wrote them. Below
+/// the cluster version every node applies both.
+#[test]
+fn a_removal_checked_before_the_fleet_changed_is_refused() {
+    use crate::system::cluster_version::Feature;
+    let (mut m, ..) = proven_cluster();
+    let remove = |id: u64, fleet_version: Option<u64>| SystemCmd::RemoveNode {
+        id,
+        fleet_version,
+        proof: signed("cluster", "__remove_node", &json!({ "id": id })),
+    };
+    for id in [5, 6, 7, 8] {
+        register(&mut m, id, "replica");
+    }
+    *m.state.cluster_version = Some("1.0.4".into());
+    m.run(remove(5, None)).unwrap();
+    m.run(remove(6, None)).unwrap();
+
+    *m.state.cluster_version = Some(Feature::RepeatedRemovals.since().into());
+    let checked = Some(m.state.fleet.version());
+    assert_eq!(
+        remove(7, checked).features(),
+        vec![Feature::RepeatedRemovals]
+    );
+    m.run(remove(7, checked)).unwrap();
+    for outdated in [checked, None] {
+        let refused = m.run(remove(8, outdated)).unwrap_err();
+        assert_eq!((refused.status(), refused.code()), (409, "FLEET_CHANGED"));
+        assert!(m.state.fleet.nodes.contains_key(&8));
+    }
+    m.run(remove(7, None)).unwrap();
+    m.run(remove(8, Some(m.state.fleet.version()))).unwrap();
+}
+
+/// A node stays until the groups founded with its vote are formed, and a founding record that names
+/// a removed node is not taken. Below the cluster version both apply.
+#[test]
+fn a_node_stays_until_the_groups_founded_with_it_are_formed() {
+    use crate::system::cluster_version::Feature;
+    let (mut m, ..) = proven_cluster();
+    let remove = |id: u64, fleet_version: Option<u64>| SystemCmd::RemoveNode {
+        id,
+        fleet_version,
+        proof: signed("cluster", "__remove_node", &json!({ "id": id })),
+    };
+    let session = crate::system::shard::session_group;
+    let found = |group: u64, id: u64| SystemCmd::FoundGroup {
+        group,
+        voters: vec![id],
+    };
+    for id in [5, 6, 7] {
+        register(&mut m, id, "replica");
+    }
+    *m.state.cluster_version = Some("1.0.4".into());
+    m.run_unproven(found(session(0), 5)).unwrap();
+    m.run(remove(5, None)).unwrap();
+    m.run_unproven(found(session(1), 5)).unwrap();
+    assert!(m.state.founding.contains_key(&session(1)));
+
+    *m.state.cluster_version = Some(Feature::RepeatedRemovals.since().into());
+    m.run_unproven(found(session(2), 6)).unwrap();
+    let refused = m.run(remove(6, Some(m.state.fleet.version()))).unwrap_err();
+    assert_eq!((refused.status(), refused.code()), (409, "FLEET_CHANGED"));
+    assert!(m.state.fleet.nodes.contains_key(&6));
+    m.run(remove(7, Some(m.state.fleet.version()))).unwrap();
+    let formed = SystemCmd::MarkGroupsFormed {
+        groups: vec![session(2)],
+    };
+    m.run_unproven(formed).unwrap();
+    m.run(remove(6, Some(m.state.fleet.version()))).unwrap();
+
+    m.run_unproven(found(session(3), 6)).unwrap();
+    assert!(!m.state.founding.contains_key(&session(3)));
 }

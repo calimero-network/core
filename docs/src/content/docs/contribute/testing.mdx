@@ -129,8 +129,8 @@ a bug: it stays dense only with a link to the issue.
 
 ### Seeded faults (`calimero-log`)
 
-`crates/log/tests/sim.rs` runs one group on three engines over the in-memory
-transport and, for each seed, a plan of 30 steps drawn from it: writes,
+`crates/log/tests/sim.rs` runs two groups on three engines over the in-memory
+transport and, for each seed, a plan of 30 steps drawn from it: writes to both groups,
 crashes (half of them losing the writes not yet synced, as power loss would),
 restarts, a node partitioned off, messages dropped or delayed, and snapshot
 builds with log purges that make a lagging or restarted node install a

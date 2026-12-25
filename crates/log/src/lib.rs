@@ -29,6 +29,7 @@ use openraft::{BasicNode, ReadPolicy, ServerState};
 use tokio::sync::{watch, Mutex, Semaphore};
 
 pub mod digest;
+mod flush;
 pub mod format;
 mod leases;
 pub mod machine;
@@ -637,6 +638,19 @@ impl<M: Machine> Group<M> {
         self.metrics().last_quorum_acked.map(|at| at.elapsed())
     }
 
+    /// On the leader: itself and the members that answered it within an election timeout.
+    #[must_use]
+    pub fn answering(&self) -> BTreeSet<NodeId> {
+        use openraft::Instant as _;
+        let within = Duration::from_millis(self.raft().config().election_timeout_max);
+        let heard = self.metrics().heartbeat.into_iter().flatten();
+        heard
+            .filter(|(_, at)| at.as_ref().is_some_and(|at| at.elapsed() < within))
+            .map(|(id, _)| id)
+            .chain([self.node])
+            .collect()
+    }
+
     /// Why this node's Raft core of the group stopped, while it is stopped.
     #[must_use]
     pub fn stopped(&self) -> Option<String> {
@@ -652,18 +666,18 @@ impl<M: Machine> Group<M> {
         })
     }
 
-    /// Start the group's Raft core again, on what the disk holds: the stopped
-    /// core's applied state was read again from the disk when it stopped
-    /// ([`machine::reload`]), and the new core takes the log from there.
     /// Tests only (feature `testing`): stop this group's Raft core and start a new one, as
     /// [`supervise`] does after a fault. `true` once the new core runs.
     #[cfg(feature = "testing")]
     pub async fn restart_for_test(&self) -> bool {
         let _stopped = self.raft().shutdown().await;
-        self.restart().await.is_ok()
+        matches!(self.restart().await, Ok(true))
     }
 
-    async fn restart(&self) -> eyre::Result<()> {
+    /// Start the group's Raft core again, on what the disk holds: the applied state is read from
+    /// it again ([`machine::reload`]), and the new core takes the log from there. `false` if the
+    /// group closed meanwhile, so no core runs.
+    async fn restart(&self) -> eyre::Result<bool> {
         let _n = self.reopen.restarts.fetch_add(1, Ordering::AcqRel);
         let old = self.raft();
         let _stopped = old.shutdown().await;
@@ -672,14 +686,27 @@ impl<M: Machine> Group<M> {
             let shared = Arc::clone(&self.shared);
             let (db, state) = (Arc::clone(&self.reopen.db), self.state.clone());
             let applied_tx = Arc::clone(&self.reopen.applied_tx);
+            let group = self.id;
             tokio::task::spawn_blocking(move || {
+                // The new core counts every entry it finds as this node's, and the stopped one may
+                // have left some whose sync failed or has not run.
+                db.sync(&[group])?;
                 let mut st = shared
                     .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 shared.clear_poison();
+                // Set under this lock: the rows may be of the group started again since.
+                if state.flags.removed.load(Ordering::Acquire) {
+                    return Ok(());
+                }
                 machine::reload(&db, &state, &mut st, &applied_tx)
             })
             .await??;
+        }
+        // Closed meanwhile, the group may run again on this log: a core opened now would apply
+        // that one's entries to this state.
+        if self.reopen.closed.load(Ordering::Acquire) {
+            return Ok(false);
         }
         let sm = machine::StateMachine::reopened(
             self.id,
@@ -712,7 +739,7 @@ impl<M: Machine> Group<M> {
         };
         if let Some(raft) = unused {
             let _stopped = raft.shutdown().await;
-            return Ok(());
+            return Ok(false);
         }
         // A new core holds no lease.
         *self
@@ -721,7 +748,7 @@ impl<M: Machine> Group<M> {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         // A new core is a new leadership: catch up again before proposing.
         self.caught_up.store(0, Ordering::Release);
-        Ok(())
+        Ok(true)
     }
 
     /// The group's durable state on this node.
@@ -1593,6 +1620,70 @@ impl<M: Machine> Group<M> {
             .map(|n| n.addr.clone())
     }
 
+    /// The addresses the voters and learners of this group were added with.
+    #[must_use]
+    pub fn member_addrs(&self) -> Vec<String> {
+        let m = self.raft().metrics().borrow_watched().clone();
+        let members = m.membership_config.membership().nodes();
+        members.map(|(_, n)| n.addr.clone()).collect()
+    }
+
+    /// [`Group::member_addr`] by the membership this node knows to be committed: a member being
+    /// removed stays until then, though this node may have written the entry that removes it.
+    #[must_use]
+    pub fn committed_member_addr(&self, id: NodeId) -> Option<String> {
+        let m = self.raft().metrics().borrow_watched().clone();
+        let members = m.committed_membership_config.membership();
+        members.get_node(&id).map(|n| n.addr.clone())
+    }
+
+    /// The voters by the newest membership this node has written and by the one it knows to be
+    /// committed: a voter counts until the change that drops it can no longer be taken back.
+    #[must_use]
+    pub fn counted_voters(&self) -> BTreeSet<NodeId> {
+        let m = self.metrics();
+        let memberships = [&m.membership_config, &m.committed_membership_config];
+        let voters = memberships.iter().flat_map(|c| c.membership().voter_ids());
+        voters.collect()
+    }
+
+    /// The voters that a committed change of the group's voters ends with, while its second step is
+    /// not written.
+    #[must_use]
+    pub fn voters_half_changed_to(&self) -> Option<BTreeSet<NodeId>> {
+        let m = self.metrics();
+        if m.membership_config != m.committed_membership_config {
+            return None;
+        }
+        let steps = m.membership_config.membership().get_joint_config();
+        steps.last().filter(|_| steps.len() > 1).cloned()
+    }
+
+    /// Ask voter `to` to take the lead from this leader now. Asked, not done: a voter that is
+    /// down or behind does not take it, and this node can win again.
+    pub async fn hand_lead_to(&self, to: NodeId) -> Result<(), WriteError> {
+        let asked = self.raft().trigger().transfer_leader(to).await;
+        asked.map_err(|e| WriteError::Unavailable(e.to_string()))
+    }
+
+    /// Wait until the membership this node knows to be committed names `id` no more, until
+    /// `deadline` ([`Deadline`]; [`WriteError::TimedOut`] past it).
+    pub async fn wait_left(&self, id: NodeId, deadline: Deadline) -> Result<(), WriteError> {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let gone = |m: &types::Metrics| {
+            let members = m.committed_membership_config.membership();
+            members.get_node(&id).is_none()
+        };
+        match self.raft().wait(Some(left)).metrics(gone, MEMBERSHIP).await {
+            Ok(_) => Ok(()),
+            Err(openraft::metrics::WaitError::Timeout(..)) => Err(WriteError::TimedOut {
+                waiting: MEMBERSHIP,
+                late: Late::unknown(),
+            }),
+            Err(e) => Err(WriteError::Unavailable(e.to_string())),
+        }
+    }
+
     #[must_use]
     pub fn status(&self) -> Status {
         let m = self.raft().metrics().borrow_watched().clone();
@@ -2231,9 +2322,16 @@ async fn supervise<M: Machine>(group: Weak<Group<M>>) {
         }
         started = tokio::time::Instant::now();
         match g.restart().await {
-            Ok(()) => {
+            Ok(true) => {
                 tracing::warn!(group = g.id, "the group's Raft core restarted");
                 g.state.flags.recount.notify_one();
+            }
+            Ok(false) => {
+                tracing::info!(
+                    group = g.id,
+                    "the group closed while its Raft core restarted: none runs"
+                );
+                return;
             }
             Err(e) => tracing::error!(group = g.id, error = %e,
                 "the group's Raft core could not restart; it tries again"),

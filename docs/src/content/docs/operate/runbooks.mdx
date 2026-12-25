@@ -100,8 +100,29 @@ and grow:
    with `details.leaderUrl`): `meroctl --ops-token T --operator-key-file F ops remove-node ID`
    (`DELETE /ops/nodes/{id}`). It leaves the directory and the system group; a
    registered learner takes its vote while fewer than 3 voters are left.
+   If the request ends after the node left the directory and before it left the system group, send
+   it again: it goes on from there. The leader also finishes such a removal on its own.
+   A `503` that says the node cannot leave the system group yet changed nothing, and nothing goes
+   on by itself: it names the voters that do not answer, or the learner that would take the vote
+   and is behind. Bring those back, or remove that learner first, then send the request again.
+   Remove several nodes one after the other: while one removed earlier still votes in the system
+   group, the next voter is refused with `503`, which names that node. A node without a vote (a
+   learner) can go at any time.
+   When the `503` goes on naming the same tenant or session groups, restart the node.
 
-3. Stop the process and retire its data disk. Only a signed `ops add-node`
+3. Go on once the request answered `200`: the system group's committed membership then
+   names the node no more, and no tenant or session group votes on it. After any other answer, or none, the node may still count in the
+   group's majority: do not stop it yet, and send the request again to the leader there is
+   now. Sent again after the node left, it answers `200`.
+   While the `200` does not come, keep the node running, and see that every other voter, and the
+   learner that takes the vote, runs and is reached by the others and by the node being removed:
+   the change needs a majority of the voters without the node too. If the others run and reach
+   each other, and the link from the node being removed to one of them cannot be restored, restart
+   the node being removed, so that the others can elect. Then send the request to the new leader.
+   While the node is still in a group, the leader's `calimero_removed_node_still_member`
+   names it, and its log usually says what the removal waits for.
+
+4. Stop the process and retire its data disk. Only a signed `ops add-node`
    brings it back.
 
 </Steps>
@@ -267,6 +288,11 @@ on an older release than the one that wrote it. A backup from before
 manifests (format 0, a lone `.snap` file) restores only into the group it
 was taken from, since nothing seals its file name: take a new backup once
 the cluster runs a release that writes manifests.
+
+So a cluster that went back to an older release refuses the backups the newer one
+wrote (`409 BACKUP_FROM_NEWER_RELEASE`, which names that release). Either run
+the newer release again and restore there, or name a backup from before it:
+`ops restore <app> --backup NAME`. What the app wrote after that backup is lost.
 
 **Trust.** A backup is sealed under the cluster key K_c, so only a node of
 the same cluster opens it, whatever its release; the operator holding the

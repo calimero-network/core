@@ -113,6 +113,8 @@ pub enum RejectionKind {
     ChangeNotReady,
     /// `403 PASSKEY_TOO_NEW`: [`super::PASSKEY_TOO_NEW`].
     PasskeyTooNew,
+    /// `409 FLEET_CHANGED`: a node's removal, checked on a fleet that changed since.
+    FleetChanged,
 }
 
 impl RejectionKind {
@@ -148,6 +150,7 @@ impl RejectionKind {
         Self::NoRestorePoint,
         Self::UndoWindowPassed,
         Self::UndoStale,
+        Self::FleetChanged,
         Self::UndoNotAsNamed,
         Self::UndoReleaseGone,
         Self::RecoveryKeyRequired,
@@ -199,6 +202,7 @@ impl RejectionKind {
             Self::NoRestorePoint => "NO_RESTORE_POINT",
             Self::UndoWindowPassed => "UNDO_WINDOW_PASSED",
             Self::UndoStale => "UNDO_STALE",
+            Self::FleetChanged => "FLEET_CHANGED",
             Self::UndoNotAsNamed => "UNDO_NOT_AS_NAMED",
             Self::UndoReleaseGone => "UNDO_RELEASE_GONE",
             Self::RecoveryKeyRequired => "RECOVERY_KEY_REQUIRED",
@@ -261,7 +265,8 @@ impl RejectionKind {
             | Self::LineageOlderRelease
             | Self::OperatorSecretVersion
             | Self::ChangePending
-            | Self::ChangeNotReady => 409,
+            | Self::ChangeNotReady
+            | Self::FleetChanged => 409,
         }
     }
 
