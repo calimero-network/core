@@ -22,7 +22,7 @@ import HTTPTypes
 ///
 /// **Pages.** A route that lists a collection takes `?cursor=<opaque>&limit=<number>` (`limit` 1 to 100, default 100; any other value is `400 BAD_LIMIT`) and answers `{ items, next }`, with `next` the `cursor` of the next page and `null` on the last (`GET /orgs/{org}` pages its people inside the record). A cursor is opaque: pass back the `next` as given; an empty one, one that is not base64url or not UTF-8, or one over 512 characters is `400 BAD_CURSOR`.
 ///
-/// **Retries.** `x-calimero-retry-safe` marks the operations a client may send again after a `503` or a lost answer (`x-calimero-retry-requires` names the body field that makes it so, an idempotency key). The sealed channel's own `503` (an `Error` with `error: "busy"`, outside the envelope: too many sealed requests or sessions at once) carries `Retry-After: 1` on any sealed route, and so does `GET /attestation`'s `503 BUSY` (too many quotes at once); the node's `503 UNAVAILABLE` answers carry none. While the node is under load a handshake's `503` also carries `x-calimero-handshake-cookie`: send the same handshake again once with that header before waiting out the `Retry-After`. `x-calimero-step-up` (with `x-calimero-user-verification`, and `x-calimero-step-up-when` where it applies only sometimes) and `x-calimero-operator` mark the two-round operations below.
+/// **Retries.** `x-calimero-retry-safe` marks the operations a client may send again after a `503` or a lost answer (`x-calimero-retry-requires` names the body field that makes it so, an idempotency key). The sealed channel's own `503` (an `Error` with `error: "busy"`, outside the envelope: too many sealed requests or sessions at once) carries `Retry-After: 1` on any sealed route, and so does `GET /attestation`'s `503 BUSY` (too many quotes at once); a `503 UNAVAILABLE` of the node may carry it, without `details`. While the node is under load a handshake's `503` also carries `x-calimero-handshake-cookie`: send the same handshake again once with that header before waiting out the `Retry-After`. `x-calimero-step-up` (with `x-calimero-user-verification`, and `x-calimero-step-up-when` where it applies only sometimes) and `x-calimero-operator` mark the two-round operations below.
 ///
 /// **Numbers** that may exceed 2^53 (fuel, bytes) travel as decimal strings; every other integer is `format: int64` (read it into a 64-bit integer), and stays below 2^53.
 public struct Client: APIProtocol {
@@ -1290,7 +1290,7 @@ public struct Client: APIProtocol {
     }
     /// An app's events as server-sent events
     ///
-    /// Committed events from index `from`, then live ones, each to its audience. `from` = 2^53 - 1 asks for live events only; a lower one past the app's newest entry is an index of the log from before a restore, and the stream starts with `events-reset`. When the node may no longer have an event the stream has yet to send, a frame says `event: events-reset` (`{}`, no id) ahead of what follows: read the state again. With `watch=true`, a watch stream instead: its first frame is `event: stream` with `{ stream }`, then `event: view-result` (`id: <index>:<seq>`, `{ sub, index, answer }`, or `{ sub, index, error }` for an app error) when a watched view's answer changed (the first change at once, then at most one per the watch's interval), `event: view-changed` (`{ sub, index }`) when the new answer is over 64 KiB (read it), and `event: watch-ended` (`{ sub, reason }`: `access-lost`, `view-refused` or `read-set-unbounded`) when a watch is dropped. `stream` with `last` (or `Last-Event-ID`) resumes a stream within 30 s: each watch touched after `last` is sent its current answer again; a stream that is gone comes back as a new one followed by `event: watch-reset` (`{}`), and its watches must be added again.
+    /// Committed events from index `from`, then live ones, each to its audience. `from` = 2^53 - 1 asks for live events only; a lower one past the app's newest entry is an index of the log from before a restore, and the stream starts with `events-reset`. When the node may no longer have an event the stream has yet to send, a frame says `event: events-reset` (`{}`, no id) ahead of what follows: read the state again. With `watch=true`, a watch stream instead: its first frame is `event: stream` with `{ stream }`, then `event: view-result` (`id: <index>:<seq>`, `{ sub, index, answer }`, or `{ sub, index, error }` for an app error) when a watched view's answer changed (the first change at once, then at most one per the watch's interval), `event: view-changed` (`{ sub, index }`) when the new answer is over 64 KiB (read it), and `event: watch-ended` (`{ sub, reason }`: `access-lost`, `view-refused` or `read-set-unbounded`) when a watch is dropped. `stream` with `last` (or `Last-Event-ID`) resumes a stream within 30 s: each watch touched after `last` is sent its current answer again; a stream that is gone comes back as a new one followed by `event: watch-reset` (`{}`), and its watches must be added again. A public link's visitor opens it where the instance's release declares `visitors.events` and hears only the events addressed to its key (`visitors` audience) and its own calls' `caller` events, never `all`; its link is judged again with every batch, and opening takes one token of the link's rate.
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -1384,7 +1384,7 @@ public struct Client: APIProtocol {
     }
     /// Export the whole app
     ///
-    /// The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`), and at most `maxExportStreamsPerNode` exports at once on a node, 32 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). An app of more than 200,000 files, 8 GiB of state or whose state takes over ten minutes to read is `413 TOO_LARGE`. The step-up is checked last, so a refusal above (`429`, or `503` from a node that does not host the app) leaves the passkey approval unused. No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, a run's logs and the files a run holds. A node that does not host the app answers `503`; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do.
+    /// The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`), and at most `maxExportStreamsPerNode` exports at once on a node, 32 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). An app of more than 200,000 files, 8 GiB of state or whose state takes over ten minutes to read is `413 TOO_LARGE`. The step-up is checked last, so a refusal above (`429`, or `503` from a node that does not host the app) leaves the passkey approval unused. No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, a run's logs and the files a run holds. A node that does not host the app answers `503`; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do. With `jointAccount`, a member exports for that joint account: the approval states who receives it (`to`, a member; the caller when left out), each member sends the same request naming the same `to` (`409 JOINT_APPROVALS_NEEDED` until enough did, and `needed: 0` for a member it is not for), and it streams once, to `to` alone: a stream cut short needs new approvals.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -1459,7 +1459,7 @@ public struct Client: APIProtocol {
     }
     /// An app's export log
     ///
-    /// Every export made through `POST /apps/{app}/export` and `POST /apps/{app}/export/{reference}` by the app's owner or an organization member, as core logged it before any byte left (the app cannot write or drop a row), the last 1,000 (a single-file row goes before a whole-export row), with `by` as `account:<id>`, `refs` the file's id or for a whole export the state's SHA-256 followed by the first files, and `bytes`; the egress log holds none of them. The app's owner or an admin of its organization.
+    /// Every export made through `POST /apps/{app}/export` and `POST /apps/{app}/export/{reference}` by the app's owner or an organization member, as core logged it before any byte left (the app cannot write or drop a row), the last 1,000 (a single-file row goes before a whole-export row), with `by` as `account:<id>`, `refs` the file's id or for a whole export the state's SHA-256 followed by the first files, and `bytes`; the egress log holds none of them. The app's owner or an admin of its organization, and every member of a joint account that is either.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend).
     ///
@@ -1539,9 +1539,9 @@ public struct Client: APIProtocol {
     }
     /// Export one file of the app
     ///
-    /// The owner and the organization's members, 30 a minute per account (shared with the whole-app export), held to the files routes' reach rules: a key scoped to methods without `__blob` is `403`. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app and one that may not leave are `404`. The stream stops when the caller stops being a member. A node streams at most `maxRefExportStreamsPerNode` single-file exports at once, 24 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`).
+    /// The owner and the organization's members, 30 a minute per account (shared with the whole-app export), held to the files routes' reach rules: a key scoped to methods without `__blob` is `403`. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app and one that may not leave are `404`. The stream stops when the caller stops being a member. A node streams at most `maxRefExportStreamsPerNode` single-file exports at once, 24 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). Where a joint account owns the organization, a member alone is `403`: its members export the file with `jointAccount`, as the whole app (`412`, then `409 JOINT_APPROVALS_NEEDED` until enough approved), to `to` alone, once.
     ///
-    /// **Who:** signed in (a session or an API key).
+    /// **Who:** signed in (a session or an API key). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
     /// - Remark: HTTP `POST /apps/{app}/export/{reference}`.
     /// - Remark: Generated from `#/paths//apps/{app}/export/{reference}/post(export_ref)`.
@@ -1566,7 +1566,18 @@ public struct Client: APIProtocol {
                     in: &request.headerFields,
                     contentTypes: input.headers.accept
                 )
-                return (request, nil)
+                let body: OpenAPIRuntime.HTTPBody?
+                switch input.body {
+                case .none:
+                    body = nil
+                case let .json(value):
+                    body = try converter.setOptionalRequestBodyAsJSON(
+                        value,
+                        headerFields: &request.headerFields,
+                        contentType: "application/json; charset=utf-8"
+                    )
+                }
+                return (request, body)
             },
             deserializer: { response, responseBody in
                 switch response.status.code {
@@ -2914,7 +2925,7 @@ public struct Client: APIProtocol {
     }
     /// Who is present
     ///
-    /// One entry per present device (a session's passkey, or an API key): its account, device and state (hex).
+    /// One entry per present device (a session's passkey, or an API key): its account, device and state (hex). A visitor through one of the instance's public links, where its release declares `visitors.presence`, sees only the members' entries addressed to it (`403 VISITOR_ONLY` where the release does not, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings `visitorPresence`); each request takes one of the link's `ratePerMinute` (`429 TOO_MANY_VISITS`).
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -2980,7 +2991,7 @@ public struct Client: APIProtocol {
     }
     /// Publish presence
     ///
-    /// The caller's presence state (hex), in sequence; not logged. A `null` (or absent) `state` retracts it.
+    /// The caller's presence state (hex), in sequence; not logged. A `null` (or absent) `state` retracts it. A member's `to` (at most 16 visitor keys, 64 lowercase hex) addresses the entry to those visitors too, once the cluster version brings `visitorPresence` (`409 FEATURE_NOT_ACTIVE` before). A visitor through one of the instance's public links publishes as `(visitor:<key>, link:<link>)`, where the release declares `visitors.presence`: members see it, no visitor does, and it addresses no one (`400 BAD_REQUEST` with `to`).
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -3054,6 +3065,8 @@ public struct Client: APIProtocol {
         )
     }
     /// Presence as server-sent events
+    ///
+    /// A `snapshot`, then a `presence` diff per change, as `GET /apps/{app}/presence` shows them: a visitor sees only the entries addressed to it, and an author leave (`state: null`) once it no longer is. A visitor holds at most 4 such streams on a node and a link's visitors 256 (`429 RATE_LIMITED`).
     ///
     /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
     ///
@@ -3199,7 +3212,7 @@ public struct Client: APIProtocol {
     }
     /// Make a public link of an instance
     ///
-    /// A link whose token lets anyone call the instance's `#[app::public]` methods as an anonymous visitor (`Caller::Visitor { link, key }`), whatever its access: send `Authorization: Bearer vis1.<token>.<visitor key>.<at>.<signature>`, the visitor's own Ed25519 key (64 hex) signing `"calimero.visitor.v1\0" ‖ link ‖ 0 ‖ key ‖ 0 ‖ at` (hex) with `at` within 5 minutes of the node's clock. Whoever may change the instance's access, while its organization allows public links (`409 PUBLIC_LINKS_OFF`). `ratePerMinute` (1 to 600, default 60) bounds each visitor's calls on each node; `expiresAt` (Unix seconds) is optional. The token is answered once; the log keeps only its public key (`link`). At most 16 per instance. `412` first;
+    /// A link whose token lets anyone call the instance's `#[app::public]` methods as an anonymous visitor (`Caller::Visitor { link, key }`), whatever its access: send `Authorization: Bearer vis1.<token>.<visitor key>.<at>.<signature>`, the visitor's own Ed25519 key (64 hex) signing `"calimero.visitor.v1\0" ‖ link ‖ 0 ‖ key ‖ 0 ‖ at` (hex) with `at` within 5 minutes of the node's clock. Whoever may change the instance's access, while its organization allows public links (`409 PUBLIC_LINKS_OFF`). `ratePerMinute` (1 to 600, default 60) bounds each visitor's calls on each node; `expiresAt` (Unix seconds) is optional. `maxBodyBytes` (default 0, at most 16 MiB) is the largest byte body one visitor's call may send through it, to a method that takes visitors' bodies in a release that declares `visitors.bodies`; more than 0 needs a cluster version that brings `visitorBodies` (`409 FEATURE_NOT_ACTIVE`). The token is answered once; the log keeps only its public key (`link`). At most 16 per instance. `412` first;
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -3251,6 +3264,82 @@ public struct Client: APIProtocol {
                     case "application/json":
                         body = try await converter.getResponseBodyAsJSON(
                             Components.Schemas.PublicLinkMade.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(body: body))
+                default:
+                    return .undocumented(
+                        statusCode: response.status.code,
+                        .init(
+                            headerFields: response.headerFields,
+                            body: responseBody
+                        )
+                    )
+                }
+            }
+        )
+    }
+    /// Set the bodies a public link takes
+    ///
+    /// `maxBodyBytes` (0 to 16 MiB; 0: none) is the largest byte body one visitor's call may send through the link, to a method that takes visitors' bodies in a release that declares `visitors.bodies`. Whoever may change the instance's access; needs a cluster version that brings `visitorBodies`. The link keeps its other terms. `412` first.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `POST /apps/{app}/public-links/{link}`.
+    /// - Remark: Generated from `#/paths//apps/{app}/public-links/{link}/post(public_link_bodies)`.
+    public func publicLinkBodies(_ input: Operations.PublicLinkBodies.Input) async throws -> Operations.PublicLinkBodies.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.PublicLinkBodies.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/apps/{}/public-links/{}",
+                    parameters: [
+                        input.path.app,
+                        input.path.link
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .post
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                let body: OpenAPIRuntime.HTTPBody?
+                switch input.body {
+                case let .json(value):
+                    body = try converter.setRequiredRequestBodyAsJSON(
+                        value,
+                        headerFields: &request.headerFields,
+                        contentType: "application/json; charset=utf-8"
+                    )
+                }
+                return (request, body)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.PublicLinkBodies.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            OpenAPIRuntime.OpenAPIObjectContainer.self,
                             from: responseBody,
                             transforming: { value in
                                 .json(value)
@@ -3866,7 +3955,7 @@ public struct Client: APIProtocol {
     }
     /// Hand an app to another account
     ///
-    /// The owner (for an organization's app, while a member and in the app's team), or an organization admin; only to a member of the app's organization (`400 REJECTED` before the passkey is asked for). Answers `null`.
+    /// The owner (for an organization's app, while a member and in the app's team), or an organization admin; only to a member of the app's organization (`400 REJECTED` before the passkey is asked for). With `jointAccount`, a member acts for that joint account: the step-up is the member's approval of this exact request, and it goes through once enough members made it (`409 JOINT_APPROVALS_NEEDED` until then). A joint account takes an app only in an organization it owns. Answers `null`.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -4124,7 +4213,7 @@ public struct Client: APIProtocol {
     }
     /// Upgrade an app instance
     ///
-    /// To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. Where the release uses (`mode = "create"`) apps the instance lacks, the statement also names them (`adds`: by name, `{ package, version }`), and each is created and linked first, with organization access only, then the app moves. Every one of them, and what each creates in turn, is judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; `409 USES_NOT_INSTALLED`; placement). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the app stays on its release, and a retry creates only those still missing; an upgrade key creates none (`403 FORBIDDEN`), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`, both before the step-up. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`).
+    /// To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. Where the release uses (`mode = "create"`) apps the instance lacks, the statement also names them (`adds`: by name, `{ package, version }`), and each is created and linked first, with organization access only, then the app moves. Every one of them, and what each creates in turn, is judged before the step-up (the owner's app quota for all of them, `429 QUOTA_EXCEEDED`; `400 UNIT_TOO_DEEP`; `409 USES_NOT_INSTALLED`; placement). One whose `init` fails is deleted with its link (`422 INIT_FAILED`), the app stays on its release, and a retry creates only those still missing; an upgrade key creates none (`403 FORBIDDEN`), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`, both before the step-up. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up. With `moveLineage: true` an owner or admin of the app's organization (never an operator, an upgrade key, an auto-update or a publisher) moves it to a release of another package it may use: the update is red (`movesLineage`), the step-up statement names the target package, version and signer, the pin is re-targeted to it from then on (versions of unrelated packages are not compared), and below cluster version 1.0.2 it is `409 FEATURE_NOT_ACTIVE`. Where the policy asks for a second approver, the first approval names the same package and version (`POST /apps/{app}/upgrade-approvals`). With `jointAccount`, a member acts for that joint account: the step-up is the member's approval of this exact request, and it goes through once enough members made it (`409 JOINT_APPROVALS_NEEDED` until then).
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
     ///
@@ -8994,6 +9083,370 @@ public struct Client: APIProtocol {
                     case "application/json":
                         body = try await converter.getResponseBodyAsJSON(
                             Components.Schemas.InviteRedeemed.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(body: body))
+                default:
+                    return .undocumented(
+                        statusCode: response.status.code,
+                        .init(
+                            headerFields: response.headerFields,
+                            body: responseBody
+                        )
+                    )
+                }
+            }
+        )
+    }
+    /// Your joint accounts
+    ///
+    /// Each joint account you are a member of: its members and whether each accepted, how many must approve (`threshold`), and the actions waiting on them, with who approved each. An action done or expired may stay listed until the next approval.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend).
+    ///
+    /// - Remark: HTTP `GET /joint-accounts`.
+    /// - Remark: Generated from `#/paths//joint-accounts/get(joint_list)`.
+    public func jointList(_ input: Operations.JointList.Input) async throws -> Operations.JointList.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.JointList.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/joint-accounts",
+                    parameters: []
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .get
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                return (request, nil)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.JointList.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.JointAccounts.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(body: body))
+                default:
+                    return .undocumented(
+                        statusCode: response.status.code,
+                        .init(
+                            headerFields: response.headerFields,
+                            body: responseBody
+                        )
+                    )
+                }
+            }
+        )
+    }
+    /// Make a joint account
+    ///
+    /// An account 2 to 10 accounts hold together (`members`, you among them), which acts only when `threshold` of them (all when left out, at least 2) approve the same action with their own passkeys. Nobody signs in to it, and its members and threshold never change. It holds and does nothing until every other member accepts it. `412` first. `400 REJECTED` where the operator upgrades the cluster's apps; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.3.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `POST /joint-accounts`.
+    /// - Remark: Generated from `#/paths//joint-accounts/post(joint_create)`.
+    public func jointCreate(_ input: Operations.JointCreate.Input) async throws -> Operations.JointCreate.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.JointCreate.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/joint-accounts",
+                    parameters: []
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .post
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                let body: OpenAPIRuntime.HTTPBody?
+                switch input.body {
+                case let .json(value):
+                    body = try converter.setRequiredRequestBodyAsJSON(
+                        value,
+                        headerFields: &request.headerFields,
+                        contentType: "application/json; charset=utf-8"
+                    )
+                }
+                return (request, body)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.JointCreate.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.JointAccountMade.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(body: body))
+                default:
+                    return .undocumented(
+                        statusCode: response.status.code,
+                        .init(
+                            headerFields: response.headerFields,
+                            body: responseBody
+                        )
+                    )
+                }
+            }
+        )
+    }
+    /// Accept a joint account
+    ///
+    /// As one of its members, with a passkey over its name, members and threshold (`412` first).
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `POST /joint-accounts/{account}/accept`.
+    /// - Remark: Generated from `#/paths//joint-accounts/{account}/accept/post(joint_accept)`.
+    public func jointAccept(_ input: Operations.JointAccept.Input) async throws -> Operations.JointAccept.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.JointAccept.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/joint-accounts/{}/accept",
+                    parameters: [
+                        input.path.account
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .post
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                let body: OpenAPIRuntime.HTTPBody?
+                switch input.body {
+                case .none:
+                    body = nil
+                case let .json(value):
+                    body = try converter.setOptionalRequestBodyAsJSON(
+                        value,
+                        headerFields: &request.headerFields,
+                        contentType: "application/json; charset=utf-8"
+                    )
+                }
+                return (request, body)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.JointAccept.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            OpenAPIRuntime.OpenAPIObjectContainer.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(body: body))
+                default:
+                    return .undocumented(
+                        statusCode: response.status.code,
+                        .init(
+                            headerFields: response.headerFields,
+                            body: responseBody
+                        )
+                    )
+                }
+            }
+        )
+    }
+    /// Approve a waiting action
+    ///
+    /// As a member of the joint account, the action `GET /joint-accounts` lists with this `id`: with your passkey (`412` first). It records the approval and carries nothing out: once `needed` is 0, the request that proposed the action goes through when a member sends it again. `404` when the action was done or expired.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `POST /joint-accounts/{account}/approve`.
+    /// - Remark: Generated from `#/paths//joint-accounts/{account}/approve/post(joint_approve)`.
+    public func jointApprove(_ input: Operations.JointApprove.Input) async throws -> Operations.JointApprove.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.JointApprove.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/joint-accounts/{}/approve",
+                    parameters: [
+                        input.path.account
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .post
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                let body: OpenAPIRuntime.HTTPBody?
+                switch input.body {
+                case let .json(value):
+                    body = try converter.setRequiredRequestBodyAsJSON(
+                        value,
+                        headerFields: &request.headerFields,
+                        contentType: "application/json; charset=utf-8"
+                    )
+                }
+                return (request, body)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.JointApprove.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.JointApprovals.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(body: body))
+                default:
+                    return .undocumented(
+                        statusCode: response.status.code,
+                        .init(
+                            headerFields: response.headerFields,
+                            body: responseBody
+                        )
+                    )
+                }
+            }
+        )
+    }
+    /// Take back your approval
+    ///
+    /// Of the action `GET /joint-accounts` lists with this `id`, with your passkey (`412` first); an action nobody approves any more disappears. It may not stop one that already has enough approvals. `404` when you have no approval of it.
+    ///
+    /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+    ///
+    /// - Remark: HTTP `POST /joint-accounts/{account}/withdraw`.
+    /// - Remark: Generated from `#/paths//joint-accounts/{account}/withdraw/post(joint_withdraw)`.
+    public func jointWithdraw(_ input: Operations.JointWithdraw.Input) async throws -> Operations.JointWithdraw.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.JointWithdraw.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/joint-accounts/{}/withdraw",
+                    parameters: [
+                        input.path.account
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .post
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                let body: OpenAPIRuntime.HTTPBody?
+                switch input.body {
+                case let .json(value):
+                    body = try converter.setRequiredRequestBodyAsJSON(
+                        value,
+                        headerFields: &request.headerFields,
+                        contentType: "application/json; charset=utf-8"
+                    )
+                }
+                return (request, body)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.JointWithdraw.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            OpenAPIRuntime.OpenAPIObjectContainer.self,
                             from: responseBody,
                             transforming: { value in
                                 .json(value)

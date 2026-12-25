@@ -176,6 +176,7 @@ pub(super) fn forwarded(f: &Fixture, method: &str, account: String, mark: FileMa
         body: Some(CallBody {
             mark,
             uploader: account.clone(),
+            visitor: None,
             sources: Vec::new(),
             known: false,
         }),
@@ -216,6 +217,7 @@ pub(super) fn body_call_of(
         body: Some(CallBody {
             mark,
             uploader: uploader.clone(),
+            visitor: None,
             sources: Vec::new(),
             known: false,
         }),

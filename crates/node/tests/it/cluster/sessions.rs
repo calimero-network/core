@@ -230,7 +230,8 @@ async fn a_reused_refresh_token_revokes_the_session_on_a_lagging_node() {
 }
 
 /// Wait until every node hosts every session group and each group has exactly one leader.
-/// `Cluster::start` waits for root alone; a session group may still be forming or electing.
+/// `Cluster::start` waits for one leader per session group, not for every node to host each
+/// group, and a group may still be changing leader.
 /// A test that holds the applies of the groups a node does not lead must take that set once
 /// leadership has settled: a group without a leader yet reads as one the node does not lead,
 /// and when the node then wins its election it leads a group whose applies it holds, so every

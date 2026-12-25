@@ -162,6 +162,7 @@ fn audience_json(audience: &Audience) -> Value {
         Audience::Team(team) => json!({ "kind": "team", "team": team }),
         Audience::OrgMembers(org) => json!({ "kind": "orgMembers", "org": org }),
         Audience::OrgAdmins(org) => json!({ "kind": "orgAdmins", "org": org }),
+        Audience::Visitors(keys) => json!({ "kind": "visitors", "keys": keys }),
     }
 }
 

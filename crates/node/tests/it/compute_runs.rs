@@ -2289,6 +2289,39 @@ async fn a_run_over_the_file_quota_is_billed_what_its_job_node_signed() {
     rig.billed_exactly(Billed::of(signed, 1, 0)).await;
 }
 
+/// What a node owes the meter for a run is not dropped, as that of an app it no longer hosts is,
+/// while its replica of the app installs a newer copy: it is billed once that copy shows the run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_run_that_ended_is_billed_after_an_install() {
+    let rig = Rig::start(&[JOB_A]).await;
+    let file = rig.upload(&input()).await;
+    let run = rig.begin("startDigest", json!({ "inputs": [file] })).await;
+    let outcome = rig.outcome_within(&run, 60).await;
+    assert_eq!(outcome["status"], "done", "{outcome}");
+    let (signed, _) = rig.signed(&run);
+    rig.billed_exactly(Billed::of(signed, 1, 0)).await;
+
+    let i = (rig.c.app_leader(&rig.app).unwrap() + 1) % 3;
+    let node = &rig.c.nodes[i].as_ref().unwrap().node;
+    let g = node.hosted(&rig.app).unwrap();
+    let recorded = || g.read_local(|m, _| m.run_record(&run)?.final_);
+    let end = crate::harness::poll::found(WAIT, "the run's end", recorded).await;
+    {
+        let _installing = g.hold_state();
+        // As the node that built the final, which this one then bills a second time.
+        node.track_run(&rig.app, &run, end.id_term);
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(node.tracked_runs(), (1, 1));
+    }
+    let twice = ReportUsage {
+        cpu_micros: signed.cpu_micros * 2,
+        gib_micros: signed.gib_micros * 2,
+        fuel: signed.fuel * 2,
+    };
+    rig.billed_exactly(Billed::of(twice, 2, 0)).await;
+    assert_eq!(node.tracked_runs(), (0, 0));
+}
+
 /// The leader's finals conflict while it holds the report, then it goes away: the next leader
 /// ends the run, and the nodes together bill the report once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

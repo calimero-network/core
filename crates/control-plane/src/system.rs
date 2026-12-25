@@ -27,9 +27,11 @@ mod byte_caps;
 pub mod cluster_version;
 pub mod codes;
 mod compute;
+pub mod connection_caps;
 mod deployments;
 pub mod effects;
 mod fleet;
+pub mod joint;
 mod orgs;
 mod packages;
 mod prejudge;
@@ -175,14 +177,22 @@ pub struct Quotas {
     /// Of them, the single-file exports; the rest stay open for a whole-app export.
     #[serde(skip_serializing_if = "is_default_ref_export_streams")]
     pub max_ref_export_streams_per_node: u32,
+    /// Connections one node takes from any caller (`connection_caps`).
+    #[serde(skip_serializing_if = "is_default_client_connections")]
+    pub max_client_connections_per_node: u32,
+    /// Connections one node takes past them, for its peers and the operator.
+    #[serde(skip_serializing_if = "is_default_reserved_connections")]
+    pub max_reserved_connections_per_node: u32,
 }
 
 impl Quotas {
-    /// Every limit, the export caps at their defaults included, as the API shows them.
+    /// Every limit, those a stored row leaves out at their defaults included, as the API shows them.
     pub fn to_api_json(&self) -> Value {
         let mut v = serde_json::to_value(self).unwrap_or_default();
         v["maxExportStreamsPerNode"] = json!(self.max_export_streams_per_node);
         v["maxRefExportStreamsPerNode"] = json!(self.max_ref_export_streams_per_node);
+        v["maxClientConnectionsPerNode"] = json!(self.max_client_connections_per_node);
+        v["maxReservedConnectionsPerNode"] = json!(self.max_reserved_connections_per_node);
         v
     }
 
@@ -203,6 +213,14 @@ fn is_default_export_streams(n: &u32) -> bool {
 
 fn is_default_ref_export_streams(n: &u32) -> bool {
     *n == byte_caps::DEFAULT_REF_EXPORT_STREAMS_PER_NODE
+}
+
+fn is_default_client_connections(n: &u32) -> bool {
+    *n == connection_caps::DEFAULT_CLIENT_CONNECTIONS_PER_NODE
+}
+
+fn is_default_reserved_connections(n: &u32) -> bool {
+    *n == connection_caps::DEFAULT_RESERVED_CONNECTIONS_PER_NODE
 }
 
 /// A `u64` as a decimal string in JSON: digits only, no sign, no leading zero.
@@ -393,6 +411,9 @@ impl Default for Quotas {
             max_egress_starts_per_minute: byte_caps::DEFAULT_EGRESS_STARTS_PER_MINUTE,
             max_export_streams_per_node: byte_caps::DEFAULT_EXPORT_STREAMS_PER_NODE,
             max_ref_export_streams_per_node: byte_caps::DEFAULT_REF_EXPORT_STREAMS_PER_NODE,
+            max_client_connections_per_node: connection_caps::DEFAULT_CLIENT_CONNECTIONS_PER_NODE,
+            max_reserved_connections_per_node:
+                connection_caps::DEFAULT_RESERVED_CONNECTIONS_PER_NODE,
         }
     }
 }
@@ -437,6 +458,12 @@ pub const UPGRADE_CLASS_MISMATCH: Rejection = Rejection::new(
 pub const ONE_APPROVAL: Rejection = Rejection::new(
     RejectionKind::OneApproval,
     "ONE_APPROVAL: this update needs one approval: upgrade the app (POST /apps/{app}/upgrade)",
+);
+/// The apply error for a new joint account while the operator has not turned them on
+/// ([`SystemCmd::SetJointAccounts`]).
+pub const JOINT_ACCOUNTS_OFF: Rejection = Rejection::new(
+    RejectionKind::JointAccountsOff,
+    "JOINT_ACCOUNTS_OFF: joint accounts are off on this cluster: its operator turns them on (POST /ops/joint-accounts)",
 );
 /// The apply error for a first approval of an update another owner or admin approved
 /// first: that one waits for its second, which is an upgrade.
@@ -1740,20 +1767,36 @@ pub const MAX_PUBLIC_LINK_LABEL_CHARS: usize = 64;
 pub const MAX_PUBLIC_LINK_RATE: u32 = 600;
 /// A public link's `ratePerMinute` when its request names none.
 pub const DEFAULT_PUBLIC_LINK_RATE: u32 = 60;
+/// The largest `maxBodyBytes` a public link may set: a call's byte body is one segment of
+/// 16 MiB at most
+/// ([Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors)).
+pub const MAX_PUBLIC_LINK_BODY_BYTES: u64 = 16 << 20;
 /// A refusal: the instance's organization turned public links off.
 pub const PUBLIC_LINKS_OFF: &str = "the instance's organization does not allow public links";
 /// A refusal: a public link gone, revoked or never made.
 pub const PUBLIC_LINK_GONE: &str = "this public link was revoked or never existed";
 
-/// The arguments a public link's consent states: its key and terms.
+/// The arguments a public link's consent states: its key and terms, `maxBodyBytes` only when
+/// the link takes bodies, so a link without them states what it always did.
 #[must_use]
 pub fn public_link_args(link_key: &str, link: &crate::types::PublicLink) -> Value {
-    json!({
+    let mut args = json!({
         "linkKey": link_key,
         "label": link.label,
         "expiresAt": link.expires_at,
         "ratePerMinute": link.rate_per_minute,
-    })
+    });
+    if link.max_body_bytes > 0 {
+        args["maxBodyBytes"] = link.max_body_bytes.into();
+    }
+    args
+}
+
+/// The arguments the consent of a public link's new body allowance states
+/// (`<app> / __set_public_link_bodies`).
+#[must_use]
+pub fn public_link_bodies_args(link_key: &str, max_body_bytes: u64) -> Value {
+    json!({ "linkKey": link_key, "maxBodyBytes": max_body_bytes })
 }
 
 /// The arguments an instance invite's consent states: its key and terms, and its scope when
@@ -2912,13 +2955,18 @@ impl SystemState {
         depth
     }
 
-    /// The instance whose unit `app_id` is a member of: the app whose `links` name it.
+    /// The instance whose unit `app_id` is a member of: the app whose `links` name it. For an
+    /// app a joint account owns, only one it owns too in the same organization: a unit shares
+    /// its guest list, and anyone may make an app that names another.
     #[must_use]
     pub fn unit_parent(&self, app_id: &str) -> Option<&str> {
+        let joint = (self.apps.records.get(app_id)).filter(|app| self.is_joint(&app.owner));
+        let theirs =
+            |a: &AppRecord| joint.is_none_or(|app| a.owner == app.owner && a.org == app.org);
         self.apps
             .records
             .values()
-            .find(|a| a.app_id != app_id && a.links.values().any(|l| l == app_id))
+            .find(|a| a.app_id != app_id && a.links.values().any(|l| l == app_id) && theirs(a))
             .map(|a| a.app_id.as_str())
     }
 
@@ -4486,6 +4534,10 @@ impl SystemState {
             .records
             .get(&inv.org)
             .ok_or("no such organization")?;
+        // The handover left no invite, so one here came from elsewhere, and nobody alone adds people.
+        if self.joint_owns(Some(o)) {
+            return Err(INVITE_CREATOR_LACKS);
+        }
         // A creator removed (or unknown), demoted below the invite's role, or no
         // longer seeing a team it names gives nothing, so a removed admin's
         // invite does not bring them back as one.
@@ -5574,6 +5626,18 @@ impl SystemState {
             .or_else(|| self.orgs.records.get(org))
     }
 
+    /// Organization `org` as a command that carries a copy of it (`carried`, read from its tenant
+    /// group at propose) is judged: the copy, except that where this state holds the record and a
+    /// joint account owns it, only that record says who acts there.
+    #[must_use]
+    pub fn org_carried<'a>(&'a self, org: &str, carried: Option<&'a Org>) -> Option<&'a Org> {
+        let own = self.orgs.records.get(org);
+        if self.joint_owns(own) {
+            return own;
+        }
+        carried.or(own)
+    }
+
     /// Whether `actor` manages the apps an instance with `access` is: on each team it admits
     /// (every team grant), else organization-wide
     /// ([`Self::manages_apps`]).
@@ -6285,6 +6349,21 @@ impl SystemState {
             (Audience::OrgAdmins { org: id }, Some(a)) => {
                 org(id).is_some_and(|o| o.role(a).is_some_and(|r| r >= OrgRole::Admin))
             }
+            // Visitors only: no account is one.
+            (Audience::Visitors { .. }, Some(_)) => false,
+        }
+    }
+
+    /// Whether the public link visitor with `key` hears an event sent to `audience`, whose run a
+    /// visitor with key `emitter` ran (if one did): one addressed to its key, or a `caller` event
+    /// of its own run. A visitor never hears `all` or any account's audience
+    /// ([Events addressed to visitors](https://calimero-network.github.io/core/protocol/reads/#events-addressed-to-visitors)).
+    #[must_use]
+    pub fn visitor_hears(audience: &Audience, emitter: Option<&str>, key: &str) -> bool {
+        match audience {
+            Audience::Visitors { keys } => keys.iter().any(|k| k == key),
+            Audience::Caller => emitter == Some(key),
+            _ => false,
         }
     }
 
@@ -6415,6 +6494,7 @@ fn scope_subject(scope: &ReleaseScope, _actor: &str) -> String {
 /// another change.
 pub fn authorize(s: &SystemState, cmd: &SystemCmd) -> Result<Option<String>, Rejection> {
     let proofs = Proofs { s };
+    joint::refuse_unsigned(s, cmd)?;
     match cmd.area() {
         Area::Fleet => fleet::authorize(&proofs, cmd),
         Area::Packages => packages::authorize(&proofs, cmd),
@@ -6438,20 +6518,23 @@ struct Proofs<'a> {
 }
 
 impl Proofs<'_> {
-    /// `actor`'s passkey consent, verified under a passkey the account has.
+    /// `actor`'s passkey consent, verified under a passkey the account has; a joint account's
+    /// is its members' ([`joint::verify`]).
     fn consent_of(
         &self,
         actor: &str,
         consent: &Value,
     ) -> Result<(crate::proof::Statement, String), &'static str> {
-        let credentials = self
+        let account = self
             .s
             .accounts
             .records
             .get(actor)
-            .map(|a| a.passkeys)
             .ok_or("unknown account")?;
-        crate::proof::verify_consent(consent, &credentials)
+        if let Some(rule) = &account.joint {
+            return joint::verify(self.s, actor, rule, consent);
+        }
+        crate::proof::verify_consent(consent, &account.passkeys)
     }
 
     /// The operator's signature, under the key recorded at genesis.
@@ -6578,7 +6661,7 @@ impl SystemCmd {
             Self::SetUpgradePolicy { .. } => Area::Updates,
             Self::ApproveUpgrade { .. } => Area::Updates,
             Self::UndoUpgrade { .. } => Area::Updates,
-            Self::TransferApp { .. } => Area::Apps,
+            Self::TransferApp { .. } | Self::SpendJointExport { .. } => Area::Apps,
             Self::MoveApp { .. } => Area::Apps,
             Self::ReleaseApp { .. } => Area::Apps,
             Self::SetDelegation { .. } => Area::Apps,
@@ -6607,6 +6690,10 @@ impl SystemCmd {
             Self::CancelAccountRecovery { .. } => Area::Recovery,
             Self::FinishAccountRecovery { .. } => Area::Recovery,
             Self::CancelAccountChange { .. } | Self::FinishAccountChange { .. } => Area::Accounts,
+            Self::CreateJointAccount { .. }
+            | Self::AcceptJointAccount { .. }
+            | Self::ApproveJointAction { .. }
+            | Self::WithdrawJointApproval { .. } => Area::Accounts,
             Self::SetBackupKey { .. } => Area::Recovery,
             Self::ImportHolder { .. } => Area::Recovery,
             Self::CreateRefresh { .. } => Area::Sessions,
@@ -6616,6 +6703,7 @@ impl SystemCmd {
             Self::SetOrgQuotas { .. } => Area::Fleet,
             Self::SetPools { .. } => Area::Fleet,
             Self::SetPriceTable { .. } => Area::Fleet,
+            Self::SetJointAccounts { .. } => Area::Fleet,
             Self::CreateOrg { .. } => Area::Orgs,
             Self::RenameOrg { .. } => Area::Orgs,
             Self::Genesis { .. } => Area::Fleet,
@@ -6692,6 +6780,7 @@ impl SystemCmd {
             Self::RedeemAppInvite { .. } => Area::Apps,
             Self::CreatePublicLink { .. } => Area::Apps,
             Self::RevokePublicLink { .. } => Area::Apps,
+            Self::SetPublicLinkBodies { .. } => Area::Apps,
             Self::ScopeApps { .. } => Area::Orgs,
             Self::SetRecoveryKey { .. } => Area::Recovery,
             Self::StartRecovery { .. } => Area::Recovery,
@@ -6883,6 +6972,7 @@ impl SystemCmd {
             | Self::ApproveUpgrade { app_id, .. }
             | Self::UndoUpgrade { app_id, .. }
             | Self::TransferApp { app_id, .. }
+            | Self::SpendJointExport { app_id, .. }
             | Self::MoveApp { app_id, .. }
             | Self::DeleteApp { app_id, .. }
             | Self::SetReplicas { app_id, .. }
@@ -6894,6 +6984,7 @@ impl SystemCmd {
             | Self::UpgradeFailed { app_id, .. }
             | Self::RevokeAppInvite { app_id, .. }
             | Self::RevokePublicLink { app_id, .. }
+            | Self::SetPublicLinkBodies { app_id, .. }
             | Self::ChargeFileBytes { app_id, .. } => Scope::OfApp(app_id.clone()),
             // Fleet, packages, compute queue, cluster governance, sign-up,
             // account identity + recovery, and the session/invite commands whose
@@ -7820,6 +7911,60 @@ pub enum SystemCmd {
         change: AccountChange,
         at: u64,
     },
+    /// Make joint account `account`, held by `members` together, `threshold` of whom approve
+    /// what it does. `actor`, one of them, accepts by making it (`account:<actor> /
+    /// __create_joint_account /` [`joint::create_args`]); it holds and does nothing until the
+    /// others accept too. `account` is made from the rule ([`crate::types::JointRule::id`]).
+    CreateJointAccount {
+        account: AccountId,
+        /// [`crate::types::JointRule::salt`].
+        salt: String,
+        name: String,
+        members: BTreeSet<AccountId>,
+        threshold: u32,
+        actor: AccountId,
+        at: u64,
+        consent: Value,
+    },
+    /// Member `actor` accepts joint account `account` (`account:<joint> /
+    /// __accept_joint_account /` [`joint::accept_args`]).
+    AcceptJointAccount {
+        account: AccountId,
+        actor: AccountId,
+        consent: Value,
+    },
+    /// Member `actor` approves `action` for joint account `account` until `expires_at`, judged
+    /// at `at` (`account:<joint> / __approve_joint_action /` [`joint::approve_args`]). The first
+    /// approval proposes it. The action itself is its own command, carrying the approvals
+    /// ([`crate::types::JointConsent`]).
+    ApproveJointAction {
+        account: AccountId,
+        action: crate::proof::Statement,
+        expires_at: u64,
+        actor: AccountId,
+        at: u64,
+        consent: Value,
+    },
+    /// Member `actor` takes back their approval of `action` (`account:<joint> /
+    /// __withdraw_joint_approval /` [`joint::withdraw_args`]); without any left it is forgotten.
+    /// Approvals a node already copied into a command still count there.
+    WithdrawJointApproval {
+        account: AccountId,
+        action: crate::proof::Statement,
+        actor: AccountId,
+        consent: Value,
+    },
+    /// Joint account `actor`'s approved export of `app_id` to its member `to`: the whole app, or
+    /// file `reference` (`<app> / __export` or `__export_ref /` [`joint::export_args`]). It
+    /// changes nothing but that its approvals are used; the node streams only once it applied.
+    SpendJointExport {
+        app_id: AppId,
+        to: AccountId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reference: Option<String>,
+        actor: AccountId,
+        consent: Value,
+    },
     /// Finish a recovery once its delay passed, judged at `at`: add the
     /// passkey the start logged, end every session the account had, revoke
     /// its API keys (`revoke_api_keys`), and open `refresh`. `consent` is
@@ -7944,6 +8089,14 @@ pub enum SystemCmd {
     /// The operator sets the price table (`cluster / __set_price_table / { table }`).
     SetPriceTable {
         table: PriceTable,
+        /// The operator's signature over it ([`crate::proof`]).
+        #[serde(default)]
+        proof: Value,
+    },
+    /// The operator turns the making of joint accounts on or off (`cluster /
+    /// __set_joint_accounts / { allowed }`); those already made are unaffected.
+    SetJointAccounts {
+        allowed: bool,
         /// The operator's signature over it ([`crate::proof`]).
         #[serde(default)]
         proof: Value,
@@ -9096,6 +9249,18 @@ pub enum SystemCmd {
     RevokePublicLink {
         app_id: AppId,
         link_key: String,
+        actor: AccountId,
+        #[serde(default)]
+        consent: Value,
+    },
+    /// Set the largest byte body a public link's visitor may send (`maxBodyBytes`, 0: none):
+    /// whoever may change the instance's access, with passkey consent over
+    /// [`public_link_bodies_args`] (`<app> / __set_public_link_bodies`)
+    /// ([Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors)).
+    SetPublicLinkBodies {
+        app_id: AppId,
+        link_key: String,
+        max_body_bytes: u64,
         actor: AccountId,
         #[serde(default)]
         consent: Value,

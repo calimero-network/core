@@ -204,6 +204,11 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   build (logged with the group) and keeps the last checkpoint, never an empty one that
   a receiving node fails to restore. Regression:
   `a_state_that_does_not_serialize_builds_no_snapshot_and_keeps_the_checkpoint`.
+- A node that joins after a replace (`Group::replace_state`, `replace_state_rows`) gets the
+  replaced state by snapshot: the replace writes the `replaced` meta row in the batch that
+  switches the state, and adding a learner first settles that row (`Group::hand_on_replaced`:
+  a served snapshot of that state, the log purged through it).
+  Regression: `a_node_that_joins_after_a_replace_holds_the_replaced_state`.
 - `Replay` (`machine/replay.rs`) builds a group's state again from its entries in a store of its
   own: the same rows and digest at the same index. `sealed_file.rs` is a file of sealed frames.
   No product path calls either yet.
@@ -216,7 +221,11 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   installs the file whole on the last (`Raft::install_full_snapshot`); a piece out of
   order is refused and the leader starts again (`a_snapshot_of_several_pieces_reaches_a_new_node_whole`). Every node of a cluster shares K_r, so a follower opens a leader's file.
   Installing writes the next state generation (`group ‖ generation ‖ key`) and
-  switches in one batch: a crash mid-install keeps the old state. openraft runs
+  switches in one batch: a crash mid-install keeps the old state. From the switch until the
+  machine has read its state back, seconds for a large one, `Group::installing` is true and
+  a read waits: a caller that has another replica asks that one. An install that fails
+  there reads the state again from the disk, as a failed apply does (`machine::reload`); if that
+  fails too it stays true until a restarting core has read the state. openraft runs
   a build beside installs: a build reads its generation, index and view under
   the `shared` read lock, and records its file under `GroupState`'s
   snapshot-record lock only if the generation is unchanged (an install or
@@ -371,11 +380,11 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   So idle heartbeats still batch (about one message per peer per tick up to some thousand groups) but a
   write no longer pays the batching delay once per read-index round, nor does the first write or
   strong read of a quiet group (`tests/quiet.rs`,
-  `a_quiet_groups_first_read_and_write_wait_for_no_batch`). A batch not answered
-  as a whole (unreachable,
-  refused, the wrong number of answers) is sent again item by item, so each group gets
-  its own answer (a peer on a release before it, which has no batch route, keeps its
-  leaders this way through a rollout). `Engine::handle_rpc_batch` takes one. Cadence:
+  `a_quiet_groups_first_read_and_write_wait_for_no_batch`). A batch is sent
+  again item by item only to a peer that has no such route (a release before it, which
+  keeps its leaders this way through a rollout) or answers another number of items; one
+  the peer refuses, or that does not reach it, fails for each item, and the next tick
+  sends the next. `Engine::handle_rpc_batch` takes one. Cadence:
   openraft's timer fires every 300 ms (it checks `heartbeat_ms` only on its tick,
   1.5 × `heartbeat_ms`); the ticker every 200 ms, against `election_min_ms` 1200: more
   often, never less. Regression (`tests/heartbeats.rs`):

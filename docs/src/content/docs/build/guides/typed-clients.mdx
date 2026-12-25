@@ -217,6 +217,10 @@ are `TypedDict`s (`NotFoundError`, `InsertedEvent`). A call also takes
 `idempotency_key=`, a `confirm` method `passkey=` (else the client's own), and a
 view `consistency=` and `min_index=`.
 
+In a notebook or a short script, `client.app(app_id)` answers the same methods with
+nothing to generate, but without types
+([An app's own methods](/clients/mero-py/reference/client/#an-apps-own-methods-clientapp)).
+
 ## Use it from Swift
 
 The client is a `Sendable` struct over swift-sdk's MeroKit, 2.0 or later (`import MeroKit`):

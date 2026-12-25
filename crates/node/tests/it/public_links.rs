@@ -20,6 +20,10 @@ use crate::harness;
 
 use harness::{kv_wasm, signed_up, typed, wire, Cluster};
 
+mod bodies;
+mod events;
+mod presence;
+
 fn s(v: &Value) -> String {
     v.as_str()
         .unwrap_or_else(|| panic!("not a string: {v}"))
@@ -86,13 +90,13 @@ async fn a_visitor_calls_only_the_public_methods_of_its_links_instance() {
     // No passkey, no link.
     let e = alice
         .apps()
-        .public_link_create(&app, Some("Survey"), None, Some(5), None)
+        .public_link_create(&app, Some("Survey"), None, Some(5), None, None)
         .await
         .unwrap_err();
     assert!(code(&e).contains("CONFIRM_REQUIRED"), "{e}");
     let made = alice
         .apps()
-        .public_link_create(&app, Some("Survey"), None, Some(5), Some(&mut a))
+        .public_link_create(&app, Some("Survey"), None, Some(5), None, Some(&mut a))
         .await
         .map(wire)
         .unwrap();
@@ -233,7 +237,7 @@ async fn a_link_is_revoked_expired_switched_off_and_rate_limited() {
     let org = s(&alice.apps().get(&app).await.map(wire).unwrap()["org"]);
     let token = s(&alice
         .apps()
-        .public_link_create(&app, None, None, Some(3), Some(&mut a))
+        .public_link_create(&app, None, None, Some(3), None, Some(&mut a))
         .await
         .map(wire)
         .unwrap()["token"]);
@@ -260,7 +264,7 @@ async fn a_link_is_revoked_expired_switched_off_and_rate_limited() {
     assert!(code(&e).starts_with("401"), "{e}");
     let e = alice
         .apps()
-        .public_link_create(&app, None, None, None, None)
+        .public_link_create(&app, None, None, None, None, None)
         .await
         .unwrap_err();
     assert!(code(&e).contains("PUBLIC_LINKS_OFF"), "{e}");
@@ -285,7 +289,7 @@ async fn a_link_is_revoked_expired_switched_off_and_rate_limited() {
     let ends = calimero_identity_now() + 6;
     let short = s(&alice
         .apps()
-        .public_link_create(&app, None, Some(ends), None, Some(&mut a))
+        .public_link_create(&app, None, Some(ends), None, None, Some(&mut a))
         .await
         .map(wire)
         .unwrap()["token"]);

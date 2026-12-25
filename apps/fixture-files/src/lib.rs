@@ -241,7 +241,24 @@ impl Files {
         Ok(calimero_sdk::files::body().map(|id| id.to_string()))
     }
 
-    /// A body a public link's visitor may send: the node refuses it, as a visitor has no account.
+    /// A body of at most 1 KiB a public link's visitor may send, kept; answers its id and the
+    /// visitor's key.
+    #[app::public]
+    #[app::accepts_body(visitors, max = "1KiB")]
+    pub fn visitor_body(&mut self) -> app::Result<Option<String>> {
+        self.puts.add(1)?;
+        let Some(id) = calimero_sdk::files::body() else {
+            return Ok(None);
+        };
+        self.kept.insert(&id.to_string(), &id)?;
+        let key = match calimero_sdk::env::caller() {
+            calimero_sdk::env::Caller::Visitor { key, .. } => key,
+            _ => String::new(),
+        };
+        Ok(Some(format!("{id} {key}")))
+    }
+
+    /// A public body method that takes no visitor's body: only an account's or an API key's.
     #[app::public]
     #[app::accepts_body]
     pub fn public_body(&mut self) -> app::Result<Option<String>> {

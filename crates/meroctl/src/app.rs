@@ -342,25 +342,33 @@ async fn export(
         let mut pk = DevPasskey::load(whole.passkey)?;
         let done = env.client.export_app(&app, out, pk.get()).await;
         pk.save()?;
-        let manifest = done?;
-        if !manifest.complete && !whole.allow_incomplete {
-            eyre::bail!(
+        return exported(&done?, out, whole.allow_incomplete);
+    };
+    crate::file::download(env, &app, reference, out).await
+}
+
+/// What a whole export written to `out` holds, or an error when it is not complete.
+pub fn exported(
+    manifest: &calimero_client::ExportManifest,
+    out: &Path,
+    allow_incomplete: bool,
+) -> eyre::Result<Value> {
+    if !manifest.complete && !allow_incomplete {
+        eyre::bail!(
                 "the export in {} is not complete: {} files the node could not fetch (see manifest.json); pass --allow-incomplete to accept it",
                 out.display(),
                 manifest.missing.len(),
             );
-        }
-        let size: u64 = manifest.refs.iter().map(|r| r.size).sum::<u64>() + manifest.state.size;
-        return Ok(json!({
-            "index": manifest.index,
-            "files": manifest.refs.len(),
-            "size": size,
-            "dir": out.display().to_string(),
-            "complete": manifest.complete,
-            "missing": manifest.missing,
-        }));
-    };
-    crate::file::download(env, &app, reference, out).await
+    }
+    let size: u64 = manifest.refs.iter().map(|r| r.size).sum::<u64>() + manifest.state.size;
+    Ok(json!({
+        "index": manifest.index,
+        "files": manifest.refs.len(),
+        "size": size,
+        "dir": out.display().to_string(),
+        "complete": manifest.complete,
+        "missing": manifest.missing,
+    }))
 }
 
 /// `meroctl package` (and the same commands under `app`).

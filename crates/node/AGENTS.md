@@ -227,9 +227,10 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
 - **HTTP API**: `api.rs` (router, `principal`, `gate`, shared helpers), `api/<area>.rs` (one per
   area, each with its `routes()`), `api/openapi.rs` (`docs/public/openapi.json`),
   `api/limits.rs` (`ApiLimits`: the node-local export, sign-up, visitor and unknown-API-key
-  limiters),
+  limiters), `connections.rs` (the connections taken within the open-files limit: the clients' share and
+  the reserve for peers and the operator),
   `error.rs`, `metrics.rs`, `consent_page.rs` and `consent_page/`, `app_host.rs` (frontends),
-  `origins.rs` (new registrations; the rest is the control plane's), `presence.rs`, `watch.rs` with `api/watches.rs` (live views: watch streams
+  `origins.rs` (new registrations; the rest is the control plane's), `presence.rs` (members' presence, and a public link's visitors' where the release declares `visitors.presence`: `api::presence_gate`, `public_links::visitor_presence_gate`, `presence::Viewer`, `MAX_VISITOR_AUTHORS_PER_APP`, `EventStreams::take_visitor`; refused below `Feature::VisitorPresence`); a visitor's `/events` stream where the release declares `visitors.events` (`api::EVENTS_GATE`, `public_links::visitor_events_gate`, `SystemState::visitor_hears`, the leader's `HostCore::with_visitor_audience` and `EventOut::visitor`; refused below `Feature::VisitorEvents`); a visitor's byte body where the release declares `visitors.bodies`, the method `visitorBody` and the link `maxBodyBytes` (`public_links::visitor_body_gate`, stored under `component::link_uploader`, `CallBody::visitor`, the leader's `visitor_body_refusal`; refused below `Feature::VisitorBodies`), `watch.rs` with `api/watches.rs` (live views: watch streams
   on `/apps/{app}/events?watch=true`, each watch's read set checked against every applied
   diff through `AppMachine::changes_tx`, and a view that read the directory
   re-run only on an applied system entry that may change a fact it read (the control plane's `system/effects.rs` classifies each command; an unclassified one touches every such view), a clock reader on every app entry and a blob reader on a blob change; watches of the same view, arguments and caller share one run per state, at most `MAX_CONCURRENT_RERUNS` at once and `MAX_RERUNS_PER_SEC` a second, past which a watch waits a longer interval; the holder is judged on each system entry that is not a token refresh and

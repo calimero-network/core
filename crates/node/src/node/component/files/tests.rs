@@ -298,6 +298,7 @@ fn the_body_is_answered_from_its_mark_before_the_app_holds_it() {
     let carried = files.with_body(Some(CallBody {
         mark,
         uploader: "account:x".to_owned(),
+        visitor: None,
         sources: Vec::new(),
         known: false,
     }));

@@ -29,7 +29,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state. `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares, `maxExportStreamsPerNode`, `maxRefExportStreamsPerNode` (the single-file exports, at most `maxExportStreamsPerNode`) and `maxEgressStartsPerMinute` cap the byte bodies, view streams, export streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap is not its default).
+ * The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state. `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares, `maxExportStreamsPerNode`, `maxRefExportStreamsPerNode` (the single-file exports, at most `maxExportStreamsPerNode`) and `maxEgressStartsPerMinute` cap the byte bodies, view streams, export streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap is not its default). `maxClientConnectionsPerNode` (1 to 12288) and `maxReservedConnectionsPerNode` (1024 to 8192, for the cluster's nodes and the operator) are the connections a node takes, each at most a quarter of the files the node may open; a change applies to the next connection, and a lower one closes only connections that have not asked for anything yet (in the reserve: whose caller has not proven to be a node or the operator), with the same `409`.
  *
  * @param maxAppsPerAccount 
  * @param maxBundleBytesPerAccount 
@@ -52,6 +52,8 @@ import kotlinx.serialization.Contextual
  * @param maxEgressStartsPerMinute 
  * @param maxExportStreamsPerNode 
  * @param maxRefExportStreamsPerNode 
+ * @param maxClientConnectionsPerNode 
+ * @param maxReservedConnectionsPerNode 
  */
 @Serializable
 
@@ -119,7 +121,13 @@ data class Quotas (
     val maxExportStreamsPerNode: kotlin.Long,
 
     @SerialName(value = "maxRefExportStreamsPerNode")
-    val maxRefExportStreamsPerNode: kotlin.Long
+    val maxRefExportStreamsPerNode: kotlin.Long,
+
+    @SerialName(value = "maxClientConnectionsPerNode")
+    val maxClientConnectionsPerNode: kotlin.Long,
+
+    @SerialName(value = "maxReservedConnectionsPerNode")
+    val maxReservedConnectionsPerNode: kotlin.Long
 
 ) {
 

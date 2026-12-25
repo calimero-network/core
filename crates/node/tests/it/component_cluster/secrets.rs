@@ -1,5 +1,8 @@
 //! Secrets: a deployment's and an instance's own, and where each may go.
 
+use crate::harness::poll::{self, EVENTUALLY};
+
+use super::joining::node;
 use super::*;
 
 /// A deployment's managers set a value of a secret the release it offers declares: every
@@ -218,6 +221,22 @@ async fn a_deployments_secret_reaches_its_instances_unless_they_set_their_own() 
         echoed_secret(&alice, &app, &mut round).await,
         json!([OWN.len()])
     );
+    // It does too when the leader's copy is installed again as the action starts.
+    let leader = c.app_leader(&app).unwrap();
+    let (at, g) = (&c.urls[leader], node(&c, leader).hosted(&app).unwrap());
+    calimero_node::testing::hold_actions(at);
+    let install = async {
+        poll::until(EVENTUALLY, "the action starts", || {
+            calimero_node::testing::action_held(at)
+        })
+        .await;
+        let installing = g.hold_state();
+        calimero_node::testing::release_actions(at);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        drop(installing);
+    };
+    let (sent, ()) = tokio::join!(echoed_secret(&alice, &app, &mut round), install);
+    assert_eq!(sent, json!([OWN.len()]));
     let _ = alice
         .apps()
         .secret_clear(&app, "ECHO_KEY", Some(&mut pk))

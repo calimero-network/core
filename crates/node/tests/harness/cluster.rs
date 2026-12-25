@@ -191,6 +191,28 @@ pub const SPARSE_ENV: &str = "CALIMERO_TEST_SPARSE";
 /// three nodes hold every organization and app.
 pub const SPARSE_HOLDERS: usize = 3;
 
+/// Waits until every session group has a leader on one of `nodes`: a sign-in or refresh
+/// routed to a group still electing would wait out its election.
+pub async fn session_groups_led(nodes: &[&Running]) {
+    poll::eventually(poll::EVENTUALLY, "every session group has a leader", || {
+        let led: Vec<u64> = nodes
+            .iter()
+            .flat_map(|r| r.node.session_leads())
+            .filter_map(|(g, leads)| leads.then_some(g))
+            .collect();
+        let missing: Vec<u64> = calimero_node::node::Node::session_group_ids()
+            .into_iter()
+            .filter(|g| !led.contains(g))
+            .collect();
+        std::future::ready(if missing.is_empty() {
+            Ok(())
+        } else {
+            Err(missing)
+        })
+    })
+    .await;
+}
+
 /// Whether this process starts its clusters sparse ([`SPARSE_ENV`]).
 pub fn sparse() -> bool {
     std::env::var(SPARSE_ENV).is_ok_and(|v| !v.is_empty() && v != "0")
@@ -315,6 +337,7 @@ impl Cluster {
                 .flatten()
                 .all(|r| r.node.sys(|s| s.fleet.nodes.len() == n as usize));
             if ready {
+                session_groups_led(&c.nodes.iter().flatten().collect::<Vec<_>>()).await;
                 return c;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;

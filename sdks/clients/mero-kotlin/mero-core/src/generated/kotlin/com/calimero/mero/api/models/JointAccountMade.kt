@@ -23,23 +23,22 @@
 
 package com.calimero.mero.api.models
 
-import com.calimero.mero.api.models.Confirm
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * 
+ * `POST /joint-accounts`: the account made.
  *
- * @param confirm 
+ * @param accountId 
  */
 @Serializable
 
-data class ExportAppRequest (
+data class JointAccountMade (
 
-    @SerialName(value = "confirm")
-    val confirm: Confirm? = null
+    @SerialName(value = "accountId")
+    val accountId: kotlin.String
 
 ) {
 
