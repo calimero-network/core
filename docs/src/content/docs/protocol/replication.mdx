@@ -396,11 +396,26 @@ before writing anything. The leader:
    the new ones, so the first replica is still one that formed or joined the
    group);
 3. hands each new node the app's bundle and every blob the app's state
-   marks (bytes that live outside the log, and that a cluster grown from one
-   node holds only on that node), so the new replica can run and serve the app
-   without the old ones;
-4. adds each new node as a learner and waits for it to catch up;
-5. changes the voter set to the new replicas (joint consensus);
+   marks, its compute bundle too (bytes that live outside the log, and that a
+   cluster grown from one node holds only on that node), so the new replica can
+   run and serve the app without the old ones;
+4. adds all new nodes as learners at once and waits until every node of the new
+   set, one that already votes too, has caught up: a voter change onto a node
+   that lags would stop the app's writes. The wait has no total limit; it ends
+   `503` once a node got no further, by its log or by the snapshot it is sent,
+   for `JOIN_WAIT` (120 s);
+5. hands over the files made meanwhile, then holds the group's proposals: the
+   ones in flight finish, a new one waits. It hands over what is left and changes
+   the voter set to the new replicas (joint consensus). A leader that leaves
+   steps down before the hold ends, so no file is committed through it that the
+   new voters lack. A hand-over that fails is tried again for 5 s, then ends the
+   move `503` with the voters unchanged.
+   Writes are held for at most 10 s at a time (`HOLD_WRITES_WITHIN`), from before
+   the hold is taken until the old leader stepped down: a call made meanwhile waits and
+   then commits, within the 20 s it waits for its own write.
+   Past the 10 s before the voter change the writes go on, the voters are as they were and the
+   move answers `503`: send it again.
+   Past them during the change it answers `503` too, and the change may still commit;
 6. records the new replica list (the replicas that stay first, in their
    order), after which reconcile stops the group on nodes that left.
 
@@ -409,9 +424,35 @@ already has (as a set, in any order) writes nothing and answers
 `unchanged: true`. While a move of an app runs on its leader, a second move of
 that app is refused `409 MOVE_IN_PROGRESS` before it writes anything, so two
 moves never mix their replica sets in the directory; the move runs to the end
-even if its caller disconnects. The guard is the leader's: a move sent to a new
-leader while the old one is still moving is refused by the group's own
-membership change instead.
+even if its caller disconnects. That guard is in the leader's memory, so the
+log judges too: step 2 writes the move's id (the hash of the operator's
+signature over it) into the app's record and spends the signature, and step 6
+applies only while the record still names that move. A newer move, sent to a new
+leader, and a restore or an undo take its place; the older move then ends `400
+REJECTED` and records nothing, since the app may have left the nodes it names.
+A node drops the group only on a record it has just read fresh, once more for each group it drops: a node that is behind keeps it, since the app may be back on it.
+It reads the root group, and the organization's own group too where it is meant to hold that one; a node that is not judges by root's copy of the record alone, which can be a moment older.
+It keeps the group, whatever the record says, while it leads it as a voter or is its only voter.
+An end whose first answer was lost is no refusal: the leader reads the record again, and one that names the move's target with no move under way is success.
+
+The id is written from cluster version 1.0.7 on. Below it a move records both
+sets without one: two moves of one app sent to two leaders at about the same
+time can still end on the older one's nodes, so send the next move once the one
+before has answered.
+A move under way as the cluster version rises to 1.0.7 is refused `400 REJECTED` at its end, since it began without an id, and keeps every old node: send it again.
+
+**A move cut short.**
+It answers an error, leaves the voters as they were or already changed, and keeps every old node and its copies.
+Nothing resumes it: until the move is sent again and ends, or a restore or an undo takes its place, `GET /ops/placement` shows `moving: true` on the app (from cluster version 1.0.7 on).
+A restore or an undo puts the app on every node its record names then, the old ones and the new ones.
+
+**Files after a move.**
+A move hands the new voters what they lack of the app's files as it runs.
+A file received while the voters change can sit on fewer nodes than a majority until each node's repair pass fetches what it lacks, every 10 minutes and at most 16 segments a pass.
+
+**A move that never ends.**
+A new node that gets further, but more slowly than the app writes, keeps the move waiting, and every other move of the app `409 MOVE_IN_PROGRESS`.
+[Move an app's replicas](/operate/runbooks/#move-an-apps-replicas) says how to end it.
 
 ## Joining nodes
 
@@ -562,9 +603,14 @@ before writing anything.
 A move to the set the app already has writes nothing (`unchanged: true`); a second move of an app
 while one runs on this leader is refused `409 MOVE_IN_PROGRESS` (`Node::begin_move`, a guard the
 move's own task holds, so it runs to the end even if its caller disconnects).
-Before the new nodes become learners, the leader hands them the app's bundle and the blobs its state
+Before the new nodes become learners, the leader hands them the app's bundles and the blobs its state
 marks (`Node::hand_over_bytes`, over `internal/blob`): a bundle or blob stored while the cluster was
 one node is held by that node alone ("a majority" of one).
+It hands over again under `Group::hold_proposals`, just before the voter change, and logs how long
+writes were held (`replica move changed the voters`, `held_ms`).
+The hold has one deadline over all it covers (`HOLD_WRITES_WITHIN`, 10 s): the writes in flight, the last hand-over, the check that the move is still the app's, the voter change and the old leader stepping down.
+A call waits meanwhile, inside its own deadline.
+Dropping an app group is `Node::app_groups_left`.
 Every replica set a move records keeps the current replicas first, in their order, then the new ones
 (`move_replicas`): `replicas[0]` is the node that initializes the group (`Node::ensure_app_group`),
 and a sorted union made a newcomer with a lower id form an empty group of its own, which a majority

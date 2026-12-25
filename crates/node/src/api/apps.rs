@@ -790,6 +790,7 @@ async fn create_instance(
                 restore_point: None,
                 egress_off: false,
                 lineage: None,
+                moving: None,
             }),
             org: baked_org,
             unit_offer: body.unit_offer,

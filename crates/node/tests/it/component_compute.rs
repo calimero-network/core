@@ -75,6 +75,52 @@ fn leader_record(c: &Cluster, app: &str, run: &str) -> (RunRecord, Vec<String>) 
     g.read_local(|m, _| (m.run_record(run).unwrap(), m.active_runs()))
 }
 
+/// A move hands the joining nodes the app's compute bundle as well as its own: the node it was
+/// on may hold the only copy. The app was made while the cluster had one node.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_replica_move_brings_the_compute_bundle_along() {
+    let r = releases();
+    let c = Cluster::start_with(3, |cfg| {
+        cfg.allow_unsigned_bundles = false;
+        cfg.replicas = 1;
+    })
+    .await;
+    let (alice, _pk) = signed_up(&c, 0, "owner").await;
+    install(&alice, "1.0.0", &r.app, &r.compute[0]).await;
+    let app = create(&alice, "1.0.0").await;
+    let leader = c.app_leader(&app).unwrap();
+    let node = |i: usize| &c.nodes[i].as_ref().unwrap().node;
+    let bundles: Vec<String> = node(leader).sys(|s| {
+        let a = &s.apps.records[&app];
+        [Some(a.bundle.clone()), a.compute_bundle.clone()]
+            .into_iter()
+            .flatten()
+            .collect()
+    });
+    assert_eq!(bundles.len(), 2);
+    let joins: Vec<usize> = (0..3).filter(|i| *i != leader).collect();
+    for i in &joins {
+        for b in &bundles {
+            // The test drops a node's stored bytes directly, off any runtime path.
+            #[allow(clippy::disallowed_methods)]
+            node(*i).engine.delete_blob(b).unwrap();
+        }
+    }
+    let ops = c.client(leader);
+    ops.use_api_key("ops-secret").await;
+    let _moved = ops
+        .ops()
+        .set_replicas(&app, vec![1, 2, 3], Some(&common::operator_sign))
+        .await
+        .unwrap();
+    for i in &joins {
+        for b in &bundles {
+            let held = node(*i).engine.get_blob(b).unwrap();
+            assert!(held.is_some(), "node {i}, bundle {b}");
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_call_starts_a_queued_run_and_an_identical_call_answers_the_same_one() {
     let r = releases();

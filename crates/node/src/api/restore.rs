@@ -560,14 +560,33 @@ pub(super) async fn ops_restore(
         ));
     }
     let key = *node.cluster_key();
-    // A backup not named is of the app's current group, while the app is in one: a restore under
-    // way, or one a founding waits for, left it none that was backed up for certain.
-    let group = app.restore.is_none().then_some(app.group);
+    // The group a restore is filling is no source; what it is filled from may carry the same
+    // group's number, given out again after a founding.
+    let filling = app.restore.as_ref().filter(|r| !r.awaits_backup());
+    let source = filling.and_then(|r| r.source.as_ref()).map(|s| &s.name);
+    let usable = |group: u64, name: &str| {
+        filling.is_none() || group != app.group || source.is_some_and(|s| s == name)
+    };
+    // Not named, it is of the app's present group, while the app is in one that no restore fills.
+    let present = app.restore.is_none();
+    let counts = |group: u64, name: &str| usable(group, name) && (!present || group == app.group);
     let found = off_workers(|| match &b.backup {
         Some(name) => crate::backup::find(&dir, &key, &app_id, name),
-        None => crate::backup::find_newest(&dir, &key, &app_id, group),
+        None => crate::backup::find_newest(&dir, &key, &app_id, counts).map_err(|e| match e {
+            BackupError::NotFound(of) if present => BackupError::NotFound(format!(
+                "{of} in its present group {}; a backup of an earlier group is taken when named",
+                app.group
+            )),
+            e => e,
+        }),
     })
     .map_err(|e| refused(&e))?;
+    if !usable(found.group, &found.name) {
+        return Err(ApiError::bad_request(
+            "BAD_BACKUP",
+            "a backup of the group a restore is filling is not a source; one from before the cluster was founded again may carry that group's number: send the restore once more, then name it",
+        ));
+    }
     found
         .check_release(crate::RELEASE_VERSION)
         .map_err(|e| refused(&e))?;

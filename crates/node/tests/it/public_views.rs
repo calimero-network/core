@@ -948,6 +948,7 @@ async fn an_app_leader_without_the_organization_does_not_judge_the_switch() {
     let leaves = SystemCmd::SetReplicas {
         app_id: w.app.clone(),
         replicas: others,
+        step: None,
         proof: serde_json::to_value(signed).unwrap(),
     };
     let _ok = at.sys_write(&leaves).await.unwrap();

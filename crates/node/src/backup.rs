@@ -20,7 +20,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use calimero_log::store::Sealer;
 use ring::hmac;
 use serde::{Deserialize, Serialize};
-use tracing::warn;
+use tracing::{info, warn};
+
+pub mod build;
+pub mod chain;
+pub mod copy;
+pub mod pack;
 
 /// The app's TEE key: what values sealed to the app's TEE (`TeeSecret`, an
 /// `#[app::tee]` run's own state) open with. The cluster is the app's TEE, so
@@ -392,12 +397,21 @@ pub fn keep_code(
     #[cfg(feature = "testing")]
     crate::testing::backup_file_write(dir);
     std::fs::create_dir_all(&path)?;
-    let tmp = path.join(format!(".{hash}.tmp"));
-    std::fs::write(&tmp, code_sealer(cluster_key).seal(hash.as_bytes(), bytes)?)?;
-    std::fs::File::open(&tmp)?.sync_all()?;
-    std::fs::rename(&tmp, path.join(hash))?;
-    sync_dir(&path)?;
+    put_file(
+        &path,
+        hash,
+        &code_sealer(cluster_key).seal(hash.as_bytes(), bytes)?,
+    )?;
     Ok(true)
+}
+
+/// Write `name` in `dir` whole or not at all: under a temporary name, made durable, then renamed.
+fn put_file(dir: &Path, name: &str, bytes: &[u8]) -> eyre::Result<()> {
+    let tmp = dir.join(format!(".{name}.tmp"));
+    std::fs::write(&tmp, bytes)?;
+    std::fs::File::open(&tmp)?.sync_all()?;
+    std::fs::rename(&tmp, dir.join(name))?;
+    sync_dir(dir)
 }
 
 /// Make the names in `dir` (a file renamed or written into it) durable: a
@@ -467,33 +481,17 @@ pub fn latest(
     cluster_key: &[u8; 32],
     app_id: &str,
 ) -> eyre::Result<Option<(u64, Vec<Row>)>> {
-    let path = dir.join(app_id);
-    if !path.exists() {
-        return Ok(None);
-    }
-    let mut files: Vec<_> = std::fs::read_dir(&path)?
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "snap"))
-        .collect();
-    files.sort();
-    let Some(file) = files.pop() else {
-        return Ok(None);
+    let found = match find_newest(dir, cluster_key, app_id, |_, _| true) {
+        Err(BackupError::NotFound(_)) => return Ok(None),
+        found => found?,
     };
-    let name = file
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .ok_or_else(|| eyre::eyre!("bad backup name {}", file.display()))?;
-    let mut parts = name.splitn(3, '.');
-    let (Some(index), Some(group), Some(id)) = (parts.next(), parts.next(), parts.next()) else {
-        eyre::bail!("bad backup name {name}");
-    };
+    let (group, id) = (found.group, &found.snapshot_id);
     let mut rows = Vec::new();
-    calimero_log::read_snapshot_file(cluster_key, group.parse()?, id, &file, |k, v| {
+    calimero_log::read_snapshot_file(cluster_key, group, id, &found.path, |k, v| {
         rows.push((k.to_vec(), v.to_vec()));
         Ok(())
     })?;
-    Ok(Some((index.parse()?, rows)))
+    Ok(Some((found.index, rows)))
 }
 
 /// The backup format this release writes: a snapshot file and its sealed
@@ -583,7 +581,7 @@ pub enum BackupError {
     #[error(
         "{subject}/ does not say which backup is the newest: {latest} was written last, but \
          {highest} is at a higher log index. One of them is from before the cluster was founded \
-         again or the app restored, or from a node that was behind. Move the one not wanted out \
+         again, or from a node that was behind. Move the one not wanted out \
          of the directory, or name the backup of an app to restore"
     )]
     Unclear {
@@ -654,6 +652,12 @@ impl Found {
         self.manifest.as_ref().map_or(0, |m| m.format)
     }
 
+    /// Whether it is a state built from backups that nothing proves.
+    #[must_use]
+    pub fn is_unproven(&self) -> bool {
+        self.snapshot_id.ends_with(UNPROVEN)
+    }
+
     /// Refuse a backup a newer `merod` than `own` wrote: its state may hold
     /// what this release does not know, and would drop.
     ///
@@ -663,23 +667,26 @@ impl Found {
         let Some(m) = &self.manifest else {
             return Ok(());
         };
-        let newer = match (
-            semver::Version::parse(&m.merod),
-            semver::Version::parse(own),
-        ) {
-            // Build metadata orders nothing: `1.0.0+rc.48` is `1.0.0`.
-            (Ok(backup), Ok(own)) => backup.cmp_precedence(&own).is_gt(),
-            _ => m.merod != own,
-        };
-        if newer {
-            return Err(BackupError::NewerRelease {
-                file: format!("{}/{}", self.subject, self.name),
-                backup: m.merod.clone(),
-                own: own.to_owned(),
-            });
-        }
-        Ok(())
+        check_release(&format!("{}/{}", self.subject, self.name), &m.merod, own)
     }
+}
+
+/// Refuses `file`, which merod `backup` wrote, when that is newer than `own`.
+fn check_release(file: &str, backup: &str, own: &str) -> Result<(), BackupError> {
+    let versions = semver::Version::parse(backup).ok();
+    let newer = match versions.zip(semver::Version::parse(own).ok()) {
+        // Build metadata orders nothing: `1.0.0+rc.48` is `1.0.0`.
+        Some((backup, own)) => backup.cmp_precedence(&own).is_gt(),
+        None => backup != own,
+    };
+    if newer {
+        return Err(BackupError::NewerRelease {
+            file: file.to_owned(),
+            backup: backup.to_owned(),
+            own: own.to_owned(),
+        });
+    }
+    Ok(())
 }
 
 /// The index, group and snapshot id a backup file's name says ([`file_name`]'s form, no path);
@@ -699,8 +706,11 @@ fn parse_name(name: &str) -> Option<(u64, u64, &str)> {
 
 /// SHA-256 of a file, hex, read in pieces.
 pub fn file_sha256(path: &Path) -> eyre::Result<String> {
+    sha256_of(std::fs::File::open(path)?)
+}
+
+fn sha256_of(mut file: impl Read) -> eyre::Result<String> {
     let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
-    let mut file = std::fs::File::open(path)?;
     let mut buf = vec![0_u8; 1024 * 1024];
     loop {
         let n = file.read(&mut buf)?;
@@ -716,6 +726,7 @@ pub fn file_sha256(path: &Path) -> eyre::Result<String> {
 #[derive(Clone, Debug)]
 struct Candidate {
     written_at: u64,
+    group: u64,
     index: u64,
     name: String,
 }
@@ -726,33 +737,65 @@ impl std::fmt::Display for Candidate {
             written_at,
             index,
             name,
+            ..
         } = self;
         write!(f, "{name} (index {index}, written at {written_at})")
     }
 }
 
-/// The newest backup of `subject` (of its group `group` when given): the one whose manifest says
-/// it was written last, as long as none is at a higher index. A log starts again at a low index
-/// when a cluster is founded again, and a node that was behind writes an older state later, so
-/// where the two disagree neither is taken. Nor is any while a file at a higher index has no
-/// manifest that opens. A manifest counts without its file: there was a backup. `seen` is what the
+/// What a directory holds of one group.
+#[derive(Default)]
+struct OfGroup {
+    good: Vec<Candidate>,
+    /// The one at the highest index whose manifest did not open: index, name and why.
+    unread: Option<(u64, String, String)>,
+}
+
+impl OfGroup {
+    /// Its newest backup: the one at the highest index, as long as none was written later. A node
+    /// that was behind writes an older state later, and a founding starts a log again, so where the
+    /// two disagree neither is taken; nor is any while the highest has no manifest that opens.
+    fn newest(self, subject: &str) -> Result<Option<Candidate>, BackupError> {
+        let highest = self.good.iter().max_by_key(|c| (c.index, c.written_at));
+        let above = |i: u64| highest.is_none_or(|h| i > h.index);
+        if let Some((_, _, why)) = self.unread.filter(|(i, ..)| above(*i)) {
+            return Err(BackupError::Bad(format!(
+                "the backup at the highest log index is not good: {why}; or move it out of the \
+                 directory"
+            )));
+        }
+        let latest = self.good.iter().max_by_key(|c| (c.written_at, c.index));
+        match latest.zip(highest) {
+            Some((latest, highest)) if latest.index < highest.index => Err(BackupError::Unclear {
+                subject: subject.to_owned(),
+                latest: latest.to_string(),
+                highest: highest.to_string(),
+            }),
+            found => Ok(found.map(|(latest, _)| latest.clone())),
+        }
+    }
+}
+
+/// The newest backup of `subject`, of those that `counts` (by group and name). A restore moves an
+/// app to a group whose log starts again, so indexes compare only within a group
+/// ([`OfGroup::newest`]); between groups the one whose newest was written last is taken, on a tie
+/// the higher group. A manifest counts without its file: there was a backup. `seen` is what the
 /// manifests that opened before said; answers it as it is now.
 ///
 /// # Errors
-/// [`BackupError::NotFound`] only where the directory is not there, or lists no backup of the
-/// group; else a directory that does not list, a backup that does not open, one in an unknown
+/// [`BackupError::NotFound`] only where the directory is not there, or lists no backup that
+/// counts; else a directory that does not list, a backup that does not open, one in an unknown
 /// format, or no clear newest.
 fn newest(
     dir: &Path,
     cluster_key: &[u8; 32],
     subject: &str,
-    group: Option<u64>,
+    counts: impl Fn(u64, &str) -> bool,
     seen: &Seen,
 ) -> (Seen, Result<Candidate, BackupError>) {
     let at = dir.join(subject);
     let mut now = Seen::new();
-    let mut good: Vec<Candidate> = Vec::new();
-    let mut unread: Option<(u64, String, String)> = None;
+    let mut groups: BTreeMap<u64, OfGroup> = BTreeMap::new();
     let names = match backup_names(&at) {
         Ok(names) => names,
         Err(e) => {
@@ -761,12 +804,10 @@ fn newest(
         }
     };
     for name in names {
-        let Some((index, of, _id)) = parse_name(&name) else {
+        let Some((index, group, _id)) = parse_name(&name).filter(|(_, g, _)| counts(*g, &name))
+        else {
             continue;
         };
-        if group.is_some_and(|g| g != of) {
-            continue;
-        }
         let stamp = stamp(manifest_path(&at, &name)).map(|s| {
             let mut h = DefaultHasher::new();
             s.hash(&mut h);
@@ -785,40 +826,40 @@ fn newest(
                 Err(e) => Err(e.to_string()),
             },
         };
+        let of = groups.entry(group).or_default();
         match written_at {
             Ok(written_at) => {
                 if let Some(s) = stamp {
                     let _none = now.insert(s, written_at);
                 }
-                good.push(Candidate {
+                of.good.push(Candidate {
                     written_at,
+                    group,
                     index,
                     name,
                 });
             }
-            Err(why) => unread = unread.max(Some((index, name, why))),
+            Err(why) => of.unread = of.unread.take().max(Some((index, name, why))),
         }
     }
-    let highest = good.iter().max_by_key(|c| (c.index, c.written_at));
-    if let Some((_, _, why)) = unread.filter(|(i, ..)| highest.is_none_or(|h| *i > h.index)) {
-        return (
-            now,
-            Err(BackupError::Bad(format!(
-                "the backup at the highest log index is not good: {why}; or move it out of the \
-                 directory"
-            ))),
-        );
-    }
-    let latest = good.iter().max_by_key(|c| (c.written_at, c.index));
-    let found = match latest.zip(highest) {
-        None => Err(BackupError::NotFound(format!("of {subject}"))),
-        Some((latest, highest)) if latest.index < highest.index => Err(BackupError::Unclear {
-            subject: subject.to_owned(),
-            latest: latest.to_string(),
-            highest: highest.to_string(),
-        }),
-        Some((latest, _)) => Ok(latest.clone()),
-    };
+    let each: Result<Vec<_>, _> = groups.into_values().map(|g| g.newest(subject)).collect();
+    let found = each.and_then(|each| {
+        let mut each: Vec<Candidate> = each.into_iter().flatten().collect();
+        each.sort_by_key(|c| (c.written_at, c.group));
+        let last = each
+            .pop()
+            .ok_or_else(|| BackupError::NotFound(format!("of {subject}")))?;
+        if !each.is_empty() {
+            let earlier: Vec<u64> = each.iter().map(|c| c.group).collect();
+            info!(
+                subject,
+                group = last.group,
+                ?earlier,
+                "took the group backed up last"
+            );
+        }
+        Ok(last)
+    });
     (now, found)
 }
 
@@ -846,8 +887,8 @@ fn backup_names(at: &Path) -> std::io::Result<BTreeSet<String>> {
     Ok(names)
 }
 
-/// The newest backup of `subject` under `dir` (of its group `group` when given), checked as
-/// [`find`] checks one.
+/// The newest backup of `subject` under `dir`, of those that `counts` (by group and name), checked
+/// as [`find`] checks one.
 ///
 /// # Errors
 /// As [`find`], or nothing says for certain which backup is the newest.
@@ -856,13 +897,14 @@ pub fn find_newest(
     dir: &Path,
     cluster_key: &[u8; 32],
     subject: &str,
-    group: Option<u64>,
+    counts: impl Fn(u64, &str) -> bool,
 ) -> Result<Found, BackupError> {
-    let (_seen, newest) = newest(dir, cluster_key, subject, group, &Seen::new());
+    let (_seen, newest) = newest(dir, cluster_key, subject, counts, &Seen::new());
     let misnamed = backup_names(&dir.join(subject))
         .unwrap_or_default()
         .iter()
         .filter(|n| !n.starts_with('.') && n.contains(".snap") && parse_name(n).is_none())
+        .filter(|n| !n.ends_with(copy::PROOF_SUFFIX))
         .count();
     if misnamed > 0 {
         warn!(
@@ -906,7 +948,7 @@ pub(crate) fn check_newest(
         dir,
         cluster_key,
         subject,
-        Some(group),
+        |g, _| g == group,
         last.map_or(&none, |l| &l.seen),
     );
     let mut opened = None;
@@ -1100,11 +1142,43 @@ pub fn open_manifest(
     name: &str,
     bytes: &[u8],
 ) -> Result<Manifest, BackupError> {
+    let plain = open_plain(cluster_key, app_id, name, bytes, FORMAT)?;
+    serde_json::from_slice(&plain).map_err(|e| bad(&format!("{app_id}/{name}"), e))
+}
+
+/// The bytes of the manifest `name` of `app_id`, if it is of a format up to `reads`.
+fn open_plain(
+    cluster_key: &[u8; 32],
+    app_id: &str,
+    name: &str,
+    bytes: &[u8],
+    reads: u32,
+) -> Result<Vec<u8>, BackupError> {
+    let file = format!("{app_id}/{name}");
+    let plain = open_sealed(cluster_key, app_id, name, bytes)?;
+    let head: ManifestHead = serde_json::from_slice(&plain).map_err(|e| bad(&file, e))?;
+    if head.format > reads {
+        return Err(BackupError::UnknownFormat {
+            file,
+            format: head.format,
+            merod: head.merod,
+        });
+    }
+    Ok(plain)
+}
+
+/// What was sealed beside a backup of `app_id` as `name`.
+fn open_sealed(
+    cluster_key: &[u8; 32],
+    app_id: &str,
+    name: &str,
+    bytes: &[u8],
+) -> Result<Vec<u8>, BackupError> {
     let file = format!("{app_id}/{name}");
     let sealed = bytes
         .strip_prefix(MANIFEST_MAGIC)
         .ok_or_else(|| bad(&file, "its manifest is not one"))?;
-    let plain = manifest_sealer(cluster_key)
+    manifest_sealer(cluster_key)
         .open(&manifest_aad(app_id, name), sealed)
         .map_err(|_| {
             bad(
@@ -1112,16 +1186,7 @@ pub fn open_manifest(
                 "its manifest does not open: another cluster wrote it, or it belongs to another \
                  app or file",
             )
-        })?;
-    let head: ManifestHead = serde_json::from_slice(&plain).map_err(|e| bad(&file, e))?;
-    if head.format > FORMAT {
-        return Err(BackupError::UnknownFormat {
-            file,
-            format: head.format,
-            merod: head.merod,
-        });
-    }
-    serde_json::from_slice(&plain).map_err(|e| bad(&file, e))
+        })
 }
 
 /// The snapshot id an app's backup carries for the live snapshot `id`: the backup is that
@@ -1135,6 +1200,16 @@ pub fn stored_id(app: &str, id: &str) -> String {
     }
 }
 
+/// What the snapshot id of a state that nothing proves ends with, so that its name says it to
+/// whoever signs a restore of it.
+const UNPROVEN: &str = "-unproven";
+
+/// [`stored_id`] of a state that nothing proves.
+#[must_use]
+pub fn unproven_id(app: &str, id: &str) -> String {
+    format!("{}{UNPROVEN}", stored_id(app, id))
+}
+
 /// Copy the snapshot file `snapshot` of `manifest.app` into `dir` as a backup, with its manifest
 /// beside it.
 /// Answers whether it wrote one (`false`: that backup is there already).
@@ -1144,11 +1219,23 @@ pub fn write(
     snapshot: &Path,
     manifest: &Manifest,
 ) -> eyre::Result<bool> {
+    let id = stored_id(&manifest.app, &manifest.snapshot_id);
+    write_as(dir, cluster_key, snapshot, manifest, id)
+}
+
+/// [`write`], with `id` as the backup's snapshot id.
+fn write_as(
+    dir: &Path,
+    cluster_key: &[u8; 32],
+    snapshot: &Path,
+    manifest: &Manifest,
+    id: String,
+) -> eyre::Result<bool> {
     let path = dir.join(&manifest.app);
     std::fs::create_dir_all(&path)?;
     let live_id = manifest.snapshot_id.clone();
     let mut manifest = manifest.clone();
-    manifest.snapshot_id = stored_id(&manifest.app, &live_id);
+    manifest.snapshot_id = id;
     let name = file_name(manifest.index, manifest.group, &manifest.snapshot_id);
     let out = path.join(&name);
     if out.exists() {
@@ -1189,10 +1276,52 @@ pub fn write(
     Ok(true)
 }
 
+/// Moves the backup `name` and its manifest from the directory `from` into `to`, on the same disk.
+fn move_backup(from: &Path, to: &Path, name: &str) -> eyre::Result<()> {
+    std::fs::create_dir_all(to)?;
+    // The manifest first, as when one is written: a stop between the two leaves it alone, and no
+    // backup without one.
+    let manifest = manifest_path(to, name);
+    std::fs::rename(manifest_path(from, name), &manifest)?;
+    if let Err(e) = std::fs::rename(from.join(name), to.join(name)) {
+        let _gone = std::fs::remove_file(&manifest);
+        return Err(e.into());
+    }
+    sync_dir(to)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::log_safe::tests::logged;
+
+    /// For a search that every backup counts in.
+    const ANY: fn(u64, &str) -> bool = |_, _| true;
+
+    #[test]
+    fn a_backup_moves_after_its_manifest() {
+        let [from, to] = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+        let name = "1.3.a.snap";
+        for path in [from.path().join(name), manifest_path(from.path(), name)] {
+            std::fs::write(path, b"x").unwrap();
+        }
+        std::fs::create_dir(manifest_path(to.path(), name)).unwrap();
+        let _e = move_backup(from.path(), to.path(), name).unwrap_err();
+        assert!(!to.path().join(name).exists());
+    }
+
+    #[test]
+    fn a_backup_that_does_not_move_whole_leaves_no_manifest() {
+        let [from, to] = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+        let name = "1.3.a.snap";
+        for path in [from.path().join(name), manifest_path(from.path(), name)] {
+            std::fs::write(path, b"x").unwrap();
+        }
+        let blocks = to.path().join(name);
+        std::fs::create_dir(&blocks).unwrap();
+        let _e = move_backup(from.path(), to.path(), name).unwrap_err();
+        assert!(!manifest_path(to.path(), name).exists());
+    }
 
     #[test]
     fn the_app_mac_key_is_fixed_and_differs_per_app_and_cluster() {
@@ -1258,23 +1387,23 @@ mod tests {
         let key = [7; 32];
         let name = stored_name("app", &file_name(42, 3, "42-1-abc"));
         let dir = backed_up(&key, "app", &file_name(42, 3, "42-1-abc"));
-        let found = find_newest(dir.path(), &key, "app", None).unwrap();
+        let found = find_newest(dir.path(), &key, "app", ANY).unwrap();
         assert_eq!((found.index, found.group), (42, 3));
         assert_eq!(found.snapshot_id, "42-1-abc-k");
         assert_eq!(found.format(), FORMAT);
         assert_eq!(find(dir.path(), &key, "app", &name).unwrap().name, name);
 
         // Another cluster's key opens no manifest.
-        let e = find_newest(dir.path(), &[8; 32], "app", None).unwrap_err();
+        let e = find_newest(dir.path(), &[8; 32], "app", ANY).unwrap_err();
         assert_eq!(e.code(), "BAD_BACKUP", "{e}");
         // Moved under another app, it is refused.
         std::fs::rename(dir.path().join("app"), dir.path().join("other")).unwrap();
-        let e = find_newest(dir.path(), &key, "other", None).unwrap_err();
+        let e = find_newest(dir.path(), &key, "other", ANY).unwrap_err();
         assert_eq!(e.code(), "BAD_BACKUP", "{e}");
         std::fs::rename(dir.path().join("other"), dir.path().join("app")).unwrap();
         // Another file under its name is refused.
         std::fs::write(dir.path().join("app").join(&name), b"swapped").unwrap();
-        let e = find_newest(dir.path(), &key, "app", None).unwrap_err();
+        let e = find_newest(dir.path(), &key, "app", ANY).unwrap_err();
         assert_eq!(e.code(), "BAD_BACKUP", "{e}");
         // Names are file names only.
         for bad_name in ["../app/x.snap", "x", ".hidden.snap"] {
@@ -1293,7 +1422,7 @@ mod tests {
         let snap = dir.path().join("source.snap");
         std::fs::write(&snap, b"frames").unwrap();
         assert!(write(dir.path(), &key, &snap, &manifest(SYSTEM, &name)).unwrap());
-        let found = find_newest(dir.path(), &key, SYSTEM, None).unwrap();
+        let found = find_newest(dir.path(), &key, SYSTEM, ANY).unwrap();
         assert_eq!(found.snapshot_id, "4-1-abc");
         assert_eq!(std::fs::read(&found.path).unwrap(), b"frames");
     }
@@ -1309,7 +1438,7 @@ mod tests {
         assert_eq!(found.format(), 0);
         assert!(found.manifest.is_none());
         found.check_release("0.0.1").unwrap();
-        let e = find_newest(dir.path(), &[7; 32], "app", None).unwrap_err();
+        let e = find_newest(dir.path(), &[7; 32], "app", ANY).unwrap_err();
         assert_eq!(e.code(), "BAD_BACKUP", "{e}");
         assert!(e.to_string().contains(&name), "{e}");
 
@@ -1338,7 +1467,10 @@ mod tests {
     fn the_newest_backup_is_taken_only_where_index_and_time_agree() {
         let dir = tempfile::tempdir().unwrap();
         let at = dir.path().join("app");
-        let newest = |group| find_newest(dir.path(), &[7; 32], "app", group);
+        let newest = |group: Option<u64>| {
+            let of = |g, _: &str| group.is_none_or(|only| only == g);
+            find_newest(dir.path(), &[7; 32], "app", of)
+        };
         assert_eq!(newest(None).unwrap_err().code(), "BACKUP_NOT_FOUND");
         let _first = add_backup(dir.path(), "app", 10, 3, 100);
         let second = add_backup(dir.path(), "app", 20, 3, 200);
@@ -1361,6 +1493,7 @@ mod tests {
         // Another group's do not count when the group is known.
         let other = add_backup(dir.path(), "app", 2, 4, 400);
         assert_eq!(newest(Some(4)).unwrap().name, other);
+        assert_eq!(newest(None).unwrap_err().code(), "BAD_BACKUP");
 
         std::fs::remove_file(at.join(&second)).unwrap();
         std::fs::remove_file(manifest_path(&at, &second)).unwrap();
@@ -1373,6 +1506,30 @@ mod tests {
         std::fs::write(at.join(&last), b"x").unwrap();
         let e = newest(Some(3)).unwrap_err();
         assert!(e.to_string().contains(&last), "{e}");
+    }
+
+    #[test]
+    fn between_groups_the_one_whose_newest_backup_was_written_last_is_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let newest = |counts: fn(u64, &str) -> bool| {
+            find_newest(dir.path(), &[7; 32], "app", counts).map(|f| f.name)
+        };
+        let _lower = add_backup(dir.path(), "app", 80, 3, 100);
+        let of_3 = add_backup(dir.path(), "app", 90, 3, 200);
+        let _before = add_backup(dir.path(), "app", 4, 5, 150);
+        assert_eq!(newest(ANY).unwrap(), of_3);
+        let _tie = add_backup(dir.path(), "app", 1, 2, 200);
+        assert_eq!(newest(ANY).unwrap(), of_3, "the higher group");
+        let of_5 = add_backup(dir.path(), "app", 5, 5, 201);
+        assert_eq!(newest(ANY).unwrap(), of_5, "whatever its index");
+        assert_eq!(newest(|g, _| g != 5).unwrap(), of_3);
+
+        // Files 4 and 5 are good, but not the newest: none of an earlier group's stands in either.
+        let bare = file_name(6, 5, "6-1-a");
+        std::fs::write(dir.path().join("app").join(&bare), b"x").unwrap();
+        let e = newest(ANY).unwrap_err();
+        assert_eq!(e.code(), "BAD_BACKUP", "{e}");
+        assert!(e.to_string().contains(&bare), "{e}");
     }
 
     #[test]
@@ -1615,7 +1772,7 @@ mod tests {
         let key = [7; 32];
         let name = file_name(1, 2, "1-1-abc");
         let dir = backed_up(&key, "app", &name);
-        let found = find_newest(dir.path(), &key, "app", None).unwrap();
+        let found = find_newest(dir.path(), &key, "app", ANY).unwrap();
         found.check_release("1.0.0").unwrap();
         found.check_release("1.2.0").unwrap();
         let of = |merod: &str| Found {
@@ -1695,7 +1852,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let kept = add_backup(dir.path(), "tenant-acme", 1, 3, 1);
         let newest = add_backup(dir.path(), "tenant-acme", 2, 3, 2);
-        let find = || find_newest(dir.path(), &[7; 32], "tenant-acme", None).unwrap();
+        let find = || find_newest(dir.path(), &[7; 32], "tenant-acme", ANY).unwrap();
         let (found, log) = logged(find);
         assert!(found.name == newest && log.is_empty(), "{log}");
 

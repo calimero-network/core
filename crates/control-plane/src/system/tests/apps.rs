@@ -4,10 +4,12 @@
 // A test below names `super::apps::RELEASE_NOT_USABLE`, as it did in `system/tests.rs`; from here
 // `super::apps` is this module, which imports it.
 use super::super::apps::{
-    JOIN_NAME_TAKEN, JOIN_OTHER_OWNER, JOIN_TOO_DEEP, NOT_A_REFERENCE_NAME, RELEASE_NOT_USABLE,
+    JOIN_NAME_TAKEN, JOIN_OTHER_OWNER, JOIN_TOO_DEEP, MOVE_NAMES_NO_STEP, MOVE_STEPS_TOO_EARLY,
+    NOT_A_REFERENCE_NAME, RELEASE_NOT_USABLE,
 };
 use super::*;
 use crate::limits::MAX_UNIT_DEPTH;
+use crate::system::{cluster_version, MoveStep, MOVE_REPLACED};
 use crate::types::UnitJoin;
 
 /// An organization-wide run is consented to once; each app's upgrade
@@ -1776,6 +1778,7 @@ fn a_replica_move_is_signed_once_over_its_target() {
     let set = |replicas: &[u64], proof: &serde_json::Value| SystemCmd::SetReplicas {
         app_id: "app".into(),
         replicas: replicas.to_vec(),
+        step: None,
         proof: proof.clone(),
     };
     let proof = signed("app", "__set_replicas", &json!({ "replicas": [2, 3, 4] }));
@@ -1803,6 +1806,117 @@ fn a_replica_move_is_signed_once_over_its_target() {
         "the final step replayed"
     );
     assert_eq!(m.state.apps.records["app"].replicas, [4, 3, 2]);
+}
+
+/// A machine on the cluster version that brings a move's steps.
+fn cluster_with_move_steps() -> SystemMachine {
+    let (mut m, ..) = proven_cluster();
+    *m.state.cluster_version = Some(cluster_version::supported().to_owned());
+    m
+}
+
+/// A step of a move of "app" under `proof`.
+fn step(replicas: &[u64], step: MoveStep, proof: &Value) -> SystemCmd {
+    SystemCmd::SetReplicas {
+        app_id: "app".into(),
+        replicas: replicas.to_vec(),
+        step: Some(step),
+        proof: proof.clone(),
+    }
+}
+
+/// Only the move the record names may end. One that a newer move, or a restore into a new
+/// group, took the place of is refused, and cannot begin again; the one under way may begin
+/// again (a caller's retry) and ends once.
+#[test]
+fn a_move_another_took_the_place_of_never_ends() {
+    let mut m = cluster_with_move_steps();
+    let _ok = m.run_unproven(raw_bundle("alice", "b1", 5)).unwrap();
+    let to = |n: u64| signed("app", "__set_replicas", &json!({ "replicas": [n] }));
+    let (old, new) = (to(2), to(4));
+    let app = |m: &SystemMachine| m.state.apps.records["app"].clone();
+
+    let began = m.run(step(&[1, 2, 3], MoveStep::Begin, &old)).unwrap();
+    assert_eq!(began["move"], json!(app(&m).moving));
+    let _again = m.run(step(&[1, 2, 3], MoveStep::Begin, &old)).unwrap();
+    let _ok = m.run(step(&[1, 2, 3, 4], MoveStep::Begin, &new)).unwrap();
+    let late = m.run(step(&[2], MoveStep::Finish, &old)).unwrap_err();
+    assert_eq!(late, MOVE_REPLACED);
+    let again = m.run(step(&[1, 2, 3, 4], MoveStep::Begin, &old));
+    assert_eq!(again.unwrap_err(), "that consent was used already");
+    let _ok = m.run(step(&[4], MoveStep::Finish, &new)).unwrap();
+    assert_eq!((app(&m).replicas, app(&m).moving), (vec![4], None));
+    assert!(m.run(step(&[4], MoveStep::Finish, &new)).is_err());
+
+    // Nor may a move end in the group a restore put the app in.
+    let back = to(1);
+    let _ok = m.run(step(&[4, 1], MoveStep::Begin, &back)).unwrap();
+    let source = crate::types::RestoreSource {
+        name: "b".into(),
+        sha256: String::new(),
+        index: 1,
+    };
+    let _ok = m
+        .run_unproven(SystemCmd::RestoreApp {
+            app_id: "app".into(),
+            replicas: vec![4],
+            bundle: "b1".into(),
+            compute_bundle: None,
+            source,
+            proof: Value::Null,
+        })
+        .unwrap();
+    let late = m.run(step(&[1], MoveStep::Finish, &back));
+    assert_eq!(late.unwrap_err(), MOVE_REPLACED);
+    assert_eq!(app(&m).replicas, [4]);
+}
+
+/// A leader on a release before the steps writes none: refused once the cluster has them, or
+/// the end of its move could undo a newer one.
+#[test]
+fn a_move_without_its_step_is_refused_once_the_cluster_has_them() {
+    let mut m = cluster_with_move_steps();
+    let proof = signed("app", "__set_replicas", &json!({ "replicas": [2] }));
+    let end = SystemCmd::SetReplicas {
+        app_id: "app".into(),
+        replicas: vec![2],
+        step: None,
+        proof,
+    };
+    assert_eq!(m.run(end).unwrap_err(), MOVE_NAMES_NO_STEP);
+}
+
+/// A group whose copy of the cluster version is behind takes no step, and a record under a move
+/// refuses a write without one whatever that copy says.
+#[test]
+fn a_group_behind_the_cluster_version_mixes_no_moves_with_and_without_steps() {
+    let mut m = cluster_with_move_steps();
+    let version = m.state.cluster_version.clone();
+    let to = |n: u64| signed("app", "__set_replicas", &json!({ "replicas": [n] }));
+    let (old, new) = (to(2), to(4));
+    let begin = || step(&[1, 2, 3, 4], MoveStep::Begin, &new);
+
+    *m.state.cluster_version = Some("1.0.0".to_owned());
+    assert_eq!(m.run(begin()).unwrap_err(), MOVE_STEPS_TOO_EARLY);
+
+    *m.state.cluster_version = version;
+    let _ok = m.run(begin()).unwrap();
+    let under_way = m.state.apps.records["app"].clone();
+    *m.state.cluster_version = Some("1.0.0".to_owned());
+    for replicas in [vec![2], vec![1, 2, 3, 4]] {
+        let end = SystemCmd::SetReplicas {
+            app_id: "app".into(),
+            replicas,
+            step: None,
+            proof: old.clone(),
+        };
+        assert_eq!(m.run(end).unwrap_err(), MOVE_NAMES_NO_STEP);
+    }
+    let kept = &m.state.apps.records["app"];
+    assert_eq!(
+        (&kept.replicas, &kept.moving),
+        (&under_way.replicas, &under_way.moving)
+    );
 }
 
 /// A restore is the operator's decision over one backup (`<app> /

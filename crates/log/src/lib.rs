@@ -35,7 +35,9 @@ mod leases;
 pub mod machine;
 pub mod network;
 pub mod quiet;
+pub mod sealed_file;
 mod sizes;
+pub mod state_copy;
 pub mod store;
 #[cfg(feature = "testing")]
 pub mod testing;
@@ -46,6 +48,7 @@ pub mod types;
 pub use digest::{Comparison, DigestAt, Digests, StateDigest, DIGEST_VERSION};
 pub use format::{OtherStore, STORE_FORMAT};
 pub use leases::SnapshotLease;
+pub use machine::replay::{Replay, ReplayError};
 pub use machine::{
     filter_snapshot_file, read_snapshot, read_snapshot_file, read_snapshot_rows, Applied, Machine,
     PortableRow, Shared, SNAPSHOT_FORMAT,
@@ -169,6 +172,8 @@ const HAND_OVER: &str = "handing the entry to Raft";
 const COMMIT: &str = "waiting for the entry to commit";
 const MEMBERSHIP: &str = "waiting for the membership change to commit";
 const CATCH_UP_LEARNER: &str = "waiting for the learner to catch up";
+/// How often [`Group::wait_following`] looks whether a follower got further.
+const FOLLOWING_LOOK: Duration = Duration::from_millis(500);
 
 /// What became of the entry of a write that answered [`WriteError::TimedOut`], learned after
 /// the caller stopped waiting: [`Late::settled`].
@@ -666,6 +671,8 @@ pub struct Group<M: Machine> {
     caught_up: std::sync::atomic::AtomicU64,
     /// The snapshot a leader is sending this node, piece by piece ([`network::SnapshotChunk`]).
     receiving: Arc<Mutex<Option<Receiving>>>,
+    /// How far each follower is through the snapshot this node sends it.
+    sent: network::SnapshotsSent,
 }
 
 /// A snapshot file being received: the pieces so far, written to `path`, which goes with this
@@ -802,6 +809,7 @@ impl<M: Machine> Group<M> {
             node: self.node,
             group: self.id,
             batcher: Arc::clone(&self.reopen.batcher),
+            sent: Arc::clone(&self.sent),
         };
         let raft = Raft::new(self.node, Arc::clone(&self.reopen.config), network, log, sm).await?;
         // Checked and swapped under the lock `shutdown` closes the group
@@ -1898,6 +1906,78 @@ impl<M: Machine> Group<M> {
         }
     }
 
+    /// [`Self::wait_caught_up`] for as long as `id` gets further, by its log or by the snapshot
+    /// this leader sends it: [`WriteError::TimedOut`] once neither grew for `stall`.
+    pub async fn wait_following(
+        &self,
+        id: NodeId,
+        through: Option<u64>,
+        stall: Duration,
+    ) -> Result<(), WriteError> {
+        let sent = || {
+            self.sent
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        let _earlier = sent().remove(&id);
+        let mut furthest = (0, 0);
+        let mut stalled = tokio::time::Instant::now() + stall;
+        loop {
+            let look = stalled.min(tokio::time::Instant::now() + FOLLOWING_LOOK);
+            let waited = self.wait_caught_up(id, through, look).await;
+            if !matches!(waited, Err(WriteError::TimedOut { .. })) {
+                return waited;
+            }
+            let matched = (self.raft().metrics().borrow_watched().replication.as_ref())
+                .and_then(|followers| followers.get(&id)?.as_ref().map(|log| log.index));
+            let at = (
+                matched.unwrap_or(0).max(furthest.0),
+                sent().get(&id).copied().unwrap_or(0).max(furthest.1),
+            );
+            let now = tokio::time::Instant::now();
+            if at != furthest {
+                furthest = at;
+                stalled = now + stall;
+            } else if now >= stalled {
+                return waited;
+            }
+        }
+    }
+
+    /// Hold back this node's proposals on the group until the answer drops: every entry it
+    /// proposed before is applied here, and a later one waits its own deadline.
+    pub async fn hold_proposals(
+        &self,
+        deadline: Deadline,
+    ) -> Result<tokio::sync::MutexGuard<'_, ()>, WriteError> {
+        let held = by(deadline, LOCK, self.propose_lock.lock()).await?;
+        by(deadline, DRAIN, self.pipeline.drained()).await?;
+        // A proposal whose caller gave up may have left its entry in the log.
+        let raft = self.raft();
+        let last = raft.with_raft_state(|st| st.log_ids.last().map_or(0, |id| id.index));
+        let last = (by(deadline, DRAIN, last).await?)
+            .map_err(|e| WriteError::Unavailable(e.to_string()))?;
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if !self.wait_applied(last, left).await {
+            return Err(WriteError::TimedOut {
+                waiting: DRAIN,
+                late: Late::never(),
+            });
+        }
+        Ok(held)
+    }
+
+    /// Wait, until `deadline`, for this node to lead the group no more: a leader voted out goes
+    /// on leading, and may commit entries, until it has handed leadership on.
+    pub async fn wait_stepped_down(&self, deadline: Deadline) -> Result<(), WriteError> {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        (self.raft().wait(Some(left)))
+            .metrics(|m| m.state != ServerState::Leader, "it leads no more")
+            .await
+            .map(|_| ())
+            .map_err(|e| WriteError::Unavailable(e.to_string()))
+    }
+
     /// Add `id` as a learner, answered once the change committed (its index), without waiting
     /// for `id` to catch up: for a learner that only follows the log. The leader replicates to
     /// it from then on, whenever it answers, so a learner that is down holds no caller. The
@@ -2757,10 +2837,12 @@ impl Engine {
         };
         let shared = sm.shared();
         let state = sm.state();
+        let sent = network::SnapshotsSent::default();
         let network = network::Network {
             node: self.node,
             group: id,
             batcher: Arc::clone(&self.batcher),
+            sent: Arc::clone(&sent),
         };
         let raft = Raft::new(self.node, Arc::clone(&config), network, log.clone(), sm).await?;
         if !self.ticking.swap(true, Ordering::AcqRel) {
@@ -2810,6 +2892,7 @@ impl Engine {
             lease: Arc::default(),
             caught_up: std::sync::atomic::AtomicU64::new(0),
             receiving: Arc::new(Mutex::new(None)),
+            sent,
         });
         // Checked under the lock a removal takes the group out under: a
         // removal that began while this opened the group wins.
@@ -2952,6 +3035,10 @@ impl Engine {
 
     /// Dispatch an RPC that arrived from a peer.
     pub async fn handle_rpc(&self, group: GroupId, request: RpcRequest) -> RpcResponse {
+        #[cfg(feature = "testing")]
+        if self.db.cut_off(group) {
+            return RpcResponse::Error("a test cut this group off".to_owned());
+        }
         if matches!(request, RpcRequest::Alive(_)) {
             let groups = self
                 .groups

@@ -681,6 +681,48 @@ class StateDigests(DeepCase):
         self.check(w, s)
 
 
+MOVE_STEPS = "1.0.7"  # the cluster version that brings `Feature::ReplicaMoveSteps`
+
+
+@case
+class ReplicaMoves(DeepCase):
+    name = "replica-moves"
+    area = "Ops"
+    since = MOVE_STEPS
+    seeds = "an app on three nodes with a key and a file (a call's byte body), no move of it under way"
+    verifies = ("`GET /ops/placement` names three nodes for it and no move under way (`moving`), and it answers with its "
+                "key and its file (size and SHA-256); on the new release, with five nodes, one of its nodes is replaced "
+                "by one that does not hold it, and it takes writes. With three nodes that move names the nodes it is on "
+                "and changes nothing. From a release before the steps the app is made after the roll, so no move of the "
+                "roll touches it")
+
+    def populate(self, w):
+        ona = person(w, "ona")
+        app = ona.deploy(kv_wasm(w), "moved")
+        ona.call(app, "set", {"key": "kept", "value": "v"})
+        data = random.Random(23).randbytes(70_000)
+        return {"app": app, "file": ona.a.put_file(app, data)["id"], "size": len(data),
+                "sha256": hashlib.sha256(data).hexdigest()}
+
+    def check(self, w, s):
+        ona = person(w, "ona")
+        row = next(a for a in ops(w, "GET", "ops/placement")["apps"] if a["app"] == s["app"])
+        check("moving" not in row, f"a move never ended: {row}")
+        eq(len(row["replicas"]), 3, "the app's nodes")
+        eq(ona.result(s["app"], "get", {"key": "kept"}), "v", "what the app held")
+        info = ona.a.file_info(s["app"], s["file"])
+        eq((info["size"], info["sha256"]), (s["size"], s["sha256"]), "the app's file")
+
+    def exercise(self, w, s):
+        on = hosts(w, s["app"])
+        joins = next((n for n in w.members() if n not in on), on[0])
+        target = [*on[1:], joins]
+        until("the app moves", lambda: w.fleet.operate("move", s["app"], "--replicas", ",".join(map(str, target))), 60)
+        eq(sorted(hosts(w, s["app"])), sorted(target), "the nodes it was moved onto")
+        person(w, "ona").call(s["app"], "set", {"key": "later", "value": "w"})
+        self.check(w, s)
+
+
 INVITE_DAYS = 30
 
 
@@ -944,6 +986,10 @@ not_covered("Operations", "Peers attest each other with a quote over their own n
             "has no data to carry and attests across both releases. "
             "`a_peer_is_attested_with_a_quote_over_its_own_nonce` (`attest.rs`) and "
             "`a_flood_of_attestations_does_not_keep_peers_from_attesting` (`cluster/attestation.rs`) cover it on one build")
+
+not_covered("Ops", "A replica move with steps (`MoveStep`) after a roll of three nodes",
+            "it needs a fourth node, which only the path with five has: `replica-moves` moves its app there. "
+            "`component_files/replica_moves.rs` covers the steps, a restart at each and the files on one build")
 
 not_covered("Ops", "A granted run receiving the operator's secret value across the roll (`AppIdentity::operator`)",
             "a value is seen only in a run's outbound request, and the process suite's nodes run without an outbound "

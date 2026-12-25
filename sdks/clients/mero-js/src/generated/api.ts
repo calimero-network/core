@@ -5304,12 +5304,13 @@ export interface components {
         JobCancelled: {
             job: string;
         };
-        /** @description An app's group and replica nodes. */
+        /** @description An app's group and replica nodes; `moving` says a move of it began and has not ended, so `replicas` names the old nodes and the new ones. */
         PlacedApp: {
             app: string;
             /** Format: int64 */
             group: number;
             replicas: number[];
+            moving?: boolean;
         };
         /** @description A node's zone, role, attested release (`null`: unknown) and how many apps it holds. */
         PlacedNode: {
@@ -7250,6 +7251,7 @@ export interface components {
                 signerId: string;
                 floor: string;
             };
+            moving?: string;
         };
         /** @description An app as `GET /apps` lists it: `package` and `version` name the release it runs where the caller may read it (`null` otherwise, and for a raw upload); `?package=` keeps the instances whose row names that package, `deployment` the deployment it was created from (`null` for none). */
         AppEntry: {

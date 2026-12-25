@@ -569,6 +569,10 @@ pub struct AppRecord {
     /// `lineage: pinned` and never cleared (`SystemState::within_lineage`). Left out when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lineage: Option<AppLineage>,
+    /// The move under way ([`crate::system::MoveStep`]): the hash of the operator's signature
+    /// over it. Only that move may end; left out when none is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moving: Option<String>,
 }
 
 /// What a pinned instance stays on ([`AppRecord::lineage`]).

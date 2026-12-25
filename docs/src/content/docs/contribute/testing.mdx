@@ -872,6 +872,7 @@ PRs and in the queue, where it passes when `plan` skips everything. On master it
 a push, `master is red: E2E nightly` for the nightly. `clients against merod
 (mero-swift)` builds `merod` on macOS from the `release` cache group, which the
 nightly run saves: rust-cache keys by OS, so the Linux save never reaches it.
+Like `build-release` it builds without fat LTO, except on the nightly.
 
 The jobs:
 

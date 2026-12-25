@@ -1019,6 +1019,7 @@ fn import_holder(
         *state.apps.next_group = group;
         record.group = group;
         record.replicas = app.replicas;
+        record.moving = None;
         record.restore = Some(crate::types::PendingRestore {
             seed: Some(seed),
             source: Some(app.source),
