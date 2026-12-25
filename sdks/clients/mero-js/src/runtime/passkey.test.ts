@@ -6,11 +6,6 @@ import { browserPasskey, b64url, es256First } from "./passkey.js";
 // already pending", though the browser itself has none open. A sign-up takes
 // two prompts in a row (create, then approve), so its second always failed.
 
-const pending = () =>
-  Object.assign(new Error("A request is already pending."), {
-    name: "OperationError",
-  });
-
 function assertion(): PublicKeyCredential {
   const bytes = new Uint8Array([1, 2, 3]).buffer;
   return {

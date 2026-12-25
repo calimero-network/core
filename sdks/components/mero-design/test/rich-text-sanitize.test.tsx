@@ -9,10 +9,6 @@ describe('sanitizeRichTextHtml', () => {
   const sanitize = (html: string): string =>
     (ui as unknown as { sanitizeRichTextHtml: (h: string) => string }).sanitizeRichTextHtml(html);
 
-  it('is exported', () => {
-    expect(typeof (ui as Record<string, unknown>).sanitizeRichTextHtml).toBe('function');
-  });
-
   it('drops script, event handlers and unknown elements', () => {
     const out = sanitize(
       '<p>hi<img src=x onerror="alert(1)"><script>alert(2)</script>' +

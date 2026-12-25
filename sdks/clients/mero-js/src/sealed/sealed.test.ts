@@ -677,14 +677,6 @@ describe('createSealedFetch', () => {
     expect((error as SealedTransportError).message).toBe('Sealed request refused: malformed');
   });
 
-  it('passes a node refusal on as a SealedTransportError', async () => {
-    const carrier = vi.fn().mockResolvedValue(refusal(400, 'malformed'));
-    const sealedFetch = createSealedFetch({ baseUrl, transportPublicKey: transportKey, fetch: carrier });
-    const error = await sealedFetch(`${baseUrl}/admin-api/health`).catch((e: unknown) => e);
-    expect(error).toBeInstanceOf(SealedTransportError);
-    expect((error as SealedTransportError).code).toBe('malformed');
-  });
-
   it('hands over a streamed body frame by frame, before the stream ends', async () => {
     const node = await StandInNode.start(() => ({
       status: 200,

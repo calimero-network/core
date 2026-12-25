@@ -300,7 +300,6 @@ describe('Calimero 1.0 cluster', () => {
   it("runs the console's passkey actions: org upgrade runs, outbound and release approvals", async () => {
     const [alice, pk] = await person(0, 'alice-console');
     const [bob] = await person(1, 'bob-console');
-    const bobId = (await bob.auth.me()).accountId as string;
     // Signed in again elsewhere, as the console does with a fresh tab.
     const tab = client(2);
     expect((await tab.signIn(pk)).accountId).toBe((await alice.auth.me()).accountId);
@@ -356,7 +355,6 @@ describe('Calimero 1.0 cluster', () => {
     expect((await (await tab.auth.apikeyList()).items).map((k) => k.keyId)).not.toContain(keyId);
     const token = await (await tab.orgs.inviteCreate({ org, role: 'member' }, { confirm: passkeyConfirm(pk) })).token;
     await bob.orgs.inviteRedeem({ token });
-    expect(bobId).toBeTruthy();
   });
 
   it("dates the account's passkeys, lists its sessions and ends one, on a node that has them", async () => {

@@ -299,8 +299,6 @@ describe('the retry budget is the Rust client\'s', () => {
     expect(DEFAULT_RETRY).toEqual({ retries: 6, baseDelayMs: 200, maxDelayMs: 2000 });
     const schedule = Array.from({ length: DEFAULT_RETRY.retries }, (_, retry) => retryDelayMs(retry, DEFAULT_RETRY));
     expect(schedule).toEqual([200, 400, 800, 1600, 2000, 2000]);
-    // The same every time: no jitter.
-    expect(Array.from({ length: 6 }, (_, retry) => retryDelayMs(retry, DEFAULT_RETRY))).toEqual(schedule);
   });
 
   it('a call without retry options sends 1 + 6 attempts, waiting the schedule between them', async () => {

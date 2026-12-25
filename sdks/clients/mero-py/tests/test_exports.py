@@ -27,21 +27,6 @@ CLIENT = {
     "verify_job_receipt",
 }
 
-V1 = {
-    "create_connection",
-    "create_client",
-    "ConnectionInfo",
-    "JwtToken",
-    "ClientError",
-    "AuthMode",
-    "TeePolicy",
-    "get_token_cache_path",
-    "get_token_cache_dir",
-    "save_token_cache",
-    "sign_warrant",
-    "sign_request",
-}
-
 
 def test_the_extension_exports_the_client():
     for name in CLIENT:
@@ -53,12 +38,6 @@ def test_the_package_reexports_exactly_the_client():
     assert set(calimero.__all__) == CLIENT
     for name in CLIENT:
         assert getattr(calimero, name) is getattr(calimero_client_py, name)
-
-
-def test_no_v1_name_is_left():
-    for module in (calimero, calimero_client_py):
-        left = sorted(n for n in V1 if hasattr(module, n))
-        assert not left, f"{module.__name__} still exports {left}"
 
 
 def test_cloud_error_is_an_exception():

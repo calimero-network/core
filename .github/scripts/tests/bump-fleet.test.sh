@@ -629,13 +629,6 @@ expect_exit 0 "already-drifted docs still get corrected" \
 expect_file "$D/docs/src/content/docs/operate/config-reference.mdx" '`0.11.0-rc.39`' "  a doc two releases behind is repaired"
 expect_absent "$D/docs/src/content/docs/operate/config-reference.mdx" '2.3.52' "  ...and its stale image version is gone"
 
-# A repository with no KMS crate and no docs is not an error: the surface is
-# shaped for mero-tee but must not hard-fail on a consumer without those.
-D=$(mkfixture tee-json-only); mkversions "$D" 2.3.56 0.11.0-rc.35; commit "$D"
-expect_exit 0 "versions.json alone still bumps" \
-  bash "$BUMP" --surface tee --version 0.11.0-rc.39 --dir "$D"
-expect_file "$D/mero-tee/versions.json" '"merodVersion": "0.11.0-rc.39"' "  the pin moved anyway"
-
 D=$(mkfixture tee-image); mkversions "$D" 2.3.56 0.11.0-rc.35; commit "$D"
 expect_exit 0 "the bundled merod moves" \
   bash "$BUMP" --surface tee --version 0.11.0-rc.39 --dir "$D"

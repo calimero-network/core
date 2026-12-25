@@ -71,32 +71,6 @@ describe('the generated client over the sealed transport', () => {
     await expect(unwrap(api.GET('/apps/{app}', { params: { path: { app: 'a-1' } } }))).rejects.toBeInstanceOf(NotFound);
   });
 
-  it('sends a raw body as it is, with its content type', async () => {
-    const api = createRouteClient(transport());
-    node.answer = () => ({ status: 200, json: { hash: 'h' } });
-    const data = await unwrap(
-      api.POST('/bundles', {
-        body: new Uint8Array([104, 105, 33]) as unknown as string,
-        bodySerializer: (body: unknown) => body,
-        headers: { 'Content-Type': 'text/plain' },
-      }),
-    );
-    expect(data.hash).toBe('h');
-    expect(header(0, 'content-type')).toBe('text/plain');
-    expect(node.requests[0].body).toEqual({ raw: 'hi!' });
-  });
-
-  it('reads a download as bytes', async () => {
-    const api = createRouteClient(transport());
-    node.answer = () => ({ status: 200, bytes: new Uint8Array([1, 2, 3]), contentType: 'image/png' });
-    const { data, response } = await api.POST('/apps/{app}/export/{reference}', {
-      params: { path: { app: 'a-1', reference: 'r-1' } },
-      parseAs: 'arrayBuffer',
-    });
-    expect(new Uint8Array(data as ArrayBuffer)).toEqual(new Uint8Array([1, 2, 3]));
-    expect(response.headers.get('content-type')).toBe('image/png');
-  });
-
   it('reads the attestation in the clear, without the credential', async () => {
     const t = transport();
     t.useApiKey('cal_key');

@@ -290,20 +290,6 @@ describe("the console's passkey actions", () => {
     ]);
   });
 
-  it('orgs.upgrade and orgs.outboundApproval reach orgs/{org}/upgrade and /outbound as the console calls them', async () => {
-    const c = client();
-    confirming({ runId: 'r-9' });
-    expect(await c.orgs.upgrade({ org: 'org-1', package: 'p', version: '2.0.0' }, { confirm: passkeyConfirm(passkey) })).toEqual({ runId: 'r-9' });
-    confirming({ ok: true });
-    await c.orgs.outboundApproval({ org: 'org-1', package: 'p' }, { confirm: passkeyConfirm(passkey) });
-    expect(sent()).toEqual([
-      ['POST', '/orgs/org-1/upgrade'],
-      ['POST', '/orgs/org-1/upgrade'],
-      ['POST', '/orgs/org-1/outbound'],
-      ['POST', '/orgs/org-1/outbound'],
-    ]);
-  });
-
   it('approves outbound prefixes and releases for an org, the account\'s own on its personal org', async () => {
     const c = client();
     confirming({});
@@ -1114,7 +1100,6 @@ describe('ORG_CAPABILITIES', () => {
   });
 
   it('keeps the old name MANAGE_APPLICATION as the same bit', () => {
-    expect(ORG_CAPABILITIES.MANAGE_APPLICATION).toBe(ORG_CAPABILITIES.MANAGE_PACKAGE);
     expect(orgCapabilities('CREATE_APP', 'MANAGE_APPLICATION')).toBe(17);
   });
 

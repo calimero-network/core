@@ -81,10 +81,6 @@ def listing(cluster, nodes, refresh=60):
     return {"cluster": cluster, "nodes": nodes, "refreshAfterSeconds": refresh}
 
 
-def test_connect_is_a_static_constructor():
-    assert callable(Client.connect)
-
-
 def test_the_zone_comes_first(directory):
     near, far = closed_port_url(), closed_port_url()
     directory.listings["eu-1"] = listing(

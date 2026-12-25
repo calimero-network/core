@@ -516,13 +516,7 @@ describe('a release mirror that cannot be reached', () => {
   it('is unreachable, named as the mirror and not the node', async () => {
     const fetched = (async (input: RequestInfo | URL) => {
       if (String(input).startsWith('http://mirror.test')) throw new TypeError('fetch failed');
-      return new Response(
-        JSON.stringify({
-          quote: btoa('real'),
-          transportKey: hex(new Uint8Array(32).fill(1)),
-          release: { version: '2.3.87', profile: 'locked-read-only' },
-        }),
-      );
+      return attestation();
     }) as typeof fetch;
     const t = new NodeTransport({
       baseUrl: node.url,

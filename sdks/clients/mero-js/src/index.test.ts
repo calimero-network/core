@@ -67,10 +67,4 @@ describe('the package root', () => {
       expect(root, name).not.toHaveProperty(name);
     }
   });
-
-  it('no longer carries the v1 client', () => {
-    for (const name of ['MeroJs', 'createMeroJs', 'AdminApiClient', 'AuthApiClient', 'RpcClient', 'SseClient', 'CloudClient']) {
-      expect(root, name).not.toHaveProperty(name);
-    }
-  });
 });

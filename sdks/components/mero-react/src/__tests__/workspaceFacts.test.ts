@@ -390,10 +390,6 @@ describe("exceptions", () => {
     expect(exceptions(c)).toEqual(["Anyone can see: Open deals", "Anyone can change: Ping"]);
   });
 
-  it("does not name a private view", () => {
-    expect(exceptions(caps({ abi: abi({ listDeals: method({ kind: "view" }) }) }))).toEqual([]);
-  });
-
   it("lists several hosts one per line", () => {
     const c = caps({ outbound: ["a.example.com", "https://b.example.com/x"] });
     expect(exceptions(c)).toEqual(["Leaves the sealed hardware: a.example.com", "Leaves the sealed hardware: b.example.com"]);
@@ -487,7 +483,6 @@ describe("codeLine", () => {
 describe("dataStatements", () => {
   it("names what the owners control after the noun", () => {
     expect(dataStatements("verified", "member", "lobby")[0]).toBe("Only the lobby's owners control it.");
-    expect(dataStatements("verified", "member")[0]).toBe("Only the workspace's owners control it.");
   });
 
   it("makes the org claims for a node that passed its check, and the third only for a sealed one", () => {

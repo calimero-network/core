@@ -266,11 +266,6 @@ case(
     [],
 )
 case("a cutover's since must be a release version", any("since" in p for p in c.check_entries(CUTOVER + 'since = "soon"\n')), True)
-case(
-    "a new deprecation dated another day than the change is refused",
-    [p.split(":")[0] for p in c.compare(tree(), tree(deprecations=DEPRECATED), removed_on=datetime.date(2026, 3, 1))],
-    [c.DEPRECATIONS],
-)
 DAY = datetime.date(2026, 3, 1)
 for days, want in ((0, []), (7, []), (8, [c.DEPRECATIONS]), (-1, [c.DEPRECATIONS])):
     day = (DAY - datetime.timedelta(days=days)).isoformat()
@@ -279,11 +274,6 @@ for days, want in ((0, []), (7, []), (8, [c.DEPRECATIONS]), (-1, [c.DEPRECATIONS
         [p.split(":")[0] for p in c.compare(tree(), tree(deprecations=DEPRECATED.replace("2026-01-01", day)), removed_on=DAY)],
         want,
     )
-case(
-    "a new deprecation dated the day of the change passes",
-    c.compare(tree(), tree(deprecations=DEPRECATED), removed_on=datetime.date(2026, 1, 1)),
-    [],
-)
 case(
     "an edited deprecation must carry the day of the change too",
     [p.split(":")[0] for p in c.compare(

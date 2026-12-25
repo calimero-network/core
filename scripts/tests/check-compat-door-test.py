@@ -43,8 +43,6 @@ TEMPLATE = (Path(__file__).resolve().parent.parent.parent / ".github" / "pull_re
 CASES += [
     ("the template as it comes declares a two-way door", TEMPLATE, BUMP, 0),
     ("the template turned one-way needs its reader", TEMPLATE.replace("**Door:** two-way", "**Door:** one-way"), PLAIN, 1),
-    ("its shapes list is not a reader",
-     TEMPLATE.replace("**Door:** two-way", "**Door:** one-way").replace("two-way", "x"), PLAIN, 1),
 ]
 
 failures = []

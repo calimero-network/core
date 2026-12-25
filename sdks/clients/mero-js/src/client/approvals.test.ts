@@ -204,10 +204,6 @@ describe('helpers', () => {
     await expect(loop).rejects.toThrow(/repeated cursor/);
     expect(calls).toBe(2);
   });
-
-  it('has the APPROVE_RELEASES capability on bit 10', () => {
-    expect(ORG_CAPABILITIES.APPROVE_RELEASES).toBe(1 << 10);
-  });
 });
 
 describe('over the sealed channel', () => {

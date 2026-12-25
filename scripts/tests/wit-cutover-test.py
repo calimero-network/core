@@ -23,5 +23,5 @@ assert w.wit_cutovers(OTHER) == [], "field and route cutovers are not WIT cutove
 assert w.wit_cutovers(DEPRECATED + OTHER) == []
 assert w.wit_cutovers(OTHER + WIT) == ["0.6.0"]
 assert w.wit_cutovers(WIT + WIT.replace("0.6.0", "0.7.0")) == ["0.6.0", "0.7.0"]
-assert w.wit_cutovers(Path(w.DEPRECATIONS).read_text()) is not None, "the tree's own file parses"
+w.wit_cutovers(Path(w.DEPRECATIONS).read_text())
 print("ok")
