@@ -452,7 +452,7 @@ pub async fn run(cmd: OpsCmd, env: &Env) -> eyre::Result<Value> {
     })
 }
 
-/// The operator's recovery files on that node, oldest first, each checked
+/// The operator's recovery files on that node, by name, each checked
 /// here: the node's signature over its header and the attestation of the key
 /// that made it, under this client's trust policy.
 async fn recovery_files(env: &Env, client: &Client) -> eyre::Result<Vec<(String, Header)>> {

@@ -584,7 +584,7 @@ pub(super) async fn ops_restore(
     if !usable(found.group, &found.name) {
         return Err(ApiError::bad_request(
             "BAD_BACKUP",
-            "a backup of the group a restore is filling is not a source",
+            "a backup of the group a restore is filling is not a source; one from before the cluster was founded again may carry that group's number: send the restore once more, then name it",
         ));
     }
     found

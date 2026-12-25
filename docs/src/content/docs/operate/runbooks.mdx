@@ -252,7 +252,7 @@ state a bad release or a bad write corrupted, or one whose replicas were lost.
    Without `--backup` the node takes its newest backup of the app's present group:
    the one at the highest log index. It refuses (`400 BAD_BACKUP`, with the file)
    where that one has no manifest that opens, or another was written later: name one
-   then. Right after a restore the present group has none yet (`404
+   then. Right after a restore, or an undo that moved the app, the present group has none yet (`404
    BACKUP_NOT_FOUND`): name one of an earlier group. While an earlier restore of the
    app is not done, or after the cluster was founded again, it takes the newest of
    the group backed up last, never one of the group that restore fills. The answer
@@ -286,10 +286,11 @@ If the restore stops half way (the seed restarts, a replica never catches
 up: `503`), the app stays in `APP_RESTORING` until the seed takes it up again,
 30 seconds after it stopped and every 30 seconds after that, while it leads
 the new group, from the backup the restore logged (its log warns `a restore
-that had stopped did not end`). Sending the restore again also starts it
-over, in a newer group: name the backup (`--backup <name>`), since the app is in a
-new group by then, and without a name the node looks for a backup of that one. One move or restore of an app runs at a
-time (`409 MOVE_IN_PROGRESS`).
+that had stopped did not end`).
+Sending the restore again also starts it over, in a newer group.
+Name the same backup again (`--backup <name>`): without a name the node takes the newest
+backup of the group backed up last, which may be another one.
+One move or restore of an app runs at a time (`409 MOVE_IN_PROGRESS`).
 
 **Versions.** A backup restores on the release that wrote it or any later
 one: a later release reads every earlier backup format and state, and
@@ -395,9 +396,11 @@ cluster (the cluster identity and every app's keys derive from K_c).
    ```
 
    Compare `backup.name` in each answer with the backups you collected: the first
-   number is the log index, the second the group. Of an app that was in several
-   groups the one backed up last is taken, by the clocks of the nodes that wrote
-   the backups; if another holds the state you want, restore again with its name.
+   number is the log index, the second the group.
+   Of an app that was in several groups the one backed up last is taken, by the clocks of
+   the nodes that wrote the backups.
+   Where those clocks differ, or a node that was behind wrote the last one, that may be an
+   earlier group: if another holds the state you want, restore again with its name.
 
 </Steps>
 
