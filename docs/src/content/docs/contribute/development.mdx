@@ -33,9 +33,6 @@ meroctl app build apps/kv-store --out kv_store.wasm   # one app's component
 cargo test --manifest-path apps/kv-store/Cargo.toml   # an app's own tests, on the real engine
 ```
 
-Cargo gives what it runs 8 MiB thread stacks (`.cargo/config.toml`), which a debug build needs.
-A debug `merod` started by hand needs `export RUST_MIN_STACK=8388608`, or it overflows its stack on the consent page of an upgrade.
-
 An app is a `calimero:app` component; the node reads its ABI (methods, views,
 confirm methods, timers) from the component's own `calimero:abi`
 section. A WASM core module (an SDK 0.12 app) is refused.

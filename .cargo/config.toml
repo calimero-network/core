@@ -1,2 +1,0 @@
-[env]
-RUST_MIN_STACK = "8388608" # debug builds only need it: their frames outgrow the 2 MiB a thread gets
