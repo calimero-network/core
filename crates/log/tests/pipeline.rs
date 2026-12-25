@@ -14,8 +14,8 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use calimero_log::{
-    BoxFuture, Config, Engine, Group, GroupId, GroupState, Machine, NodeId, Proposal, RpcRequest,
-    RpcResponse, Stage, Staged, StateTx, Transport, WriteError,
+    Basis, BoxFuture, Config, Engine, Group, GroupId, GroupState, Leadership, Machine, NodeId,
+    Proposal, RpcRequest, RpcResponse, Stage, Staged, StateTx, Transport, WriteError,
 };
 
 /// Counters on disk. `<digest>:<key>:<value>` sets `key` to `value` only on a state of that
@@ -161,6 +161,27 @@ async fn leader(c: &Cluster) -> Arc<Group<Counters>> {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     panic!("no leader");
+}
+
+/// Another node leads the only voter `g` for a moment; it then leads again, in a later term.
+async fn lose_and_win_the_lead(c: &Cluster, g: &Group<Counters>) {
+    let term = g.metrics().current_term;
+    let engine = c.net.engines.read().unwrap()[&g.node_id()].clone();
+    let other = openraft::raft::AppendEntriesRequest {
+        vote: openraft::Vote::new_committed(term + 1, 99),
+        prev_log_id: None,
+        entries: Vec::new(),
+        leader_commit: None,
+    };
+    let _answer = engine.handle_rpc(1, RpcRequest::Append(other)).await;
+    for _ in 0..200 {
+        let m = g.metrics();
+        if m.current_term > term + 1 && m.state.is_leader() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("it leads no more");
 }
 
 /// Add one to `key` through `propose_pipelined`, building again on `conflict`. Counts in
@@ -406,6 +427,52 @@ async fn pipelined_proposals_with_no_quorum_end_at_their_deadline() {
         assert_eq!(
             r.read_local(|m, _| m.get("n")),
             g.read_local(|m, _| m.get("n"))
+        );
+    }
+}
+
+/// An entry built in one term, on what its builder checked then, is appended in no later one, though
+/// the node leads again by then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_entry_built_before_the_lead_was_lost_and_won_again_is_not_appended() {
+    let c = cluster(1).await;
+    let g = leader(&c).await;
+    for pipelined in [true, false] {
+        let (built, reached) = tokio::sync::mpsc::unbounded_channel();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let build = move |stage: Stage<'_, Counters, ()>| match stage {
+            Stage::Read(..) => Staged::Run(()),
+            Stage::Run(()) => {
+                built.send(()).unwrap();
+                wait.recv().unwrap();
+                Staged::Done(Proposal::Append(b"-:n:+1".to_vec()))
+            }
+        };
+        let proposer = Arc::clone(&g);
+        let proposed = tokio::spawn(async move {
+            let deadline = calimero_log::testing::soon();
+            if pipelined {
+                let build = move |stage: Stage<'_, Counters, ()>, _: Basis| build(stage);
+                proposer.propose_pipelined(build, deadline).await
+            } else {
+                let build = move |stage: Stage<'_, Counters, ()>, _: Leadership| build(stage);
+                proposer.propose_led_staged(build, deadline).await
+            }
+        });
+        let mut reached = reached;
+        reached.recv().await.unwrap();
+        lose_and_win_the_lead(&c, &g).await;
+        go.send(()).unwrap();
+        let refused = proposed.await.unwrap();
+        assert!(
+            matches!(refused, Err(WriteError::NotLeader { .. })),
+            "pipelined {pipelined}: {refused:?}"
+        );
+        increment(&g, "n", &AtomicU64::new(0)).await;
+        assert_eq!(
+            g.read_local(|m, _| m.get("n")),
+            1 + u64::from(!pipelined),
+            "pipelined {pipelined}"
         );
     }
 }

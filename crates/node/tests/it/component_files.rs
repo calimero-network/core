@@ -67,6 +67,12 @@ fn more_time(cfg: &mut calimero_node::Config) {
     }
 }
 
+/// A node's configuration for apps on one replica, as one made while the cluster had one node.
+fn alone(cfg: &mut calimero_node::Config) {
+    more_fuel(cfg);
+    cfg.replicas = 1;
+}
+
 async fn start() -> Fixture {
     start_with(Cluster::start_with(3, more_fuel).await).await
 }
@@ -699,6 +705,35 @@ async fn a_replica_that_takes_no_file_in_time_fails_no_call_and_is_waited_for_on
     );
 }
 
+/// A replica that hangs costs a row of calls one wait, not one a call, and lacks nothing after.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hanging_replica_is_not_waited_for_by_every_call() {
+    let configure = |cfg: &mut calimero_node::Config| {
+        more_time(cfg);
+        calimero_node::testing::shared_http_timeout(&cfg.data_dir, Duration::from_secs(30));
+    };
+    let f = start_with(Cluster::start_with(3, configure).await).await;
+    let silent = (0..3).find(|i| *i != f.leader()).unwrap();
+    f.node(silent).set_peer_blobs(PeerBlobs::Delay(60_000));
+    let before = f.node(silent).blob_puts_seen();
+    let started = std::time::Instant::now();
+    let mut ids = Vec::new();
+    for seed in 200..210 {
+        ids.push(f.put(6_000, seed).await.0);
+    }
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(5), "ten calls took {took:?}");
+    assert!(f.node(silent).blob_puts_seen() > before, "it was sent none");
+    f.node(silent).set_peer_blobs(PeerBlobs::Accept);
+    ids.push(f.put(6_000, 210).await.0);
+    for id in &ids {
+        crate::harness::poll::until(Duration::from_secs(20), "it holds every file", || {
+            f.holders(id).contains(&silent)
+        })
+        .await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_forwarded_call_that_cannot_store_its_files_is_attempted_once() {
     let f = start().await;
@@ -907,6 +942,18 @@ async fn as_node(
     path: &str,
     body: Vec<u8>,
 ) -> u16 {
+    answer_as_node(f, from, to, method, path, body).await.0
+}
+
+/// [`as_node`] with what was answered.
+async fn answer_as_node(
+    f: &Fixture,
+    from: usize,
+    to: usize,
+    method: reqwest::Method,
+    path: &str,
+    body: Vec<u8>,
+) -> (u16, String) {
     let channel = calimero_sealed::client::SealedTransport::identified_as(
         f.c.urls[to].parse().unwrap(),
         reqwest::Client::new(),
@@ -930,12 +977,8 @@ async fn as_node(
     if !body.is_empty() {
         request = request.body(body);
     }
-    channel
-        .execute(request.build().unwrap())
-        .await
-        .unwrap()
-        .status()
-        .as_u16()
+    let answer = channel.execute(request.build().unwrap()).await.unwrap();
+    (answer.status().as_u16(), answer.text().await.unwrap())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1170,18 +1213,20 @@ async fn a_replica_move_hands_the_files_to_the_joining_node() {
         .collect();
     let ops = f.c.client(leader as usize - 1);
     ops.use_api_key("ops-secret").await;
+    let joined = f.c.nodes[spare as usize - 1].as_ref().unwrap();
+    // An upload needs only a majority of the nodes, so its push may have missed this one.
+    let before = joined.node.blob_puts_seen();
     let _moved = ops
         .ops()
         .set_replicas(&f.app, typed(json!(target)), Some(&common::operator_sign))
         .await
         .unwrap();
-    let joined = f.c.nodes[spare as usize - 1].as_ref().unwrap();
     for h in f.segments_of(&id) {
         assert!(joined.node.engine.get_segment(&h).unwrap().is_some());
     }
-    // The bundle at upload, then the bundle and the file handed over once: the second
-    // hand-over sends nothing the node already holds.
-    assert_eq!(joined.node.blob_puts_seen(), 3);
+    // The bundle and the file, once each: the second hand-over sends nothing the node
+    // already holds.
+    assert_eq!(joined.node.blob_puts_seen() - before, 2);
 }
 
 /// A move onto fewer nodes leaves every file on each of them, one it never got included: files

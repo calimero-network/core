@@ -651,8 +651,9 @@ def _transport(e):
                                 "tcp connect"))
 
 
-def events(p: Person, app, frm, count, node=None, timeout=10.0):
-    """Up to `count` events of `app` from index `frm` (`GET /apps/{app}/events`, server-sent)."""
+def events(p: Person, app, frm, count, node=None, timeout=10.0, last=None):
+    """Up to `count` events of `app` from index `frm` (`GET /apps/{app}/events`, server-sent),
+    ending early at an event equal to `last`."""
     n = p.order(node)[0]
     req = urllib.request.Request(p.w.fleet.url(n) + f"apps/{app}/events?from={frm}")
     req.add_header("authorization", f"Bearer {p.key}")
@@ -668,7 +669,7 @@ def events(p: Person, app, frm, count, node=None, timeout=10.0):
                         out.append(json.loads(data))
                     except ValueError:
                         out.append(data)
-                    if len(out) >= count:
+                    if len(out) >= count or (last is not None and out[-1] == last):
                         break
                 if time.time() > deadline:
                     break
