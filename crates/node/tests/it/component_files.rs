@@ -1213,18 +1213,20 @@ async fn a_replica_move_hands_the_files_to_the_joining_node() {
         .collect();
     let ops = f.c.client(leader as usize - 1);
     ops.use_api_key("ops-secret").await;
+    let joined = f.c.nodes[spare as usize - 1].as_ref().unwrap();
+    // An upload needs only a majority of the nodes, so its push may have missed this one.
+    let before = joined.node.blob_puts_seen();
     let _moved = ops
         .ops()
         .set_replicas(&f.app, typed(json!(target)), Some(&common::operator_sign))
         .await
         .unwrap();
-    let joined = f.c.nodes[spare as usize - 1].as_ref().unwrap();
     for h in f.segments_of(&id) {
         assert!(joined.node.engine.get_segment(&h).unwrap().is_some());
     }
-    // The bundle at upload, then the bundle and the file handed over once: the second
-    // hand-over sends nothing the node already holds.
-    assert_eq!(joined.node.blob_puts_seen(), 3);
+    // The bundle and the file, once each: the second hand-over sends nothing the node
+    // already holds.
+    assert_eq!(joined.node.blob_puts_seen() - before, 2);
 }
 
 /// A move onto fewer nodes leaves every file on each of them, one it never got included: files
