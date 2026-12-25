@@ -224,7 +224,7 @@ async fn fill(urls: &[String], policy: &Policy, arg: &dyn Fn(&str) -> Option<Str
             }
             let mut left = files;
             while left > 0 {
-                let count = left.min(500).min((32 << 20) / file_bytes);
+                let count = left.min(100).min((16 << 20) / file_bytes);
                 let seed = (i as u32) << 16 | (left / count) as u32;
                 let args = json!({ "seed": seed, "count": count, "len": file_bytes });
                 let done = c

@@ -300,7 +300,8 @@ impl Kv {
             let mut state = (u64::from(seed) << 32) | u64::from(n);
             let mut writer = files::create()?;
             while left > 0 {
-                for word in piece.chunks_exact_mut(8) {
+                let now = left.min(piece.len());
+                for word in piece[..now.next_multiple_of(8)].chunks_exact_mut(8) {
                     // splitmix64: bytes that do not compress and that no other file has.
                     state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
                     let mut z = state;
@@ -308,7 +309,6 @@ impl Kv {
                     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
                     word.copy_from_slice(&(z ^ (z >> 31)).to_le_bytes());
                 }
-                let now = left.min(piece.len());
                 writer.write_all(&piece[..now])?;
                 left -= now;
             }
