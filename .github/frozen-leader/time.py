@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT / "crates/node/tests/fault"))
 import rv2  # noqa: E402
 import suite  # noqa: E402
 
-BUILDS = ["base", "perf", "head", "head-no-lease"]
+BUILDS = ["perf", "head", "fix", "fix-no-lease"]
 GIVE_UP_S = 40
 
 
