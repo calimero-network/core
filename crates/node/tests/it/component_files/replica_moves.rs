@@ -804,9 +804,9 @@ async fn a_record_that_names_the_node_again_once_it_caught_up_keeps_the_app() {
     stays_on(&f, back, &id).await;
 }
 
-/// A voter change that commits after its move answered `503`: a file written in between, which a
-/// node of the target lacks, is on all of them once the move is sent again.
-async fn a_file_written_before_a_late_change_is_handed_over(raise: bool) {
+/// A voter change that commits after its move answered `503`: a file sent meanwhile is written
+/// after it, and where a node of the target lacks it, the move sent again brings it there.
+async fn a_file_sent_during_a_late_change_is_handed_over(raise: bool) {
     let nodes = if raise {
         Cluster::start_with(3, alone).await
     } else {
@@ -840,13 +840,21 @@ async fn a_file_written_before_a_late_change_is_handed_over(raise: bool) {
             calimero_log::testing::reconnect(&dir(i), group);
         }
     };
-    let ((id, ..), ()) = tokio::join!(f.put(150_000, 62), late);
+    let ((id, _, written), ()) = tokio::join!(f.put(150_000, 62), late);
     f.until("the change commits after all", || {
         f.c.app_leader(&f.app)
             .is_some_and(|l| voters(&f, l) == ids(&target))
     })
     .await;
+    let leader = f.c.app_leader(&f.app).unwrap();
+    let voted = f.node(leader).hosted(&f.app).unwrap().metrics();
+    let voted = voted.membership_config.log_id().unwrap().index;
+    assert!(written > voted, "written at {written}, voters of {voted}");
     assert!(moving(&f, runs).await);
+    if !raise {
+        // The app's record still names the node that left.
+        writes_and_reads_through_every_node(&f, runs).await;
+    }
     for h in f.segments_of(&id) {
         f.node(cut[0]).engine.delete_segment(&h).unwrap();
     }
@@ -857,13 +865,13 @@ async fn a_file_written_before_a_late_change_is_handed_over(raise: bool) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_file_written_before_a_late_raise_is_handed_over() {
-    a_file_written_before_a_late_change_is_handed_over(true).await;
+async fn a_file_sent_during_a_late_raise_is_handed_over() {
+    a_file_sent_during_a_late_change_is_handed_over(true).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_file_written_before_a_late_move_away_is_handed_over() {
-    a_file_written_before_a_late_change_is_handed_over(false).await;
+async fn a_file_sent_during_a_late_move_away_is_handed_over() {
+    a_file_sent_during_a_late_change_is_handed_over(false).await;
 }
 
 /// The check that the move is still the app's ends with the hold too, with the voters unchanged.
@@ -894,7 +902,7 @@ async fn a_record_check_that_hangs_ends_with_the_hold() {
     let (moved, ()) = tokio::join!(moved(&f, leader, &target), lags);
     calimero_log::testing::release_apply(&dir, tenant);
     let e = moved.unwrap_err();
-    assert!(e.to_string().contains("as long as it may"), "{e}");
+    assert!(e.to_string().contains("held as long as they may be"), "{e}");
     assert_eq!(voters(&f, leader), before);
     let (id, ..) = f.put(150_000, 63).await;
     assert!(holds_all(&f, leader, &id));
@@ -969,4 +977,70 @@ async fn a_move_a_restore_replaced_is_refused_on_the_same_nodes_too() {
     };
     let (moved, ()) = tokio::join!(moved(&f, on[0], &target), restore);
     assert_eq!(moved.unwrap_err().code(), Some("REJECTED"));
+}
+
+/// Writes a file on `leader` while the app is restored, as a timer does; answers its id.
+async fn put_while_restored(f: &Fixture, leader: usize, seed: u64) -> String {
+    let args = json!({ "len": "150000", "seed": seed.to_string() });
+    let owner = f.node(leader).sys(|s| s.apps.records[&f.app].owner.clone());
+    let caller = Caller::Account { account: owner };
+    let call = json!(CallRequest::new(
+        f.app.clone(),
+        "putFile".to_owned(),
+        args,
+        caller
+    ));
+    let from = (leader + 1) % 3;
+    let (path, body) = ("internal/call", call.to_string().into_bytes());
+    let (status, put) = answer_as_node(f, from, leader, Method::POST, path, body).await;
+    assert_eq!(status, 200, "{put}");
+    let put: Value = serde_json::from_str(&put).unwrap();
+    put["result"]["id"].as_str().expect("a file").to_owned()
+}
+
+/// What the app writes while a restore adds its replicas is on each of them once the restore
+/// answers. While they do not take it the restore is refused and holds no writes, and it is taken
+/// up again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_file_written_while_a_restore_adds_the_replicas_is_on_each() {
+    for taken in [true, false] {
+        let configure = |cfg: &mut calimero_node::Config| {
+            more_fuel(cfg);
+            calimero_node::testing::restore_resume_after(&cfg.data_dir, Duration::from_secs(1));
+        };
+        let f = start_with(Cluster::start_with(3, configure).await).await;
+        let leader = f.leader();
+        let others = [(leader + 1) % 3, (leader + 2) % 3];
+        let peers = |blobs: PeerBlobs| others.map(|i| f.node(i).set_peer_blobs(blobs));
+        let _backup = f.node(leader).backup().await.unwrap();
+        let ops = f.c.client(leader);
+        ops.use_api_key("ops-secret").await;
+        f.node(leader).stop_move_at(Some("handing over"), false);
+        let written = async {
+            until_held(&f, leader, "handing over").await;
+            let _set = peers(PeerBlobs::Refuse);
+            let id = put_while_restored(&f, leader, 43).await;
+            if taken {
+                let _set = peers(PeerBlobs::Accept);
+            }
+            // The replicas cannot get it by themselves in time.
+            (f.node(leader)).set_peer_blobs(PeerBlobs::DelayServe(60_000));
+            f.node(leader).stop_move_at(None, false);
+            id
+        };
+        let restored = (ops.ops()).restore(&f.app, None, None, Some(&common::operator_sign));
+        let (restored, id) = tokio::join!(restored, written);
+        if taken {
+            let _restored = restored.unwrap();
+        } else {
+            assert!(restored.unwrap_err().is_unavailable());
+            let _second = put_while_restored(&f, leader, 44).await;
+            let _set = peers(PeerBlobs::Accept);
+            f.until("the restore ended", || {
+                (f.node(leader)).sys(|s| s.apps.records[&f.app].restore.is_none())
+            })
+            .await;
+        }
+        assert_eq!(f.holders(&id), [0, 1, 2]);
+    }
 }

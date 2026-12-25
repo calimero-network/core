@@ -815,7 +815,7 @@ async fn all_follow(
     Ok(())
 }
 
-/// `step` of a move while it holds the app's writes, ended `503` at `until`.
+/// `step` of a move or a restore while it holds the app's writes, ended `503` at `until`.
 async fn while_held<T>(
     until: tokio::time::Instant,
     step: impl std::future::Future<Output = Result<T, ApiError>>,
@@ -823,9 +823,44 @@ async fn while_held<T>(
     let ended = tokio::time::timeout_at(until, step).await;
     ended.unwrap_or_else(|_| {
         Err(ApiError::unavailable(
-            "the move held the app's writes as long as it may; its voters are unchanged: send it again",
+            "the app's writes were held as long as they may be and its voters are unchanged; try again",
         ))
     })
+}
+
+/// Hands `to` the files of `app` they lack (`handed` are there) and holds back the writes of `g`,
+/// for its voters to change onto them: answers the hold, when it began and when it ends.
+pub(crate) async fn hold_with_files_on(
+    node: &Node,
+    app: &crate::types::AppRecord,
+    g: &calimero_log::Group<crate::app::AppMachine>,
+    to: &[(u64, String)],
+    handed: &std::collections::HashSet<String>,
+) -> Result<
+    (
+        calimero_log::HeldProposals,
+        tokio::time::Instant,
+        tokio::time::Instant,
+    ),
+    ApiError,
+> {
+    crate::node::retry_within(LAST_HAND_OVER_WITHIN, LAST_HAND_OVER_PAUSE, || async {
+        node.move_step("handing over").await?;
+        let most = node
+            .hand_over_bytes(app, g, to, handed, Duration::ZERO)
+            .await?;
+        let since = tokio::time::Instant::now();
+        let until = since + node.move_hold_limit();
+        let held = (g.hold_proposals(until).await).map_err(|e| membership_err(&e))?;
+        let rest = async {
+            node.move_step("holding").await?;
+            node.hand_over_bytes(app, g, to, &most, Duration::ZERO)
+                .await
+        };
+        let _all = while_held(until, rest).await?;
+        Ok((held, since, until))
+    })
+    .await
 }
 
 /// The body of [`ops_set_replicas`], on the app group's leader, under `_moving`.
@@ -917,25 +952,7 @@ async fn move_replicas(
         .await?;
     node.move_step("joining").await?;
     all_follow(&node, &g, &addrs).await?;
-    // From here to the voter change this leader commits nothing: each node handed files holds every
-    // file there is, and each file is on a majority of the nodes that vote after the change.
-    let held = crate::node::retry_within(LAST_HAND_OVER_WITHIN, LAST_HAND_OVER_PAUSE, || async {
-        node.move_step("handing over").await?;
-        let most = node
-            .hand_over_bytes(&app, &g, &joining, &handed, Duration::ZERO)
-            .await?;
-        let since = tokio::time::Instant::now();
-        let until = since + node.move_hold_limit();
-        let held = (g.hold_proposals(until).await).map_err(|e| membership_err(&e))?;
-        let rest = async {
-            node.move_step("holding").await?;
-            node.hand_over_bytes(&app, &g, &joining, &most, Duration::ZERO)
-                .await
-        };
-        let _all = while_held(until, rest).await?;
-        Ok::<_, ApiError>((held, since, until))
-    });
-    let (held, since, until) = held.await?;
+    let (held, since, until) = hold_with_files_on(&node, &app, &g, &joining, &handed).await?;
     node.move_step("voting").await?;
     let now = while_held(until, node.app_caught_up(&app_id)).await?;
     if steps && now.moving.as_deref() != began["move"].as_str() {
