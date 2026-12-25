@@ -16,6 +16,8 @@ use crate::types::now_secs;
 
 /// How long one backup pass copies the bytes of apps' files into `--backup-dir`.
 pub const SEGMENT_COPY_PER_PASS: Duration = Duration::from_secs(20);
+/// After each segment a pass rests this many times as long as copying it took.
+const COPY_REST: u32 = 3;
 /// How long after a backup its files' bytes are held for it in the node's store.
 pub(crate) const BACKUP_HOLD_SECS: u64 = 7 * 86_400;
 /// How long an app's directory without a backup is unchanged before its files' bytes go.
@@ -551,7 +553,7 @@ impl Node {
             if failed.contains_key(&*app) {
                 continue;
             }
-            if !(self.copy_local(dir, &app, segment, &mut failed)).await {
+            if !(self.copy_local(dir, &app, segment, until, &mut failed)).await {
                 absent.push((app, segment));
             }
         }
@@ -571,25 +573,29 @@ impl Node {
             let hash = segment.to_string();
             let fetch = self.fetch_in_turn(&hash, &peers, &mut silent);
             let _fetched = tokio::time::timeout_at(until, fetch).await;
-            let _copied = (self.copy_local(dir, &app, segment, &mut failed)).await;
+            let _copied = (self.copy_local(dir, &app, segment, until, &mut failed)).await;
         }
         failed
     }
 
-    /// Copies `segment` where this node holds it. Answers whether it did.
+    /// Copies `segment` where this node holds it, then rests as [`COPY_REST`] says, up to `until`:
+    /// the node's other work shares its processors and disks. Answers whether it held it.
     async fn copy_local(
         &self,
         dir: &Path,
         app: &str,
         segment: SegmentHash,
+        until: tokio::time::Instant,
         failed: &mut BTreeMap<String, eyre::Report>,
     ) -> bool {
+        let began = Instant::now();
         let Some(bytes) = self.local_segment(&segment.to_string()) else {
             return false;
         };
         self.copy_segment(dir, app, segment, &bytes, failed);
-        // Nothing else here waits, and a node that stops ends the pass where it does.
-        tokio::task::yield_now().await;
+        drop(bytes);
+        let rest = tokio::time::sleep(began.elapsed() * COPY_REST);
+        let _until = tokio::time::timeout_at(until, rest).await;
         true
     }
 

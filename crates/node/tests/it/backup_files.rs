@@ -872,6 +872,25 @@ async fn a_pass_out_of_time_leaves_the_rest_of_the_bytes_to_the_next() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_pass_rests_three_times_as_long_as_each_copy_took() {
+    let w = open(false).await;
+    let (at, node) = leader(&w).await;
+    node.limit_segment_copy(Duration::ZERO);
+    for seed in ["94", "95"] {
+        write(&w, "putUnkept", json!({ "len": "8", "seed": seed })).await;
+    }
+    let _report = node.backup_everything().await.unwrap();
+    assert_eq!(metric(&w, at, "calimero_backup_segments_waiting").await, 3);
+
+    // Time for all three, but not with the rests between them.
+    testing::slow_backup_files(&backup_dir(&w, at), Duration::from_millis(300));
+    node.limit_segment_copy(Duration::from_secs(2));
+    let _report = node.backup_everything().await.unwrap();
+    let after_one_pass = copied(&w, at);
+    assert!((1..3).contains(&after_one_pass), "{after_one_pass}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn each_app_gets_its_turn_in_a_pass_and_over_the_passes() {
     let mut w = open(false).await;
     let (at, node) = leader(&w).await;
