@@ -489,6 +489,14 @@ pub struct CallRequest {
     /// Set only by the source's leader; peers pass it along on `internal/call`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refs: Vec<crate::component::CallBody>,
+    /// The voter sets of the target whose majorities took `refs`: its leader sends them again when
+    /// its own differ. Set only by the source's leader; peers pass it along on `internal/call`.
+    #[serde(
+        default,
+        deserialize_with = "component::readable_voters",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub refs_on: Option<component::VoterSets>,
     /// The compute budget the caller stated for what this call starts: a run group takes at most
     /// this. Set only by the API from the client's request, never for an xcall; peers pass it
     /// along on `internal/call`.
@@ -559,6 +567,7 @@ impl CallRequest {
             site: None,
             body: None,
             refs: Vec::new(),
+            refs_on: None,
             delivery: None,
         }
     }
@@ -789,6 +798,8 @@ pub struct Node {
     pinned_segments: segments::Pinned,
     /// The segments the hosted apps' new entries listed ([`Node::fetch_listed`]).
     pub(crate) newly_listed: Arc<segments::NewlyListed>,
+    /// The voters this node pushed the segments no entry lists yet to ([`Node::place_segments`]).
+    placed: component::Placed,
     /// What the segment sweep saw at its earlier runs.
     segment_sweep: Mutex<segments::Sweep>,
     /// The body sessions this node holds as an app leader.
@@ -1586,6 +1597,7 @@ impl Node {
             )),
             pinned_segments: Arc::default(),
             newly_listed: Arc::default(),
+            placed: component::Placed::default(),
             segment_sweep: Mutex::default(),
             uploads: component::Uploads::default(),
             blob_guards: Arc::default(),

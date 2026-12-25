@@ -1,6 +1,8 @@
 use super::*;
 use crate::component::jobs::job_file_id;
 use crate::component::{CallBody, FileMark};
+use crate::node::CallRequest;
+use crate::types::Caller;
 
 #[test]
 fn an_uploader_a_peer_names_is_an_account_id_not_free_text() {
@@ -440,4 +442,19 @@ async fn no_majority_is_refused_though_a_late_replica_was_asked_again() {
 #[test]
 fn no_voters_are_no_majority() {
     assert!(!majority(&targets(1, &[], &[]), &[2]));
+}
+
+#[test]
+fn voters_a_delivery_names_unreadably_are_none() {
+    let call = CallRequest::new("a".into(), "m".into(), json!({}), Caller::System);
+    let mut sent = json!(call);
+    let named = |sent: &Value| {
+        let read: CallRequest = serde_json::from_value(sent.clone()).unwrap();
+        read.refs_on
+    };
+    assert_eq!(named(&sent), None);
+    sent["refsOn"] = json!([[1, 2, 3]]);
+    assert_eq!(named(&sent), Some(vec![[1, 2, 3].into()]));
+    sent["refsOn"] = json!({ "voters": "all" });
+    assert_eq!(named(&sent), None);
 }

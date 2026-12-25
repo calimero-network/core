@@ -67,6 +67,12 @@ fn more_time(cfg: &mut calimero_node::Config) {
     }
 }
 
+/// A node's configuration for apps on one replica, as one made while the cluster had one node.
+fn alone(cfg: &mut calimero_node::Config) {
+    more_fuel(cfg);
+    cfg.replicas = 1;
+}
+
 async fn start() -> Fixture {
     start_with(Cluster::start_with(3, more_fuel).await).await
 }

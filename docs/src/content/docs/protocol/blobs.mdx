@@ -93,7 +93,8 @@ The call proceeds only once a majority of the app's voters hold every new file, 
 The other replicas have about a second more (`LATE_WAIT`), once for the files of a call and once for each segment of a compute output.
 One that takes longer is asked again in that push only when the others give no majority, and fetches what it lacks once it applied the entry.
 A replica that does not answer and whose release this node has not learnt yet still fails the push: its release is asked for first.
-The files a call to another app carries are counted against the replicas that app's record names, which during a replica move are the old and the new ones together.
+What is stored before its entry is proposed, a call's body, a compute run's outputs and the files a delivery carries, must be on a majority of the voters the entry will have: the leader sends it again when they changed since, or when another node stored it.
+A delivery names the voters that took its files, so the receiving leader sends them again only when its own differ.
 A node holds at most 256 MiB of new files' bytes across all runs until their entries are proposed; a call that cannot get its share fails with a retryable `503`, is not logged, and does not spend its idempotency key.
 A file is stored as its segments, each under its own hash; a replica that misses a segment fetches it from the other replicas when a run opens the file.
 If no replica can serve it, a call, tick or `init` is aborted with a retryable `503` and not logged, while a view is told the bytes are not available.

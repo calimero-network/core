@@ -1,5 +1,7 @@
 //! A body that reaches the leader as a forwarded call, and the hold it keeps meanwhile.
 
+use calimero_node::node::APP_WRITE_TIMEOUT;
+
 use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -293,4 +295,121 @@ async fn identical_bodies_of_a_failing_and_a_succeeding_call_leave_the_successfu
             );
         }
     }
+}
+
+/// The app moved by its operator onto the nodes of `target`.
+async fn placed_on(f: &Fixture, leader: usize, target: &[usize]) {
+    let ops = f.c.client(leader);
+    ops.use_api_key("ops-secret").await;
+    let nodes: Vec<u64> = target.iter().map(|i| *i as u64 + 1).collect();
+    let _moved = ops
+        .ops()
+        .set_replicas(&f.app, nodes, Some(&common::operator_sign))
+        .await
+        .unwrap();
+}
+
+/// A body stored on a majority of the voters of then is stored again for those of now.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_body_stored_before_a_raise_needs_a_majority_of_the_new_voters() {
+    let f = start_with(Cluster::start_with(3, alone).await).await;
+    let leader = f.leader();
+    let others: Vec<usize> = (0..3).filter(|i| *i != leader).collect();
+    let (mark, _hold, account) = stored(&f, leader, stream(30_000, 150)).await;
+    placed_on(&f, leader, &[leader, others[0], others[1]]).await;
+    assert_eq!(f.leader(), leader);
+    for i in &others {
+        f.node(*i).set_peer_blobs(PeerBlobs::Refuse);
+    }
+    let call = body_call_of(&f, "putBody", None, (mark.clone(), account));
+    let e = f.node(leader).call_component(&call).await.unwrap_err();
+    assert_eq!(e.code, "BYTES_UNAVAILABLE", "{e}");
+    assert!(f.mark(leader, &mark.id).is_none(), "the call was logged");
+    for i in &others {
+        f.node(*i).set_peer_blobs(PeerBlobs::Accept);
+    }
+    let done = f.node(leader).call_component(&call).await.unwrap();
+    assert_eq!(done.result, json!(mark.id));
+}
+
+/// The voters change after the call stored its body for them and before its entry is built: the
+/// body is stored for those of now, or the call is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_raise_while_a_call_stores_its_body_needs_a_majority_of_the_new_voters() {
+    for (seed, taken) in [(151, false), (157, true)] {
+        let f = start_with(Cluster::start_with(3, alone).await).await;
+        let leader = f.leader();
+        let others: Vec<usize> = (0..3).filter(|i| *i != leader).collect();
+        let (mark, _hold, account) = stored(&f, leader, stream(30_000, seed)).await;
+        let (reached, release) = f.node(leader).hold_next_file_push();
+        let call = body_call_of(&f, "putBody", None, (mark.clone(), account));
+        let runs = f.node(leader).logged_runs();
+        f.node(leader).never_placed(true); // so that the call pushes the body to its one voter
+        let raised = async {
+            reached.notified().await;
+            f.node(leader).never_placed(false);
+            placed_on(&f, leader, &[leader, others[0], others[1]]).await;
+            for i in others.iter().filter(|_| !taken) {
+                f.node(*i).set_peer_blobs(PeerBlobs::Refuse);
+            }
+            release.notify_one();
+        };
+        let (called, ()) = tokio::join!(f.node(leader).call_component(&call), raised);
+        for i in &others {
+            f.node(*i).set_peer_blobs(PeerBlobs::Accept);
+        }
+        let ran = f.node(leader).logged_runs() - runs;
+        assert_eq!(ran, u64::from(taken), "the app runs once a logged call");
+        if taken {
+            assert_eq!(called.unwrap().result, json!(mark.id));
+            assert!(f.holders(&mark.id).len() >= 2, "{:?}", f.holders(&mark.id));
+        } else {
+            assert_eq!(called.unwrap_err().code, "BYTES_UNAVAILABLE");
+            assert!(f.mark(leader, &mark.id).is_none(), "the call was logged");
+        }
+    }
+}
+
+/// A call whose voters keep changing is refused as retryable, within the time a call has and
+/// without running the app; its key is not spent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_whose_voters_keep_changing_ends_as_retryable_and_runs_nothing() {
+    let f = start().await;
+    let leader = f.leader();
+    let (mark, _hold, account) = stored(&f, leader, stream(30_000, 158)).await;
+    let call = body_call_of(&f, "putBody", Some("again"), (mark.clone(), account));
+    let runs = f.node(leader).logged_runs();
+    f.node(leader).never_placed(true);
+    let called = f.node(leader).call_component(&call);
+    let e = tokio::time::timeout(APP_WRITE_TIMEOUT, called).await;
+    let e = e.expect("it ends in time").unwrap_err();
+    assert_eq!((e.status, e.code.as_str()), (503, "UNAVAILABLE"), "{e}");
+    assert_eq!(f.node(leader).logged_runs(), runs, "the app ran");
+    f.node(leader).never_placed(false);
+    let done = f.node(leader).call_component(&call).await.unwrap();
+    assert_eq!(done.result, json!(mark.id));
+    assert_eq!(f.node(leader).logged_runs(), runs + 1);
+}
+
+/// A leader that has not got the body and is given it by no one runs nothing without it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_leader_without_the_body_does_not_run_the_call() {
+    let f = start().await;
+    let old = f.leader();
+    let new = (old + 1) % 3;
+    f.node(new).set_peer_blobs(PeerBlobs::Refuse);
+    let (mark, _hold, account) = stored(&f, old, stream(30_000, 156)).await;
+    lead_on(&f, old, new).await;
+    let call = body_call_of(&f, "putBody", None, (mark, account));
+    let e = f.node(new).call_component(&call).await.unwrap_err();
+    assert_eq!((e.status, e.code.as_str()), (503, "BYTES_UNAVAILABLE"));
+    assert_eq!(f.marks(), 0, "the call was logged");
+}
+
+/// The app's leadership moved from `old` to `new`.
+async fn lead_on(f: &Fixture, old: usize, new: usize) {
+    let raft = f.node(old).hosted(&f.app).unwrap().raft();
+    let trigger = raft.trigger();
+    trigger.transfer_leader(new as u64 + 1).await.unwrap();
+    assert_eq!(f.until_leader_is_not(old).await, new);
 }
