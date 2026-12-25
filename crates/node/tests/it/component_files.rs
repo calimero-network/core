@@ -913,6 +913,18 @@ async fn as_node(
     path: &str,
     body: Vec<u8>,
 ) -> u16 {
+    answer_as_node(f, from, to, method, path, body).await.0
+}
+
+/// [`as_node`] with what was answered.
+async fn answer_as_node(
+    f: &Fixture,
+    from: usize,
+    to: usize,
+    method: reqwest::Method,
+    path: &str,
+    body: Vec<u8>,
+) -> (u16, String) {
     let channel = calimero_sealed::client::SealedTransport::identified_as(
         f.c.urls[to].parse().unwrap(),
         reqwest::Client::new(),
@@ -936,12 +948,8 @@ async fn as_node(
     if !body.is_empty() {
         request = request.body(body);
     }
-    channel
-        .execute(request.build().unwrap())
-        .await
-        .unwrap()
-        .status()
-        .as_u16()
+    let answer = channel.execute(request.build().unwrap()).await.unwrap();
+    (answer.status().as_u16(), answer.text().await.unwrap())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

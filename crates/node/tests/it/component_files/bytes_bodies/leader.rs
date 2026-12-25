@@ -466,6 +466,70 @@ async fn a_leader_change_before_the_proposal_confirms_no_body_the_new_leader_did
     assert_eq!(done.result, json!(mark.id));
 }
 
+/// The leader changes while it stores the body a follower was sent, and drops the upload: the call
+/// is to be tried again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_leader_change_while_a_body_is_stored_is_answered_as_retryable() {
+    let f = start().await;
+    let old = f.leader();
+    let (via, new) = ((old + 1) % 3, (old + 2) % 3);
+    let bytes = stream(30_000, 153);
+    let (reached, release) = f.node(old).hold_next_file_push();
+    let changed = async {
+        reached.notified().await;
+        lead_on(&f, old, new).await;
+        let lost = format!("internal/upload/{}/any/{}", f.app, "A".repeat(22));
+        let asked = answer_as_node(&f, via, old, reqwest::Method::DELETE, &lost, Vec::new());
+        assert_eq!(asked.await.0, 421, "the old leader drops its uploads");
+        release.notify_one();
+    };
+    let call = f.body_call_once(via, "putBody", Some("moved"), bytes.clone());
+    let (called, ()) = tokio::join!(call, changed);
+    let e = called.unwrap_err();
+    assert_eq!(code(&e), (503, "BYTES_UNAVAILABLE".to_owned()), "{e}");
+    let done = f.body_call(via, "putBody", Some("moved"), bytes).await;
+    let id = done.unwrap().result.as_str().unwrap().to_owned();
+    assert!(f.holders(&id).len() >= 2, "{:?}", f.holders(&id));
+}
+
+/// The leader answers for an upload that never was, is another account's or ended with one and the
+/// same `404`: only the node that began the body's upload makes it retryable.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_upload_the_leader_does_not_hold_for_the_caller_is_unknown() {
+    use reqwest::Method;
+
+    let f = start().await;
+    let (leader, account) = (f.leader(), f.account().await);
+    let peer = (leader + 1) % 3;
+    let ask = |method, path: String, body| {
+        let f = &f;
+        async move { answer_as_node(f, peer, leader, method, &path, body).await }
+    };
+    let begin = format!("internal/upload-begin-body/{}/{account}/1000", f.app);
+    let (status, begun) = ask(Method::POST, begin, Vec::new()).await;
+    assert_eq!(status, 200, "{begun}");
+    let begun: Value = serde_json::from_str(&begun).unwrap();
+    let id = begun["uploadId"].as_str().unwrap();
+    let part = |of: &str, id: &str| format!("internal/upload/{}/{of}/{id}/0", f.app);
+
+    let never = ask(
+        Method::PUT,
+        part(&account, &"A".repeat(22)),
+        stream(1000, 1),
+    )
+    .await;
+    assert_eq!(never.0, 404, "{}", never.1);
+    assert!(never.1.contains("UPLOAD_UNKNOWN"), "{}", never.1);
+    let of_another = ask(Method::PUT, part("another", id), stream(1000, 1)).await;
+    assert_eq!(of_another, never);
+    let taken = ask(Method::PUT, part(&account, id), stream(1000, 1)).await;
+    assert_eq!(taken.0, 200, "{}", taken.1);
+    let aborted = format!("internal/upload/{}/{account}/{id}", f.app);
+    assert_eq!(ask(Method::DELETE, aborted, Vec::new()).await.0, 200);
+    let ended = ask(Method::PUT, part(&account, id), stream(1000, 1)).await;
+    assert_eq!(ended, never);
+}
+
 /// The app's leadership moved from `old` to `new`.
 async fn lead_on(f: &Fixture, old: usize, new: usize) {
     let raft = f.node(old).hosted(&f.app).unwrap().raft();
