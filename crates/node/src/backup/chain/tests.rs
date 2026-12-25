@@ -1,0 +1,735 @@
+use std::io::Cursor;
+
+use calimero_log::testing::entry;
+use calimero_log::{StateDigest, DIGEST_VERSION};
+
+use super::*;
+use crate::backup::pack::{End, Pack, PackWriter, PieceOf, RowOf};
+
+const KEY: [u8; 32] = [6; 32];
+const OWN: &str = "1.0.0";
+
+fn history(group: u64, founding: &str) -> History {
+    History {
+        app: "app".into(),
+        group,
+        founding: founding.into(),
+    }
+}
+
+fn id(term: u64, index: u64) -> LogId {
+    entry(term, index, None).log_id
+}
+
+/// The digest at `index` of the one state there is in these tests.
+fn at(index: u64) -> DigestAt {
+    DigestAt {
+        index,
+        digest: StateDigest::of_row(b"at", &index.to_be_bytes()),
+    }
+}
+
+fn proof(index: u64) -> Proof {
+    Proof {
+        at: at(index),
+        digest_version: DIGEST_VERSION,
+        agreed: [1, 2].into(),
+        voters: vec![[1, 2, 3].into()],
+    }
+}
+
+fn copy(last: LogId, proof: Option<Proof>) -> CopyAt {
+    CopyAt {
+        name: format!("copy at {}", last.index),
+        manifest: CopyManifest {
+            format: 2,
+            merod: OWN.into(),
+            release: "test".into(),
+            node: 1,
+            of: history(5, "f0"),
+            last,
+            digest: at(last.index).digest,
+            digest_version: DIGEST_VERSION,
+            state_bytes: 1,
+            state_rows: 1,
+            at: 1,
+            sha256: String::new(),
+            needed_to_read: Vec::new(),
+        },
+        proof,
+    }
+}
+
+/// What a node's pack says of the app: a log up to `committed`, and the entries `piece` of it.
+#[derive(Clone)]
+struct Says {
+    minute: u64,
+    node: NodeId,
+    of: History,
+    /// The term of every entry, and of the one before them.
+    term: (u64, u64),
+    piece: Option<(u64, u64)>,
+    committed: u64,
+    complete: bool,
+    proof: Option<Proof>,
+    digest_version: u32,
+}
+
+fn says(minute: u64, piece: Option<(u64, u64)>, committed: u64) -> Says {
+    Says {
+        minute,
+        node: 1,
+        of: history(5, "f0"),
+        term: (1, 1),
+        piece,
+        committed,
+        complete: true,
+        proof: Some(proof(committed)),
+        digest_version: DIGEST_VERSION,
+    }
+}
+
+/// The row as it is read back from a pack that was written and sealed.
+fn row(s: Says) -> RowAt {
+    let pack = format!("{}.{}.pack", s.minute, s.node);
+    let mut w = PackWriter::new(Vec::new(), &KEY, &pack, s.minute, s.node, OWN).unwrap();
+    let (term, before) = s.term;
+    let piece = s.piece.map(|(first, last)| PieceOf {
+        before: first.checked_sub(1).map(|i| id(before, i)),
+        last: id(term, last),
+        entries: Box::new((first..=last).map(move |i| Ok(entry(term, i, None)))),
+        added: &[],
+        removed: &[],
+        digests: &[],
+        end: End {
+            digest_before: None,
+            digest: at(last).digest,
+            digest_version: s.digest_version,
+            state_bytes: 1,
+            state_rows: 1,
+            at: 1,
+        },
+    });
+    w.app(RowOf {
+        of: s.of,
+        committed: Some(id(term, s.committed)),
+        complete: s.complete,
+        proof: s.proof,
+        piece,
+    })
+    .unwrap();
+    let bytes = w.finish().unwrap();
+    let read = Pack::open(Cursor::new(&bytes), &KEY, &pack, OWN).unwrap();
+    RowAt {
+        row: read.row(0).unwrap().clone(),
+        pack,
+        number: 0,
+        minute: s.minute,
+        node: s.node,
+        merod: OWN.into(),
+    }
+}
+
+/// A copy at 10, and minutes 1 to 4: entries 11-20, 21-35, none, 36-40.
+fn minutes() -> Vec<Says> {
+    vec![
+        says(1, Some((11, 20)), 20),
+        says(2, Some((21, 35)), 35),
+        says(3, None, 35),
+        says(4, Some((36, 40)), 40),
+    ]
+}
+
+fn backups(copies: Vec<CopyAt>, rows: Vec<Says>) -> Backups {
+    Backups::new(copies, rows.into_iter().map(row).collect(), DIGEST_VERSION)
+}
+
+fn good() -> Vec<CopyAt> {
+    vec![copy(id(1, 10), Some(proof(10)))]
+}
+
+fn plan(b: &Backups, minute: u64) -> Result<Plan, Refusal> {
+    let want = Want {
+        minute,
+        ..Want::default()
+    };
+    b.plan(&want, &CancellationToken::new())
+}
+
+fn unproven(b: &Backups, minute: u64) -> Result<Plan, Refusal> {
+    let want = Want {
+        minute,
+        founding: None,
+        unproven: true,
+    };
+    b.plan(&want, &CancellationToken::new())
+}
+
+fn near(before: Option<u64>, after: Option<u64>) -> Near {
+    Near { before, after }
+}
+
+/// The copy it starts from, the last entry of each piece, the end, and the proofs it passes.
+fn told(p: &Plan) -> (u64, Vec<u64>, u64, Vec<u64>) {
+    (
+        p.copy.manifest.last.index,
+        p.steps.iter().map(|s| s.what.last.index).collect(),
+        p.end.index,
+        p.checks.iter().map(|d| d.index).collect(),
+    )
+}
+
+#[test]
+fn a_minute_is_the_copy_before_it_and_every_piece_up_to_it() {
+    let mut copies = good();
+    copies.push(copy(id(1, 35), Some(proof(35))));
+    let b = backups(copies, minutes());
+    let of = |m| told(&plan(&b, m).unwrap());
+    assert_eq!(of(1), (10, vec![20], 20, vec![10, 20]));
+    assert_eq!(of(2), (35, vec![], 35, vec![35]));
+    assert_eq!(of(3), of(2), "nothing was written in it");
+    assert_eq!(of(4), (35, vec![40], 40, vec![35, 40]));
+    assert_eq!(of(4), told(&plan(&b, 4).unwrap()));
+    let one = plan(&b, 4).unwrap();
+    assert!(one.proven && one.minute == 4);
+    assert_eq!(
+        (one.steps[0].pack.as_str(), one.steps[0].piece),
+        ("4.1.pack", 0)
+    );
+
+    // The first copy alone gives every minute too.
+    let b = backups(good(), minutes());
+    let all = told(&plan(&b, 4).unwrap());
+    assert_eq!(all, (10, vec![20, 35, 40], 40, vec![10, 20, 35, 40]));
+}
+
+#[test]
+fn a_missing_piece_ends_the_chain_where_it_was() {
+    for (missing, near) in [(1, near(Some(1), None)), (0, near(None, None))] {
+        let mut rows = minutes();
+        // The pack is lost, or its row for the app is.
+        rows[missing].piece = None;
+        rows[missing].complete = false;
+        let after = if missing == 0 { 10 } else { 20 };
+        let gap = plan(&backups(good(), rows), 4).unwrap_err();
+        assert_eq!(gap, Refusal::Gap { after, near });
+        assert_eq!(gap.code(), "BACKUP_GAP");
+    }
+    // A copy after the hole gives what came after it.
+    let mut rows = minutes();
+    let _lost = rows.remove(1);
+    let mut copies = good();
+    copies.push(copy(id(1, 35), Some(proof(35))));
+    let b = backups(copies, rows);
+    assert_eq!(told(&plan(&b, 4).unwrap()).0, 35);
+    assert_eq!(
+        plan(&b, 2).unwrap_err(),
+        Refusal::NotNamed(near(Some(1), Some(3)))
+    );
+    let no_copy = plan(&backups(vec![], minutes()), 4).unwrap_err();
+    assert!(matches!(no_copy, Refusal::Gap { after: 0, .. }));
+}
+
+/// By index alone it would go on: the replay takes entry 21 of a later term after 20 of the first.
+#[test]
+fn a_piece_that_stands_on_another_term_does_not_join() {
+    let mut rows = minutes();
+    rows[1].term = (2, 2);
+    rows.truncate(2);
+    let gap = plan(&backups(good(), rows.clone()), 2).unwrap_err();
+    let near = near(Some(1), None);
+    assert_eq!(gap, Refusal::Gap { after: 20, near });
+    rows[1].term = (2, 1);
+    let b = backups(good(), rows);
+    assert_eq!(plan(&b, 2).unwrap().end, id(2, 35));
+}
+
+#[test]
+fn pieces_of_two_writers_may_overlap_and_the_furthest_is_taken() {
+    let mut rows = minutes();
+    let mut second = says(2, Some((15, 38)), 38);
+    second.node = 2;
+    rows.push(second);
+    let b = backups(good(), rows);
+    // The minute ends at the later of the two ends it was given.
+    assert_eq!(
+        told(&plan(&b, 2).unwrap()),
+        (10, vec![20, 38], 38, vec![10, 20, 35, 38])
+    );
+    assert_eq!(told(&plan(&b, 4).unwrap()).1, [20, 38, 40]);
+    // Also when a shorter one begins after it.
+    let mut rows = minutes();
+    rows.push(says(2, Some((5, 38)), 38));
+    rows.push(says(2, Some((9, 12)), 12));
+    let b = backups(good(), rows);
+    assert_eq!(told(&plan(&b, 4).unwrap()).1, [38, 40]);
+}
+
+#[test]
+fn an_idle_app_whose_last_piece_was_lost_is_a_gap() {
+    let mut rows = minutes();
+    rows[1].piece = None;
+    let b = backups(good(), rows);
+    let near = near(Some(1), None);
+    assert_eq!(plan(&b, 3).unwrap_err(), Refusal::Gap { after: 20, near });
+}
+
+#[test]
+fn a_minute_no_pack_names_or_calls_complete_is_refused_with_the_nearest() {
+    let mut rows = minutes();
+    rows[1].complete = false;
+    let b = backups(good(), rows);
+    let e = plan(&b, 2).unwrap_err();
+    assert_eq!(e, Refusal::NotNamed(near(Some(1), Some(3))));
+    assert_eq!(e.code(), "MINUTE_NOT_BACKED_UP");
+    assert!(e.to_string().contains("before it is 1, after it 3"), "{e}");
+    assert_eq!(
+        plan(&b, 9).unwrap_err(),
+        Refusal::NotNamed(near(Some(4), None))
+    );
+    let empty = plan(&backups(vec![], vec![]), 1).unwrap_err();
+    assert_eq!((&empty, empty.code()), (&Refusal::None, "BACKUP_NOT_FOUND"));
+}
+
+#[test]
+fn two_foundings_are_told_apart_and_never_mixed() {
+    // The other founding's pieces fit by index and term.
+    let mut rows = minutes();
+    let mut foreign = says(2, Some((21, 35)), 35);
+    foreign.of = history(5, "f1");
+    rows[1] = foreign;
+    let b = backups(good(), rows);
+    let e = plan(&b, 2).unwrap_err();
+    assert_eq!(e, Refusal::Foundings(["f0".into(), "f1".into()].into()));
+    assert_eq!(e.code(), "FOUNDING_NOT_CLEAR");
+    let of = |founding: &str, minute| {
+        let want = Want {
+            minute,
+            founding: Some(founding.into()),
+            unproven: false,
+        };
+        b.plan(&want, &CancellationToken::new())
+    };
+    assert_eq!(of("f0", 1).unwrap().end.index, 20);
+    let e = of("f0", 4).unwrap_err();
+    assert!(matches!(e, Refusal::Gap { after: 20, .. }), "{e}");
+    let e = of("f1", 2).unwrap_err();
+    assert!(matches!(e, Refusal::Gap { after: 0, .. }), "{e}");
+    assert_eq!(of("f2", 1).unwrap_err(), Refusal::None);
+}
+
+#[test]
+fn an_app_that_moved_to_another_log_is_taken_from_the_one_it_ran_in() {
+    let mut rows = minutes();
+    rows.truncate(2);
+    let mut after = says(5, None, 7);
+    after.of = history(6, "f0");
+    rows.push(after);
+    let mut copies = good();
+    let mut second = copy(id(1, 7), Some(proof(7)));
+    second.manifest.of = history(6, "f0");
+    copies.push(second);
+    let b = backups(copies.clone(), rows.clone());
+    assert_eq!(
+        told(&plan(&b, 2).unwrap()),
+        (10, vec![20, 35], 35, vec![10, 20, 35])
+    );
+    assert_eq!(told(&plan(&b, 5).unwrap()), (7, vec![], 7, vec![7]));
+    let e = plan(&b, 3).unwrap_err();
+    assert_eq!(e, Refusal::BetweenGroups(near(Some(2), Some(5))));
+    assert_eq!(e.code(), "APP_BETWEEN_GROUPS");
+
+    // In the minute of the move both are named: the new one is the app's.
+    rows[2].minute = 2;
+    rows[2].node = 2;
+    for _either_first in 0..2 {
+        let b = backups(copies.clone(), rows.clone());
+        assert_eq!(told(&plan(&b, 2).unwrap()).0, 7);
+        rows.reverse();
+    }
+}
+
+/// A state is proven by a proof at its end or after it, reached by the entries at hand, and only
+/// from a copy that is proven itself.
+#[test]
+fn an_end_is_proven_only_at_or_after_it_and_from_a_proven_copy() {
+    let refused = |b: &Backups, minute| {
+        let e = plan(b, minute).unwrap_err();
+        assert_eq!(e.code(), "NOT_PROVEN", "{e}");
+        let accepted = unproven(b, minute).unwrap();
+        assert!(!accepted.proven);
+        accepted
+    };
+    // Before the end only.
+    let mut rows = minutes();
+    rows[1].proof = Some(proof(30));
+    rows.truncate(2);
+    let p = refused(&backups(good(), rows.clone()), 2);
+    assert_eq!(
+        told(&p),
+        (10, vec![20, 35], 35, vec![10, 20, 30]),
+        "still compared"
+    );
+    // After it, by the next minute's pack: the replay goes on to there.
+    rows.push(says(4, Some((36, 40)), 40));
+    let p = plan(&backups(good(), rows.clone()), 2).unwrap();
+    assert_eq!(told(&p), (10, vec![20, 35, 40], 35, vec![10, 20, 30, 40]));
+    // After it, but the entries up to there are not at hand.
+    rows[2].piece = None;
+    let _p = refused(&backups(good(), rows), 2);
+
+    // The copy: not proven, proven at the next digest after it, and at one too far.
+    let from = |proof| backups(vec![copy(id(1, 10), proof)], minutes());
+    let _p = refused(&from(None), 1);
+    assert_eq!(told(&plan(&from(Some(proof(16))), 1).unwrap()).3, [16, 20]);
+    // Sixteen entries after it is the furthest, whatever minute is asked.
+    let to = |at| plan(&from(Some(proof(at))), 2).map(|p| told(&p).3);
+    assert_eq!(to(26).unwrap(), [20, 26, 35]);
+    assert_eq!(to(27).unwrap_err().code(), "NOT_PROVEN");
+    let wrong = Proof {
+        at: DigestAt {
+            index: 10,
+            ..at(11)
+        },
+        ..proof(10)
+    };
+    let _p = refused(&from(Some(wrong)), 1);
+    let mut minority = proof(10);
+    minority.agreed = [1].into();
+    let _p = refused(&from(Some(minority)), 1);
+    let mut other = proof(10);
+    other.digest_version += 1;
+    let _p = refused(&from(Some(other)), 1);
+    // An older proven copy is better than a newer one that is not.
+    let mut copies = good();
+    copies.push(copy(id(1, 20), None));
+    assert_eq!(told(&plan(&backups(copies, minutes()), 2).unwrap()).0, 10);
+}
+
+#[test]
+fn a_proof_counts_only_voters_in_each_set_and_no_more_than_was_committed() {
+    let of = |edit: fn(&mut Proof)| {
+        let mut rows = minutes();
+        rows.truncate(1);
+        let mut p = proof(20);
+        edit(&mut p);
+        rows[0].proof = Some(p);
+        plan(&backups(good(), rows), 1).is_ok()
+    };
+    assert!(of(|_| {}));
+    assert!(
+        of(|p| (p.agreed, p.voters) = ([1].into(), vec![[1].into()])),
+        "one voter"
+    );
+    assert!(!of(|p| p.agreed = [1, 4, 5].into()), "4 and 5 have no vote");
+    assert!(
+        !of(|p| p.voters = vec![[1, 2, 3, 4].into()]),
+        "half is no majority"
+    );
+    assert!(!of(|p| p.voters.push([3, 4, 5].into())), "of one set only");
+    assert!(of(|p| {
+        p.voters.push([2, 4, 5].into());
+        p.agreed = [1, 2, 4].into();
+    }));
+    assert!(!of(|p| p.digest_version += 1), "not comparable");
+}
+
+/// The entries up to the proof are at hand: only the row's own words speak against it.
+#[test]
+fn a_proof_past_what_its_row_calls_committed_is_none() {
+    let mut rows = minutes();
+    rows.truncate(2);
+    (rows[0].proof, rows[1].proof) = (Some(proof(35)), None);
+    let e = plan(&backups(good(), rows.clone()), 1).unwrap_err();
+    assert_eq!(e.code(), "NOT_PROVEN", "{e}");
+    (rows[0].proof, rows[1].proof) = (None, Some(proof(35)));
+    assert!(plan(&backups(good(), rows), 1).unwrap().proven);
+}
+
+/// Between the copy and its proof a row that was wrong in both may have been written anew: the
+/// writer's own digest at 12 is of that wrong state too.
+#[test]
+fn a_copy_proven_only_after_the_end_does_not_prove_it() {
+    let newer = copy(id(1, 10), Some(proof(16)));
+    let rows = vec![says(1, Some((6, 12)), 12), says(2, Some((13, 20)), 20)];
+    let b = backups(vec![newer.clone()], rows.clone());
+    assert_eq!(
+        plan(&b, 1).unwrap_err(),
+        Refusal::NotProven(near(None, Some(2)))
+    );
+    assert!(!unproven(&b, 1).unwrap().proven);
+    // From its proof on it is a proven one, and that proof is still looked for.
+    assert_eq!(
+        told(&plan(&b, 2).unwrap()),
+        (10, vec![12, 20], 20, vec![12, 16, 20])
+    );
+    // An older copy that was proven in time is taken for the minute.
+    let older = copy(id(1, 5), Some(proof(5)));
+    let b = backups(vec![newer, older], rows);
+    assert_eq!(told(&plan(&b, 1).unwrap()), (5, vec![12], 12, vec![5, 12]));
+}
+
+#[test]
+fn a_minute_another_node_saw_go_on_is_not_named() {
+    let later = |edit: fn(&mut Says)| {
+        let mut rows = minutes();
+        let mut other = says(2, None, 38);
+        (other.node, other.complete, other.proof) = (2, false, None);
+        edit(&mut other);
+        rows.push(other);
+        plan(&backups(good(), rows), 2)
+    };
+    let not_named = Refusal::NotNamed(near(Some(1), Some(3)));
+    assert_eq!(later(|_| {}).unwrap_err(), not_named);
+    assert_eq!(later(|s| s.term = (2, 2)).unwrap_err(), not_named);
+    // The app had moved to a newer group by then.
+    assert_eq!(
+        later(|s| (s.of.group, s.committed) = (6, 1)).unwrap_err(),
+        not_named
+    );
+    // It knew of nothing later, or was behind in the group the app had left.
+    assert!(later(|s| s.committed = 35).is_ok());
+    assert!(later(|s| s.committed = 30).is_ok());
+    assert!(later(|s| s.of.group = 4).is_ok());
+}
+
+/// What the answer says beside the state: whether anything shows that it is not the newest.
+#[test]
+fn a_plan_says_what_is_at_hand_after_its_end() {
+    let all = plan(&backups(good(), minutes()), 1).unwrap();
+    assert_eq!(
+        (all.newest, all.hole_after, all.end_at),
+        (4, false, Some(1))
+    );
+    assert_eq!(all.at_end, [("1.1.pack".into(), at(20).digest)]);
+    let mut rows = minutes();
+    let _lost = rows.remove(1);
+    let p = plan(&backups(good(), rows.clone()), 1).unwrap();
+    assert!(p.hole_after, "36-40 is at hand, and 21-35 is not");
+    rows.truncate(1);
+    let p = plan(&backups(good(), rows.clone()), 1).unwrap();
+    assert_eq!((p.newest, p.hole_after), (1, false));
+    // Every piece after it is lost, and one idle row, or one copy, shows that there were some.
+    let mut idle = says(3, None, 35);
+    idle.complete = false;
+    let with_idle = [rows.clone(), vec![idle]].concat();
+    assert!(plan(&backups(good(), with_idle), 1).unwrap().hole_after);
+    let mut copies = good();
+    copies.push(copy(id(1, 35), None));
+    assert!(plan(&backups(copies, rows), 1).unwrap().hole_after);
+    // Ended by a copy, and by no piece.
+    let mut idle = says(1, None, 10);
+    idle.proof = None;
+    let mut first = good();
+    first[0].manifest.at = 77;
+    let p = plan(&backups(first, vec![idle]), 1).unwrap();
+    assert_eq!((p.end_at, p.at_end.len()), (Some(77), 0));
+}
+
+#[test]
+fn a_copy_is_taken_only_from_before_the_end_and_an_older_one_where_the_newest_gives_nothing() {
+    // By index before the end of minute 1, and of a later term; and the other way round.
+    for last in [id(2, 15), id(1, 21), id(0, 21)] {
+        let mut copies = good();
+        copies.push(copy(last, Some(proof(last.index))));
+        let b = backups(copies, minutes());
+        assert_eq!(told(&plan(&b, 1).unwrap()).0, 10, "{last}");
+    }
+    // The newest is of a digest version this release does not take.
+    let mut copies = good();
+    let mut newest = copy(id(1, 20), Some(proof(20)));
+    newest.manifest.digest_version += 1;
+    copies.push(newest.clone());
+    assert_eq!(told(&plan(&backups(copies, minutes()), 1).unwrap()).0, 10);
+    // With nothing proven, the newest that gives a state at all.
+    let copies = vec![copy(id(1, 10), None), newest];
+    let b = backups(copies, minutes());
+    assert_eq!(told(&unproven(&b, 1).unwrap()).0, 10);
+    assert_eq!(plan(&b, 1).unwrap_err().code(), "NOT_PROVEN");
+}
+
+/// The pack's pieces go, and not what its row says: the minute still ends there, proven.
+#[test]
+fn a_pack_set_aside_still_names_the_end() {
+    let mut rows = minutes();
+    let mut second = says(2, Some((21, 38)), 38);
+    second.node = 2;
+    rows.push(second);
+    let mut b = backups(good(), rows);
+    let of = |b: &Backups| told(&plan(b, 2).unwrap());
+    assert_eq!(of(&b), (10, vec![20, 38], 38, vec![10, 20, 35, 38]));
+    b.set_aside("2.2.pack");
+    // By the pieces of the other node, whose next one holds the end.
+    let expected = (10, vec![20, 35, 40], 38, vec![10, 20, 35, 38]);
+    assert_eq!(of(&b), expected);
+    assert!(plan(&b, 2).unwrap().at_end.is_empty());
+    b.drop_copy("none", &["2.2.pack".into()]);
+    assert_eq!(of(&b), (10, vec![20, 38], 38, vec![10, 20, 35, 38]));
+}
+
+/// Ten days of minutes, and no copy proven: a refusal tries every one of them.
+#[test]
+fn a_refusal_over_ten_days_of_packs_takes_about_a_second() {
+    const MINUTES: u64 = 10 * 24 * 60;
+    let piece = row(says(1, Some((1, 2)), 2));
+    let minute = |m: u64| {
+        let mut r = piece.clone();
+        (r.minute, r.row.proof) = (m, Some(proof(2 * m)));
+        r.row.committed = Some(id(1, 2 * m));
+        let p = &mut r.row.pieces[0];
+        (p.before, p.first, p.last) = (Some(id(1, 2 * m - 2)), id(1, 2 * m - 1), id(1, 2 * m));
+        r
+    };
+    let rows: Vec<_> = (1..=MINUTES).map(minute).collect();
+    let day = |d: u64| copy(id(1, d * 2 * 24 * 60), None);
+    let copies: Vec<_> = (0..10).map(day).collect();
+    let b = Backups::new(copies, rows.clone(), DIGEST_VERSION);
+    let began = std::time::Instant::now();
+    let e = plan(&b, MINUTES / 2).unwrap_err();
+    assert_eq!(e, Refusal::NotProven(near(None, None)));
+    let took = began.elapsed();
+    assert!(took.as_secs() < 5, "{took:?}");
+    println!("ten days: {took:?}");
+    // The whole way is still had, and found.
+    let b = Backups::new(vec![copy(id(1, 0), Some(proof(0)))], rows, DIGEST_VERSION);
+    let all = plan(&b, MINUTES).unwrap();
+    assert_eq!(all.steps.len(), usize::try_from(MINUTES).unwrap());
+}
+
+#[test]
+fn the_nearest_minute_is_looked_for_so_far_and_until_the_node_stops() {
+    let far = u64::try_from(NEAR_TRIED).unwrap();
+    let mut rows = vec![row(says(1, None, 10))]; // the copy alone gives it
+    let mut open = row(says(2, None, 20));
+    open.row.complete = false;
+    rows.extend((2..=far + 1).map(|minute| RowAt {
+        minute,
+        ..open.clone()
+    }));
+    let b = Backups::new(good(), rows, DIGEST_VERSION);
+    let of = |minute| plan(&b, minute).unwrap_err();
+    assert_eq!(of(far + 1), Refusal::NotNamed(near(Some(1), None)));
+    assert_eq!(of(far + 2), Refusal::NotNamed(near(None, None)));
+    assert_eq!(of(u64::MAX), Refusal::NotNamed(near(None, None)));
+
+    let stopping = CancellationToken::new();
+    stopping.cancel();
+    let want = Want {
+        minute: 2,
+        ..Want::default()
+    };
+    let stopped = b.plan(&want, &stopping).unwrap_err();
+    assert_eq!(stopped, Refusal::NotNamed(near(None, None)));
+}
+
+#[test]
+fn a_complete_row_without_an_end_is_refused() {
+    let mut r = row(says(1, None, 20));
+    r.row.committed = None;
+    let b = Backups::new(good(), vec![r], DIGEST_VERSION);
+    let e = plan(&b, 1).unwrap_err().to_string();
+    assert!(e.contains("a complete log without an end"), "{e}");
+}
+
+#[test]
+fn backups_that_contradict_each_other_are_refused() {
+    let refused = |b: &Backups, minute, why: &str| {
+        let e = plan(b, minute).unwrap_err();
+        assert_eq!(e.code(), "BAD_BACKUP", "{e}");
+        assert!(e.to_string().contains(why), "{e}");
+    };
+    // Complete, and its piece ends sooner.
+    let mut rows = minutes();
+    rows[1].committed = 36;
+    refused(&backups(good(), rows), 2, "whose piece ends elsewhere");
+    // Two ends that no one log has.
+    let mut rows = minutes();
+    let mut other = says(3, None, 30);
+    (other.node, other.term) = (2, (2, 2));
+    rows.push(other);
+    refused(&backups(good(), rows), 3, "two ends of one log");
+    // The end named is another entry than the last one at hand.
+    let mut rows = minutes();
+    rows[2].term = (2, 2);
+    refused(
+        &backups(good(), rows),
+        3,
+        "two different entries at the end",
+    );
+    // Two proofs of one entry.
+    let mut rows = minutes();
+    let mut wrong = proof(35);
+    wrong.at.digest = at(1).digest;
+    rows[2].proof = Some(wrong);
+    refused(&backups(good(), rows), 2, "two proofs of one entry");
+}
+
+#[test]
+fn a_digest_of_another_version_is_named_so() {
+    let mut rows = minutes();
+    rows[1].digest_version += 1;
+    let e = plan(&backups(good(), rows), 2).unwrap_err();
+    assert_eq!(e, Refusal::OtherDigestVersion(DIGEST_VERSION + 1));
+    let mut other = copy(id(1, 10), Some(proof(10)));
+    other.manifest.digest_version = 9;
+    let e = plan(&backups(vec![other], minutes()), 1).unwrap_err();
+    assert_eq!(
+        (&e, e.code()),
+        (&Refusal::OtherDigestVersion(9), "OTHER_DIGEST_VERSION")
+    );
+}
+
+/// Node 1's pack of 1 to 10 and 11 to 20 is wrong from entry 15 on.
+#[test]
+fn copies_are_as_wrong_as_the_pack_of_their_node_or_state_unless_proven() {
+    let first = row(says(1, Some((1, 10)), 20));
+    let second = row(says(1, Some((11, 20)), 20));
+    let of = |node, name: &str, mut c: CopyAt| {
+        (c.name, c.manifest.node) = (name.into(), node);
+        c
+    };
+    let (none, proven) = (|i| copy(id(1, i), None), |i| copy(id(1, i), Some(proof(i))));
+    let mut other_state = none(20);
+    other_state.manifest.digest = at(7).digest;
+    let mut other_log = none(18);
+    other_log.manifest.of = history(6, "f0");
+    let mut proven_there = proven(17);
+    proven_there.manifest.of = history(6, "f0");
+    let copies = vec![
+        of(1, "own, before the last good one", none(5)),
+        of(1, "own, good", proven(8)),
+        of(1, "own, since", none(9)),
+        of(1, "own, inside the piece", none(18)),
+        of(1, "own, after the pack", none(25)),
+        of(1, "own, good again", proven(30)),
+        of(1, "own, after that", none(33)),
+        of(1, "own, of another log", other_log),
+        of(1, "own, proven in another log", proven_there),
+        of(2, "says what the pack said while it was right", none(10)),
+        of(2, "says what it says", none(20)),
+        of(
+            2,
+            "so too, and later proven",
+            copy(id(1, 20), Some(proof(24))),
+        ),
+        of(
+            2,
+            "so too, and proven up to the end",
+            copy(id(1, 20), Some(proof(23))),
+        ),
+        of(2, "so too, and proven", proven(20)),
+        of(2, "of another state", other_state),
+        of(2, "of another entry", copy(id(2, 20), None)),
+        of(2, "after the pack", none(25)),
+    ];
+    let backups = Backups::new(copies, vec![first, second], DIGEST_VERSION);
+    let wrong = [
+        "own, since",
+        "own, inside the piece",
+        "own, after the pack",
+        "says what it says",
+        "so too, and later proven",
+    ];
+    assert_eq!(backups.as_wrong_as("1.1.pack", 15, 23), wrong);
+    assert!(backups.as_wrong_as("2.1.pack", 15, 23).is_empty());
+}

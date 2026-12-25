@@ -315,6 +315,11 @@ fn not_applied(unreadable: bool, why: String) -> StorageError {
     }
 }
 
+/// The rows a state was replaced with are not ones the machine can start from.
+#[derive(Debug, thiserror::Error)]
+#[error("the machine does not start from this state")]
+struct NotRestored;
+
 fn frame_aad(group: GroupId, snapshot_id: &str, n: u64, last: bool) -> Vec<u8> {
     let mut a = b"calimero.log.snapshot-frame".to_vec();
     a.extend_from_slice(&group.to_be_bytes());
@@ -1331,6 +1336,32 @@ pub(crate) fn replace_state<M: Machine>(
     path: &std::path::Path,
     mut keep: impl FnMut(&[u8], Vec<u8>) -> eyre::Result<Option<Vec<u8>>>,
 ) -> eyre::Result<u64> {
+    let db = &state.db;
+    replace_state_with(state, shared, |put| {
+        read_frames(
+            &db.snapshot_sealer,
+            from,
+            snapshot_id,
+            std::fs::File::open(path)?,
+            |key, sealed| {
+                let Some(plain) = keep(key, db.open_state(from, key, sealed)?)? else {
+                    return Ok(());
+                };
+                put(&rehide(db, from, state.group, key, &plain), plain)
+            },
+        )
+    })
+}
+
+/// Takes a row's stored key and its value.
+type PutRow<'a> = dyn FnMut(&[u8], Vec<u8>) -> eyre::Result<()> + 'a;
+
+/// [`replace_state`] with the rows `read` puts, under the keys this group stores them at.
+fn replace_state_with<M: Machine>(
+    state: &GroupState,
+    shared: &Shared<M>,
+    read: impl FnOnce(&mut PutRow<'_>) -> eyre::Result<()>,
+) -> eyre::Result<u64> {
     if M::IN_MEMORY {
         eyre::bail!("an in-memory machine's state changes only through its log");
     }
@@ -1343,29 +1374,23 @@ pub(crate) fn replace_state<M: Machine>(
     let mut pending = 0_usize;
     let mut rows = 0_u64;
     let (mut digest, mut bytes) = (StateDigest::default(), 0);
-    let read = read_frames(
-        &db.snapshot_sealer,
-        from,
-        snapshot_id,
-        std::fs::File::open(path)?,
-        |key, sealed| {
-            let Some(plain) = keep(key, db.open_state(from, key, sealed)?)? else {
-                return Ok(());
-            };
-            let key = rehide(db, from, group, key, &plain);
-            digest = digest.plus(StateDigest::of_row(&key, &plain));
-            bytes += row_bytes(&key, &plain);
-            db.stage_state(&mut batch, group, next, &key, Some(&plain))?;
-            pending += key.len() + plain.len();
-            rows += 1;
-            if pending >= INSTALL_BATCH_BYTES {
-                db.commit(&batch, false)?;
-                batch = Transaction::default();
-                pending = 0;
-            }
-            Ok(())
-        },
-    );
+    let read = read(&mut |key, plain| {
+        #[cfg(feature = "testing")]
+        if db.replace_fails(group) {
+            eyre::bail!("an injected write error (testing::fail_replace)");
+        }
+        digest = digest.plus(StateDigest::of_row(key, &plain));
+        bytes += row_bytes(key, &plain);
+        db.stage_state(&mut batch, group, next, key, Some(&plain))?;
+        pending += key.len() + plain.len();
+        rows += 1;
+        if pending >= INSTALL_BATCH_BYTES {
+            db.commit(&batch, false)?;
+            batch = Transaction::default();
+            pending = 0;
+        }
+        Ok(())
+    });
     if let Err(e) = read.and_then(|()| db.commit(&batch, false)) {
         let _ = db.drop_generation(group, next);
         return Err(e);
@@ -1387,7 +1412,7 @@ pub(crate) fn replace_state<M: Machine>(
         db.commit(&switch, true)?;
         state.generation.store(next, Ordering::Release);
         st.size = size;
-        st.machine.restore(&[])?;
+        (st.machine.restore(&[])).map_err(|e| e.wrap_err(NotRestored))?;
         // Another state at the same index: what was recorded before no longer holds.
         st.digest = digest;
         st.recorded.clear();

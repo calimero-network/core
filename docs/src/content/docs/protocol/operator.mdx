@@ -283,7 +283,8 @@ group and drops it: that group's snapshot fails, the group is skipped and
 named, and the rest are still backed up. An app a restore or an undo moved to a
 new group is backed up from that group alone: the node holds the old group until
 its next pass drops it, and a backup neither lists it nor writes its snapshot
-under the app (one the app leaves after the backup listed it is skipped). Any other group's failure fails the
+under the app (one the app leaves after the backup listed it is skipped). An app is
+skipped too while a restore of it is not done. Any other group's failure fails the
 backup once the rest have been tried: one group that fails every time (a Raft
 core stopped on an entry it cannot decode) does not keep the groups after it
 from being backed up. A group named in `behind` misses what the node applied since its
@@ -378,6 +379,14 @@ stops them too, and so do a directory that does not list, a file that does not r
 and a manifest left without its file. Only a group whose directory is missing, or
 lists no backup of it, has none. A file not named as a backup is ignored, with a
 warning when it looks like a renamed one.
+
+All of that is within one group. Each restore moves an app to a new group, whose log
+starts again, so a restore that names no backup takes the newest of the app's present
+group, and answers `BACKUP_NOT_FOUND` where that has none: an earlier group's is
+taken only when named. While an earlier restore of the app is not done, or while the
+app waits for its backup after a founding, it takes of each group's newest the one
+written last, on a tie the higher group's. A backup of the group a restore is filling
+is not a source, named or not.
 
 ### Restore
 
