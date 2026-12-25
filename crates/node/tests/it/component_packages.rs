@@ -319,12 +319,14 @@ fn age(path: &std::path::Path) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn the_component_cache_keeps_only_what_apps_run() {
     let (c, owner, _pk) = compute_cluster().await;
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let dir = node.config.data_dir.join("components");
+    // A cache of its own, not the one test clusters share.
+    std::fs::remove_file(&dir).unwrap();
+    std::fs::create_dir(&dir).unwrap();
     let both = common::components("fixture-compute");
     install(&owner, "1.0.0", &both.app, None).await;
     let _app = create(&owner, "1.0.0").await;
-
-    let node = &c.nodes[0].as_ref().unwrap().node;
-    let dir = node.config.data_dir.join("components");
     let main_hash = sha256_hex(&both.app);
     let names = || -> Vec<String> {
         let mut names: Vec<String> = std::fs::read_dir(&dir)

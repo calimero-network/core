@@ -17,6 +17,7 @@ pub mod poll;
 pub const ORIGIN: &str = "http://localhost:3000";
 pub const PORTS_FROM: u16 = 12_000; // first port `free_port` hands out
 const PORTS_SPAN: u16 = 20_000; // how many ports it chooses among, ending below 32768
+const COMPILED_KEPT: Duration = Duration::from_secs(24 * 60 * 60); // a compiled app is deleted after this
 
 /// The kv fixture (`apps/fixture-kv`: `set`, `get`, `entries`, `remove`, ...) as a
 /// component, built on first use and cached by source hash under
@@ -90,8 +91,33 @@ pub fn free_port() -> u16 {
         .expect("a free port below the OS's outgoing range")
 }
 
+/// Points the node data directory `dir` at the compiled apps every test cluster shares: a new
+/// node has none, and compiling an app takes it seconds. Test clusters have one storage key.
+pub fn share_compiled_apps(dir: &Path) {
+    let shared = Path::new(env!("CARGO_TARGET_TMPDIR")).join("compiled-apps");
+    std::fs::create_dir_all(&shared).unwrap();
+    static SWEPT: std::sync::Once = std::sync::Once::new();
+    SWEPT.call_once(|| delete_old_files(&shared));
+    match std::os::unix::fs::symlink(&shared, dir.join("components")) {
+        // A node that starts again on its directory.
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        linked => linked.unwrap(),
+    }
+}
+
+/// Deletes the files in `dir` older than [`COMPILED_KEPT`]; another test may delete one first.
+fn delete_old_files(dir: &Path) {
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        let modified = entry.metadata().and_then(|m| m.modified());
+        if modified.is_ok_and(|at| at.elapsed().is_ok_and(|age| age > COMPILED_KEPT)) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// Node `id`'s configuration in a test cluster of `peers`, stored in `dir`.
 pub fn node_config(id: u64, peers: &BTreeMap<u64, String>, dir: &std::path::Path) -> Config {
+    share_compiled_apps(dir);
     let url = peers[&id].clone();
     let port = url::Url::parse(&url).unwrap().port().unwrap();
     Config {

@@ -14,6 +14,8 @@ use calimero_identity::testing::SoftAuthenticator;
 use calimero_node::attest::Mode;
 use calimero_node::{run, run_job, Config, JobConfig, Running, RunningJob};
 
+use crate::harness::share_compiled_apps;
+
 pub mod egress;
 pub mod paging;
 
@@ -171,6 +173,7 @@ impl Cluster {
             let mut failed = None;
             for (i, port) in ports.iter().enumerate() {
                 let dir = tempfile::tempdir().unwrap();
+                share_compiled_apps(dir.path());
                 let mut config = Config {
                     node_id: i as u64 + 1,
                     public_url: urls[i].clone(),
