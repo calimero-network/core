@@ -1680,6 +1680,9 @@ impl<M: Machine> Group<M> {
         deadline: Deadline,
     ) -> Result<u64, WriteError> {
         by(deadline, LEAD, self.renew_quorum_if_lapsed()).await??;
+        self.hand_on_replaced(deadline)
+            .await
+            .map_err(|e| WriteError::Unavailable(format!("{e:#}")))?;
         let raft = self.raft();
         #[expect(
             clippy::disallowed_methods,
@@ -1792,10 +1795,8 @@ impl<M: Machine> Group<M> {
     /// this cluster wrote for group `from` as snapshot `snapshot_id`
     /// (`machine::replace_state`). Refused unless this node is the group's
     /// only voter and leads it, since every other replica would keep the state
-    /// before: the caller then appends an entry, builds a snapshot
-    /// ([`Self::snapshot_through`]) and purges the log up to it
-    /// ([`Self::purge_log_through`]), so a replica added afterwards can only
-    /// catch up from that snapshot. Answers how many rows it wrote.
+    /// before. A replica added afterwards gets the replaced state by snapshot
+    /// ([`Self::hand_on_replaced`]). Answers how many rows it wrote.
     pub fn replace_state(
         &self,
         from: GroupId,
@@ -1817,16 +1818,6 @@ impl<M: Machine> Group<M> {
     ) -> eyre::Result<u64> {
         self.sole_leader()?;
         machine::replace_state_rows(&self.state, &self.shared, rows)
-    }
-
-    /// [`Self::replace_state`] for an in-memory machine: its whole state is
-    /// `data` (what [`Machine::snapshot`] answers) from now on, until a
-    /// snapshot ([`Self::snapshot_through`]) checkpoints it; a restart before
-    /// that replays the log from the checkpoint before. Refused unless this
-    /// node is the group's only voter and leads it.
-    pub fn replace_machine_data(&self, data: &[u8]) -> eyre::Result<()> {
-        self.sole_leader()?;
-        machine::replace_machine_data(&self.shared, data)
     }
 
     fn sole_leader(&self) -> eyre::Result<()> {
@@ -1858,6 +1849,36 @@ impl<M: Machine> Group<M> {
             self.snapshot_now().await?;
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
+    }
+
+    /// Make the snapshot this group serves the start of every node that joins after a replace
+    /// ([`Self::replace_state`]): one of the replaced state, the log purged through it. Adding
+    /// a learner does this first; nothing to do in a group whose state was not replaced.
+    pub async fn hand_on_replaced(&self, deadline: Deadline) -> eyre::Result<()> {
+        let db = &self.state.db;
+        if (db.get_meta::<bool>(self.id, machine::REPLACED_META)?).is_none() {
+            return Ok(());
+        }
+        let left = || deadline.saturating_duration_since(tokio::time::Instant::now());
+        let handed_on = async {
+            // The leader's own first entry: the purge takes the log's start with it.
+            if !self.wait_applied(1, left()).await {
+                eyre::bail!("this node applied no entry of its own in time");
+            }
+            self.snapshot_through(1, left()).await?;
+            let served = machine::current_snapshot_file(db, self.id)?;
+            let index = served.map_or(1, |(at, _, _)| at);
+            self.purge_log_through(index, left()).await?;
+            db.drop_meta(self.id, machine::REPLACED_META)
+        };
+        let done = tokio::time::timeout_at(deadline, handed_on).await;
+        done.unwrap_or_else(|_| Err(eyre::eyre!("not done in time")))
+            .map_err(|e| {
+                eyre::eyre!(
+                    "group {}: a node joins once there is a snapshot of the state it was given: {e:#}",
+                    self.id
+                )
+            })
     }
 
     /// Purge this node's log through `index` (which a snapshot must cover)

@@ -927,6 +927,17 @@ impl DiskCluster {
         group
     }
 
+    /// Group 2 started on node `id`.
+    async fn join_group_2(&self, id: NodeId) -> Arc<Group<DiskKv>> {
+        let engine = Arc::clone(&self.net.engines.read().unwrap()[&id]);
+        let machine = DiskKv {
+            state: None,
+            applies: Arc::default(),
+            skew: false,
+        };
+        engine.start_group(2, machine).await.unwrap()
+    }
+
     async fn new(n: u64) -> Self {
         Self::skewed(n, &[]).await
     }
@@ -1388,6 +1399,95 @@ async fn portable_rows_seed_a_group_under_another_clusters_key() {
         seed.read_local(|m, _| m.get("k7")).as_deref(),
         Some("after")
     );
+}
+
+/// Node 1 leads group 2 alone with its state replaced by `a=1`; `before` runs on its data
+/// directory ahead of the group's start.
+async fn replaced_alone(c: &DiskCluster, before: fn(&std::path::Path)) -> Arc<Group<DiskKv>> {
+    before(c.dirs[&1].path());
+    let seed = c.join_group_2(1).await;
+    seed.initialize([(1, "node-1".to_owned())].into_iter().collect())
+        .await
+        .unwrap();
+    wait_for("the seed to lead", || seed.status().is_leader).await;
+    let row = PortableRow::Hidden {
+        tag: b'k',
+        key: b"a".to_vec(),
+        value: b"1".to_vec(),
+    };
+    let _rows = seed.replace_state_rows(|stage| stage(row)).unwrap();
+    seed
+}
+
+/// A node that joins after a replace gets the replaced state by snapshot.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_that_joins_after_a_replace_holds_the_replaced_state() {
+    use calimero_log::testing::{hold_apply, release_apply, soon};
+    let c = DiskCluster::new(2).await;
+    let seed = replaced_alone(&c, |dir| hold_apply(dir, 2)).await;
+    let joined = c.join_group_2(2).await;
+    let applies = async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        release_apply(c.dirs[&1].path(), 2);
+    };
+    let (added, ()) = tokio::join!(seed.add_learner(2, "node-2".to_owned(), soon()), applies);
+    added.unwrap();
+    wait_for("the replaced state on the node that joined", || {
+        joined.read_local(|m, _| m.get("a")).as_deref() == Some("1")
+    })
+    .await;
+}
+
+/// Handing a replaced state on ends by one deadline, whichever steps take the time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn handing_a_replaced_state_on_ends_by_its_deadline() {
+    use calimero_log::testing::{hold_apply, hold_build, release_apply, release_build, BuildPoint};
+    let c = DiskCluster::new(1).await;
+    let seed = replaced_alone(&c, |dir| {
+        hold_apply(dir, 2);
+        hold_build(dir, 2, BuildPoint::Read);
+    })
+    .await;
+    let dir = c.dirs[&1].path();
+    let began = tokio::time::Instant::now();
+    let applies = async {
+        tokio::time::sleep(Duration::from_millis(1800)).await;
+        release_apply(dir, 2);
+    };
+    let handing_on = seed.hand_on_replaced(began + Duration::from_secs(2));
+    let (done, ()) = tokio::join!(handing_on, applies);
+    let took = began.elapsed();
+    release_build(dir, 2);
+    assert!(done.is_err());
+    assert!(took < Duration::from_secs(3), "{took:?}");
+}
+
+/// A node that joins a while after a replace starts from the snapshot the group serves by then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_that_joins_after_a_replace_and_writes_takes_the_served_snapshot() {
+    use calimero_log::testing::soon;
+    let c = DiskCluster::new(2).await;
+    let seed = replaced_alone(&c, |_| ()).await;
+    assert!(seed.wait_applied(1, Duration::from_secs(5)).await);
+    seed.snapshot_through(1, Duration::from_secs(5))
+        .await
+        .unwrap();
+    let served = || {
+        let engine = Arc::clone(&c.net.engines.read().unwrap()[&1]);
+        engine.snapshot_file(2).unwrap().map(|(at, id, _)| (at, id))
+    };
+    let before = served();
+    let write = |_: &DiskKv, _| Proposal::Append(b"b=2".to_vec());
+    let _written = seed.propose(write, soon()).await.unwrap();
+    let joined = c.join_group_2(2).await;
+    seed.add_learner(2, "node-2".to_owned(), soon())
+        .await
+        .unwrap();
+    wait_for("both states on the node that joined", || {
+        joined.read_local(|m, _| (m.get("a"), m.get("b"))) == (Some("1".into()), Some("2".into()))
+    })
+    .await;
+    assert_eq!(served(), before);
 }
 
 /// A restore's seed replaces a new group's state with a backup and snapshots through it; the other
