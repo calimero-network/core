@@ -95,6 +95,21 @@ const NO_SUCH_UPGRADE_RUN: Rejection =
 /// A replica set names one node twice.
 const NODE_NAMED_TWICE: Rejection =
     Rejection::new(RejectionKind::Rejected, "a node is named twice");
+/// A replica move without its step, on a cluster whose version brings them.
+pub(super) const MOVE_NAMES_NO_STEP: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "a replica move names its step from this cluster version on: send the move again",
+);
+/// A replica move's step where the log does not hold the cluster version that brings them.
+pub(super) const MOVE_STEPS_TOO_EARLY: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "the cluster version does not bring a replica move's steps yet: send the move again",
+);
+/// The end of a replica move another move or a restore took the place of.
+pub const MOVE_REPLACED: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "another move or a restore of this app replaced this move",
+);
 /// The command names a bundle the directory does not hold.
 const UNKNOWN_BUNDLE: Rejection = Rejection::new(RejectionKind::Rejected, "unknown bundle");
 /// An app of that id exists already.
@@ -460,8 +475,9 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
         SystemCmd::SetReplicas {
             app_id,
             replicas,
+            step,
             proof,
-        } => authorize_replicas(proofs, app_id, replicas, proof),
+        } => authorize_replicas(proofs, app_id, replicas, *step, proof),
         SystemCmd::RestoreApp {
             app_id,
             source,
@@ -648,23 +664,36 @@ fn authorize_invite_redemption(
     Ok(Some(used))
 }
 
-/// A `SetReplicas`: the operator's signature over the move's target, which
-/// the target spends and the union before it needs unspent.
+/// A `SetReplicas`: the operator's signature over the move's target, for each of the move's
+/// writes ([`MoveStep`]). Without a step the target spends it, and the union before leaves it.
 fn authorize_replicas(
     proofs: &Proofs<'_>,
     app_id: &str,
     replicas: &[u64],
+    step: Option<MoveStep>,
     proof: &Value,
 ) -> Result<Option<String>, Rejection> {
-    // A move writes the replicas twice under one signature over its
-    // target (`api::move_replicas`): first the union of the current
-    // set and the target, so every node of both starts the group,
-    // then the target. The target spends the proof; the union, as
-    // computed here from the state it applies to, needs it unspent
-    // and leaves it so. Replaying the union after the move is
-    // refused (the proof is spent), and so is any other set.
     let state = proofs.s;
-    let (statement, used) = proofs.fresh(proofs.operator(proof)?)?;
+    let steps = state.cluster_brings(cluster_version::Feature::ReplicaMoveSteps);
+    // So no write without a step applies after one with a step, in any log.
+    if step.is_some() && !steps {
+        return Err(MOVE_STEPS_TOO_EARLY);
+    }
+    let app = state.apps.records.get(app_id).ok_or(NO_SUCH_APP)?;
+    if step.is_none() && (steps || app.moving.is_some()) {
+        return Err(MOVE_NAMES_NO_STEP);
+    }
+    let (statement, id) = proofs.operator(proof)?;
+    // The move under way goes on with the signature it spent; nothing else does.
+    let under_way = step.is_some() && app.moving.as_ref() == Some(&id);
+    if step == Some(MoveStep::Finish) && !under_way {
+        return Err(MOVE_REPLACED);
+    }
+    let (statement, used) = if under_way {
+        (statement, id)
+    } else {
+        proofs.fresh((statement, id))?
+    };
     let target: BTreeSet<u64> = serde_json::from_value(statement.args()["replicas"].clone())
         .map_err(|_| CONSENT_FOR_ANOTHER_CHANGE)?;
     let args = json!({ "replicas": target });
@@ -673,21 +702,13 @@ fn authorize_replicas(
     if wanted.len() != replicas.len() {
         return Err(NODE_NAMED_TWICE);
     }
-    if wanted == target {
-        return Ok(Some(used));
+    let union: BTreeSet<u64> = app.replicas.iter().chain(&target).copied().collect();
+    match step {
+        Some(MoveStep::Begin) if wanted == union => Ok(Some(used)),
+        Some(MoveStep::Finish) | None if wanted == target => Ok(Some(used)),
+        None if wanted == union => Ok(None),
+        _ => Err(CONSENT_FOR_ANOTHER_CHANGE),
     }
-    let current = state
-        .apps
-        .records
-        .get(app_id)
-        .ok_or(NO_SUCH_APP)?
-        .replicas
-        .iter();
-    let union: BTreeSet<u64> = current.copied().chain(target).collect();
-    if wanted == union {
-        return Ok(None);
-    }
-    Err(CONSENT_FOR_ANOTHER_CHANGE)
 }
 
 /// Load what a `MoveApp` carries for the target's tenant group to judge it:
@@ -841,12 +862,11 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             members,
         } => delete_app(state, app_id, actor, members),
         SystemCmd::SetReplicas {
-            app_id, replicas, ..
-        } => {
-            let app = state.apps.records.get_mut(&app_id).ok_or(NO_SUCH_APP)?;
-            app.replicas = replicas;
-            Ok(Value::Null)
-        }
+            app_id,
+            replicas,
+            step,
+            proof,
+        } => set_replicas(state, app_id, replicas, step, &proof),
         SystemCmd::RestoreApp {
             app_id,
             replicas,
@@ -930,6 +950,7 @@ fn create_app(
     *state.apps.next_group = state.apps.next_group.max(1) + 1;
     app.group = *state.apps.next_group;
     app.restore = None;
+    app.moving = None;
     app.lineage = state.lineage_of(app.release.as_ref(), &app.bundle, app.created_at);
     let out = json!({ "appId": app.app_id, "group": app.group, "replicas": app.replicas });
     // Made where root applies it: the instance counts itself against its deployment's cap
@@ -1686,6 +1707,24 @@ fn check_delete(
     Ok(unit)
 }
 
+/// Record a step of an app's replica move; its beginning answers the move's id.
+fn set_replicas(
+    state: &mut SystemState,
+    app_id: AppId,
+    replicas: Vec<u64>,
+    step: Option<MoveStep>,
+    proof: &Value,
+) -> Result<Value, Rejection> {
+    let begins = match step {
+        Some(MoveStep::Begin) => Some(Proofs { s: state }.operator(proof)?.1),
+        Some(MoveStep::Finish) | None => None,
+    };
+    let app = state.apps.records.get_mut(&app_id).ok_or(NO_SUCH_APP)?;
+    app.replicas = replicas;
+    app.moving.clone_from(&begins);
+    Ok(begins.map_or(Value::Null, |id| json!({ "move": id })))
+}
+
 /// Restore an app from a backup into a new group on the replicas named.
 fn restore_app(
     state: &mut SystemState,
@@ -1734,6 +1773,7 @@ fn restore_app(
     app.compute_bundle = compute_bundle;
     app.group = group;
     app.replicas = replicas;
+    app.moving = None;
     // The operator's restore replaces the state an undo would go back from.
     app.restore_point = None;
     app.restore = Some(crate::types::PendingRestore {

@@ -301,6 +301,20 @@ fn io(e: impl std::fmt::Display) -> StorageError {
     std::io::Error::other(e.to_string())
 }
 
+/// The machine could not apply an entry; any other error of a batch is the store's.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct NotApplied(String);
+
+/// `why` an entry was not applied: the store's error where that could not read a row.
+fn not_applied(unreadable: bool, why: String) -> StorageError {
+    if unreadable {
+        io(why)
+    } else {
+        std::io::Error::other(NotApplied(why))
+    }
+}
+
 fn frame_aad(group: GroupId, snapshot_id: &str, n: u64, last: bool) -> Vec<u8> {
     let mut a = b"calimero.log.snapshot-frame".to_vec();
     a.extend_from_slice(&group.to_be_bytes());
@@ -682,13 +696,14 @@ impl<M: Machine> StateMachine<M> {
     }
 
     /// Apply `entries` and commit their writes with the index they bring the
-    /// state to: the outputs, and that index (0: none). A machine that panics
-    /// fails the batch, as a write the disk refused does.
+    /// state to: the outputs, that index (0: none), and the digests recorded on
+    /// the way. A machine that panics fails the batch, as a write the disk
+    /// refused does.
     fn apply_batch(
         &self,
         st: &mut Applied<M>,
         entries: impl IntoIterator<Item = Entry>,
-    ) -> Result<(Vec<Bytes>, u64), StorageError> {
+    ) -> Result<(Vec<Bytes>, u64, Vec<DigestAt>), StorageError> {
         let mut out = Vec::new();
         let mut last = 0;
         let mut tx = StateTx::at(&self.state, st.digest);
@@ -704,10 +719,9 @@ impl<M: Machine> StateMachine<M> {
                         machine.apply(entry.log_id.index, &cmd.0, &mut tx)
                     }))
                     .map_err(|p| {
-                        io(format!(
-                            "the machine panicked applying entry {last}: {}",
-                            panic_message(p.as_ref())
-                        ))
+                        let why = panic_message(p.as_ref());
+                        let why = format!("the machine panicked applying entry {last}: {why}");
+                        not_applied(tx.store_failed(), why)
                     })?;
                     out.push(Bytes(r));
                 }
@@ -736,7 +750,8 @@ impl<M: Machine> StateMachine<M> {
         // The batch's writes and the index they bring the state to land
         // together; readers, held off by the lock, see neither until then.
         let mut batch = Transaction::default();
-        tx.into_batch(&mut batch).map_err(io)?;
+        let unreadable = tx.store_failed();
+        (tx.into_batch(&mut batch)).map_err(|e| not_applied(unreadable, e.to_string()))?;
         if !M::IN_MEMORY && last > 0 {
             stage_state_bytes(&self.db, &mut batch, self.group, last, size).map_err(io)?;
             self.db
@@ -775,11 +790,11 @@ impl<M: Machine> StateMachine<M> {
         if !M::IN_MEMORY {
             st.digest = digest;
             st.size = size;
-            for at in recorded {
-                record(&mut st.recorded, at);
+            for at in &recorded {
+                record(&mut st.recorded, *at);
             }
         }
-        Ok((out, last))
+        Ok((out, last, recorded))
     }
 
     #[must_use]
@@ -1202,7 +1217,7 @@ impl<M: Machine> RaftStateMachine<TypeConfig> for StateMachine<M> {
         // built under the read lock may run a WASM call), and the machine and
         // the commit may take long; neither may hold an async worker.
         let sm = self.clone();
-        let (out, last) = off_workers(move || {
+        let (out, last, _recorded) = off_workers(move || {
             let mut st = sm.shared.write().map_err(io)?;
             sm.apply_batch(&mut st, batch).inspect_err(|e| {
                 // The core stops on this error ([`crate::Group`] restarts
@@ -1704,6 +1719,8 @@ pub(crate) fn replace_state_rows<M: Machine>(
     }
     Ok(count)
 }
+
+pub mod replay;
 
 #[cfg(test)]
 #[cfg(feature = "testing")]
