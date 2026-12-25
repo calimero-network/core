@@ -25,6 +25,8 @@ use std::time::Duration;
 
 use futures_util::FutureExt;
 use openraft::error::{ClientWriteError, InitializeError, LinearizableReadError, RaftError};
+use openraft::impls::leader_id_adv::LeaderId;
+use openraft::raft::WriteOption;
 use openraft::{BasicNode, ReadPolicy, ServerState};
 use tokio::sync::{watch, Mutex, Semaphore};
 
@@ -1046,8 +1048,13 @@ impl<M: Machine> Group<M> {
         Ok((finish(staged, |stage| build(stage, digest))?, applied))
     }
 
-    async fn append(&self, cmd: Vec<u8>, deadline: Deadline) -> Result<Proposed, WriteError> {
-        let (index, output) = self.write(cmd, deadline).await?;
+    async fn append(
+        &self,
+        cmd: Vec<u8>,
+        built_in: Option<Leadership>,
+        deadline: Deadline,
+    ) -> Result<Proposed, WriteError> {
+        let (index, output) = self.write_in(cmd, built_in, deadline).await?;
         Ok(Proposed {
             index,
             output,
@@ -1084,7 +1091,7 @@ impl<M: Machine> Group<M> {
         let _guard = by(deadline, LOCK, self.propose_lock.lock()).await?;
         by(deadline, DRAIN, self.pipeline.drained()).await?;
         by(deadline, LEAD, self.leads_here()).await??;
-        self.propose_held(|stage| at_once(stage, &mut build), deadline)
+        self.propose_held(|stage| at_once(stage, &mut build), None, deadline)
             .await
     }
 
@@ -1140,7 +1147,7 @@ impl<M: Machine> Group<M> {
         by(deadline, DRAIN, self.pipeline.drained()).await?;
         let leadership = by(deadline, LEAD, self.led_term()).await??;
         by(deadline, CATCHING_UP, self.catch_up(leadership)).await??;
-        self.propose_held(|stage| build(stage, leadership), deadline)
+        self.propose_held(|stage| build(stage, leadership), Some(leadership), deadline)
             .await
     }
 
@@ -1306,12 +1313,9 @@ impl<M: Machine> Group<M> {
         let (responder, rx) = openraft::impls::ProgressResponder::complete_only();
         // Handed to Raft or not, should the deadline pass: either way nothing is in flight to
         // count (an entry handed over answers, but only its `Late` waits for it).
-        match tokio::time::timeout_at(
-            deadline,
-            self.raft().client_write_ff(Bytes(cmd), Some(responder)),
-        )
-        .await
-        {
+        let raft = self.raft();
+        let entry = (raft.write(Bytes(cmd))).with_option(self.admit(Some(leadership)));
+        match tokio::time::timeout_at(deadline, entry.responder(responder)).await {
             Err(_elapsed) => {
                 return Err(WriteError::TimedOut {
                     waiting: HAND_OVER,
@@ -1430,6 +1434,7 @@ impl<M: Machine> Group<M> {
     async fn propose_held<P, F>(
         &self,
         mut build: F,
+        built_in: Option<Leadership>,
         deadline: Deadline,
     ) -> Result<Proposed, WriteError>
     where
@@ -1437,7 +1442,7 @@ impl<M: Machine> Group<M> {
     {
         let (proposal, built_at) = self.build(&mut build)?;
         let output = match proposal {
-            Proposal::Append(cmd) => return self.append(cmd, deadline).await,
+            Proposal::Append(cmd) => return self.append(cmd, built_in, deadline).await,
             Proposal::Reply(output) => output,
         };
         let read = by(deadline, LEAD, self.confirm_leader()).await??;
@@ -1452,7 +1457,7 @@ impl<M: Machine> Group<M> {
         // reply was built: build again on the state the confirmation waited for.
         let (proposal, applied) = self.build(&mut build)?;
         match proposal {
-            Proposal::Append(cmd) => self.append(cmd, deadline).await,
+            Proposal::Append(cmd) => self.append(cmd, built_in, deadline).await,
             Proposal::Reply(output) => Ok(Proposed {
                 index: applied,
                 output,
@@ -1465,11 +1470,31 @@ impl<M: Machine> Group<M> {
     /// ([`Deadline`]; past it [`WriteError::TimedOut`], and the entry may still commit).
     ///
     /// Not openraft's `client_write`, which waits for the commit with no bound: the entry is
-    /// handed over with `client_write_ff` and its answer awaited until the deadline. An answer
+    /// handed over with a responder and its answer awaited until the deadline. An answer
     /// that comes later goes nowhere (the responder's receiver is gone).
     pub async fn write(
         &self,
         cmd: Vec<u8>,
+        deadline: Deadline,
+    ) -> Result<(u64, Vec<u8>), WriteError> {
+        self.write_in(cmd, None, deadline).await
+    }
+
+    /// Admits an entry built in the term `built_in` only while this node leads that term: what
+    /// its builder checked holds in no later one.
+    fn admit(&self, built_in: Option<Leadership>) -> WriteOption<types::TypeConfig> {
+        built_in.map_or_else(WriteOption::default, |led| {
+            WriteOption::expect_leader(LeaderId {
+                term: led.term,
+                node_id: self.node,
+            })
+        })
+    }
+
+    async fn write_in(
+        &self,
+        cmd: Vec<u8>,
+        built_in: Option<Leadership>,
         deadline: Deadline,
     ) -> Result<(u64, Vec<u8>), WriteError> {
         if cmd.len() > MAX_ENTRY_BYTES {
@@ -1480,11 +1505,9 @@ impl<M: Machine> Group<M> {
         }
         by(deadline, LEAD, self.renew_quorum_if_lapsed()).await??;
         let (responder, mut rx) = openraft::impls::ProgressResponder::complete_only();
-        let handed = tokio::time::timeout_at(
-            deadline,
-            self.raft().client_write_ff(Bytes(cmd), Some(responder)),
-        )
-        .await;
+        let raft = self.raft();
+        let entry = raft.write(Bytes(cmd)).with_option(self.admit(built_in));
+        let handed = tokio::time::timeout_at(deadline, entry.responder(responder)).await;
         match handed {
             Err(_elapsed) => {
                 return Err(WriteError::TimedOut {
