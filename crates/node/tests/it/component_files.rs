@@ -149,7 +149,11 @@ impl Fixture {
             .await
             .unwrap();
         let id = r.result["id"].as_str().unwrap().to_owned();
-        let _cached = self.segments_of(&id);
+        // A leader that stepped down right after its answer no longer serves its copy.
+        self.until("a node serves the file's record", || {
+            self.find_segments(&id).is_some()
+        })
+        .await;
         (id, r.result["sha256"].as_str().unwrap().to_owned(), r.index)
     }
 
