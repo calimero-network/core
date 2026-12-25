@@ -167,9 +167,9 @@ pub(crate) struct CheckedGroup {
 }
 
 impl CheckedGroup {
-    /// Known to be the newest, but it does not open.
-    pub(crate) fn newest_is_damaged(&self) -> bool {
-        self.found.index.is_some() && self.found.reason.as_deref() == Some(reason::UNREADABLE)
+    /// Whether the directory names a newest backup and it opened, whatever else the pass met.
+    pub(crate) const fn newest_opens(&self) -> bool {
+        self.opened.is_some()
     }
 
     fn judge(mut self, wrong: Option<&str>) -> Self {

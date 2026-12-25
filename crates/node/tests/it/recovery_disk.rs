@@ -223,7 +223,14 @@ async fn a_cluster_comes_back_from_its_recovery_disk_after_every_kms_is_gone() {
         .unwrap();
     assert_eq!(out["apps"], 1, "{out}");
     let full = founder.node.backup_everything().await.unwrap();
-    assert!(full.backed_up.contains(&"system".to_owned()), "{full:?}");
+    assert!(full.written > 0, "{full:?}");
+    let founded = calimero_node::backup::find_newest(
+        backups.path(),
+        founder.node.cluster_key(),
+        "system",
+        None,
+    );
+    assert!(founded.unwrap().manifest.is_some());
     // Once is all: the state is no longer empty.
     let e = op
         .ops()

@@ -261,6 +261,8 @@ With `--backup-dir`, every node writes, every 60 seconds (and on
 `POST /ops/backup`), a copy of a snapshot file of each app group and
 each organization's tenant group it leads.
 A group is left alone, nothing sealed or written, while the last backup this process wrote of it, or found good, is at exactly the index the node has applied, and its file and manifest still have the size and time they had.
+When a pass finds that the group's newest backup does not open, or cannot tell which it is, it opens the last one this process wrote; if that one does not open, the next pass writes the group again, though it has not moved.
+A file this process did not write is never replaced, and causes no further copy.
 No other file in the directory counts: a cluster founded again starts its log at a low index beside older backups at higher ones.
 So each group is backed up once more after a restart, unless the leader still has the same snapshot file.
 For any other group the node takes the snapshot file it has, or seals a new one if that is older than what it has applied.
@@ -321,7 +323,8 @@ leader first, and is `behind` when none answered: the copy may be an old one.
 Otherwise `reason` says why: `failed`, `stopped` (the group's Raft core is stopped
 on this node), `behind`, `unreadable`, `unclear` (below) or `keyCopy`. `good` does
 not cover the contents of an app's files, which no backup holds, or code already
-in `code/`. A group that is idle is not written again, so its backup is current
+in `code/`. A group that is idle is not written again while the backup this
+node wrote of it opens, so its backup is current
 while its `index` is what the group applied, however old `writtenAt` is. Each
 node reports its own directory and the groups it leads, so read every node, and
 take a group no node reports as not backed up.

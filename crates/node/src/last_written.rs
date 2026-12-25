@@ -18,7 +18,10 @@ pub(crate) struct LastWritten(Mutex<HashMap<PathBuf, Written>>);
 struct Written {
     group: u64,
     index: u64,
+    /// The stored file first.
     files: Vec<FileStamp>,
+    /// Found good since: unchanged, it is not read again.
+    opened: bool,
 }
 
 impl LastWritten {
@@ -43,13 +46,27 @@ impl LastWritten {
             group,
             index,
             files,
+            opened: false,
         };
         let _earlier = self.lock().insert(subject, written);
     }
 
-    /// What was stored does not open.
-    pub(crate) fn forget(&self, subject: &Path) {
-        let _last = self.lock().remove(subject);
+    /// Forgets what was stored under `subject` unless the file `opens`, asked by its name: the
+    /// next pass then stores the group again, though it has not moved.
+    pub(crate) fn recheck(&self, subject: &Path, opens: impl FnOnce(&str) -> bool) {
+        // Read without the lock, as in `holds`.
+        let last = self.lock().get(subject).filter(|w| !w.opened).cloned();
+        let Some(last) = last else {
+            return;
+        };
+        let name = last.files.first().and_then(|f| f.0.file_name()?.to_str());
+        let good = name.is_some_and(opens);
+        let mut notes = self.lock();
+        if !good {
+            let _last = notes.remove(subject);
+        } else if let Some(w) = notes.get_mut(subject) {
+            w.opened = true;
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, HashMap<PathBuf, Written>> {
@@ -95,8 +112,20 @@ mod tests {
         std::fs::remove_file(&file).unwrap();
         assert!(!holds(8, 1), "the file is gone");
         store(8, 1);
-        last.forget(&subject);
-        assert!(!holds(8, 1), "its state was replaced");
+        last.recheck(&subject, |name| name != "a");
+        assert!(!holds(8, 1), "the file does not open");
+    }
+
+    #[test]
+    fn a_file_found_good_is_not_read_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a");
+        std::fs::write(&file, "rows").unwrap();
+        let last = LastWritten::default();
+        last.note(dir.path().to_owned(), 1, 5, vec![file]);
+        last.recheck(dir.path(), |_| true);
+        last.recheck(dir.path(), |_| panic!("read again"));
+        assert!(last.holds(dir.path(), 1, 5));
     }
 
     #[test]
