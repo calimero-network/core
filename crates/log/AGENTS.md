@@ -299,10 +299,14 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   is the whole rule: the budget, the cap, and the `Hold`s, which are the reasons to keep entries
   longer (`Group::next_cut` lists them). The leader, whose snapshot writes a file, takes one for a
   cut only once the log since the last outgrew the state (`file_bytes`). A new reason is one more
-  `Hold`. `trigger().purge_log` goes no further than the snapshot openraft knows. Regressions: `cut::tests`, and in
+  `Hold`. A follower is sent no file with more than a budget of log after it (`cut::fresh_from`):
+  the leader seals a new one first. `trigger().purge_log` goes no further than the snapshot
+  openraft knows. Regressions: `cut::tests`,
+  `followers_are_sent_one_new_file_in_place_of_an_old_one`, and in
   `tests/cluster.rs` `every_replica_cuts_its_log_when_the_cadence_is_size_aware`,
   `a_leader_writes_no_file_for_less_log_than_its_state`,
-  `a_transfer_holds_the_log_past_its_budget`, `a_node_joins_though_writes_outrun_its_first_transfer`,
+  `a_transfer_holds_the_log_past_its_budget`,
+  `a_slow_transfer_holds_the_log_by_the_pieces_answered`, `a_node_joins_though_writes_outrun_its_first_transfer`,
   `a_slow_follower_holds_the_log_until_the_cap`, `a_follower_that_is_down_does_not_hold_the_log`.
 - State digests (`digest.rs`): a disk machine's state has a digest, the sum mod 2^256 of
   `SHA-256(label ‖ len(key) ‖ key ‖ value)` over its rows (`StateDigest`), so it depends on

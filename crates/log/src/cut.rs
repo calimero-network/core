@@ -93,6 +93,8 @@ fn scale(n: u64, part: u64, whole: u64) -> u64 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Hold {
     pub after: u64,
+    /// Stays where it is until it ends, as a file being sent does.
+    pub fixed: bool,
     pub why: &'static str,
 }
 
@@ -127,6 +129,10 @@ pub(crate) fn decide(
         .filter(|h| h.after >= log.purged)
         .min_by_key(|h| h.after);
     let through = hold.map_or(wanted, |h| {
+        // What is before the file goes first: large entries there would pass for ones after it.
+        if h.fixed && h.after > log.purged {
+            return wanted.min(h.after);
+        }
         let most = log.leaving(budget.saturating_mul(HELD_BUDGETS));
         wanted.min(h.after.max(most))
     });
@@ -136,6 +142,12 @@ pub(crate) fn decide(
         snapshot: through > covered && log.applied_after(covered) > budget.max(file_bytes),
         broken: hold.filter(|h| h.after < cut),
     })
+}
+
+/// What a file has to cover to be sent to a follower: with no more than a budget of log after it,
+/// the transfer has another budget before its hold breaks.
+pub(crate) fn fresh_from(log: Extent, state_bytes: u64, budget: LogBudget) -> u64 {
+    log.leaving(budget.of(state_bytes))
 }
 
 /// [`decide`] while a size is not known.
@@ -187,9 +199,13 @@ mod tests {
         }
     }
 
-    fn cut(log: Extent, state_mib: u64, covered: u64, holds: &[u64]) -> Option<Cut> {
+    fn hold(after: u64, fixed: bool) -> Hold {
         let why = "a test";
-        let holds = holds.iter().map(|&after| Hold { after, why });
+        Hold { after, fixed, why }
+    }
+
+    fn cut(log: Extent, state_mib: u64, covered: u64, holds: &[u64]) -> Option<Cut> {
+        let holds = holds.iter().map(|&after| hold(after, false));
         decide(
             log,
             state_mib * MIB,
@@ -255,6 +271,17 @@ mod tests {
         // Cut past before: it needs a snapshot now, and holds nothing.
         let gone = cut(log(400, 1400, 8), 0, 1400, &[300]).unwrap();
         assert_eq!((gone.through, gone.broken), (963, None));
+    }
+
+    #[test]
+    fn the_log_before_a_file_being_sent_goes_before_its_hold_breaks() {
+        let sent = |log| decide(log, 0, 0, 1100, LogBudget::default(), [hold(300, true)]).unwrap();
+        let first = sent(log(100, 1100, 16));
+        assert_eq!((first.through, first.broken), (300, None));
+        let kept = sent(log(300, 1100, 8));
+        assert_eq!((kept.through, kept.broken), (300, None));
+        let past = sent(log(300, 1100, 16));
+        assert_eq!((past.through, past.broken.unwrap().after), (700, 300));
     }
 
     #[test]

@@ -713,7 +713,9 @@ impl<M: Machine> Group<M> {
     /// The log's last purged index and the cut it needs now, if any.
     fn next_cut(&self, raft: &Raft<M>, budget: LogBudget) -> Option<(u64, cut::Cut)> {
         let bytes = self.reopen.db.log_bytes(self.id).ok()?;
+        let fresh_from = &self.state.flags.fresh_from;
         if bytes.is_some_and(|b| b <= budget.min) {
+            fresh_from.store(0, Ordering::Release);
             return None;
         }
         let state_bytes = self.reopen.db.state_bytes(self.id).ok()?;
@@ -729,6 +731,7 @@ impl<M: Machine> Group<M> {
         let covered = covered.unwrap_or(0);
         let (Some(bytes), Some(state_bytes)) = (bytes, state_bytes) else {
             // Being counted, which takes hours for a large state and starts over with the node.
+            fresh_from.store(0, Ordering::Release);
             return Some((purged, cut::decide_uncounted(purged, covered)?));
         };
         let applied = self.applied();
@@ -738,11 +741,13 @@ impl<M: Machine> Group<M> {
             last: m.last_log_index.unwrap_or(0).max(applied),
             bytes,
         };
+        fresh_from.store(cut::fresh_from(log, state_bytes, budget), Ordering::Release);
         let within = cut::reachable_within(&self.reopen.config);
         let answers = |id: NodeId| answers_heartbeats(&m, id, within);
         let sent = self.reopen.batcher.oldest_sent(self.id, within, answers);
         let sent = sent.map(|after| cut::Hold {
             after,
+            fixed: true,
             why: "it is being sent a snapshot",
         });
         // Every reason to keep the log longer is one more of these.
@@ -3454,6 +3459,7 @@ fn entries_needed(
         .filter_map(|(_, matched)| {
             Some(cut::Hold {
                 after: matched.as_ref()?.index,
+                fixed: false,
                 why: "it still needs entries",
             })
         })
