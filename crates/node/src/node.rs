@@ -19,7 +19,7 @@ use url::Url;
 
 use crate::app::{AppMachine, Applied, Status};
 use crate::attest::{HttpAttestor, Mode, Policy};
-use crate::backup::{reason, CheckedGroup, Covered};
+use crate::backup::{reason, CheckedGroup, Covered, SegmentHash};
 use crate::error::ApiError;
 use crate::membership::{grow_voters, PROMOTE_MAX_LAG, SYSTEM_VOTERS};
 use crate::system::{output, Rejection, SystemCmd, SystemMachine, SystemState};
@@ -7983,7 +7983,12 @@ impl Node {
                     let before = last.as_ref().and_then(|l| l.groups.get(&subject));
                     let waited = self.waits_of(&subject);
                     let hold = || {
-                        let segments = g.read_local(|m, _| m.listed_segments());
+                        let segments = g.read_local(|m, _| {
+                            let hashes = m.listed_segments().cloned();
+                            hashes
+                                .map(SegmentHash::try_from)
+                                .collect::<eyre::Result<_>>()
+                        })?;
                         off_workers(|| self.hold_for_backup(&dir, &subject, segments, before))
                     };
                     let done = self.back_up_group(&dir, &subject, g, ours, hold).await;

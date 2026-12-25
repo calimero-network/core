@@ -890,7 +890,8 @@ impl Node {
         let app_dir = found.path.parent().unwrap_or(std::path::Path::new(""));
         let peers = self.other_nodes();
         let mut missing = std::collections::HashSet::new();
-        for hash in &segments {
+        for segment in &*segments {
+            let hash = &segment.to_string();
             if super::off_workers(|| self.engine.get_segment(hash).ok().flatten().is_some()) {
                 continue;
             }
@@ -900,7 +901,7 @@ impl Node {
                 None => self.segment_from(hash, &peers).await,
             };
             if stored.is_err() {
-                let _new = missing.insert(hash);
+                let _new = missing.insert(*segment);
             }
         }
         if !missing.is_empty() {

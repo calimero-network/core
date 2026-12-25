@@ -16,12 +16,15 @@ use std::ffi::OsString;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use calimero_log::store::Sealer;
 use ring::hmac;
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
+
+use crate::component::parse_hex32;
 
 pub mod build;
 pub mod chain;
@@ -184,12 +187,12 @@ struct Opened {
     /// The file and its manifest.
     files: [Option<FileStamp>; 2],
     /// The segments of the files its state lists.
-    segments: Vec<String>,
+    segments: Arc<[SegmentHash]>,
 }
 
 impl CheckedGroup {
     /// The newest backup's segments and when it was written, once it opened.
-    pub(crate) fn segments(&self) -> Option<(&[String], u64)> {
+    pub(crate) fn segments(&self) -> Option<(&Arc<[SegmentHash]>, u64)> {
         let opened = self.opened.as_ref()?;
         Some((&opened.segments, self.found.written_at?))
     }
@@ -230,7 +233,7 @@ impl CheckedGroup {
         let Some((segments, _)) = self.segments() else {
             return;
         };
-        let waits = |h: &String| waiting.is_some_and(|w| w.segments.contains_key(h));
+        let waits = |h: &SegmentHash| waiting.is_some_and(|w| w.segments.contains_key(h));
         let lacks = segments.iter().any(waits);
         let lacked = self.found.reason.as_deref() == Some(reason::FILES);
         if lacks && self.found.good {
@@ -253,9 +256,12 @@ impl CheckedGroup {
         let Some((segments, _)) = self.segments() else {
             return Ok(());
         };
-        let listed = segments.iter().map(|h| segment_name(file_key, h)).collect();
+        let listed: HashSet<_> = (segments.iter())
+            .map(|h| segment_tag(file_key, &h.to_string()))
+            .collect();
+        let listed = |name: &str| parse_hex32(name).is_some_and(|tag| listed.contains(&tag));
         let at = dir.join(subject).join(SEGMENTS);
-        let pruned = prune_segments(&at, &listed, self.written);
+        let pruned = prune_segments(&at, listed, self.written);
         if pruned.is_err() {
             self.read_again();
         }
@@ -370,6 +376,38 @@ const UNLISTED: &str = ".unlisted";
 /// The segments a backup lists and [`SEGMENTS`] lacks ([`Waiting`]), sealed: it names their hashes.
 const WAITING: &str = ".waiting";
 
+/// A segment's hash, hex where it is written: an app may list 100,000, and a pass holds them all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub(crate) struct SegmentHash([u8; 32]);
+
+impl SegmentHash {
+    /// `None`: `hash` is not one in hex.
+    pub(crate) fn parse(hash: &str) -> Option<Self> {
+        parse_hex32(hash).map(Self)
+    }
+}
+
+impl TryFrom<String> for SegmentHash {
+    type Error = eyre::Report;
+
+    fn try_from(hash: String) -> Result<Self, Self::Error> {
+        Self::parse(&hash).ok_or_else(|| eyre::eyre!("{hash:?} is not a segment's hash"))
+    }
+}
+
+impl From<SegmentHash> for String {
+    fn from(hash: SegmentHash) -> Self {
+        hex::encode(hash.0)
+    }
+}
+
+impl std::fmt::Display for SegmentHash {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&hex::encode(self.0))
+    }
+}
+
 /// When the first and the last backup that list a segment were written.
 pub(crate) type Span = (u64, u64);
 
@@ -377,7 +415,7 @@ pub(crate) type Span = (u64, u64);
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Waiting {
     /// The segments not copied yet, by hash.
-    pub(crate) segments: BTreeMap<String, Span>,
+    pub(crate) segments: BTreeMap<SegmentHash, Span>,
     /// For segments that were gone before they were copied.
     pub(crate) lost: BTreeSet<Span>,
 }
@@ -565,10 +603,11 @@ fn put_file(dir: &Path, name: &str, bytes: &[u8]) -> eyre::Result<()> {
 /// key.
 #[must_use]
 pub fn segment_name(file_key: &[u8; 32], hash: &str) -> String {
-    hex::encode(tag(
-        file_key,
-        format!("calimero.backup.segment-name.v1|{hash}"),
-    ))
+    hex::encode(segment_tag(file_key, hash))
+}
+
+fn segment_tag(file_key: &[u8; 32], hash: &str) -> [u8; 32] {
+    tag(file_key, format!("calimero.backup.segment-name.v1|{hash}"))
 }
 
 /// The names of the segments kept for `app_id` in `dir`.
@@ -628,29 +667,39 @@ fn unlisted(at: &Path) -> std::io::Result<BTreeMap<String, u64>> {
 
 /// Before a backup that lists the segments `listed` (by file name) is written: note that they are
 /// listed again, so that [`prune_segments`] counts from anew for them.
-pub(crate) fn list_again(dir: &Path, app_id: &str, listed: &HashSet<String>) -> eyre::Result<()> {
+pub(crate) fn list_again(
+    dir: &Path,
+    app_id: &str,
+    listed: impl Iterator<Item = String>,
+) -> eyre::Result<()> {
     let at = dir.join(app_id).join(SEGMENTS);
     let mut noted = unlisted(&at)?;
     let before = noted.len();
-    noted.retain(|name, _| !listed.contains(name));
+    for name in listed {
+        let _noted = noted.remove(&name);
+    }
     if noted.len() < before {
         put_file(&at, UNLISTED, &serde_json::to_vec(&noted)?)?;
     }
     Ok(())
 }
 
-/// Delete the segments in `at` that the newest backup does not list (`listed`) once every backup
+/// Delete the segments in `at` that the newest backup does not list (`listed`, by file name) once every backup
 /// that may list them is gone: a segment is noted with when the latest backup there was `written`,
 /// and goes when the oldest left was written after that. The newest may not be the latest: a clock
 /// may go back.
-fn prune_segments(at: &Path, listed: &HashSet<String>, written: Option<Span>) -> eyre::Result<()> {
+fn prune_segments(
+    at: &Path,
+    listed: impl Fn(&str) -> bool,
+    written: Option<Span>,
+) -> eyre::Result<()> {
     let Some((oldest, latest)) = written else {
         return Ok(());
     };
     let before = unlisted(at)?;
     let mut now = BTreeMap::new();
     for name in names(at)? {
-        if name.starts_with('.') || listed.contains(&name) {
+        if name.starts_with('.') || listed(&name) {
             continue;
         }
         let since = before.get(&name).copied().unwrap_or(latest);
@@ -1458,7 +1507,7 @@ fn opens_whole(
     app_id: &str,
     name: &str,
     app: bool,
-) -> eyre::Result<Option<Vec<String>>> {
+) -> eyre::Result<Option<Arc<[SegmentHash]>>> {
     let Some(m) = read_manifest(app_dir, cluster_key, app_id, name)? else {
         return Ok(None);
     };
@@ -1478,7 +1527,7 @@ pub(crate) fn listed_segments(
     snapshot_id: &str,
     path: &Path,
     app: bool,
-) -> eyre::Result<(Vec<String>, String)> {
+) -> eyre::Result<(Arc<[SegmentHash]>, String)> {
     let mut all = HashSet::new();
     let mut file = Hashed {
         file: std::fs::File::open(path)?,
@@ -1486,7 +1535,9 @@ pub(crate) fn listed_segments(
     };
     calimero_log::read_snapshot_rows(cluster_key, group, snapshot_id, &mut file, |row| {
         if app {
-            all.extend(crate::node::recovery_disk::segments_of_row(&row)?);
+            for hash in crate::node::recovery_disk::segments_of_row(&row)? {
+                let _new = all.insert(SegmentHash::try_from(hash)?);
+            }
         }
         Ok(())
     })?;
@@ -1745,9 +1796,13 @@ fn move_backup(from: &Path, to: &Path, name: &str) -> eyre::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::log_safe::tests::logged;
+
+    pub(crate) fn hash_of(segment: &str) -> SegmentHash {
+        SegmentHash(tag(&[0; 32], segment))
+    }
 
     /// For a search that every backup counts in.
     const ANY: fn(u64, &str) -> bool = |_, _| true;
@@ -1963,7 +2018,7 @@ mod tests {
         let names: Vec<String> = (1..=6).map(|at| add(at, 3)).collect();
         let _other_group = add(7, 4);
         let waiting = Waiting {
-            segments: [("late".to_owned(), (30, 30))].into(),
+            segments: [(hash_of("late"), (30, 30))].into(),
             lost: [(40, 50)].into(),
         };
         note_waiting(dir.path(), &key, "app", &waiting).unwrap();
@@ -2087,25 +2142,25 @@ mod tests {
             left.sort();
             left
         };
-        let listed: HashSet<String> = ["kept".to_owned()].into();
+        let is_listed = |name: &str| name == "kept";
         // The backup written at 200 is the first without it; the one at 100 lists it.
-        prune_segments(at, &listed, Some((100, 200))).unwrap();
+        prune_segments(at, is_listed, Some((100, 200))).unwrap();
         assert_eq!(left(), ["dropped", "kept"]);
         // Later passes still count from the first backup without it.
-        prune_segments(at, &listed, Some((200, 300))).unwrap();
+        prune_segments(at, is_listed, Some((200, 300))).unwrap();
         assert_eq!(left(), ["dropped", "kept"]);
         // One backup does not say when it was written: nothing goes.
-        prune_segments(at, &listed, None).unwrap();
+        prune_segments(at, is_listed, None).unwrap();
         assert_eq!(left(), ["dropped", "kept"]);
-        prune_segments(at, &listed, Some((201, 400))).unwrap();
+        prune_segments(at, is_listed, Some((201, 400))).unwrap();
         assert_eq!(left(), ["kept"]);
 
         // Listed again meanwhile, it counts from anew.
         std::fs::write(at.join("back"), b"x").unwrap();
-        prune_segments(at, &listed, Some((500, 500))).unwrap();
-        let both: HashSet<String> = ["kept".to_owned(), "back".to_owned()].into();
-        prune_segments(at, &both, Some((500, 600))).unwrap();
-        prune_segments(at, &listed, Some((600, 700))).unwrap();
+        prune_segments(at, is_listed, Some((500, 500))).unwrap();
+        let both = |name: &str| ["kept", "back"].contains(&name);
+        prune_segments(at, both, Some((500, 600))).unwrap();
+        prune_segments(at, is_listed, Some((600, 700))).unwrap();
         assert_eq!(left(), ["back", "kept"]);
     }
 
@@ -2156,8 +2211,8 @@ mod tests {
     fn what_waited_before_a_note_read_is_added_to_it() {
         let waits = |first: u64, last: u64, lost: u64| Waiting {
             segments: [
-                ("both".to_owned(), (first, last)),
-                (first.to_string(), (first, last)),
+                (hash_of("both"), (first, last)),
+                (hash_of(&first.to_string()), (first, last)),
             ]
             .into(),
             lost: [(lost, lost)].into(),
@@ -2165,7 +2220,7 @@ mod tests {
         let mut noted = waits(10, 20, 1);
         noted.add(waits(15, 30, 2));
         let spans = [("both", (10, 30)), ("10", (10, 20)), ("15", (15, 30))];
-        assert_eq!(noted.segments, spans.map(|(h, s)| (h.to_owned(), s)).into());
+        assert_eq!(noted.segments, spans.map(|(h, s)| (hash_of(h), s)).into());
         assert_eq!(noted.lost, [(1, 1), (2, 2)].into());
     }
 
@@ -2337,12 +2392,12 @@ mod tests {
             },
             opened: Some(Opened {
                 files: [None, None],
-                segments: vec!["listed".to_owned()],
+                segments: [hash_of("listed")].into(),
             }),
             ..CheckedGroup::default()
         };
         let waiting = Waiting {
-            segments: [("listed".to_owned(), (5, 5))].into(),
+            segments: [(hash_of("listed"), (5, 5))].into(),
             ..Waiting::default()
         };
         group.lacks_files(Some(&waiting));

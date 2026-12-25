@@ -10,6 +10,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
 use super::{off_workers, Node};
+use crate::backup::SegmentHash;
 use crate::types::AppId;
 
 /// How long a segment no app references stays before it is deleted: an upload's or a push's
@@ -164,7 +165,7 @@ impl Node {
             let Some(g) = self.replica_group(&app) else {
                 continue;
             };
-            let listed = g.read_local(|m, _| m.listed_segments());
+            let listed = g.read_local(|m, _| m.listed_segments().cloned().collect());
             want(
                 &mut wanted,
                 missing(listed, &stored),
@@ -323,7 +324,10 @@ impl Node {
                 .entry(hash.clone())
                 .and_modify(|first| *first = (*first).min(now))
                 .or_insert(now);
-            if backups.as_ref().is_none_or(|b| b.contains(hash)) {
+            if backups
+                .as_ref()
+                .is_none_or(|b| SegmentHash::parse(hash).is_some_and(|h| b.contains(&h)))
+            {
                 held += 1;
                 continue;
             }
