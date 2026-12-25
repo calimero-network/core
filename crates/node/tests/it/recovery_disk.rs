@@ -22,7 +22,7 @@ use calimero_client::{Client, Policy};
 use calimero_control_plane::system::shard::SYSTEM_GROUP;
 use calimero_log::testing::{build_waiting, hold_build, release_build, BuildPoint};
 use calimero_node::recovery_disk::{self as disk, Kind};
-use calimero_node::system::{Authority, BackupHolder};
+use calimero_node::system::{Authority, BackupHolder, SystemState};
 use serde_json::{json, Value};
 
 use crate::common::egress::{join, post};
@@ -103,6 +103,40 @@ fn opened(dir: &Path, name: &str, secret: &[u8; 32]) -> Value {
     let header = disk::read(&dir.join(name)).unwrap().header;
     let key = disk::open_key(&header, secret).unwrap();
     json!({ "file": name, "key": hex::encode(*key) })
+}
+
+/// A pass writes what changed since the last file, though both changes fell within one second and
+/// left root at one index.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_change_in_the_second_of_the_last_recovery_file_is_in_the_next() {
+    let c = Cluster::start_with(1, operator_upgrades).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let (secret, public) = disk::new_keypair();
+    let _set = ops(&c.urls[0])
+        .await
+        .ops()
+        .set_backup_key(&hex::encode(public), Some(&operator_sign))
+        .await
+        .unwrap();
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let into_second = Duration::from_nanos(now.unwrap().subsec_nanos().into());
+    tokio::time::sleep(Duration::from_secs(1) - into_second).await;
+    for _ in 0..2 {
+        let _token = alice.refresh().await.unwrap();
+        let _pass = node.write_recovery().await.unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let _pass = node.write_recovery().await.unwrap();
+
+    let at = disk::holder_dir(
+        node.config.recovery_dir.as_deref().unwrap(),
+        &BackupHolder::Operator,
+    );
+    let file = disk::read(&at.join(newest(&at, "system."))).unwrap();
+    let key = disk::open_key(&file.header, &secret).unwrap();
+    let state: SystemState = serde_json::from_slice(&file.whole(&key).unwrap()).unwrap();
+    assert_eq!(state.sessions.rotated_refresh.len(), 2);
 }
 
 /// Every mero-kms of a cluster is gone: no node's K_r, no copy of its K_c.
