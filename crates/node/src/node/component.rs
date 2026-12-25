@@ -2505,20 +2505,6 @@ impl Node {
             None => self.sys_fresh_index().await.0,
         };
         let app = self.sys(|s| s.apps.records.get(&req.app_id).cloned());
-        let held = req
-            .body
-            .as_ref()
-            .filter(|b| body_refusal(&prepared, &req.method, b).is_none());
-        if let (Some(app), Some(body)) = (&app, held) {
-            self.hold_body(app, &req.caller, body)
-                .await
-                .map_err(LocalError::Refused)?;
-            if g.status().is_leader {
-                self.place_segments(&req.app_id, &unlisted(g, [body]), files::PUSH_WAIT)
-                    .await
-                    .map_err(|_| LocalError::Refused(bytes_unavailable()))?;
-            }
-        }
         // A visitor's link is judged again here, on the state the round covers: revoked,
         // expired or turned off since the gate, it admits nobody.
         let visitor_out = match &req.caller {
@@ -2551,6 +2537,26 @@ impl Node {
                 },
             );
             return Ok((unreached, Opened::fresh()));
+        }
+        let held = req
+            .body
+            .as_ref()
+            .filter(|b| body_refusal(&prepared, &req.method, b).is_none());
+        if let (Some(app), Some(body)) = (&app, held) {
+            // The body was stored on a majority, which need not have this follower.
+            let status = g.status();
+            if !status.is_leader {
+                let leader = status.leader.and_then(|id| {
+                    self.sys(|s| s.fleet.nodes.get(&id).map(|n| (id, n.addr.clone())))
+                });
+                return Err(LocalError::Write(WriteError::NotLeader { leader }));
+            }
+            self.hold_body(app, &req.caller, body)
+                .await
+                .map_err(LocalError::Refused)?;
+            self.place_segments(&req.app_id, &unlisted(g, [body]), files::PUSH_WAIT)
+                .await
+                .map_err(|_| LocalError::Refused(bytes_unavailable()))?;
         }
         // A read-only member's call runs, but one that would write keys or emit
         // events is refused (v1 discarded such writes; a client is told).
