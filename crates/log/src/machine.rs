@@ -51,8 +51,9 @@ pub struct SnapshotFile {
 /// A group's snapshot as openraft hands it around.
 pub enum SnapshotData {
     File(SnapshotFile),
-    /// The group's record has no file here. Never "no snapshot", which stops a leader's core
-    /// when a follower needs one: the network has the file sealed first (`Pending::seal`).
+    /// The group's record has no file here, or one too old to send. Never "no snapshot", which
+    /// stops a leader's core when a follower needs one: the network has the file sealed first
+    /// (`Pending::seal`).
     Pending(Pending),
 }
 
@@ -60,7 +61,7 @@ pub enum SnapshotData {
 pub struct Pending {
     state: GroupState,
     /// What the file has to cover.
-    through: Option<LogId>,
+    through: u64,
     build: Box<dyn FnOnce() -> eyre::Result<()> + Send>,
 }
 
@@ -114,8 +115,12 @@ impl Pending {
 
     fn is_sealed(&self) -> eyre::Result<bool> {
         let there = served(&self.state.db, self.state.group)?;
-        Ok(there.is_some_and(|(r, f)| f.is_some() && r.meta.last_log_id >= self.through))
+        Ok(there.is_some_and(|(r, f)| f.is_some() && index_of(&r.meta) >= self.through))
     }
+}
+
+fn index_of(meta: &SnapshotMeta) -> u64 {
+    meta.last_log_id.map_or(0, |l| l.index)
 }
 
 /// A snapshot with its meta.
@@ -1002,7 +1007,8 @@ impl<M: Machine> StateMachine<M> {
                 let mut sm = self.clone();
                 SnapshotData::Pending(Pending {
                     state: self.state.clone(),
-                    through: record.meta.last_log_id,
+                    through: index_of(&record.meta)
+                        .max(self.state.flags.fresh_from.load(Ordering::Acquire)),
                     build: Box::new(move || {
                         // Only a leader is asked for one: a new one may not have noted yet
                         // that it leads, and would throw the file away.
@@ -1058,6 +1064,8 @@ impl<M: Machine> StateMachine<M> {
         // (whose file a build no newer is not kept beside).
         let (served, file) = self.keep_snapshot(record, Some(file))?;
         self.state.flags.seal_retry.note(false);
+        // Else a group that writes a budget in less time than a seal takes is sealed forever.
+        self.state.flags.fresh_from.store(0, Ordering::Release);
         self.state.flags.file_recorded.notify_waiters();
         Ok(self.as_snapshot(served, file))
     }
@@ -1402,6 +1410,11 @@ impl<M: Machine> RaftStateMachine<TypeConfig> for StateMachine<M> {
         let Some((record, file)) = served(&self.db, self.group).map_err(io)? else {
             return Ok(None);
         };
+        // An old file is better than none while no seal succeeds.
+        let flags = &self.state.flags;
+        let sendable = index_of(&record.meta) >= flags.fresh_from.load(Ordering::Acquire)
+            || flags.seal_retry.waits();
+        let file = file.filter(|_| sendable);
         Ok(Some(self.as_snapshot(record, file)))
     }
 }

@@ -1521,6 +1521,8 @@ pub(crate) struct GroupFlags {
     pub(crate) led_elsewhere: AtomicBool,
     /// The index of the snapshot openraft last heard of: it cuts the log no further.
     pub(crate) reported: AtomicU64,
+    /// A follower is sent no file that covers less, while one can be sealed: 0 once one was.
+    pub(crate) fresh_from: AtomicU64,
     /// Set (under the snapshot-record lock and the applied-state write lock)
     /// when the engine removes the group: a snapshot build still running then
     /// writes and records nothing more for it.
