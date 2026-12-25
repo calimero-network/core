@@ -413,7 +413,9 @@ impl Node {
         app: &AppRecord,
         log: bool,
     ) -> Result<EgressState, ApiError> {
-        if let Some(g) = self.hosted(&app.app_id) {
+        // Without a copy of the organization, its epoch is judged by a replica that has one.
+        let judges = !self.reads_org_remotely(&app.org);
+        if let Some(g) = self.hosted(&app.app_id).filter(|_| judges) {
             if let Ok(state) = g.read_strong(|m, _| m.bytes_egress(log)).await {
                 return Ok(state);
             }
@@ -441,10 +443,13 @@ impl Node {
         state: &mut EgressState,
     ) -> Result<(), ApiError> {
         if let Some(switch) = state.switch.as_mut().filter(|s| s.on) {
-            let org = self.app(app_id).await?.org;
-            require_caught_up(self.caught_up_within_read_wait(&org).await)?;
-            let app = self.authoritative_app(app_id);
-            switch.on = app.is_some_and(|a| a.egress_epoch == switch.epoch);
+            let fresh = self.app_caught_up(app_id, None);
+            let app = tokio::time::timeout(self.config.read_wait, fresh)
+                .await
+                .map_err(|_| {
+                    ApiError::unavailable("the organization did not catch up in time")
+                })??;
+            switch.on = app.egress_epoch == switch.epoch;
         }
         Ok(())
     }

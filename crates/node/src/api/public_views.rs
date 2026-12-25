@@ -140,7 +140,8 @@ fn declared(node: &Node, app: AppRecord) -> Result<AppRecord, ApiError> {
 }
 
 /// Whether `app` declares `bytes.egress` and its release marks `method` a public view: a
-/// refusal before this says only `404`, so nothing tells an installed app from a missing one.
+/// refusal before this says only `404`, so no answer tells an installed app from a missing one
+/// (how long it takes may, while the organization's group has no leader).
 /// And whether this node caught up: one that did not says what its own copy does.
 async fn marked_view(
     node: &Node,
@@ -155,14 +156,13 @@ async fn marked_view(
         Err(e) => return Err(e),
     };
     crate::types::require_app_component(&app)?;
-    let prepared = node.prepared_for(&node.running_bundle(&app)).await?;
-    if !prepared
-        .abi
-        .methods
-        .get(method)
-        .is_some_and(|m| m.public_view)
-    {
-        return Err(not_found());
+    // This replica may still run the release before the one the organization names.
+    for bundle in [&app.bundle, &node.running_bundle(&app)] {
+        let prepared = node.prepared_for(bundle).await?;
+        let marked = prepared.abi.methods.get(method);
+        if !marked.is_some_and(|m| m.public_view) {
+            return Err(not_found());
+        }
     }
     Ok((app, caught_up))
 }

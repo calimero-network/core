@@ -312,7 +312,7 @@ The consent page lists a release's public views (`publicViews` on its capability
 - **Egress.** Every public view answer, a value or a stream, is egress: it is served only while the release declares `bytes.egress` and the owner has the switch on, with the same epoch rule as [Bytes egress](#bytes-egress).
   Otherwise the answer is `404`, the same one a method that is not a public view gets, so it never says whether the method exists.
   Anything short of an app that declares `bytes.egress`, a method its release marks and the switch on is that same `404` (same body, same headers), before `args` is read and before a read token is taken.
-  The switch is first read from the node's own copy of the app, so a switch that is off never costs a leader read; a copy that lags the owner's change answers by its own state for a short window.
+  The switch is first read from the node's own copy of the app, so a switch that is off never costs a read from the app's leader; a copy that lags the owner's change of the switch answers by its own state for a short window.
   A node that holds no copy asks a replica instead, at most 6,000 such reads a minute per app, and answers the `404` when it cannot tell, so a switched-on app is `404` there while its replicas are unreachable.
   The app is judged on its organization's own group, as for any other view: a node confirms that group first, for up to 5 s.
   One that cannot answers by its own copy, `503` for a view that copy serves and the `404` for anything else.
