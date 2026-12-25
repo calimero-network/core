@@ -552,6 +552,21 @@ pub(crate) fn files_hidden(data_dir: &std::path::Path) -> bool {
     is_on(&HIDDEN_FILES, data_dir)
 }
 
+/// Backup directories where a backup's rename is not made durable.
+static UNSYNCED_BACKUPS: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
+
+/// Have each backup written into `dir` fail once its file has its name, or not.
+pub fn fail_backup_sync(dir: &std::path::Path, on: bool) {
+    toggle(&UNSYNCED_BACKUPS, dir, on);
+}
+
+pub(crate) fn backup_renamed(dir: &std::path::Path) -> std::io::Result<()> {
+    if is_on(&UNSYNCED_BACKUPS, dir) {
+        return Err(std::io::ErrorKind::Other.into());
+    }
+    Ok(())
+}
+
 /// Backup directories whose file writes take long, each with its delay, and
 /// how many writes wait there now.
 static SLOW_BACKUP_FILES: Mutex<Vec<(std::path::PathBuf, Duration, usize)>> =

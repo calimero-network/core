@@ -211,8 +211,11 @@ backup --all` backs up every group the node holds, leader or not.
   files are not in the directory yet: a pass copies them for 20 seconds at most, so
   an app with many takes several passes. The metric
   `calimero_backup_segments_waiting` counts what is still to be copied, for older
-  backups too: one that does not fall means the directory takes no files,
-  or that less than 15 % of its disk is free: state backups go on then, the bytes of files wait. The node keeps
+  backups too. One that does not fall has one of three causes, while state backups go on:
+  less than 15 % of the directory's disk is free (log line `the backup directory's disk is low`);
+  the directory takes no files (log line `the bytes of an app's files were not backed up`, with the app);
+  or no replica gives bytes this node lacks (no log line: look at the other replicas' `/health` and `calimero_segments_missing`).
+  The node keeps
   the bytes of a deleted file for a backup that waits for them, for 7 days at most and
   only while 15 % of its data disk is free; after that
   `calimero_backup_segments_lost_total` rises, and a restore of a backup that lists them is refused and names the nearest

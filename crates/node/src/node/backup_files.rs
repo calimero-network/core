@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -30,6 +30,8 @@ const LOW_DISK_PERCENT: u64 = 15;
 pub(crate) struct BackupFiles {
     /// By app; `None` until [`Node::know_waiting`] read what the last run of this node left.
     waiting: Mutex<Option<BTreeMap<String, Waiting>>>,
+    /// Whether the log says that it did not read.
+    unread: AtomicBool,
     /// The segments the last sweep left only for a backup.
     pub(super) held: AtomicU64,
     lost: AtomicU64,
@@ -146,14 +148,23 @@ fn free_percent(at: &Path) -> Option<u64> {
 impl Node {
     /// Reads what the last run of this node left waiting, once: a deletion may come before the
     /// first backup pass.
-    fn know_waiting(&self) {
+    ///
+    /// # Errors
+    /// It does not read. The next call tries again; until then any segment may be one that waits.
+    fn know_waiting(&self) -> std::io::Result<()> {
         let Some(dir) = &self.config.backup_dir else {
-            return;
+            return Ok(());
         };
-        if self.backup_files.waiting().is_none() {
-            let left = off_workers(|| backup::all_waiting(dir, &self.cluster_key));
-            let _known = self.backup_files.waiting().get_or_insert(left);
+        if self.backup_files.waiting().is_some() {
+            return Ok(());
         }
+        let left = off_workers(|| backup::all_waiting(dir, &self.cluster_key)).inspect_err(|e| {
+            if !self.backup_files.unread.swap(true, Ordering::Relaxed) {
+                warn!(error_kind = ?e.kind(), "which file bytes wait for a backup does not read from the backup directory; none are deleted until it does");
+            }
+        })?;
+        let _known = self.backup_files.waiting().get_or_insert(left);
+        Ok(())
     }
 
     /// [`SEGMENT_COPY_PER_PASS`], or what a test set.
@@ -171,23 +182,22 @@ impl Node {
         self.probes.segment_copy_ms.store(ms, Ordering::Relaxed);
     }
 
-    /// Whether a backup waits to copy `hash`, so that it must not be deleted yet.
+    /// Whether a backup waits, or may wait, to copy `hash`, so that it must not be deleted yet.
     pub(super) fn backup_waits_for(&self, hash: &str) -> bool {
-        self.know_waiting();
-        self.backup_files.waits_for(hash)
+        self.know_waiting().is_err() || self.backup_files.waits_for(hash)
     }
 
-    /// What the sweep must leave for a backup now: nothing while the disk is low, so a backup
-    /// directory that takes no more files does not fill it.
-    pub(super) fn held_for_backups(&self) -> HashSet<String> {
-        self.know_waiting();
-        let held = self.backup_files.all_held();
-        if !held.is_empty() && disk_is_low(&self.config.data_dir) {
+    /// What the sweep must leave for a backup now (`None`: everything, as what waits is not
+    /// known): nothing while the disk is low, so a backup directory that takes no more files does
+    /// not fill it.
+    pub(super) fn held_for_backups(&self) -> Option<HashSet<String>> {
+        let held = (self.know_waiting().ok()).map(|()| self.backup_files.all_held());
+        if held.as_ref().is_none_or(|h| !h.is_empty()) && disk_is_low(&self.config.data_dir) {
             warn!(
-                segments = held.len(),
+                segments = held.map(|h| h.len()),
                 "the disk is low: file bytes that wait for a backup are not held back from deletion"
             );
-            return HashSet::new();
+            return Some(HashSet::new());
         }
         held
     }
@@ -198,7 +208,8 @@ impl Node {
     /// lists is copied, or waits already.
     ///
     /// # Errors
-    /// The note of those listed again is not written: then the backup must not be either.
+    /// The note of those listed again is not written, or what waits already does not read: then the
+    /// backup must not be written either.
     pub(super) fn hold_for_backup(
         &self,
         dir: &Path,
@@ -215,12 +226,13 @@ impl Node {
         let key = backup::file_key(&self.cluster_key, app);
         let named = |hash: &&String| backup::segment_name(&key, hash);
         backup::list_again(dir, app, &new.iter().map(named).collect())?;
-        let kept = backup::kept_segments(dir, app);
+        // Where they do not list, all wait, and the pass finds which are there.
+        let kept = backup::kept_segments(dir, app).unwrap_or_default();
         new.retain(|hash| !kept.contains(&named(hash)));
         if new.is_empty() {
             return Ok(());
         }
-        self.know_waiting();
+        self.know_waiting()?;
         let now = now_secs();
         let waits = {
             let mut waiting = self.backup_files.waiting();
@@ -240,15 +252,18 @@ impl Node {
     }
 
     /// What waits for the backups of `app` now, for [`Self::release_hold`].
-    pub(super) fn waits_of(&self, app: &str) -> Option<Waiting> {
-        self.know_waiting();
-        self.backup_files.waiting().as_ref()?.get(app).cloned()
+    ///
+    /// # Errors
+    /// What waits does not read.
+    pub(super) fn waits_of(&self, app: &str) -> std::io::Result<Option<Waiting>> {
+        self.know_waiting()?;
+        Ok((self.backup_files.waiting().as_ref()).and_then(|all| all.get(app).cloned()))
     }
 
     /// Undoes [`Self::hold_for_backup`] for a backup of `app` that was not written: only what
     /// waited `before` it still does.
     pub(super) fn release_hold(&self, dir: &Path, app: &str, before: Option<Waiting>) {
-        if self.waits_of(app) == before {
+        if self.waits_of(app).is_ok_and(|now| now == before) {
             return;
         }
         let waits = before.clone().unwrap_or_default();
@@ -277,7 +292,10 @@ impl Node {
         checked: &mut Checked,
     ) -> Vec<(String, eyre::Report)> {
         let until = tokio::time::Instant::now() + self.segment_copy_per_pass();
-        self.know_waiting();
+        if let Err(e) = self.know_waiting() {
+            (checked.groups.values_mut()).for_each(CheckedGroup::read_again);
+            return vec![(backup::SEGMENTS.to_owned(), e.into())];
+        }
         let mut failed = off_workers(|| self.drop_orphans(dir, checked));
         let before = self.backup_files.waiting().clone().unwrap_or_default();
         let mut waiting = before.clone();
@@ -292,11 +310,20 @@ impl Node {
                 }
             }
         }
+        // Of these it is not known which segments are there already: none counts as lost.
+        let mut not_listed = HashSet::new();
         for (app, waits) in &mut waiting {
             let key = backup::file_key(&self.cluster_key, app);
-            let kept = off_workers(|| backup::kept_segments(dir, app));
-            let is_kept = |hash: &str| kept.contains(&backup::segment_name(&key, hash));
-            waits.segments.retain(|hash, _| !is_kept(hash));
+            match off_workers(|| backup::kept_segments(dir, app)) {
+                Ok(kept) => {
+                    let is_kept = |hash: &str| kept.contains(&backup::segment_name(&key, hash));
+                    waits.segments.retain(|hash, _| !is_kept(hash));
+                }
+                Err(e) => {
+                    failed.push((app.clone(), e.into()));
+                    let _new = not_listed.insert(app.clone());
+                }
+            }
             if let Some(oldest) = checked.groups.get(app).and_then(|g| g.oldest()) {
                 waits.lost.retain(|(_, last)| *last >= oldest);
             }
@@ -306,7 +333,7 @@ impl Node {
         *self.backup_files.waiting() = Some(waiting.clone());
 
         failed.extend(self.copy_waiting(dir, &mut waiting, until).await);
-        self.mark_lost(checked, &mut waiting);
+        self.mark_lost(checked, &mut waiting, &not_listed);
         for (app, group) in checked.groups.iter_mut().filter(|(a, g)| to_do(a, g)) {
             if let Some(waits) = waiting.get(app) {
                 group.lacks_files(waits);
@@ -321,7 +348,7 @@ impl Node {
             let now = waiting.get(app).unwrap_or(&none);
             // As it is on disk: the last pass may have failed to write it.
             let noted = off_workers(|| backup::waiting_of(dir, &self.cluster_key, app));
-            if noted.as_ref().unwrap_or(&none) == now {
+            if noted.is_ok_and(|noted| noted.as_ref().unwrap_or(&none) == now) {
                 continue;
             }
             if let Err(e) = off_workers(|| backup::note_waiting(dir, &self.cluster_key, app, now)) {
@@ -345,7 +372,7 @@ impl Node {
         let dir = app_dir.parent()?;
         let key = backup::file_key(&self.cluster_key, app_id);
         off_workers(|| {
-            let kept = backup::kept_segments(dir, app_id);
+            let kept = backup::kept_segments(dir, app_id).unwrap_or_default();
             let here = |hash: &String| {
                 !missing.contains(hash)
                     && (kept.contains(&backup::segment_name(&key, hash))
@@ -457,7 +484,11 @@ impl Node {
         }
         *looked = Some(Instant::now());
         let mut failed = Vec::new();
-        for app in backup::names(dir).filter(|n| !covered.groups.contains_key(n)) {
+        let apps = match backup::names(dir) {
+            Ok(apps) => apps,
+            Err(e) => return vec![(backup::SEGMENTS.to_owned(), e.into())],
+        };
+        for app in (apps.into_iter()).filter(|n| !covered.groups.contains_key(n)) {
             match backup::drop_orphans(dir, &app, age) {
                 Ok(true) => {
                     let _waits =
@@ -481,9 +512,14 @@ impl Node {
 
     /// [`mark_lost`] in every app, counted and logged. A segment not here is lost once the app no
     /// longer lists it, as no replica then serves it, or once it is past the time to hold.
-    fn mark_lost(&self, checked: &Checked, waiting: &mut BTreeMap<String, Waiting>) {
+    fn mark_lost(
+        &self,
+        checked: &Checked,
+        waiting: &mut BTreeMap<String, Waiting>,
+        not_listed: &HashSet<String>,
+    ) {
         let now = now_secs();
-        for (app, waits) in waiting.iter_mut() {
+        for (app, waits) in waiting.iter_mut().filter(|(a, _)| !not_listed.contains(*a)) {
             let newest: HashSet<&String> = (checked.groups.get(app))
                 .and_then(|g| g.segments())
                 .map_or_else(HashSet::new, |(segments, _)| segments.iter().collect());

@@ -19,7 +19,7 @@ use url::Url;
 
 use crate::app::{AppMachine, Applied, Status};
 use crate::attest::{HttpAttestor, Mode, Policy};
-use crate::backup::{reason, Covered};
+use crate::backup::{reason, CheckedGroup, Covered};
 use crate::error::ApiError;
 use crate::membership::{grow_voters, PROMOTE_MAX_LAG, SYSTEM_VOTERS};
 use crate::system::{output, Rejection, SystemCmd, SystemMachine, SystemState};
@@ -7926,10 +7926,15 @@ impl Node {
                         off_workers(|| self.hold_for_backup(&dir, &subject, segments, before))
                     };
                     let done = self.back_up_group(&dir, &subject, g, ours, hold).await;
-                    // Not written, and no later pass will.
-                    let gone = done.is_err() && !self.still_holds(item);
-                    if gone || matches!(done, Ok(None)) {
-                        off_workers(|| self.release_hold(&dir, &subject, waited));
+                    // Not written, and no later pass will. An error may come after it was.
+                    let gone = || {
+                        let there = || CheckedGroup::is_followed(before, &dir, &subject, g.id());
+                        done.is_err() && !self.still_holds(item) && !off_workers(there)
+                    };
+                    if matches!(done, Ok(None)) || gone() {
+                        if let Ok(waited) = waited {
+                            off_workers(|| self.release_hold(&dir, &subject, waited));
+                        }
                     }
                     done
                 }

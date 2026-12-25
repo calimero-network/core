@@ -102,6 +102,13 @@ async fn metric(w: &World, at: usize, name: &str) -> u64 {
     line.unwrap_or_else(|| panic!("no {name}")).parse().unwrap()
 }
 
+/// What `ops status` of node `at` says of the app's newest backup.
+async fn status(w: &World, at: usize) -> Value {
+    let ops = w.c.client(at);
+    ops.use_api_key("ops-secret").await;
+    wire(ops.ops().status(None, None).await.unwrap())["items"][0]["backup"].clone()
+}
+
 #[allow(clippy::result_large_err, reason = "the client's own error type")]
 async fn restore(w: &World, at: usize, name: &str) -> Result<Value, calimero_client::Error> {
     let ops = w.c.client(at);
@@ -263,6 +270,111 @@ async fn delete_app(w: &World, node: &Arc<Node>) {
     until(EVENTUALLY, "the app and its files are gone", dropped).await;
 }
 
+/// The node restarted while the app's file waits for the backup directory, where the note of that
+/// does not read. Answers the note's path, and what it held.
+async fn restarted_with_an_unread_note(
+    w: &mut World,
+    at: usize,
+    node: Arc<Node>,
+) -> (Arc<Node>, PathBuf, Vec<u8>) {
+    testing::low_disk(&backup_dir(w, at), true);
+    let _report = node.backup_everything().await.unwrap();
+    drop(node);
+    w.c.stop(at).await;
+    let note = app_dir(w, at).join("segments/.waiting");
+    let noted = std::fs::read(&note).unwrap();
+    std::fs::remove_file(&note).unwrap();
+    // A directory of that name does not read as a file.
+    std::fs::create_dir(&note).unwrap();
+    w.c.restart(at, |_| {}).await;
+    testing::low_disk(&backup_dir(w, at), false);
+    let node = Arc::clone(&w.c.nodes[at].as_ref().unwrap().node);
+    let hosted = || node.hosted(&w.app).is_some();
+    until(EVENTUALLY, "the app is back", hosted).await;
+    (node, note, noted)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_deleted_while_what_waits_does_not_read_leaves_its_bytes() {
+    let mut w = open(false).await;
+    let (at, node) = leader(&w).await;
+    let (node, note, noted) = restarted_with_an_unread_note(&mut w, at, node).await;
+    delete_app(&w, &node).await;
+    assert!(holds(&node), "a backup may wait for the bytes");
+    std::fs::remove_dir(&note).unwrap();
+    std::fs::write(&note, noted).unwrap();
+    let _report = node.backup_everything().await.unwrap();
+    assert_eq!(copied(&w, at), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn nothing_is_deleted_while_what_waits_for_a_backup_does_not_read() {
+    let mut w = open(false).await;
+    let (at, node) = leader(&w).await;
+    let (node, note, noted) = restarted_with_an_unread_note(&mut w, at, node).await;
+    delete_file(&w).await;
+    sweep_past_grace(&node);
+    assert!(holds(&node), "a backup may wait for the bytes");
+    let _failed = node.backup_everything().await.unwrap_err();
+    let backup = status(&w, at).await;
+    assert_eq!(backup["reason"], "failed", "{backup}");
+    assert_eq!(copied(&w, at), 0);
+
+    std::fs::remove_dir(&note).unwrap();
+    std::fs::write(&note, noted).unwrap();
+    let _report = node.backup_everything().await.unwrap();
+    assert_eq!((backups(&w, at).len(), copied(&w, at)), (2, 2));
+    let backup = status(&w, at).await;
+    assert_eq!(backup["good"], true, "{backup}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn bytes_that_do_not_list_in_the_backup_directory_are_not_lost() {
+    let w = open(false).await;
+    let (at, node) = leader(&w).await;
+    testing::low_disk(&backup_dir(&w, at), true);
+    let _report = node.backup_everything().await.unwrap();
+    // The bytes are nowhere on this node, and what the directory has of them does not list.
+    delete_file(&w).await;
+    (node.engine.delete_segment(&sha256_hex(&file_bytes()))).unwrap();
+    let segments = app_dir(&w, at).join("segments");
+    std::fs::remove_dir_all(&segments).unwrap();
+    std::fs::write(&segments, b"").unwrap();
+    let _failed = node.backup_everything().await.unwrap_err();
+    let lost = || metric(&w, at, "calimero_backup_segments_lost_total");
+    assert_eq!(lost().await, 0);
+    std::fs::remove_file(&segments).unwrap();
+    let _report = node.backup_everything().await.unwrap();
+    assert_eq!(lost().await, 1);
+}
+
+/// Without the app's own note, the pass after finds what its backup lists and the directory lacks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn bytes_no_note_names_are_copied_once_the_notes_read_again() {
+    let mut w = open(false).await;
+    // Not the leader: its restart brings no new entry, so no new backup either.
+    let at = (leader(&w).await.0 + 1) % 3;
+    let node = Arc::clone(&w.c.nodes[at].as_ref().unwrap().node);
+    testing::low_disk(&backup_dir(&w, at), true);
+    let _report = node.backup_everything().await.unwrap();
+    drop(node);
+    w.c.stop(at).await;
+    std::fs::remove_file(app_dir(&w, at).join("segments/.waiting")).unwrap();
+    let other = backup_dir(&w, at).join("other/segments/.waiting");
+    std::fs::create_dir_all(&other).unwrap();
+    w.c.restart(at, |_| {}).await;
+    testing::low_disk(&backup_dir(&w, at), false);
+    let node = Arc::clone(&w.c.nodes[at].as_ref().unwrap().node);
+    let hosted = || node.hosted(&w.app).is_some();
+    until(EVENTUALLY, "the app is back", hosted).await;
+    // A directory changed a moment ago is listed again in any case.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let _failed = node.backup_everything().await.unwrap_err();
+    std::fs::remove_dir(&other).unwrap();
+    let _report = node.backup_everything().await.unwrap();
+    assert_eq!(copied(&w, at), 1);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_app_deleted_right_after_a_restart_leaves_the_bytes_a_backup_waits_for() {
     let mut w = open(false).await;
@@ -331,6 +443,20 @@ async fn new_segment(w: &World, node: &Node, seed: &str) -> String {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_app_deleted_while_its_backup_is_written_leaves_the_bytes_it_lists() {
     deleted_while_written(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_backup_that_failed_after_it_had_its_name_still_gets_its_bytes() {
+    let w = open(false).await;
+    let (at, node) = leader(&w).await;
+    let dir = backup_dir(&w, at);
+    let (pass, _new) = held_at_the_copy(&w, at, &node, false).await;
+    delete_app(&w, &node).await;
+    testing::fail_backup_sync(&dir, true);
+    testing::heal_backup_files(&dir);
+    pass.await.unwrap().unwrap();
+    testing::fail_backup_sync(&dir, false);
+    assert_eq!((backups(&w, at).len(), copied(&w, at)), (2, 2));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -480,9 +606,13 @@ async fn a_low_backup_disk_takes_the_backups_and_not_the_files_bytes() {
     let _report = node.backup_everything().await.unwrap();
     assert_eq!((backups(&w, at).len(), copied(&w, at)), (1, 0));
     assert_eq!(metric(&w, at, "calimero_backup_segments_waiting").await, 1);
+    let backup = status(&w, at).await;
+    assert_eq!(backup["reason"], "files", "{backup}");
     testing::low_disk(&backup_dir(&w, at), false);
     let _report = node.backup_everything().await.unwrap();
     assert_eq!(copied(&w, at), 1);
+    let backup = status(&w, at).await;
+    assert_eq!(backup["good"], true, "{backup}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -665,14 +795,30 @@ async fn each_app_gets_its_turn_in_a_pass_and_over_the_passes() {
     let _report = node.backup_everything().await.unwrap();
     assert_eq!((copied_in(&first), copied_in(&second)), (0, 0));
 
+    // A copy takes longer than a pass has: at most one each.
     testing::slow_backup_files(&backup_dir(&w, at), Duration::from_secs(2));
-    let mut copied = Vec::new();
-    // Time for one segment, for one, and for two.
-    for limit in [1, 1, 3] {
-        node.limit_segment_copy(Duration::from_secs(limit));
+    node.limit_segment_copy(Duration::from_secs(1));
+    let both = || (copied_in(&first), copied_in(&second));
+    for _ in 0..20 {
+        if both().0 + both().1 == 2 {
+            break;
+        }
         let _report = node.backup_everything().await.unwrap();
-        copied.push((copied_in(&first), copied_in(&second)));
     }
-    assert!(copied[0] == (0, 1) || copied[0] == (1, 0), "{copied:?}");
-    assert_eq!(copied[1..], [(1, 1), (2, 2)]);
+    assert_eq!(both(), (1, 1));
+
+    // The rest in one pass, apart by more than a file system's clock ticks.
+    testing::slow_backup_files(&backup_dir(&w, at), Duration::from_millis(50));
+    node.limit_segment_copy(Duration::from_secs(600));
+    let _report = node.backup_everything().await.unwrap();
+    let mut order: Vec<_> = [&first, &second]
+        .into_iter()
+        .flat_map(|app| std::fs::read_dir(app.join("segments")).unwrap().flatten())
+        .filter(|e| !e.file_name().as_encoded_bytes().starts_with(b"."))
+        .map(|e| (e.metadata().unwrap().modified().unwrap(), e.path()))
+        .collect();
+    order.sort();
+    let apps: Vec<_> = order.iter().map(|(_, p)| p.starts_with(&first)).collect();
+    assert_eq!(both(), (3, 3));
+    assert!(apps.windows(2).all(|two| two[0] != two[1]), "{apps:?}");
 }

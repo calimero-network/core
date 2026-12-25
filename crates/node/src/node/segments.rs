@@ -323,7 +323,7 @@ impl Node {
                 .entry(hash.clone())
                 .and_modify(|first| *first = (*first).min(now))
                 .or_insert(now);
-            if backups.contains(hash) {
+            if backups.as_ref().is_none_or(|b| b.contains(hash)) {
                 held += 1;
                 continue;
             }
