@@ -371,17 +371,20 @@ async fn a_hand_over_that_fails_leaves_no_lease_and_a_group_that_elects() {
     assert_eq!(c.strong(next, "k").await.unwrap().as_deref(), Some("new"));
 }
 
-/// A leader voted out leads on for a moment before it hands the lead on, and is then cut off.
+/// A leader voted out that finds no one to hand its lead to leads on, and answers no strong read once
+/// it is cut off.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_leader_voted_out_takes_no_lease() {
     let (c, old) = long_leases().await;
     let left: BTreeSet<NodeId> = (1..=3).filter(|id| *id != old).collect();
+    c.net.lose_transfers.store(true, Ordering::Relaxed);
     let soon = testing::soon();
     c.groups[&old].change_voters(left, soon).await.unwrap();
     let read = c.strong(old, "k").await;
     assert_eq!(read.unwrap().as_deref(), Some("old"), "it leads still");
-    c.net.cut_after_transfer.store(true, Ordering::Relaxed);
-    answers_no_more(&c, old).await;
+    let _new = c.net.cut.lock().unwrap().insert(old);
+    let read = c.strong(old, "k").await;
+    assert!(read.is_err(), "from a lease it may not take: {read:?}");
 }
 
 /// A lease among `ids`, each named for `lasts` from now.
