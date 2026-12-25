@@ -425,6 +425,11 @@ async fn a_public_view_through_an_empty_replica_is_served() {
     let mut w = egress::open_in(Cluster::start(4).await, true).await;
     egress::set_everywhere(&mut w, true).await;
     let m = Moving::of(w.c, vec![w.alice], w.app, Held::Messages, one_exchanged).await;
+    poll::until(EVENTUALLY, "the new node holds the app's record", || {
+        let here = m.node(m.new[0]).tenant_app_org(&w.org, &m.app);
+        here.is_some()
+    })
+    .await;
     let url = format!("{}apps/{}/public/publicEcho", m.c.urls[m.new[0]], m.app);
     let query = [("args", json!({ "text": "hello" }).to_string())];
     let url = reqwest::Url::parse_with_params(&url, query).unwrap();
