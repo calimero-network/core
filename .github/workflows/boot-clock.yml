@@ -1,0 +1,22 @@
+name: Boot clock
+
+on:
+  push:
+    branches: [test/boot-clock]
+
+permissions:
+  contents: read
+
+jobs:
+  boot-clock:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: CLOCK_BOOTTIME passes
+        run: cargo test -- --nocapture
+      - name: CLOCK_MONOTONIC fails
+        run: |
+          sed -i 's/libc::CLOCK_BOOTTIME/libc::CLOCK_MONOTONIC/' src/lib.rs
+          grep -n 'CLOCK_MONOTONIC' src/lib.rs
+          if cargo test -- --nocapture; then echo "passed with CLOCK_MONOTONIC"; exit 1; fi
