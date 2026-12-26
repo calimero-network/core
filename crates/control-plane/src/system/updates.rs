@@ -864,8 +864,8 @@ impl SystemState {
     }
 
     /// What the classifier reads of an installed release that the log holds: the key that
-    /// signed it (a handover leaves older releases under their own), its `outbound` prefixes, the origins its page may connect to and its
-    /// secrets' hosts. Its ABI (state
+    /// signed it (a handover leaves older releases under their own), its `outbound` prefixes, the origins its page may connect to, the
+    /// pages other websites may frame and its secrets' hosts. Its ABI (state
     /// version, methods) and its `uses` methods are in the `.mpk`, not the log: the API
     /// judges those, and apply takes its word for them.
     fn logged_release(&self, package: &str, version: &str) -> Option<Release> {
@@ -877,6 +877,7 @@ impl SystemState {
             signer: p.signer_of(version).to_owned(),
             outbound: v.outbound.iter().cloned().collect(),
             connect: v.frontend_connect.iter().cloned().collect(),
+            embed: v.frontend_embed.iter().cloned().collect(),
             secrets: v.secrets.clone(),
             pinned: !v.lineage.is_free(),
             ..Release::default()

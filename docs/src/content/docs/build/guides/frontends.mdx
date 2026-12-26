@@ -117,10 +117,50 @@ under `frontend/` (`FRONTEND_UNSAFE_PATH`), listed twice
 (`FRONTEND_UNSUPPORTED_TYPE`), over 32 MiB (`FRONTEND_TOO_LARGE`), whose
 entry is missing or not HTML (`FRONTEND_NO_ENTRY`, `FRONTEND_ENTRY_NOT_HTML`),
 or whose bytes do not match the manifest (`FRONTEND_SIZE_MISMATCH`,
-`FRONTEND_HASH_MISMATCH`, `FRONTEND_MISSING_FILE`).
+`FRONTEND_HASH_MISMATCH`, `FRONTEND_MISSING_FILE`), and `frontend.embed`
+patterns that break the rules [below](#pages-other-websites-may-frame).
 
 A release that changes only the frontend is a release like any other: an
 instance moves to it with an upgrade ([Ship a new version](/build/ship-v2/)).
+
+## Pages other websites may frame
+
+Every page is served with `frame-ancestors 'self'`: no other website can show
+it in an `<iframe>`. A page is framed by another website only when three
+parties agree: the publisher marks it as safe to frame in the signed release,
+the instance's owner names the websites that may frame it, and the
+organization has not switched embedding off. The node then serves those pages,
+on the instance route `/app/{app}/{path}` only, with
+`frame-ancestors 'self' <the owner's websites>`; every other page and route
+keeps `frame-ancestors 'self'`.
+
+The publisher's half is `frontend-embed` in the crate's
+`[package.metadata.calimero]`, which `meroctl app pack` signs into the
+manifest's `frontend.embed`:
+
+```toml
+frontend-embed = ["widget/*", "book.html"]
+```
+
+Each entry is a path relative to the frontend root: a file (`book.html`), or a
+folder followed by `*` (`widget/*`, every file under `widget/` at any depth;
+`*` alone is every file). A pattern has no leading `/`, no `.` or `..`
+segment, only the characters a frontend path may hold, `*` only as its whole
+last segment, and at most 256 bytes; a release lists at most 8, and each must
+match a file of the frontend, or `pack` and the node refuse it
+(`FRONTEND_BAD_EMBED`, `FRONTEND_TOO_MANY_EMBED`,
+`FRONTEND_EMBED_MATCHES_NOTHING`). The patterns match the file a request is
+answered with, so a folder's `index.html` is matched by its own path. They are
+shown before install, `/.well-known/calimero.json` lists them by release
+(`embed`), and an update that marks a page no earlier pattern covered is red
+(`embedAdded`), so it never applies without a person's approval.
+
+<Aside>
+  The owner's list of websites comes in a later release. Until then the node
+  frames nothing: a release that marks pages is served exactly as one that does
+  not. A release that marks any installs once the cluster version is 1.0.3 or
+  later; an older node ignores the key.
+</Aside>
 
 ## Develop it locally
 
@@ -148,7 +188,7 @@ is 52 base32 characters of the package's hashed name
 | `/{version}/{path}` | that release's file; a path ending in `/` is that directory's `index.html` when the frontend has one, so a multi-page frontend can link to `console/`; any other path under the version is the entry, for client-side routes |
 | `/app/{app}/{path}` | redirects to `/{version}/{path}` of the release that instance runs, so a link you give a customer keeps opening the frontend that matches their instance |
 | `/d/{deployment}/{path}` | redirects to `/{version}/{path}?deployment={id}`, the release that deployment offers |
-| `/.well-known/calimero.json` | `{ package, cluster, versions, deployments, api }`: the cluster serving the page (its name, for display and routing, never trust), the releases, the deployments offering the package and the cluster's API URLs |
+| `/.well-known/calimero.json` | `{ package, cluster, versions, deployments, api, embed? }`: the cluster serving the page (its name, for display and routing, never trust), the releases, the deployments offering the package, the cluster's API URLs and, by release, the pages it marks as ones other websites may frame (left out while none marks any) |
 
 Every redirect keeps the query, so `/?invite=…` reaches the page with its token.
 Only `GET` and `HEAD` are served; an unknown label is a `404`, never a node

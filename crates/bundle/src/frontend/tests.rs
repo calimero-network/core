@@ -11,6 +11,7 @@ fn file(path: &str) -> BundleArtifact {
 fn frontend(paths: &[&str]) -> BundleFrontend {
     BundleFrontend {
         connect: Vec::new(),
+        embed: Vec::new(),
         entry: "frontend/index.html".to_owned(),
         files: std::iter::once("frontend/index.html")
             .chain(paths.iter().copied())
@@ -96,6 +97,9 @@ fn every_error_displays_its_own_code() {
         FrontendError::MissingFile(s()),
         FrontendError::BadConnect(s()),
         FrontendError::TooManyConnect,
+        FrontendError::BadEmbed(s()),
+        FrontendError::TooManyEmbed,
+        FrontendError::EmbedMatchesNothing(s()),
     ] {
         assert!(
             err.to_string().starts_with(&format!("[{}]", err.code())),
@@ -247,11 +251,90 @@ fn connect_is_bounded_and_refuses_a_bad_or_repeated_origin() {
 }
 
 #[test]
-fn a_manifest_without_connect_reads_and_writes_as_before() {
+fn a_manifest_without_connect_or_embed_reads_and_writes_as_before() {
     let fe: BundleFrontend = serde_json::from_str(
         r#"{"entry":"frontend/index.html","files":[{"path":"frontend/index.html","hash":"00","size":1}]}"#,
     )
     .unwrap();
-    assert!(fe.connect.is_empty());
-    assert!(!serde_json::to_string(&fe).unwrap().contains("connect"));
+    assert!(fe.connect.is_empty() && fe.embed.is_empty());
+    let written = serde_json::to_string(&fe).unwrap();
+    assert!(
+        !written.contains("connect") && !written.contains("embed"),
+        "{written}"
+    );
+}
+
+#[test]
+fn embed_patterns_are_relative_paths_with_a_trailing_star_only() {
+    for ok in [
+        "book.html",
+        "widget/*",
+        "a/b/c.html",
+        "*",
+        "w-1/v_2.0/*",
+        "@x/~y+z.js",
+    ] {
+        assert!(is_embed_pattern(ok), "{ok}");
+    }
+    let long = format!("{}.html", "a".repeat(MAX_EMBED_PATTERN_BYTES));
+    for bad in [
+        "",
+        "/book.html",
+        "widget/",
+        "widget//a.html",
+        "../index.html",
+        "widget/../index.html",
+        "./book.html",
+        "widget\\a.html",
+        "widget/*.html",
+        "wid*",
+        "*/a.html",
+        "widget/**",
+        "a b.html",
+        "a'b.html",
+        "a;b.html",
+        "caf\u{e9}.html",
+        long.as_str(),
+    ] {
+        assert!(!is_embed_pattern(bad), "{bad}");
+    }
+}
+
+#[test]
+fn a_star_names_every_file_under_its_folder_at_any_depth() {
+    assert!(embed_matches("book.html", "book.html"));
+    assert!(!embed_matches("book.html", "Book.html"));
+    assert!(!embed_matches("book.html", "x/book.html"));
+    assert!(embed_matches("widget/*", "widget/index.html"));
+    assert!(embed_matches("widget/*", "widget/deep/er.html"));
+    assert!(!embed_matches("widget/*", "widget"));
+    assert!(!embed_matches("widget/*", "widgets/index.html"));
+    assert!(!embed_matches("widget/*", "index.html"));
+    assert!(embed_matches("*", "index.html"));
+    assert!(embed_matches("*", "a/b.html"));
+}
+
+#[test]
+fn embed_is_bounded_and_refuses_a_bad_repeated_or_unmatched_pattern() {
+    let mut fe = frontend(&["frontend/book.html", "frontend/widget/index.html"]);
+    fe.embed = vec!["book.html".into(), "widget/*".into()];
+    fe.validate().unwrap();
+
+    fe.embed = vec!["/book.html".into()];
+    assert_eq!(fe.validate().unwrap_err().code(), "FRONTEND_BAD_EMBED");
+
+    fe.embed = vec!["book.html".into(), "book.html".into()];
+    assert_eq!(fe.validate().unwrap_err().code(), "FRONTEND_BAD_EMBED");
+
+    for unmatched in ["missing.html", "other/*", "frontend/book.html"] {
+        fe.embed = vec![unmatched.into()];
+        assert_eq!(
+            fe.validate().unwrap_err().code(),
+            "FRONTEND_EMBED_MATCHES_NOTHING",
+            "{unmatched}"
+        );
+    }
+
+    fe.embed = (0..=MAX_FRONTEND_EMBED).map(|_| "*".to_owned()).collect();
+    assert_eq!(fe.validate().unwrap_err().code(), "FRONTEND_TOO_MANY_EMBED");
 }

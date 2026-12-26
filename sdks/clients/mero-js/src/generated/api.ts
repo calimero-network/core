@@ -5103,7 +5103,7 @@ export interface components {
             /** Format: int64 */
             applied: number;
         };
-        /** @description `GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound prefixes, the origins its page may connect to (`connect`), secrets, `uses`, `publicViews` (the views it serves to anyone) and ABI, as the consent page shows each side of an upgrade), and where an instance of it could send data (`null`: a member release is not installed here). */
+        /** @description `GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound prefixes, the origins its page may connect to (`connect`), the pages of its frontend other websites may frame (`embed`, path patterns relative to the frontend root), secrets, `uses`, `publicViews` (the views it serves to anyone) and ABI, as the consent page shows each side of an upgrade), and where an instance of it could send data (`null`: a member release is not installed here). */
         CapabilityCard: {
             package: string;
             version: string;
@@ -5116,6 +5116,7 @@ export interface components {
             author: string | null;
             outbound: string[];
             connect?: string[];
+            embed?: string[];
             /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
             secrets: unknown;
             secretBindings: string[];
@@ -6998,7 +6999,7 @@ export interface components {
             signer: string;
             destinations: string[];
         };
-        /** @description Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `movesLineage`: a pinned part moves to a release of another package (`toPackage`, signed by `toSigner`) from `fromPackage` (signed by `fromSigner`), so its pin follows the new package from then on. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher. `bytesEgress`: the part moves into a release of `package` declaring `bytes.egress` from one that does not, so its views may stream bytes to callers outside the organization once the owner turns that on. */
+        /** @description Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `movesLineage`: a pinned part moves to a release of another package (`toPackage`, signed by `toSigner`) from `fromPackage` (signed by `fromSigner`), so its pin follows the new package from then on. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher. `bytesEgress`: the part moves into a release of `package` declaring `bytes.egress` from one that does not, so its views may stream bytes to callers outside the organization once the owner turns that on. `embedAdded`: the part moves into a release of `package` marking pages of its frontend other websites may frame (`frontend.embed`, `patterns`) that no pattern of the release it runs covers. */
         UpdateReason: {
             /** @enum {string} */
             code: "signerChanged";
@@ -7066,6 +7067,12 @@ export interface components {
             member: string | null;
             package: string;
             version: string;
+        } | {
+            /** @enum {string} */
+            code: "embedAdded";
+            member: string | null;
+            package: string;
+            patterns: string[];
         };
         /** @description An app's one undo (`POST /apps/{app}/undo`): the release and bundle its last upgrade moved it from (`fromRelease`, `fromBundle`) and to, when (`at`, the start of the week to undo it) and by whom (`policy:auto-update` for an update that applied on its own), the run it was part of (a unit's members undo with their instance), the app group's snapshot (`file`: the node that holds it, absent where the upgrade ran nothing on the group) and `undoneAt` while an undo's restore is under way. */
         RestorePoint: {

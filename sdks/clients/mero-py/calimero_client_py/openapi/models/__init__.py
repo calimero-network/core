@@ -751,6 +751,8 @@ from .update_reason_type_0_code import UpdateReasonType0Code
 from .update_reason_type_1 import UpdateReasonType1
 from .update_reason_type_10 import UpdateReasonType10
 from .update_reason_type_10_code import UpdateReasonType10Code
+from .update_reason_type_11 import UpdateReasonType11
+from .update_reason_type_11_code import UpdateReasonType11Code
 from .update_reason_type_1_code import UpdateReasonType1Code
 from .update_reason_type_2 import UpdateReasonType2
 from .update_reason_type_2_code import UpdateReasonType2Code
@@ -1521,6 +1523,8 @@ __all__ = (
     "UpdateReasonType1",
     "UpdateReasonType10",
     "UpdateReasonType10Code",
+    "UpdateReasonType11",
+    "UpdateReasonType11Code",
     "UpdateReasonType1Code",
     "UpdateReasonType2",
     "UpdateReasonType2Code",

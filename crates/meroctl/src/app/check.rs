@@ -253,8 +253,9 @@ struct AtHand<'a> {
 }
 
 /// A release as the node's capability card describes it. The card's fields are the signed
-/// manifest's (`capability_card`); the origins its page may connect to ride on the card,
-/// where the manifest rebuilt here has no frontend to carry them.
+/// manifest's (`capability_card`); the origins its page may connect to and the pages other
+/// websites may frame ride on the card, where the manifest rebuilt here has no frontend to
+/// carry them.
 fn card_release(card: &calimero_client::types::CapabilityCard) -> eyre::Result<Read> {
     let mut manifest = json!({
         "version": "1.0",
@@ -272,6 +273,7 @@ fn card_release(card: &calimero_client::types::CapabilityCard) -> eyre::Result<R
     let abi = (!card.abi.is_null()).then_some(&card.abi);
     let mut release = Release::new(&manifest, &card.signer, abi);
     release.connect = card.connect.iter().flatten().cloned().collect();
+    release.embed = card.embed.iter().flatten().cloned().collect();
     Ok(Read {
         release,
         uses: manifest.uses.clone().unwrap_or_default(),
@@ -505,6 +507,15 @@ fn say(r: &Reason) -> String {
         Reason::BytesEgress { member, package } => format!(
             "{} declares bytes.egress: its views may stream bytes of {package} to callers outside the organization once the owner turns on Allow public file links",
             who(member.as_ref())
+        ),
+        Reason::EmbedAdded {
+            member,
+            package,
+            patterns,
+        } => format!(
+            "{} marks more pages of {package}'s frontend that other websites may frame: {}",
+            who(member.as_ref()),
+            list(patterns)
         ),
         Reason::PinsLineage { member, package } => format!(
             "{} is pinned to {package} and its publisher from now on: only their newer releases follow",
@@ -870,8 +881,9 @@ mod tests {
         assert!(!against_is_file("1.3.0"));
     }
 
-    /// A release read from the node's card keeps the origins its page may connect to, so
-    /// a candidate with the same origins is not reported as adding them.
+    /// A release read from the node's card keeps the origins its page may connect to and the
+    /// pages other websites may frame, so a candidate with the same ones is not reported as
+    /// adding them.
     #[test]
     fn a_release_from_the_nodes_card_keeps_its_page_origins() {
         let card = calimero_client::types::CapabilityCard {
@@ -879,13 +891,16 @@ mod tests {
             version: "1.0.0".into(),
             signer: "did:key:z6Mk".into(),
             connect: Some(vec!["https://models.example.com".into()]),
+            embed: Some(vec!["widget/*".into()]),
             ..Default::default()
         };
         let installed = card_release(&card).unwrap().release;
-        // The candidate as its `.mpk` reads: the same origins, from its manifest's frontend.
+        // The candidate as its `.mpk` reads: the same origins and pages, from its manifest's
+        // frontend.
         let candidate = Release {
             version: "1.0.1".into(),
             connect: ["https://models.example.com".to_owned()].into(),
+            embed: ["widget/*".to_owned()].into(),
             ..installed.clone()
         };
         let c = classify(&Unit::of(installed), &Unit::of(candidate));

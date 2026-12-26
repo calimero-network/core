@@ -24,6 +24,10 @@ const PATH_PUNCTUATION: &str = "._~@+-";
 pub const MAX_FRONTEND_CONNECT: usize = 16;
 /// The longest `connect` origin, in bytes: `https://`, an optional `*.` and a DNS name.
 pub const MAX_CONNECT_ORIGIN_BYTES: usize = 8 + 2 + 253;
+/// The most path patterns a release may list under `embed`.
+pub const MAX_FRONTEND_EMBED: usize = 8;
+/// The longest `embed` pattern, in bytes.
+pub const MAX_EMBED_PATTERN_BYTES: usize = 256;
 
 /// The only file types a node serves, by lowercase extension. Anything else is
 /// refused at bundling and install, so nothing is ever served by sniffing.
@@ -64,6 +68,16 @@ pub struct BundleFrontend {
     /// `outbound` is; an older node ignores it and serves the page without them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub connect: Vec<String>,
+    /// The pages other websites may frame, as path patterns relative to the frontend
+    /// root ([`is_embed_pattern`], matched by [`embed_matches`]): `book.html` names one
+    /// file, `widget/*` every file under `widget/`. The publisher's half of framing:
+    /// a page is framed only on the instance route, by the sites the instance's owner
+    /// names
+    /// ([Pages other websites may frame](https://calimero-network.github.io/core/build/guides/frontends/#pages-other-websites-may-frame)).
+    /// Signed with the rest and shown before install, and an update that adds one is
+    /// red; an older node ignores it and frames nothing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub embed: Vec<String>,
 }
 
 /// Why a bundled frontend is refused. `code()` is stable: a bundling tool and the
@@ -110,6 +124,14 @@ pub enum FrontendError {
     BadConnect(String),
     #[error("[FRONTEND_TOO_MANY_CONNECT] frontend connect lists more than {MAX_FRONTEND_CONNECT} origins")]
     TooManyConnect,
+    #[error("[FRONTEND_BAD_EMBED] frontend embed pattern '{0}' is not a path relative to the frontend root (no leading '/', '.' or '..' segment, at most {MAX_EMBED_PATTERN_BYTES} bytes of A-Za-z0-9._~@+-), with '*' only as its whole last segment, or it is listed twice")]
+    BadEmbed(String),
+    #[error(
+        "[FRONTEND_TOO_MANY_EMBED] frontend embed lists more than {MAX_FRONTEND_EMBED} patterns"
+    )]
+    TooManyEmbed,
+    #[error("[FRONTEND_EMBED_MATCHES_NOTHING] frontend embed pattern '{0}' matches none of the frontend's files")]
+    EmbedMatchesNothing(String),
 }
 
 impl FrontendError {
@@ -131,6 +153,9 @@ impl FrontendError {
             Self::MissingFile(_) => "FRONTEND_MISSING_FILE",
             Self::BadConnect(_) => "FRONTEND_BAD_CONNECT",
             Self::TooManyConnect => "FRONTEND_TOO_MANY_CONNECT",
+            Self::BadEmbed(_) => "FRONTEND_BAD_EMBED",
+            Self::TooManyEmbed => "FRONTEND_TOO_MANY_EMBED",
+            Self::EmbedMatchesNothing(_) => "FRONTEND_EMBED_MATCHES_NOTHING",
         }
     }
 }
@@ -170,7 +195,64 @@ impl BundleFrontend {
                 return Err(FrontendError::BadConnect(origin.clone()));
             }
         }
+        if self.embed.len() > MAX_FRONTEND_EMBED {
+            return Err(FrontendError::TooManyEmbed);
+        }
+        let mut patterns = BTreeSet::new();
+        for pattern in &self.embed {
+            if !is_embed_pattern(pattern) || !patterns.insert(pattern.as_str()) {
+                return Err(FrontendError::BadEmbed(pattern.clone()));
+            }
+            let served = |f: &BundleArtifact| f.path.strip_prefix(FRONTEND_ROOT).map(str::to_owned);
+            if !self
+                .files
+                .iter()
+                .filter_map(served)
+                .any(|path| embed_matches(pattern, &path))
+            {
+                return Err(FrontendError::EmbedMatchesNothing(pattern.clone()));
+            }
+        }
         Ok(())
+    }
+}
+
+/// Whether `pattern` may be listed under a frontend's `embed`: a path relative to the
+/// frontend root of at most [`MAX_EMBED_PATTERN_BYTES`], its segments non-empty, never
+/// `.` or `..`, of the characters a frontend path may hold (`A-Za-z0-9._~@+-`, so no
+/// `/` at the start, no `\`, space or quote), except its last, which may be `*` alone
+/// (every file under the segments before it, at any depth; `*` alone is every file).
+#[must_use]
+pub fn is_embed_pattern(pattern: &str) -> bool {
+    if pattern.is_empty() || pattern.len() > MAX_EMBED_PATTERN_BYTES {
+        return false;
+    }
+    let dir = pattern
+        .strip_suffix('*')
+        .filter(|d| d.is_empty() || d.ends_with('/'));
+    let named = match dir {
+        Some("") => return true,
+        Some(dir) => &dir[..dir.len() - 1],
+        None => pattern,
+    };
+    named.split('/').all(|part| {
+        !matches!(part, "" | "." | "..")
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || PATH_PUNCTUATION.contains(c))
+    })
+}
+
+/// Whether the frontend file at `path` (relative to the frontend root, as it is served)
+/// is one `pattern` names: the same path, or, for `dir/*`, any path under `dir/`; `*`
+/// names every file. Case counts, as it does when a file is served.
+#[must_use]
+pub fn embed_matches(pattern: &str, path: &str) -> bool {
+    match pattern.strip_suffix('*') {
+        Some(dir) if dir.is_empty() || dir.ends_with('/') => {
+            path.len() > dir.len() && path.starts_with(dir)
+        }
+        _ => pattern == path,
     }
 }
 

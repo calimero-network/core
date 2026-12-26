@@ -26,9 +26,11 @@
 //!   which deployment to create instances from.
 //! - `GET /.well-known/calimero.json`: the package, the node's cluster (its
 //!   `--cluster`), its releases, the deployments offering it (`id`, `name`,
-//!   `app`, `version`) and the cluster's API URLs, for the page to connect
-//!   to. Like the page, it is for finding the cluster, never for trust: the
-//!   client attests every node under its own policy.
+//!   `app`, `version`), the cluster's API URLs, for the page to connect
+//!   to, and, by release, the pages its signed manifest marks as ones other
+//!   websites may frame (`embed`, left out when no release marks any). Like
+//!   the page, it is for finding the cluster, never for trust: the client
+//!   attests every node under its own policy.
 //! - Nothing else: only `GET` and `HEAD`, never the node's own routes.
 //!
 //! Every redirect keeps the request's query, after the `deployment` it adds
@@ -75,7 +77,7 @@ use axum::extract::{Request, State};
 use axum::http::{header, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use calimero_bundle::{is_connect_origin, mime_type, FRONTEND_ROOT};
+use calimero_bundle::{embed_matches, is_connect_origin, mime_type, FRONTEND_ROOT};
 use tokio::sync::Semaphore;
 
 pub use calimero_control_plane::origins::{deployment_package, Site};
@@ -83,8 +85,12 @@ pub use calimero_control_plane::origins::{deployment_package, Site};
 use crate::node::Node;
 use crate::system::{compare_versions, SystemState};
 
-/// v1's content security policy; [`page_csp`] completes its `connect-src`.
-const CSP_HEAD: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'; connect-src 'self'";
+/// v1's content security policy up to its `frame-ancestors 'self'`, which
+/// [`page_csp`] completes with the websites that may frame the page.
+const CSP_HEAD: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'";
+/// The policy's last directive, which [`page_csp`] completes with the origins the
+/// page may connect to.
+const CSP_CONNECT: &str = "; connect-src 'self'";
 /// Where a page's client gets what it verifies a node's quote against: the
 /// release's signed measurements (`/api/tee/node-releases/{version}`) and
 /// Intel's collateral (`/api/tee/pcs`), mero-js's `DEFAULT_RELEASE_MIRROR`
@@ -118,17 +124,49 @@ fn attestation_mirror(host: &str) -> &'static str {
 
 /// A served page's content security policy: it talks to its own origin, its
 /// attestation `mirror`, the cluster's nodes (`api_origins`) and the origins its
-/// release recorded from `frontend.connect` (`connect`), and nothing else. A
-/// declared origin is written only if [`is_connect_origin`] still holds, so
-/// nothing but an origin ever reaches the header, whatever a manifest said.
-fn page_csp(mirror: &str, api_origins: &[String], connect: &[String]) -> String {
-    let mut csp = format!("{CSP_HEAD} {mirror} {}", api_origins.join(" "));
+/// release recorded from `frontend.connect` (`connect`), and nothing else; it is
+/// framed by its own origin and the websites in `framers` ([`frame_ancestors`]),
+/// and by nothing else. A declared origin or website is written only if
+/// [`is_connect_origin`] holds, so nothing but an origin ever reaches the
+/// header, whatever a manifest or a setting said. With no `framers` the policy
+/// is v1's, byte for byte.
+fn page_csp(
+    mirror: &str,
+    api_origins: &[String],
+    connect: &[String],
+    framers: &[String],
+) -> String {
+    let mut csp = CSP_HEAD.to_owned();
+    for site in framers.iter().filter(|s| is_connect_origin(s)) {
+        csp.push(' ');
+        csp.push_str(site);
+    }
+    csp.push_str(CSP_CONNECT);
+    csp.push_str(&format!(" {mirror} {}", api_origins.join(" ")));
     for origin in connect.iter().filter(|o| is_connect_origin(o)) {
         csp.push(' ');
         csp.push_str(origin);
     }
     csp
 }
+
+/// The websites besides the page's own origin that may frame the frontend file
+/// `file` (its path relative to the frontend root, as served): on an instance's
+/// route (`instance`, the websites its owner named) when one of the release's
+/// `embed` patterns names the file ([`embed_matches`]); never on the package's
+/// own routes (`None`), whatever the release marks
+/// ([Pages other websites may frame](https://calimero-network.github.io/core/build/guides/frontends/#pages-other-websites-may-frame)).
+fn frame_ancestors<'a>(
+    instance: Option<&'a [String]>,
+    embed: &[String],
+    file: &str,
+) -> &'a [String] {
+    match instance {
+        Some(sites) if embed.iter().any(|p| embed_matches(p, file)) => sites,
+        _ => &[],
+    }
+}
+
 const IMMUTABLE: &str = "public, max-age=31536000, immutable"; // a file's URL names its release
 const BASE32: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
 const MAX_STRIPPED_SEGMENTS: usize = 16;
@@ -669,7 +707,7 @@ async fn serve(node: &Node, site: &Site, req: Request) -> Response {
         });
         // A deployment's host names its own deployment first.
         deployments.sort_by_key(|d| own.is_none_or(|own| d["id"] != own));
-        let body = serde_json::json!({
+        let mut body = serde_json::json!({
             "package": package,
             "cluster": node.config.cluster,
             "deployment": own,
@@ -677,6 +715,21 @@ async fn serve(node: &Node, site: &Site, req: Request) -> Response {
             "deployments": deployments,
             "api": node.api_origins(),
         });
+        // The pages each release marks as ones other websites may frame
+        // (`PackageVersion::frontend_embed`), left out while none marks any.
+        let embed: serde_json::Map<String, serde_json::Value> = node.sys(|s| {
+            s.packages
+                .records
+                .get(package)
+                .into_iter()
+                .flat_map(|p| p.versions.values())
+                .filter(|v| !v.frontend_embed.is_empty())
+                .map(|v| (v.version.clone(), serde_json::json!(v.frontend_embed)))
+                .collect()
+        });
+        if !embed.is_empty() {
+            body["embed"] = serde_json::Value::Object(embed);
+        }
         return (
             [
                 (header::CONTENT_TYPE, "application/json"),
@@ -724,16 +777,17 @@ async fn serve(node: &Node, site: &Site, req: Request) -> Response {
     if !versions.iter().any(|v| v == version) {
         return StatusCode::NOT_FOUND.into_response();
     }
-    // The origins the installed release recorded from its signed manifest
-    // (`PackageVersion::frontend_connect`), the same list every node's update check reads.
-    let connect = node
+    // The origins and pages the installed release recorded from its signed manifest
+    // (`PackageVersion::frontend_connect`, `frontend_embed`), the same lists every node's
+    // update check reads.
+    let (connect, embed) = node
         .sys(|s| {
             s.packages
                 .records
                 .get(package)?
                 .versions
                 .get(version)
-                .map(|v| v.frontend_connect.clone())
+                .map(|v| (v.frontend_connect.clone(), v.frontend_embed.clone()))
         })
         .unwrap_or_default();
     let frontend = match node.frontend(package, version).await {
@@ -755,7 +809,14 @@ async fn serve(node: &Node, site: &Site, req: Request) -> Response {
         .get(header::HOST)
         .and_then(|h| h.to_str().ok())
         .unwrap_or_default();
-    let csp = page_csp(attestation_mirror(host), &node.api_origins(), &connect);
+    // This is the package's route (`/{version}/{path}`), which no other website frames.
+    let framers = frame_ancestors(None, &embed, &name);
+    let csp = page_csp(
+        attestation_mirror(host),
+        &node.api_origins(),
+        &connect,
+        framers,
+    );
     let mut resp = if req.method() == Method::HEAD {
         Response::new(Body::empty())
     } else {
@@ -942,7 +1003,7 @@ mod tests {
             "https://n1.example.com".to_owned(),
             "https://n2.example.com".to_owned(),
         ];
-        let csp = page_csp(ATTESTATION_MIRROR, &origins, &[]);
+        let csp = page_csp(ATTESTATION_MIRROR, &origins, &[], &[]);
         let connect = csp
             .split(';')
             .map(str::trim)
@@ -968,7 +1029,7 @@ mod tests {
     /// the browser falls back to `default-src 'self'` and refuses both.
     #[test]
     fn a_served_page_may_play_media_it_holds() {
-        let csp = page_csp(ATTESTATION_MIRROR, &[], &[]);
+        let csp = page_csp(ATTESTATION_MIRROR, &[], &[], &[]);
         let media = csp
             .split(';')
             .map(str::trim)
@@ -992,6 +1053,7 @@ mod tests {
             ATTESTATION_MIRROR,
             &["https://n1.example.com".to_owned()],
             &declared,
+            &[],
         );
         let connect = csp
             .split(';')
@@ -1012,10 +1074,54 @@ mod tests {
         assert!(!csp.contains("evil"), "{csp}");
         assert_eq!(csp.matches("script-src").count(), 1, "{csp}");
         // A release that declares nothing is served exactly as before.
+        assert_eq!(page_csp(ATTESTATION_MIRROR, &[], &[], &[]), V1_CSP);
+    }
+
+    /// v1's policy as served with no cluster origins, byte for byte.
+    const V1_CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'; connect-src 'self' https://cloud.calimero.network ";
+
+    /// A page the release marks for framing is framed, on an instance's route, by the
+    /// websites its owner named, and only well-formed ones; any other page, the package's
+    /// own route and an instance whose owner named none keep v1's `frame-ancestors 'self'`.
+    #[test]
+    fn only_a_marked_page_on_an_instance_route_is_framed_by_its_owners_sites() {
+        let embed = ["widget/*".to_owned(), "book.html".to_owned()];
+        let sites = [
+            "https://shop.example.com".to_owned(),
+            "https://evil.example; script-src *".to_owned(),
+        ];
+        let framed = |instance: Option<&[String]>, file: &str| {
+            page_csp(
+                ATTESTATION_MIRROR,
+                &[],
+                &[],
+                frame_ancestors(instance, &embed, file),
+            )
+        };
+        let csp = framed(Some(&sites), "widget/index.html");
+        let ancestors = csp
+            .split(';')
+            .map(str::trim)
+            .find(|d| d.starts_with("frame-ancestors "))
+            .expect("a frame-ancestors directive");
         assert_eq!(
-            page_csp(ATTESTATION_MIRROR, &[], &[]),
-            format!("{CSP_HEAD} {ATTESTATION_MIRROR} ")
+            ancestors, "frame-ancestors 'self' https://shop.example.com",
+            "{csp}"
         );
+        assert!(!csp.contains("evil"), "{csp}");
+        assert_eq!(
+            csp,
+            V1_CSP.replace(
+                "frame-ancestors 'self';",
+                "frame-ancestors 'self' https://shop.example.com;"
+            )
+        );
+        assert_eq!(framed(Some(&sites), "book.html"), csp);
+        // Not marked, the package's route, or no websites named: v1's policy.
+        assert_eq!(framed(Some(&sites), "index.html"), V1_CSP);
+        assert_eq!(framed(Some(&sites), "widgets/index.html"), V1_CSP);
+        assert_eq!(framed(None, "widget/index.html"), V1_CSP);
+        assert_eq!(framed(Some(&[]), "widget/index.html"), V1_CSP);
     }
 
     /// mero-js on a page under staging's apps domain fetches staging's mirror

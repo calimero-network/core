@@ -20,7 +20,8 @@ T = TypeVar("T", bound="CapabilityCard")
 @_attrs_define
 class CapabilityCard:
     """`GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound
-    prefixes, the origins its page may connect to (`connect`), secrets, `uses`, `publicViews` (the views it serves to
+    prefixes, the origins its page may connect to (`connect`), the pages of its frontend other websites may frame
+    (`embed`, path patterns relative to the frontend root), secrets, `uses`, `publicViews` (the views it serves to
     anyone) and ABI, as the consent page shows each side of an upgrade), and where an instance of it could send data
     (`null`: a member release is not installed here).
 
@@ -42,6 +43,7 @@ class CapabilityCard:
             destinations (Union[None, list[str]]):
             members (Union['CapabilityCardMembersType0', None]):
             connect (Union[Unset, list[str]]):
+            embed (Union[Unset, list[str]]):
             bytes_egress (Union[Unset, bool]):
             public_views (Union[Unset, list[str]]):
     """
@@ -63,6 +65,7 @@ class CapabilityCard:
     destinations: Union[None, list[str]]
     members: Union["CapabilityCardMembersType0", None]
     connect: Union[Unset, list[str]] = UNSET
+    embed: Union[Unset, list[str]] = UNSET
     bytes_egress: Union[Unset, bool] = UNSET
     public_views: Union[Unset, list[str]] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
@@ -118,6 +121,10 @@ class CapabilityCard:
         if not isinstance(self.connect, Unset):
             connect = self.connect
 
+        embed: Union[Unset, list[str]] = UNSET
+        if not isinstance(self.embed, Unset):
+            embed = self.embed
+
         bytes_egress = self.bytes_egress
 
         public_views: Union[Unset, list[str]] = UNSET
@@ -148,6 +155,8 @@ class CapabilityCard:
         )
         if connect is not UNSET:
             field_dict["connect"] = connect
+        if embed is not UNSET:
+            field_dict["embed"] = embed
         if bytes_egress is not UNSET:
             field_dict["bytesEgress"] = bytes_egress
         if public_views is not UNSET:
@@ -235,6 +244,8 @@ class CapabilityCard:
 
         connect = cast(list[str], d.pop("connect", UNSET))
 
+        embed = cast(list[str], d.pop("embed", UNSET))
+
         bytes_egress = d.pop("bytesEgress", UNSET)
 
         public_views = cast(list[str], d.pop("publicViews", UNSET))
@@ -257,6 +268,7 @@ class CapabilityCard:
             destinations=destinations,
             members=members,
             connect=connect,
+            embed=embed,
             bytes_egress=bytes_egress,
             public_views=public_views,
         )

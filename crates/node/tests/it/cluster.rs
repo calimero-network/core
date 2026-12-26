@@ -301,13 +301,28 @@ fn mpk_full(
     frontend: &[(&str, &[u8])],
     upgrades: Option<calimero_bundle::UpgradeAuthority>,
 ) -> Vec<u8> {
+    mpk_edited(package, version, wasm, key, outbound, frontend, |m| {
+        m.upgrades = upgrades;
+    })
+}
+
+/// [`mpk_full`] with its manifest changed by `edit` before it is signed.
+fn mpk_edited(
+    package: &str,
+    version: &str,
+    wasm: &[u8],
+    key: &ed25519_dalek::SigningKey,
+    outbound: &[&str],
+    frontend: &[(&str, &[u8])],
+    edit: impl FnOnce(&mut calimero_bundle::BundleManifest),
+) -> Vec<u8> {
     use sha2::Digest;
     let artifact = |path: &str, bytes: &[u8]| calimero_bundle::BundleArtifact {
         path: path.to_owned(),
         hash: hex::encode(sha2::Sha256::digest(bytes)),
         size: bytes.len() as u64,
     };
-    let manifest = calimero_bundle::BundleManifest {
+    let mut manifest = calimero_bundle::BundleManifest {
         version: "1.0".to_owned(),
         package: package.to_owned(),
         app_version: version.to_owned(),
@@ -327,9 +342,10 @@ fn mpk_full(
             entry: frontend[0].0.to_owned(),
             files: frontend.iter().map(|(p, b)| artifact(p, b)).collect(),
             connect: Vec::new(),
+            embed: Vec::new(),
         }),
         frontend_aliases: Vec::new(),
-        upgrades,
+        upgrades: None,
         instance_org: None,
         guests: None,
         files: None,
@@ -343,6 +359,7 @@ fn mpk_full(
         recipes: Vec::new(),
         signature: None,
     };
+    edit(&mut manifest);
     let mut manifest = serde_json::to_value(&manifest).unwrap();
     calimero_bundle::sign_manifest_json(&mut manifest, key).unwrap();
     let mut entries = vec![

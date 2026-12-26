@@ -39,8 +39,9 @@ pub use archive::{
     verify_package, VerifiedBundle, VerifiedContents, VerifiedWasm, MAX_ARCHIVE_BYTES,
 };
 pub use frontend::{
-    is_connect_origin, mime_type, verify_frontend_file, BundleFrontend, FrontendError,
-    FRONTEND_ROOT, MAX_FRONTEND_BYTES, MAX_FRONTEND_CONNECT,
+    embed_matches, is_connect_origin, is_embed_pattern, mime_type, verify_frontend_file,
+    BundleFrontend, FrontendError, FRONTEND_ROOT, MAX_EMBED_PATTERN_BYTES, MAX_FRONTEND_BYTES,
+    MAX_FRONTEND_CONNECT, MAX_FRONTEND_EMBED,
 };
 #[cfg(feature = "html")]
 pub use html::check_frontend_html;

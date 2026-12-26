@@ -78,7 +78,7 @@ flowchart TD
 | `src/approval.rs` | `Approval`, `merge_approval`, `MAX_OUTBOUND_APPROVALS`: what an approver approved of the declared prefixes (the control plane keeps it, `calimero-outbound` checks runs against it) |
 | `src/uses.rs` | `BundleUse`, `UseMode`, `BundleManifest::check_uses`, `UsesError` and the name rules |
 | `src/secrets.rs` | `BundleSecret`, `SecretPlacement`, `BundleManifest::check_secrets`, `path_covers`, `describe`/`narrows`, the limits |
-| `src/frontend.rs` | `BundleFrontend::validate`, `verify_frontend_file`, `is_connect_origin`, `mime_type`, `FrontendError` |
+| `src/frontend.rs` | `BundleFrontend::validate`, `verify_frontend_file`, `is_connect_origin`, `is_embed_pattern`, `embed_matches`, `mime_type`, `FrontendError` |
 | `src/html.rs` | `check_frontend_html` (feature `html`, which only `meroctl` enables) |
 | `src/update.rs` | `classify`, `Release`, `Unit`, `Reason`, `covers`: the update classifier; its rules are the module docs |
 | `src/test_support.rs` | Test-only fixtures every test file shares: `manifest_json`, `merged`, `artifact`, `pack`, `signed_bundle`, `open`, `refused`, `assert_signature_covers` |
@@ -119,7 +119,7 @@ canonical bytes  (RFC 8785: sorted keys, canonical numbers)
 | --- | --- | --- | --- |
 | `wasm`/`abi`/`compute` or `services` | `BundleArtifact`, `BundleService` | The code: one service at the top, or named services (a non-empty `services` wins) | `artifacts()`, `contents()` |
 | `recipes` | `Vec<BundleArtifact>` | `recipes/<name>.yaml`, signed bytes never interpreted | `validate_recipes` |
-| `frontend` | `BundleFrontend` | The static web build, its entry and `connect` origins | `BundleFrontend::validate`, `verify_frontend_file` |
+| `frontend` | `BundleFrontend` | The static web build, its entry, `connect` origins and `embed` pages (ones other websites may frame) | `BundleFrontend::validate`, `verify_frontend_file` |
 | `outbound` | `Vec<String>` | `https://` prefixes the app's requests may go under | `is_outbound_url`; `calimero-outbound` at run time |
 | `secrets` | `BTreeMap<String, BundleSecret>` | Credentials: one host, path prefixes, one header or body field | `check_secrets` |
 | `uses` | `BTreeMap<String, BundleUse>` | Other apps it calls, their range, lock and delegated methods | `check_uses` |
@@ -146,7 +146,7 @@ flowchart TD
 
 ### The update classifier
 
-`update::classify(before, after)` judges an instance's move from one unit of releases (the app and every app it created through `uses` mode `create`) to another: **green** when nothing new can leave, **red** with `reasons` otherwise (`egressAdded`, `signerChanged`, `stateVersionChanged`, `memberAdded`/`memberRemoved` with egress, `delegatedMethodsAdded`, `secretBindingChanged`, `pinsLineage`, `movesLineage`, `bytesEgress`; `unclassified` is the node's to say).
+`update::classify(before, after)` judges an instance's move from one unit of releases (the app and every app it created through `uses` mode `create`) to another: **green** when nothing new can leave, **red** with `reasons` otherwise (`egressAdded`, `signerChanged`, `stateVersionChanged`, `memberAdded`/`memberRemoved` with egress, `delegatedMethodsAdded`, `secretBindingChanged`, `pinsLineage`, `movesLineage`, `bytesEgress`, `embedAdded`; `unclassified` is the node's to say).
 A release's egress is its `outbound` prefixes, `<origin>/` for each `frontend.connect` origin, and `https://<host>/` for a secret's host no prefix names; `covers` (same authority, a `*.` origin covering the hosts below it, then `path_covers`) decides what a destination already allowed.
 The full rules are the module docs in `src/update.rs`.
 
@@ -165,7 +165,8 @@ The full rules are the module docs in `src/update.rs`.
 - **HTML is checked with the spec tokenizer, never by substring or a tree build.** It reads decoded attributes, so entity-encoded schemes are caught. The tokenizer's duplicate-attribute scan is quadratic in one tag's attributes and `check_frontend_html` has no size cap: bound the input before running it on anything untrusted.
 - **Raw-text elements hide their content, except after an `svg`, `math` or `select`.** There everything is scanned as markup, and any tag or comment inside a raw-text element (or any CDATA comment) is refused, so a browser's reading and ours cannot disagree.
 - **The static check mirrors the serving contract.** Each app is served under `/{version}/` of its own origin, so root-absolute or climbing resource URLs and any `<base>` (`FRONTEND_ESCAPING_URL`), remote resources (`FRONTEND_REMOTE_RESOURCE`) and inline code including `srcdoc` (`FRONTEND_INLINE_SCRIPT`) are refused. SVG files are left to the CSP.
-- **The server sends this CSP with the frontend:** `default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'`, with `connect-src` naming the page's own origin, the attestation mirror, the cluster's nodes and the release's `frontend.connect` origins. Loosening it without loosening `check_frontend_html` refuses bundles that would work; tightening it without the lint ships pages that break.
+- **The server sends this CSP with the frontend:** `default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'` (on the instance route, a page `frontend.embed` names may add the websites the instance's owner lists; no such list exists yet), with `connect-src` naming the page's own origin, the attestation mirror, the cluster's nodes and the release's `frontend.connect` origins. Loosening it without loosening `check_frontend_html` refuses bundles that would work; tightening it without the lint ships pages that break.
+- **`frontend.embed` names pages, never websites.** Each pattern is a path relative to the frontend root (`book.html`) or a folder and `*` (`widget/*`, every file below it; `*` alone, every file), at most `MAX_FRONTEND_EMBED` of at most `MAX_EMBED_PATTERN_BYTES`, each matching a listed file (`FRONTEND_EMBED_MATCHES_NOTHING`); `embed_matches` is the one rule `validate`, the classifier (`embedAdded`) and the node's `app_host::frame_ancestors` read. The websites come from the instance's owner, so the lint has nothing to check: `frame-ancestors` governs who may frame the page, not what the page loads.
 - **`FrontendError::code()` is stable** (`FRONTEND_*`, also printed in the message); tooling matches the code, never the message.
 - **Secrets' current shape is a hard cutover.** The `{ hosts }` shape with `{{secret:NAME}}` placeholders was replaced in 1.0.0-rc.37; a manifest in it does not parse (`deny_unknown_fields`).
 

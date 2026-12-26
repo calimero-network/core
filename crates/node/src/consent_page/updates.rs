@@ -113,6 +113,15 @@ pub fn reason_words(r: &Reason) -> String {
             "{}Lets {package} stream your bytes to people outside the app's access once you turn that on.",
             of(member)
         ),
+        Reason::EmbedAdded {
+            member,
+            package,
+            patterns,
+        } => format!(
+            "{}Lets the websites its owner allows frame more pages of {package}: {}.",
+            of(member),
+            patterns.join(", ")
+        ),
         Reason::PinsLineage { member, package } => format!(
             "{}Pins it to {package} and its publisher: from then on it moves only to their newer releases, and never back.",
             of(member)

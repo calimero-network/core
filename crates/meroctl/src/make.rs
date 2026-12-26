@@ -793,19 +793,17 @@ fn artifact(path: &str, data: &[u8]) -> BundleArtifact {
     }
 }
 
-/// `[package.metadata.calimero] frontend-connect`, the origins the served page may
-/// connect to; refused unless it is a list of strings. The node's rules for each
-/// origin (`BundleFrontend::validate`) are applied once it is on the frontend.
-fn frontend_connect(meta: &CrateMeta) -> eyre::Result<Vec<String>> {
-    let Some(value) = meta.table.get("frontend-connect") else {
+/// `[package.metadata.calimero] <key>`, a list of strings (`frontend-connect`'s origins,
+/// `frontend-embed`'s path patterns); refused otherwise, with `example`. The node's rules
+/// for each entry (`BundleFrontend::validate`) are applied once it is on the frontend.
+fn frontend_list(meta: &CrateMeta, key: &str, example: &str) -> eyre::Result<Vec<String>> {
+    let Some(value) = meta.table.get(key) else {
         return Ok(Vec::new());
     };
     value
         .as_array()
         .and_then(|v| v.iter().map(|x| x.as_str().map(str::to_owned)).collect())
-        .ok_or_else(|| {
-            eyre!("frontend-connect is a list of origins, e.g. [\"https://api.example.com\"]")
-        })
+        .ok_or_else(|| eyre!("{key} is a list of strings, e.g. {example}"))
 }
 
 /// Every file under `root` as `frontend/<path>`, sorted, refused as the node
@@ -842,6 +840,7 @@ fn frontend_files(root: &Path, entry: &str) -> eyre::Result<(BundleFrontend, Vec
         entry: format!("{FRONTEND_ROOT}{entry}"),
         files: files.iter().map(|(p, d)| artifact(p, d)).collect(),
         connect: Vec::new(),
+        embed: Vec::new(),
     };
     frontend.validate().map_err(|e| eyre!("--frontend: {e}"))?;
     // The node only checks paths, sizes and types; the HTML rules (no remote or
@@ -1072,7 +1071,7 @@ pub fn pack(a: &PackArgs) -> eyre::Result<Value> {
         .transpose()?;
     // `frontend-connect = ["https://api.example.com", ...]`: origins the served page may
     // also connect to, signed with the frontend and shown before install.
-    let connect = frontend_connect(&meta)?;
+    let connect = frontend_list(&meta, "frontend-connect", r#"["https://api.example.com"]"#)?;
     if !connect.is_empty() {
         let Some((f, _)) = frontend.as_mut() else {
             bail!("frontend-connect lists origins, but no frontend is packed: they only apply to a served page");
@@ -1081,6 +1080,19 @@ pub fn pack(a: &PackArgs) -> eyre::Result<Value> {
         f.validate().map_err(|e| eyre!("frontend-connect: {e}"))?;
         for origin in &f.connect {
             eprintln!("frontend connect: {origin}");
+        }
+    }
+    // `frontend-embed = ["widget/*", "book.html"]`: the pages other websites may frame,
+    // once the instance's owner names them; each must match a packed file.
+    let embed = frontend_list(&meta, "frontend-embed", r#"["widget/*", "book.html"]"#)?;
+    if !embed.is_empty() {
+        let Some((f, _)) = frontend.as_mut() else {
+            bail!("frontend-embed lists pages, but no frontend is packed: they only apply to a served page");
+        };
+        f.embed = embed;
+        f.validate().map_err(|e| eyre!("frontend-embed: {e}"))?;
+        for pattern in &f.embed {
+            eprintln!("frontend embed: {pattern}");
         }
     }
 
