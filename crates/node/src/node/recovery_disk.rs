@@ -292,7 +292,7 @@ impl Node {
                                     &cluster_key,
                                     group,
                                     &snapshot_id,
-                                    &file,
+                                    std::fs::File::open(&file)?,
                                     |r| disk::write_row(out, &r),
                                 )
                             })

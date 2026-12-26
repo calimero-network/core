@@ -99,14 +99,20 @@ def _backup_answer(w, node, every=False):
     again. So is a 500 `raft stopped` from a node of the release rolled from: 1.0.0-rc.42 fails a whole backup
     for a tenant group it stops holding while the backup runs, which on more than three nodes it drops as a
     non-holder (https://github.com/calimero-network/core/issues/5961); a new backup lists the groups it holds
-    again. This tree's nodes skip such a group, so there the 500 fails the case."""
+    again. This tree's nodes skip such a group, so there the 500 fails the case. A node runs one asked backup
+    at a time: a case waits for the turn of another."""
     deadline = time.time() + 20
+    turn = time.time() + 60
     path = "ops/backup?all=true" if every else "ops/backup"
     while True:
         try:
             out = ops(w, "POST", path, {}, node=node)
             break
         except HttpError as e:
+            if e.status == 409 and "BACKUP_IN_PROGRESS" in str(e.body) and time.time() < turn:
+                time.sleep(0.25)
+                deadline = time.time() + 20
+                continue
             racing = "No such file or directory" in str(e.body)
             dropped = rolled_from(w, node) and "raft stopped" in str(e.body)
             if e.status != 500 or not (racing or dropped) or time.time() > deadline:
@@ -275,22 +281,60 @@ class BackupStatus(DeepCase):
         reported = []
         for node in w.members():
             _backup_answer(w, node, every=True)
-            backup, more = None, None
+            backup, apps, more = None, [], None
             while True:
                 page = ops(w, "GET", "ops/status" + (f"?{more}" if more else ""), node=node)
                 backup = next((g.get("backup") for g in page["items"] if g["app"] == s["app"]), backup)
+                apps += [g.get("backup") for g in page["items"]]
                 more = next_page(page, "cursor")
                 if more is None:
                     break
             found = page["backups"]
             check(found["keyCopy"] and found["keyCopy"]["good"], f"node {node}'s key copy: {found}")
-            # The node's own pass (the groups it leads) may have ended since the one asked for.
-            check(found["good"] == found["groups"], f"node {node}'s newest backups: {found}")
+            # The node's own pass (the groups it leads) may have ended since the one asked for. An app whose
+            # new files that pass has yet to copy is not good.
+            lack = sum((b or {}).get("reason") == "files" for b in apps)
+            check(found["good"] + lack == found["groups"], f"node {node}'s newest backups: {found}")
             check(backup is None or backup["good"], f"node {node}'s backup of the app: {backup}")
             reported += [node] if backup else []
         check(reported, "no node reports the app's backup")
 
     def exercise(self, w, s):
+        self.check(w, s)
+
+
+@case
+class BackupFiles(BackupStatus):
+    name = "ops-backup-files"
+    seeds = "an app that keeps a file, then a backup of every group on each node"
+    verifies = ("the backup directory holds the bytes of each file the app keeps, beside its backups, every newest "
+                "backup of the app is good, and the app still answers the file's bytes")
+
+    def _keep(self, w, s, data):
+        s["files"][person(w, "berta").a.put_file(s["app"], data)["id"]] = hashlib.sha256(data).hexdigest()
+
+    def populate(self, w):
+        s = {"app": person(w, "berta").deploy(kv_wasm(w, self.since), "backup-files"), "files": {}}
+        self._keep(w, s, b"kept before the backup")
+        self.check(w, s)
+        return s
+
+    def check(self, w, s):
+        for node in w.members():
+            _backup_answer(w, node, every=True)
+        # Each node's own pass copies them, once a minute.
+        until("the file's bytes are copied", lambda: self._copied(w, s), 150, 2)
+        super().check(w, s)
+        for file_id, sha256 in s["files"].items():
+            eq(person(w, "berta").a.file_info(s["app"], file_id)["sha256"], sha256, f"file {file_id}")
+
+    def _copied(self, w, s):
+        # One sealed file per segment, and each of these files is one segment.
+        kept = (Path(w.fleet.workdir) / "backups" / s["app"] / "segments").glob("[!.]*")
+        eq(len(list(kept)), len(s["files"]), "the segments beside the app's backups")
+
+    def exercise(self, w, s):
+        self._keep(w, s, b"kept after the roll")
         self.check(w, s)
 
 
@@ -764,8 +808,7 @@ class RestoreBackup(DeepCase):
 
     def _newest_backup(self, w, app):
         """The newest backup file of `app` in the harness's backup directory (`<dir>/<app>/<name>`)."""
-        files = [f.name for f in (Path(w.fleet.workdir) / "backups" / app).iterdir()
-                 if not f.name.startswith(".") and not f.name.endswith(".manifest")]
+        files = [f.name for f in (Path(w.fleet.workdir) / "backups" / app).glob("[!.]*.snap")]
         check(files, f"no backup of {app} was written")
         return max(files)
 

@@ -499,6 +499,81 @@ async fn a_restored_app_streams_the_bytes_of_its_files() {
     }
 }
 
+/// A backup holds the bytes of the app's files: with every node of the cluster gone, the app
+/// restored on a cluster founded again from the directory streams its file. A backup some of whose
+/// bytes are not there does not count as good.
+#[allow(clippy::disallowed_methods, reason = "a test may block its thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_files_of_an_app_come_back_with_no_node_of_the_old_cluster() {
+    use crate::common::egress::{file_bytes, open, stream};
+    use crate::common::{ops_signed, sha256_hex, Cluster};
+    let mut w = open(false).await;
+    let at = crate::harness::poll::found(
+        crate::harness::poll::EVENTUALLY,
+        "the app has a leader",
+        || w.c.app_leader(&w.app),
+    )
+    .await;
+    let dir = w.c.configs[at].backup_dir.clone().unwrap();
+    let ops = w.c.client(at);
+    ops.use_api_key("ops-secret").await;
+    let leader = Arc::clone(&w.c.nodes[at].as_ref().unwrap().node);
+    let backup_of_app = || async {
+        let _report = leader.backup_everything().await.unwrap();
+        let s = ops.ops().status(None, None).await;
+        wire(s.unwrap())["items"][0]["backup"].clone()
+    };
+    let backup = backup_of_app().await;
+    assert_eq!(backup["good"], true, "{backup}");
+    let segments = dir.join(&w.app).join("segments");
+    let kept: Vec<PathBuf> = std::fs::read_dir(&segments)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+
+    // Neither in the directory nor on any node: the backup is not good until the bytes are back.
+    std::fs::remove_file(&kept[0]).unwrap();
+    let hash = sha256_hex(&file_bytes());
+    let bytes = leader.engine.get_segment(&hash).unwrap().unwrap();
+    for n in w.c.nodes.iter().flatten() {
+        n.node.engine.delete_segment(&hash).unwrap();
+    }
+    let backup = backup_of_app().await;
+    assert_eq!(
+        (&backup["good"], &backup["reason"]),
+        (&json!(false), &json!("files")),
+        "{backup}"
+    );
+    leader.engine.put_segment(&hash, &bytes).unwrap();
+    let backup = backup_of_app().await;
+    assert_eq!(backup["good"], true, "{backup}");
+
+    let store = tempfile::tempdir().unwrap();
+    collect(&dir, store.path());
+    let name = w.c.configs[0].cluster.clone();
+    drop(leader);
+    for i in 0..3 {
+        w.c.stop(i).await;
+    }
+    w.c = Cluster::start_with(3, |config| {
+        config.cluster.clone_from(&name);
+        if config.node_id == 1 {
+            config.restore_from = Some(store.path().to_owned());
+            config.backup_dir = Some(store.path().to_owned());
+        }
+    })
+    .await;
+    let cl = w.c.client(0);
+    cl.use_session(w.alice.session().await.unwrap()).await;
+    let _fresh = cl.refresh().await.unwrap();
+    let ops = w.c.client(0);
+    ops.use_api_key("ops-secret").await;
+    let path = format!("ops/apps/{}/restore", w.app);
+    let _out = ops_signed(&ops, &path, json!({})).await.unwrap();
+    assert_eq!(stream(&w, &cl).await.unwrap(), file_bytes());
+}
+
 /// A restore sent to a node that holds the app's backup but none of its replicas (it held one
 /// before the app moved): the seed fetches the bytes of the backup's files from the replicas
 /// before the restore is logged, so it can hand them over, and the restore finishes on every
@@ -529,6 +604,10 @@ async fn a_restore_sent_to_a_node_without_a_replica_finishes() {
     let mut names = Vec::new();
     for e in std::fs::read_dir(dir(at)).unwrap().filter_map(Result::ok) {
         let name = e.file_name().into_string().unwrap();
+        // Without the bytes of its files, so they come from the replicas.
+        if e.path().is_dir() {
+            continue;
+        }
         let _bytes = std::fs::copy(e.path(), dir(out).join(&name)).unwrap();
         if name.ends_with(".snap") {
             names.push(name);

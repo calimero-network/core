@@ -863,7 +863,7 @@ async fn write_all(node: &calimero_node::Node) {
 /// The segments of `app`'s files as `node`'s state lists them.
 fn segments_of(node: &calimero_node::Node, app: &str) -> Vec<String> {
     let g = node.hosted(app).unwrap();
-    g.read_local(|m, _| m.listed_segments())
+    g.read_local(|m, _| m.listed_segments().cloned().collect())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

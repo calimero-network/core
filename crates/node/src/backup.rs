@@ -11,16 +11,20 @@
 //! swapped for another is refused ([`find`]). A restore or founding that names no
 //! backup takes the newest only where nothing contradicts it ([`find_newest`]).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ffi::OsString;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use calimero_log::store::Sealer;
 use ring::hmac;
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
+
+use crate::component::parse_hex32;
 
 pub mod build;
 pub mod chain;
@@ -147,7 +151,8 @@ pub(crate) mod reason {
     pub(crate) const FAILED: &str = "failed"; // the pass could not back the group up
     pub(crate) const STOPPED: &str = "stopped"; // the group's Raft core is stopped on this node
     pub(crate) const BEHIND: &str = "behind"; // backed up, though no leader confirmed it as current
-    pub(crate) const UNREADABLE: &str = "unreadable"; // it or its manifest does not open
+    pub(crate) const UNREADABLE: &str = "unreadable"; // it, its manifest or the note beside it does not read
+    pub(crate) const FILES: &str = "files"; // some of its files' bytes are not in the directory
     pub(crate) const UNCLEAR: &str = "unclear"; // log indexes and times name different files
     pub(crate) const KEY_COPY: &str = "keyCopy"; // the cluster key's copy does not open
 }
@@ -168,13 +173,106 @@ pub struct Checked {
 pub(crate) struct CheckedGroup {
     group: u64,
     pub(crate) found: GroupBackup,
-    /// The newest file and its manifest as they last opened: unchanged, they are not read again.
-    opened: Option<[Option<FileStamp>; 2]>,
+    /// The newest backup as it last opened: while its files are unchanged they are not read again.
+    opened: Option<Opened>,
     /// The newest backup's file, when it does not open.
     pub(crate) damaged: Option<String>,
     /// Its directory when it was last listed, and when that was.
     listed: Option<(Directory, Instant)>,
     seen: Seen,
+    /// When the oldest and the latest backup of the subject were written; `None`: one of them does
+    /// not say.
+    written: Option<Span>,
+    /// Whether this pass looked at the directory again ([`Self::stands`]).
+    pub(crate) relisted: bool,
+}
+
+/// What reading a backup whole found.
+#[derive(Clone, Debug)]
+struct Opened {
+    /// The file and its manifest.
+    files: [Option<FileStamp>; 2],
+    /// The segments of the files its state lists.
+    segments: Arc<[SegmentHash]>,
+}
+
+impl CheckedGroup {
+    /// The newest backup's segments and when it was written, once it opened.
+    pub(crate) fn segments(&self) -> Option<(&Arc<[SegmentHash]>, u64)> {
+        let opened = self.opened.as_ref()?;
+        Some((&opened.segments, self.found.written_at?))
+    }
+
+    /// When the oldest backup of the subject was written, if every one says.
+    pub(crate) fn oldest(&self) -> Option<u64> {
+        self.written.map(|(oldest, _)| oldest)
+    }
+
+    /// Whether `dir` holds a backup of `subject`'s `group` this check did not find: also where it
+    /// does not list. A `last` that found none of that group counts every one.
+    pub(crate) fn is_followed(last: Option<&Self>, dir: &Path, subject: &str, group: u64) -> bool {
+        let known = last.filter(|l| l.group == group);
+        let after = known.and_then(|l| l.found.index);
+        names(&dir.join(subject)).map_or(true, |all| {
+            (all.iter().filter_map(|n| parse_name(n)))
+                .any(|(index, of, _)| of == group && Some(index) > after)
+        })
+    }
+
+    /// Not good while the note of what waits for the subject's backups does not read.
+    pub(crate) fn has_an_unread_note(&mut self) {
+        if self.found.good {
+            self.found.good = false;
+            self.found.reason = Some(reason::UNREADABLE.to_owned());
+        }
+    }
+
+    /// Has the next pass read the newest backup again, and with it look for the segments it lists.
+    pub(crate) fn read_again(&mut self) {
+        self.opened = None;
+    }
+
+    /// Not good while some of the newest backup's segments are among those `waiting` to be copied,
+    /// and good again once none is.
+    pub(crate) fn lacks_files(&mut self, waiting: Option<&Waiting>) {
+        // Without them it is not known what it lacks.
+        let Some((segments, _)) = self.segments() else {
+            return;
+        };
+        let waits = |h: &SegmentHash| waiting.is_some_and(|w| w.segments.contains_key(h));
+        let lacks = segments.iter().any(waits);
+        let lacked = self.found.reason.as_deref() == Some(reason::FILES);
+        if lacks && self.found.good {
+            self.found.good = false;
+            self.found.reason = Some(reason::FILES.to_owned());
+        } else if lacked && !lacks {
+            self.found.good = true;
+            self.found.reason = None;
+        }
+    }
+
+    /// Drop the segments of `subject` in `dir` that no backup there lists. After an error the next
+    /// pass looks at the directory again, and with it does this again.
+    pub(crate) fn prune_segments(
+        &mut self,
+        dir: &Path,
+        subject: &str,
+        file_key: &[u8; 32],
+    ) -> eyre::Result<()> {
+        let Some((segments, _)) = self.segments() else {
+            return Ok(());
+        };
+        let listed: HashSet<_> = (segments.iter())
+            .map(|h| segment_tag(file_key, &h.to_string()))
+            .collect();
+        let listed = |name: &str| parse_hex32(name).is_some_and(|tag| listed.contains(&tag));
+        let at = dir.join(subject).join(SEGMENTS);
+        let pruned = prune_segments(&at, listed, self.written);
+        if pruned.is_err() {
+            self.listed = None;
+        }
+        pruned
+    }
 }
 
 impl CheckedGroup {
@@ -200,7 +298,9 @@ impl CheckedGroup {
     /// Whether the newest file and its manifest opened, and are still as they were then.
     fn still_opens(&self) -> bool {
         let same = |f: &Option<FileStamp>| f.is_some() && *f == f.clone().and_then(|f| stamp(f.0));
-        self.opened.as_ref().is_some_and(|o| o.iter().all(same))
+        self.opened
+            .as_ref()
+            .is_some_and(|o| o.files.iter().all(same))
     }
 }
 
@@ -209,6 +309,8 @@ impl CheckedGroup {
 pub(crate) struct Covered {
     pub(crate) subject: String,
     pub(crate) group: u64,
+    /// Whether it is an app's, so its state may list files.
+    pub(crate) app: bool,
     /// The index of the backup the directory now holds of it.
     pub(crate) index: Option<u64>,
     /// Why that is not a good backup, whatever the files say: one of [`reason`]'s.
@@ -274,6 +376,89 @@ pub const KEYS: &str = "cluster-key";
 /// Where code is kept in a backup directory: every bundle and package the
 /// system state names, by hash, sealed under `code_sealer`'s key.
 pub const CODE: &str = "code";
+
+/// Where the bytes of an app's files are kept, in the app's directory beside its backups: one
+/// file per segment, named by [`segment_name`].
+pub const SEGMENTS: &str = "segments";
+
+/// The segments no longer in the newest backup, each with when that backup was written.
+const UNLISTED: &str = ".unlisted";
+
+/// The segments a backup lists and [`SEGMENTS`] lacks ([`Waiting`]), sealed: it names their hashes.
+const WAITING: &str = ".waiting";
+
+/// A segment's hash, hex where it is written: an app may list 100,000, and a pass holds them all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub(crate) struct SegmentHash([u8; 32]);
+
+impl SegmentHash {
+    /// `None`: `hash` is not one in hex.
+    pub(crate) fn parse(hash: &str) -> Option<Self> {
+        parse_hex32(hash).map(Self)
+    }
+}
+
+impl TryFrom<String> for SegmentHash {
+    type Error = eyre::Report;
+
+    fn try_from(hash: String) -> Result<Self, Self::Error> {
+        Self::parse(&hash).ok_or_else(|| eyre::eyre!("{hash:?} is not a segment's hash"))
+    }
+}
+
+impl From<SegmentHash> for String {
+    fn from(hash: SegmentHash) -> Self {
+        hex::encode(hash.0)
+    }
+}
+
+impl std::fmt::Display for SegmentHash {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&hex::encode(self.0))
+    }
+}
+
+/// When the first and the last backup that list a segment were written.
+pub(crate) type Span = (u64, u64);
+
+/// The backups of an app that are not complete: a segment they list is not copied.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Waiting {
+    /// The segments not copied yet, by hash.
+    pub(crate) segments: BTreeMap<SegmentHash, Span>,
+    /// For segments that were gone before they were copied.
+    pub(crate) lost: BTreeSet<Span>,
+}
+
+impl Waiting {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.segments.is_empty() && self.lost.is_empty()
+    }
+
+    /// Adds what `other` has: each segment from the first backup of either to the last.
+    pub(crate) fn add(&mut self, other: Self) {
+        for (hash, (first, last)) in other.segments {
+            let span = self.segments.entry(hash).or_insert((first, last));
+            *span = (span.0.min(first), span.1.max(last));
+        }
+        self.lost.extend(other.lost);
+    }
+
+    /// Whether the backup written at `written_at` is not complete.
+    fn marks(&self, written_at: u64) -> bool {
+        (self.segments.values().chain(&self.lost))
+            .any(|(a, b)| (*a.min(b)..=*a.max(b)).contains(&written_at)) // a clock may go back
+    }
+}
+
+/// A kept list of [`UNLISTED`] or [`WAITING`] segments is never larger.
+const MAX_NOTE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// A kept segment file is never larger: a segment, sealed.
+const MAX_SEGMENT_FILE_BYTES: u64 = crate::files::SEGMENT_BYTES as u64
+    + (crate::files::SEGMENT_BYTES.div_ceil(crate::files::CHUNK_BYTES) * crate::files::TAG_BYTES)
+        as u64;
 
 /// A kept cluster key file is never larger: magic, nonce, the key and a tag.
 pub const MAX_KEY_FILE_BYTES: u64 = 4096;
@@ -423,6 +608,304 @@ fn put_file(dir: &Path, name: &str, bytes: &[u8]) -> eyre::Result<()> {
     std::fs::File::open(&tmp)?.sync_all()?;
     std::fs::rename(&tmp, dir.join(name))?;
     sync_dir(dir)
+}
+
+/// The name segment `hash` of an app's files is kept under: a MAC of the hash under the app's file
+/// key.
+#[must_use]
+pub fn segment_name(file_key: &[u8; 32], hash: &str) -> String {
+    hex::encode(segment_tag(file_key, hash))
+}
+
+fn segment_tag(file_key: &[u8; 32], hash: &str) -> [u8; 32] {
+    tag(file_key, format!("calimero.backup.segment-name.v1|{hash}"))
+}
+
+/// The names of the segments kept for `app_id` in `dir`.
+pub(crate) fn kept_segments(dir: &Path, app_id: &str) -> std::io::Result<HashSet<String>> {
+    Ok(names(&dir.join(app_id).join(SEGMENTS))?
+        .into_iter()
+        .collect())
+}
+
+/// Keep segment `hash` of `app_id`'s files in `dir`, sealed under a key derived from the app's
+/// file key, as on the recovery disk: the same bytes on every node.
+pub(crate) fn keep_segment(
+    dir: &Path,
+    app_id: &str,
+    file_key: &[u8; 32],
+    hash: &str,
+    bytes: &[u8],
+) -> eyre::Result<()> {
+    #[cfg(feature = "testing")]
+    crate::testing::backup_file_write(dir);
+    let at = dir.join(app_id).join(SEGMENTS);
+    std::fs::create_dir_all(&at)?;
+    let sealed = crate::node::recovery_disk::seal_segment(file_key, hash, bytes)?;
+    put_file(&at, &segment_name(file_key, hash), &sealed)
+}
+
+/// Segment `hash` as [`keep_segment`] kept it in the app directory `app_dir`; `None`: it is not
+/// there, or is not that segment.
+pub(crate) fn kept_segment(app_dir: &Path, file_key: &[u8; 32], hash: &str) -> Option<Vec<u8>> {
+    let path = app_dir.join(SEGMENTS).join(segment_name(file_key, hash));
+    let sealed = read_at_most(&path, MAX_SEGMENT_FILE_BYTES).ok()??;
+    crate::node::recovery_disk::open_segment(file_key, hash, &sealed)
+}
+
+/// The note `name` in `at`: `None` when there is none, `Some(None)` when it is too large.
+fn read_note(at: &Path, name: &str) -> std::io::Result<Option<Option<Vec<u8>>>> {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+
+    let path = at.join(name);
+    match read_at_most(&path, MAX_NOTE_BYTES) {
+        Err(e) if matches!(e.kind(), NotFound | NotADirectory) => Ok(None),
+        Err(e) => Err(std::io::Error::new(
+            e.kind(),
+            format!("{}: {e}", path.display()),
+        )),
+        Ok(noted) => Ok(Some(noted)),
+    }
+}
+
+/// The segments in `at` noted as [`UNLISTED`], none when there is no such note.
+fn unlisted(at: &Path) -> std::io::Result<BTreeMap<String, u64>> {
+    Ok(read_note(at, UNLISTED)?
+        .flatten()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default())
+}
+
+/// Before a backup that lists the segments `listed` (by file name) is written: note that they are
+/// listed again, so that [`prune_segments`] counts from anew for them.
+pub(crate) fn list_again(
+    dir: &Path,
+    app_id: &str,
+    listed: impl Iterator<Item = String>,
+) -> eyre::Result<()> {
+    let at = dir.join(app_id).join(SEGMENTS);
+    let mut noted = unlisted(&at)?;
+    let before = noted.len();
+    for name in listed {
+        let _noted = noted.remove(&name);
+    }
+    if noted.len() < before {
+        put_file(&at, UNLISTED, &serde_json::to_vec(&noted)?)?;
+    }
+    Ok(())
+}
+
+/// Delete the segments in `at` that the newest backup does not list (`listed`, by file name) once every backup
+/// that may list them is gone: a segment is noted with when the latest backup there was `written`,
+/// and goes when the oldest left was written after that. The newest may not be the latest: a clock
+/// may go back.
+fn prune_segments(
+    at: &Path,
+    listed: impl Fn(&str) -> bool,
+    written: Option<Span>,
+) -> eyre::Result<()> {
+    let Some((oldest, latest)) = written else {
+        return Ok(());
+    };
+    let before = unlisted(at)?;
+    let mut now = BTreeMap::new();
+    for name in names(at)? {
+        if name.starts_with('.') || listed(&name) {
+            continue;
+        }
+        let since = before.get(&name).copied().unwrap_or(latest);
+        if oldest > since {
+            std::fs::remove_file(at.join(&name))?;
+        } else {
+            let _none = now.insert(name, since);
+        }
+    }
+    if now != before {
+        put_file(at, UNLISTED, &serde_json::to_vec(&now)?)?;
+    }
+    Ok(())
+}
+
+/// Delete the segments of `app_id` in `dir` when no backup is beside them, once nothing changed
+/// there for `age`: whoever brings a backup may bring its segments first. Answers whether it did.
+pub(crate) fn drop_orphans(dir: &Path, app_id: &str, age: Duration) -> eyre::Result<bool> {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let app_dir = dir.join(app_id);
+    let at = app_dir.join(SEGMENTS);
+    if !at.is_dir() || !holds_no_backup(names(&app_dir))? {
+        return Ok(false);
+    }
+    for path in [&app_dir, &at] {
+        let changed = Duration::from_secs(std::fs::metadata(path)?.ctime().try_into()?);
+        let since = SystemTime::now().duration_since(UNIX_EPOCH + changed);
+        if since.unwrap_or_default() < age {
+            return Ok(false);
+        }
+    }
+    std::fs::remove_dir_all(&at)?;
+    Ok(true)
+}
+
+/// Whether an app's directory that `listed` so holds nothing but its segments and the node's notes.
+fn holds_no_backup(listed: std::io::Result<Vec<String>>) -> std::io::Result<bool> {
+    Ok(listed?.iter().all(|n| n == SEGMENTS || n.starts_with('.')))
+}
+
+fn waiting_sealer(cluster_key: &[u8; 32]) -> Sealer {
+    Sealer::new(&tag(cluster_key, "calimero.backup.waiting.v1"))
+}
+
+/// Keep the segments that wait to be copied for `app_id` in `dir`, over a restart of the node.
+pub(crate) fn note_waiting(
+    dir: &Path,
+    cluster_key: &[u8; 32],
+    app_id: &str,
+    waiting: &Waiting,
+) -> eyre::Result<()> {
+    let at = dir.join(app_id).join(SEGMENTS);
+    if waiting.is_empty() {
+        return match std::fs::remove_file(at.join(WAITING)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        };
+    }
+    std::fs::create_dir_all(&at)?;
+    let sealed =
+        waiting_sealer(cluster_key).seal(app_id.as_bytes(), &serde_json::to_vec(waiting)?)?;
+    put_file(&at, WAITING, &sealed)
+}
+
+/// What [`note_waiting`] kept for `app_id` in `dir`, `None` also when it does not open.
+///
+/// # Errors
+/// It is there and does not read.
+pub(crate) fn waiting_of(
+    dir: &Path,
+    cluster_key: &[u8; 32],
+    app_id: &str,
+) -> std::io::Result<Option<Waiting>> {
+    let Some(kept) = read_note(&dir.join(app_id).join(SEGMENTS), WAITING)? else {
+        return Ok(None);
+    };
+    let opened = kept
+        .and_then(|sealed| {
+            let sealer = waiting_sealer(cluster_key);
+            sealer.open(app_id.as_bytes(), &sealed).ok()
+        })
+        .and_then(|plain| serde_json::from_slice(&plain).ok());
+    if opened.is_none() {
+        warn!(app = %app_id, "the list of file bytes that wait for a backup does not open; those only an older backup lists may be missing from it");
+    }
+    Ok(opened)
+}
+
+/// [`waiting_of`] every app with one in `dir`, and the apps whose does not read.
+///
+/// # Errors
+/// `dir` does not list.
+pub(crate) fn all_waiting(
+    dir: &Path,
+    cluster_key: &[u8; 32],
+) -> std::io::Result<(BTreeMap<String, Waiting>, BTreeSet<String>)> {
+    let (mut all, mut unread) = (BTreeMap::new(), BTreeSet::new());
+    for app in app_names(dir)? {
+        match waiting_of(dir, cluster_key, &app) {
+            Ok(Some(waits)) => {
+                let _none = all.insert(app, waits);
+            }
+            Ok(None) => {}
+            Err(e) => {
+                warn!(app = %app, error_kind = ?e.kind(), "the list of file bytes that wait for a backup does not read; the node deletes no file bytes until it does");
+                let _new = unread.insert(app);
+            }
+        }
+    }
+    Ok((all, unread))
+}
+
+/// The backups of `app_id` in `dir` a restore refused for `refused` may take instead, the best
+/// first: the next ones written after it, then the ones before it, and last those [`Waiting`]
+/// marks as not complete; the caller still checks the one it names.
+pub(crate) fn instead_of(
+    dir: &Path,
+    cluster_key: &[u8; 32],
+    app_id: &str,
+    refused: &Found,
+) -> Vec<String> {
+    let at = dir.join(app_id);
+    let marked = waiting_of(dir, cluster_key, app_id);
+    let marked = marked.ok().flatten().unwrap_or_default();
+    let mut good: Vec<(u64, u64, String)> = (backup_names(&at).unwrap_or_default().into_iter())
+        .filter(|name| parse_name(name).is_some_and(|(_, group, _)| group == refused.group))
+        .filter_map(|name| {
+            let m = read_manifest(&at, cluster_key, app_id, &name).ok()??;
+            Some((m.written_at, m.index, name))
+        })
+        .collect();
+    good.sort();
+    let Some(here) = good.iter().position(|(.., name)| *name == refused.name) else {
+        return Vec::new();
+    };
+    let near = (good.iter().skip(here + 1)).chain(good.iter().take(here).rev());
+    let (last, first): (Vec<_>, Vec<_>) =
+        near.partition(|(written_at, ..)| marked.marks(*written_at));
+    (first.into_iter().chain(last))
+        .map(|(.., name)| name.clone())
+        .collect()
+}
+
+/// The backups of `refused`'s group at a higher index whose manifest this release does not read,
+/// or that have none: [`instead_of`] leaves them out, though they may be good.
+pub(crate) fn unread_after(
+    dir: &Path,
+    cluster_key: &[u8; 32],
+    app_id: &str,
+    refused: &Found,
+) -> Vec<String> {
+    let at = dir.join(app_id);
+    let mut unread: Vec<(u64, String)> = (backup_names(&at).unwrap_or_default().into_iter())
+        .filter_map(|name| {
+            let (index, group, _) = parse_name(&name)?;
+            let newer = group == refused.group && index > refused.index;
+            let read = || matches!(read_manifest(&at, cluster_key, app_id, &name), Ok(Some(_)));
+            (newer && !read()).then_some((index, name))
+        })
+        .collect();
+    unread.sort();
+    unread.into_iter().map(|(_, name)| name).collect()
+}
+
+/// The names in `dir`, none when nothing is at `dir`.
+///
+/// # Errors
+/// It does not list whole: a name left out would pass for a file that is gone.
+pub(crate) fn names(dir: &Path) -> std::io::Result<Vec<String>> {
+    match std::fs::read_dir(dir) {
+        // A link that leads nowhere is not a directory that was never made.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && dir.symlink_metadata().is_err() => {
+            Ok(Vec::new())
+        }
+        entries => whole(entries?.map(|e| Ok(e?.file_name()))),
+    }
+}
+
+/// Those of [`names`] that can be an app's id: a disk mounted at `dir` has a `lost+found`, which
+/// only root reads.
+pub(crate) fn app_names(dir: &Path) -> std::io::Result<Vec<String>> {
+    let of_id = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
+    let mut all = names(dir)?;
+    all.retain(|name| name.bytes().all(of_id));
+    Ok(all)
+}
+
+/// The names of `entries` that are text, as every name written here is; an error if one of them is.
+fn whole(
+    entries: impl IntoIterator<Item = std::io::Result<OsString>>,
+) -> std::io::Result<Vec<String>> {
+    (entries.into_iter())
+        .filter_map(|name| name.map(|n| n.into_string().ok()).transpose())
+        .collect()
 }
 
 /// Make the names in `dir` (a file renamed or written into it) durable: a
@@ -791,7 +1274,8 @@ impl OfGroup {
 /// app to a group whose log starts again, so indexes compare only within a group
 /// ([`OfGroup::newest`]); between groups the one whose newest was written last is taken, on a tie
 /// the higher group. A manifest counts without its file: there was a backup. `seen` is what the
-/// manifests that opened before said; answers it as it is now.
+/// manifests that opened before said; answers it as it is now, and when the oldest and the latest
+/// backup of any group were written (`None`: one does not say).
 ///
 /// # Errors
 /// [`BackupError::NotFound`] only where the directory is not there, or lists no backup that
@@ -803,20 +1287,20 @@ fn newest(
     subject: &str,
     counts: impl Fn(u64, &str) -> bool,
     seen: &Seen,
-) -> (Seen, Result<Candidate, BackupError>) {
+) -> (Seen, Option<Span>, Result<Candidate, BackupError>) {
     let at = dir.join(subject);
     let mut now = Seen::new();
+    let mut written = Some((u64::MAX, 0));
     let mut groups: BTreeMap<u64, OfGroup> = BTreeMap::new();
     let names = match backup_names(&at) {
         Ok(names) => names,
         Err(e) => {
             let e = bad(subject, format_args!("the directory does not list: {e}"));
-            return (now, Err(e));
+            return (now, None, Err(e));
         }
     };
     for name in names {
-        let Some((index, group, _id)) = parse_name(&name).filter(|(_, g, _)| counts(*g, &name))
-        else {
+        let Some((index, group, _id)) = parse_name(&name) else {
             continue;
         };
         let stamp = stamp(manifest_path(&at, &name)).map(|s| {
@@ -825,10 +1309,11 @@ fn newest(
             h.finish()
         });
         let known = stamp.and_then(|s| seen.get(&s).copied());
+        let wanted = counts(group, &name);
         let written_at = match known {
             Some(w) => Ok(w),
             None => match read_manifest(&at, cluster_key, subject, &name) {
-                Err(e @ BackupError::UnknownFormat { .. }) => return (now, Err(e)),
+                Err(e @ BackupError::UnknownFormat { .. }) if wanted => return (now, None, Err(e)),
                 Ok(Some(m)) => Ok(m.written_at),
                 Ok(None) => Err(format!(
                     "{subject}/{name}: it has no manifest, so nothing proves which index it is \
@@ -837,19 +1322,22 @@ fn newest(
                 Err(e) => Err(e.to_string()),
             },
         };
+        if let (Some(s), Ok(w)) = (stamp, &written_at) {
+            let _none = now.insert(s, *w);
+        }
+        written = (written.zip(written_at.as_ref().ok()))
+            .map(|((oldest, latest), w)| (oldest.min(*w), latest.max(*w)));
+        if !wanted {
+            continue;
+        }
         let of = groups.entry(group).or_default();
         match written_at {
-            Ok(written_at) => {
-                if let Some(s) = stamp {
-                    let _none = now.insert(s, written_at);
-                }
-                of.good.push(Candidate {
-                    written_at,
-                    group,
-                    index,
-                    name,
-                });
-            }
+            Ok(written_at) => of.good.push(Candidate {
+                written_at,
+                group,
+                index,
+                name,
+            }),
             Err(why) => of.unread = of.unread.take().max(Some((index, name, why))),
         }
     }
@@ -871,31 +1359,17 @@ fn newest(
         }
         Ok(last)
     });
-    (now, found)
+    (now, written, found)
 }
 
 /// The names of the backup files `at` holds, or held: a manifest left without its file counts.
 /// None when nothing is at `at`.
 fn backup_names(at: &Path) -> std::io::Result<BTreeSet<String>> {
-    let entries = match std::fs::read_dir(at) {
-        // A link that leads nowhere is not a directory that was never made.
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && at.symlink_metadata().is_err() => {
-            return Ok(BTreeSet::new())
-        }
-        entries => entries?,
+    let stem = |name: String| match name.strip_suffix(MANIFEST_SUFFIX) {
+        Some(stem) => stem.to_owned(),
+        None => name,
     };
-    let mut names = BTreeSet::new();
-    for entry in entries {
-        let Ok(name) = entry?.file_name().into_string() else {
-            continue;
-        };
-        let _new = names.insert(
-            name.strip_suffix(MANIFEST_SUFFIX)
-                .unwrap_or(&name)
-                .to_owned(),
-        );
-    }
-    Ok(names)
+    Ok(names(at)?.into_iter().map(stem).collect())
 }
 
 /// The newest backup of `subject` under `dir`, of those that `counts` (by group and name), checked
@@ -910,7 +1384,7 @@ pub fn find_newest(
     subject: &str,
     counts: impl Fn(u64, &str) -> bool,
 ) -> Result<Found, BackupError> {
-    let (_seen, newest) = newest(dir, cluster_key, subject, counts, &Seen::new());
+    let (_seen, _written, newest) = newest(dir, cluster_key, subject, counts, &Seen::new());
     let misnamed = backup_names(&dir.join(subject))
         .unwrap_or_default()
         .iter()
@@ -950,12 +1424,14 @@ pub(crate) fn check_newest(
         Directory::settled(&dir.join(subject), SystemTime::now()).map(|d| (d, Instant::now()));
     if let Some(last) = last.filter(|l| l.stands(group, listed.as_ref())) {
         let elsewhere = covered.index.is_some() && covered.index != last.found.index;
-        return last
-            .clone()
-            .judge(covered.fault.or(elsewhere.then_some(reason::UNCLEAR)));
+        let same = CheckedGroup {
+            relisted: false,
+            ..last.clone()
+        };
+        return same.judge(covered.fault.or(elsewhere.then_some(reason::UNCLEAR)));
     }
     let none = Seen::new();
-    let (seen, newest) = newest(
+    let (seen, written, newest) = newest(
         dir,
         cluster_key,
         subject,
@@ -976,9 +1452,14 @@ pub(crate) fn check_newest(
         Ok(c) => {
             let at = dir.join(subject);
             let files = [stamp(at.join(&c.name)), stamp(manifest_path(&at, &c.name))];
-            let opens = last.is_some_and(|l| l.opened.as_ref() == Some(&files))
-                || opens_whole(&at, cluster_key, subject, &c.name).unwrap_or(false);
-            opened = opens.then_some(files);
+            let segments = match last.and_then(|l| l.opened.as_ref()) {
+                Some(before) if before.files == files => Some(before.segments.clone()),
+                _ => opens_whole(&at, cluster_key, subject, &c.name, covered.app)
+                    .ok()
+                    .flatten(),
+            };
+            let opens = segments.is_some();
+            opened = segments.map(|segments| Opened { files, segments });
             damaged = (!opens).then(|| c.name.clone());
             let wrong = if !opens {
                 Some(reason::UNREADABLE)
@@ -1002,6 +1483,8 @@ pub(crate) fn check_newest(
         damaged,
         listed,
         seen,
+        written,
+        relisted: true,
     };
     // A file that does not open says more than that this pass could not replace it.
     let unreadable = checked.damaged.is_some() && covered.fault == Some(reason::FAILED);
@@ -1032,25 +1515,49 @@ impl Directory {
     }
 }
 
-/// Whether backup `name` in `app_dir` is the file its manifest names and every frame of it opens,
-/// read once from the disk.
+/// The segments backup `name` in `app_dir` lists, if it is the file its manifest names and every
+/// frame of it opens, read once from the disk.
 pub(crate) fn opens_whole(
     app_dir: &Path,
     cluster_key: &[u8; 32],
     app_id: &str,
     name: &str,
-) -> eyre::Result<bool> {
+    app: bool,
+) -> eyre::Result<Option<Arc<[SegmentHash]>>> {
     let Some(m) = read_manifest(app_dir, cluster_key, app_id, name)? else {
-        return Ok(false);
+        return Ok(None);
     };
+    let path = app_dir.join(name);
+    let (segments, sha256) = listed_segments(cluster_key, m.group, &m.snapshot_id, &path, app)?;
+    Ok((sha256 == m.sha256).then_some(segments))
+}
+
+/// Read the snapshot file at `path` whole, once: the segments of the files its state lists, none
+/// for a group that is not an app's, and the file's SHA-256, hex.
+///
+/// # Errors
+/// A frame, a row or a file's record does not open.
+pub(crate) fn listed_segments(
+    cluster_key: &[u8; 32],
+    group: u64,
+    snapshot_id: &str,
+    path: &Path,
+    app: bool,
+) -> eyre::Result<(Arc<[SegmentHash]>, String)> {
+    let mut all = HashSet::new();
     let mut file = Hashed {
-        file: std::fs::File::open(app_dir.join(name))?,
+        file: std::fs::File::open(path)?,
         read: ring::digest::Context::new(&ring::digest::SHA256),
     };
-    calimero_log::read_snapshot(cluster_key, m.group, &m.snapshot_id, &mut file, |_, _| {
+    calimero_log::read_snapshot_rows(cluster_key, group, snapshot_id, &mut file, |row| {
+        if app {
+            for hash in crate::node::recovery_disk::segments_of_row(&row)? {
+                let _new = all.insert(SegmentHash::try_from(hash)?);
+            }
+        }
         Ok(())
     })?;
-    Ok(hex::encode(file.read.finish()) == m.sha256)
+    Ok((all.into_iter().collect(), hex::encode(file.read.finish())))
 }
 
 /// A file, and the digest of what was read of it.
@@ -1256,7 +1763,12 @@ fn write_as(
     let name = file_name(manifest.index, manifest.group, &manifest.snapshot_id);
     let out = path.join(&name);
     if out.exists() {
-        if opens_whole(&path, cluster_key, &manifest.app, &name).unwrap_or(false) {
+        let good = match opens_whole(&path, cluster_key, &manifest.app, &name, false) {
+            Ok(there) => there.is_some(),
+            // Not damaged: a later release reads it.
+            Err(e) => matches!(e.downcast_ref(), Some(BackupError::UnknownFormat { .. })),
+        };
+        if good {
             return Ok(false);
         }
         // Another copy of a snapshot that does not open is no better.
@@ -1292,13 +1804,11 @@ fn write_as(
     crate::testing::backup_file_write(dir);
     std::fs::File::open(&tmp)?.sync_all()?;
     manifest.sha256 = file_sha256(&tmp)?;
-    let manifest_path = manifest_path(&path, &name);
-    std::fs::write(
-        &manifest_path,
-        seal_manifest(cluster_key, &name, &manifest)?,
-    )?;
-    std::fs::File::open(&manifest_path)?.sync_all()?;
+    let sealed = seal_manifest(cluster_key, &name, &manifest)?;
+    put_file(&path, &format!("{name}{MANIFEST_SUFFIX}"), &sealed)?;
     std::fs::rename(&tmp, &out)?;
+    #[cfg(feature = "testing")]
+    crate::testing::backup_renamed(dir)?;
     sync_dir(&path)?;
     Ok(true)
 }
@@ -1318,9 +1828,13 @@ fn move_backup(from: &Path, to: &Path, name: &str) -> eyre::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::log_safe::tests::logged;
+
+    pub(crate) fn hash_of(segment: &str) -> SegmentHash {
+        SegmentHash(tag(&[0; 32], segment))
+    }
 
     /// For a search that every backup counts in.
     const ANY: fn(u64, &str) -> bool = |_, _| true;
@@ -1400,7 +1914,7 @@ mod tests {
     }
 
     #[test]
-    fn a_damaged_backup_is_written_again_only_from_a_snapshot_that_opens() {
+    fn only_a_damaged_backup_is_written_again_and_from_a_snapshot_that_opens() {
         let key = [7; 32];
         let name = file_name(9, 3, "9-9-9");
         let dir = backed_up(&key, SYSTEM, &name);
@@ -1417,6 +1931,17 @@ mod tests {
         std::fs::write(&snap, &good).unwrap();
         assert!(write(dir.path(), &key, &snap, &m).unwrap());
         assert_eq!(std::fs::read(&copy).unwrap(), good);
+
+        // One of a later format is not damaged, though this release does not open it.
+        let mut later = m.clone();
+        later.format = FORMAT + 1;
+        let sealed = seal_manifest(&key, &name, &later).unwrap();
+        let beside = manifest_path(&dir.path().join(SYSTEM), &name);
+        std::fs::write(&beside, &sealed).unwrap();
+        std::fs::write(&copy, "of a later release").unwrap();
+        assert!(!write(dir.path(), &key, &snap, &m).unwrap());
+        assert_eq!(std::fs::read(&copy).unwrap(), b"of a later release");
+        assert_eq!(std::fs::read(&beside).unwrap(), sealed);
     }
 
     fn backed_up(key: &[u8; 32], app: &str, name: &str) -> tempfile::TempDir {
@@ -1459,6 +1984,44 @@ mod tests {
         }
         let e = find(dir.path(), &key, "app", "00000000000000000001.3.x.snap").unwrap_err();
         assert_eq!(e.code(), "BACKUP_NOT_FOUND", "{e}");
+    }
+
+    #[test]
+    fn a_backup_stopped_at_its_manifest_is_not_there_yet() {
+        let key = [7; 32];
+        let live = file_name(42, 3, "42-1-abc");
+        let name = stored_name("app", &live);
+        let dir = tempfile::tempdir().unwrap();
+        let snap = dir.path().join("source.snap");
+        let m = manifest("app", &live);
+        calimero_log::write_snapshot_file(&key, m.group, &m.snapshot_id, &snap, &plain_rows())
+            .unwrap();
+        let at = dir.path().join("app");
+        // The manifest cannot be written: the pass stops where a crash would.
+        let blocked = at.join(format!(".{name}{MANIFEST_SUFFIX}.tmp"));
+        std::fs::create_dir_all(&blocked).unwrap();
+        let _stopped = write(dir.path(), &key, &snap, &m).unwrap_err();
+        assert!(!at.join(&name).exists());
+
+        std::fs::remove_dir(&blocked).unwrap();
+        assert!(write(dir.path(), &key, &snap, &m).unwrap());
+        let _found = find_newest(dir.path(), &key, "app", ANY).unwrap();
+    }
+
+    #[test]
+    fn a_backup_of_a_later_format_is_not_written_again() {
+        let key = [7; 32];
+        let live = file_name(42, 3, "42-1-abc");
+        let name = stored_name("app", &live);
+        let dir = backed_up(&key, "app", &live);
+        let at = dir.path().join("app");
+        let mut later = read_manifest(&at, &key, "app", &name).unwrap().unwrap();
+        later.format = FORMAT + 1;
+        let sealed = seal_manifest(&key, &name, &later).unwrap();
+        std::fs::write(manifest_path(&at, &name), &sealed).unwrap();
+        let snap = dir.path().join("source.snap");
+        assert!(!write(dir.path(), &key, &snap, &manifest("app", &live)).unwrap());
+        assert_eq!(std::fs::read(manifest_path(&at, &name)).unwrap(), sealed);
     }
 
     #[test]
@@ -1511,6 +2074,38 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_restore_is_offered_the_next_backup_not_marked_then_the_last_before_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = [7; 32];
+        let add = |at: u64, group| add_backup(dir.path(), "app", at, group, at * 10);
+        let names: Vec<String> = (1..=6).map(|at| add(at, 3)).collect();
+        let _other_group = add(7, 4);
+        let waiting = Waiting {
+            segments: [(hash_of("late"), (30, 30))].into(),
+            lost: [(40, 50)].into(),
+        };
+        note_waiting(dir.path(), &key, "app", &waiting).unwrap();
+        assert_eq!(waiting_of(dir.path(), &key, "app").unwrap(), Some(waiting));
+        let refused = find(dir.path(), &key, "app", &names[3]).unwrap();
+        let offered = instead_of(dir.path(), &key, "app", &refused);
+        let whole = [5, 1, 0, 4, 2].map(|n| names[n].clone());
+        assert_eq!(offered, whole);
+
+        // The last one is of a later release, and is named, not passed over.
+        let unread = || unread_after(dir.path(), &key, "app", &refused);
+        assert_eq!(unread(), Vec::<String>::new());
+        let at = dir.path().join("app");
+        let mut later = read_manifest(&at, &key, "app", &names[5]).unwrap().unwrap();
+        later.format = FORMAT + 1;
+        let sealed = seal_manifest(&key, &names[5], &later).unwrap();
+        std::fs::write(manifest_path(&at, &names[5]), sealed).unwrap();
+        assert_eq!(instead_of(dir.path(), &key, "app", &refused), whole[1..]);
+        assert_eq!(unread(), names[5..]);
+        note_waiting(dir.path(), &key, "app", &Waiting::default()).unwrap();
+        assert!(all_waiting(dir.path(), &key).unwrap().0.is_empty());
+    }
+
+    #[test]
     fn the_newest_backup_is_taken_only_where_index_and_time_agree() {
         let dir = tempfile::tempdir().unwrap();
         let at = dir.path().join("app");
@@ -1556,6 +2151,269 @@ mod tests {
     }
 
     #[test]
+    fn a_kept_segment_opens_only_as_that_segment_and_its_name_is_not_its_hash() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = file_key(&[7; 32], "app");
+        let bytes = b"the bytes of a file".to_vec();
+        let hash = hex::encode(ring::digest::digest(&ring::digest::SHA256, &bytes));
+        keep_segment(dir.path(), "app", &key, &hash, &bytes).unwrap();
+        let name = segment_name(&key, &hash);
+        let kept = kept_segments(dir.path(), "app").unwrap();
+        assert_eq!(kept, [name.clone()].into());
+        assert_ne!(name, hash);
+        assert_ne!(name, segment_name(&file_key(&[7; 32], "other"), &hash));
+        // Known answer: every node of every release must find it under this name.
+        assert_eq!(
+            segment_name(&[7; 32], "00ff"),
+            "bc8db88357d634277ba61a3d0a949c421f251563137a1f2cb4dfb23a626bdd6b"
+        );
+
+        let at = dir.path().join("app");
+        assert_eq!(kept_segment(&at, &key, &hash).unwrap(), bytes);
+        let file = at.join(SEGMENTS).join(&name);
+        let mut sealed = std::fs::read(&file).unwrap();
+        assert!(!sealed.windows(5).any(|w| w == b"bytes"), "sealed on disk");
+        keep_segment(dir.path(), "app", &key, &hash, &bytes).unwrap();
+        assert_eq!(
+            std::fs::read(&file).unwrap(),
+            sealed,
+            "the same on every node"
+        );
+        sealed[3] ^= 1;
+        std::fs::write(&file, &sealed).unwrap();
+        assert_eq!(kept_segment(&at, &key, &hash), None, "altered");
+        assert_eq!(kept_segment(&at, &key, "00ff"), None, "not there");
+    }
+
+    #[test]
+    fn the_largest_segment_fits_its_limit() {
+        let bytes = vec![0; crate::files::SEGMENT_BYTES];
+        let sealed = crate::node::recovery_disk::seal_segment(&[7; 32], "00ff", &bytes).unwrap();
+        assert_eq!(sealed.len() as u64, MAX_SEGMENT_FILE_BYTES);
+    }
+
+    #[test]
+    fn a_segment_goes_once_no_kept_backup_may_list_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = dir.path();
+        for name in ["kept", "dropped"] {
+            std::fs::write(at.join(name), b"x").unwrap();
+        }
+        let left = || {
+            let mut left = names(at).unwrap();
+            left.retain(|n| !n.starts_with('.'));
+            left.sort();
+            left
+        };
+        let is_listed = |name: &str| name == "kept";
+        // The backup written at 200 is the first without it; the one at 100 lists it.
+        prune_segments(at, is_listed, Some((100, 200))).unwrap();
+        assert_eq!(left(), ["dropped", "kept"]);
+        // Later passes still count from the first backup without it.
+        prune_segments(at, is_listed, Some((200, 300))).unwrap();
+        assert_eq!(left(), ["dropped", "kept"]);
+        // One backup does not say when it was written: nothing goes.
+        prune_segments(at, is_listed, None).unwrap();
+        assert_eq!(left(), ["dropped", "kept"]);
+        prune_segments(at, is_listed, Some((201, 400))).unwrap();
+        assert_eq!(left(), ["kept"]);
+
+        // Listed again meanwhile, it counts from anew.
+        std::fs::write(at.join("back"), b"x").unwrap();
+        prune_segments(at, is_listed, Some((500, 500))).unwrap();
+        let both = |name: &str| ["kept", "back"].contains(&name);
+        prune_segments(at, both, Some((500, 600))).unwrap();
+        prune_segments(at, is_listed, Some((600, 700))).unwrap();
+        assert_eq!(left(), ["back", "kept"]);
+    }
+
+    #[test]
+    fn segments_go_with_the_last_backup_of_an_app_once_nothing_changes_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = add_backup(dir.path(), "app", 1, 3, 10);
+        keep_segment(dir.path(), "app", &[1; 32], &"a".repeat(64), b"x").unwrap();
+        let drop_after = |age| drop_orphans(dir.path(), "app", Duration::from_secs(age)).unwrap();
+        assert!(!drop_after(0), "a backup is beside them");
+        let at = dir.path().join("app");
+        std::fs::remove_file(manifest_path(&at, &name)).unwrap();
+        assert!(!drop_after(0), "a backup without its manifest");
+        std::fs::remove_file(at.join(&name)).unwrap();
+        assert!(!drop_after(60), "one was there a moment ago");
+        assert!(drop_after(0));
+        assert!(!at.join(SEGMENTS).exists());
+        assert!(!drop_after(0), "nothing is left to do");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_note_that_does_not_read_is_told_and_lost_and_found_is_no_app() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let (dir, key) = (tempfile::tempdir().unwrap(), [7; 32]);
+        let waiting = Waiting {
+            lost: [(1, 1)].into(),
+            ..Waiting::default()
+        };
+        note_waiting(dir.path(), &key, "app", &waiting).unwrap();
+        std::fs::create_dir_all(dir.path().join("unread").join(SEGMENTS).join(WAITING)).unwrap();
+        let found = dir.path().join("lost+found");
+        std::fs::create_dir(&found).unwrap();
+        let mode =
+            |m| std::fs::set_permissions(&found, std::fs::Permissions::from_mode(m)).unwrap();
+        mode(0o000); // proves nothing as root, who reads it all the same
+        let read = all_waiting(dir.path(), &key);
+        mode(0o700);
+        let (all, unread) = read.unwrap();
+        assert_eq!(all, [("app".to_owned(), waiting)].into());
+        assert_eq!(unread, ["unread".to_owned()].into());
+        let e = waiting_of(dir.path(), &key, "unread").unwrap_err();
+        assert!(e.to_string().contains("unread/segments/.waiting"), "{e}");
+    }
+
+    #[test]
+    fn what_waited_before_a_note_read_is_added_to_it() {
+        let waits = |first: u64, last: u64, lost: u64| Waiting {
+            segments: [
+                (hash_of("both"), (first, last)),
+                (hash_of(&first.to_string()), (first, last)),
+            ]
+            .into(),
+            lost: [(lost, lost)].into(),
+        };
+        let mut noted = waits(10, 20, 1);
+        noted.add(waits(15, 30, 2));
+        let spans = [("both", (10, 30)), ("10", (10, 20)), ("15", (15, 30))];
+        assert_eq!(noted.segments, spans.map(|(h, s)| (hash_of(h), s)).into());
+        assert_eq!(noted.lost, [(1, 1), (2, 2)].into());
+    }
+
+    #[test]
+    fn a_directory_that_does_not_list_whole_is_not_one_without_backups() {
+        let error = || std::io::Error::from(std::io::ErrorKind::Interrupted);
+        assert!(whole([Ok(SEGMENTS.into()), Err(error())]).is_err());
+        assert!(holds_no_backup(Err(error())).is_err());
+        assert!(holds_no_backup(whole([Ok(SEGMENTS.into()), Ok(UNLISTED.into())])).unwrap());
+        assert!(!holds_no_backup(whole([Ok("1.3.a.snap".into())])).unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn segments_beside_a_backup_stay_while_the_directory_does_not_list() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let _name = add_backup(dir.path(), "app", 1, 3, 10);
+        keep_segment(dir.path(), "app", &[1; 32], &"a".repeat(64), b"x").unwrap();
+        let at = dir.path().join("app");
+        let mode = |m| std::fs::set_permissions(&at, std::fs::Permissions::from_mode(m)).unwrap();
+        mode(0o300);
+        let _dropped = drop_orphans(dir.path(), "app", Duration::ZERO);
+        mode(0o700);
+        assert_eq!(kept_segments(dir.path(), "app").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_segment_stays_for_a_backup_written_before_the_clock_went_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = file_key(&[7; 32], "app");
+        keep_segment(dir.path(), "app", &key, &"a".repeat(64), b"x").unwrap();
+        let _lists_it = add_backup(dir.path(), "app", 50, 3, 1000);
+        let first = add_backup(dir.path(), "app", 1, 4, 450);
+        let pass = |index| {
+            let covered = Covered {
+                app: true,
+                subject: "app".to_owned(),
+                group: 4,
+                index: Some(index),
+                fault: None,
+            };
+            let mut checked = check_newest(dir.path(), &[7; 32], &covered, None);
+            assert!(checked.found.good);
+            checked.prune_segments(dir.path(), "app", &key).unwrap();
+        };
+        pass(1);
+        let _later = add_backup(dir.path(), "app", 2, 4, 460);
+        for file in [
+            dir.path().join("app").join(&first),
+            manifest_path(&dir.path().join("app"), &first),
+        ] {
+            std::fs::remove_file(file).unwrap();
+        }
+        pass(2);
+        let kept = kept_segments(dir.path(), "app").unwrap();
+        assert!(kept.contains(&segment_name(&key, &"a".repeat(64))));
+    }
+
+    #[test]
+    fn a_backup_that_opened_is_not_read_again_where_its_segments_do_not_list() {
+        let (dir, key) = (tempfile::tempdir().unwrap(), file_key(&[7; 32], "app"));
+        let _name = add_backup(dir.path(), "app", 1, 4, 450);
+        std::fs::write(dir.path().join("app").join(SEGMENTS), b"no directory").unwrap();
+        let covered = Covered {
+            app: true,
+            subject: "app".to_owned(),
+            group: 4,
+            index: Some(1),
+            fault: None,
+        };
+        let mut first = check_newest(dir.path(), &[7; 32], &covered, None);
+        // As a pass finds a directory that did not change lately.
+        let now = SystemTime::now() + SETTLED * 2;
+        first.listed =
+            Directory::settled(&dir.path().join("app"), now).map(|d| (d, Instant::now()));
+        assert!(first.stands(4, first.listed.as_ref()));
+        assert!(first.prune_segments(dir.path(), "app", &key).is_err());
+        let next = check_newest(dir.path(), &[7; 32], &covered, Some(&first));
+        assert!(next.relisted, "the clean-up is tried again");
+        let read = |c: &CheckedGroup| Arc::clone(c.segments().unwrap().0);
+        assert!(Arc::ptr_eq(&read(&first), &read(&next)));
+    }
+
+    #[test]
+    fn a_backup_after_the_last_check_is_told_from_the_ones_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let last = CheckedGroup {
+            group: 3,
+            found: GroupBackup {
+                index: Some(5),
+                ..GroupBackup::default()
+            },
+            ..CheckedGroup::default()
+        };
+        let followed = |group| CheckedGroup::is_followed(Some(&last), dir.path(), "app", group);
+        assert!(!followed(3), "no directory");
+        let _known = add_backup(dir.path(), "app", 5, 3, 10);
+        assert!(!followed(3) && !followed(4));
+        let _new = add_backup(dir.path(), "app", 6, 3, 20);
+        assert!(followed(3) && !followed(4));
+        let _moved = add_backup(dir.path(), "app", 1, 4, 30);
+        assert!(followed(4), "another group's index says nothing");
+    }
+
+    #[test]
+    fn a_backup_is_marked_also_where_the_clock_went_back() {
+        let waits = Waiting {
+            lost: [(20, 10)].into(),
+            ..Waiting::default()
+        };
+        assert_eq!(
+            [9, 10, 20, 21].map(|at| waits.marks(at)),
+            [false, true, true, false]
+        );
+    }
+
+    #[test]
+    fn the_oldest_and_the_latest_backup_count_every_group_of_the_app() {
+        let dir = tempfile::tempdir().unwrap();
+        let _old = add_backup(dir.path(), "app", 50, 2, 100);
+        let _new = add_backup(dir.path(), "app", 9, 3, 500);
+        let written = || newest(dir.path(), &[7; 32], "app", |g, _| g == 3, &Seen::new()).1;
+        assert_eq!(written(), Some((100, 500)));
+        std::fs::write(dir.path().join("app").join(file_name(1, 2, "1-1-a")), b"x").unwrap();
+        assert_eq!(written(), None);
+    }
+
+    #[test]
     fn between_groups_the_one_whose_newest_backup_was_written_last_is_taken() {
         let dir = tempfile::tempdir().unwrap();
         let newest = |counts: fn(u64, &str) -> bool| {
@@ -1597,6 +2455,7 @@ mod tests {
         std::thread::sleep(SETTLED + Duration::from_millis(1100));
         let check = |s: &&str| {
             let covered = Covered {
+                app: true,
                 subject: (*s).to_owned(),
                 group: 3,
                 index: Some(9),
@@ -1609,6 +2468,35 @@ mod tests {
             (covered, good)
         };
         subjects.iter().map(check).collect()
+    }
+
+    #[test]
+    fn a_backup_is_good_again_only_once_its_segments_are_known_not_to_wait() {
+        let mut group = CheckedGroup {
+            found: GroupBackup {
+                written_at: Some(5),
+                good: true,
+                ..GroupBackup::default()
+            },
+            opened: Some(Opened {
+                files: [None, None],
+                segments: [hash_of("listed")].into(),
+            }),
+            ..CheckedGroup::default()
+        };
+        let waiting = Waiting {
+            segments: [(hash_of("listed"), (5, 5))].into(),
+            ..Waiting::default()
+        };
+        group.lacks_files(Some(&waiting));
+        assert_eq!(group.found.reason.as_deref(), Some(reason::FILES));
+        group.lacks_files(None);
+        assert!(group.found.good && group.found.reason.is_none());
+
+        group.lacks_files(Some(&waiting));
+        group.read_again();
+        group.lacks_files(Some(&waiting));
+        assert_eq!(group.found.reason.as_deref(), Some(reason::FILES));
     }
 
     #[test]
@@ -1709,6 +2597,7 @@ mod tests {
         let covered = Covered {
             subject: "app".into(),
             group: 3,
+            app: true,
             index: Some(9),
             fault: None,
         };
