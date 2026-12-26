@@ -3799,6 +3799,9 @@ mod snapshot_leases {
         let leader = c.leader().await;
         let purged = |c: &DiskCluster| c.groups[&leader].metrics().purged.map_or(0, |l| l.index);
         wait_for("a log cut", || purged(&c) > 0).await;
+        // The leader may send a file its last check called fresh, whatever was written since.
+        let sealed = c.groups[&leader].sealed_snapshot(Duration::from_secs(10));
+        let _file = sealed.await.unwrap();
         (c.net.piece_ms).store(750, std::sync::atomic::Ordering::Relaxed);
         let adding = c.join(leader, 4).await;
         wait_for("the transfer", || {
