@@ -19,7 +19,7 @@ use calimero_client::attest::HttpAttestor;
 use calimero_client::types::ViewsRequestConsistency;
 use calimero_client::{Client, Policy, Request};
 use calimero_identity::testing::SoftAuthenticator;
-use calimero_node::node::{ViewRequest, SYSTEM_GROUP};
+use calimero_node::node::{ViewRequest, REFUSAL_ROUND_EVERY, SYSTEM_GROUP};
 use calimero_node::types::Caller;
 use calimero_node::Running;
 use calimero_sealed::client::SealedTransport as SealedClient;
@@ -44,7 +44,7 @@ fn mock_policy() -> Policy {
 /// A sealed channel to node `to` opened as node `from` would open it: Noise IK
 /// with `from`'s own transport key. What a node's image can do whatever its
 /// code: it holds its key and the cluster secret.
-fn as_node(c: &Cluster, from: usize, to: usize) -> SealedClient {
+pub(crate) fn as_node(c: &Cluster, from: usize, to: usize) -> SealedClient {
     SealedClient::identified_as(
         c.urls[to].parse().unwrap(),
         reqwest::Client::new(),
@@ -202,6 +202,11 @@ async fn a_node_on_an_unapproved_release_reaches_no_app_through_internal_routes(
             false,
             json!({ "app": app, "id": hex::encode([7; 32]) }),
         ),
+        (
+            "internal/blob/held".into(),
+            false,
+            json!({ "app": "no-such-app", "id": hex::encode([7; 32]) }),
+        ),
         ("internal/app-ready".into(), false, json!({ "appId": app })),
         (
             "internal/await-leader".into(),
@@ -286,6 +291,134 @@ async fn a_node_on_an_unapproved_release_reaches_no_app_through_internal_routes(
     assert!(read.is_err(), "{read:?}");
 }
 
+/// A replica that has not applied an approval yet asks the approved node to try again, and
+/// answers it once it has. It serves nothing in between.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_replica_behind_on_an_approval_answers_the_approved_node_once_it_has_it() {
+    let c = split_cluster().await;
+    let (alice, mut key, account, app, _bundle) = alices_app(&c).await;
+    let org = running(&c, 0)
+        .node
+        .sys(|s| s.apps.records[&app].org.clone());
+    let lagging = follower_of(&c, &org, Held::Root).await;
+    let at_writer = c.client(1 - lagging);
+    let _s = at_writer.sign_in(&mut key).await.unwrap();
+    drop(alice);
+    let node = &running(&c, lagging).node;
+    let approved = |i: usize| {
+        let holds = |s: &calimero_node::system::SystemState| {
+            s.release_may_hold(&s.apps.records[&app], Some("2.0.0"))
+        };
+        running(&c, i).node.sys(holds)
+    };
+    let dir = node.config.data_dir.clone();
+    calimero_log::testing::hold_apply(&dir, SYSTEM_GROUP);
+    let _ok = at_writer
+        .orgs()
+        .release_approval(&org, "2.0.0", Some(true), Some(&mut key))
+        .await
+        .unwrap();
+
+    let node3 = as_node(&c, 2, lagging);
+    let caller = Caller::Account { account };
+    let view = ViewRequest::new(
+        app.clone(),
+        "get".into(),
+        json!({ "key": "k" }),
+        caller.clone(),
+    );
+    let view = serde_json::to_value(view).unwrap();
+    let call = json!({
+        "appId": app, "method": "set", "args": { "key": "k", "value": "x" }, "caller": caller,
+    });
+    let routes = [
+        ("internal/view", &view),
+        ("internal/call", &call),
+        ("internal/storage", &json!({ "app": app })),
+        ("internal/last-write", &json!({ "app": app })),
+        ("internal/app-ready", &json!({ "appId": app })),
+    ];
+    let failures = || calimero_node::metrics::catch_up_failures_of("root");
+    let before = failures();
+    let asked = routes.map(|(path, body)| peer_send(&c, &node3, lagging, false, path, body, 3));
+    let answers = futures_util::future::join_all(asked).await;
+    assert!(
+        failures() >= before + routes.len() as u64,
+        "an operator sees that the node is behind"
+    );
+    assert!(!approved(lagging), "the replica must still be behind");
+    for ((path, _), (status, v)) in routes.iter().zip(answers) {
+        assert_eq!(
+            (status, &v["error"]),
+            (503, &json!("UNAVAILABLE")),
+            "{path}: {v}"
+        );
+    }
+
+    calimero_log::testing::release_apply(&dir, SYSTEM_GROUP);
+    let (status, v) = peer_send(&c, &node3, lagging, false, "internal/view", &view, 3).await;
+    assert_eq!((status, &v["result"]), (200, &json!("v1")), "{v}");
+}
+
+/// A node that is behind on root asks a node registered meanwhile to try again, also when it passes
+/// on an operator's request, and answers it once it has the registration. It refuses one that
+/// nobody registered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_node_behind_on_a_registration_answers_the_new_node_once_it_has_it() {
+    let mut c = Cluster::start(3).await;
+    let behind = 1 + usize::from(running(&c, 1).node.system.status().is_leader);
+    let url = c.urls[behind].clone();
+    calimero_node::testing::hold_raft(&url, SYSTEM_GROUP, true);
+    let new = c.join().await;
+    let id = new as u64 + 1;
+    let channel = as_node(&c, new, behind);
+    let (path, body) = ("internal/usage/today", json!({ "day": 0 }));
+    let ask = |claimed| peer_send(&c, &channel, behind, false, path, &body, claimed);
+    let relay = || {
+        let request = reqwest::Client::new().get(format!("{url}ops/pools"));
+        let request = request.header("x-calimero-relay-operator", "1");
+        passed_on(&c, &channel, request, id)
+    };
+    let (status, v) = ask(id).await;
+    let relayed = relay().await;
+    assert!(!running(&c, behind).node.is_peer(id), "still behind");
+    assert_eq!((status, &v["error"]), (503, &json!("UNAVAILABLE")), "{v}");
+    assert!(asks_again(&relayed), "{relayed:?}");
+
+    calimero_node::testing::hold_raft(&url, SYSTEM_GROUP, false);
+    let _pools = served(relay).await;
+    harness::poll::eventually(harness::poll::EVENTUALLY, "it is answered", || async {
+        let (status, v) = ask(id).await;
+        assert_ne!(status, 403, "{v}");
+        (status == 200).then_some(()).ok_or(status)
+    })
+    .await;
+    harness::poll::eventually(harness::poll::EVENTUALLY, "nobody's is refused", || async {
+        let (status, _) = ask(id + 1).await;
+        (status == 403).then_some(()).ok_or(status)
+    })
+    .await;
+}
+
+/// Refusals in turn ask root's leader at most once per [`REFUSAL_ROUND_EVERY`].
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn refusals_in_turn_ask_roots_leader_at_a_bounded_rate() {
+    let c = split_cluster().await;
+    let (_alice, _key, _account, app, _bundle) = alices_app(&c).await;
+    let node3 = as_node(&c, 2, 0);
+    let began = std::time::Instant::now();
+    for app in [app.as_str(), "no-such-app", app.as_str(), "no-such-app"] {
+        let body = json!({ "app": app });
+        let (status, v) = peer_send(&c, &node3, 0, false, "internal/storage", &body, 3).await;
+        assert_eq!(status, 403, "{v}");
+    }
+    assert!(
+        began.elapsed() >= REFUSAL_ROUND_EVERY * 3,
+        "{:?}",
+        began.elapsed()
+    );
+}
+
 /// The usage routes judge the caller as every other internal route does: an
 /// identified sealed session from the node whose address attests its key, not
 /// only the cluster secret.
@@ -327,6 +460,100 @@ async fn the_consent_result_route_answers_identified_peers_only() {
 }
 
 // ---------------------------------------------------------- decision proofs
+
+/// Three nodes, of which the third started again and has no room for the quotes that attest it.
+async fn a_node_not_attested_yet() -> (Cluster, Client) {
+    let mut c = Cluster::start(3).await;
+    let (alice, _key) = signed_up(&c, 0, "alice").await;
+    calimero_node::testing::busy_attestation(&c.urls[2], true);
+    c.restart(2).await;
+    (c, alice)
+}
+
+/// What is answered to `request` that node `claimed` passes on for a client over `channel`.
+pub(crate) async fn passed_on(
+    c: &Cluster,
+    channel: &SealedClient,
+    request: reqwest::RequestBuilder,
+    claimed: u64,
+) -> reqwest::Response {
+    let request = request
+        .header("x-cluster-auth", running(c, 0).node.cluster_secret())
+        .header("x-calimero-node", claimed.to_string());
+    channel.execute(request.build().unwrap()).await.unwrap()
+}
+
+/// Whether `answer` asks for the request again in a second.
+pub(crate) fn asks_again(answer: &reqwest::Response) -> bool {
+    let wait = answer.headers().get("retry-after");
+    answer.status() == 503 && wait.is_some_and(|w| w == "1")
+}
+
+/// What `ask` is answered in the end: node 1 may still catch up with the cluster when it can attest
+/// node 3, and says so with a `503`.
+pub(crate) async fn served<F>(ask: impl Fn() -> F) -> Value
+where
+    F: std::future::Future<Output = reqwest::Response>,
+{
+    harness::poll::eventually(harness::poll::EVENTUALLY, "the request is served", || {
+        let asked = ask();
+        async { asked.await.error_for_status()?.json().await }
+    })
+    .await
+}
+
+/// The operator's request a relaying node vouches for is asked for again while that node cannot be
+/// attested, and answered once it is. A vouch under another node's name counts for nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_operators_request_waits_for_the_relaying_nodes_attestation() {
+    let (c, _alice) = a_node_not_attested_yet().await;
+    let node3 = as_node(&c, 2, 0);
+    let asked = |claimed| {
+        let url = format!("{}ops/pools", c.urls[0]);
+        let request = reqwest::Client::new().get(url);
+        let request = request.header("x-calimero-relay-operator", "1");
+        passed_on(&c, &node3, request, claimed)
+    };
+    assert!(asks_again(&asked(3).await));
+    assert_eq!(asked(2).await.status(), 403);
+    calimero_node::testing::busy_attestation(&c.urls[2], false);
+    let _pools = served(|| asked(3)).await;
+}
+
+/// An instance is made in the organization the relaying node chose, and none is made while that
+/// node cannot be attested.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_chosen_organization_waits_for_the_relaying_nodes_attestation() {
+    let (c, alice) = a_node_not_attested_yet().await;
+    let org = alice
+        .orgs()
+        .create("Acme", None, None)
+        .await
+        .unwrap()
+        .org_id;
+    let bundle = alice.packages().bundle_put(kv_wasm()).await.unwrap().hash;
+    // In two organizations, so that none is taken unless one is named.
+    let _other = alice.orgs().create("Other", None, None).await.unwrap();
+    let token = alice.session().await.unwrap().session_token;
+    let node3 = as_node(&c, 2, 0);
+    let create = || {
+        let request = reqwest::Client::new()
+            .post(format!("{}apps", c.urls[0]))
+            .bearer_auth(&token)
+            .header("x-calimero-relay-org", &org)
+            .json(&json!({ "name": "kv", "bundle": bundle }));
+        passed_on(&c, &node3, request, 3)
+    };
+    assert!(asks_again(&create().await));
+    assert!(running(&c, 0).node.sys(|s| s.apps.records.is_empty()));
+    calimero_node::testing::busy_attestation(&c.urls[2], false);
+    let v = served(create).await;
+    let made = v["appId"].as_str().unwrap();
+    let of = running(&c, 0)
+        .node
+        .sys(|s| s.apps.records[made].org.clone());
+    assert_eq!(of, org);
+}
 
 /// The node that leads organization `org`'s tenant group.
 async fn org_leader(c: &Cluster, org: &str) -> usize {

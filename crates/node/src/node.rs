@@ -70,9 +70,9 @@ pub use component::{AttemptLimits, ComputeLimits};
 pub(crate) use job::JobAttestError;
 pub use job::{JobPeer, JOB_CONTROL_TIMEOUT, MAX_INFLIGHT_JOB_OPS};
 pub use peers::{
-    takes_unbound_receipt_key, Issuer, PeerIdentity, APPLIED_GROUP_HEADER, APPLIED_INDEX_HEADER,
-    ISSUER_ATTEST_WAIT, ISSUER_RETRY_SECS, ISSUER_WARM_EVERY, MAX_CONCURRENT_ISSUER_ATTESTS,
-    PEER_NODE_HEADER, WRITE_WITHIN_HEADER,
+    takes_unbound_receipt_key, Issuer, PeerIdentity, Unidentified, APPLIED_GROUP_HEADER,
+    APPLIED_INDEX_HEADER, ISSUER_ATTEST_WAIT, ISSUER_RETRY_SECS, ISSUER_WARM_EVERY,
+    MAX_CONCURRENT_ISSUER_ATTESTS, PEER_NODE_HEADER, WRITE_WITHIN_HEADER,
 };
 
 pub use component::BodyHold;
@@ -1001,6 +1001,8 @@ pub struct Node {
     pub checkpoints: Option<Arc<crate::rollback::Checkpoints>>,
     /// The system group's read-index rounds, shared by concurrent `sys_fresh`.
     sys_reads: ReadRounds,
+    /// The rounds on root that refusals of peers wait for (`Node::caught_up_to_refuse`).
+    refusal_rounds: PacedRounds,
     /// The operator's choice of the app groups' read lease; `None` is `auto`.
     app_read_lease: Option<bool>,
     /// Each asked node's last answer to `internal/clock`.
@@ -1113,6 +1115,37 @@ fn rounds_of(all: &Mutex<HashMap<GroupId, Arc<ReadRounds>>>, group: GroupId) -> 
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     Arc::clone(rounds.entry(group).or_default())
+}
+
+/// [`ReadRounds`] that begin at least [`REFUSAL_ROUND_EVERY`] apart.
+#[derive(Default)]
+struct PacedRounds {
+    rounds: ReadRounds,
+    /// When the next round may begin. Read and set only by the caller whose turn it is.
+    next: Mutex<Option<tokio::time::Instant>>,
+}
+
+impl PacedRounds {
+    /// The index of a round begun after this caller arrived ([`ReadRounds::round`]).
+    async fn round<F>(&self, read: F) -> Option<u64>
+    where
+        F: Future<Output = Option<u64>>,
+    {
+        let next = || {
+            self.next
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        let paced = async {
+            let due = *next();
+            if let Some(due) = due {
+                tokio::time::sleep_until(due).await;
+            }
+            *next() = Some(tokio::time::Instant::now() + REFUSAL_ROUND_EVERY);
+            read.await
+        };
+        self.rounds.round(Duration::ZERO, Box::pin(paced)).await
+    }
 }
 
 /// A system-family group's read index as its leader answers a peer
@@ -1422,6 +1455,10 @@ pub const LEADER_ANSWER_WAIT: Duration = Duration::from_secs(5);
 /// leader answered one.
 pub const SYS_FRESH_RETRY: Duration = Duration::from_millis(100);
 
+/// The least time between two rounds on root this node begins before it refuses its peers
+/// (`Node::caught_up_to_refuse`).
+pub const REFUSAL_ROUND_EVERY: Duration = Duration::from_millis(200);
+
 /// How often a node asks each other node that can vote for its clock source.
 pub const CLOCK_ASK_EVERY: Duration = Duration::from_secs(60);
 
@@ -1587,7 +1624,7 @@ pub(crate) fn require_caught_up(fresh: bool) -> Result<(), ApiError> {
 
 /// The answer of a node that could not catch up in time to judge a request itself.
 pub(crate) fn behind() -> ApiError {
-    ApiError::unavailable(BEHIND)
+    ApiError::unavailable_now(BEHIND)
 }
 
 /// What an upgrade run is told of an app it upgraded already (`RUN_UPGRADED`): done, no failure.
@@ -2002,6 +2039,7 @@ impl Node {
             compute: component::ComputeState::default(),
             runs_kick: Arc::new(tokio::sync::Notify::new()),
             sys_reads: ReadRounds::default(),
+            refusal_rounds: PacedRounds::default(),
             app_read_lease,
             clock_sources: Mutex::default(),
             lease_blockers: Mutex::default(),
@@ -4521,6 +4559,21 @@ impl Node {
             }
             tokio::time::sleep(SYS_FRESH_RETRY).await;
         }
+    }
+
+    /// Whether this node caught up with root as of the call, within `Config::read_wait`.
+    /// Refusals share their rounds, begun at least [`REFUSAL_ROUND_EVERY`] apart.
+    pub(crate) async fn caught_up_to_refuse(&self) -> bool {
+        let wait = CatchUp::on(None);
+        let caught_up = async {
+            let round = self.refusal_rounds.round(self.sys_round(Duration::ZERO));
+            match round.await {
+                Some(i) => self.system.wait_applied(i, self.config.read_wait).await,
+                None => false,
+            }
+        };
+        let caught_up = tokio::time::timeout(self.config.read_wait, caught_up).await;
+        wait.ended(caught_up.unwrap_or(false))
     }
 
     /// The index of a read-index round begun after this caller arrived,
@@ -10671,6 +10724,50 @@ mod index_of_tests {
         let earlier_release = json!({ "index": 3 });
         assert_eq!(index_of(&earlier_release, 7), Some(3));
         assert_eq!(index_of(&json!({}), 7), None);
+    }
+}
+
+#[cfg(test)]
+mod paced_rounds_tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use super::{Duration, PacedRounds, REFUSAL_ROUND_EVERY};
+
+    /// Ask `paced` for a round that counts itself in `began` and takes `takes`.
+    async fn ask(paced: &PacedRounds, began: &AtomicU32, takes: Duration) -> Option<u64> {
+        let read = async {
+            let n = began.fetch_add(1, Ordering::SeqCst) + 1;
+            tokio::time::sleep(takes).await;
+            Some(n.into())
+        };
+        paced.round(read).await
+    }
+
+    #[tokio::test]
+    async fn callers_waiting_together_share_a_round() {
+        let (paced, began) = (PacedRounds::default(), AtomicU32::new(0));
+        let asked = (0..100).map(|_| ask(&paced, &began, Duration::from_millis(5)));
+        let answers = futures_util::future::join_all(asked).await;
+        assert_eq!(answers[0], Some(1));
+        assert!(answers[1..].iter().all(|a| *a == Some(2)), "{answers:?}");
+    }
+
+    #[tokio::test]
+    async fn rounds_begin_apart_whether_callers_stay_or_leave() {
+        let (paced, began) = (PacedRounds::default(), AtomicU32::new(0));
+        let start = std::time::Instant::now();
+        // Each leaves while its round is under way, or before it may begin.
+        for _ in 0..50 {
+            let asked = ask(&paced, &began, Duration::from_millis(50));
+            let _left = tokio::time::timeout(Duration::from_millis(10), asked).await;
+        }
+        // One that stays gets its answer.
+        assert!(ask(&paced, &began, Duration::ZERO).await.is_some());
+        let rounds = began.load(Ordering::SeqCst);
+        assert!(
+            REFUSAL_ROUND_EVERY * (rounds - 1) <= start.elapsed(),
+            "{rounds}"
+        );
     }
 }
 

@@ -224,7 +224,11 @@ hands that key to every request of the session, and the request names the
 calling node (`x-calimero-node`). The receiver believes the name only once it
 has attested that node's registered address itself, with a fresh nonce, and
 found the same key there; the same quote gives it the caller's release
-(`Node::identify_peer`, cached by key). The client's NK handshake never tells
+(`Node::identify_peer`, cached by key).
+A claim that does not hold is refused with `403`, and so is an address that answers with no attestation.
+When the attestation cannot be had or judged now (the node has no room for another quote, or Intel's
+collateral is out of reach), the request is refused with `503`, and the caller may ask again.
+The client's NK handshake never tells
 the server who is calling, and a gate on what a node answers needs exactly
 that. The handshake's `POST` also carries `x-calimero-peer-proof`, an
 HMAC-SHA256 of the time and the handshake under the **peer proof key**
@@ -244,7 +248,7 @@ release gate on what a node sends:
 
 | Route | The caller must be |
 | --- | --- |
-| `internal/view`, `call`, `events`, `storage`, `last-write`, `restore-point`, `xcalls`, `app/index`, `app-ready`, `blob/held`, `presence`, `upload/…` | On a release approved for the app's data (`caller_may_hold`; [release approvals](/protocol/governance/#release-approvals)) |
+| `internal/view`, `call`, `events`, `storage`, `last-write`, `restore-point`, `xcalls`, `app/index`, `app-ready`, `blob/held`, `presence`, `upload/…` | A node of the cluster on a release approved for the app's data (`caller_may_hold`; [release approvals](/protocol/governance/#release-approvals)) |
 | `internal/blob/get`, `GET internal/segment/{hash}` | Any node of the cluster for code (a bundle, a release `.mpk`); for any other blob or file segment, on a release approved for an app hosted here that marks it |
 | `internal/blob/delete` | Any node of the cluster, and no app hosted here may still mark the blob |
 | `internal/raft`, `raft-batch` | The node the RPC names as its sender (leader or candidate); for an app group also on an approved release and a replica or member of the group. The message's `target` must be this node (`421 NOT_ADDRESSEE`). A batch carries only heartbeats, and each item is judged alone |
@@ -253,6 +257,14 @@ release gate on what a node sends:
 | `internal/digests` | Any node of the cluster; answered only for the app groups it is a voter or learner of |
 | `internal/org-read` | Any identified node of the cluster; answered only by the organization's tenant group's leader, for at most 16 accounts, the organization as those accounts see it, and when asked one invite of it, its members' ids and one of its apps' records ([Reads](/protocol/reads/)) |
 | `internal/system`, `system/index`, `blob`, `PUT internal/segment/{hash}`, `challenge/take`, `runtime`, `usage`, `usage/today` | A registered node that is not removed (or a node still in the system group's membership while its removal commits); what it proposes is judged where it applies ([system group](/protocol/system-group/)), and a blob or segment it stores must hash to its name |
+
+On the routes that name the app, a refusal is final (`403`) only once the node caught up with the
+system group, which may hold an approval or an app it has not applied yet.
+So is the refusal of a calling node it does not know, on every route that serves a request
+(`api::internal::request_peer`).
+A node that cannot catch up in time answers `503`, and the caller may ask again.
+Refusals waiting at one moment share a read-index round, and these rounds begin at least 200 ms
+apart (`Node::caught_up_to_refuse`).
 
 An anonymous peer session (Noise NK) is refused on every internal route but
 `internal/cluster-key`, which a node asks before it holds the cluster secret:
@@ -291,9 +303,11 @@ That attestation, and the one before a channel to a peer opens (`Node::connected
 of its own (`node::peers::detach`, one per caller or peer at a time, `MAX_DETACHED`): on TDX it takes about
 a second, longer than the one heartbeat openraft gives an RPC, and dropped with the RPC it never
 finished.
-`api::peer` replaces the bare cluster-secret check and refuses an anonymous session.
+`api::internal::peer` replaces the bare cluster-secret check and refuses an anonymous session;
+`request_peer` is the same for the routes that serve a request, and refuses for good once caught up.
 Routes: app data (`view`, `call`, `events`, `storage`, `last-write`, `xcalls`, `blob/held`,
-`app-ready`, `presence`) need a release approved for the app (`caller_may_hold`); `blob/get` code to
+`app-ready`, `presence`) need a node of the cluster on a release approved for the app
+(`caller_may_hold`); `blob/get` code to
 any node, other blobs only for an approved hosted app that marks them; `blob/delete` refused while a
 hosted app marks the blob or its leader is committing an entry that stored it; `raft` needs
 `rpc.sender` = the caller and, for an app group, an approved release and membership (replicas or the

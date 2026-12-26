@@ -398,13 +398,22 @@ pub(super) async fn relay(
     let ops = path.starts_with("/ops/");
     if super::is_a_clients(path) {
         if let Err(removed) = node.refuse_clients_once_struck() {
-            // What a peer passed on is for a group this node may still lead.
-            if node.refuse_once_removed().is_err() || !from_peer(&node, &mut req).await {
+            if node.refuse_once_removed().is_err() {
                 return removed.into_response();
+            }
+            // What a peer passed on is for a group this node may still lead.
+            let key = peer_key(&req);
+            match from_peer(&node, req.headers(), key).await {
+                // Judged again, now that it is known who called.
+                Ok(true) if node.refuse_once_removed().is_ok() => {}
+                Ok(_) => return removed.into_response(),
+                Err(e) => return e.into_response(),
             }
         }
     }
-    settle_vouch(&node, &mut req).await;
+    if let Err(e) = settle_vouch(&node, &mut req).await {
+        return e.into_response();
+    }
     let route = req
         .extensions()
         .get::<axum::extract::MatchedPath>()
@@ -470,29 +479,42 @@ fn vouch_secret() -> &'static str {
     &SECRET
 }
 
-/// Whether an identified peer of this cluster sent `req`.
-async fn from_peer(node: &Node, req: &mut Request) -> bool {
+/// The key the caller proved on `req`'s sealed session, if it is an identified one.
+fn peer_key(req: &Request) -> Option<axum::Extension<calimero_sealed::PeerKey>> {
     let key = req.extensions().get::<calimero_sealed::PeerKey>();
-    let key = key.copied().map(axum::Extension);
-    super::internal::peer(node, req.headers(), key)
-        .await
-        .is_ok()
+    key.copied().map(axum::Extension)
 }
 
 /// Settle [`OPERATOR_HEADER`] on a request before any handler reads it: from an identified
 /// peer of this cluster (a relaying node, over its attested channel and with the cluster
 /// secret) it becomes [`vouch_secret`]; from anyone else it is removed.
-async fn settle_vouch(node: &Node, req: &mut Request) {
+async fn settle_vouch(node: &Node, req: &mut Request) -> Result<(), ApiError> {
     if !req.headers().contains_key(OPERATOR_HEADER) {
-        return;
+        return Ok(());
     }
-    let from_peer = from_peer(node, req).await;
+    let key = peer_key(req);
+    let from_peer = from_peer(node, req.headers(), key).await?;
     let headers = req.headers_mut();
     let _was = headers.remove(OPERATOR_HEADER);
     if from_peer {
         if let Ok(v) = axum::http::HeaderValue::from_str(vouch_secret()) {
             let _prev = headers.insert(OPERATOR_HEADER, v);
         }
+    }
+    Ok(())
+}
+
+/// Whether an identified peer of this cluster sent a request, whose relay headers count then;
+/// `503` when that peer cannot be attested now, or this node cannot catch up with root to refuse it.
+async fn from_peer(
+    node: &Node,
+    headers: &HeaderMap,
+    key: Option<axum::Extension<calimero_sealed::PeerKey>>,
+) -> Result<bool, ApiError> {
+    match super::internal::request_peer(node, headers, key).await {
+        Ok(_) => Ok(true),
+        Err(e) if e.status == 503 => Err(e),
+        Err(_) => Ok(false),
     }
 }
 
@@ -590,15 +612,17 @@ pub(crate) async fn for_subject(
 }
 
 /// The organization a relaying node chose for this request ([`CHOSEN_ORG_HEADER`]), when an
-/// identified peer of this cluster sent it; `None` from anyone else.
+/// identified peer of this cluster sent it ([`from_peer`]); `None` from anyone else.
 pub(crate) async fn chosen_org(
     node: &Node,
     headers: &HeaderMap,
     key: Option<axum::Extension<calimero_sealed::PeerKey>>,
-) -> Option<String> {
-    let org = headers.get(CHOSEN_ORG_HEADER)?.to_str().ok()?.to_owned();
-    super::internal::peer(node, headers, key).await.ok()?;
-    Some(org)
+) -> Result<Option<String>, ApiError> {
+    let named = headers.get(CHOSEN_ORG_HEADER).and_then(|v| v.to_str().ok());
+    let Some(org) = named.map(str::to_owned) else {
+        return Ok(None);
+    };
+    Ok(from_peer(node, headers, key).await?.then_some(org))
 }
 
 /// Send `req` to the first of `holders` that answers, and answer what it answered.

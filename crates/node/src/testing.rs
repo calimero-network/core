@@ -35,6 +35,27 @@ pub fn slow_attestation(public_url: &str, delay: Duration) {
     }
 }
 
+/// Nodes whose `/attestation` has no room for another quote, by public URL.
+static BUSY_ATTESTATION: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Make the node at `public_url` answer `/attestation` as one whose quote queue is full, or
+/// (`busy` false) as before.
+pub fn busy_attestation(public_url: &str, busy: bool) {
+    if let Ok(mut b) = BUSY_ATTESTATION.lock() {
+        b.retain(|u| u != public_url);
+        if busy {
+            b.push(public_url.to_owned());
+        }
+    }
+}
+
+/// Whether [`busy_attestation`] is on for the node at `public_url`.
+pub(crate) fn attestation_busy(public_url: &str) -> bool {
+    BUSY_ATTESTATION
+        .lock()
+        .is_ok_and(|b| b.iter().any(|u| u == public_url))
+}
+
 /// The delay [`slow_attestation`] set for the node at `public_url`.
 pub(crate) fn attestation_delay(public_url: &str) -> Option<Duration> {
     SLOW_ATTESTATION
