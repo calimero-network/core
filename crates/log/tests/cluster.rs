@@ -3769,9 +3769,11 @@ mod snapshot_leases {
         );
         let _count = HeldCount::at(c.dir(leader));
         let _held = c.net.behind.lock().unwrap().insert(slow);
-        while purged() == 0 {
+        // Short of the cap: past it the log is cut whatever the follower needs.
+        while log().unwrap() < 48 * MIB {
             let _index = c.put("n", &value).await;
         }
+        wait_for("the log to be cut", || purged() > 0).await;
         let until = tokio::time::Instant::now() + Duration::from_millis(2500);
         while tokio::time::Instant::now() < until {
             assert!(log().is_some(), "the size was lost");
