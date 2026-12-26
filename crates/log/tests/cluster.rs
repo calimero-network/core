@@ -3712,9 +3712,12 @@ mod snapshot_leases {
         }
         let (leader, follower) = c.follower().await;
         let covered = |id: NodeId| c.groups[&id].metrics().snapshot.map_or(0, |l| l.index);
-        while covered(leader) == 0 {
-            let _index = c.put("k0", &value).await;
-        }
+        // One taken while the state was still written would be followed sooner.
+        let last = c.put("k0", &value).await;
+        (c.groups[&leader]
+            .snapshot_through(last, Duration::from_secs(10))
+            .await)
+            .unwrap();
         let (file, record) = (covered(leader), covered(follower));
         let writes = |part: u64| part * STATE / 4 / value.len() as u64;
         for _ in 0..writes(3) {
