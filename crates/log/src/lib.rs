@@ -27,7 +27,7 @@ use futures_util::{FutureExt, StreamExt as _};
 use openraft::error::{ClientWriteError, InitializeError, LinearizableReadError, RaftError};
 use openraft::impls::leader_id_adv::LeaderId;
 use openraft::raft::WriteOption;
-use openraft::{BasicNode, Instant as _, Precondition, ReadPolicy, ServerState};
+use openraft::{BasicNode, ChangeMembers, Instant as _, Precondition, ReadPolicy, ServerState};
 use tokio::sync::{watch, Mutex, Semaphore};
 
 mod cut;
@@ -2271,7 +2271,8 @@ impl<M: Machine> Group<M> {
         voters: BTreeSet<NodeId>,
         deadline: Deadline,
     ) -> Result<(), WriteError> {
-        self.change_voters_with(None, voters, deadline)
+        let change = ChangeMembers::ReplaceAllVoters(voters);
+        self.change_members(None, change, false, deadline)
             .await
             .map(drop)
     }
@@ -2280,19 +2281,30 @@ impl<M: Machine> Group<M> {
     /// `deadline` too: it may still come then, and an entry before it would not count its voters.
     /// Refused where the group has had another leader since the hold began, which held nothing.
     /// Answers the hold, or none where this node leads no more, which ends it at once.
+    /// The voters it drops follow on as learners, so each learns that it votes no more; the caller
+    /// takes them out ([`Self::remove_learners`]). This leader leaves at once if it is dropped: as
+    /// a learner it would go on leading.
     pub async fn change_voters_held(
         &self,
         held: HeldProposals,
         voters: BTreeSet<NodeId>,
         deadline: Deadline,
     ) -> Result<Option<HeldProposals>, WriteError> {
-        self.change_voters_with(Some(held), voters, deadline).await
+        let me = BTreeSet::from([self.node]);
+        let leaves = me.difference(&voters).copied().collect();
+        let change = ChangeMembers::Batch(vec![
+            ChangeMembers::ReplaceAllVoters(voters),
+            ChangeMembers::RemoveNodes(leaves),
+        ]);
+        self.change_members(Some(held), change, true, deadline)
+            .await
     }
 
-    async fn change_voters_with(
+    async fn change_members(
         &self,
         mut held: Option<HeldProposals>,
-        voters: BTreeSet<NodeId>,
+        members: ChangeMembers<NodeId, BasicNode>,
+        retain: bool,
         deadline: Deadline,
     ) -> Result<Option<HeldProposals>, WriteError> {
         by(deadline, LEAD, self.renew_quorum_if_lapsed()).await??;
@@ -2308,7 +2320,8 @@ impl<M: Machine> Group<M> {
                 reason = "in its own task so the two steps finish together; the caller's wait for \
                           it is bounded by `deadline`"
             )]
-            let mut change = from_core(&raft, raft.change_membership_if(voters, false, still_led));
+            let mut change =
+                from_core(&raft, raft.change_membership_if(members, retain, still_led));
             let wait = raft.wait(None);
             let led_on = wait.metrics(
                 |m| m.state != ServerState::Leader || m.current_term != term,
@@ -2355,8 +2368,8 @@ impl<M: Machine> Group<M> {
             clippy::disallowed_methods,
             reason = "one entry (only learners leave), its commit wait bounded by `deadline`"
         )]
-        let removed = raft.change_membership(openraft::ChangeMembers::RemoveNodes(ids), false);
-        match by(deadline, MEMBERSHIP, removed).await? {
+        let removed = raft.change_membership(ChangeMembers::RemoveNodes(ids), false);
+        match by(deadline, MEMBERSHIP, from_core(&raft, removed)).await?? {
             Ok(_) => Ok(()),
             Err(RaftError::APIError(ClientWriteError::ForwardToLeader(f))) => {
                 forward(f.leader_id, f.leader_node)

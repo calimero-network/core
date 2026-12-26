@@ -543,7 +543,7 @@ async fn an_app_on_one_replica_moves_to_three_others_with_its_files() {
     })
     .await;
     f.until("the node it left drops it", || {
-        f.node(first).hosted(&f.app).is_none()
+        f.node(first).hosted_even_empty(&f.app).is_none()
     })
     .await;
     assert!(others.iter().all(|i| holds_all(&f, *i, &id)));
@@ -899,7 +899,7 @@ async fn a_group_without_a_leader_stays_though_another_of_its_id_answers() {
 }
 
 /// Any node records where an app is once exactly the move's target votes, whatever learner is left
-/// over, and the leader then takes that out; two that record it at once both do.
+/// over, and the group's leader takes that out; two that record it at once both do.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn where_an_app_is_is_recorded_though_its_group_has_a_learner_left_over() {
     let f = start_with(Cluster::start_with(4, more_fuel).await).await;
@@ -925,7 +925,6 @@ async fn where_an_app_is_is_recorded_though_its_group_has_a_learner_left_over() 
     tokio::join!(to_leader(named[0]), to_leader(joined));
     assert_eq!(placed(&f, first), ids(&on));
     assert!(!moving(&f, first).await);
-    assert_eq!(learners(&f, first), [joined as u64 + 1]);
     let _moved = moved_in_the_end(&f, &on).await;
     assert!(learners(&f, first).is_empty());
 }
@@ -995,7 +994,7 @@ async fn a_node_drops_an_app_only_once_its_record_is_read_fresh() {
     let node = f.node(leaves);
     let kept = async |why: &str| {
         for _ in 0..25 {
-            assert!(node.hosted(&f.app).is_some(), "dropped {why}");
+            assert!(node.hosted_even_empty(&f.app).is_some(), "dropped {why}");
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     };
@@ -1015,7 +1014,7 @@ async fn a_node_drops_an_app_only_once_its_record_is_read_fresh() {
     kept("before the organization's group was read fresh").await;
     calimero_log::testing::release_apply(&node.config.data_dir, tenant);
     f.until("the node the app left drops it", || {
-        node.hosted(&f.app).is_none()
+        node.hosted_even_empty(&f.app).is_none()
     })
     .await;
 }
@@ -1065,7 +1064,7 @@ async fn a_node_voted_out_while_cut_off_drops_its_copy_once_the_group_confirmed_
     let out = on[2];
     let others: Vec<usize> = (0..4).filter(|i| *i != out).collect();
     let dir = |i: usize| &f.node(i).config.data_dir;
-    let group = f.node(out).hosted(&f.app).unwrap().id();
+    let group = f.node(out).hosted_even_empty(&f.app).unwrap().id();
     hold_raft(&f.c.urls[out], group, true);
     for i in &others {
         refuse_member_asks(dir(*i), true);
@@ -1078,7 +1077,10 @@ async fn a_node_voted_out_while_cut_off_drops_its_copy_once_the_group_confirmed_
     .await;
     // Less than it waits before it asks again.
     for _ in 0..30 {
-        let g = f.node(out).hosted(&f.app).expect("kept without an answer");
+        let g = f
+            .node(out)
+            .hosted_even_empty(&f.app)
+            .expect("kept without an answer");
         assert!(g.status().voters.contains(&(out as u64 + 1)));
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -1206,7 +1208,8 @@ async fn a_move_takes_out_the_learners_of_one_cut_short() {
     .await;
 }
 
-/// A move onto the nodes the app is on already still takes a learner out that is none of them.
+/// A move onto the nodes the app is on already changes nothing but a learner that is none of them,
+/// which it takes out.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_move_to_the_same_nodes_takes_out_a_learner_left_over() {
     let f = start_with(Cluster::start_with(4, more_fuel).await).await;
@@ -1218,11 +1221,133 @@ async fn a_move_to_the_same_nodes_takes_out_a_learner_left_over() {
         .add_learner_unwaited(joined as u64 + 1, f.c.urls[joined].clone(), soon)
         .await
         .unwrap();
-    let done = moved(&f, leader, &on).await.unwrap();
-    assert_eq!(done["unchanged"], json!(false), "{done}");
+    let done = moved_in_the_end(&f, &on).await;
+    assert_eq!(done["unchanged"], json!(true), "{done}");
     assert!(learners(&f, leader).is_empty());
-    let again = moved(&f, leader, &on).await.unwrap();
-    assert_eq!(again["unchanged"], json!(true), "{again}");
+}
+
+/// The voters node `on` counts for the app's group: by its newest membership and the committed one.
+fn counted(f: &Fixture, on: usize) -> Option<BTreeSet<u64>> {
+    (f.node(on).hosted_even_empty(&f.app)).map(|g| g.counted_voters())
+}
+
+/// A follower the voter change took out stands for no election: while the move is not done it is a
+/// learner and knows that it votes no more. The move sent again takes it out, and its copy goes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_follower_that_left_votes_no_more_while_its_move_is_not_done() {
+    let f = start_with(Cluster::start_with(4, more_fuel).await).await;
+    let (on, off) = nodes_of(&f);
+    let (leader, left) = (on[0], on[2]);
+    let target = [leader, on[1], off[0]];
+    f.node(leader).stop_move_at(Some("voted"), true);
+    let e = moved(&f, leader, &target).await.unwrap_err();
+    assert_eq!(e.code(), Some("UNAVAILABLE"), "{e}");
+    f.until("the follower knows that it votes no more", || {
+        counted(&f, left) == Some(ids(&target))
+    })
+    .await;
+    let its_group = f.node(left).hosted_even_empty(&f.app).unwrap();
+    let timeout = Duration::from_millis(f.node(leader).config.raft.election_max_ms);
+    let until = tokio::time::Instant::now() + timeout * 4;
+    while tokio::time::Instant::now() < until {
+        let voted_for = its_group.metrics().vote.leader_id.node_id;
+        assert_ne!(voted_for, left as u64 + 1, "it stood for election");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(learners(&f, leader), [left as u64 + 1]);
+    f.node(leader).stop_move_at(None, false);
+    let _moved = moved_in_the_end(&f, &target).await;
+    assert!(learners(&f, f.leader()).is_empty());
+    f.until("its copy goes", || {
+        f.node(left).hosted_even_empty(&f.app).is_none()
+    })
+    .await;
+}
+
+/// A node that is down holds up neither the move that drops it nor the group, and drops its copy
+/// once it is back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_move_off_a_node_that_is_down_leaves_no_learner() {
+    let mut f = start_with(Cluster::start_with(4, more_fuel).await).await;
+    let (on, off) = nodes_of(&f);
+    let (leader, down) = (on[0], on[2]);
+    f.c.stop(down).await;
+    let target = [leader, on[1], off[0]];
+    let _moved = moved_in_the_end(&f, &target).await;
+    assert!(learners(&f, leader).is_empty());
+    let (id, ..) = f.put(150_000, 65).await;
+    assert!(holds_all(&f, leader, &id));
+    f.c.restart(down, more_fuel).await;
+    f.until("the node that was down drops its copy", || {
+        placed(&f, down) == ids(&target) && f.node(down).hosted_even_empty(&f.app).is_none()
+    })
+    .await;
+}
+
+/// A move sent right after another one ends too: at most it is told that the app is busy while the
+/// new leader takes the dropped follower out. The follower it brings back stays a voter.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_move_sent_right_after_another_one_ends() {
+    let f = start_with(Cluster::start_with(5, more_fuel).await).await;
+    let (on, off) = nodes_of(&f);
+    let _moved = moved(&f, on[0], &[on[1], off[0], off[1]]).await.unwrap();
+    let back = [on[1], off[0], on[2]];
+    let asked = std::time::Instant::now();
+    loop {
+        let leads = f.c.app_leader(&f.app).unwrap_or(off[0]);
+        match moved(&f, leads, &back).await {
+            Ok(_) => break,
+            Err(e) => assert!(
+                matches!(e.code(), Some("MOVE_IN_PROGRESS" | "NOT_LEADER")),
+                "{e}"
+            ),
+        }
+        assert!(asked.elapsed() < Duration::from_secs(10), "still busy");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    f.until("nobody is left over", || {
+        let leads = f.c.app_leader(&f.app);
+        leads.is_some_and(|l| learners(&f, l).is_empty()) && counted(&f, on[2]) == Some(ids(&back))
+    })
+    .await;
+    let (id, ..) = f.put(150_000, 67).await;
+    assert!(holds_all(&f, on[2], &id));
+}
+
+/// The group's new leader takes out the follower that a move dropped together with the old leader.
+/// A move that wants that node back waits for it, and the node it joins then stays a voter.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_the_app_comes_back_to_while_the_dropped_are_taken_out_stays() {
+    let f = start_with(Cluster::start_with(5, more_fuel).await).await;
+    let (on, off) = nodes_of(&f);
+    let (old, stays, back) = (on[0], on[1], on[2]);
+    let target = [stays, off[0], off[1]];
+    for i in target {
+        f.node(i).stop_move_at(Some("taking out"), false);
+    }
+    let _moved = moved(&f, old, &target).await.unwrap();
+    let held = || (target.into_iter()).find(|i| f.node(*i).move_held_at() == Some("taking out"));
+    f.until("the new leader takes it out", || held().is_some())
+        .await;
+    let first = held().unwrap();
+    assert_eq!(learners(&f, first), [back as u64 + 1]);
+    assert_eq!(counted(&f, back), Some(ids(&target)));
+
+    let again = [stays, off[0], back];
+    let e = moved(&f, first, &again).await.unwrap_err();
+    assert_eq!(e.code(), Some("MOVE_IN_PROGRESS"), "{e}");
+    for i in target {
+        f.node(i).stop_move_at(None, false);
+    }
+    f.until("it is taken out", || learners(&f, first).is_empty())
+        .await;
+    let _moved = moved_in_the_end(&f, &again).await;
+    let (id, ..) = f.put(150_000, 66).await;
+    for _ in 0..30 {
+        assert_eq!(counted(&f, back), Some(ids(&again)));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(holds_all(&f, back, &id));
 }
 
 /// A move that fails while it holds the app's writes lets them go on, those that waited too, with
@@ -1345,27 +1470,169 @@ async fn a_move_the_cluster_version_rose_during_ends_when_sent_again() {
     assert!(target.iter().all(|i| holds_all(&f, *i, &id)));
 }
 
+/// Another app of the same bundle.
+async fn second_app(f: &Fixture) -> String {
+    let bundle = (f.node(0)).sys(|s| s.apps.records[&f.app].bundle.clone());
+    let body = json!({ "name": "second", "bundle": bundle });
+    let created = f.clients[0].apps().create(typed(body)).await;
+    created.unwrap().app_id
+}
+
+/// The first node of `on` that leads neither the system group nor the app's organization.
+fn leads_neither(f: &Fixture, on: &[usize]) -> usize {
+    let org = f.node(0).sys(|s| s.apps.records[&f.app].org.clone());
+    (on.iter().copied())
+        .find(|i| !f.node(*i).leads_org(&org) && !f.node(*i).system.status().is_leader)
+        .unwrap()
+}
+
+/// Hands the lead of the app's group to node `to`, a voter of it.
+async fn led_by(f: &Fixture, to: usize) {
+    let asked = std::time::Instant::now();
+    while f.c.app_leader(&f.app) != Some(to) {
+        assert!(asked.elapsed() < Duration::from_secs(10), "it never led");
+        if let Some(from) = f.c.app_leader(&f.app) {
+            let g = f.node(from).hosted(&f.app).unwrap();
+            let _asked = g.hand_lead_to(to as u64 + 1).await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// Adds node `joins` to the app's group as a learner, on its leader.
+async fn add_learner(f: &Fixture, joins: usize) {
+    let g = f.node(f.leader()).hosted(&f.app).unwrap();
+    let soon = tokio::time::Instant::now() + Duration::from_secs(10);
+    let _index = g
+        .add_learner_unwaited(joins as u64 + 1, f.c.urls[joins].clone(), soon)
+        .await
+        .unwrap();
+}
+
+/// A node that takes the dropped out of one app's group, and gets no further, goes on with the
+/// next app meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_app_whose_dropped_nodes_stay_holds_up_no_other() {
+    let mut f = start_with(Cluster::start_with(4, more_fuel).await).await;
+    let (on, off) = nodes_of(&f);
+    let leader = leads_neither(&f, &on);
+    let apps = [f.app.clone(), second_app(&f).await];
+    f.app.clone_from(&apps[1]);
+    let _moved = moved_in_the_end(&f, &on).await;
+    f.node(leader).stop_move_at(Some("taking out"), false);
+    for app in &apps {
+        f.app.clone_from(app);
+        led_by(&f, leader).await;
+        add_learner(&f, off[0]).await;
+    }
+    let node = Arc::clone(&f.c.nodes[leader].as_ref().unwrap().node);
+    f.until("both apps' groups are under way", || {
+        apps.iter().all(|app| node.begin_move(app).is_none())
+    })
+    .await;
+    node.stop_move_at(None, false);
+    for app in &apps {
+        f.app.clone_from(app);
+        f.until("the dropped are out", || learners(&f, leader).is_empty())
+            .await;
+    }
+}
+
+/// A leader without a majority that has a dropped node left to take out keeps no restore of the
+/// app out: it claims the app only once it is confirmed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_app_without_a_majority_is_restored_though_a_dropped_node_is_left() {
+    let f = start_with(Cluster::start_with(4, more_fuel).await).await;
+    let (_, off) = nodes_of(&f);
+    let leader = f.leader();
+    let node = Arc::clone(&f.c.nodes[leader].as_ref().unwrap().node);
+    let _written = node.backup().await.unwrap();
+    let group = node.hosted(&f.app).unwrap().id();
+    node.stop_move_at(Some("taking out"), false);
+    add_learner(&f, off[0]).await;
+    until_held(&f, leader, "taking out").await;
+    for url in &f.c.urls {
+        calimero_node::testing::silence_raft(url, group, true);
+    }
+    // Past the leader's lease, which lets it write without a majority.
+    tokio::time::sleep(Duration::from_millis(
+        node.config.raft.election_max_ms * 3 / 2,
+    ))
+    .await;
+    node.stop_move_at(None, false);
+    f.until("the clean-up under way gives up", || {
+        node.begin_move(&f.app).is_some()
+    })
+    .await;
+    for _ in 0..300 {
+        assert!(node.begin_move(&f.app).is_some(), "the app is claimed");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(learners(&f, leader), [off[0] as u64 + 1]);
+    let ops = f.c.client(leader);
+    ops.use_api_key("ops-secret").await;
+    let _restored: Value = ops
+        .transport()
+        .approved(
+            Request::new(Method::POST, format!("ops/apps/{}/restore", f.app)).json(json!({})),
+            None,
+            Some(&common::operator_sign),
+        )
+        .await
+        .unwrap();
+    assert_ne!(node.hosted(&f.app).unwrap().id(), group);
+}
+
+/// A leader that has yet to apply that a move names a new node leaves that node in the group: it
+/// reads the record again before it takes a learner out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_leader_behind_on_the_record_takes_no_joining_node_out() {
+    let f = start_with(Cluster::start_with(4, more_fuel).await).await;
+    let (on, off) = nodes_of(&f);
+    let tenant = f
+        .node(0)
+        .sys(|s| s.tenant_groups[&s.apps.records[&f.app].org]);
+    let behind = leads_neither(&f, &on);
+    let other = on.iter().copied().find(|i| *i != behind).unwrap();
+    led_by(&f, behind).await;
+    let dir = f.node(behind).config.data_dir.clone();
+    let groups = [calimero_node::node::SYSTEM_GROUP, tenant];
+    for group in groups {
+        calimero_log::testing::hold_apply(&dir, group);
+    }
+    let joins = off[0];
+    let union: Vec<usize> = on.iter().copied().chain([joins]).collect();
+    let proof = move_proof(&f, &[behind, other, joins]);
+    write_step(&f, other, &union, begins(&f, other), &proof).await;
+    add_learner(&f, joins).await;
+    let stays = async |passes: u32| {
+        for _ in 0..passes * 10 {
+            assert_eq!(learners(&f, behind), [joins as u64 + 1]);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    stays(5).await;
+    assert_eq!(placed(&f, behind), ids(&on));
+    for group in groups {
+        calimero_log::testing::release_apply(&dir, group);
+    }
+    f.until("it applied the move's begin", || {
+        placed(&f, behind) == ids(&union)
+    })
+    .await;
+    stays(3).await;
+}
+
 /// Two apps leave a node, which is held in the pass that drops them with one of them gone and
 /// the other, `f.app` from here on, still to go. Answers that node and the others.
 async fn held_between_two_removals(f: &mut Fixture) -> (usize, Vec<usize>) {
     let (on, off) = nodes_of(f);
     let first = f.app.clone();
-    let (org, bundle) = f.node(0).sys(|s| {
-        let a = &s.apps.records[&first];
-        (a.org.clone(), a.bundle.clone())
-    });
-    let second = f.clients[0]
-        .apps()
-        .create(typed(json!({ "name": "second", "bundle": bundle })))
-        .await
-        .map(|a| a.app_id)
-        .unwrap();
+    let second = second_app(f).await;
     f.app.clone_from(&second);
     let _moved = moved_in_the_end(f, &on).await;
-    // One that leads neither group a test makes it lag in.
-    let leaves = (on.iter().copied())
-        .find(|i| !f.node(*i).leads_org(&org) && !f.node(*i).system.status().is_leader)
-        .unwrap();
+    // The tests make it lag in both of those groups.
+    let leaves = leads_neither(f, &on);
     let dir = f.node(leaves).config.data_dir.clone();
     calimero_node::testing::keep_app_groups(&dir, true);
     let others: Vec<usize> = (0..4).filter(|i| *i != leaves).collect();
@@ -1381,10 +1648,10 @@ async fn held_between_two_removals(f: &mut Fixture) -> (usize, Vec<usize>) {
     f.node(leaves).stop_move_at(Some("removing"), false);
     calimero_node::testing::keep_app_groups(&dir, false);
     until_held(f, leaves, "removing").await;
-    if f.node(leaves).hosted(&second).is_none() {
+    if f.node(leaves).hosted_even_empty(&second).is_none() {
         f.app = first;
     }
-    assert!(f.node(leaves).hosted(&f.app).is_some());
+    assert!(f.node(leaves).hosted_even_empty(&f.app).is_some());
     (leaves, others)
 }
 
