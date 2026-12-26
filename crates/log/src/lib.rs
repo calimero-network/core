@@ -2071,8 +2071,11 @@ impl<M: Machine> Group<M> {
     /// Every voter and learner of the group, as the leader holds it once a majority confirmed that
     /// it leads: of its last committed membership and of one it wrote since, each with whether it
     /// votes for good (`members_of`).
+    /// Reads none of the applied state, which an install may hold.
     pub async fn confirmed_members(&self) -> Result<BTreeMap<NodeId, bool>, WriteError> {
-        self.read_strong(|_, _| ()).await?;
+        if self.leased_read_index().await.is_none() {
+            let _index = self.confirm_leader().await?;
+        }
         let raft = self.raft();
         let state = raft.with_raft_state(|st| {
             let members = &st.membership_state;
@@ -2133,16 +2136,21 @@ impl<M: Machine> Group<M> {
     }
 
     /// The members this copy's log names, `None` without a log. Asked of the Raft core, which
-    /// answers only once it has started: the metrics name nobody until then.
+    /// answers only once it has started: the metrics name nobody until then. Of a core that ended,
+    /// the last it said.
     pub async fn known_members(&self) -> Result<Option<BTreeSet<NodeId>>, WriteError> {
         let raft = self.raft();
         let state = raft.with_raft_state(|st| {
             let members = st.membership_state.effective().nodes();
             (st.log_ids.last()).map(|_| members.map(|(id, _)| *id).collect())
         });
-        from_core(&raft, state)
-            .await?
-            .map_err(|e| WriteError::Unavailable(e.to_string()))
+        let known = (from_core(&raft, state).await)
+            .and_then(|known| known.map_err(|e| WriteError::Unavailable(e.to_string())));
+        known.or_else(|e| {
+            let m = raft.metrics().borrow_watched().clone();
+            let last: BTreeSet<_> = m.membership_config.nodes().map(|(id, _)| *id).collect();
+            (!last.is_empty()).then_some(Some(last)).ok_or(e)
+        })
     }
 
     /// Hand leadership to `target` if it is a caught-up voter.

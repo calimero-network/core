@@ -908,6 +908,47 @@ async fn a_node_voted_out_while_cut_off_drops_its_copy_once_the_group_confirmed_
     assert!(holds_all(&f, f.leader(), &id));
 }
 
+/// A copy whose Raft core stopped before its node was voted out stays while the group names the
+/// node again, whatever the core last knew, and goes once the group does not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stopped_copy_stays_while_its_group_names_the_node() {
+    let f = start_with(Cluster::start_with(4, more_fuel).await).await;
+    let (on, off) = nodes_of(&f);
+    let (leader, stopped) = (on[0], on[2]);
+    let dir = f.node(stopped).config.data_dir.clone();
+    let g = f.node(stopped).hosted(&f.app).unwrap();
+    judge_nothing(&f, &[stopped], true);
+    calimero_log::testing::fail_state_reads(&dir, g.id());
+    calimero_log::testing::fail_applies(&dir, g.id(), 1);
+    let _file = f.put(150_000, 63).await;
+    f.until("the core stopped", || g.stopped().is_some()).await;
+
+    let target = [leader, on[1], off[0]];
+    let _moved = moved_in_the_end(&f, &target).await;
+    f.until("its own record names the other nodes", || {
+        placed(&f, stopped) == ids(&target)
+    })
+    .await;
+    let id = stopped as u64 + 1;
+    let soon = || tokio::time::Instant::now() + Duration::from_secs(10);
+    let led = f.node(f.leader()).hosted(&f.app).unwrap();
+    let addr = f.c.urls[stopped].clone();
+    let _index = led.add_learner_unwaited(id, addr, soon()).await.unwrap();
+    judge_nothing(&f, &[stopped], false);
+    for _ in 0..30 {
+        assert!(f.node(stopped).hosted_even_empty(&f.app).is_some());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(g.stopped().is_some(), "it learnt of no change");
+
+    led.remove_learners([id].into(), soon()).await.unwrap();
+    f.until("the node that is out drops its copy", || {
+        f.node(stopped).hosted_even_empty(&f.app).is_none()
+    })
+    .await;
+    calimero_log::testing::heal_state_reads(&dir, g.id());
+}
+
 /// A move another one took the place of before its voter change leaves the voters as they are, and
 /// the app writes on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

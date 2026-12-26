@@ -42,6 +42,9 @@ pub const MAX_RESTORE_POINTS_PER_APP: usize = 3;
 /// How often a node sweeps its restore points.
 pub const RESTORE_POINT_SWEEP_EVERY: Duration = Duration::from_secs(600);
 
+/// How often an undo looks whether the app it seeds is still held.
+const HELD_PAUSE: Duration = Duration::from_millis(200);
+
 /// `409 RESTORE_POINT_UNAVAILABLE`: the node that holds the restore point does not
 /// answer, or no longer has it.
 fn unavailable(why: &str) -> ApiError {
@@ -284,12 +287,23 @@ impl Node {
         let me = self
             .shared()
             .ok_or_else(|| ApiError::unavailable("the node is shutting down"))?;
-        // Held by a move or another try: `Node::resume_restore` seeds the undo after it.
-        let Some(moving) = me.begin_move(app_id) else {
-            return Ok(());
-        };
         let app_id = app_id.to_owned();
         self.spawn_until_stopped(async move {
+            // Another try may hold the app, or a move, which ends as this node drops the group it left.
+            let moving = loop {
+                let moving = me.begin_move(&app_id);
+                let under_way = me.sys(|s| {
+                    (s.apps.records.get(&app_id))
+                        .is_some_and(|a| a.group == group && a.restore.is_some())
+                });
+                if !under_way {
+                    return;
+                }
+                if let Some(moving) = moving {
+                    break moving;
+                }
+                tokio::time::sleep(HELD_PAUSE).await;
+            };
             match me.seed_restore(&app_id, group, &found, &moving).await {
                 Ok(_) => info!(app = %app_id, group, "undid an upgrade from its restore point"),
                 Err(e) => {

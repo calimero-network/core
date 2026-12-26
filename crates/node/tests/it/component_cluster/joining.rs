@@ -886,6 +886,23 @@ async fn an_upgrade_through_an_empty_replica_is_undone_to_the_apps_state() {
     assert_eq!(wire(undone.unwrap())["restored"], true);
     let read = get(&m.clients[0], &m.app, ViewsRequestConsistency::Strong, None).await;
     assert_eq!(read.unwrap(), json!("before"));
+
+    poll::until(EVENTUALLY, "the move ends and its group is gone", || {
+        let gone = (0..4).all(|i| !m.node(i).engine.hosts(m.group));
+        gone && m.moving.is_finished()
+    })
+    .await;
+    let record = m.node(0).sys(|s| s.apps.records[&m.app].clone());
+    assert_ne!(record.group, m.group);
+    assert!(record.restore.is_none());
+    let leader = m.c.app_leader(&m.app).unwrap();
+    let mut group = m.node(leader).hosted(&m.app).unwrap().status();
+    let mut replicas = record.replicas;
+    group.voters.sort_unstable();
+    replicas.sort_unstable();
+    assert_eq!((group.voters, group.learners), (replicas, vec![]));
+    let read = get(&m.clients[0], &m.app, ViewsRequestConsistency::Strong, None).await;
+    assert_eq!(read.unwrap(), json!("before"));
 }
 
 /// What a node does for all its apps in the background goes on while one of them is installed.
