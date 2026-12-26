@@ -305,6 +305,21 @@ files the node's backups still lack: its own pass, once a minute, copies them. A
   it with the backups, and delete from a copy only what the node's own directory no
   longer holds. The node drops a segment once no backup left in its directory may
   need it, so delete old backups (`.snap` and `.manifest`) and leave `segments/` to it.
+- Without an uploader the node deletes no backup, however old. Each one of an app that changed is one more
+  whole copy of its state, so the directory grows for as long as anything is written. Delete old
+  backups by age, never the newest of an app, and watch the free space of the directory's disk:
+  the node has no metric for the directory's size.
+- Where an uploader copies the directory and `--backup-upload-state` names its state file, the node
+  drops such a segment only once that file says it is uploaded, and deletes old backups by itself:
+  those uploaded and written before the newest complete one
+  ([the rule](/protocol/operator/#backups)). So look for an older backup where the uploader
+  put it, not on the node. When its `parts.at` stands still, `keptBefore` does
+  too: what was written since stays, and the directory grows. After 7 days no segment is deleted
+  at all, and the log says `counts no file bytes as uploaded` with `kind="tooOld"`. Backups go on, and
+  copying does until the disk is low. Look at the file with `jq .parts`, and get the
+  uploader going again; the next passes then clean up. If you stop using an uploader for good, start the
+  node without `--backup-upload-state`: it then drops a segment as soon as no backup may need it, and
+  deletes no backup.
 - Copy them off the machine; the directory stands in for object storage.
   A file whose name starts with `.` or ends in `.tmp` is unfinished or the node's own
   note: skip it. Every other file is complete and sealed once it is there, and the node
@@ -319,7 +334,7 @@ files the node's backups still lack: its own pass, once a minute, copies them. A
   and memberships made after the system backup are lost when a cluster is
   founded again. Copy `--backup-dir` off every node at least as often as
   you can afford to lose; keep several generations per app (the files are
-  named by index, so a plain sync keeps them all) and prune by age.
+  named by index, so a sync that deletes nothing at its target keeps them all) and prune by age.
 - **RTO** (how long a restore takes) is about the time to read the backup
   once on the seed and stream it once to each other replica: seconds for
   megabytes, minutes for gigabytes. The app answers `409 APP_RESTORING`
@@ -348,7 +363,8 @@ If a move of the app is unfinished (`moving` in `meroctl ops placement`), [end i
 1. Pick the backup: `{backup-dir}/{app}/{name}` and its `.manifest`, the
    newest one before the damage. Put both into the `--backup-dir` of a node
    that holds app replicas, under `{backup-dir}/{app}/` (the node that wrote
-   it already has them). For an app with files, put the files of `segments/` under
+   it already has them, unless it deleted them as [uploaded](#back-up-app-state): bring them
+   back, and restore soon, as they may go again once they are uploaded again). For an app with files, put the files of `segments/` under
    `{backup-dir}/{app}/segments/` too, without those whose names start with a dot: they are
    the notes of the node that wrote them. That node will seed the restore and become the
    app's first replica.
@@ -403,6 +419,8 @@ up: `503`), the app stays in `APP_RESTORING` until the seed takes it up again,
 the new group, from the backup the restore logged (its log warns `a restore
 that had stopped did not end`).
 Sending the restore again also starts it over, in a newer group.
+On a node with an uploader, look first whether the backup is still in the directory: where the request
+timed out, a clean-up may have come before the restore was known here. Bring it back from the uploads.
 Name the same backup again (`--backup <name>`): without a name the node takes the newest
 backup of the group backed up last, which may be another one.
 One move or restore of an app runs at a time (`409 MOVE_IN_PROGRESS`).

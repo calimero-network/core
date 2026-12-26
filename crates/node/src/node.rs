@@ -240,6 +240,9 @@ pub struct Config {
     pub replicas: usize,
     /// Where encrypted snapshots go (object storage stand-in), if anywhere.
     pub backup_dir: Option<PathBuf>,
+    /// The state file of the program that uploads `backup_dir`, if one is set up
+    /// (`backup::uploads`).
+    pub backup_upload_state: Option<PathBuf>,
     /// The recovery disk (`--recovery-dir`), if any: backups sealed to the
     /// key of whoever upgrades each app, which outlive every mero-kms
     /// ([`crate::recovery_disk`]).

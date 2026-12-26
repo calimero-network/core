@@ -30,6 +30,9 @@ pub mod build;
 pub mod chain;
 pub mod copy;
 pub mod pack;
+pub(crate) mod uploads;
+
+use uploads::{lets_go, Uploads};
 
 /// The app's TEE key: what values sealed to the app's TEE (`TeeSecret`, an
 /// `#[app::tee]` run's own state) open with. The cluster is the app's TEE, so
@@ -172,6 +175,8 @@ pub struct Checked {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct CheckedGroup {
     group: u64,
+    /// Whether it is an app's group, whose complete backup holds an app's state.
+    app: bool,
     pub(crate) found: GroupBackup,
     /// The newest backup as it last opened: while its files are unchanged they are not read again.
     opened: Option<Opened>,
@@ -185,6 +190,13 @@ pub(crate) struct CheckedGroup {
     written: Option<Span>,
     /// Whether this pass looked at the directory again ([`Self::stands`]).
     pub(crate) relisted: bool,
+    /// Whether [`Self::prune_segments`] may delete in this pass: every note of what waits read.
+    pub(crate) may_prune: bool,
+    /// Whether it did its work since the directory changed: no segment the newest backup lists is
+    /// noted as unlisted then.
+    pruned: bool,
+    /// Older backups [`Self::drop_uploaded`] read last, so that it reads none again unchanged.
+    read_before: Vec<Opened>,
 }
 
 /// What reading a backup whole found.
@@ -201,6 +213,12 @@ impl CheckedGroup {
     pub(crate) fn segments(&self) -> Option<(&Arc<[SegmentHash]>, u64)> {
         let opened = self.opened.as_ref()?;
         Some((&opened.segments, self.found.written_at?))
+    }
+
+    /// [`Self::segments`] where none of them is noted as unlisted.
+    pub(crate) fn segments_noted(&self) -> Option<&Arc<[SegmentHash]>> {
+        let (segments, _) = self.segments()?;
+        self.pruned.then_some(segments)
     }
 
     /// When the oldest backup of the subject was written, if every one says.
@@ -251,15 +269,17 @@ impl CheckedGroup {
         }
     }
 
-    /// Drop the segments of `subject` in `dir` that no backup there lists. After an error the next
+    /// Drop the segments of `subject` in `dir` that no backup there lists and that, with an
+    /// uploader, are uploaded; none unless [`Self::may_prune`]. After an error the next
     /// pass looks at the directory again, and with it does this again.
     pub(crate) fn prune_segments(
         &mut self,
         dir: &Path,
         subject: &str,
         file_key: &[u8; 32],
+        uploads: Option<&Uploads>,
     ) -> eyre::Result<()> {
-        let Some((segments, _)) = self.segments() else {
+        let Some((segments, _)) = self.segments().filter(|_| self.may_prune) else {
             return Ok(());
         };
         let listed: HashSet<_> = (segments.iter())
@@ -267,7 +287,8 @@ impl CheckedGroup {
             .collect();
         let listed = |name: &str| parse_hex32(name).is_some_and(|tag| listed.contains(&tag));
         let at = dir.join(subject).join(SEGMENTS);
-        let pruned = prune_segments(&at, listed, self.written);
+        let pruned = prune_segments(&at, listed, self.written, uploads);
+        self.pruned = pruned.is_ok();
         if pruned.is_err() {
             self.listed = None;
         }
@@ -603,9 +624,23 @@ pub fn keep_code(
 
 /// Write `name` in `dir` whole or not at all: under a temporary name, made durable, then renamed.
 fn put_file(dir: &Path, name: &str, bytes: &[u8]) -> eyre::Result<()> {
+    put_file_written(dir, name, bytes, None)
+}
+
+/// [`put_file`], and where `at` is given the file says that it was last written then.
+fn put_file_written(
+    dir: &Path,
+    name: &str,
+    bytes: &[u8],
+    at: Option<SystemTime>,
+) -> eyre::Result<()> {
     let tmp = dir.join(format!(".{name}.tmp"));
     std::fs::write(&tmp, bytes)?;
-    std::fs::File::open(&tmp)?.sync_all()?;
+    let file = std::fs::File::options().write(true).open(&tmp)?;
+    if let Some(at) = at {
+        file.set_modified(at)?;
+    }
+    file.sync_all()?;
     std::fs::rename(&tmp, dir.join(name))?;
     sync_dir(dir)
 }
@@ -629,20 +664,22 @@ pub(crate) fn kept_segments(dir: &Path, app_id: &str) -> std::io::Result<HashSet
 }
 
 /// Keep segment `hash` of `app_id`'s files in `dir`, sealed under a key derived from the app's
-/// file key, as on the recovery disk: the same bytes on every node.
+/// file key, as on the recovery disk: the same bytes on every node. Where `at` is given, it says
+/// that it was last written then.
 pub(crate) fn keep_segment(
     dir: &Path,
     app_id: &str,
     file_key: &[u8; 32],
     hash: &str,
     bytes: &[u8],
+    at: Option<SystemTime>,
 ) -> eyre::Result<()> {
     #[cfg(feature = "testing")]
     crate::testing::backup_file_write(dir);
-    let at = dir.join(app_id).join(SEGMENTS);
-    std::fs::create_dir_all(&at)?;
+    let segments = dir.join(app_id).join(SEGMENTS);
+    std::fs::create_dir_all(&segments)?;
     let sealed = crate::node::recovery_disk::seal_segment(file_key, hash, bytes)?;
-    put_file(&at, &segment_name(file_key, hash), &sealed)
+    put_file_written(&segments, &segment_name(file_key, hash), &sealed, at)
 }
 
 /// Segment `hash` as [`keep_segment`] kept it in the app directory `app_dir`; `None`: it is not
@@ -696,13 +733,14 @@ pub(crate) fn list_again(
 }
 
 /// Delete the segments in `at` that the newest backup does not list (`listed`, by file name) once every backup
-/// that may list them is gone: a segment is noted with when the latest backup there was `written`,
-/// and goes when the oldest left was written after that. The newest may not be the latest: a clock
-/// may go back.
+/// that may list them is gone and `uploads` lets them go: a segment is noted with when the latest
+/// backup there was `written`, and goes when the oldest left was written after that. The newest may
+/// not be the latest: a clock may go back.
 fn prune_segments(
     at: &Path,
     listed: impl Fn(&str) -> bool,
     written: Option<Span>,
+    uploads: Option<&Uploads>,
 ) -> eyre::Result<()> {
     let Some((oldest, latest)) = written else {
         return Ok(());
@@ -714,7 +752,7 @@ fn prune_segments(
             continue;
         }
         let since = before.get(&name).copied().unwrap_or(latest);
-        if oldest > since {
+        if oldest > since && lets_go(uploads, &at.join(&name))? {
             std::fs::remove_file(at.join(&name))?;
         } else {
             let _none = now.insert(name, since);
@@ -727,8 +765,14 @@ fn prune_segments(
 }
 
 /// Delete the segments of `app_id` in `dir` when no backup is beside them, once nothing changed
-/// there for `age`: whoever brings a backup may bring its segments first. Answers whether it did.
-pub(crate) fn drop_orphans(dir: &Path, app_id: &str, age: Duration) -> eyre::Result<bool> {
+/// there for `age` (whoever brings a backup may bring its segments first) and `uploads` lets every
+/// one go. Answers whether it did.
+pub(crate) fn drop_orphans(
+    dir: &Path,
+    app_id: &str,
+    age: Duration,
+    uploads: Option<&Uploads>,
+) -> eyre::Result<bool> {
     use std::os::unix::fs::MetadataExt as _;
 
     let app_dir = dir.join(app_id);
@@ -742,6 +786,14 @@ pub(crate) fn drop_orphans(dir: &Path, app_id: &str, age: Duration) -> eyre::Res
         if since.unwrap_or_default() < age {
             return Ok(false);
         }
+    }
+    // Each is looked at, which dates one from the future anew: else one more of them an attempt.
+    let mut all = true;
+    for name in names(&at)?.iter().filter(|n| !n.starts_with('.')) {
+        all &= lets_go(uploads, &at.join(name))?;
+    }
+    if !all {
+        return Ok(false);
     }
     std::fs::remove_dir_all(&at)?;
     Ok(true)
@@ -1426,6 +1478,7 @@ pub(crate) fn check_newest(
         let elsewhere = covered.index.is_some() && covered.index != last.found.index;
         let same = CheckedGroup {
             relisted: false,
+            may_prune: false,
             ..last.clone()
         };
         return same.judge(covered.fault.or(elsewhere.then_some(reason::UNCLEAR)));
@@ -1478,6 +1531,7 @@ pub(crate) fn check_newest(
     };
     let checked = CheckedGroup {
         group,
+        app: covered.app,
         found,
         opened,
         damaged,
@@ -1485,6 +1539,9 @@ pub(crate) fn check_newest(
         seen,
         written,
         relisted: true,
+        may_prune: false,
+        pruned: false,
+        read_before: last.map_or_else(Vec::new, |l| l.read_before.clone()),
     };
     // A file that does not open says more than that this pass could not replace it.
     let unreadable = checked.damaged.is_some() && covered.fault == Some(reason::FAILED);
@@ -2156,7 +2213,7 @@ pub(crate) mod tests {
         let key = file_key(&[7; 32], "app");
         let bytes = b"the bytes of a file".to_vec();
         let hash = hex::encode(ring::digest::digest(&ring::digest::SHA256, &bytes));
-        keep_segment(dir.path(), "app", &key, &hash, &bytes).unwrap();
+        keep_segment(dir.path(), "app", &key, &hash, &bytes, None).unwrap();
         let name = segment_name(&key, &hash);
         let kept = kept_segments(dir.path(), "app").unwrap();
         assert_eq!(kept, [name.clone()].into());
@@ -2173,7 +2230,7 @@ pub(crate) mod tests {
         let file = at.join(SEGMENTS).join(&name);
         let mut sealed = std::fs::read(&file).unwrap();
         assert!(!sealed.windows(5).any(|w| w == b"bytes"), "sealed on disk");
-        keep_segment(dir.path(), "app", &key, &hash, &bytes).unwrap();
+        keep_segment(dir.path(), "app", &key, &hash, &bytes, None).unwrap();
         assert_eq!(
             std::fs::read(&file).unwrap(),
             sealed,
@@ -2207,32 +2264,79 @@ pub(crate) mod tests {
         };
         let is_listed = |name: &str| name == "kept";
         // The backup written at 200 is the first without it; the one at 100 lists it.
-        prune_segments(at, is_listed, Some((100, 200))).unwrap();
+        prune_segments(at, is_listed, Some((100, 200)), None).unwrap();
         assert_eq!(left(), ["dropped", "kept"]);
         // Later passes still count from the first backup without it.
-        prune_segments(at, is_listed, Some((200, 300))).unwrap();
+        prune_segments(at, is_listed, Some((200, 300)), None).unwrap();
         assert_eq!(left(), ["dropped", "kept"]);
         // One backup does not say when it was written: nothing goes.
-        prune_segments(at, is_listed, None).unwrap();
+        prune_segments(at, is_listed, None, None).unwrap();
         assert_eq!(left(), ["dropped", "kept"]);
-        prune_segments(at, is_listed, Some((201, 400))).unwrap();
+        prune_segments(at, is_listed, Some((201, 400)), None).unwrap();
         assert_eq!(left(), ["kept"]);
 
         // Listed again meanwhile, it counts from anew.
         std::fs::write(at.join("back"), b"x").unwrap();
-        prune_segments(at, is_listed, Some((500, 500))).unwrap();
+        prune_segments(at, is_listed, Some((500, 500)), None).unwrap();
         let both = |name: &str| ["kept", "back"].contains(&name);
-        prune_segments(at, both, Some((500, 600))).unwrap();
-        prune_segments(at, is_listed, Some((600, 700))).unwrap();
+        prune_segments(at, both, Some((500, 600)), None).unwrap();
+        prune_segments(at, is_listed, Some((600, 700)), None).unwrap();
         assert_eq!(left(), ["back", "kept"]);
+    }
+
+    #[test]
+    fn with_an_uploader_a_segment_no_backup_lists_goes_only_once_it_is_uploaded() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = dir.path();
+        std::fs::write(at.join("dropped"), b"x").unwrap();
+        std::fs::write(at.join("kept"), b"x").unwrap();
+        let listed = |name: &str| name == "kept";
+        let left = |written, uploads| {
+            prune_segments(at, listed, Some(written), Some(&Uploads::of(uploads))).unwrap();
+            let mut left = names(at).unwrap();
+            left.retain(|n| !n.starts_with('.'));
+            left.len()
+        };
+        let all = Ok(u64::MAX);
+        assert_eq!(left((100, 200), all), 2, "a kept backup may list it");
+        assert_eq!(left((201, 400), Err("tooOld")), 2);
+        assert_eq!(left((201, 400), Ok(1)), 2);
+        assert_eq!(
+            left((201, 400), all),
+            1,
+            "noted since the first backup without it"
+        );
+        assert!(at.join("kept").exists());
+    }
+
+    #[test]
+    fn with_an_uploader_an_app_without_a_backup_keeps_its_segments_until_all_are_uploaded() {
+        let dir = tempfile::tempdir().unwrap();
+        for c in ["a", "b"] {
+            keep_segment(dir.path(), "app", &[1; 32], &c.repeat(64), b"x", None).unwrap();
+        }
+        let drop = |parts| {
+            drop_orphans(dir.path(), "app", Duration::ZERO, Some(&Uploads::of(parts))).unwrap()
+        };
+        let later = dir.path().join("app").join(SEGMENTS);
+        let later = later.join(segment_name(&[1; 32], &"b".repeat(64)));
+        let hour = SystemTime::now() + Duration::from_secs(3600);
+        let file = std::fs::File::options().write(true).open(later).unwrap();
+        file.set_modified(hour).unwrap();
+        let after = |secs| Ok(crate::types::now_secs() + secs);
+        assert!(!drop(Err("tooOld")));
+        assert!(!drop(after(1800)), "one is not uploaded");
+        assert_eq!(kept_segments(dir.path(), "app").unwrap().len(), 2);
+        assert!(drop(after(7200)));
     }
 
     #[test]
     fn segments_go_with_the_last_backup_of_an_app_once_nothing_changes_there() {
         let dir = tempfile::tempdir().unwrap();
         let name = add_backup(dir.path(), "app", 1, 3, 10);
-        keep_segment(dir.path(), "app", &[1; 32], &"a".repeat(64), b"x").unwrap();
-        let drop_after = |age| drop_orphans(dir.path(), "app", Duration::from_secs(age)).unwrap();
+        keep_segment(dir.path(), "app", &[1; 32], &"a".repeat(64), b"x", None).unwrap();
+        let drop_after =
+            |age| drop_orphans(dir.path(), "app", Duration::from_secs(age), None).unwrap();
         assert!(!drop_after(0), "a backup is beside them");
         let at = dir.path().join("app");
         std::fs::remove_file(manifest_path(&at, &name)).unwrap();
@@ -2303,11 +2407,11 @@ pub(crate) mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let _name = add_backup(dir.path(), "app", 1, 3, 10);
-        keep_segment(dir.path(), "app", &[1; 32], &"a".repeat(64), b"x").unwrap();
+        keep_segment(dir.path(), "app", &[1; 32], &"a".repeat(64), b"x", None).unwrap();
         let at = dir.path().join("app");
         let mode = |m| std::fs::set_permissions(&at, std::fs::Permissions::from_mode(m)).unwrap();
         mode(0o300);
-        let _dropped = drop_orphans(dir.path(), "app", Duration::ZERO);
+        let _dropped = drop_orphans(dir.path(), "app", Duration::ZERO, None);
         mode(0o700);
         assert_eq!(kept_segments(dir.path(), "app").unwrap().len(), 1);
     }
@@ -2316,7 +2420,7 @@ pub(crate) mod tests {
     fn a_segment_stays_for_a_backup_written_before_the_clock_went_back() {
         let dir = tempfile::tempdir().unwrap();
         let key = file_key(&[7; 32], "app");
-        keep_segment(dir.path(), "app", &key, &"a".repeat(64), b"x").unwrap();
+        keep_segment(dir.path(), "app", &key, &"a".repeat(64), b"x", None).unwrap();
         let _lists_it = add_backup(dir.path(), "app", 50, 3, 1000);
         let first = add_backup(dir.path(), "app", 1, 4, 450);
         let pass = |index| {
@@ -2329,7 +2433,10 @@ pub(crate) mod tests {
             };
             let mut checked = check_newest(dir.path(), &[7; 32], &covered, None);
             assert!(checked.found.good);
-            checked.prune_segments(dir.path(), "app", &key).unwrap();
+            checked.may_prune = true;
+            checked
+                .prune_segments(dir.path(), "app", &key, None)
+                .unwrap();
         };
         pass(1);
         let _later = add_backup(dir.path(), "app", 2, 4, 460);
@@ -2342,6 +2449,41 @@ pub(crate) mod tests {
         pass(2);
         let kept = kept_segments(dir.path(), "app").unwrap();
         assert!(kept.contains(&segment_name(&key, &"a".repeat(64))));
+    }
+
+    /// What an earlier note says of a segment is in question until a clean-up looked at it.
+    #[test]
+    fn what_the_newest_lists_counts_as_noted_only_after_a_clean_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = file_key(&[7; 32], "app");
+        keep_segment(dir.path(), "app", &key, &"a".repeat(64), b"x", None).unwrap();
+        let _name = add_backup(dir.path(), "app", 1, 3, 10);
+        let covered = Covered {
+            app: true,
+            subject: "app".to_owned(),
+            group: 3,
+            index: Some(1),
+            fault: None,
+        };
+        let mut checked = check_newest(dir.path(), &[7; 32], &covered, None);
+        let prunes = |checked: &mut CheckedGroup, may| {
+            checked.may_prune = may;
+            let _pruned = checked.prune_segments(dir.path(), "app", &key, None);
+            (
+                checked.segments().is_some(),
+                checked.segments_noted().is_some(),
+            )
+        };
+        assert_eq!(prunes(&mut checked, false), (true, false));
+        assert_eq!(prunes(&mut checked, true), (true, true));
+        let last = checked.clone();
+        let _later = add_backup(dir.path(), "app", 2, 3, 20);
+        let covered = Covered {
+            index: Some(2),
+            ..covered
+        };
+        let mut again = check_newest(dir.path(), &[7; 32], &covered, Some(&last));
+        assert_eq!(prunes(&mut again, false), (true, false));
     }
 
     #[test]
@@ -2362,7 +2504,8 @@ pub(crate) mod tests {
         first.listed =
             Directory::settled(&dir.path().join("app"), now).map(|d| (d, Instant::now()));
         assert!(first.stands(4, first.listed.as_ref()));
-        assert!(first.prune_segments(dir.path(), "app", &key).is_err());
+        first.may_prune = true;
+        assert!(first.prune_segments(dir.path(), "app", &key, None).is_err());
         let next = check_newest(dir.path(), &[7; 32], &covered, Some(&first));
         assert!(next.relisted, "the clean-up is tried again");
         let read = |c: &CheckedGroup| Arc::clone(c.segments().unwrap().0);
