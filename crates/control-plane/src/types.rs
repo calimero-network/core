@@ -1661,6 +1661,10 @@ pub struct Org {
     /// [`MAX_APPROVAL_AGE_SECS`]. Left out when empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pending_upgrades: BTreeMap<AppId, PendingApproval>,
+    /// In root's mirror alone: the moves that wait in the organization, by id, and their apps
+    /// ([`crate::system::WaitingMove`]). Root deletes neither side of a move it names.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub arriving: BTreeMap<String, AppId>,
 }
 
 /// The shortest hold an update policy names ([`UpgradePolicy::hold_hours`]): Calimero's
@@ -2032,6 +2036,7 @@ impl Org {
             upgrade_policy: None,
             app_upgrade_policies: BTreeMap::new(),
             pending_upgrades: BTreeMap::new(),
+            arriving: BTreeMap::new(),
         }
     }
 
@@ -2163,6 +2168,18 @@ impl Org {
     #[must_use]
     pub fn writes_team(&self, account: &str, team: &str) -> bool {
         self.in_team(account, team) && self.team_role(account, team) != Some(TeamRole::ReadOnly)
+    }
+
+    /// Whether `account`, who reaches this organization's `app`, may not write it: they come only
+    /// through teams they do not write. A name, or the whole organization, writes.
+    #[must_use]
+    pub fn only_reads(&self, account: &str, app: &AppRecord) -> bool {
+        let teams = app.access.teams();
+        !(teams.is_empty()
+            || account == app.owner
+            || app.access.org_wide()
+            || app.access.names(account))
+            && teams.iter().all(|t| !self.writes_team(account, t))
     }
 
     /// Whether `account` sees `team` at all (its name, members, metadata): a

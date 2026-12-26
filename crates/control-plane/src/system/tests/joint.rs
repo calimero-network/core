@@ -1352,6 +1352,7 @@ fn a_move_brings_no_joint_account_along() {
         source: None,
         accounts: vec![],
         payer: None,
+        waits: false,
     };
     let _ok = r.m.run_unproven(moved).unwrap();
     let org = &r.m.state.orgs.records[&p("alice")];

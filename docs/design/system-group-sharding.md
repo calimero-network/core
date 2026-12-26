@@ -889,16 +889,90 @@ tenant not seeded yet); prejudge waiting for a new organization's tenant; and
 `ACTIVE = true` on the nine modules above: 64 of 70 pass (from 48 after the
 governance slice), then more with the read and prejudge fixes. Then:
 
-- **Two-phase `MoveApp`.** The move applies on the **target's** tenant, carrying
-  the app's record, the source organization's record and its members' accounts
-  (read from the source's tenant at propose) and root's accounting the quotas
-  are judged by (`MovePayer`: file bytes and compute runs, loaded for the
-  judgment and put back). The source's tenant then applies `ReleaseApp`, which
-  re-judges the same consent against its own records (the actor manages the
-  app there), drops the app and what the move dropped at the source, and marks
-  it `moved_out`; its mirror tells root, which **re-homes** the app (its file
-  bytes and compute runs to the target as payer, its origins forgotten) rather
-  than deleting it, and the target's mirror then brings the record.
+- **`MoveApp` in two tenants.** The move applies on the **target's** tenant,
+  carrying the app's record, the source organization's record and its members'
+  accounts (read from the source's tenant at propose) and root's accounting the
+  quotas are judged by (`MovePayer`: file bytes and compute runs, loaded for the
+  judgment and put back). It judges the move there and leaves it waiting
+  (`waiting_moves`): the app, its people and their rows are not in the target
+  yet, and nothing reads the entry but the move's end. The source's tenant then
+  applies `ReleaseApp`, which carries what was judged (`JudgedMove`: the app's
+  record and who comes along, at which role) and re-judges the same consent
+  against its own records (the actor manages the app there). It refuses a record
+  that changed since, or anyone who gained or lost the app
+  (`CHANGED_WHILE_MOVING`); otherwise it drops the app and what the move dropped
+  at the source, and notes in `moved_out` where it went and by which move.
+  `LandApp` then puts the app and its people in the target, or drops the waiting
+  entry when the source kept the app. The source's mirror tells root, which
+  **re-homes** the app (its file bytes and compute runs to the target as payer,
+  its origins forgotten) rather than deleting it, and the target's mirror then
+  brings the record. While a move waits, the target's mirror says nothing of its
+  app: root, which may name the target already, does not take an app that has
+  yet to land for a deleted one. Root notes by which move it was handed the app
+  (`moved_in`) until the target first reports it, and the target notes the same
+  as the app lands, or as its group is seeded from root's copy. A target that
+  knows nothing of that move, because its group went back to a state from before
+  it, deletes nothing: root keeps the app and its data, which nobody reaches
+  until the cluster is founded again from its backups, and which go when the
+  target is deleted. This holds up to the target's first report of the app: one
+  that goes back to before the move after that report deletes the app, as it
+  does any app its group lost. A copy that a move of an earlier cluster version
+  left in the target serves nobody while the app moves there (`Apps::in_use`).
+- **A move always ends, and the source decides how.** The three writes run in a
+  task of their own, so a caller who leaves does not stop them. If their node
+  stops, the leader of the target's tenant ends every move it has seen waiting
+  for 30 seconds. It asks the source with `KeepApp`: a source that still holds
+  the app keeps it, and raises the app's `replicas_epoch` so that a `ReleaseApp`
+  judged before is refused for good; one that let it go by this move says so.
+  Once root was handed the app by this move the source is not asked: it may be
+  deleted by then, or its id another organization's. Nor is it asked where root
+  names the target by another move: the source let the app go by that one, so
+  this one drops, and the app the target holds is in use again.
+  Each entry carries the move's nonce, so ending a move twice, or a later move
+  of the same app, changes nothing. A deleted app takes its note along, so an
+  app that went away once and came back is deleted, not handed on.
+- **People during a move.** Whoever loses their membership of the target, or
+  their place in its app team, while a move waits is struck from that move, by
+  whatever command: each is judged on what they held before it and after
+  (`leave_waiting_moves`). A member the target leaves outside an app team it
+  makes closed meanwhile is struck too; a landing that makes a closed team
+  strikes nobody. Members keep the role the target gives
+  them. Whoever only reads the app in the source gets a read-only row, or stays
+  behind where the target has no app team to hold one. Whoever is in the target's
+  app team already, by a row or because it is open, keeps what they may do
+  there. A mover who is still an admin of the target when the
+  app lands brings it with its owner as recorded, also one the target removed
+  meanwhile: that owner keeps the name without its powers, as after any removal.
+  A mover who is no admin there any more brings nobody in, and only then does an
+  owner who is not at least a member lose the app to the target's owner. A
+  recovery of the target hands the previous owner's apps to the new one, those
+  on their way included. The target is not handed to a joint account while a
+  move waits in it.
+- **Neither side is deleted under a move.** The target's mirror names the moves
+  that wait there (`Org::arriving`, in root's copy alone). The source is asked
+  to let the app go only once root, read after the target judged, names the
+  move, still names the source for the app and, where the app came to the source
+  by a move, has the source's first report of it: root could not hand it on
+  before. The node sends that report itself; where it cannot, the move is
+  refused and the app stays (`SystemState::may_let_go`). And root deletes
+  neither the target nor the source until the move ended or the app is the
+  target's. The app lands only once root names the target for it. An
+  organization's group that lost its majority for good is not restored alone:
+  the operator founds the cluster again from its backups, which seeds every
+  organization from root's mirror. A move that waited is then gone: the app is
+  where root named it, in the target without the people of the move once the
+  source had let it go.
+- **A mirror never goes back.** A node reports to root only what the tenant's
+  leader confirmed after root was read, and nothing when it cannot. Root's count
+  of each mirror goes up with every one it applies, so one computed earlier and
+  applied later is refused, and a node that finds the count changed since its
+  copy was confirmed confirms it again or reports nothing. Below the cluster version that brings
+  `waitingMoves`, a node of this release moves no app (`409
+  FEATURE_NOT_ACTIVE`); one of an earlier release puts it in the target at
+  once, as it read it before the move, and `ReleaseApp` carries no judged record.
+- **A move left half done by an earlier cluster version.** Root names the source.
+  The same move sent again ends it: it is judged on the source's record, and the
+  app lands in place of the copy the target held.
 - **A deleted organization stays deleted on root.** `DeleteOrg` drops root's
   binding and mirror base with the record, and root refuses a `MirrorTenant`
   for an organization it no longer binds: one computed before the deletion
@@ -924,9 +998,7 @@ governance slice), then more with the read and prejudge fixes. Then:
 
 Measured at `ACTIVE = true`: `deployments`, `move_app`, `deployers`,
 `app_origins` and `approval_bypasses` all pass. Still open: `ImportHolder`
-writing apps on root, a `ReleaseApp` the source refuses after the target moved
-the app (the app then sits in both until a person acts; the reconcile loop does
-not yet complete or undo a half-done move), app invites of a moved app (dropped
+writing apps on root, app invites of a moved app (dropped
 at the source, not carried), and the per-tenant cap of public links (the
 cluster-wide `MAX_PUBLIC_LINKS` counts one tenant's apps).
 

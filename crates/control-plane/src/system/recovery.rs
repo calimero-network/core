@@ -915,6 +915,11 @@ fn finish_recovery(
             reassigned.push(id.clone());
         }
     }
+    for (_, waiting) in state.apps.waiting_moves.iter_mut() {
+        if waiting.to == org && previous.contains(&waiting.judged.app.owner) {
+            waiting.judged.app.owner.clone_from(&actor);
+        }
+    }
     for app in &reassigned {
         state.forget_app_origins(app);
         state.forget_operator_grants(&Grantee::App(app.clone()));

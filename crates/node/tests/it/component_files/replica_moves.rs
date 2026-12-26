@@ -1748,10 +1748,16 @@ enum Gets {
 
 /// Moves the app onto three other nodes, and its record to another organization as it was before:
 /// the nodes it is on keep it, also over a restart, no other node leads it, and the move sent again
-/// to a node without the app ends with every write.
+/// to a node without the app ends with every write. The cluster is raised from 1.0.9 between the two
+/// writes of the app's move: from 1.0.10 on the source refuses such a record.
 async fn a_move_the_record_does_not_show_ends_when_sent_again(gets: Gets) {
+    use crate::common::egress::{self, lands_before_root_knows, raise_between_the_writes};
     use calimero_node::testing::{hold_org_moves, parked_org_moves};
-    let mut f = start_with(Cluster::start_with(6, more_fuel).await).await;
+    let config = |cfg: &mut calimero_node::Config| {
+        more_fuel(cfg);
+        lands_before_root_knows(cfg);
+    };
+    let mut f = start_with(Cluster::start_with(6, config).await).await;
     let nodes: Vec<usize> = (0..6).collect();
     let (from, target) = nodes_of(&f);
     let (before, ..) = f.put(150_000, 70).await;
@@ -1769,7 +1775,7 @@ async fn a_move_the_record_does_not_show_ends_when_sent_again(gets: Gets) {
     let dirs: Vec<_> = (nodes.iter())
         .map(|i| f.node(*i).config.data_dir.clone())
         .collect();
-    let hold = |on: bool| dirs.iter().for_each(|dir| hold_org_moves(dir, on));
+    let hold = |on: bool| dirs.iter().for_each(|dir| hold_org_moves(dir, 0, on));
     hold(true);
     let leaves = async {
         let mut pk = f.passkey.lock().await;
@@ -1778,7 +1784,7 @@ async fn a_move_the_record_does_not_show_ends_when_sent_again(gets: Gets) {
     };
     let meanwhile = async {
         f.until("the organization move read the record", || {
-            dirs.iter().any(|dir| parked_org_moves(dir) == 1)
+            dirs.iter().any(|dir| parked_org_moves(dir, 0) == 1)
         })
         .await;
         if gets == Gets::ToItsVoterChange {
@@ -1803,7 +1809,11 @@ async fn a_move_the_record_does_not_show_ends_when_sent_again(gets: Gets) {
             Gets::ToItsVoterChange => before,
         };
         f.node(from[0]).stop_move_at(None, false);
+        for dir in &dirs {
+            hold_org_moves(dir, 1, true);
+        }
         hold(false);
+        raise_between_the_writes(&egress::nodes_of(&f.c)).await;
         id
     };
     let (left, id) = tokio::join!(leaves, meanwhile);

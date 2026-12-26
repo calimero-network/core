@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    BundleRecord, Deployer, DeployerGrant, Deployment, Governance, Grantee, OrgQuotas,
+    BundleRecord, Deployer, DeployerGrant, Deployment, Governance, Grantee, MovedOut, OrgQuotas,
     PackageRecord, PoolConfig, PublisherBinding, Quotas, Rejection, SystemState,
 };
 use crate::types::{AppId, AppInvite, AppRecord, NodeRecord, Org, OrgId};
@@ -158,7 +158,7 @@ impl ClusterRecords {
 
 /// Whether two records are the same, by what they serialize to: what a replica
 /// or a mirror holds is what the log carried.
-fn same<T: Serialize>(a: &T, b: &T) -> bool {
+pub(super) fn same<T: Serialize>(a: &T, b: &T) -> bool {
     serde_json::to_value(a).ok() == serde_json::to_value(b).ok()
 }
 
@@ -513,7 +513,7 @@ pub enum TenantRecord {
         /// Gone from this organization to another (`ReleaseApp`): root
         /// re-homes it rather than deleting it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        moved_to: Option<OrgId>,
+        moved_to: Option<MovedOut>,
     },
     AppInvite {
         key: String,
@@ -522,7 +522,7 @@ pub enum TenantRecord {
 }
 
 /// The part of an organization's record root mirrors: all of it, but its own
-/// metadata stands in as a placeholder of the same size. Only the organization's
+/// metadata stands in as a placeholder of the same size, and the moves waiting in it are named. Only the organization's
 /// readers use the metadata itself, and every node reads it from the tenant group
 /// it holds (`Node::org_of`); other organizations' tenants read only its size,
 /// for the per-account metadata bound (`state_caps::check_metadata`). So a
@@ -530,9 +530,13 @@ pub enum TenantRecord {
 /// Members' metadata stays whole: root-side readers name members by it (the
 /// consent page).
 #[must_use]
-pub fn root_view(org: &crate::types::Org) -> crate::types::Org {
+pub fn root_view(org: &crate::types::Org, tenant: &SystemState) -> crate::types::Org {
+    let waiting = tenant.apps.waiting_moves.iter();
     crate::types::Org {
         metadata: same_size(&org.metadata),
+        arriving: waiting
+            .map(|(app, w)| (w.judged.nonce.clone(), app.clone()))
+            .collect(),
         ..org.clone()
     }
 }
@@ -555,9 +559,9 @@ fn same_size(v: &serde_json::Value) -> serde_json::Value {
 #[must_use]
 pub fn mirror_diff(org: &str, root: &SystemState, tenant: &SystemState) -> Vec<TenantRecord> {
     let mut out = Vec::new();
-    let held = root.orgs.records.get(org);
-    let source = tenant.orgs.records.get(org).map(root_view);
-    let org_changed = match (held, &source) {
+    let org_held = root.orgs.records.get(org);
+    let source = (tenant.orgs.records.get(org)).map(|o| root_view(o, tenant));
+    let org_changed = match (org_held, &source) {
         (Some(h), Some(t)) => !same(h, t),
         (None, None) => false,
         _ => true,
@@ -575,9 +579,15 @@ pub fn mirror_diff(org: &str, root: &SystemState, tenant: &SystemState) -> Vec<T
             .map(|(id, a)| (id.clone(), a.clone()))
             .collect()
     };
+    let (mut held, holds) = (of_org(root), of_org(tenant));
+    // One root was handed is reported once, though root's record of it is the same.
+    held.retain(|id, _| !(root.apps.moved_in.contains_key(id) && holds.contains_key(id)));
     out.extend(
-        diff_map(&of_org(root), &of_org(tenant))
+        diff_map(&held, &holds)
             .into_iter()
+            // Root may name this organization once the source let the app go: it is not gone.
+            .filter(|(id, _)| !tenant.apps.waiting_moves.contains_key(id))
+            .filter(|(id, record)| record.is_some() || !never_came(id, root, tenant))
             .map(|(id, record)| TenantRecord::App {
                 moved_to: record
                     .is_none()
@@ -609,6 +619,24 @@ pub fn mirror_diff(org: &str, root: &SystemState, tenant: &SystemState) -> Vec<T
             .map(|(key, record)| TenantRecord::AppInvite { key, record }),
     );
     out
+}
+
+/// Whether root was handed app `id` by a move that `tenant`, its new organization, holds no trace
+/// of: one that went back to a state from before the move did not delete the app.
+fn never_came(id: &str, root: &SystemState, tenant: &SystemState) -> bool {
+    let by = root.apps.moved_in.get(id);
+    by.is_some_and(|by| tenant.apps.moved_in.get(id) != Some(by))
+}
+
+/// What root's mirror stands at after one computed against `base` applied: always further on, so
+/// a mirror computed before it and applied after is refused, whatever index the group is at.
+#[must_use]
+pub fn mirrored_after(root: &SystemState, base: u64, through: u64) -> u64 {
+    if root.cluster_brings(super::cluster_version::Feature::WaitingMoves) {
+        through.max(base.saturating_add(1))
+    } else {
+        through.max(base)
+    }
 }
 
 /// Apply a `MirrorTenant` on root: refused for an organization root no longer
@@ -661,19 +689,22 @@ pub fn apply_mirror(
                 if !s.apps.records.get(&id).is_some_and(|a| a.org == *org) {
                     continue;
                 }
-                if !s.tenant_groups.contains_key(&to) {
+                if !s.tenant_groups.contains_key(to.to()) {
                     s.remove_app(&id);
                     continue;
                 }
                 let held = s.apps.app_file_bytes.get(&id).copied().unwrap_or(0);
                 s.set_app_file_bytes(&id, 0);
                 if let Some(a) = s.apps.records.get_mut(&id) {
-                    a.org.clone_from(&to);
+                    a.org.clone_from(to.to());
                 }
                 s.set_app_file_bytes(&id, held);
                 s.repay_slots(&id);
                 s.forget_app_origins(&id);
                 s.forget_operator_grants(&Grantee::App(id.clone()));
+                if let MovedOut::By { nonce, .. } = to {
+                    let _by = s.apps.moved_in.insert(id, nonce);
+                }
             }
             TenantRecord::App {
                 id,
@@ -683,6 +714,7 @@ pub fn apply_mirror(
                 // Deleted on its tenant: root's own records of it go too.
                 if s.apps.records.get(&id).is_some_and(|a| a.org == *org) {
                     s.remove_app(&id);
+                    let _known = s.apps.moved_in.remove(&id);
                 }
             }
             TenantRecord::App { id, record, .. } => {
@@ -707,6 +739,7 @@ pub fn apply_mirror(
                     let _held = s.deployments.instance_reservations.remove(&id);
                 }
                 put(&mut s.apps.records, id.clone(), record.map(|a| *a));
+                let _known = s.apps.moved_in.remove(&id);
                 if handed_on {
                     s.forget_app_origins(&id);
                     s.forget_operator_grants(&Grantee::App(id.clone()));
@@ -717,7 +750,8 @@ pub fn apply_mirror(
             TenantRecord::AppInvite { key, record } => put(&mut s.apps.app_invites, key, record),
         }
     }
-    let _prev = s.mirrored.insert(org.clone(), through.max(base));
+    let mirrored = mirrored_after(s, base, through);
+    let _prev = s.mirrored.insert(org.clone(), mirrored);
     Ok(())
 }
 

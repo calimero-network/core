@@ -271,7 +271,9 @@ it (`member_child_teams`).
   or they redeem an invite that names the team; they cannot rejoin by
   themselves.
 - A member may join an open team they already reach as a plain member row, or
-  leave any team themselves.
+  leave any team themselves. A read-only row stays until someone who manages the
+  team changes it, or the person leaves and an invite names the team (from
+  [cluster version](/protocol/upgrades/#the-cluster-version) 1.0.10).
 - One account's rows in several teams of the organization are set in one log
   entry with one passkey approval (`POST /orgs/{org}/members/{account}/teams
   { teams: [{ team, role?, capabilities? }] }`, `SystemCmd::SetTeamMembers`,
@@ -412,7 +414,8 @@ nothing else from the node.
 
 `POST /apps/{app}/move { toOrg, bringMembers? }` (`SystemCmd::MoveApp`, with a
 passkey: `<app> / __move { toOrg, bringMembers }`) moves an app instance to
-another organization in one log entry. Its data stays where it is: the same
+another organization: the target judges the move, the source lets the app go,
+and the app lands in the target. Its data stays where it is: the same
 group, replicas and state. Calimero Home's "Merge organizations" moves every
 app of one organization into another this way.
 
@@ -445,6 +448,10 @@ app of one organization into another this way.
   and only a transfer the owner or an admin consents to changes who that is.
   An owner who reaches the app now gets a row on the target's app team, as an
   owner reaches and manages an app on a team only while in it.
+  While the move is under way the target can still change: an owner it removes
+  meanwhile keeps the name without its powers, as after any removal. If it takes
+  the admin role from whoever moves the app, the app comes without its people,
+  and an owner who is not at least a member there loses it to the target's owner.
 - **`bringMembers`**: every member of the source who reaches the app joins the
   target at their role there, capped at `member` (a guest stays a guest; an
   admin comes in as a member, and the target's admins grant more themselves),
@@ -452,12 +459,21 @@ app of one organization into another this way.
   instance moves to, or, for an instance only named people reach (a DM, a
   private channel), its package's app team there when that team is closed, so they
   keep reaching it (an open one needs no row). Someone already in the target
-  keeps their role. An app team made in the
+  keeps their role. Whoever only reads the app, by a read-only row on its team,
+  gets a read-only row there too. Whoever is in that team already, an open one
+  included, keeps what they may do in it, also for the app that arrives.
+  A target without app teams opens the app to the whole organization: they are
+  not brought there, and one who is a member already writes the app like every
+  other member.
+  A landing takes nobody off another app on its way, also where it makes a
+  closed app team. An app team made in the
   target gives its members who hold [every app added later](#every-app-added-later)
   a row too. A `MoveApp` an earlier release logged (without
   `accounts_in_app_team`) replays giving its named people no such row.
 - **Invites**: the source's invites naming the team the app leaves are revoked
   once no app of the source is on that team.
+- **Changes meanwhile**: if the app or its people in the source change between
+  the target's judgment and the source's, the app stays and the move is refused.
 
 The answer is `{ appId, from, org, grants, created, added, revokedInvites }`.
 A node from before this route answers `404`, which clients take as "not

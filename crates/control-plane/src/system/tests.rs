@@ -457,6 +457,7 @@ fn move_app(app: &str, to: &str, actor: &str, bring: bool, consent: Value) -> Sy
         source: None,
         accounts: Vec::new(),
         payer: None,
+        waits: false,
     }
 }
 

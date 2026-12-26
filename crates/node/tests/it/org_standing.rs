@@ -24,6 +24,7 @@ use reqwest::Method;
 use serde_json::{json, Value};
 
 use crate::access_gate::{join, org_of, rounds, shared_org, signed_up, ProxiedCluster};
+use crate::common::egress::{Lag, LaggingMove};
 use crate::harness::poll::{eventually, found, until, EVENTUALLY};
 use crate::harness::{typed, wire};
 
@@ -292,6 +293,14 @@ impl Placed {
         for n in &self.c.nodes {
             calimero_node::testing::hold_mirror(&n.node.config.public_url, hold);
         }
+    }
+
+    /// The app on its way to `org`, up to where `lag` says.
+    async fn lagging(&mut self, org: &str, lag: Lag) -> LaggingMove {
+        let by = self.alice_at(self.c.system_leader()).await;
+        let nodes = self.c.nodes.iter().map(|n| Arc::clone(&n.node)).collect();
+        let pk = self.a.split();
+        lag.reach(nodes, by, pk, (&self.app, org), 0).await
     }
 
     /// The app moved to `org`.
@@ -932,9 +941,15 @@ async fn a_follower_behind_sends_a_call_on_to_the_leader() {
 
 /// A run that waited for its app's organization and finds the app in another one waits for that
 /// one too.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_run_waits_for_the_organization_its_app_moved_to() {
-    let mut p = Placed::start(0, "fixture-kv", Reach::Org, "member").await;
+async fn a_run_waits_for_the_organization_its_app_moved_to_in(lag: Lag) {
+    let mut p = Placed::start_with(
+        |cfg| lag.configure(cfg),
+        0,
+        "fixture-kv",
+        Reach::Org,
+        "member",
+    )
+    .await;
     let leader = Arc::clone(p.node(p.behind));
     let joining = p.c.client(p.entry);
     let _s = joining.sign_in(&mut p.b).await.unwrap();
@@ -958,7 +973,7 @@ async fn a_run_waits_for_the_organization_its_app_moved_to() {
     let held_target = p.hold_org(p.behind);
     let held_from = Held::new(&leader, leader.sys(|s| s.tenant_groups[&from]));
     p.role("member").await;
-    p.move_to(&target).await;
+    let moving = p.lagging(&target, lag).await;
     let ask = CallRequest {
         sys_index: Some(0),
         org_index: Some(p.latest(&from)),
@@ -971,6 +986,7 @@ async fn a_run_waits_for_the_organization_its_app_moved_to() {
     // Root learns of the move while the run waits for the organization the app left.
     tokio::time::sleep(Duration::from_millis(200)).await;
     p.hold_mirrors(false);
+    let ended = tokio::spawn(moving.ends());
     until(EVENTUALLY, "the leader's root names the target", || {
         leader.sys(|s| s.apps.records[&p.app].org == target)
     })
@@ -978,7 +994,18 @@ async fn a_run_waits_for_the_organization_its_app_moved_to() {
     drop(held_from);
     tokio::time::sleep(Duration::from_millis(200)).await;
     drop(held_target);
+    ended.await.unwrap();
     assert_eq!(asked.await.unwrap().unwrap().result, json!("member"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_run_waits_for_the_organization_its_app_moved_to() {
+    a_run_waits_for_the_organization_its_app_moved_to_in(Lag::Landed).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_run_waits_for_the_organization_its_app_moved_to_while_it_moves() {
+    a_run_waits_for_the_organization_its_app_moved_to_in(Lag::LetGo).await;
 }
 
 /// Who may upgrade an app is read from its organization's own group, not from root's mirror of

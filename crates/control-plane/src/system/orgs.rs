@@ -267,6 +267,11 @@ const OWNS_A_DEPLOYMENT: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "the organization owns a deployment; delete it first",
 );
+/// An organization's delete while an app is moving into it or out of it.
+pub const AN_APP_MOVES: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "an app is moving into or out of the organization; the move ends by itself within a minute, then delete it again. If it lasts, the cluster cannot reach the other organization of the move: try again once it can",
+);
 /// An organization's delete while it governs a package.
 const GOVERNS_A_PACKAGE: Rejection = Rejection::new(
     RejectionKind::Rejected,
@@ -864,12 +869,16 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             members,
             app_groups_from,
             apps,
+            moved_in,
         } => {
             // The tenant's app groups count up from its own block; a re-seed
             // never moves the counter back.
             *state.apps.next_group = state.apps.next_group.max(app_groups_from);
             if !state.orgs.records.contains_key(&org.org_id) {
                 for app in apps.into_iter().filter(|a| a.org == org.org_id) {
+                    if let Some(by) = moved_in.get(&app.app_id) {
+                        let _by = (state.apps.moved_in).insert(app.app_id.clone(), by.clone());
+                    }
                     let _kept = state.apps.records.entry(app.app_id.clone()).or_insert(app);
                 }
             }
@@ -1318,6 +1327,13 @@ fn delete_org(
     if state.deployments.records.values().any(|d| d.owner == owner) {
         return Err(OWNS_A_DEPLOYMENT);
     }
+    // The app may be let go at any moment: it would belong to nobody.
+    let ours = |app: &AppId| state.apps.records.get(app).is_some_and(|a| a.org == org);
+    let others = state.orgs.records.values();
+    let leaves = others.flat_map(|o| o.arriving.values()).any(ours);
+    if leaves || !organization.arriving.is_empty() {
+        return Err(AN_APP_MOVES);
+    }
     let governs = |p: &PackageRecord| {
         p.governing_org.as_deref() == Some(org)
             || state
@@ -1374,6 +1390,7 @@ fn delete_org(
         .collect();
     for app_id in &apps {
         state.remove_app(app_id);
+        let _came = state.apps.moved_in.remove(app_id);
     }
     state.forget_operator_grants(&Grantee::Org(org.to_owned()));
     Ok(json!(OrgDeleted { apps }))
@@ -1655,13 +1672,22 @@ fn set_team_member(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rej
         // SAFETY: `apply` sends only a `SetTeamMember` here.
         unreachable!("set_team_member applies a SetTeamMember")
     };
+    let readers_stay = state.readers_stay();
     let organization = state.orgs.records.get_mut(&org).ok_or(NO_SUCH_ORG)?;
     let role = role.unwrap_or(if lead {
         TeamRole::Lead
     } else {
         TeamRole::Member
     });
-    set_team_row(organization, &team, &account, role, capabilities, &actor)?;
+    set_team_row(
+        organization,
+        &team,
+        &account,
+        role,
+        capabilities,
+        &actor,
+        readers_stay,
+    )?;
     Ok(Value::Null)
 }
 
@@ -1676,11 +1702,20 @@ fn set_team_members(
     actor: &str,
 ) -> Result<Value, Rejection> {
     check_team_batch(teams.iter().map(|row| row.team.as_str()))?;
+    let readers_stay = state.readers_stay();
     let organization = state.orgs.records.get_mut(org).ok_or(NO_SUCH_ORG)?;
     let mut next = organization.clone();
     for row in teams {
         let role = row.role.unwrap_or(TeamRole::Member);
-        set_team_row(&mut next, &row.team, account, role, row.capabilities, actor)?;
+        set_team_row(
+            &mut next,
+            &row.team,
+            account,
+            role,
+            row.capabilities,
+            actor,
+            readers_stay,
+        )?;
     }
     *organization = next;
     Ok(Value::Null)
@@ -2197,6 +2232,7 @@ pub(super) fn new_org(
         upgrade_policy: None,
         app_upgrade_policies: BTreeMap::new(),
         pending_upgrades: BTreeMap::new(),
+        arriving: BTreeMap::new(),
     }
 }
 

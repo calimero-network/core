@@ -13,8 +13,9 @@ use reqwest::Method;
 use serde_json::{json, Value};
 
 use crate::common::egress::{
-    applied_everywhere, big_file, file_bytes, hold_mirrors, log, open, open_in, open_with, s, set,
-    set_everywhere, World, BIG_LEN, BIG_PARTS, FILE_LEN, PACKAGE, SHORT_READ_WAIT,
+    applied_everywhere, big_file, file_bytes, lagging, lagging_behind, log, open, open_in,
+    open_with, s, set, set_everywhere, Lag, World, BIG_LEN, BIG_PARTS, FILE_LEN, PACKAGE,
+    SHORT_READ_WAIT,
 };
 use crate::common::{self, drain, sha256_hex, typed, wire};
 use crate::harness::poll::{self, EVENTUALLY};
@@ -870,32 +871,44 @@ async fn a_public_view_waits_for_the_organizations_copy_to_have_the_app() {
 
 /// The switch counts under the epoch the organization's own group has for the app, which a move
 /// ends.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_public_view_is_judged_on_the_epoch_of_the_organizations_group() {
-    let mut w = open_with(true, |c| c.read_wait = EVENTUALLY).await;
+async fn a_public_view_is_judged_on_the_epoch_of_the_organizations_group_in(lag: Lag) {
+    let mut w = open_with(true, |c| {
+        lag.configure(c);
+        c.read_wait = EVENTUALLY;
+    })
+    .await;
     set_everywhere(&mut w, true).await;
     let target = w.alice.orgs().create("Target", None, None).await.unwrap();
     let behind = (1..3).find(|i| !node_at(&w, *i).leads_org(&w.org)).unwrap();
     let group = node_at(&w, behind).sys(|s| s.tenant_groups[&w.org]);
-    hold_mirrors(&w.c, true);
     calimero_node::testing::hold_raft(&w.c.urls[behind], group, true);
-    let _moved = w
-        .alice
-        .apps()
-        .app_move(&w.app, &target.org_id, Some(false), Some(&mut w.alice_pk))
-        .await
-        .unwrap();
+    let moving = lagging(&mut w, &target.org_id, lag).await;
     let got = once_caught_up(&w, behind, group).await;
-    hold_mirrors(&w.c, false);
-    assert_eq!(got.status, 404);
+    moving.ends().await;
+    assert!(lag.unserved(got.status), "{}", got.status);
     guarded(&got, "no-store");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_public_view_is_judged_on_the_epoch_of_the_organizations_group() {
+    a_public_view_is_judged_on_the_epoch_of_the_organizations_group_in(Lag::Landed).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_public_view_is_judged_on_the_epoch_of_the_organizations_group_while_it_moves() {
+    a_public_view_is_judged_on_the_epoch_of_the_organizations_group_in(Lag::LetGo).await;
 }
 
 /// A node that holds no copy of the organization goes by the app's leader, which judges the epoch
 /// on the organization's group, whatever root's record says.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_node_without_the_organization_serves_a_public_view_as_the_apps_leader_judges_it() {
-    let mut w = open_in(common::Cluster::start(5).await, true).await;
+async fn a_node_without_the_organization_serves_a_public_view_as_the_apps_leader_judges_it_in(
+    lag: Lag,
+) {
+    let mut w = open_in(
+        common::Cluster::start_with(5, |cfg| lag.configure(cfg)).await,
+        true,
+    )
+    .await;
     set_everywhere(&mut w, true).await;
     let outside = |i: &usize| {
         let at = node_at(&w, *i);
@@ -909,26 +922,36 @@ async fn a_node_without_the_organization_serves_a_public_view_as_the_apps_leader
     let target = w.alice.orgs().create("Target", None, None).await.unwrap();
     let echo = args(&json!({ "text": "x" }));
     assert_eq!(get(&w, asked, "publicEcho", &echo).await.status, 200);
-    hold_mirrors(&w.c, true);
-    let _moved = w
-        .alice
-        .apps()
-        .app_move(&w.app, &target.org_id, Some(false), Some(&mut w.alice_pk))
-        .await
-        .unwrap();
+    let moving = lagging(&mut w, &target.org_id, lag).await;
     let got = get(&w, asked, "publicEcho", &echo).await;
     let mirrored = node_at(&w, asked).sys(|s| s.apps.records[&w.app].org.clone());
-    hold_mirrors(&w.c, false);
+    moving.ends().await;
     assert_eq!(mirrored, w.org, "root's record is still the former one");
-    assert_eq!(got.status, 404);
+    assert!(lag.unserved(got.status), "{}", got.status);
     guarded(&got, "no-store");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_node_without_the_organization_serves_a_public_view_as_the_apps_leader_judges_it() {
+    a_node_without_the_organization_serves_a_public_view_as_the_apps_leader_judges_it_in(
+        Lag::Landed,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_node_without_the_organization_serves_a_public_view_as_the_apps_leader_judges_it_while_it_moves(
+) {
+    a_node_without_the_organization_serves_a_public_view_as_the_apps_leader_judges_it_in(
+        Lag::LetGo,
+    )
+    .await;
 }
 
 /// A node root no longer names a replica may lead the app's group a moment longer: with no copy
 /// of the organization it does not judge the switch on root's record.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn an_app_leader_without_the_organization_does_not_judge_the_switch() {
-    let mut w = open(true).await;
+async fn an_app_leader_without_the_organization_does_not_judge_the_switch_in(lag: Lag) {
+    let mut w = open_with(true, |cfg| lag.configure(cfg)).await;
     set_everywhere(&mut w, true).await;
     let target = w.alice.orgs().create("Target", None, None).await.unwrap();
     let leader = w.c.app_leader(&w.app).unwrap();
@@ -964,24 +987,36 @@ async fn an_app_leader_without_the_organization_does_not_judge_the_switch() {
     .await;
     without(&w, leader, &[&w.org, &target.org_id]);
     let echo = args(&json!({ "text": "x" }));
-    hold_mirrors(&w.c, true);
-    move_to(&mut w, &target.org_id).await;
+    let moving = lagging(&mut w, &target.org_id, lag).await;
     assert!(at.hosted(&w.app).unwrap().status().is_leader);
     let got = get(&w, leader, "publicEcho", &echo).await;
     let switch = at.egress_open_for_test(&w.app).await;
-    hold_mirrors(&w.c, false);
+    moving.ends().await;
     calimero_node::testing::keep_app_groups(&at.config.data_dir, false);
     assert_eq!(switch.unwrap_err().status, 503, "nobody could be asked");
     // It is no replica any more: a switch nobody confirmed to it is off.
-    assert_eq!(got.status, 404);
+    assert!(lag.unserved(got.status), "{}", got.status);
     guarded(&got, "no-store");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_leader_without_the_organization_does_not_judge_the_switch() {
+    an_app_leader_without_the_organization_does_not_judge_the_switch_in(Lag::Landed).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_leader_without_the_organization_does_not_judge_the_switch_while_it_moves() {
+    an_app_leader_without_the_organization_does_not_judge_the_switch_in(Lag::LetGo).await;
 }
 
 /// The app's leader that finds the app in another organization than the one it waited for does
 /// not say the switch is on.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn an_app_that_moved_while_its_leader_caught_up_is_not_said_to_be_on() {
-    let mut w = open_with(true, |c| c.read_wait = EVENTUALLY).await;
+async fn an_app_that_moved_while_its_leader_caught_up_is_not_said_to_be_on_in(lag: Lag) {
+    let mut w = open_with(true, |c| {
+        lag.configure(c);
+        c.read_wait = EVENTUALLY;
+    })
+    .await;
     let second = w.alice.orgs().create("Second", None, None).await.unwrap();
     let third = w.alice.orgs().create("Third", None, None).await.unwrap();
     let (second, third) = (second.org_id, third.org_id);
@@ -1022,8 +1057,7 @@ async fn an_app_that_moved_while_its_leader_caught_up_is_not_said_to_be_on() {
         node_at(&w, 0).sys(|s| s.apps.records[&w.app].org == second)
     })
     .await;
-    hold_mirrors(&w.c, true);
-    move_to(&mut w, &third).await;
+    let moving = lagging_behind(&mut w, &third, lag, 1).await;
     without(&w, 0, &[&w.org, &second, &third]);
     let echo = args(&json!({ "text": "x" }));
     let mut got = std::pin::pin!(get(&w, 0, "publicEcho", &echo));
@@ -1031,9 +1065,19 @@ async fn an_app_that_moved_while_its_leader_caught_up_is_not_said_to_be_on() {
     calimero_log::testing::release_apply(&dir, calimero_node::node::SYSTEM_GROUP);
     assert!(early.is_err(), "answered {}", early.unwrap().status);
     let got = got.await;
-    hold_mirrors(&w.c, false);
+    moving.ends().await;
     not_judged(&got);
     guarded(&got, "no-store");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_that_moved_while_its_leader_caught_up_is_not_said_to_be_on() {
+    an_app_that_moved_while_its_leader_caught_up_is_not_said_to_be_on_in(Lag::Landed).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_that_moved_while_its_leader_caught_up_is_not_said_to_be_on_while_it_moves() {
+    an_app_that_moved_while_its_leader_caught_up_is_not_said_to_be_on_in(Lag::LetGo).await;
 }
 
 /// A view the organization's release does not mark is not served by a replica that still runs the

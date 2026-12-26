@@ -505,23 +505,65 @@ pub(crate) async fn park_call_answer(data_dir: &std::path::Path) {
     park(&CALL_ANSWERS, data_dir).await;
 }
 
-/// Per node: whether moves to another organization wait before their first write, the app's record
-/// read, and how many wait.
-static ORG_MOVES: PerNode<(bool, u32)> = PerNode::new();
+/// Per step of [`hold_org_moves`] and node: whether moves to another organization wait there, and
+/// how many do.
+static ORG_MOVES: [PerNode<(bool, u32)>; 3] = [const { PerNode::new() }; 3];
 
 /// Make the node whose data directory is `data_dir` hold every move of an app to another
-/// organization, the app's record read and nothing written, until `hold` is `false`.
-pub fn hold_org_moves(data_dir: &std::path::Path, hold: bool) {
-    ORG_MOVES.set(data_dir, (hold, 0));
+/// organization at `step` (0: the app's record read and nothing written, 1: the target judged the
+/// move, 2: the source let the app go), until `hold` is `false`.
+pub fn hold_org_moves(data_dir: &std::path::Path, step: usize, hold: bool) {
+    ORG_MOVES[step].set(data_dir, (hold, 0));
 }
 
-/// How many moves of the node wait under [`hold_org_moves`].
-pub fn parked_org_moves(data_dir: &std::path::Path) -> u32 {
-    ORG_MOVES.get(data_dir).map_or(0, |(_, n)| n)
+/// How many moves of the node wait at `step` under [`hold_org_moves`].
+pub fn parked_org_moves(data_dir: &std::path::Path, step: usize) -> u32 {
+    ORG_MOVES[step].get(data_dir).map_or(0, |(_, n)| n)
 }
 
-pub(crate) async fn park_org_move(data_dir: &std::path::Path) {
-    park(&ORG_MOVES, data_dir).await;
+pub(crate) async fn park_org_move(data_dir: &std::path::Path, step: usize) {
+    park(&ORG_MOVES[step], data_dir).await;
+}
+
+/// The nodes that move an app as an earlier release does ([`move_at_once`]).
+static MOVES_AT_ONCE: PerNode<bool> = PerNode::new();
+
+/// Have the node whose data directory is `data_dir` move apps to another organization as a node of
+/// an earlier release does, while the cluster version is below `Feature::WaitingMoves`.
+pub fn move_at_once(data_dir: &std::path::Path) {
+    MOVES_AT_ONCE.set(data_dir, true);
+}
+
+pub(crate) fn moves_at_once(data_dir: &std::path::Path) -> bool {
+    MOVES_AT_ONCE.get(data_dir) == Some(true)
+}
+
+/// How long a node's organizations let a move wait for its request ([`end_org_moves_after`]).
+pub(crate) static END_MOVES_AFTER: PerNode<Duration> = PerNode::new();
+
+/// End the moves waiting in the organizations the node leads `after` it first saw them.
+pub fn end_org_moves_after(data_dir: &std::path::Path, after: Duration) {
+    END_MOVES_AFTER.set(data_dir, after);
+}
+
+/// Per node and tenant, whether its mirrors to root wait and how many do ([`hold_confirmed_mirrors`]).
+static CONFIRMED_MIRRORS: PerNode<(bool, u32)> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` hold every mirror of `org` to root once its
+/// copy of the tenant is confirmed, until `hold` is `false`.
+pub fn hold_confirmed_mirrors(data_dir: &std::path::Path, org: &str, hold: bool) {
+    CONFIRMED_MIRRORS.set(&data_dir.join(org), (hold, 0));
+}
+
+/// How many mirrors of `org` wait on the node under [`hold_confirmed_mirrors`].
+pub fn parked_mirrors(data_dir: &std::path::Path, org: &str) -> u32 {
+    CONFIRMED_MIRRORS
+        .get(&data_dir.join(org))
+        .map_or(0, |(_, n)| n)
+}
+
+pub(crate) async fn park_mirror(data_dir: &std::path::Path, org: &str) {
+    park(&CONFIRMED_MIRRORS, &data_dir.join(org)).await;
 }
 
 async fn park(held: &PerNode<(bool, u32)>, data_dir: &std::path::Path) {
@@ -1688,7 +1730,8 @@ fn opening_held(public_url: &str) -> bool {
 static HELD_MIRRORS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// Make the node at `public_url` propose no mirror of a tenant to root, as a node that failed
-/// between the tenant's commit and the mirror's, until `hold` is `false`.
+/// between the tenant's commit and the mirror's, until `hold` is `false`. Named by its id, an
+/// organization is held on every node.
 pub fn hold_mirror(public_url: &str, hold: bool) {
     if let Ok(mut h) = HELD_MIRRORS.lock() {
         h.retain(|u| u != public_url);

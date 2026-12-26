@@ -11,7 +11,7 @@ use calimero_collections::encoding::key;
 use calimero_collections::KeyPart;
 
 use super::rows::{MemGroup, RowWrites, Store, Tracked};
-use super::{rows, shard, SystemState};
+use super::{rows, shard, MovedOut, SystemState};
 use crate::types::{Account, ActivityEntry, Org, OrgRole, RefreshRecord};
 
 /// A group, and a state reading it.
@@ -737,7 +737,10 @@ fn fill_remaining_areas(s: &mut SystemState) {
     let _new = s.apps.records.insert("app".into(), any(json!({"appId": "app", "name": "a", "group": 3, "bundle": "b1", "owner": "alice", "org": "o1", "replicas": [1], "createdAt": 1})));
     *s.apps.next_group = 11;
     let _new = s.apps.delegations.insert("alice".into(), BTreeMap::new());
-    let _new = s.apps.moved_out.insert("app2".into(), "o1".into());
+    let _new = s
+        .apps
+        .moved_out
+        .insert("app2".into(), MovedOut::To("o1".into()));
     let _new = s.apps.app_invites.insert(
         "inv".into(),
         any(json!({"app": "app", "expiresAt": 9, "usesLeft": 1})),
@@ -1038,6 +1041,47 @@ fn a_snapshot_install_drops_the_cached_records() {
     tx.commit();
     s.attach(Store::new(std::sync::Arc::new(group.clone())));
     assert_eq!(s.accounts.records.get("alice").unwrap().name, "installed");
+}
+
+/// A move that waits in its target reads back after a restart, from a snapshot and from JSON.
+#[test]
+fn a_move_that_waits_reads_back_as_it_was_written() {
+    let (group, mut s) = attached();
+    let waiting = serde_json::json!({
+        "judged": {
+            "app": {
+                "appId": "app", "name": "a", "group": 3, "bundle": "b1", "owner": "alice",
+                "org": "o1", "replicas": [1], "createdAt": 1
+            },
+            "reached": [["alice", "member"]], "ownerReached": true, "nonce": "n"
+        },
+        "actor": "alice", "to": "o1"
+    });
+    let _new =
+        (s.apps.waiting_moves).insert("app".into(), serde_json::from_value(waiting).unwrap());
+    let to = "o1".to_owned();
+    let gone = MovedOut::By {
+        to,
+        nonce: "n".into(),
+    };
+    let _new = s.apps.moved_out.insert("app2".into(), gone);
+    let _new = s.apps.moved_in.insert("app3".into(), "n".into());
+    let notes = |s: &SystemState| {
+        let apps = &s.apps;
+        serde_json::json!([
+            apps.waiting_moves["app"],
+            apps.moved_out["app2"],
+            apps.moved_in["app3"]
+        ])
+    };
+    let written = notes(&s);
+    commit(&group, &mut s);
+    let rows = s.to_rows().unwrap();
+    let copy = SystemState::from_rows(rows.iter().map(|(k, v)| (k.as_slice(), v.as_slice())));
+    let read: SystemState = serde_json::from_value(serde_json::to_value(&s).unwrap()).unwrap();
+    for s in [reopened(&group), copy.unwrap(), read] {
+        assert_eq!(notes(&s), written);
+    }
 }
 
 /// While an entry applies, a read reads the rows and leaves the cache as it was.

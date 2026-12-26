@@ -266,6 +266,14 @@ pub(crate) async fn create_org(
     Ok(Json(v))
 }
 
+/// Organization `o` as an answer starts from it: without root's note of the moves on their way
+/// into it, which is for root's own use.
+fn shown(o: &crate::types::Org) -> Value {
+    let mut v = serde_json::to_value(o).unwrap_or_default();
+    let _note = v.as_object_mut().and_then(|v| v.remove("arriving"));
+    v
+}
+
 async fn org_get(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -287,7 +295,7 @@ async fn org_get(
     // and so are the people they do not see (`Org::sees_member`): in a shared
     // organization a member has the people of their apps, a guest always. A
     // package-bound session sees its package's teams only (`Principal::reads_team`).
-    let mut v = serde_json::to_value(&o).unwrap_or_default();
+    let mut v = shown(&o);
     if let Some(teams) = v.get_mut("teams").and_then(Value::as_object_mut) {
         teams.retain(|id, _| o.sees_team(&account, id) && p.reads_team(&o, id));
         for team in teams.values_mut() {
@@ -1991,6 +1999,18 @@ mod page_tests {
     use serde_json::json;
 
     use super::*;
+
+    /// Also where the organization was seeded from root's copy, note included.
+    #[test]
+    fn an_org_is_shown_without_the_moves_on_their_way() {
+        let o: crate::types::Org = serde_json::from_value(json!({
+            "orgId": "o", "name": "Acme", "members": {}, "teams": {}, "arriving": { "n": "app" },
+        }))
+        .unwrap();
+        assert_eq!(o.arriving.len(), 1);
+        assert_eq!(shown(&o).get("arriving"), None);
+        assert_eq!(shown(&o)["name"], "Acme");
+    }
 
     #[test]
     fn every_page_of_an_org_keeps_the_callers_own_row_and_walks_the_others_once() {

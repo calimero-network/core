@@ -130,14 +130,17 @@ for a quota.
 ### Moving an app to another organization
 
 `POST /apps/{app}/move { toOrg, bringMembers }` moves the instance into
-another organization in one log entry (`SystemCmd::MoveApp`). The rules, in
-the order the log judges them ([Moving an app](/protocol/organizations/#moving-an-app)
+another organization. The target's log judges the move (`SystemCmd::MoveApp`),
+the source's log lets the app go (`ReleaseApp`), and then the app lands in the
+target (`LandApp`), so it is never in both. The rules, in the order the log
+judges them ([Moving an app](/protocol/organizations/#moving-an-app)
 has each in full):
 
 1. **Who.** The actor manages the app where it is now and is an admin or the
    owner of `toOrg`. The API refuses both first (`403`), and refuses with
    `409 FEATURE_NOT_ACTIVE` before the step-up while the cluster version
-   lacks moves.
+   lacks moves. That is so only during a rollout: the cluster version rises by
+   itself once every node runs the release, and moves work again.
 2. **Grants.** An `org` grant, or a `team` grant on its package's app team,
    becomes a `team` grant on the target's app team of the package, made when
    missing. Any other team is refused (`MOVE_NEEDS_APP_TEAM`): its leads, rows
@@ -161,6 +164,18 @@ has each in full):
 6. **`bringMembers`.** Every member of the source who reaches the app joins
    the target at their role there, capped at `member`, and gets a row on the
    target's app team.
+7. **Nothing changed meanwhile.** The source lets the app go only as it was
+   judged: the same record, and the same people reaching it at the same roles.
+   Whoever leaves the target meanwhile does not come back with the app.
+   Otherwise the app stays where it is and the move is refused
+   (`the app or who reaches it changed while it moved`); send it again.
+
+A move goes on when its caller leaves. When the node running it stops, the
+target ends it about 30 seconds later: the app lands if the source had let it
+go, and stays in the source if not. Another move of the app is refused until
+then (`still under way`), and neither organization can be deleted: the source can
+again once the app is the target's. A move that a node of an earlier release left
+half done is finished by sending it again once every node runs the release.
 
 The answer is `{ appId, from, org, access, created, added, revokedInvites }`:
 where it went, its access there, whether an app team was made, who was
@@ -182,7 +197,11 @@ left on the team they named.
     { from: 1, to: 0, label: '412 over <app> / __move / { toOrg, bringMembers }', dashed: true },
     { from: 0, to: 1, label: 'the same request with confirm' },
     { from: 1, to: 2, label: 'MoveApp { app, toOrg, bringMembers, consent }' },
-    { from: 2, to: 2, label: 'judge every rule, then: org, access, app team, members, payer' },
+    { from: 2, to: 2, label: 'target: judge every rule, the move waits' },
+    { from: 1, to: 2, label: 'ReleaseApp { judged }' },
+    { from: 2, to: 2, label: 'source: unchanged since? let the app go' },
+    { from: 1, to: 2, label: 'LandApp' },
+    { from: 2, to: 2, label: 'target: org, access, app team, members' },
     { from: 1, to: 0, label: '{ appId, from, org, access, created, added, revokedInvites }', dashed: true },
     { type: 'divider', label: 'the group, its replicas and its state do not move' },
     { from: 3, to: 3, label: 'next request: access judged against the new organization' },

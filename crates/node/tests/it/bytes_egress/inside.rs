@@ -66,9 +66,8 @@ async fn a_site_session_streams_with_no_declaration_and_no_switch() {
     assert!(log(&w).await.is_empty(), "an insider is not logged");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_guest_of_the_old_organization_is_refused_at_the_gate_of_a_moved_app() {
-    let mut w = open_inside(true).await;
+async fn a_guest_of_the_old_organization_is_refused_at_the_gate_of_a_moved_app_in(lag: Lag) {
+    let mut w = open_inside_with(true, |cfg| lag.configure(cfg)).await;
     let (gus, _pk, gus_id) = guest(&mut w, "gus").await;
     with_grants(&mut w, json!([{ "kind": "account", "account": gus_id }])).await;
     assert_eq!(stream(&w, &gus).await.unwrap(), file_bytes(), "inside");
@@ -79,20 +78,28 @@ async fn a_guest_of_the_old_organization_is_refused_at_the_gate_of_a_moved_app()
         .await
         .map(wire)
         .unwrap()["orgId"]);
-    hold_mirrors(&w.c, true);
-    let _moved = w
-        .alice
-        .apps()
-        .app_move(&w.app, &target, Some(false), Some(&mut w.alice_pk))
-        .await
-        .unwrap();
+    let moving = lagging(&mut w, &target, lag).await;
     let e = stream(&w, &gus).await.unwrap_err();
-    assert_eq!(code(&e), (404, "NOT_FOUND".to_owned()), "{e}");
-    assert!(
-        e.to_string().contains("no such app"),
-        "refused at the gate: {e}"
-    );
-    hold_mirrors(&w.c, false);
+    if lag == Lag::Landed {
+        assert_eq!(code(&e), (404, "NOT_FOUND".to_owned()), "{e}");
+        assert!(
+            e.to_string().contains("no such app"),
+            "refused at the gate: {e}"
+        );
+    } else {
+        assert_eq!(code(&e).0, 503, "{e}");
+    }
+    moving.ends().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_guest_of_the_old_organization_is_refused_at_the_gate_of_a_moved_app() {
+    a_guest_of_the_old_organization_is_refused_at_the_gate_of_a_moved_app_in(Lag::Landed).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_guest_of_the_old_organization_is_refused_at_the_gate_of_a_moved_app_while_it_moves() {
+    a_guest_of_the_old_organization_is_refused_at_the_gate_of_a_moved_app_in(Lag::LetGo).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
