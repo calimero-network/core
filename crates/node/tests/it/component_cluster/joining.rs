@@ -941,6 +941,7 @@ async fn an_undo_on_another_node_than_a_moves_is_not_changed_by_it() {
         }
     };
     keep_old_group(true);
+    moves.set_move_hold_limit(Duration::from_secs(60));
     moves.stop_move_at(Some("voting"), false);
     let ops = c.client(leader);
     ops.use_api_key("ops-secret").await;
