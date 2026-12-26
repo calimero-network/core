@@ -8487,16 +8487,27 @@ impl Node {
                     Ok(true) => self.back_up_group(&dir, &subject, g, ours).await,
                     // No backup to name yet.
                     Ok(false) => {
+                        let (applied, stopped) = (applied_here(g), self.is_stopped(item));
+                        warn!(
+                            group = item.group(),
+                            applied,
+                            stopped,
+                            "nothing to back up of an app this node has no copy of yet"
+                        );
                         report.behind.push(crate::backup::BehindGroup {
                             subject: subject.clone(),
                             index: None,
-                            applied: applied_here(g),
+                            applied,
                         });
                         covered.push(Covered {
                             subject,
                             group: g.id(),
                             index: None,
-                            fault: Some(reason::BEHIND),
+                            fault: Some(if stopped {
+                                reason::STOPPED
+                            } else {
+                                reason::BEHIND
+                            }),
                         });
                         continue;
                     }
