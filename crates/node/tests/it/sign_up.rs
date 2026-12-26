@@ -311,6 +311,49 @@ async fn an_org_invite_a_node_cannot_look_up_is_not_refused() {
     }
 }
 
+/// An invite that reaches a node while it catches up is judged by its organization's leader when the
+/// node holds no copy of that organization.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_org_invite_that_arrives_during_the_catch_up_is_asked_of_its_organization() {
+    let c = Cluster::start_dense_with(3, |cfg| cfg.governance.sign_up = SignUp::Invite).await;
+    let ops = ops(&c).await;
+    let _i = operator_invite(&ops, "sup_alice_000000000", 1).await;
+    let alice = sign_up(&c, 0, "alice", Some("sup_alice_000000000")).await;
+    let (alice, mut a) = alice.unwrap();
+    let (org, _first) = org_invite(&alice, &mut a).await;
+    let node = |i: usize| &c.nodes[i].as_ref().unwrap().node;
+    let at = (1..3).find(|i| !node(*i).leads_org(&org)).unwrap();
+    let node = node(at);
+    harness::poll::until(
+        harness::poll::EVENTUALLY,
+        "it knows the organization",
+        || node.sys(|s| s.tenant_groups.contains_key(&org)),
+    )
+    .await;
+    node.read_org_remotely(&org, true);
+    let without_copy = node.fresh_without_copy();
+    let root = calimero_node::system::shard::SYSTEM_GROUP;
+    calimero_log::testing::hold_apply(&node.config.data_dir, root);
+    let role = typed(json!({ "role": "member" }));
+    let made = alice.orgs().invite_create(&org, role, Some(&mut a)).await;
+    let token = made.map(wire).unwrap()["token"].clone();
+    let client = c.client(at);
+    let begun = tokio::spawn(async move {
+        client
+            .auth()
+            .register_begin(Some("bob"), None, token.as_str(), None)
+            .await
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let waited = !begun.is_finished();
+    calimero_log::testing::release_apply(&node.config.data_dir, root);
+    let begun = begun.await.unwrap();
+    node.read_org_remotely(&org, false);
+    assert!(waited, "it judged before it caught up");
+    let _challenge = begun.unwrap();
+    assert_eq!(node.fresh_without_copy(), without_copy);
+}
+
 /// Closed: only someone the operator pre-authorized gets in; an
 /// organization invite does not open the door.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -331,11 +374,30 @@ async fn a_closed_cluster_takes_only_preauthorized_people() {
     let (alice, mut a) = sign_up(&c, 0, "alice", Some("sup_alice_000000000"))
         .await
         .unwrap();
-    let (_org, token) = org_invite(&alice, &mut a).await;
+    let (org, token) = org_invite(&alice, &mut a).await;
     refused(sign_up(&c, 1, "bob", Some(&token)).await, "an org invite");
 
-    // The operator lists what it issued, never a token, and withdraws one.
+    // The same on a node without a copy of the organization, unless it is behind the policy's log.
+    let node = |i: usize| &c.nodes[i].as_ref().unwrap().node;
+    let asks = (1..3).find(|i| !node(*i).leads_org(&org)).unwrap();
+    let node = node(asks);
+    node.read_org_remotely(&org, true);
+    refused(
+        sign_up(&c, asks, "bob", Some(&token)).await,
+        "an org invite",
+    );
+    let root = calimero_node::system::shard::SYSTEM_GROUP;
+    calimero_log::testing::hold_apply(&node.config.data_dir, root);
     let _i = operator_invite(&ops, "sup_bob_00000000000", 1).await;
+    let behind = sign_up(&c, asks, "bob", Some(&token)).await.err().unwrap();
+    calimero_log::testing::release_apply(&node.config.data_dir, root);
+    assert!(
+        matches!(*behind, calimero_client::Error::Api { status: 503, .. }),
+        "{behind}"
+    );
+    node.read_org_remotely(&org, false);
+
+    // The operator lists what it issued, never a token, and withdraws one.
     let listed = ops
         .ops()
         .sign_up_invite_list(None, None)

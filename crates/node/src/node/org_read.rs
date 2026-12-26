@@ -363,7 +363,8 @@ impl Node {
     pub(super) async fn confirmed_held(&self) {
         let held = &self.probes.confirmed_held;
         while held.load(Ordering::SeqCst) != 0 {
-            held.store(2, Ordering::SeqCst);
+            // Fails once the hold was let go: `0` stays `0`.
+            let _seen = held.compare_exchange(1, 2, Ordering::SeqCst, Ordering::SeqCst);
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
     }

@@ -497,6 +497,12 @@ impl Node {
         Ok(self.egress_open(&app.app_id, &app.bundle, state.on_under()))
     }
 
+    /// [`Node::egress_open_strong`] of app `app_id`. Tests only.
+    #[cfg(feature = "testing")]
+    pub async fn egress_open_for_test(&self, app_id: &str) -> Result<bool, ApiError> {
+        self.egress_open_strong(&self.app(app_id).await?).await
+    }
+
     /// `503` unless root and `app`'s organization are caught up and the app still belongs to
     /// that organization: a move that landed during the wait is not judged on the old one.
     pub(crate) async fn caught_up_in_org(&self, app: &AppRecord) -> Result<(), ApiError> {

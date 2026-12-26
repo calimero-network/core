@@ -3603,7 +3603,8 @@ impl SystemState {
     /// caller resolved from their own shards (their tenant groups) and passed in
     /// — over this (root) state. Release visibility reads an organization's
     /// membership, which lives in its tenant group once the control plane is
-    /// sharded, so the node fans those organizations out and passes them here
+    /// sharded, so the node fans those organizations out and passes them here.
+    /// Who acts for an organization is judged by [`Self::org_judged`] instead
     /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
     fn org_for<'a>(&'a self, org: &str, extra: &'a BTreeMap<OrgId, Org>) -> Option<&'a Org> {
         extra.get(org).or_else(|| self.orgs.records.get(org))
@@ -4238,7 +4239,7 @@ impl SystemState {
         }
         self.deployments.deployers.iter().any(|(key, g)| {
             g.live(now)
-                && matches!(Deployer::from_key(key), Some(Deployer::Org(o)) if self.manages_apps(self.org_for(&o, extra), account, None))
+                && matches!(Deployer::from_key(key), Some(Deployer::Org(o)) if self.manages_apps(self.org_judged(&o, extra.get(&o)), account, None))
         })
     }
 
@@ -4335,7 +4336,7 @@ impl SystemState {
     ) -> bool {
         match owner {
             Deployer::Account(a) => a == account,
-            Deployer::Org(o) => self.manages_apps(self.org_for(o, extra), account, None),
+            Deployer::Org(o) => self.manages_apps(self.org_judged(o, extra.get(o)), account, None),
         }
     }
 
@@ -4410,7 +4411,7 @@ impl SystemState {
     ) -> bool {
         match owner {
             Deployer::Account(a) => a == actor,
-            Deployer::Org(o) => self.is_org_admin(self.org_for(o, extra), actor),
+            Deployer::Org(o) => self.is_org_admin(self.org_judged(o, extra.get(o)), actor),
         }
     }
 

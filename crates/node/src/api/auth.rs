@@ -185,7 +185,7 @@ pub(crate) async fn refuse_sign_up(
     if through(node).is_ok() {
         return Ok(());
     }
-    let _caught_up = node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     through(node).map_err(crate::node::rejected)
 }
 
@@ -213,7 +213,7 @@ pub(crate) async fn refuse_deployment_for_site(
         return Ok(());
     }
     // An offer made through another node a moment ago, perhaps.
-    let _caught_up = node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     judge(node).map_err(crate::node::rejected)
 }
 
@@ -248,14 +248,24 @@ async fn refuse_by_policy(
                 )
         }))
     };
+    let judged = |node: &Node| on_tenant(node).unwrap_or_else(|| node.sys(judge));
+    let elsewhere = || {
+        let k = key.as_deref()?;
+        let org = node.sys(|s| s.orgs.invite_org.get(k).cloned())?;
+        node.reads_org_remotely(&org).then_some((org, k))
+    };
+    let mut asked = elsewhere();
+    if asked.is_none() {
+        if judged(node).is_ok() {
+            return Ok(());
+        }
+        crate::node::require_caught_up(node.sys_fresh().await)?;
+        asked = elsewhere();
+    }
     // An invite of an organization this node holds no copy of is asked of the organization's
     // leader, from a round begun after the request arrived: its uses and expiry as they stand,
     // then root's policy (`internal/org-read`).
-    if let Some((org, k)) = key.as_deref().and_then(|k| {
-        node.sys(|s| s.orgs.invite_org.get(k).cloned())
-            .filter(|org| node.reads_org_remotely(org))
-            .map(|org| (org, k))
-    }) {
+    if let Some((org, k)) = asked {
         let gone = || {
             crate::node::rejected(crate::system::Rejection::sign_up(
                 "this invite was used up, revoked or never existed",
@@ -271,14 +281,12 @@ async fn refuse_by_policy(
                 "the invite has expired",
             )));
         }
-        let _caught_up = node.sys_fresh().await;
-        return node.sys(judge).map_err(crate::node::rejected);
+        let caught_up = node.sys_fresh().await;
+        return node.sys(judge).or_else(|refused| {
+            crate::node::require_caught_up(caught_up)?;
+            Err(crate::node::rejected(refused))
+        });
     }
-    let judged = |node: &Node| on_tenant(node).unwrap_or_else(|| node.sys(judge));
-    if judged(node).is_ok() {
-        return Ok(());
-    }
-    crate::node::require_caught_up(node.sys_fresh().await)?;
     // Root's round does not cover the organization's tenant group, where the invite lives
     // ([Access is judged fresh](https://calimero-network.github.io/core/protocol/reads/#access-is-judged-fresh)):
     // an invite made through another node a moment ago must not read as gone on a replica

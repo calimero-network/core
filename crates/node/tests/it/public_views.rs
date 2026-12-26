@@ -964,8 +964,10 @@ async fn an_app_leader_without_the_organization_does_not_judge_the_switch() {
     move_to(&mut w, &target.org_id).await;
     assert!(at.hosted(&w.app).unwrap().status().is_leader);
     let got = get(&w, leader, "publicEcho", &echo).await;
+    let switch = at.egress_open_for_test(&w.app).await;
     hold_mirrors(&w.c, false);
     calimero_node::testing::keep_app_groups(&at.config.data_dir, false);
+    assert_eq!(switch.unwrap_err().status, 503, "nobody could be asked");
     // It is no replica any more: a switch nobody confirmed to it is off.
     assert_eq!(got.status, 404);
     guarded(&got, "no-store");

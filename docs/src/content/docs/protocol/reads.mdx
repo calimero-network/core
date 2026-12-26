@@ -588,7 +588,11 @@ round begun after the request arrived (`Node::tenant_read_index`), so the answer
 root names the group and its voters (`group_voters`), and the node keeps the leader that last
 answered (`node/org_read.rs`); a voter that does not lead answers `421 NOT_LEADER` naming the
 leader it knows.
-While no node answers as the leader (the group is electing one, as a new organization's does at first), the asking node asks again for up to `read_wait` before it answers `503`, whoever the caller is; an upgrade run and the unbinding of a spent invite come back later instead.
+While no node answers as the leader (the group is electing one, as a new organization's does at first), the asking node asks the nodes that may lead it one after another, at most five and at most `FORWARD_TIMEOUT` (5 seconds) each, then asks again until `read_wait` has passed since it began.
+So nodes that refuse at once cost up to `read_wait`, and each one that never answers up to 5 seconds.
+Then the request answers `503`; a route that hides what a stranger cannot see answers `404` to anyone this node does not know as a member.
+An upgrade run and the unbinding of a spent invite come back later instead.
+An organization's id is not a secret: an answer may tell that one exists, never who is in it.
 No answer judges as no organization, never from root's mirror. It costs the one
 round trip a follower's access check already pays
 ([design](https://github.com/calimero-network/core/blob/master/docs/design/organizations-on-their-replicas.md)).
