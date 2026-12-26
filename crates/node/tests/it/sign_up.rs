@@ -354,6 +354,50 @@ async fn an_org_invite_that_arrives_during_the_catch_up_is_asked_of_its_organiza
     assert_eq!(node.fresh_without_copy(), without_copy);
 }
 
+/// A passkey whose node falls behind the system log between the two halves of a sign-up.
+struct FallsBehind<'a> {
+    pk: SoftAuthenticator,
+    ops: &'a Client,
+    dir: &'a std::path::Path,
+}
+
+impl Passkey for FallsBehind<'_> {
+    fn create(&mut self, options: &Value) -> calimero_identity::Registration {
+        Passkey::create(&mut self.pk, options)
+    }
+
+    fn get(&mut self, challenge: &[u8]) -> calimero_identity::Assertion {
+        calimero_log::testing::hold_apply(self.dir, calimero_node::system::shard::SYSTEM_GROUP);
+        let unseen = operator_invite(self.ops, "sup_unseen_00000000", 1);
+        let _i = tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(unseen));
+        self.pk.get(challenge)
+    }
+}
+
+/// An operator's invite a node holds is taken there, however far behind the node falls after.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_operators_invite_a_node_holds_is_taken_while_it_is_behind() {
+    let c = Cluster::start_with(3, |cfg| cfg.governance.sign_up = SignUp::Invite).await;
+    let node = |i: usize| &c.nodes[i].as_ref().unwrap().node;
+    let at = (1..3)
+        .find(|i| !node(*i).system.status().is_leader)
+        .unwrap();
+    let ops = ops(&c).await;
+    let _i = operator_invite(&ops, "sup_alice_000000000", 1).await;
+    let dir = &node(at).config.data_dir;
+    let mut pk = FallsBehind {
+        pk: SoftAuthenticator::new("localhost", ORIGIN),
+        ops: &ops,
+        dir,
+    };
+    let signed_up = c
+        .client(at)
+        .sign_up_invited(&mut pk, "alice", Some("sup_alice_000000000"))
+        .await;
+    calimero_log::testing::release_apply(dir, calimero_node::system::shard::SYSTEM_GROUP);
+    let _s = signed_up.unwrap();
+}
+
 /// Closed: only someone the operator pre-authorized gets in; an
 /// organization invite does not open the door.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

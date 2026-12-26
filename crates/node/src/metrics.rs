@@ -788,7 +788,7 @@ pub fn render(out: &mut String) {
     }
     let _w = writeln!(
         out,
-        "# HELP calimero_org_fresh_reads_without_copy_total Fresh reads of an organization this node holds no copy of, refused rather than judged on root's mirror: a route that should relay to a holder and does not. Anything but zero is a bug.\n# TYPE calimero_org_fresh_reads_without_copy_total counter\ncalimero_org_fresh_reads_without_copy_total {}",
+        "# HELP calimero_org_fresh_reads_without_copy_total Fresh reads of an organization this node holds no copy of, refused rather than judged on root's mirror: a route that should relay to a holder and does not, or a request whose node stopped answering from its copy meanwhile. Steady growth is a bug.\n# TYPE calimero_org_fresh_reads_without_copy_total counter\ncalimero_org_fresh_reads_without_copy_total {}",
         r.fresh_without_copy
     );
     let _w = writeln!(

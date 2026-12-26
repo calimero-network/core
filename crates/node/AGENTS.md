@@ -110,7 +110,8 @@ that implements it. A module's own detail is in its `//!` doc. Read
 - **An organization lives where it is used.** A tenant group is held by its voters and the replicas of its
   organization's apps only (`Node::meant_to_hold`): its leader adds those as learners and
   removes the rest (`tend_tenant_learners`), and any other node drops its copy after
-  `TENANT_DROP_GRACE`.
+  `TENANT_DROP_GRACE`, unless the group counts its vote by then
+  (`Engine::remove_group_unless_voter`).
 - **An organization without a copy is asked of its leader.** A node that holds no copy of an organization reads a governance
   standing from its tenant group's leader (`internal/org-read`, `node/org_read.rs`), found
   through root's `group_voters`; the answer is `Org::as_seen_by` the accounts asked about.

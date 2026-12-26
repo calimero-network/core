@@ -678,6 +678,11 @@ trait RpcTarget: Send + Sync {
     /// Delete the group's data from this node (after [`Self::shutdown`]): a
     /// snapshot build openraft still runs records nothing for it after.
     fn drop_data(&self) -> eyre::Result<()>;
+    /// Make the group's data durable and leave it to the next start of the group (after
+    /// [`Self::shutdown`]): a snapshot build openraft still runs records nothing for it after.
+    fn leave_data(&self) -> eyre::Result<()>;
+    /// Whether this node is one of the group's [`Group::counted_voters`].
+    fn votes(&self) -> bool;
     /// The engine's heartbeat tick ([`heartbeat_ticker`]): send the group's
     /// heartbeats if it leads here. openraft's own heartbeat timer is off
     /// (`enable_heartbeat: false`), so every group's go out together and
@@ -819,6 +824,19 @@ impl<M: Machine> Group<M> {
     #[must_use]
     pub fn quorum_ack_age(&self) -> Option<Duration> {
         self.metrics().last_quorum_acked.map(|at| at.elapsed())
+    }
+
+    /// How long this node has known no leader of the group: zero while it knows one. Counted since
+    /// its Raft core first said so, or since [`Self::count_leaderless_anew`].
+    #[must_use]
+    pub fn leaderless_for(&self) -> Duration {
+        let led = self.metrics().current_leader.is_some();
+        self.state.flags.leaderless_for(led)
+    }
+
+    /// Count [`Self::leaderless_for`] from its next look on: the group's leader has just answered.
+    pub fn count_leaderless_anew(&self) {
+        self.state.flags.count_leaderless_anew();
     }
 
     /// On the leader: itself and the members that answered it within an election timeout.
@@ -977,6 +995,23 @@ impl<M: Machine> Group<M> {
         // A new core is a new leadership: catch up again before proposing.
         self.caught_up.store(0, Ordering::Release);
         Ok(true)
+    }
+
+    /// Run `last` on the stopped group's data, which nothing of this group writes after.
+    fn close_data(&self, last: impl FnOnce(&Db) -> eyre::Result<()>) -> eyre::Result<()> {
+        // openraft does not wait for a snapshot build, an apply or an install when its
+        // core shuts down. Under both locks none is between its check and its write
+        // (`StateMachine::refuse_if_removed`), so one that runs on finds the
+        // group removed and leaves no row, checkpoint, record or file behind.
+        let _record = self.state.lock_snapshot_record();
+        let _applied = self
+            .shared
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.state.flags.removed.store(true, Ordering::Release);
+        // A count of the log still running writes nothing after this.
+        let _log = self.reopen.log.lock_size();
+        last(&self.state.db)
     }
 
     /// The group's durable state on this node.
@@ -1899,7 +1934,7 @@ impl<M: Machine> Group<M> {
     /// Holds up an install whose rows are written, before it takes the state's place, until dropped.
     #[cfg(feature = "testing")]
     pub fn hold_switch(&self) -> impl Drop + '_ {
-        self.state.lock_snapshot_record()
+        (self.state.flags.switch.lock()).unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Holds this node's applied state as an apply does, until dropped.
@@ -2848,19 +2883,15 @@ impl<M: Machine> RpcTarget for Group<M> {
     }
 
     fn drop_data(&self) -> eyre::Result<()> {
-        // openraft does not wait for a snapshot build when its core shuts
-        // down. Under both locks no build is between its check and its write
-        // (`StateMachine::refuse_if_removed`), so one that runs on finds the
-        // group removed and leaves no checkpoint, record or file behind.
-        let _record = self.state.lock_snapshot_record();
-        let _applied = self
-            .shared
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.state.flags.removed.store(true, Ordering::Release);
-        // A count of the log still running writes nothing after this.
-        let _log = self.reopen.log.lock_size();
-        self.state.db.drop_group(self.id)
+        self.close_data(|db| db.drop_group(self.id))
+    }
+
+    fn leave_data(&self) -> eyre::Result<()> {
+        self.close_data(|db| db.sync(&[self.id]))
+    }
+
+    fn votes(&self) -> bool {
+        self.counted_voters().contains(&self.node)
     }
 }
 
@@ -2955,7 +2986,15 @@ async fn supervise<M: Machine>(group: Weak<Group<M>>) {
         let Some((mut metrics, flags)) = watched else {
             return;
         };
-        while metrics.borrow_and_update().running_state.is_ok() {
+        loop {
+            let (runs, led) = {
+                let now = metrics.borrow_and_update();
+                (now.running_state.is_ok(), now.current_leader.is_some())
+            };
+            let _since = flags.leaderless_for(led);
+            if !runs {
+                break;
+            }
             tokio::select! {
                 changed = metrics.changed() => if changed.is_err() {
                     break;
@@ -3059,6 +3098,36 @@ impl StoreWatch {
     }
 }
 
+/// Groups to sync before their next start, each under a mark of its own.
+#[derive(Default)]
+struct Unsynced(std::sync::Mutex<HashMap<GroupId, Arc<()>>>);
+
+impl Unsynced {
+    fn marks(&self) -> std::sync::MutexGuard<'_, HashMap<GroupId, Arc<()>>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn mark(&self, id: GroupId) {
+        let _earlier = self.marks().insert(id, Arc::default());
+    }
+
+    /// Run `sync` if `id` is marked, with no other group waiting for it, and clear the mark it
+    /// began with: one made meanwhile stays.
+    fn settle(&self, id: GroupId, sync: impl FnOnce() -> eyre::Result<()>) -> eyre::Result<()> {
+        let Some(mark) = self.marks().get(&id).cloned() else {
+            return Ok(());
+        };
+        sync()?;
+        let mut marks = self.marks();
+        if marks.get(&id).is_some_and(|now| Arc::ptr_eq(now, &mark)) {
+            let _synced = marks.remove(&id);
+        }
+        Ok(())
+    }
+}
+
 /// All groups hosted by one node.
 pub struct Engine {
     node: NodeId,
@@ -3078,6 +3147,8 @@ pub struct Engine {
     snapshotting: AtomicBool,
     factory: RwLock<Option<GroupFactory>>,
     removals: Removals,
+    /// Groups left with entries the disk did not sync: the next start syncs them first.
+    unsynced: Arc<Unsynced>,
     /// One turn: groups whose sizes are not known are counted one at a time
     /// ([`count_sizes`]), so an upgraded node's disk is not read by all of them at once.
     counting: Arc<Semaphore>,
@@ -3168,6 +3239,7 @@ impl Engine {
             snapshotting: AtomicBool::new(false),
             factory: RwLock::new(None),
             removals: Removals::default(),
+            unsynced: Arc::default(),
             counting: Arc::new(Semaphore::new(1)),
         }))
     }
@@ -3343,6 +3415,8 @@ impl Engine {
             // The engine's ticker sends every group's heartbeats at once, so
             // those to one peer travel in one batch ([`heartbeat_ticker`]).
             enable_heartbeat: false,
+            // A copy left behind by its group learns that it has no leader only by an election.
+            enable_pre_vote: Some(false),
             #[cfg(feature = "testing")]
             removed_leader_step_down: self.db.removed_leader_step_down(),
             ..Default::default()
@@ -3355,7 +3429,10 @@ impl Engine {
         // checkpoint): on the blocking pool, not an async worker.
         let (sm, log) = {
             let (db, applied_tx) = (Arc::clone(&self.db), Arc::clone(&applied_tx));
+            let unsynced = Arc::clone(&self.unsynced);
             tokio::task::spawn_blocking(move || {
+                // The core counts every entry it finds as this node's.
+                unsynced.settle(id, || db.sync(&[id]))?;
                 let sm = machine::StateMachine::open(id, db, machine, applied_tx)?;
                 let log = LogStore::open(&sm.state())?;
                 Ok::<_, eyre::Report>((sm, log))
@@ -3479,6 +3556,20 @@ impl Engine {
     /// `removing_a_group_behind_the_disk_leaves_the_worker_free`,
     /// `a_group_being_removed_does_not_start_again_until_its_data_is_gone`.
     pub async fn remove_group(&self, id: GroupId) -> eyre::Result<()> {
+        self.retire_group(id, false).await.map(drop)
+    }
+
+    /// [`Self::remove_group`] of a group that does not count this node's vote
+    /// ([`Group::counted_voters`]). One that does stops, keeps its data and answers `false`: start
+    /// it again, also after an error. It is looked at once it takes no more messages, so no entry the node confirmed as
+    /// a voter is deleted. One that does not run here cannot be looked at, and keeps its data too.
+    pub async fn remove_group_unless_voter(&self, id: GroupId) -> eyre::Result<bool> {
+        self.retire_group(id, true).await
+    }
+
+    /// Stop group `id` and delete its data, or leave it when `keep_voter` and the group may count
+    /// this node's vote; whether it was deleted.
+    async fn retire_group(&self, id: GroupId, keep_voter: bool) -> eyre::Result<bool> {
         let (target, removal) = {
             let mut groups = self
                 .groups
@@ -3489,15 +3580,21 @@ impl Engine {
         if let Some(t) = &target {
             t.shutdown().await;
         }
-        let db = Arc::clone(&self.db);
+        let (db, unsynced) = (Arc::clone(&self.db), Arc::clone(&self.unsynced));
         // Once started, the delete runs to its end even if this future is
         // dropped; the group stays refused a start until it has.
         tokio::task::spawn_blocking(move || {
             let _removal = removal;
-            match target {
-                Some(t) => t.drop_data(),
-                None => db.drop_group(id),
+            let dropped = match target {
+                Some(t) if keep_voter && t.votes() => t.leave_data().map(|()| false),
+                Some(t) => t.drop_data().map(|()| true),
+                None if keep_voter => Ok(false),
+                None => db.drop_group(id).map(|()| true),
+            };
+            if dropped.is_err() {
+                unsynced.mark(id);
             }
+            dropped
         })
         .await?
     }
@@ -3889,6 +3986,12 @@ mod heartbeat_ticks {
         fn drop_data(&self) -> eyre::Result<()> {
             unreachable!()
         }
+        fn leave_data(&self) -> eyre::Result<()> {
+            unreachable!()
+        }
+        fn votes(&self) -> bool {
+            unreachable!()
+        }
         fn snapshot_if_due(&self, _: u64, _: u64) -> BoxFuture<()> {
             unreachable!()
         }
@@ -4116,5 +4219,31 @@ mod lease_clock_tests {
         let run = run.unwrap();
         let one_passed = String::from_utf8_lossy(&run.stdout).contains("1 passed");
         assert!(run.status.success() && one_passed, "{run:?}");
+    }
+}
+
+#[cfg(test)]
+mod unsynced_groups {
+    use super::Unsynced;
+
+    /// A group's sync before its start holds up no other group, and ends only the mark it began
+    /// with: one made while it ran, or a sync that failed, leaves the group marked.
+    #[test]
+    fn a_group_stays_marked_until_a_sync_that_began_after_its_mark() {
+        let unsynced = Unsynced::default();
+        let marked = || unsynced.marks().contains_key(&1);
+        unsynced.settle(1, || panic!("not marked")).unwrap();
+        unsynced.mark(1);
+        let failed = unsynced.settle(1, || Err(eyre::eyre!("the disk does not sync")));
+        assert!(failed.is_err() && marked());
+        let marked_again = || {
+            assert!(unsynced.0.try_lock().is_ok(), "other groups wait");
+            unsynced.mark(1);
+            Ok(())
+        };
+        unsynced.settle(1, marked_again).unwrap();
+        assert!(marked());
+        unsynced.settle(1, || Ok(())).unwrap();
+        assert!(!marked());
     }
 }

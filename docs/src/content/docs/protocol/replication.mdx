@@ -640,7 +640,10 @@ Tenant and session groups are placed across the fleet once the cluster version b
 - **Held where used.** A tenant group is held by its voters and the
   replicas of its organization's apps only (`Node::meant_to_hold`): its leader adds the replicas
   as learners and removes every other learner (`Node::tend_tenant_learners`), and a node no
-  longer meant to hold it drops its copy after `TENANT_DROP_GRACE` (10 s). A move of its voters
+  longer meant to hold it drops its copy after `TENANT_DROP_GRACE` (10 s). A copy whose newest
+  or committed membership counts the node's vote is not stopped for this. Once it is stopped, the
+  node looks at both memberships again: if one counts its vote by then, it keeps the data and
+  starts again from the entries it has (`Engine::remove_group_unless_voter`). A move of its voters
   names the old and new voters on root together first, so the new ones hold it before they
   join. A node that holds no copy relays requests about the organization to one that does, and
   writes its commands through one (`internal/system/write`)

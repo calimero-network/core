@@ -1117,7 +1117,7 @@ async fn deployment_get(
     State(node): State<Arc<Node>>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<PublicDeployment>> {
-    let _caught_up = node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     node.sys(|s| {
         let d = s.deployments.records.get(&id)?;
         let (kind, name) = s.deployer_named(&d.owner);
@@ -1169,7 +1169,7 @@ async fn ops_deployment(
     Path(id): Path<String>,
 ) -> ApiResult<Json<OpsDeployment>> {
     operator(&node, &headers)?;
-    let _caught_up = node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     node.sys(|s| {
         let d = s.deployments.records.get(&id)?;
         let (kind, owner) = match &d.owner {

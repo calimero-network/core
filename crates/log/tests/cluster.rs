@@ -10,13 +10,14 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use calimero_log::store::Db;
-use calimero_log::testing::Asked;
-use calimero_log::types::LogId;
+use calimero_log::testing::{entry, members, Asked};
+use calimero_log::types::{Entry, LogId, Vote};
 use calimero_log::{
     BoxFuture, Comparison, Config, Digests, Engine, Group, GroupId, GroupState, LogBudget, Machine,
     NodeId, PortableRow, Proposal, RpcRequest, RpcResponse, Stage, Staged, StateDigest, StateTx,
     Transport, WatchReceiver as _, WriteError,
 };
+use openraft::raft::AppendEntriesRequest;
 
 /// A key-value machine: command `key=value` sets, output is the previous value.
 #[derive(Default)]
@@ -980,6 +981,162 @@ async fn a_removed_learner_gets_no_more_entries() {
         g4.applied()
     );
     assert!(g4.applied() >= at_removal);
+}
+
+/// Have the leader of term 1, node 1, append `entries`, a group's first, to group 1 on `engine`,
+/// committed through index `committed`.
+async fn append_first(engine: &Engine, entries: Vec<Entry>, committed: u64) {
+    let answer = engine.handle_rpc(
+        1,
+        RpcRequest::Append(AppendEntriesRequest {
+            vote: Vote::new_committed(1, 1),
+            prev_log_id: None,
+            leader_commit: Some(entry(1, committed, None).log_id),
+            entries,
+        }),
+    );
+    let answer = answer.await;
+    assert!(matches!(answer, RpcResponse::Append(Ok(_))), "{answer:?}");
+}
+
+/// The last entry of `group`'s log, as its core holds it.
+async fn last_log(group: &Group<Kv>) -> Option<u64> {
+    let raft = group.raft();
+    let last = raft.with_raft_state(|st| st.log_ids.last().map(|id| id.index));
+    last.await.unwrap()
+}
+
+/// A removal that spares a voter keeps the group's data while the newest membership or the
+/// committed one counts this node, and the group starts again from its log.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_group_that_counts_this_nodes_vote_keeps_its_data() {
+    let without: BTreeSet<NodeId> = [1, 2].into();
+    let with: BTreeSet<NodeId> = [1, 2, 3].into();
+    let voted_in = vec![without.clone(), with.clone()];
+    for (what, first, second, committed, kept) in [
+        ("voted in, not committed", &without, voted_in, 0, true),
+        (
+            "voted out, not committed",
+            &with,
+            vec![without.clone()],
+            0,
+            true,
+        ),
+        ("voted out", &with, vec![without.clone()], 1, false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (engine, _group) = start_node(&Arc::new(Net::default()), 3, &dir).await;
+        let log = vec![members(1, 0, vec![first.clone()]), members(1, 1, second)];
+        append_first(&engine, log, committed).await;
+
+        let removed = engine.remove_group_unless_voter(1).await.unwrap();
+        assert_eq!(removed, !kept, "{what}");
+        assert!(!engine.hosts(1), "{what}: it stopped");
+        let again = engine.start_group(1, Kv::default()).await.unwrap();
+        assert_eq!(last_log(&again).await, kept.then_some(1), "{what}");
+    }
+}
+
+/// The time without a leader runs from when the group lost it, not from the first look.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_time_without_a_leader_runs_unwatched_until_counted_anew() {
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, group) = start_node(&Arc::new(Net::default()), 3, &dir).await;
+    append_first(&engine, vec![members(1, 0, vec![[1, 2, 3].into()])], 0).await;
+    // Before it has a leader the group has none either.
+    wait_for("a leader", || group.metrics().current_leader.is_some()).await;
+    wait_for("no leader", || group.metrics().current_leader.is_none()).await;
+    let without = Duration::from_millis(300);
+    tokio::time::sleep(without).await;
+    // The group may see the loss a little after this test does.
+    assert!(group.leaderless_for() >= without / 2);
+    group.count_leaderless_anew();
+    assert!(group.leaderless_for() < without / 2);
+}
+
+/// A removal that fails part way leaves a group that syncs before it starts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_group_whose_removal_failed_is_synced_before_it_starts_again() {
+    for spares_a_voter in [true, false] {
+        synced_after_a_failed_removal(spares_a_voter).await;
+    }
+}
+
+async fn synced_after_a_failed_removal(spares_a_voter: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, _group) = start_node(&Arc::new(Net::default()), 3, &dir).await;
+    let voted_out = members(1, 1, vec![[1, 2].into()]);
+    let log = vec![members(1, 0, vec![[1, 2, 3].into()]), voted_out];
+    append_first(&engine, log, 1).await;
+    let snapshots = dir.path().join("snapshots");
+    std::fs::remove_dir_all(&snapshots).unwrap();
+    let removed = if spares_a_voter {
+        engine.remove_group_unless_voter(1).await.map(drop)
+    } else {
+        engine.remove_group(1).await
+    };
+    assert!(removed.is_err());
+    std::fs::create_dir(&snapshots).unwrap();
+
+    calimero_log::testing::fail_syncs(dir.path());
+    let started = engine.start_group(1, Kv::default()).await;
+    assert!(started.is_err(), "it started without a sync");
+    calimero_log::testing::heal_syncs(dir.path());
+    let _again = engine.start_group(1, Kv::default()).await.unwrap();
+}
+
+/// A group that does not run here cannot be asked whether it counts this node's vote: a removal
+/// that spares a voter leaves its data, as one that comes second does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_second_removal_that_spares_a_voter_keeps_its_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, _group) = start_node(&Arc::new(Net::default()), 3, &dir).await;
+    append_first(&engine, vec![members(1, 0, vec![[1, 2, 3].into()])], 0).await;
+    for _ in 0..2 {
+        assert!(!engine.remove_group_unless_voter(1).await.unwrap());
+    }
+    let again = engine.start_group(1, Kv::default()).await.unwrap();
+    assert_eq!(last_log(&again).await, Some(0));
+}
+
+/// An apply still waiting as its group is stopped and kept writes nothing: the entry is applied
+/// once, by the group started again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_apply_under_way_as_a_group_is_kept_is_left_to_its_next_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = DiskCluster {
+        net: Arc::default(),
+        dirs: HashMap::new(),
+        groups: HashMap::new(),
+        applies: HashMap::new(),
+        skewed: BTreeSet::new(),
+        config: config(),
+    };
+    let path = dir.path().to_owned();
+    let _group = c.start_node(3, dir).await;
+    let engine = Arc::clone(&c.net.engines.read().unwrap()[&3]);
+    calimero_log::testing::hold_apply(&path, 1);
+    let first = members(1, 0, vec![[1, 2, 3].into()]);
+    let write = entry(1, 1, Some(b"a=1".to_vec()));
+    append_first(&engine, vec![first, write], 1).await;
+    wait_for("an apply to wait", || {
+        calimero_log::testing::apply_waiting(&path, 1)
+    })
+    .await;
+    assert!(!engine.remove_group_unless_voter(1).await.unwrap());
+    calimero_log::testing::release_apply(&path, 1);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(c.applies[&3].lock().unwrap().is_empty());
+
+    let applies = Arc::default();
+    let machine = DiskKv {
+        state: None,
+        applies: Arc::clone(&applies),
+        skew: false,
+    };
+    let again = engine.start_group(1, machine).await.unwrap();
+    assert!(again.wait_applied(1, Duration::from_secs(10)).await);
+    assert_eq!(*applies.lock().unwrap(), [1]);
 }
 
 /// The store keeps rows as they are, on the TD's encrypted data disk (store formats 2 and 3); what

@@ -319,6 +319,23 @@ pub fn check(active: Option<&str>, features: &[Feature]) -> Result<(), NotActive
     Ok(())
 }
 
+/// [`check`] on the `logged` version alone; the refusal names the newer of it and what every node
+/// supports (`floor`), where that falls short too.
+///
+/// # Errors
+/// The first feature the logged version does not bring.
+pub fn check_logged(
+    logged: Option<&str>,
+    floor: Option<&str>,
+    features: &[Feature],
+) -> Result<(), NotActive> {
+    check(logged, features).map_err(|refused| {
+        check(effective(logged, floor).as_deref(), features)
+            .err()
+            .unwrap_or(refused)
+    })
+}
+
 /// What the gate ([`admit`]) decides for a proposal.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Admission {
@@ -581,8 +598,8 @@ mod tests {
     use serde_json::{json, Value};
 
     use super::{
-        admit, advertised, check, effective, floor, may_join, supported, Admission, Feature,
-        ABOVE_A_NODE, FEATURES, GENESIS_CLUSTER_VERSION, NOT_EVERY_NODE, NOT_FORWARD,
+        admit, advertised, check, check_logged, effective, floor, may_join, supported, Admission,
+        Feature, ABOVE_A_NODE, FEATURES, GENESIS_CLUSTER_VERSION, NOT_EVERY_NODE, NOT_FORWARD,
     };
     use crate::system::{compare_versions, SystemCmd, SystemMachine};
 
@@ -927,6 +944,19 @@ mod tests {
         assert!(refused
             .message()
             .contains("later needs cluster version 1.1.0"));
+    }
+
+    /// The logged version decides, and a refusal names what every node supports where that is newer.
+    #[test]
+    fn a_refusal_names_the_version_every_node_supports() {
+        let later = [Feature::Later];
+        let named = |logged, floor| check_logged(logged, floor, &later).unwrap_err().active;
+        assert_eq!(named(None, Some(V1_0)).as_deref(), Some(V1_0));
+        assert_eq!(named(Some("0.9.0"), Some(V1_0)).as_deref(), Some(V1_0));
+        assert_eq!(named(Some(V1_0), None).as_deref(), Some(V1_0));
+        assert_eq!(named(None, None), None);
+        assert_eq!(named(Some(V1_0), Some(V1_1)).as_deref(), Some(V1_0));
+        assert!(check_logged(Some(V1_1), Some(V1_0), &later).is_ok());
     }
 
     /// `SetClusterVersion` is admitted on what the nodes advertise alone: it is

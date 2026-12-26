@@ -807,6 +807,9 @@ pub struct Node {
     /// When this node first found each tenant group it hosts no longer meant for it
     /// (`Node::meant_to_hold`); dropped after [`TENANT_DROP_GRACE`].
     unmeant_since: Mutex<HashMap<crate::types::OrgId, tokio::time::Instant>>,
+    /// The tenant groups this node kept as it stopped them, not running yet
+    /// (`Node::start_kept_tenant`).
+    kept_tenants: Mutex<BTreeMap<crate::types::OrgId, GroupId>>,
     /// Held while this node backs up (`Node::back_up`): the backup every 60 seconds and
     /// one the operator asks for would otherwise copy the same snapshot into the same
     /// temporary file of `--backup-dir`, and the second to rename it fails.
@@ -1893,6 +1896,7 @@ impl Node {
             founding_seen: Mutex::default(),
             openings: Mutex::default(),
             unmeant_since: Mutex::default(),
+            kept_tenants: Mutex::default(),
             backing_up: tokio::sync::Mutex::new(()),
             backup_asked: tokio::sync::Mutex::new(()),
             backups_checked: Mutex::new(None),
@@ -2080,17 +2084,18 @@ impl Node {
     /// `CreateOrg` commits on root), so a command routed to it finds it. Gives up
     /// at `deadline`; the write then falls back to the root group and the caller
     /// surfaces its refusal, as a system write that never found a leader does.
+    /// `false`: root names no such organization here, and this node could not catch up with it.
     pub(crate) async fn await_tenant_ready(
         &self,
         org: &crate::types::OrgId,
         deadline: tokio::time::Instant,
-    ) {
+    ) -> bool {
         // An organization root's directory does not name, once caught up, has no tenant group to
         // wait for: the command is refused as it stands, at once rather than after the deadline.
         if !self.sys(|s| s.orgs.records.contains_key(org)) {
-            let _caught_up = self.sys_fresh().await;
+            let caught_up = self.sys_fresh().await;
             if !self.sys(|s| s.orgs.records.contains_key(org)) {
-                return;
+                return caught_up;
             }
         }
         loop {
@@ -2101,7 +2106,7 @@ impl Node {
                 .get(org)
                 .is_some_and(|g| g.read_local(|m, _| m.state.orgs.records.contains_key(org)));
             if ready || tokio::time::Instant::now() >= deadline {
-                return;
+                return true;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
@@ -2167,8 +2172,7 @@ impl Node {
         // As of a round of the organization's tenant group: a demotion committed there
         // before the request is in the standing the command carries.
         require_caught_up(self.org_fresh(org).await)?;
-        let standing = self.sys_org(org, |s| s.orgs.records.get(org).map(|o| Box::new(cut(o))));
-        Ok((standing, false))
+        Ok((self.own_copy_of(org, |o| Box::new(cut(o)))?, false))
     }
 
     /// [`Node::standing`] of `account`, and on `teams`, for a command that carries one only once
@@ -2682,7 +2686,10 @@ impl Node {
     /// call).
     async fn org_fresh_with(&self, org: &str, lease: Duration) -> bool {
         let wait = CatchUp::on(self.tenant_group_of(org));
-        wait.ended(self.org_caught_up(org, lease).await)
+        let caught_up = wait.ended(self.org_caught_up(org, lease).await);
+        #[cfg(feature = "testing")]
+        self.confirmed_held().await;
+        caught_up
     }
 
     fn tenant_group_of(&self, org: &str) -> Option<GroupId> {
@@ -2708,9 +2715,19 @@ impl Node {
         // tenant's and not root's mirror of it (`Node::tenant_holds`).
         if !self.tenant_holds(org) {
             let deadline = tokio::time::Instant::now() + self.catch_up_wait();
-            self.await_tenant_ready(&org.to_owned(), deadline).await;
+            let _known = self.await_tenant_ready(&org.to_owned(), deadline).await;
         }
-        self.tenant_fresh_with(org, lease).await == Some(true)
+        let caught_up = self.tenant_fresh_with(org, lease).await == Some(true);
+        // Its caller reads the copy next: that stays the one that answers for `read_wait`.
+        if let Some(g) = self.hosted_tenant_copy(org).filter(|_| caught_up) {
+            g.count_leaderless_anew();
+        }
+        // A new group gets its record from its first leader: awaited, as the caller reads it next.
+        if caught_up && !self.tenant_holds(org) {
+            let deadline = tokio::time::Instant::now() + self.catch_up_wait();
+            let _known = self.await_tenant_ready(&org.to_owned(), deadline).await;
+        }
+        caught_up
     }
 
     /// Root, and organization `org`'s tenant group when given, as of rounds begun after the
@@ -2731,7 +2748,8 @@ impl Node {
     /// rounds begun after it arrived.
     pub(crate) async fn org_fresh_from(&self, index: Option<u64>, org: &str) -> bool {
         let (root, tenant) = tokio::join!(self.sys_fresh_from(index), self.org_fresh(org));
-        root && tenant
+        // The caller reads this node's copy next.
+        root && tenant && !self.reads_org_remotely(org)
     }
 
     /// How far this node applied organization `org`, for another replica to catch up to
@@ -3052,6 +3070,20 @@ impl Node {
     #[must_use]
     pub fn tenant_replica(&self, org: &str) -> Option<Arc<Group<SystemMachine>>> {
         self.hosted_tenant(org)
+    }
+
+    /// Test hook: this node's copy of organization `org`'s tenant group, meant to hold it or not.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn tenant_copy(&self, org: &str) -> Option<Arc<Group<SystemMachine>>> {
+        self.hosted_tenant_copy(org)
+    }
+
+    /// Test hook: how many tenant groups this node kept and could not start yet.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn kept_tenants_waiting(&self) -> usize {
+        self.kept_tenants.lock().map_or(0, |k| k.len())
     }
 
     /// Test hook: the status of organization `org`'s tenant group on this node.
@@ -3872,7 +3904,7 @@ impl Node {
         // A new organization's tenant may not be seeded here yet: wait for it as
         // the propose does, and leave a command it still cannot judge to `apply`.
         if let crate::system::shard::ShardId::Tenant(org) = &routed {
-            self.await_tenant_ready(org, deadline).await;
+            let caught_up = self.await_tenant_ready(org, deadline).await;
             let ready = self
                 .hosted_tenant(org)
                 .is_some_and(|g| g.read_local(|m, _| m.state.orgs.records.contains_key(org)));
@@ -3880,6 +3912,7 @@ impl Node {
                 // An organization root's directory does not name (`await_tenant_ready` caught it
                 // up) has no group to apply the command: refused here, never logged.
                 if !self.sys(|s| s.orgs.records.contains_key(org)) {
+                    require_caught_up(caught_up)?;
                     return Err(ApiError::not_found("no such organization"));
                 }
                 return Ok(false);
@@ -4096,7 +4129,7 @@ impl Node {
             }
         }
         if let crate::system::shard::ShardId::Tenant(org) = &shard {
-            self.await_tenant_ready(org, deadline).await;
+            let _known = self.await_tenant_ready(org, deadline).await;
             // The tenant applies it against its replica of root's registries:
             // bring that replica to the root state this request read first.
             if sync && !keeps_shards_in_step(cmd) {
@@ -6294,7 +6327,7 @@ impl Node {
             return;
         }
         for org in gone(self) {
-            if let Some(group) = self.stop_hosting_tenant(&org).await {
+            if let Some(group) = self.stop_hosting_tenant(&org, false).await {
                 info!(
                     group,
                     "stopped hosting a deleted organization's tenant group"
@@ -6304,8 +6337,12 @@ impl Node {
     }
 
     /// Stop hosting organization `org`'s tenant group and drop its data; the group's id when
-    /// this node hosted it.
-    async fn stop_hosting_tenant(&self, org: &crate::types::OrgId) -> Option<GroupId> {
+    /// this node hosted it. With `unless_voter`, a group that counts its vote goes on instead.
+    async fn stop_hosting_tenant(
+        &self,
+        org: &crate::types::OrgId,
+        unless_voter: bool,
+    ) -> Option<GroupId> {
         let g = self
             .tenants
             .write()
@@ -6313,6 +6350,19 @@ impl Node {
             .remove(org)?;
         let group = g.id();
         drop(g);
+        if unless_voter {
+            let removed = self.engine.remove_group_unless_voter(group).await;
+            if let Err(e) = &removed {
+                let error_kind = crate::log_safe::kind(e.as_ref());
+                warn!(group, error_kind = %error_kind, "could not finish dropping a tenant group");
+            }
+            if !matches!(removed, Ok(true)) {
+                self.start_kept_tenant(org, group).await;
+                return None;
+            }
+        } else {
+            let _r = self.engine.remove_group(group).await;
+        }
         let _restore = self
             .tenant_restores
             .lock()
@@ -6323,13 +6373,31 @@ impl Node {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(org);
-        let _r = self.engine.remove_group(group).await;
         crate::metrics::forget_family_state("tenant", &org.to_string());
         Some(group)
     }
 
-    /// Drop the tenant groups this node hosts but is no longer meant to (`unmeant`: it neither
-    /// votes in them nor runs an app of their organization), once each has been so for
+    /// Start organization `org`'s tenant group again, which this node stopped and kept; one that
+    /// does not start is tried again at the next reconcile.
+    async fn start_kept_tenant(&self, org: &crate::types::OrgId, group: GroupId) {
+        let started = self.ensure_tenant_group(org, group).await;
+        let mut kept = self
+            .kept_tenants
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Err(e) = started {
+            let error_kind = crate::log_safe::kind(e.as_ref());
+            // Tried on every pass: said once.
+            if kept.insert(org.clone(), group).is_none() {
+                warn!(group, error_kind = %error_kind, "could not start a kept tenant group");
+            }
+        } else {
+            let _started = kept.remove(org);
+        }
+    }
+
+    /// Drop the tenant groups this node hosts but is no longer meant to (`unmeant`,
+    /// [`Node::meant_to_hold`]), once each has been so for
     /// [`TENANT_DROP_GRACE`], so a node a group's voters are moving to, or an app replica
     /// moving off, is not dropped and added back in a turn. `meant` are the ones it keeps.
     async fn drop_unmeant_tenants(
@@ -6337,6 +6405,14 @@ impl Node {
         meant: &[(crate::types::OrgId, GroupId)],
         unmeant: Vec<crate::types::OrgId>,
     ) {
+        let kept = self
+            .kept_tenants
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        for (org, group) in kept {
+            self.start_kept_tenant(&org, group).await;
+        }
         let due: Vec<crate::types::OrgId> = {
             let hosted = self
                 .tenants
@@ -6352,7 +6428,11 @@ impl Node {
             let now = tokio::time::Instant::now();
             unmeant
                 .into_iter()
-                .filter(|org| hosted.contains_key(org))
+                .filter(|org| {
+                    // One that still counts this node's vote goes on, not stopped to be kept.
+                    let copy = hosted.get(org);
+                    copy.is_some_and(|g| !g.counted_voters().contains(&self.config.node_id))
+                })
                 .filter(|org| {
                     now.duration_since(*since.entry(org.clone()).or_insert(now))
                         >= self.config.tenant_drop_grace
@@ -6365,7 +6445,13 @@ impl Node {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .remove(&org);
-            if let Some(group) = self.stop_hosting_tenant(&org).await {
+            #[cfg(feature = "testing")]
+            crate::testing::removal_parked(
+                &self.config.public_url,
+                crate::testing::RemovalStep::DroppingCopy,
+            )
+            .await;
+            if let Some(group) = self.stop_hosting_tenant(&org, true).await {
                 info!(
                     group,
                     "stopped hosting a tenant group this node neither votes in nor runs apps of"

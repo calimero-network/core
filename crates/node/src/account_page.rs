@@ -379,7 +379,7 @@ pub async fn create(
     }
     let known = |node: &Node| node.sys(|s| s.packages.records.contains_key(&body.package));
     if !known(&node) {
-        let _caught_up = node.sys_fresh().await;
+        crate::node::require_caught_up(node.sys_fresh().await)?;
         if !known(&node) {
             return Err(ApiError::not_found("no such package"));
         }

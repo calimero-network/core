@@ -2,12 +2,13 @@
 //! fixture (`apps/fixture-compute`). No job node is registered, so a run stays queued.
 
 use crate::common;
+use crate::harness::poll;
 use common::UploadBytes as _;
 
 use calimero_client::Client;
 use calimero_identity::testing::SoftAuthenticator;
 use calimero_node::component::{RunRecord, RunState};
-use calimero_node::node::{CallRequest, OrgIndex};
+use calimero_node::node::{CallRequest, OrgIndex, JOB_POLL};
 use calimero_node::types::Caller;
 use calimero_node::Node;
 use common::{home_org, mpk_with, signed_up, typed, wire, Cluster, PUBLISHER};
@@ -477,4 +478,66 @@ async fn a_runs_result_method_waits_for_the_organization() {
     )
     .await;
     assert_eq!(leader_record(&c, &app, &run).0.state, RunState::Cancelled);
+}
+
+/// A leader that has not applied the install of a run's compute component leaves the run queued,
+/// and places it once it has.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_run_whose_component_its_leader_cannot_look_up_yet_waits() {
+    let r = releases();
+    let (c, owner, mut pk) = cluster_with_releases(&r).await;
+    let app = create(&owner, "1.0.0").await;
+    let node = |i: usize| &c.nodes[i].as_ref().unwrap().node;
+    let behind = (1..3)
+        .find(|i| !node(*i).system.status().is_leader)
+        .unwrap();
+    let lead = |to: usize| {
+        let (c, app) = (&c, &app);
+        let node = &node;
+        async move {
+            poll::eventually(poll::EVENTUALLY, "it leads the app", || async {
+                match c.app_leader(app) {
+                    Some(i) if i == to => return Ok(()),
+                    Some(i) => {
+                        let g = node(i).hosted(app).unwrap();
+                        g.hand_lead_to(to as u64 + 1)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                    }
+                    None => {}
+                }
+                Err("not yet".to_owned())
+            })
+            .await;
+        }
+    };
+    lead(0).await;
+    let dir = &node(behind).config.data_dir;
+    let root = calimero_node::node::SYSTEM_GROUP;
+    calimero_log::testing::hold_apply(dir, root);
+    install(&owner, "1.0.1", &r.app, &r.compute[1]).await;
+    let to = typed(json!({ "version": "1.0.1" }));
+    let up = owner.apps().upgrade(&app, to, Some(&mut pk)).await;
+    assert_eq!(up.map(wire).unwrap()["status"], "ok");
+    let inputs = Some(json!({ "inputs": [] }));
+    let run = (owner
+        .apps()
+        .call(&app, "startDigest", inputs, None, None, None))
+    .await
+    .unwrap();
+    let run = run.result.as_str().unwrap().to_owned();
+    lead(behind).await;
+    // Past the leader's first pass and the wait of its round.
+    tokio::time::sleep(JOB_POLL + node(behind).config.read_wait * 2).await;
+    let (waiting, _) = leader_record(&c, &app, &run);
+    calimero_log::testing::release_apply(dir, root);
+    assert_eq!(waiting.state, RunState::Queued);
+    let job = c.start_job_node(4, |_| {}).await;
+    c.register_job_node(4, &job.url).await;
+    poll::until(poll::EVENTUALLY, "the run is placed", || {
+        let (record, _) = leader_record(&c, &app, &run);
+        assert_ne!(record.state, RunState::Failed, "{:?}", record.final_);
+        !record.attempts.is_empty()
+    })
+    .await;
 }

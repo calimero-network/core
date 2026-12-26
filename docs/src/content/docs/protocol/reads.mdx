@@ -531,9 +531,10 @@ Regressions (`crates/log/tests/lease.rs`): `a_cut_off_leader_serves_strong_reads
 
 ### Access is judged fresh
 
-Every request carrying a credential, every gated request, an anonymous `GET /apps/{app}` and
-every client call's leader read the system state through `sys_fresh` (a read index), so a removal
-committed elsewhere holds before the next request; an event stream judges each event the same way
+Every request carrying a credential, every gated request and every client call's leader read the
+system state through `sys_fresh` (a read index), so a removal committed elsewhere holds before the
+next request; only a signed-in account reaches an app, so `GET /apps/{app}` without one answers
+`404`; an event stream judges each event the same way
 ([events](/protocol/execution/)).
 
 A node may run every newly-arrived request's own read-index round (requests waiting at the same

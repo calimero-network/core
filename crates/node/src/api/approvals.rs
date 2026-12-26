@@ -262,7 +262,7 @@ pub(crate) async fn approve_at_sign_in(
         )
         .await?;
     }
-    let _fresh = node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     let scope = crate::system::ReleaseScope::Org { org };
     outbound_approvable(node, &scope, &package, account)?;
     let (standings, reads_version) = outbound_judgment(node, &scope, &package, account).await?;
@@ -543,6 +543,7 @@ async fn set_release_deadline(
 /// release's end-of-new-work deadline. Users see the rules before they rely
 /// on them.
 async fn releases_public(State(node): State<Arc<Node>>) -> ApiResult<Json<ClusterReleases>> {
+    // As this node has it when it cannot catch up: refuses nobody, and answers without a majority.
     node.sys_fresh().await;
     Ok(Json(node.sys(|s| ClusterReleases {
         governance: s.governance(),

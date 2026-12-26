@@ -749,7 +749,7 @@ async fn create_instance(
     // so every replica judges the app's membership, capability and grant checks
     // against the organization this read sees
     // (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
-    let baked_org = node.org_of(&org).map(Box::new);
+    let baked_org = node.own_copy_of(&org, |o| Box::new(o.clone()))?;
     // Once the instance is proposed its place stays held, through a dropped request too: the log
     // may yet take the entry.
     if let Some(held) = &mut held {
@@ -1449,10 +1449,8 @@ async fn app_get(
     let (app, p) = node
         .leased(|| async {
             let p = principal(&node, &headers).await?;
-            // As in `gate`: an anonymous caller is judged on the cluster's latest
-            // system state too, so an app made private through another node is hidden
-            // here at once. `principal` already read fresh for a credential.
-            // The record is read after both rounds, so the one answered is the fresh one.
+            // Only a signed-in account reaches an app: anyone else is answered as if it did not
+            // exist. The record is read after both rounds, so the one answered is the fresh one.
             let sys_index = p.as_ref().and_then(|p| p.sys_index);
             let (app, fresh) = node.fresh_app(&app_id, sys_index).await?;
             if let Some(p) = &p {
@@ -1777,7 +1775,7 @@ async fn app_access(
         }
         _ => p.unbound()?,
     }
-    let org = node.org_of(&app.org).map(Box::new);
+    let org = node.own_copy_of(&app.org, |o| Box::new(o.clone()))?;
     let _ok = node
         .sys_write(&SystemCmd::SetAccess {
             app_id,
@@ -1857,7 +1855,7 @@ async fn app_transfer(
         body.confirm,
     )
     .await?;
-    let org = node.org_of(&app.org).map(Box::new);
+    let org = node.own_copy_of(&app.org, |o| Box::new(o.clone()))?;
     let done = node
         .sys_write(&SystemCmd::TransferApp {
             app_id: app_id.clone(),
@@ -1931,7 +1929,7 @@ async fn app_move(
     // The move applies on the target's tenant group, judged against the app and
     // its source as the source's tenant holds them; then the source lets the app
     // go, under the same consent.
-    let source = node.org_of(&app.org);
+    let source = node.own_copy_of(&app.org, crate::types::Org::clone)?;
     let accounts = source
         .as_ref()
         .map(|o| {
@@ -2040,7 +2038,7 @@ async fn app_metadata(
     let app = node.app_caught_up(&app_id, p.sys_index).await?;
     p.within(&node, &app)?;
     p.settings_write()?;
-    let org = node.org_of(&app.org).map(Box::new);
+    let org = node.own_copy_of(&app.org, |o| Box::new(o.clone()))?;
     let _ok = node
         .sys_write(&SystemCmd::SetAppMetadata {
             app_id,
