@@ -504,8 +504,106 @@ fn plain_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_' || b == b'+')
 }
 
-/// Keep K_c in `dir` wrapped under `storage_key`, the K_r of `release`, once
-/// per release, and open the copy kept. Answers whether it wrote one.
+/// The subjects with backups in `dir`: each directory but the key's and the code's.
+fn subjects(dir: &Path) -> std::io::Result<Vec<String>> {
+    let entries = match std::fs::read_dir(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries?,
+    };
+    let mut subjects = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let own = !matches!(name.as_str(), KEYS | CODE)
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+        if own && entry.path().is_dir() {
+            subjects.push(name);
+        }
+    }
+    Ok(subjects)
+}
+
+/// Refuses a backup directory that holds another cluster's backups. It is this cluster's where the
+/// copy `release` kept of the key is this cluster's. Without that copy, or with one that does not
+/// open, this cluster's key opens at least one backup of every subject there. Answers the subjects
+/// of this cluster's directory with none that opens: damaged, or brought here from elsewhere.
+pub fn check_ours(
+    dir: &Path,
+    release: &str,
+    storage_key: &[u8; 32],
+    cluster_key: &[u8; 32],
+) -> eyre::Result<Vec<String>> {
+    let use_empty = "back this cluster up into an empty directory of its own";
+    let kept = dir.join(KEYS).join(release);
+    let (mut ours, mut unknown, mut unopened) = (false, None, Vec::new());
+    if kept.exists() {
+        match crate::cluster_key::unwrap(storage_key, &std::fs::read(&kept)?) {
+            Ok(k) if k == *cluster_key => ours = true,
+            Ok(_) => eyre::bail!(
+                "{} holds another cluster's backups: {use_empty}",
+                dir.display()
+            ),
+            Err(e) => unknown = Some(e),
+        }
+    }
+    for subject in subjects(dir)? {
+        let at = dir.join(&subject);
+        let names = backup_names(&at)?;
+        let mut opened = names.iter().rev().filter_map(|name| {
+            let _is_a_backup = parse_name(name)?;
+            match read_manifest(&at, cluster_key, &subject, name) {
+                Ok(manifest) => manifest.map(|_| true),
+                Err(e) => Some(!matches!(e, BackupError::Bad(_))),
+            }
+        });
+        match opened.next() {
+            None => continue,
+            Some(newest) if newest || opened.any(|o| o) => unknown = None,
+            Some(_) if ours => unopened.push(subject),
+            Some(_) => eyre::bail!(
+                "no {subject} backup in {} opens with this cluster's key: {use_empty}",
+                dir.display()
+            ),
+        }
+    }
+    if let Some(e) = unknown {
+        eyre::bail!(
+            "the cluster key kept in {} does not open with this node's storage key ({e}), so \
+             whose backups it holds is unknown: {use_empty}",
+            kept.display()
+        );
+    }
+    Ok(unopened)
+}
+
+/// Refuses to back up into `dir` while it holds a backup of `subject`'s group `group` at a higher
+/// index than `applied`, this node's: it is behind, or the directory is another founding's.
+/// A backup without a manifest does not count, as no restore takes it for the newest. At the highest
+/// index it also keeps an older one from being taken.
+pub fn check_none_newer(dir: &Path, subject: &str, group: u64, applied: u64) -> eyre::Result<()> {
+    let at = dir.join(subject);
+    let newest = (backup_names(&at)?.iter())
+        .filter(|name| manifest_path(&at, name).exists())
+        .filter_map(|name| parse_name(name))
+        .filter_map(|(index, of, _)| (of == group).then_some(index))
+        .max();
+    match newest {
+        Some(index) if index > applied => eyre::bail!(
+            "{} holds a {subject} backup at index {index}, newer than what this node has applied \
+             ({applied}): if it is still catching up, it backs up once it did; if the directory \
+             is from before the cluster was restored, give this node a new one",
+            dir.display()
+        ),
+        _ => Ok(()),
+    }
+}
+
+/// Keep K_c in `dir`, checked with [`check_ours`], wrapped under `storage_key`, the K_r of
+/// `release`, once per release, and open the copy kept. Answers whether it wrote one.
 ///
 /// # Errors
 /// The copy does not open to `cluster_key`. It is left as it is: it may be another cluster's
@@ -1711,6 +1809,24 @@ pub fn find(
     })
 }
 
+/// What `find` answers in the first of `dirs` that holds one.
+///
+/// # Errors
+/// As `find`, of the first directory that holds one, else of the first.
+pub fn find_in(
+    dirs: &[PathBuf],
+    find: impl Fn(&Path) -> Result<Found, BackupError>,
+) -> Result<Found, BackupError> {
+    let mut none = None;
+    for dir in dirs {
+        match find(dir) {
+            Err(e @ BackupError::NotFound(_)) => none = none.or(Some(e)),
+            found => return found,
+        }
+    }
+    Err(none.unwrap_or_else(|| BackupError::NotFound("of the app".to_owned())))
+}
+
 /// Open a manifest sealed for `app_id`'s backup file `name`.
 ///
 /// # Errors
@@ -2875,6 +2991,194 @@ pub(crate) mod tests {
         assert_eq!(e.code(), "UNKNOWN_BACKUP_FORMAT", "{e}");
         assert!(e.to_string().contains("9.0.0"), "{e}");
         assert!(e.to_string().contains(&format!("app/{name}")), "{e}");
+    }
+
+    /// Refused as it is: a kept key that is another cluster's or does not open, and, whichever
+    /// release's keys are there, a newest system backup another key sealed.
+    #[test]
+    fn a_directory_of_another_cluster_is_refused_as_it_is() {
+        let refused = |dir: &Path, says: &str| {
+            let kept = |file: &str| std::fs::read(dir.join(KEYS).join(file)).ok();
+            let before = (kept("1.0.0"), kept("1.1.0"));
+            let e = check_ours(dir, "1.0.0", &[1; 32], &[7; 32]).unwrap_err();
+            assert!(e.to_string().contains(says), "{e}");
+            assert_eq!((kept("1.0.0"), kept("1.1.0")), before);
+        };
+        let dir = tempfile::tempdir().unwrap();
+        assert!(keep_cluster_key(dir.path(), "1.0.0", &[1; 32], &[8; 32]).unwrap());
+        refused(dir.path(), "another cluster's backups");
+        std::fs::write(dir.path().join(KEYS).join("1.0.0"), b"half").unwrap();
+        refused(dir.path(), "does not open with this node's storage key");
+
+        let name = file_name(9, 1, "1-1-abc");
+        let dir = backed_up(&[8; 32], SYSTEM, &name);
+        assert!(keep_cluster_key(dir.path(), "1.1.0", &[2; 32], &[8; 32]).unwrap());
+        refused(dir.path(), "no system backup");
+        // A newer snapshot whose manifest is not there yet says nothing.
+        let newer = dir.path().join(SYSTEM).join(file_name(10, 1, "1-2-abc"));
+        std::fs::write(newer, b"cut").unwrap();
+        refused(dir.path(), "no system backup");
+        assert!(check_ours(dir.path(), "1.0.0", &[1; 32], &[8; 32])
+            .unwrap()
+            .is_empty());
+
+        // Damaged, but beside a backup this cluster's key opens: its own directory.
+        std::fs::write(dir.path().join(KEYS).join("1.0.0"), b"half").unwrap();
+        let newest = manifest_path(&dir.path().join(SYSTEM), &file_name(10, 1, "1-2-abc"));
+        std::fs::write(newest, b"half").unwrap();
+        assert!(check_ours(dir.path(), "1.0.0", &[1; 32], &[8; 32])
+            .unwrap()
+            .is_empty());
+        refused(dir.path(), "no system backup");
+    }
+
+    /// A group is backed up only at or past the index of its newest backup there.
+    #[test]
+    fn a_group_is_backed_up_at_or_past_its_newest_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        check_none_newer(dir.path(), "app", 3, 0).unwrap();
+        std::fs::create_dir(dir.path().join("app")).unwrap();
+        for (index, group) in [(8, 3), (9, 3), (20, 4)] {
+            let name = file_name(index, group, "1-1-abc");
+            let at = dir.path().join("app");
+            std::fs::write(manifest_path(&at, &name), b"sealed").unwrap();
+            std::fs::write(at.join(name), b"frames").unwrap();
+        }
+        let at = dir.path().join("app");
+        std::fs::write(at.join(file_name(30, 3, "1-1-abc")), b"frames").unwrap();
+        // One being written has its manifest first, and one that lost its file was there.
+        std::fs::remove_file(at.join(file_name(9, 3, "1-1-abc"))).unwrap();
+        let e = check_none_newer(dir.path(), "app", 3, 8).unwrap_err();
+        assert!(e.to_string().contains("app backup at index 9"), "{e}");
+        check_none_newer(dir.path(), "app", 3, 9).unwrap();
+        check_none_newer(dir.path(), "app", 5, 1).unwrap();
+    }
+
+    /// The newest backup of every subject is the cluster's, and a directory that does not read is
+    /// not taken for an empty one.
+    #[test]
+    fn a_directory_is_ours_only_with_every_subject_in_it() {
+        let ours = [8; 32];
+        for subject in ["0a1b2c", "tenant-org", "session-3"] {
+            let dir = backed_up(&[9; 32], subject, &file_name(9, 7, "1-1-abc"));
+            let e = check_ours(dir.path(), "1.0.0", &[1; 32], &ours).unwrap_err();
+            assert!(e.to_string().contains(subject), "{e}");
+        }
+        // Damaged, in a directory whose kept key is this cluster's.
+        let dir = backed_up(&[9; 32], "app", &file_name(9, 7, "1-1-abc"));
+        assert!(keep_cluster_key(dir.path(), "1.0.0", &[1; 32], &ours).unwrap());
+        let unopened = check_ours(dir.path(), "1.0.0", &[1; 32], &ours).unwrap();
+        assert_eq!(unopened, ["app"]);
+
+        let dir = backed_up(&ours, "0a1b2c", &file_name(9, 7, "1-1-abc"));
+        // The root of a disk has a directory of its own, and an operator may keep notes there.
+        std::fs::create_dir(dir.path().join("lost+found")).unwrap();
+        std::fs::write(dir.path().join("notes"), b"x").unwrap();
+        assert!(check_ours(dir.path(), "1.0.0", &[1; 32], &ours)
+            .unwrap()
+            .is_empty());
+
+        // Not a directory: it does not list, as one the node may not read.
+        std::fs::write(dir.path().join(SYSTEM), b"x").unwrap();
+        assert!(check_none_newer(dir.path(), SYSTEM, 1, 0).is_err());
+        check_none_newer(dir.path(), "none", 1, 0).unwrap();
+    }
+
+    /// A new founding makes a new key: it is refused in the directory of the one before, on any
+    /// release, also beside copies of that one's key for several releases.
+    #[test]
+    fn a_new_founding_is_refused_in_the_directory_of_the_one_before() {
+        let (before, now) = ([8; 32], [7; 32]);
+        let dir = backed_up(&before, SYSTEM, &file_name(9, 1, "1-1-abc"));
+        let refused = |release: &str, storage_key: [u8; 32]| {
+            check_ours(dir.path(), release, &storage_key, &now)
+                .unwrap_err()
+                .to_string()
+        };
+        assert!(keep_cluster_key(dir.path(), "1.0.0", &[1; 32], &before).unwrap());
+        assert!(refused("1.0.0", [1; 32]).contains("another cluster's backups"));
+        assert!(refused("1.1.0", [2; 32]).contains("no system backup"));
+        assert!(keep_cluster_key(dir.path(), "1.1.0", &[2; 32], &before).unwrap());
+        for (release, storage_key) in [("1.0.0", [1; 32]), ("1.1.0", [2; 32])] {
+            assert!(refused(release, storage_key).contains("another cluster's backups"));
+        }
+        assert!(refused("1.2.0", [3; 32]).contains("no system backup"));
+    }
+
+    /// Another cluster's backups in this cluster's directory: no restore takes one, none passes
+    /// for the newest, and a pass leaves them and the bytes of files beside them as they are.
+    #[test]
+    fn a_foreign_backup_is_never_taken_changed_or_deleted() {
+        let (ours, theirs) = ([7; 32], [9; 32]);
+        let dir = tempfile::tempdir().unwrap();
+        assert!(keep_cluster_key(dir.path(), "1.0.0", &[1; 32], &ours).unwrap());
+        let own = add_backup(dir.path(), "app", 5, 3, 100);
+        let bring = |subject: &str, index: u64| {
+            let name = file_name(index, 3, "1-1-abc");
+            let from = backed_up(&theirs, subject, &name);
+            let to = dir.path().join(subject);
+            std::fs::create_dir_all(&to).unwrap();
+            let name = stored_name(subject, &name);
+            move_backup(&from.path().join(subject), &to, &name).unwrap();
+            name
+        };
+        let foreign = bring("elsewhere", 9);
+        let lower = bring("app", 2);
+        for subject in ["app", "elsewhere"] {
+            let key = file_key(&theirs, subject);
+            keep_segment(dir.path(), subject, &key, &"a".repeat(64), b"x", None).unwrap();
+        }
+        // Noted long ago: it goes as soon as it is known that no backup lists it.
+        let noted = [(segment_name(&file_key(&theirs, "app"), &"a".repeat(64)), 1)];
+        let noted = serde_json::to_vec(&BTreeMap::from(noted)).unwrap();
+        put_file(&dir.path().join("app").join(SEGMENTS), UNLISTED, &noted).unwrap();
+        let files = || {
+            let mut all = BTreeMap::new();
+            for at in ["app", "elsewhere"].map(|s| dir.path().join(s)) {
+                for at in [at.clone(), at.join(SEGMENTS)] {
+                    for name in names(&at).unwrap() {
+                        if let Ok(bytes) = std::fs::read(at.join(&name)) {
+                            let _none = all.insert(at.join(name), bytes);
+                        }
+                    }
+                }
+            }
+            all
+        };
+        let before = files();
+        assert_eq!(before.len(), 9);
+
+        let unopened = check_ours(dir.path(), "1.0.0", &[1; 32], &ours).unwrap();
+        assert_eq!(unopened, ["elsewhere"]);
+        for (subject, name) in [("elsewhere", &foreign), ("app", &lower)] {
+            let e = find(dir.path(), &ours, subject, name).unwrap_err();
+            assert_eq!(e.code(), "BAD_BACKUP", "{e}");
+            assert!(!drop_orphans(dir.path(), subject, Duration::ZERO, None).unwrap());
+        }
+        let newest = |subject: &str| find_newest(dir.path(), &ours, subject, |_, _| true);
+        assert!(newest("elsewhere")
+            .unwrap_err()
+            .to_string()
+            .contains(&foreign));
+        assert_eq!(newest("app").unwrap().name, own);
+        let covered = Covered {
+            app: true,
+            subject: "app".to_owned(),
+            group: 3,
+            index: Some(5),
+            fault: None,
+        };
+        let mut checked = check_newest(dir.path(), &ours, &covered, None);
+        assert!(checked.found.good);
+        let key = file_key(&ours, "app");
+        checked.may_prune = true;
+        checked
+            .prune_segments(dir.path(), "app", &key, None)
+            .unwrap();
+        assert_eq!(files(), before);
+
+        let higher = bring("app", 8);
+        assert!(newest("app").unwrap_err().to_string().contains(&higher));
     }
 
     #[test]

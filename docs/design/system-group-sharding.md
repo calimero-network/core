@@ -840,8 +840,8 @@ commands do now).
 group ids; with apps on the tenant, the tenant allocates them from its own range
 (`shard::tenant_app_groups`: a fixed-size block per tenant, after the tenant
 group ids), so no cross-shard allocator round is needed and two tenants never
-collide. Root's `next_group` stays for groups root itself makes (none once apps
-move).
+collide. The seed says where a tenant counts up from (`Apps::highest_group_of`). Root's `next_group` stays
+for groups root itself makes (none once apps move).
 
 **Root's registries, replicated into each tenant.** A tenant-applied `Apps`
 command reads a great deal of root state — the package registry and bundles
@@ -1342,9 +1342,10 @@ sent again because its answer was lost is refused as made already
 (`REFRESH_EXCHANGED`), and the refresh goes on with the token it made. A node that
 cannot catch up asks the log, and answers `503` where the log does not decide. Each tenant group is backed up
 too (`backup::tenant_subject`); the founder puts back what root's mirror does
-not hold, the organization's pending invites and used proofs, once the tenant
-is seeded (`RestoreTenant`). Regression:
-`restore::a_cluster_founded_again_keeps_invites_and_ends_a_reused_session`.
+not hold, the organization's pending invites and used proofs, before the tenant
+is seeded (`RestoreTenant`). Regressions:
+`restore::a_cluster_founded_again_keeps_invites_and_ends_a_reused_session`,
+`restore::an_organization_takes_changes_once_its_state_is_back`.
 
 The `Apps` flip changes what S7 needs. **No snapshot format change**: a tenant
 group snapshots and restores as any group does (`calimero-log`'s in-memory

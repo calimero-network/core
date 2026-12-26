@@ -577,14 +577,15 @@ pub(super) async fn ops_restore(
         }
         return ops_restore_recovery(node, app_id, r, b.operator_proof).await;
     }
-    let Some(dir) = node.config.backup_dir.clone() else {
+    let app = node.app(&app_id).await?;
+    let mut dirs = node.backup_dirs(&app);
+    if dirs.is_empty() {
         return Err(ApiError::new(
             409,
             "NO_BACKUP_DIR",
-            "this node has no --backup-dir to restore from",
+            "this node has no --backup-dir or --restore-from to restore from",
         ));
-    };
-    let app = node.app(&app_id).await?;
+    }
     let me = node.config.node_id;
     if node.sys(|s| s.replica_node(&me).is_none()) {
         return Err(ApiError::bad_request(
@@ -593,27 +594,48 @@ pub(super) async fn ops_restore(
         ));
     }
     let key = *node.cluster_key();
+    let filling = app.restore.as_ref().filter(|r| !r.awaits_backup());
+    // Not named, it is the one the restore under way logged, whatever was backed up since; else of
+    // the app's present group, while the app is in one that no restore fills.
+    let logged = (filling.and_then(|r| r.source.as_ref()))
+        .filter(|s| !s.name.ends_with(crate::recovery_disk::SUFFIX));
     // The group a restore is filling is no source; what it is filled from may carry the same
     // group's number, given out again after a founding.
-    let filling = app.restore.as_ref().filter(|r| !r.awaits_backup());
-    let source = filling.and_then(|r| r.source.as_ref()).map(|s| &s.name);
     let usable = |group: u64, name: &str| {
-        filling.is_none() || group != app.group || source.is_some_and(|s| s == name)
+        filling.is_none() || group != app.group || logged.is_some_and(|s| s.name == name)
     };
-    // Not named, it is of the app's present group, while the app is in one that no restore fills.
     let present = app.restore.is_none();
+    if present && b.backup.is_none() {
+        // The backups there are from before the founding.
+        dirs.retain(|dir| node.config.restore_from.as_ref() != Some(dir));
+    }
     let counts = |group: u64, name: &str| usable(group, name) && (!present || group == app.group);
-    let found = off_workers(|| match &b.backup {
-        Some(name) => crate::backup::find(&dir, &key, &app_id, name),
-        None => crate::backup::find_newest(&dir, &key, &app_id, counts).map_err(|e| match e {
-            BackupError::NotFound(of) if present => BackupError::NotFound(format!(
-                "{of} in its present group {}; a backup of an earlier group is taken when named",
-                app.group
-            )),
+    let found = match (&b.backup, logged) {
+        (None, Some(source)) => node.logged_backup(&app, source).ok_or_else(|| {
+            ApiError::conflict(&format!(
+                "this node does not hold {}, the backup the app is being restored from: send the \
+                 restore to a node that does, or name a backup",
+                source.name
+            ))
+        })?,
+        (wanted, _) => off_workers(|| {
+            crate::backup::find_in(&dirs, |dir| match wanted {
+                Some(name) => crate::backup::find(dir, &key, &app_id, name),
+                None => crate::backup::find_newest(dir, &key, &app_id, counts),
+            })
+        })
+        .map_err(|e| match e {
+            BackupError::NotFound(of) if present && wanted.is_none() => {
+                BackupError::NotFound(format!(
+                    "{of} in its present group {}; a backup of an earlier group is taken when \
+                     named",
+                    app.group
+                ))
+            }
             e => e,
-        }),
-    })
-    .map_err(|e| refused(&e))?;
+        })
+        .map_err(|e| refused(&e))?,
+    };
     if !usable(found.group, &found.name) {
         return Err(ApiError::bad_request(
             "BAD_BACKUP",

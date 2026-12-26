@@ -21,13 +21,15 @@ use calimero_client::types::ViewsRequestConsistency;
 use calimero_client::{Client, Passkey, Request};
 use calimero_control_plane::system::shard::{SYSTEM_GROUP, TENANT_GROUP_BASE};
 use calimero_control_plane::system::{MoveStep, SystemCmd};
+use calimero_log::testing::{hold_build, release_build, BuildPoint};
+use calimero_node::cluster_key::Founding;
 use calimero_node::testing;
 use serde_json::{json, Value};
 
 use crate::harness;
 
 use harness::poll::EVENTUALLY;
-use harness::{kv_wasm, signed_up, typed, wire, Cluster};
+use harness::{home_org, kv_wasm, signed_up, typed, wire, Cluster};
 use reqwest::Method;
 
 async fn deploy(cl: &Client, name: &str) -> String {
@@ -269,7 +271,7 @@ async fn an_app_is_restored_from_its_backup_on_every_replica_and_takes_writes() 
 }
 
 /// Until a restore is done its app is not backed up, and a backup of the group it fills is no
-/// source: a restore without a name takes the app's newest backup, however many stopped before it.
+/// source: one sent again without a name takes the backup the last one took.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_restore_is_never_filled_from_the_group_it_fills() {
     use crate::common::egress::{file_bytes, open};
@@ -328,7 +330,7 @@ async fn a_restore_is_never_filled_from_the_group_it_fills() {
         assert_eq!(of_it.unwrap_err().code(), "BACKUP_NOT_FOUND");
     }
 
-    // One that is there all the same is no source, by its name or as the newest.
+    // One that is there all the same is no source by its name, and is not taken without one.
     let mut rows = Vec::new();
     let row = |k: &[u8], v: &[u8]| {
         rows.push((k.to_vec(), v.to_vec()));
@@ -357,7 +359,7 @@ async fn a_restore_is_never_filled_from_the_group_it_fills() {
     assert_eq!(e.code(), Some("BAD_BACKUP"), "{e}");
     accept(true);
     let out = restore(json!({})).await.unwrap();
-    assert_eq!(out["backup"]["name"], json!(newest.name), "{out}");
+    assert_eq!(out["backup"]["name"], json!(older.name), "{out}");
 
     // What a restore is filled from stays its source where a founding gave its group's number out
     // again.
@@ -560,7 +562,6 @@ async fn the_files_of_an_app_come_back_with_no_node_of_the_old_cluster() {
         config.cluster.clone_from(&name);
         if config.node_id == 1 {
             config.restore_from = Some(store.path().to_owned());
-            config.backup_dir = Some(store.path().to_owned());
         }
     })
     .await;
@@ -746,6 +747,71 @@ async fn a_restore_that_stopped_part_way_is_ended_by_its_seed() {
     }
 }
 
+/// A restore that stopped half way, sent again without a name, takes the backup it took: not one
+/// written since, nor one of the directory the cluster was founded from (`--restore-from`). A node
+/// that does not hold that backup refuses it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_unfinished_restore_sent_again_takes_the_same_backup() {
+    use calimero_node::node::PeerBlobs;
+    let mut w = crate::common::egress::open(false).await;
+    let founder = &w.c.nodes[0].as_ref().unwrap().node;
+    let _written = founder.backup_everything().await.unwrap();
+    let mut config = founder.config.clone();
+    let own = tempfile::tempdir().unwrap();
+    config.restore_from = config.backup_dir.replace(own.path().to_owned());
+    let founded_from = newest_backup(config.restore_from.as_ref().unwrap(), &w.app);
+    w.c.stop(0).await;
+    w.c.nodes[0] = Some(calimero_node::run(config).await.unwrap());
+
+    let node = |i: usize| &w.c.nodes[i].as_ref().unwrap().node;
+    let refuse = |mode: PeerBlobs| [1, 2].map(|i| node(i).set_peer_blobs(mode));
+    // The newest backup of the app in the founder's own directory, with one more call in it.
+    let back_up_again = || async {
+        let (args, body) = (json!({}), crate::common::egress::file_bytes());
+        let called = (w.alice).call_with_body(&w.app, "putBody", &args, None, body);
+        let index = called.await.unwrap().index;
+        crate::common::egress::applied_everywhere(&w.c, &w.app, index).await;
+        let _written = node(0).backup_everything().await.unwrap();
+        newest_backup(own.path(), &w.app)
+    };
+    let restore = |i: usize, body: Value| {
+        let ops = w.c.client(i);
+        let request = Request::new(Method::POST, format!("ops/apps/{}/restore", w.app));
+        async move {
+            ops.use_api_key("ops-secret").await;
+            let sign = Some(&crate::common::operator_sign as &calimero_client::OperatorSigner<'_>);
+            let sent = ops
+                .transport()
+                .approved(request.json(body), None, sign)
+                .await;
+            sent.map(|out: Value| out)
+        }
+    };
+    // The app waits for no backup, so what its cluster was founded from is taken when named.
+    let e = restore(0, json!({})).await.unwrap_err();
+    assert_eq!(e.code(), Some("BACKUP_NOT_FOUND"), "{e}");
+    let since = back_up_again().await;
+    assert_ne!(since, founded_from);
+    for named in [Some(&founded_from), None] {
+        let first = named.cloned().unwrap_or(back_up_again().await);
+        let _refused = refuse(PeerBlobs::Refuse);
+        let body = named.map_or(json!({}), |name| json!({ "backup": name }));
+        let e = restore(0, body).await;
+        let e = e.expect_err("a replica refuses the app's bytes");
+        assert!(e.is_unavailable(), "{e}");
+        let _accepted = refuse(PeerBlobs::Accept);
+        let e = restore(1, json!({})).await.unwrap_err();
+        assert!(e.to_string().contains("does not hold"), "{e}");
+
+        let out = restore(0, json!({})).await.unwrap();
+        assert_eq!(out["backup"]["name"], first, "{out}");
+        harness::poll::until(harness::poll::EVENTUALLY, "the restore is done", || {
+            node(0).sys(|s| s.apps.records[&w.app].restore.is_none())
+        })
+        .await;
+    }
+}
+
 /// What is refused before anything changes: a backup sealed for another
 /// app, one a newer release wrote, one in an unknown format, one the node
 /// does not hold. A backup from before manifests (format 0) is still read,
@@ -899,7 +965,7 @@ async fn a_backup_is_restored_only_where_it_belongs() {
 }
 
 /// Copy the backup directory `from` into `to`, as a sync to object storage does.
-fn collect(from: &std::path::Path, to: &std::path::Path) {
+pub(crate) fn collect(from: &std::path::Path, to: &std::path::Path) {
     let Ok(entries) = std::fs::read_dir(from) else {
         return;
     };
@@ -921,7 +987,6 @@ async fn found_again(name: &str, store: &std::path::Path) -> Cluster {
         config.cluster = name.to_owned();
         if config.node_id == 1 {
             config.restore_from = Some(store.to_owned());
-            config.backup_dir = Some(store.to_owned());
         }
     })
     .await
@@ -1038,37 +1103,156 @@ async fn a_cluster_is_founded_again_from_its_backups() {
     ahead.index += 1_000_000;
     assert!(calimero_node::backup::write(store.path(), &key, &newest.path, &ahead).unwrap());
 
-    let system_files = || {
-        std::fs::read_dir(store.path().join(system))
-            .unwrap()
-            .count()
-    };
-    let before = system_files();
     let new = found_again(&name, store.path()).await;
     let founder = &new.nodes[0].as_ref().unwrap().node;
     assert_eq!(founder.cluster_key(), &old_key(store.path()));
     let _own = founder.backup_everything().await.unwrap();
+    let own = founder.config.backup_dir.clone().unwrap();
+    let own = calimero_node::backup::find_newest(&own, &key, system, |_, _| true).unwrap();
     assert!(
-        system_files() > before,
+        own.index < ahead.index,
         "the new cluster's own system backup"
     );
     alice_and_her_app_come_back(&new, &alice, &kv, &[("a", "1"), ("b", "2")]).await;
 }
 
+/// After a founding an app is restored while others still wait for their backups, one of them in
+/// another organization than it was made in; then those come back too, and a new app is made.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn apps_come_back_and_are_made_after_a_founding() {
+    let mut old = Cluster::start(3).await;
+    let (alice, mut pk) = signed_up(&old, 0, "alice").await;
+    let first = deploy(&alice, "first").await;
+    let second = deploy(&alice, "second").await;
+    let moved = deploy(&alice, "moved").await;
+    let _i = set(&alice, &second, "a", "1").await;
+    let acme = alice.orgs().create("Acme", None, None).await;
+    let acme = acme.map(wire).unwrap()["orgId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let _moved = (alice.apps())
+        .app_move(&moved, &acme, Some(false), Some(&mut pk))
+        .await
+        .unwrap();
+    harness::poll::until(EVENTUALLY, "every node holds the move", || {
+        let mut nodes = old.nodes.iter().flatten();
+        nodes.all(|r| r.node.sys(|s| s.apps.records[&moved].org == acme))
+    })
+    .await;
+    let store = tempfile::tempdir().unwrap();
+    for i in 0..3 {
+        let _n = old.nodes[i].as_ref().unwrap().node.backup().await.unwrap();
+        collect(&backup_dir(&old, i), store.path());
+    }
+    let name = old.name.clone();
+    for i in 0..3 {
+        old.stop(i).await;
+    }
+
+    let new = found_again(&name, store.path()).await;
+    let cl = new.client(0);
+    cl.use_session(alice.session().await.unwrap()).await;
+    let _fresh = cl.refresh().await.unwrap();
+    let out = restore(&new, 0, &second, json!({})).await.unwrap();
+    let group = out["group"].as_u64().unwrap();
+    for i in 0..3 {
+        restore_finished_on(&new, i, &second, group).await;
+        let held = |app| {
+            new.nodes[i]
+                .as_ref()
+                .unwrap()
+                .node
+                .sys(|s| s.apps.records[app].group)
+        };
+        let others = [held(&first), held(&moved)];
+        assert!(others.iter().all(|g| *g < group), "{others:?} {group}");
+    }
+
+    // It is backed up under its group, and every replica keeps its copy.
+    let (at, _name) = back_up(&new, &second).await;
+    let key = new.nodes[at].as_ref().unwrap().node.cluster_key();
+    let of_it = |g, _: &str| g == group;
+    let _found =
+        calimero_node::backup::find_newest(&backup_dir(&new, at), key, &second, of_it).unwrap();
+    let index = set(&cl, &second, "b", "2").await;
+    for i in 0..3 {
+        assert_eq!(on_replica(&new, i, &cl, &second, "a", index).await, "1");
+    }
+    // The other two come back beside it, and a new app is made.
+    for app in [&first, &moved] {
+        let _out = restore(&new, 0, app, json!({})).await.unwrap();
+    }
+    let node = &new.nodes[0].as_ref().unwrap().node;
+    let (org, bundle) = node.sys(|s| {
+        let app = &s.apps.records[&first];
+        (app.org.clone(), app.bundle.clone())
+    });
+    let made = json!({ "name": "made", "org": org, "bundle": bundle });
+    let _made = cl.apps().create(typed(made)).await.unwrap();
+    harness::poll::until(EVENTUALLY, "root holds the new app", || {
+        node.sys(|s| s.apps.records.len() == 4)
+    })
+    .await;
+    let groups: Vec<u64> = node.sys(|s| s.apps.records.values().map(|a| a.group).collect());
+    let apart: std::collections::BTreeSet<u64> = groups.iter().copied().collect();
+    assert_eq!(apart.len(), 4, "{groups:?}");
+}
+
+/// A founder that formed its system group and stopped before it seeded it (here a node of the
+/// cluster backed up still answered) founds the cluster again when it restarts with its flags.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_founding_from_backups_goes_on_after_a_restart() {
+    let mut old = Cluster::start_dense(1).await;
+    let (_alice, _pk) = signed_up(&old, 0, "alice").await;
+    let store = tempfile::tempdir().unwrap();
+    let node = &old.nodes[0].as_ref().unwrap().node;
+    let _n = node.backup().await.unwrap();
+    let key = *node.cluster_key();
+    collect(&backup_dir(&old, 0), store.path());
+
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!("http://127.0.0.1:{}/", harness::free_port());
+    let mut config = harness::node_config(1, &[(1, url)].into(), dir.path());
+    config.cluster.clone_from(&old.name);
+    config.restore_from = Some(store.path().to_owned());
+    let founder = calimero_node::run(config.clone()).await.unwrap();
+    harness::poll::until(Duration::from_secs(60), "the founder leads", || {
+        founder.node.system.status().is_leader
+    })
+    .await;
+    // Longer than a pass (500 ms) and the probe of the old node take.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(founder.node.sys(|s| s.accounts.records.is_empty()));
+    founder.stop().await;
+    old.stop(0).await;
+
+    let founder = calimero_node::run(config).await.unwrap();
+    harness::poll::until(Duration::from_secs(60), "alice is back", || {
+        founder.node.sys(|s| s.accounts.records.len() == 1)
+    })
+    .await;
+    assert_eq!(founder.node.cluster_key(), &key);
+}
+
 /// The newest system backup in `store`, by its file name.
 fn newest_system_backup(store: &std::path::Path) -> String {
-    let mut names: Vec<String> = std::fs::read_dir(store.join("system"))
+    newest_backup(store, "system")
+}
+
+/// The backup of `subject` at the highest index in `store`, by its file name.
+fn newest_backup(store: &std::path::Path, subject: &str) -> String {
+    let mut names: Vec<String> = std::fs::read_dir(store.join(subject))
         .unwrap()
         .filter_map(Result::ok)
         .map(|e| e.file_name().into_string().unwrap())
         .filter(|n| n.ends_with(".snap"))
         .collect();
     names.sort();
-    names.pop().expect("a system backup")
+    names.pop().expect("a backup")
 }
 
-/// The configuration of a node, the only one of cluster `name`, that founds it again from `store`
-/// and backs up into it, as the runbook's command does.
+/// The configuration of a node, the only one of cluster `name`, that founds it again from `store`.
 fn founder_config(
     name: &str,
     store: &std::path::Path,
@@ -1079,7 +1263,6 @@ fn founder_config(
     let mut config = harness::node_config(1, &peers, data);
     config.cluster = name.to_owned();
     config.restore_from = Some(store.to_owned());
-    config.backup_dir = Some(store.to_owned());
     config
 }
 
@@ -1114,7 +1297,15 @@ async fn accounts_founded(name: &str, store: &std::path::Path) -> Vec<String> {
         || founder.node.system.status().is_leader,
     )
     .await;
-    founder.node.reconcile().await;
+    crate::harness::poll::until(
+        crate::harness::poll::EVENTUALLY,
+        "it founded the cluster, or says why not",
+        || {
+            founder.node.founding().unwrap() == Some(Founding::Founded)
+                || calimero_node::testing::founding_warning(data.path()).is_some()
+        },
+    )
+    .await;
     let names = account_names(&founder.node);
     founder.stop().await;
     names
@@ -1132,8 +1323,8 @@ fn backup_files(store: &std::path::Path) -> Vec<PathBuf> {
 }
 
 /// A cluster founded again starts its log again at a low index while its system group keeps its
-/// id: a second founding from the same directory takes neither the first cluster's backups nor
-/// the second's until the ones not wanted are moved away.
+/// id: a second founding from both clusters' backups takes neither the first's nor the second's
+/// until the ones not wanted are moved away.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_cluster_is_founded_twice_from_one_directory_once_the_old_backups_are_moved() {
     let store = tempfile::tempdir().unwrap();
@@ -1153,12 +1344,12 @@ async fn a_cluster_is_founded_twice_from_one_directory_once_the_old_backups_are_
     let mut second = Cluster::start_with(1, |config| {
         config.cluster.clone_from(&name);
         config.restore_from = Some(store.path().to_owned());
-        config.backup_dir = Some(store.path().to_owned());
     })
     .await;
     let _late = signed_up(&second, 0, "late").await;
     let node = &second.nodes[0].as_ref().unwrap().node;
     let _report = node.backup_everything().await.unwrap();
+    collect(&backup_dir(&second, 0), store.path());
     second.stop(0).await;
     assert_eq!(
         newest_system_backup(store.path()),
@@ -1221,15 +1412,21 @@ async fn a_restore_without_a_name_takes_a_backup_of_the_apps_current_group() {
 
 /// A founding needs every backup it finds to be good: one group's files without a manifest stop
 /// it, and so does a system backup at a higher index that no manifest vouches for. It goes on once
-/// the files are whole or gone. Files not named as backups are passed over.
+/// the files are whole or gone. Files not named as backups are passed over. The apps' code is written
+/// once every group's backup is read.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_cluster_is_not_founded_again_while_a_session_backup_is_not_good() {
     let mut old = Cluster::start(1).await;
     let (alice, _pk) = signed_up(&old, 0, "alice").await;
     // Exchanged once, so a session group holds what root does not: the token rotated out.
     let _second = alice.refresh().await.unwrap();
+    let kv = deploy(&alice, "kv").await;
     let node = &old.nodes[0].as_ref().unwrap().node;
     let _report = node.backup_everything().await.unwrap();
+    let (org, code) = node.sys(|s| {
+        let app = &s.apps.records[&kv];
+        (app.org.clone(), app.bundle.clone())
+    });
     let store = tempfile::tempdir().unwrap();
     collect(&backup_dir(&old, 0), store.path());
     let earlier = newest_system_backup(store.path());
@@ -1245,19 +1442,22 @@ async fn a_cluster_is_not_founded_again_while_a_session_backup_is_not_good() {
     let (_index, rest) = earlier.split_once('.').unwrap();
     let unsealed = system.join(format!("{:020}.{rest}", u64::MAX));
     let _bytes = std::fs::copy(system.join(&earlier), &unsealed).unwrap();
-    let aside = tempfile::tempdir().unwrap();
-    for k in 0..calimero_node::system::shard::SESSION_SHARDS {
-        let session = format!("session-{k}");
-        let dir = store.path().join(&session);
+    let (sessions, tenant) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let set_aside = |subject: &str, aside: &std::path::Path| {
+        let dir = store.path().join(subject);
         std::fs::write(dir.join("zz.snap"), b"no backup").unwrap();
-        std::fs::create_dir(aside.path().join(&session)).unwrap();
+        std::fs::create_dir(aside.join(subject)).unwrap();
         for entry in std::fs::read_dir(dir).unwrap().filter_map(Result::ok) {
             if entry.path().extension().is_some_and(|x| x == "manifest") {
-                let to = aside.path().join(&session).join(entry.file_name());
+                let to = aside.join(subject).join(entry.file_name());
                 std::fs::rename(entry.path(), to).unwrap();
             }
         }
+    };
+    for k in 0..calimero_node::system::shard::SESSION_SHARDS {
+        set_aside(&format!("session-{k}"), sessions.path());
     }
+    set_aside(&format!("tenant-{org}"), tenant.path());
 
     let data = tempfile::tempdir().unwrap();
     let config = founder_config(&old.name, store.path(), data.path());
@@ -1275,12 +1475,8 @@ async fn a_cluster_is_not_founded_again_while_a_session_backup_is_not_good() {
         Vec::<String>::new(),
         "nothing was founded"
     );
-    // It backs up into the directory it waits to found the cluster from: its empty state would be
-    // the backup written last there.
-    let held = backup_files(store.path()).len();
     let e = founder.node.backup().await.unwrap_err();
-    assert!(e.to_string().contains("waits to found"), "{e:#}");
-    assert_eq!(backup_files(store.path()).len(), held);
+    assert!(e.to_string().contains("holds no cluster yet"), "{e:#}");
 
     std::fs::remove_file(&unsealed).unwrap();
     founder.node.reconcile().await;
@@ -1290,13 +1486,25 @@ async fn a_cluster_is_not_founded_again_while_a_session_backup_is_not_good() {
         "nothing was founded without the sessions"
     );
 
-    collect(aside.path(), store.path());
+    collect(sessions.path(), store.path());
     founder.node.reconcile().await;
+    assert_eq!(account_names(&founder.node), Vec::<String>::new());
+    let written = founder.node.engine.get_blob(&code).unwrap();
+    assert!(written.is_none(), "code before the organization's backup");
+
+    collect(tenant.path(), store.path());
+    crate::harness::poll::until(
+        crate::harness::poll::EVENTUALLY,
+        "the cluster is founded",
+        || founder.node.founding().unwrap() == Some(Founding::Founded),
+    )
+    .await;
     assert_eq!(
         account_names(&founder.node),
         ["alice", "bob"],
         "founded from the newest backup"
     );
+    assert!(founder.node.engine.get_blob(&code).unwrap().is_some());
     let report = founder.node.backup().await.unwrap();
     assert!(report.written > 0, "founded, it backs up again: {report:?}");
     assert_eq!(
@@ -1356,8 +1564,7 @@ async fn a_survivor_that_was_behind_does_not_pass_for_the_newest_backup() {
 }
 
 /// A cluster founded again from a system backup of before an app was restored: the app comes back
-/// from the backup written last, of the group the system backup does not know yet. The founder
-/// backs up into the directory it is founded from.
+/// from the backup written last, of the group the system backup does not know yet.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_cluster_founded_from_an_older_system_backup_takes_an_apps_last_backup() {
     let mut old = Cluster::start(3).await;
@@ -1434,6 +1641,435 @@ async fn a_cluster_that_lost_its_system_majority_is_founded_again_from_a_survivo
 
     let new = found_again(&name, store.path()).await;
     alice_and_her_app_come_back(&new, &alice, &kv, &[("a", "1"), ("b", "2")]).await;
+}
+
+/// Holds or releases one step of a group on the node with that data directory.
+type Hold = fn(&std::path::Path, u64);
+
+/// Releases a held step also when a test fails there: the process never ends while one is held.
+struct LetGo(std::path::PathBuf, Hold);
+
+impl Drop for LetGo {
+    fn drop(&mut self) {
+        (self.1)(&self.0, SYSTEM_GROUP);
+    }
+}
+
+/// A cluster founded again reaches every founding node with the state it was backed up with, and
+/// its organizations with their pending invites, also when putting the state in place waits or
+/// fails at the step `hold` names: until it is in place nobody joins. With `second_start` the founder is stopped
+/// there and started again.
+async fn every_founding_node_has_the_restored_state(hold: Hold, release: Hold, second_start: bool) {
+    let mut old = Cluster::start_dense(1).await;
+    let (alice, mut pk) = signed_up(&old, 0, "alice").await;
+    let org = home_org(&alice).await;
+    let invite = alice
+        .orgs()
+        .invite_create(&org, typed(json!({ "role": "member" })), Some(&mut pk))
+        .await
+        .map(wire)
+        .unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let store = tempfile::tempdir().unwrap();
+    let _n = (old.nodes[0].as_ref().unwrap().node.backup().await).unwrap();
+    collect(&backup_dir(&old, 0), store.path());
+    old.stop(0).await;
+
+    let peers: std::collections::BTreeMap<u64, String> = (1..=3)
+        .map(|id| (id, format!("http://127.0.0.1:{}/", harness::free_port())))
+        .collect();
+    let dirs = [(); 3].map(|()| tempfile::tempdir().unwrap());
+    let config = |id: u64| {
+        let mut config = harness::node_config(id, &peers, dirs[id as usize - 1].path());
+        config.cluster.clone_from(&old.name);
+        config.restore_from = (id == 1).then(|| store.path().to_owned());
+        config
+    };
+    let restored = |n: &calimero_node::Node| n.sys(|s| s.accounts.records.len() == 1);
+
+    let at = dirs[0].path();
+    let _let_go = LetGo(at.to_owned(), release);
+    hold(at, SYSTEM_GROUP);
+    let mut founder = calimero_node::run(config(1)).await.unwrap();
+    harness::poll::until(Duration::from_secs(60), "the state is switched in", || {
+        restored(&founder.node)
+    })
+    .await;
+    let (second, third) =
+        tokio::join!(calimero_node::run(config(2)), calimero_node::run(config(3)));
+    let others = [second.unwrap(), third.unwrap()];
+    // Several passes (one each 500 ms), with both nodes there to be added.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let status = founder.node.system.status();
+    assert_eq!(status.voters, [1], "{status:?}");
+    assert!(status.learners.is_empty(), "{status:?}");
+    if second_start {
+        stop_at_a_held_step(founder, at, release).await;
+        // The state switched in is all it needs.
+        std::fs::remove_dir_all(store.path()).unwrap();
+        founder = calimero_node::run(config(1)).await.unwrap();
+    } else {
+        release(at, SYSTEM_GROUP);
+    }
+    harness::poll::until(Duration::from_secs(60), "every node has it", || {
+        others.iter().all(|n| restored(&n.node)) && founder.node.system.status().voters.len() == 3
+    })
+    .await;
+
+    let policy = calimero_client::Policy {
+        allow_mock: true,
+        ..calimero_client::Policy::default()
+    };
+    let bob = Client::connect(&peers[&2], policy).unwrap();
+    let mut pk = calimero_identity::testing::SoftAuthenticator::new("localhost", harness::ORIGIN);
+    let mut joined = Err(String::new());
+    for _ in 0..100 {
+        joined = match bob.sign_up_invited(&mut pk, "bob", Some(&invite)).await {
+            Ok(_) => Ok(()),
+            Err(e) => Err(e.to_string()),
+        };
+        if joined.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    joined.expect("bob signs up with the invite made before the backup");
+    for n in others.into_iter().chain([founder]) {
+        n.stop().await;
+    }
+}
+
+/// Stop `founder`, a step of whose system group is held: that step keeps the store open, so it is
+/// released while the node stops.
+async fn stop_at_a_held_step(founder: calimero_node::Running, at: &std::path::Path, release: Hold) {
+    let let_go = async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        release(at, SYSTEM_GROUP);
+    };
+    let ((), ()) = tokio::join!(founder.stop(), let_go);
+}
+
+const HOLD_SWITCHED_IN: Hold = |dir, _| testing::cut_founding(dir, Some(("switched in", false)));
+const FAIL_SWITCHED_IN: Hold = |dir, _| testing::cut_founding(dir, Some(("switched in", true)));
+const END_CUT: Hold = |dir, _| testing::cut_founding(dir, None);
+/// The snapshot of the state is written, and not served yet.
+const HOLD_SNAPSHOT: Hold = |dir, group| hold_build(dir, group, BuildPoint::Record);
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_restored_state_reaches_every_node_after_a_stop_once_switched_in() {
+    every_founding_node_has_the_restored_state(HOLD_SWITCHED_IN, END_CUT, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_restored_state_reaches_every_node_after_a_stop_once_its_snapshot_is_written() {
+    every_founding_node_has_the_restored_state(HOLD_SNAPSHOT, release_build, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_restored_state_reaches_every_node_after_a_pass_that_failed() {
+    every_founding_node_has_the_restored_state(FAIL_SWITCHED_IN, END_CUT, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_restored_state_reaches_every_node_once_its_snapshot_is_served() {
+    every_founding_node_has_the_restored_state(HOLD_SNAPSHOT, release_build, false).await;
+}
+
+/// A cluster founded again from backups, held before its organization's restore.
+struct HeldRestore {
+    store: tempfile::TempDir,
+    peers: std::collections::BTreeMap<u64, String>,
+    dirs: [tempfile::TempDir; 3],
+    founder: calimero_node::Running,
+    /// The founder's without the backups.
+    config: calimero_node::Config,
+    others: [calimero_node::Running; 2],
+    /// A write of the organization made before the backup.
+    used: SystemCmd,
+    /// An invite to the organization made before the backup.
+    invite: String,
+}
+
+async fn held_before_its_restore() -> HeldRestore {
+    use calimero_node::proof::{Consent, Statement};
+    use calimero_node::system::OrgSettings;
+    let mut old = Cluster::start_dense(1).await;
+    let (alice, mut pk) = signed_up(&old, 0, "alice").await;
+    let org = home_org(&alice).await;
+    let invite = alice
+        .orgs()
+        .invite_create(&org, typed(json!({ "role": "member" })), Some(&mut pk))
+        .await
+        .map(wire)
+        .unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let settings = OrgSettings {
+        allow_guests: Some(false),
+        ..OrgSettings::default()
+    };
+    let statement = Statement::new(
+        &format!("org:{org}"),
+        "__set_org_settings",
+        &serde_json::to_value(&settings).unwrap(),
+    );
+    let consent = Consent {
+        assertion: pk.assert(&statement.challenge().unwrap()),
+        statement,
+        at: 0,
+    };
+    let used = SystemCmd::SetOrgSettings {
+        org: org.clone(),
+        settings,
+        actor: alice.auth().me().await.map(wire).unwrap()["accountId"]
+            .as_str()
+            .unwrap()
+            .to_owned(),
+        consent: serde_json::to_value(consent).unwrap(),
+    };
+    let node = old.nodes[0].as_ref().unwrap().node.clone();
+    let _set = node.sys_write(&used).await.unwrap();
+    let store = tempfile::tempdir().unwrap();
+    let _n = node.backup().await.unwrap();
+    drop(node);
+    collect(&backup_dir(&old, 0), store.path());
+    old.stop(0).await;
+
+    let peers: std::collections::BTreeMap<u64, String> = (1..=3)
+        .map(|id| (id, format!("http://127.0.0.1:{}/", harness::free_port())))
+        .collect();
+    let dirs = [(); 3].map(|()| tempfile::tempdir().unwrap());
+    let config = |id: u64| {
+        let mut config = harness::node_config(id, &peers, dirs[id as usize - 1].path());
+        config.cluster.clone_from(&old.name);
+        config
+    };
+    testing::cut_founding(dirs[0].path(), Some(("tenant restore", true)));
+    let mut from_backups = config(1);
+    from_backups.restore_from = Some(store.path().to_owned());
+    let founder = calimero_node::run(from_backups).await.unwrap();
+    let (second, third) =
+        tokio::join!(calimero_node::run(config(2)), calimero_node::run(config(3)));
+    let others = [second.unwrap(), third.unwrap()];
+    harness::poll::until(Duration::from_secs(60), "every node has the state", || {
+        others
+            .iter()
+            .all(|n| n.node.sys(|s| s.accounts.records.len() == 1))
+    })
+    .await;
+    HeldRestore {
+        config: config(1),
+        store,
+        peers,
+        dirs,
+        founder,
+        others,
+        used,
+        invite,
+    }
+}
+
+/// An organization of a cluster founded again takes changes once all of its state is back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_organization_takes_changes_once_its_state_is_back() {
+    let held = held_before_its_restore().await;
+    let write = |n: &calimero_node::Running| {
+        let node = Arc::clone(&n.node);
+        let used = held.used.clone();
+        async move {
+            let started = std::time::Instant::now();
+            (node.sys_write(&used).await, started.elapsed())
+        }
+    };
+    let [second, third] = &held.others;
+    let answers = tokio::join!(write(&held.founder), write(second), write(third));
+    for (id, (taken, waited)) in (1..).zip([answers.0, answers.1, answers.2]) {
+        assert!(taken.is_err(), "node {id}: {taken:?}");
+        // Long enough for another node to form the group in the founder's place.
+        assert!(waited > Duration::from_secs(8), "node {id}: {waited:?}");
+    }
+}
+
+/// A founder stopped before an organization's restore brings its state
+/// back without the backups, however many writes it takes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_founder_stopped_before_an_organizations_restore_ends_it_without_the_backups() {
+    let HeldRestore {
+        store,
+        peers,
+        dirs,
+        founder,
+        config,
+        others: _others,
+        used,
+        invite,
+    } = held_before_its_restore().await;
+    founder.stop().await;
+    std::fs::remove_dir_all(store.path()).unwrap();
+
+    testing::cut_founding(dirs[0].path(), None);
+    // Its two writes together take longer than one write may.
+    let pause = calimero_node::node::SYSTEM_WRITE_TIMEOUT * 3 / 5;
+    testing::slow_tenant_restore(dirs[0].path(), pause);
+    let founder = calimero_node::run(config).await.unwrap();
+    let policy = calimero_client::Policy {
+        allow_mock: true,
+        ..calimero_client::Policy::default()
+    };
+    let bob = Client::connect(&peers[&2], policy).unwrap();
+    let mut bob_pk =
+        calimero_identity::testing::SoftAuthenticator::new("localhost", harness::ORIGIN);
+    let mut joined = Err(String::new());
+    let started = std::time::Instant::now();
+    while started.elapsed() < Duration::from_secs(90) {
+        joined = match bob.sign_up_invited(&mut bob_pk, "bob", Some(&invite)).await {
+            Ok(_) => Ok(()),
+            Err(e) => Err(e.to_string()),
+        };
+        if joined.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    joined.expect("bob signs up with the invite made before the backup");
+    let e = founder.node.sys_write(&used).await.unwrap_err();
+    assert!(e.message.contains("used already"), "{e:?}");
+}
+
+/// A node behind the system backups in its directory writes nothing there, and backs up once it
+/// caught up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_node_behind_its_backups_backs_up_once_it_caught_up() {
+    let c = Cluster::start_dense(3).await;
+    let _alice = signed_up(&c, 0, "alice").await;
+    let node = |i: usize| &c.nodes[i].as_ref().unwrap().node;
+    let system = calimero_node::node::SYSTEM_GROUP;
+    let ahead = harness::poll::found(harness::poll::EVENTUALLY, "a leader", || {
+        (0..3).find(|i| node(*i).system.status().is_leader)
+    })
+    .await;
+    let behind = (ahead + 1) % 3;
+    calimero_node::testing::hold_raft(&c.urls[behind], system, true);
+    let _null = node(ahead).sys_write(&no_op()).await.unwrap();
+    let _written = node(ahead).backup_everything().await.unwrap();
+    let dir = backup_dir(&c, behind);
+    collect(&backup_dir(&c, ahead), &dir);
+    let before = backup_files(&dir).len();
+    let e = node(behind).backup_everything().await.unwrap_err();
+    assert!(e.to_string().contains("still catching up"), "{e:#}");
+    assert_eq!(backup_files(&dir).len(), before);
+
+    calimero_node::testing::hold_raft(&c.urls[behind], system, false);
+    let started = std::time::Instant::now();
+    while let Err(e) = node(behind).backup_everything().await {
+        assert!(started.elapsed() < harness::poll::EVENTUALLY, "{e:#}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// A system command that changes nothing.
+fn no_op() -> SystemCmd {
+    SystemCmd::UnbindInvite {
+        invite_key: "none".to_owned(),
+        org: "none".to_owned(),
+    }
+}
+
+/// A cluster founded again that keeps its old backup directory backs up into it once its system
+/// group is past the backups there. Where it is not clear which of an app's backups is the newest,
+/// a restore names both and takes only the one it is given. A group whose newest backup is not clear is said
+/// to be so, and stops another founding.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_restore_names_the_backups_where_the_newest_is_not_clear() {
+    let mut old = Cluster::start(1).await;
+    let (alice, _pk) = signed_up(&old, 0, "alice").await;
+    let kv = deploy(&alice, "kv").await;
+    let _i = set(&alice, &kv, "a", "first").await;
+    // Her session group goes further than in the next cluster.
+    for _ in 0..10 {
+        let _fresh = alice.refresh().await.unwrap();
+    }
+    let node = &old.nodes[0].as_ref().unwrap().node;
+    let _report = node.backup_everything().await.unwrap();
+    let (store, kept) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    collect(&backup_dir(&old, 0), store.path());
+    next_second().await;
+    let before = restore(&old, 0, &kv, json!({})).await.unwrap();
+    for n in 0..30 {
+        let _i = set(&alice, &kv, "a", &format!("old{n}")).await;
+    }
+    let _report = node.backup_everything().await.unwrap();
+    let past = node.system.applied();
+    collect(&backup_dir(&old, 0), kept.path());
+    let names = || -> std::collections::BTreeSet<String> {
+        let files = std::fs::read_dir(kept.path().join(&kv)).unwrap();
+        let names = files.map(|f| f.unwrap().file_name().into_string().unwrap());
+        names.filter(|f| f.ends_with(".snap")).collect()
+    };
+    let old_names = names();
+    let name = old.name.clone();
+    old.stop(0).await;
+    next_second().await;
+
+    let mut new = Cluster::start_with(1, |config| {
+        config.cluster.clone_from(&name);
+        config.restore_from = Some(store.path().to_owned());
+        config.backup_dir = Some(kept.path().to_owned());
+    })
+    .await;
+    let cl = new.client(0);
+    cl.use_session(alice.session().await.unwrap()).await;
+    let _fresh = cl.refresh().await.unwrap();
+    let again = restore(&new, 0, &kv, json!({})).await.unwrap();
+    assert_eq!(again["group"], before["group"], "{again}");
+    let _i = set(&cl, &kv, "a", "new").await;
+    let node = &new.nodes[0].as_ref().unwrap().node;
+    let e = node.backup_everything().await.unwrap_err();
+    assert!(e.to_string().contains("give this node a new one"), "{e:#}");
+    while node.system.applied() <= past {
+        let _null = node.sys_write(&no_op()).await.unwrap();
+    }
+    let _report = node.backup_everything().await.unwrap();
+    let highest = newest_backup(kept.path(), &kv);
+    let groups = ops_at(&new, 0).await.ops().groups(None, None).await;
+    let groups = groups.map(wire).unwrap();
+    let mut items = groups["items"].as_array().unwrap().iter();
+    assert!(
+        items.any(|g| g["backup"]["reason"] == "unclear"),
+        "{groups}"
+    );
+
+    let since = names().difference(&old_names).next().unwrap().clone();
+    let e = restore(&new, 0, &kv, json!({})).await.unwrap_err();
+    assert_eq!(e.code(), Some("BAD_BACKUP"), "{e}");
+    let named = e.to_string();
+    assert!(
+        named.contains(&highest) && named.contains(&since),
+        "{named}"
+    );
+    let _out = restore(&new, 0, &kv, json!({ "backup": since }))
+        .await
+        .unwrap();
+    let index = set(&cl, &kv, "b", "1").await;
+    assert_eq!(on_replica(&new, 0, &cl, &kv, "a", index).await, "new");
+    new.stop(0).await;
+
+    let data = tempfile::tempdir().unwrap();
+    let founder = calimero_node::run(founder_config(&name, kept.path(), data.path()));
+    let founder = founder.await.unwrap();
+    let why = harness::poll::found(harness::poll::EVENTUALLY, "it says why not", || {
+        calimero_node::testing::founding_warning(data.path())
+    })
+    .await;
+    assert!(
+        why.contains("does not say which backup is the newest"),
+        "{why}"
+    );
+    assert!(account_names(&founder.node).is_empty());
+    founder.stop().await;
 }
 
 /// A cluster founded again from its backups keeps what only an organization's
@@ -3184,9 +3820,6 @@ async fn a_replica_added_after_a_restore_takes_the_served_snapshot() {
     }
 }
 
-/// Holds or releases one step of a group on the node with that data directory.
-type Hold = fn(&std::path::Path, u64);
-
 /// Founds a cluster again, with `hold` on the founder's system group until it holds the state
 /// of the backup and, if `second_start`, the founder started once more: each node holds that
 /// state, with the founder and without it.
@@ -3223,17 +3856,13 @@ async fn each_node_holds_the_state(hold: Hold, release: Hold, second_start: bool
     };
 
     let at = dirs[0].path();
+    let _let_go = LetGo(at.to_owned(), release);
     hold(at, SYSTEM_GROUP);
     let mut founder = calimero_node::run(config(1)).await.unwrap();
     let seeded = "the founder holds the state of the backup";
     harness::poll::until(EVENTUALLY, seeded, || holds_the_state(&founder)).await;
     if second_start {
-        // A held step keeps the store open, so it is released while the node stops.
-        let let_go = async {
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            release(at, SYSTEM_GROUP);
-        };
-        let ((), ()) = tokio::join!(founder.stop(), let_go);
+        stop_at_a_held_step(founder, at, release).await;
         let mut again = config(1);
         again.restore_from = None;
         founder = calimero_node::run(again).await.unwrap();
@@ -3278,7 +3907,6 @@ async fn each_node_of_a_cluster_founded_again_holds_the_founders_state() {
 /// The same on the founder's second start, which has no `--restore-from`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn each_node_of_a_cluster_founded_again_holds_the_state_of_a_founders_second_start() {
-    use calimero_log::testing::{hold_build, release_build, BuildPoint};
     let hold = |dir: &std::path::Path, group| hold_build(dir, group, BuildPoint::Read);
     each_node_holds_the_state(hold, release_build, true).await;
 }

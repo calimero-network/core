@@ -25,7 +25,7 @@ The token reaches the node, not the log: every node of the cluster can append
 to the system log, so a decision the governance gives the operator must carry
 the operator's own proof. That is an **operator key**, Ed25519, whose public
 half the nodes are given (`--operator-key <hex>`, `MEROD_OPERATOR_KEY`) and the
-first leader records at genesis. Every operator decision
+founder records at genesis. Every operator decision
 (the second table below) carries the key's signature, checked where it applies
 on every node ([system group](/protocol/system-group/#decisions-carry-their-proof)).
 
@@ -437,9 +437,11 @@ warning when it looks like a renamed one.
 All of that is within one group. Each restore moves an app to a new group, whose log
 starts again, so a restore that names no backup takes the newest of the app's present
 group, and answers `BACKUP_NOT_FOUND` where that has none: an earlier group's is
-taken only when named. While an earlier restore of the app is not done, or while the
-app waits for its backup after a founding, it takes of each group's newest the one
-written last, on a tie the higher group's. A backup of the group a restore is filling
+taken only when named. While an earlier restore of the app is not done, it takes the
+backup that restore logged, by name and SHA-256, whatever was backed up since, and is
+refused on a node that does not hold it. While the app waits for its backup after a
+founding, it takes of each group's newest the one written last, on a tie the higher
+group's. A backup of the group a restore is filling
 is not a source, named or not.
 
 ### Restore
