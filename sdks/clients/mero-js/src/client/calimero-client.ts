@@ -196,6 +196,12 @@ export interface FrontendManifest {
   versions: string[];
   deployments: Array<{ id: string; name: string; app: string; version: string }>;
   api: string[];
+  /**
+   * By release, the pages its signed manifest marks as ones other websites may
+   * frame (`frontend.embed`, path patterns relative to the frontend root);
+   * absent while no release marks any, and from older nodes.
+   */
+  embed?: Record<string, string[]>;
 }
 
 /**

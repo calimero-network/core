@@ -12,6 +12,8 @@
 //! - **frontend connect**: the origins the served page may connect to
 //!   (`frontend.connect`, added to its `connect-src`), so data the page holds
 //!   may go there;
+//! - **frontend embed**: the pages other websites may frame (`frontend.embed`),
+//!   once the instance's owner names those websites;
 //! - **interfaces** the bundle uses and exports;
 //! - **methods** (their kind, whether each needs a passkey confirmation, is
 //!   public, accepts the system, other apps or only the app's actions, and its
@@ -107,7 +109,7 @@ fn side(s: &Side<'_>) -> Value {
 }
 
 /// A release on its own: [`side`] plus its author, outbound prefixes, the origins its page
-/// may connect to, the views it serves to anyone (`publicViews`, when it has any) and embedded ABI.
+/// may connect to, the pages other websites may frame (`embed`, when it marks any), the views it serves to anyone (`publicViews`, when it has any) and embedded ABI.
 #[must_use]
 pub fn capability_card(s: &Side<'_>) -> Value {
     let mut card = side(s);
@@ -120,6 +122,15 @@ pub fn capability_card(s: &Side<'_>) -> Value {
         .iter()
         .flat_map(|f| f.connect.iter())
         .collect::<BTreeSet<_>>());
+    let embed: BTreeSet<_> = s
+        .manifest
+        .frontend
+        .iter()
+        .flat_map(|f| f.embed.iter())
+        .collect();
+    if !embed.is_empty() {
+        card["embed"] = json!(embed);
+    }
     let secrets = s.manifest.secrets.clone().unwrap_or_default();
     // Each binding in one line, as the person approves it.
     card["secretBindings"] = json!(secrets
@@ -252,6 +263,12 @@ fn frontend(from: &BundleManifest, to: &BundleManifest) -> Value {
             .flat_map(|f| f.connect.iter().cloned())
             .collect()
     };
+    let embed = |m: &BundleManifest| -> BTreeSet<String> {
+        m.frontend
+            .iter()
+            .flat_map(|f| f.embed.iter().cloned())
+            .collect()
+    };
     json!({
         "from": link(from),
         "to": link(to),
@@ -260,6 +277,7 @@ fn frontend(from: &BundleManifest, to: &BundleManifest) -> Value {
         "newLoginOrigins": after.difference(&before).collect::<Vec<_>>(),
         "droppedLoginOrigins": before.difference(&after).collect::<Vec<_>>(),
         "connect": set_diff(connect(from), connect(to)),
+        "embed": set_diff(embed(from), embed(to)),
         "ships": { "from": from.frontend.is_some(), "to": to.frontend.is_some() },
     })
 }
@@ -567,6 +585,37 @@ mod tests {
             json!(["https://models.example.com"])
         );
         assert_eq!(sheet["frontend"]["connect"]["removed"], json!([]));
+    }
+
+    /// A page the target marks for framing that the current one does not is listed as
+    /// added, and the card names the pages a release marks.
+    #[test]
+    fn the_sheet_lists_the_pages_other_websites_may_frame() {
+        let base = |version: &str, embed: &[&str]| {
+            manifest(json!({
+                "version": "1.0", "package": "com.example.notes", "appVersion": version,
+                "minRuntimeVersion": "0.1.0",
+                "frontend": {
+                    "entry": "frontend/index.html",
+                    "files": [
+                        { "path": "frontend/index.html", "hash": "00", "size": 1 },
+                        { "path": "frontend/widget/index.html", "hash": "00", "size": 1 },
+                    ],
+                    "embed": embed,
+                },
+            }))
+        };
+        let from = base("1.0.0", &["index.html"]);
+        let to = base("2.0.0", &["index.html", "widget/*"]);
+        let sheet = capability_sheet(&side("1.0.0", &from, None), &side("2.0.0", &to, None));
+        assert_eq!(sheet["frontend"]["embed"]["added"], json!(["widget/*"]));
+        assert_eq!(sheet["frontend"]["embed"]["kept"], json!(["index.html"]));
+        let card = capability_card(&side("2.0.0", &to, None));
+        assert_eq!(card["embed"], json!(["index.html", "widget/*"]));
+        let none = base("1.0.0", &[]);
+        assert!(capability_card(&side("1.0.0", &none, None))
+            .get("embed")
+            .is_none());
     }
 
     /// The fixture pair: 1.0.0 calls one host and has one alias; 2.0.0 calls

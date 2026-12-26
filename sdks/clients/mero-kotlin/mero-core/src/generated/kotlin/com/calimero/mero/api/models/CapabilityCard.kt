@@ -30,7 +30,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * `GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound prefixes, the origins its page may connect to (`connect`), secrets, `uses`, `publicViews` (the views it serves to anyone) and ABI, as the consent page shows each side of an upgrade), and where an instance of it could send data (`null`: a member release is not installed here).
+ * `GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound prefixes, the origins its page may connect to (`connect`), the pages of its frontend other websites may frame (`embed`, path patterns relative to the frontend root), secrets, `uses`, `publicViews` (the views it serves to anyone) and ABI, as the consent page shows each side of an upgrade), and where an instance of it could send data (`null`: a member release is not installed here).
  *
  * @param `package` 
  * @param version 
@@ -49,6 +49,7 @@ import kotlinx.serialization.Contextual
  * @param destinations 
  * @param members 
  * @param connect 
+ * @param embed 
  * @param bytesEgress 
  * @param publicViews 
  */
@@ -109,6 +110,9 @@ data class CapabilityCard (
 
     @SerialName(value = "connect")
     val connect: kotlin.collections.List<kotlin.String>? = null,
+
+    @SerialName(value = "embed")
+    val embed: kotlin.collections.List<kotlin.String>? = null,
 
     @SerialName(value = "bytesEgress")
     val bytesEgress: kotlin.Boolean? = null,

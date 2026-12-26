@@ -250,6 +250,81 @@ async fn a_page_on_staging_may_reach_stagings_attestation_mirror() {
     );
 }
 
+/// A release whose signed manifest marks pages other websites may frame records them at
+/// install and lists them by release in the well-known file, while every page it serves,
+/// a marked one included, keeps `frame-ancestors 'self'`: no owner can name a website yet
+/// ([Pages other websites may frame](https://calimero-network.github.io/core/build/guides/frontends/#pages-other-websites-may-frame)).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_release_lists_the_pages_it_marks_for_framing_and_frames_none_yet() {
+    const DOMAIN: &str = "apps.test";
+    let registry = FakeRegistry::default();
+    let url = registry.serve().await;
+    let c = Cluster::start_with(1, |cfg| {
+        cfg.apps_domain = Some(DOMAIN.into());
+        cfg.registry = Some(url.clone());
+    })
+    .await;
+    let (alice, _apk) = signed_up(&c, 0, "alice").await;
+    let _org = alice.orgs().create("Alice org", None, None).await.unwrap();
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+    let html: &[u8] = b"<!doctype html><html><body></body></html>";
+    registry.publish(
+        "com.test.embed",
+        "0.1.0",
+        mpk_edited(
+            "com.test.embed",
+            "0.1.0",
+            &kv_wasm(),
+            &publisher,
+            &[],
+            &[
+                ("frontend/index.html", html),
+                ("frontend/widget/index.html", html),
+            ],
+            |m| {
+                if let Some(f) = m.frontend.as_mut() {
+                    f.embed = vec!["widget/*".into()];
+                }
+            },
+        ),
+    );
+    let _ = alice
+        .packages()
+        .install("com.test.embed", "0.1.0", None)
+        .await
+        .unwrap();
+
+    let label = calimero_node::app_host::label("com.test.embed");
+    let port = url::Url::parse(&c.urls[0]).unwrap().port().unwrap();
+    let host = format!("{label}.{DOMAIN}");
+    let web = reqwest::Client::builder()
+        .resolve(&host, ([127, 0, 0, 1], port).into())
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let known: Value = web
+        .get(format!("http://{host}:{port}/.well-known/calimero.json"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(known["embed"], json!({ "0.1.0": ["widget/*"] }), "{known}");
+    let page = web
+        .get(format!("http://{host}:{port}/0.1.0/widget/"))
+        .header("accept", "text/html")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(page.status(), 200);
+    let csp = page.headers()["content-security-policy"].to_str().unwrap();
+    assert!(
+        csp.contains("; frame-ancestors 'self'; connect-src "),
+        "no website frames it yet: {csp}"
+    );
+}
+
 /// App frontends: each package's frontend on its own origin (and on its
 /// cluster's host for it, `cluster_label`), served from the
 /// release's verified `.mpk` under a strict CSP, with client routes and deep

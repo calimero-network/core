@@ -7622,7 +7622,7 @@ public enum Components {
                 case next
             }
         }
-        /// `GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound prefixes, the origins its page may connect to (`connect`), secrets, `uses`, `publicViews` (the views it serves to anyone) and ABI, as the consent page shows each side of an upgrade), and where an instance of it could send data (`null`: a member release is not installed here).
+        /// `GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound prefixes, the origins its page may connect to (`connect`), the pages of its frontend other websites may frame (`embed`, path patterns relative to the frontend root), secrets, `uses`, `publicViews` (the views it serves to anyone) and ABI, as the consent page shows each side of an upgrade), and where an instance of it could send data (`null`: a member release is not installed here).
         ///
         /// - Remark: Generated from `#/components/schemas/CapabilityCard`.
         public struct CapabilityCard: Codable, Hashable, Sendable {
@@ -7648,6 +7648,8 @@ public enum Components {
             public var outbound: [Swift.String]
             /// - Remark: Generated from `#/components/schemas/CapabilityCard/connect`.
             public var connect: [Swift.String]?
+            /// - Remark: Generated from `#/components/schemas/CapabilityCard/embed`.
+            public var embed: [Swift.String]?
             /// Free-form JSON: its shape is not this API's (see the description around it for whose it is).
             ///
             /// - Remark: Generated from `#/components/schemas/CapabilityCard/secrets`.
@@ -7702,6 +7704,7 @@ public enum Components {
             ///   - author:
             ///   - outbound:
             ///   - connect:
+            ///   - embed:
             ///   - secrets: Free-form JSON: its shape is not this API's (see the description around it for whose it is).
             ///   - secretBindings:
             ///   - uses: Free-form JSON: its shape is not this API's (see the description around it for whose it is).
@@ -7722,6 +7725,7 @@ public enum Components {
                 author: Swift.String? = nil,
                 outbound: [Swift.String],
                 connect: [Swift.String]? = nil,
+                embed: [Swift.String]? = nil,
                 secrets: OpenAPIRuntime.OpenAPIValueContainer,
                 secretBindings: [Swift.String],
                 uses: OpenAPIRuntime.OpenAPIValueContainer,
@@ -7742,6 +7746,7 @@ public enum Components {
                 self.author = author
                 self.outbound = outbound
                 self.connect = connect
+                self.embed = embed
                 self.secrets = secrets
                 self.secretBindings = secretBindings
                 self.uses = uses
@@ -7763,6 +7768,7 @@ public enum Components {
                 case author
                 case outbound
                 case connect
+                case embed
                 case secrets
                 case secretBindings
                 case uses
@@ -14250,7 +14256,7 @@ public enum Components {
                 case destinations
             }
         }
-        /// Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `movesLineage`: a pinned part moves to a release of another package (`toPackage`, signed by `toSigner`) from `fromPackage` (signed by `fromSigner`), so its pin follows the new package from then on. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher. `bytesEgress`: the part moves into a release of `package` declaring `bytes.egress` from one that does not, so its views may stream bytes to callers outside the organization once the owner turns that on.
+        /// Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `movesLineage`: a pinned part moves to a release of another package (`toPackage`, signed by `toSigner`) from `fromPackage` (signed by `fromSigner`), so its pin follows the new package from then on. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher. `bytesEgress`: the part moves into a release of `package` declaring `bytes.egress` from one that does not, so its views may stream bytes to callers outside the organization once the owner turns that on. `embedAdded`: the part moves into a release of `package` marking pages of its frontend other websites may frame (`frontend.embed`, `patterns`) that no pattern of the release it runs covers.
         ///
         /// - Remark: Generated from `#/components/schemas/UpdateReason`.
         @frozen public enum UpdateReason: Codable, Hashable, Sendable {
@@ -14699,6 +14705,47 @@ public enum Components {
             }
             /// - Remark: Generated from `#/components/schemas/UpdateReason/case11`.
             case case11(Components.Schemas.UpdateReason.Case11Payload)
+            /// - Remark: Generated from `#/components/schemas/UpdateReason/case12`.
+            public struct Case12Payload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/UpdateReason/case12/code`.
+                @frozen public enum CodePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case embedAdded = "embedAdded"
+                }
+                /// - Remark: Generated from `#/components/schemas/UpdateReason/case12/code`.
+                public var code: Components.Schemas.UpdateReason.Case12Payload.CodePayload
+                /// - Remark: Generated from `#/components/schemas/UpdateReason/case12/member`.
+                public var member: Swift.String?
+                /// - Remark: Generated from `#/components/schemas/UpdateReason/case12/package`.
+                public var package: Swift.String
+                /// - Remark: Generated from `#/components/schemas/UpdateReason/case12/patterns`.
+                public var patterns: [Swift.String]
+                /// Creates a new `Case12Payload`.
+                ///
+                /// - Parameters:
+                ///   - code:
+                ///   - member:
+                ///   - package:
+                ///   - patterns:
+                public init(
+                    code: Components.Schemas.UpdateReason.Case12Payload.CodePayload,
+                    member: Swift.String? = nil,
+                    package: Swift.String,
+                    patterns: [Swift.String]
+                ) {
+                    self.code = code
+                    self.member = member
+                    self.package = package
+                    self.patterns = patterns
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case code
+                    case member
+                    case package
+                    case patterns
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/UpdateReason/case12`.
+            case case12(Components.Schemas.UpdateReason.Case12Payload)
             public init(from decoder: any Decoder) throws {
                 var errors: [any Error] = []
                 do {
@@ -14767,6 +14814,12 @@ public enum Components {
                 } catch {
                     errors.append(error)
                 }
+                do {
+                    self = .case12(try .init(from: decoder))
+                    return
+                } catch {
+                    errors.append(error)
+                }
                 throw Swift.DecodingError.failedToDecodeOneOfSchema(
                     type: Self.self,
                     codingPath: decoder.codingPath,
@@ -14796,6 +14849,8 @@ public enum Components {
                 case let .case10(value):
                     try value.encode(to: encoder)
                 case let .case11(value):
+                    try value.encode(to: encoder)
+                case let .case12(value):
                     try value.encode(to: encoder)
                 }
             }
