@@ -72,6 +72,10 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   waits for one to answer. Regressions (`tests/pipeline.rs`): `pipelined_increments_lose_none`,
   `an_entry_from_elsewhere_between_pipelined_ones_loses_no_increment`,
   `an_effect_outside_the_group_is_never_made_from_a_build_ahead_of_the_log`.
+- `Proposal::ReplyAfter` is a `Reply` that leaves entries: confirmed as a reply is, then its
+  entries are appended with the proposal lock still held, so its caller does not wait behind the
+  proposals queued after it (the node's calls that timed out: what they used). The answer
+  stands whether or not the entries commit.
 - A stopped Raft core restarts (`supervise`, one task per group, ended with it):
   openraft stops a group's core for good on a storage error, a failed apply or a
   panic, so as it stops `StateMachine::apply` drops what it applied in memory and
