@@ -2240,6 +2240,8 @@ impl Node {
             .filter(|b| body_refusal(&prepared, &req.method, b).is_none());
         if let (Some(app), Some(body)) = (&app, held) {
             if let Caller::Visitor { link, .. } = &req.caller {
+                #[cfg(feature = "testing")]
+                crate::testing::park_visitor_body(&self.config.data_dir).await;
                 self.visitor_body_refusal(&prepared, req, link, body)
                     .map_err(LocalError::Refused)?;
             }
@@ -3272,8 +3274,9 @@ impl Node {
 
     /// Why the leader refuses a visitor's body, judged again on its own state: the logged
     /// cluster version does not bring `visitorBodies` (`409`), the method takes no visitor's body
-    /// in the release it runs (`403`), or the body is larger than the method or the link allows
-    /// (`413`) ([Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors)).
+    /// in the release it runs (`403`), the link no longer admits visitors (revoked or expired
+    /// since the gate stored the body, `401`), or the body is larger than the method or the link
+    /// allows (`413`) ([Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors)).
     fn visitor_body_refusal(
         &self,
         prepared: &Prepared,
@@ -3287,10 +3290,12 @@ impl Node {
                 "this method takes no request body from a visitor",
             ));
         };
-        let link_max = self.sys(|s| {
-            s.public_link_admits(link, crate::types::now_secs())
-                .map_or(0, |(_, l)| l.max_body_bytes)
-        });
+        let link_max = self
+            .sys(|s| {
+                s.public_link_admits(link, crate::types::now_secs())
+                    .map(|(_, l)| l.max_body_bytes)
+            })
+            .ok_or_else(crate::node::link_no_longer_admits)?;
         if body.mark.size > max.min(link_max) {
             return Err(crate::node::part_too_large());
         }

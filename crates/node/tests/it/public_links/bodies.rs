@@ -348,3 +348,58 @@ async fn a_link_revoked_before_its_visitors_body_is_stored_stores_nothing() {
     assert_eq!(code(&e), "UNAUTHENTICATED", "{e}");
     assert!(e.to_string().contains("revoked or never existed"), "{e}");
 }
+
+/// A link revoked after the gate stored its visitor's body, before the leader judges the body
+/// again, admits it no more: the leader refuses it `401 UNAUTHENTICATED` as the gate would,
+/// never `413` as though the link took no bytes. Dense: the visitor reaches the leader, which
+/// holds the body between the two checks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_link_revoked_after_its_visitors_body_is_stored_is_refused_by_the_leader_as_unauthenticated(
+) {
+    let c = Cluster::start_dense(3).await;
+    activate(&c, Feature::VisitorBodies).await;
+    let (alice, mut a) = signed_up(&c, 0, "alice").await;
+    let app = instance(&alice, OPEN).await;
+    let token = link(&alice, &mut a, &app, Some(1 << 20)).await.unwrap();
+    let visitor = Visitor::new(&token, [1; 32]);
+    let leader =
+        crate::harness::poll::found(crate::harness::poll::EVENTUALLY, "the app's leader", || {
+            c.app_leader(&app)
+        })
+        .await;
+    let node = c.nodes[leader].as_ref().unwrap().node.clone();
+    let dir = node.config.data_dir.clone();
+    calimero_node::testing::hold_visitor_bodies(&dir, true);
+    let v = as_visitor(&c, leader, &visitor).await;
+    let sending = {
+        let app = app.clone();
+        tokio::spawn(async move { send(&v, &app, "putVisitorBody", true, vec![1; 1000]).await })
+    };
+    crate::harness::poll::until(
+        crate::harness::poll::EVENTUALLY,
+        "the leader holds the stored body",
+        || calimero_node::testing::parked_visitor_bodies(&dir) == 1,
+    )
+    .await;
+    let _ok = alice
+        .apps()
+        .public_link_revoke(&app, &visitor.link(), Some(&mut a))
+        .await
+        .unwrap();
+    let link_key = visitor.link();
+    crate::harness::poll::until(
+        crate::harness::poll::EVENTUALLY,
+        "the leader applied the revocation",
+        || {
+            node.sys(|s| {
+                s.public_link_admits(&link_key, calimero_node::types::now_secs())
+                    .is_none()
+            })
+        },
+    )
+    .await;
+    calimero_node::testing::hold_visitor_bodies(&dir, false);
+    let e = sending.await.unwrap().unwrap_err();
+    assert_eq!(code(&e), "UNAUTHENTICATED", "{e}");
+    assert!(e.to_string().contains("no longer admits visitors"), "{e}");
+}
