@@ -46,12 +46,12 @@ def newest_in(directory):
 
 def misplaced(newest, led, apps, by_follower):
     """The apps whose newest backup is not where the side under test keeps it: in the directory of
-    a node that does not lead the app (`by_follower`), or of its leader."""
+    a node that does not lead the app (`by_follower`), or of its leader; `None`: in any."""
     wrong = []
     for app in apps:
         at = {i: n[app] for i, n in newest.items() if app in n}
         holders = {i for i, index in at.items() if index == max(at.values())}
-        good = holders - {led[app][0]} if by_follower else holders & {led[app][0]}
+        good = holders if by_follower is None else {i for i in holders if (i != led[app][0]) == by_follower}
         if not good:
             wrong.append(app)
     return wrong
@@ -288,26 +288,58 @@ def main():
             "for each app: backups": len(c.snapshots(apps)) / len(apps),
         }
 
+    def absence(c, apps, by_follower):
+        """The node away for three minutes that wrote the most of the newest backups. Which apps got
+        new backups by what it was to them, how often each app's leader changed, and at what
+        indexes."""
+        led, newest, had = leaders(c, apps), c.newest(), c.snapshots(apps)
+        wrote = {i: {app for app in apps if newest[i].get(app, -1) == max(n.get(app, -1) for n in newest.values())
+                     and (led[app][0] == i) != by_follower} for i in c.ids}
+        away = max(c.ids, key=lambda i: len(wrote[i]))
+        part = {app: "led by it" if led[app][0] == away else "backed up by it" if app in wrote[away] else "neither"
+                for app in apps}
+
+        def new_since(before, then):
+            now, new, moved = c.snapshots(apps), {}, {}
+            for f in now - before:
+                on = next(i for i in c.ids if f.is_relative_to(c.backups(i)))
+                kind = f"{part[f.parent.name]}, on {'it' if on == away else 'another'}"
+                new[kind] = new.get(kind, 0) + 1
+            leaders_now = leaders(c, apps)
+            for app in apps:
+                if leaders_now[app][1] != then[app][1]:
+                    moved[part[app]] = moved.get(part[app], 0) + 1
+            return now, leaders_now, {"new backups": dict(sorted(new.items())), "apps with a new term": moved}
+
+        out = {"apps": {p: list(part.values()).count(p) for p in sorted(set(part.values()))}}
+        c.kill(away)
+        time.sleep(WRITER_DOWN)
+        had, led, out["while it was away"] = new_since(had, led)
+        c.start_node(away)
+        out |= settle(c, apps, None) | at_rest(c, apps)
+        _, _, out["once it was back"] = new_since(had, led)
+        return out
+
     def switch():
-        """A cluster of the base that goes over to the change with its backups, and then its busiest
-        writer of backups away for three minutes. Told, not judged."""
+        """A cluster of the base that goes over to the change with its backups, and on either side a
+        node away for three minutes. Told, not judged."""
         c, apps = started("base")
         ids = dict.fromkeys(app["app"] for app in apps)
         out = {"base": settle(c, ids, False) | at_rest(c, ids)}
+        out["base, a node away for 3 minutes"] = absence(c, ids, False)
+        c.stop()
+        c, _ = started("base")
+        settle(c, ids, False)
         version = c.version()
         c.stop()
         c.binaries = {i: str(a.bin / "merod-change") for i in c.ids}
         c.start(timeout=300)
         out["switched"] = settle(c, ids, True) | at_rest(c, ids)
         out["cluster version"] = [version, c.version()]
-        led = leaders(c, ids)
-        newest = c.newest()
-        wrote = {i: sum(app in newest[i] and led[app][0] != i for app in ids) for i in c.ids}
-        away = max(wrote, key=wrote.get)
-        c.kill(away)
-        time.sleep(WRITER_DOWN)
-        c.start_node(away)
-        out["writer away for 3 minutes"] = settle(c, ids, True) | at_rest(c, ids)
+        c.stop()
+        c, _ = started("change")
+        settle(c, ids, True)
+        out["change, a node away for 3 minutes"] = absence(c, ids, True)
         c.stop()
         return out
 
@@ -325,7 +357,7 @@ def main():
     root = Path(tempfile.mkdtemp(prefix="backups-", dir=os.environ.get("RUNNER_TEMP")))
     for side in ("base", "change"):
         fill(side)
-    for i in range(a.pairs + 1):  # 0: the warm-up
+    for i in range(a.pairs + 1 if a.pairs else 0):  # 0: the warm-up
         for side in ("base", "change") if i % 2 else ("change", "base"):
             report = report_of(side, i)
             if report["elections"] or report["misplaced"]:
@@ -335,7 +367,9 @@ def main():
             if i:
                 (a.out / f"{side}-{i}.json").write_text(json.dumps(report, indent=1))
     if a.shape == "quiet":
-        (a.out / "switch.json").write_text(json.dumps(switch(), indent=1))
+        told = json.dumps(switch(), indent=1)
+        print(told, flush=True)
+        (a.out / "switch.json").write_text(told)
     shutil.rmtree(root)
 
 
