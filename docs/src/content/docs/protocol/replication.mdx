@@ -688,6 +688,10 @@ It hands over again under `Group::hold_proposals`, just before the voter change,
 writes were held (`replica move changed the voters`, `held_ms`).
 The hold has one deadline over all it covers (`HOLD_WRITES_WITHIN`, 10 s): the writes in flight, the last hand-over, the check that the move is still the app's, the voter change and the old leader stepping down.
 A call waits meanwhile, inside its own deadline.
+The followers the change drops stay learners, so each learns that it votes no more, and the old leader leaves at once (`Group::change_voters_held`).
+The move takes those learners out after its last write, or the group's leader does as it reconciles (`Node::take_out_dropped`, in a task of its own, under the same guard as a move, once a majority confirmed that it leads).
+After a move that broke off past its voter change they stay learners until the move is sent again, another move ends, or the app is restored into a new group.
+A follower that is down, slow or cut off until it was taken out does not learn it from the group: it can stand for election, which it cannot win, and drops its copy once the group's leader says that it is out.
 A node a move brings back waits for the group's leader: before the leader adds a node that is no member, it asks that node to stand for no election of the group until it hears the leader, at most `LEADER_HEARD_WITHIN` (10 s; `Node::ask_to_await_leader`, `internal/await-leader`, `Group::wait_for_leader`).
 The node does so only while the move is under way and names both, never where it leads its copy, is that copy's one voter or holds the group quiet; it keeps this in memory only, and after the time it may stand again.
 A node on a release without the route joins as before.

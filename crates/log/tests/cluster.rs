@@ -941,6 +941,107 @@ async fn the_one_voter_of_a_group_waits_for_no_leader() {
     wait_for("it leads again", || g.status().is_leader).await;
 }
 
+/// A change that keeps the voters it drops as learners tells each that it votes no more, one that
+/// is down too once it is back. The leader it drops leads no more and is no member.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_voter_a_change_drops_learns_that_it_votes_no_more() {
+    let mut c = cluster(4).await;
+    let _index = put(&c, "a", "1").await;
+    let dir = tempfile::tempdir().unwrap();
+    let (_e, g5) = start_node(&c.net, 5, &dir).await;
+    let lid = leader(&c).await;
+    let g = Arc::clone(&c.groups[&lid]);
+    g.add_learner(5, "node-5".into(), calimero_log::testing::soon())
+        .await
+        .unwrap();
+    let _none = c.groups.insert(5, g5);
+    c.dirs.push(dir);
+    let others: Vec<NodeId> = (1..=4).filter(|id| *id != lid).collect();
+    let (dropped, down) = (others[0], others[1]);
+    let voters = BTreeSet::from([others[2], 5]);
+    let _new = c.net.down.lock().unwrap().insert(down);
+    let held = (g.hold_proposals(calimero_log::testing::soon()).await).unwrap();
+    let _held = (g.change_voters_held(held, voters.clone(), calimero_log::testing::soon()))
+        .await
+        .unwrap();
+    wait_for("the dropped leader leads no more", || !g.status().is_leader).await;
+    let knows = |id: &NodeId| c.groups[id].counted_voters() == voters;
+    wait_for("the dropped voter knows", || knows(&dropped)).await;
+    let index = put(&c, "b", "2").await;
+    assert!(voters.contains(&leader(&c).await));
+    let _was = c.net.down.lock().unwrap().remove(&down);
+    wait_for("the one that was down knows", || knows(&down)).await;
+    assert!(
+        c.groups[&down]
+            .wait_applied(index, Duration::from_secs(5))
+            .await
+    );
+
+    let leads = Arc::clone(&c.groups[&leader(&c).await]);
+    let left: BTreeSet<NodeId> = leads.status().learners.into_iter().collect();
+    assert_eq!(left, [dropped, down].into());
+    leads
+        .remove_learners(left, calimero_log::testing::soon())
+        .await
+        .unwrap();
+    assert!(leads.status().learners.is_empty());
+}
+
+/// While the removal of a learner is not committed, another one is refused and writes nothing,
+/// inside the leader's lease and past it. With its majority back the group has one membership.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_leader_without_a_majority_logs_one_learner_removal() {
+    let c = cluster(3).await;
+    let _index = put(&c, "a", "1").await;
+    let lid = leader(&c).await;
+    let g = Arc::clone(&c.groups[&lid]);
+    let mut kept = Vec::new();
+    for id in [4, 5] {
+        let dir = tempfile::tempdir().unwrap();
+        kept.push((start_node(&c.net, id, &dir).await, dir));
+        g.add_learner(id, format!("node-{id}"), calimero_log::testing::soon())
+            .await
+            .unwrap();
+    }
+    let followers = (1..=3).filter(|id| *id != lid);
+    c.net.down.lock().unwrap().extend(followers);
+    let within = |ms| tokio::time::Instant::now() + Duration::from_millis(ms);
+    let first = g.remove_learners([4].into(), within(200)).await;
+    assert!(matches!(first, Err(WriteError::TimedOut { .. })));
+    assert_eq!(g.status().learners, [5]);
+    let last = g.status().last_log;
+    for _ in 0..2 {
+        assert!(g.remove_learners([5].into(), within(200)).await.is_err());
+        assert_eq!(g.status().last_log, last);
+        assert_eq!(g.status().learners, [5]);
+        // Past the lease.
+        tokio::time::sleep(Duration::from_millis(config().election_max_ms)).await;
+    }
+
+    c.net.down.lock().unwrap().clear();
+    let index = put(&c, "b", "2").await;
+    for g in c.groups.values() {
+        assert!(g.wait_applied(index, Duration::from_secs(5)).await);
+    }
+    let agreed = || {
+        let all: BTreeSet<_> = (c.groups.values()).map(|g| g.status().learners).collect();
+        all.len() == 1
+    };
+    wait_for("one membership", agreed).await;
+    let asked = tokio::time::Instant::now();
+    while let Err(e) = c.groups[&leader(&c).await]
+        .remove_learners([5].into(), calimero_log::testing::soon())
+        .await
+    {
+        assert!(asked.elapsed() < Duration::from_secs(10), "{e}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    wait_for("learner 5 is out everywhere", || {
+        agreed() && !g.status().learners.contains(&5)
+    })
+    .await;
+}
+
 /// A learner removed from a group is sent no more entries, and a voter cannot be removed as one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_removed_learner_gets_no_more_entries() {

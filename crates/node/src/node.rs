@@ -1450,6 +1450,7 @@ pub const SYSTEM_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 /// before its own commit. A write past it may still commit: the caller retries with the same
 /// idempotency key, or a later pass redoes the step from state.
 pub const APP_WRITE_TIMEOUT: Duration = Duration::from_secs(20);
+const TAKE_OUT_WITHIN: Duration = Duration::from_secs(5); // see [`take_out_deadline`]
 
 /// How long a token refresh may take, all its writes and waits included: under the 30 s at which
 /// the proxy in front of merod cuts it off, which would lose the token it made.
@@ -1561,6 +1562,12 @@ const STATS_WAIT: Duration = Duration::from_secs(2 * FORWARD_TIMEOUT.as_secs());
 /// The deadline of an app-group write made now ([`APP_WRITE_TIMEOUT`]).
 pub(crate) fn app_write_deadline() -> calimero_log::Deadline {
     tokio::time::Instant::now() + APP_WRITE_TIMEOUT
+}
+
+/// The deadline of taking the nodes a move dropped out of the app's group: a move that is done
+/// answers after it, and the group's leader tries again later.
+pub(crate) fn take_out_deadline() -> calimero_log::Deadline {
+    tokio::time::Instant::now() + TAKE_OUT_WITHIN
 }
 
 /// How long root's leader leaves a recorded sign-up to its own request before it drives the
@@ -5007,6 +5014,41 @@ impl Node {
         }
     }
 
+    /// Take out of `app`'s group, on its leader, the learners its record does not name: a move
+    /// that dropped them as voters ended without doing it. One under way names old and new nodes.
+    /// In a task of its own, as a group without a majority would hold up the pass.
+    fn take_out_dropped(&self, app: &AppRecord, g: &Arc<Group<AppMachine>>) {
+        let dropped = |g: &Group<AppMachine>, app: &AppRecord| -> BTreeSet<NodeId> {
+            let learners = g.status().learners.into_iter();
+            learners.filter(|id| !app.replicas.contains(id)).collect()
+        };
+        if !g.status().is_leader || dropped(g, app).is_empty() {
+            return;
+        }
+        let Some(me) = self.shared() else {
+            return;
+        };
+        let (app_id, g) = (app.app_id.clone(), Arc::clone(g));
+        self.spawn_until_stopped(async move {
+            // Before the guard: a leader without a majority must not keep a restore out.
+            if me.members_led_here(&[g.id()].into()).await.is_empty() {
+                return;
+            }
+            let Some(_moving) = me.begin_move(&app_id) else {
+                return;
+            };
+            // The record as of now, not as of before the guard.
+            let Ok(app) = me.app_caught_up(&app_id, None).await else {
+                return;
+            };
+            let _held = me.move_step("taking out").await;
+            let gone = g.remove_learners(dropped(&g, &app), take_out_deadline());
+            if let Err(e) = gone.await {
+                debug!(app = %app_id, error = %e, "nodes the app left stay learners for now");
+            }
+        });
+    }
+
     /// The app groups hosted here that the app has left, as records read fresh say: an older one
     /// may name where the app was before it came back here, and this copy may be the only one.
     /// Of all of them, or of `only`.
@@ -6320,6 +6362,7 @@ impl Node {
                     debug!(app = %app.app_id, error = %e.message, "init not yet possible");
                 }
             }
+            self.take_out_dropped(&app, &g);
         }
         self.start_stored_groups().await;
         // Stop groups this node no longer replicates.
