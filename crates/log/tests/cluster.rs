@@ -2523,7 +2523,7 @@ async fn a_learner_is_waited_for_while_it_gets_further() {
     let mut c = DiskCluster::new(3).await;
     let value = "v".repeat(256 * 1024);
     let mut last = 0;
-    for i in 0..20 {
+    for i in 0..48 {
         last = c.put(&format!("k{i}"), &format!("{i}{value}")).await;
     }
     for g in c.groups.values() {
@@ -2541,7 +2541,8 @@ async fn a_learner_is_waited_for_while_it_gets_further() {
     let gone = c.groups[&lid].wait_following(4, Some(index), brief).await;
     assert!(matches!(gone, Err(WriteError::TimedOut { .. })), "{gone:?}");
 
-    *c.net.slow_pieces.lock().unwrap() = Duration::from_millis(700);
+    // A fifth of the stall each: the rest is for a loaded machine.
+    *c.net.slow_pieces.lock().unwrap() = STALL / 5;
     let started = tokio::time::Instant::now();
     let _g4 = c.start_node(4, tempfile::tempdir().unwrap()).await;
     (c.groups[&lid].wait_following(4, Some(index), STALL).await).unwrap();
@@ -3566,6 +3567,8 @@ mod snapshot_leases {
         let leader = c.kept_leader().await;
         let purged = |c: &DiskCluster| c.groups[&leader].metrics().purged.map_or(0, |l| l.index);
         wait_for("a log cut", || purged(&c) > 0).await;
+        // The held piece is no failed one, however long the writes take.
+        (c.engine(leader)).limit_snapshot_answers(Duration::from_secs(60));
         let _held = c.net.paused.lock().unwrap().insert(4);
         let adding = c.join(leader, 4).await;
         let first_piece = || !c.net.snapshots.lock().unwrap().is_empty();
