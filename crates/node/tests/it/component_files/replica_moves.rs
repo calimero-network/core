@@ -276,6 +276,8 @@ async fn writes_go_on_once_the_removed_leader_stepped_down() {
         assert!(g.status().is_leader, "it leads no more");
         hold_system(true);
         f.node(leader).stop_move_at(None, false);
+        let free = g.hold_proposals(tokio::time::Instant::now() + Duration::from_millis(300));
+        assert!(free.await.is_err(), "the hold ends before the step-down");
         hand_on(&f, leader, target[0]).await;
         f.until("the removed leader steps down", || !g.status().is_leader)
             .await;
