@@ -357,9 +357,11 @@ async fn an_app_asks_and_the_person_approves_on_the_nodes_page() {
             "minRuntimeVersion": { "from": "0.1.0", "to": "0.1.0" },
         },
     });
-    // Neither release's page connects anywhere else (`frontend.connect`); set apart
-    // from the literal above, which is at `json!`'s recursion limit.
+    // Neither release's page connects anywhere else (`frontend.connect`) or marks a page
+    // for framing (`frontend.embed`); set apart from the literal above, which is at
+    // `json!`'s recursion limit.
     expected["upgrade"]["frontend"]["connect"] = json!({ "added": [], "removed": [], "kept": [] });
+    expected["upgrade"]["frontend"]["embed"] = json!({ "added": [], "removed": [], "kept": [] });
     expected["upgrade"]["bytesEgress"] = json!({ "from": false, "to": false, "added": false });
     assert_eq!(
         snapshot,
