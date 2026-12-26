@@ -2052,6 +2052,31 @@ fn a_group_behind_the_cluster_version_mixes_no_moves_with_and_without_steps() {
     );
 }
 
+/// The highest group of a block is that of any app in the block, whosever it is.
+#[test]
+fn the_highest_group_of_a_block_is_over_every_app() {
+    use crate::system::shard::{tenant_app_groups, TENANT_GROUP_BASE};
+    let (mut m, ..) = proven_cluster();
+    let (own, other) = (TENANT_GROUP_BASE, TENANT_GROUP_BASE + 1);
+    let app = m.state.apps.records["app"].clone();
+    let mut hold = |id: &str, org: &str, group: u64| {
+        let (app_id, org) = (id.to_owned(), org.to_owned());
+        let held = AppRecord {
+            app_id,
+            org,
+            group,
+            ..app.clone()
+        };
+        let _prev = m.state.apps.records.insert(id.to_owned(), held);
+        [own, other].map(|t| m.state.apps.highest_group_of(t) - tenant_app_groups(t))
+    };
+    assert_eq!(hold("first", "org", tenant_app_groups(own) + 1), [1, 0]);
+    let moved_out = tenant_app_groups(own) + 5;
+    assert_eq!(hold("moved-out", "elsewhere", moved_out), [5, 0]);
+    let moved_in = tenant_app_groups(other) + 9;
+    assert_eq!(hold("moved-in", "org", moved_in), [5, 9]);
+}
+
 /// A restore is the operator's decision over one backup (`<app> /
 /// __restore_app / { backup, sha256 }`), spent once. It moves the app to
 /// a new group seeded by its first replica, on the bundle the backup's

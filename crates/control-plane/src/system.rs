@@ -995,6 +995,7 @@ pub fn refound(s: &mut SystemState, founders: &[NodeRecord], replicas: usize) {
     }
     for node in founders {
         let _was = s.fleet.removed_nodes.remove(&node.id);
+        let _undrained = s.fleet.draining_nodes.remove(&node.id);
         *s.fleet.node_epoch.entry(node.id).or_default() += 1;
         let _prev = s.fleet.nodes.insert(node.id, node.clone());
     }
@@ -8163,7 +8164,7 @@ pub enum SystemCmd {
         #[serde(default)]
         consent: Value,
     },
-    /// The cluster's rules, from the first leader's configuration. Accepted
+    /// The cluster's rules, from the founder's configuration. Accepted
     /// once, before anyone has an account: after that they are fixed, so an
     /// operator cannot change who upgrades the apps once people rely on it.
     Genesis {
@@ -8825,8 +8826,8 @@ pub enum SystemCmd {
     SeedTenant {
         org: Box<crate::types::Org>,
         members: Vec<crate::types::Account>,
-        /// Where the tenant's own app group ids start
-        /// (`shard::tenant_app_groups`): its `next_group` counts up from here.
+        /// Where the tenant's `next_group` counts up from
+        /// ([`Apps::highest_group_of`]).
         #[serde(default, skip_serializing_if = "is_zero")]
         app_groups_from: u64,
         /// The organization's apps root holds when the tenant forms (an
@@ -8836,11 +8837,12 @@ pub enum SystemCmd {
         apps: Vec<crate::types::AppRecord>,
     },
     /// Node-written, never from a client, once: what a cluster founded again
-    /// from its backups puts back into an organization's tenant group after
+    /// from its backups puts back into an organization's tenant group before
     /// seeding it from root's mirror (`SeedTenant`), which holds neither: its
     /// pending invites and the proofs it had used, as the tenant's own backup
-    /// held them (`Node::refound`). Trusted at the same attestation boundary as
-    /// the seed; idempotent (an invite already there is kept).
+    /// held them (`Node::refound`), in as many entries as they take. Trusted at
+    /// the same attestation boundary as the seed; idempotent (an invite already
+    /// there is kept).
     RestoreTenant {
         org: OrgId,
         invites: Vec<(String, Invite)>,

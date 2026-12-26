@@ -14,6 +14,7 @@
     clippy::wildcard_imports,
     reason = "the arms moved here from `system.rs` read its items"
 )]
+use super::shard::{tenant_app_groups, TENANT_APP_GROUP_BLOCK};
 use super::*;
 
 /// The apps area's tables. [`SystemState`] holds them flattened (`apps`), so the state's rows
@@ -79,6 +80,17 @@ impl Apps {
         self.app_invites.write_all("app_invites", out);
         self.app_file_bytes.write_all("app_file_bytes", out);
         self.payer_file_bytes.write_all("payer_file_bytes", out);
+    }
+
+    /// The highest group an app holds in the block of the tenant served by group `tenant_group`,
+    /// or the block's start. An app keeps its group in another organization (`MoveApp`), so
+    /// every app is looked at, whosever it is.
+    #[must_use]
+    pub fn highest_group_of(&self, tenant_group: u64) -> u64 {
+        let start = tenant_app_groups(tenant_group);
+        let block = start..start.saturating_add(TENANT_APP_GROUP_BLOCK);
+        let held = self.records.values().map(|a| a.group);
+        held.filter(|g| block.contains(g)).max().unwrap_or(start)
     }
 }
 

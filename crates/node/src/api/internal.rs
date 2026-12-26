@@ -200,21 +200,26 @@ async fn may_have(
 /// (`Node::key_recipient_addr`: registered or a system member; this node's
 /// `--peers` only before genesis), inside a sealed channel to the key the TD
 /// there attests (`cluster_key::deliver`), once the release it attests may hold
-/// every app's data (`Node::may_give_cluster_key`). Refused for another cluster, an
-/// unknown or removed node id, an unapproved release; at most `MAX_CONCURRENT_KEY_RELEASES` at once.
+/// every app's data (`Node::may_give_cluster_key`) and the cluster still has it at that
+/// address. Refused before this node's system group is formed or while this node is behind
+/// that group's leader, or behind what it knows is committed (`503`), for another cluster, an
+/// unknown or removed node id, an unapproved release, or on a node that is not the cluster's; at most
+/// `MAX_CONCURRENT_KEY_RELEASES` at once are attested, and `MAX_HELD_KEY_REQUESTS` held in all.
 async fn internal_cluster_key(
     State(node): State<Arc<Node>>,
     Json(body): Json<crate::cluster_key::Request>,
 ) -> ApiResult {
-    let Ok(_permit) = node.key_releases.try_acquire() else {
-        return Err(ApiError::new(
-            429,
-            "BUSY",
-            "too many cluster-key requests; retry",
-        ));
-    };
+    let busy = || ApiError::new(429, "BUSY", "too many cluster-key requests; retry");
+    let _held = node.key_requests.try_acquire().map_err(|_| busy())?;
+    let attesting = node.key_releases.try_acquire().map_err(|_| busy())?;
     if body.cluster != node.config.cluster {
         return Err(ApiError::forbidden("another cluster"));
+    }
+    // Before then no node is of this cluster, and a founder may still start over under another key.
+    if !matches!(node.system.raft().is_initialized().await, Ok(true)) {
+        return Err(ApiError::unavailable(
+            "this node's system group is not formed yet: ask again",
+        ));
     }
     let id = body.node;
     if node.sys(|s| s.job_nodes().any(|n| n.id == id)) {
@@ -222,11 +227,9 @@ async fn internal_cluster_key(
             "a job node never holds the cluster key",
         ));
     }
-    let Some(addr) = node.key_recipient_addr(id) else {
-        return Err(ApiError::forbidden(
-            "not a node of this cluster: register it (/ops/nodes) first",
-        ));
-    };
+    let unknown =
+        || ApiError::forbidden("not a node of this cluster: register it (/ops/nodes) first");
+    let addr = node.key_recipient_addr(id).ok_or_else(unknown)?;
     let undelivered = |e: eyre::Report| {
         warn!(node = id, error = %format!("{e:#}"), "could not deliver the cluster key");
         ApiError::forbidden("the cluster key could not be delivered to that node's address")
@@ -234,7 +237,27 @@ async fn internal_cluster_key(
     let to = crate::cluster_key::attest_recipient(&node.config, &node.http, &addr)
         .await
         .map_err(undelivered)?;
-    if !node.may_give_cluster_key(&to.release).await {
+    drop(attesting);
+    #[cfg(feature = "testing")]
+    crate::testing::key_request_attested(&node.config.public_url).await;
+    // Without a leader's answer this node goes by what it knows is committed: a cluster without a
+    // majority must still give its key to the replacement that restores it.
+    let (index, fresh) = if node.awaits_the_first_leader() {
+        (None, false)
+    } else {
+        node.sys_caught_up_index(super::KEY_ROUNDS_WAIT).await
+    };
+    node.refuse_clients_once_struck()?;
+    let known = || Some(node.system.metrics().local_committed?.index);
+    if index.or_else(known) > Some(node.system.applied()) {
+        return Err(ApiError::unavailable(
+            "this node has not caught up with the system group: ask again",
+        ));
+    }
+    if node.key_recipient_addr(id).as_ref() != Some(&addr) {
+        return Err(unknown());
+    }
+    if !node.may_give_cluster_key(&to.release, fresh) {
         warn!(node = id, release = %to.release, "no cluster key for a release not every app's approver approved");
         return Err(ApiError::new(
             403,

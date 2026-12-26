@@ -359,7 +359,7 @@ impl<V> PerNode<V> {
         Self(Mutex::new(Vec::new()))
     }
 
-    fn set(&self, dir: &std::path::Path, value: V) {
+    pub(crate) fn set(&self, dir: &std::path::Path, value: V) {
         if let Ok(mut t) = self.0.lock() {
             t.retain(|(d, _)| d != dir);
             t.push((dir.to_owned(), value));
@@ -599,6 +599,32 @@ pub(crate) static RESTORE_RESUME: PerNode<Duration> = PerNode::new();
 /// `after` instead of `node::restore::RESUME_AFTER`, so a test sees it without waiting that out.
 pub fn restore_resume_after(data_dir: &std::path::Path, after: Duration) {
     RESTORE_RESUME.set(data_dir, after);
+}
+
+/// How long a founder waits before each write of an organization's restore, by node.
+pub(crate) static TENANT_RESTORE: PerNode<Duration> = PerNode::new();
+
+/// Make the founder on `data_dir` wait `pause` before each write of an organization's restore, so
+/// that a small restore takes as long as a large one.
+pub fn slow_tenant_restore(data_dir: &std::path::Path, pause: Duration) {
+    TENANT_RESTORE.set(data_dir, pause);
+}
+
+/// How long a leader of founding nodes none of which founds the cluster waits to say so, by node.
+pub(crate) static UNFOUNDED: PerNode<Duration> = PerNode::new();
+
+/// Make the node on `data_dir` warn after `wait` instead of `node::UNFOUNDED_WAIT` that none of
+/// the founding nodes founds the cluster.
+pub fn unfounded_warning_after(data_dir: &std::path::Path, wait: Duration) {
+    UNFOUNDED.set(data_dir, wait);
+}
+
+/// The last warning a node gave that its cluster is not founded yet, by node.
+pub(crate) static FOUNDING_WARNING: PerNode<String> = PerNode::new();
+
+/// The last warning the node on `data_dir` gave that its cluster is not founded yet.
+pub fn founding_warning(data_dir: &std::path::Path) -> Option<String> {
+    FOUNDING_WARNING.get(data_dir)
 }
 
 /// The time nodes give a whole-app export to find its files' segments.
@@ -866,6 +892,37 @@ pub(crate) async fn backup_listed(dir: &std::path::Path) {
     }
 }
 
+/// Founders cut while they found their cluster ([`cut_founding`]), by data directory: at which
+/// step, and whether the step fails (else it holds).
+static CUT_FOUNDINGS: Mutex<Vec<(std::path::PathBuf, &'static str, bool)>> = Mutex::new(Vec::new());
+
+/// Cut the founder on `data_dir` at a step: once it `"noted"` how it founds, before it writes the
+/// `"genesis"`, once it has the `"genesis applied"`, once a restored state is `"switched in"`, or
+/// before an organization's `"tenant restore"`. `at` names the step and whether it fails there,
+/// else it holds until `None`.
+pub fn cut_founding(data_dir: &std::path::Path, at: Option<(&'static str, bool)>) {
+    if let Ok(mut c) = CUT_FOUNDINGS.lock() {
+        c.retain(|(d, ..)| d != data_dir);
+        if let Some((step, fails)) = at {
+            c.push((data_dir.to_owned(), step, fails));
+        }
+    }
+}
+
+/// Where the founder on `data_dir` reached `step`: holds or fails as [`cut_founding`] says.
+pub(crate) async fn founding_reached(data_dir: &std::path::Path, step: &str) -> eyre::Result<()> {
+    let cut = || {
+        let c = CUT_FOUNDINGS.lock().ok()?;
+        let found = c.iter().find(|(d, s, _)| d == data_dir && *s == step);
+        found.map(|(.., fails)| *fails)
+    };
+    while let Some(fails) = cut() {
+        eyre::ensure!(!fails, "cut once {step}");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    Ok(())
+}
+
 /// Nodes that hold the actions they start, by public URL, each with whether one waits there.
 static HELD_ACTIONS: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
 
@@ -1080,6 +1137,45 @@ pub(crate) async fn removal_parked(public_url: &str, step: RemovalStep) {
             *there = true;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Nodes that hold requests for the cluster key once they attested the asker, by public URL, and
+/// how many wait there.
+static HELD_KEY_REQUESTS: Mutex<Vec<(String, usize)>> = Mutex::new(Vec::new());
+
+/// Have the node at `public_url` hold requests for the cluster key once it attested the asker, until
+/// `hold` is `false`.
+pub fn hold_key_requests(public_url: &str, hold: bool) {
+    if let Ok(mut h) = HELD_KEY_REQUESTS.lock() {
+        h.retain(|(u, _)| u != public_url);
+        if hold {
+            h.push((public_url.to_owned(), 0));
+        }
+    }
+}
+
+/// How many requests wait at [`hold_key_requests`].
+#[must_use]
+pub fn key_requests_waiting(public_url: &str) -> usize {
+    let held = HELD_KEY_REQUESTS.lock();
+    held.map_or(0, |h| {
+        let on = h.iter().find(|(u, _)| u == public_url);
+        on.map_or(0, |(_, waiting)| *waiting)
+    })
+}
+
+pub(crate) async fn key_request_attested(public_url: &str) {
+    let held = |one_more: usize| {
+        HELD_KEY_REQUESTS.lock().is_ok_and(|mut h| {
+            let on = h.iter_mut().find(|(u, _)| u == public_url);
+            on.map(|(_, waiting)| *waiting += one_more).is_some()
+        })
+    };
+    let mut waits = held(1);
+    while waits {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        waits = held(0);
     }
 }
 

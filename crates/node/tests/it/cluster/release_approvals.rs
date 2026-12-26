@@ -213,13 +213,13 @@ async fn the_cluster_key_goes_only_to_releases_every_apps_approver_approved() {
     let starting = c
         .start_registered(1, |cfg| cfg.tee_release = Some("2.0.0".into()))
         .await;
-    still_waits_for_the_key(&c, &starting[0], "nobody approved").await;
+    still_waits_for_the_key(&c.name, &c.client(0), &starting[0], "nobody approved").await;
     let _ok = alice
         .orgs()
         .release_approval(&alices, "2.0.0", None, Some(&mut alice_pk))
         .await
         .unwrap();
-    still_waits_for_the_key(&c, &starting[0], "bob did not approve").await;
+    still_waits_for_the_key(&c.name, &c.client(0), &starting[0], "bob did not approve").await;
     let _ok = bob
         .orgs()
         .release_approval(&bobs, "2.0.0", None, Some(&mut bob_pk))
@@ -244,8 +244,119 @@ async fn the_cluster_key_goes_only_to_releases_every_apps_approver_approved() {
     .expect("nodes 1 to 3 run this release and hold the key");
 }
 
-/// `starting` holds no cluster key after asking its peers for some rounds (one a second).
-async fn still_waits_for_the_key(c: &Cluster, starting: &Starting, why: &str) {
+/// A node whose own view of the cluster is empty, as before it applies the system group, gives
+/// the cluster key to no other release.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_node_yet_to_apply_the_system_group_gives_the_cluster_key_to_no_other_release() {
+    // Dense, never sparse (`CALIMERO_TEST_SPARSE`): it gives its nodes releases by id.
+    let mut c = Cluster::start_dense_with(3, |cfg| cfg.tee_release = Some("1.0.0".into())).await;
+    let (alice, _alice_pk) = signed_up(&c, 0, "alice").await;
+    let _app = deploy(&alice, "kv", kv_wasm(), json!({})).await;
+    let asker = (5, format!("http://127.0.0.1:{}/", free_port()));
+    let joining = c
+        .join_with(|cfg| {
+            cfg.tee_release = Some("1.0.0".into());
+            let _none = cfg.peers.insert(asker.0, asker.1.clone());
+            calimero_node::testing::hold_raft(&cfg.public_url, 1, true);
+        })
+        .await;
+    let node = &c.nodes[joining].as_ref().unwrap().node;
+    assert!(node.sys(calimero_node::cluster_key::is_being_founded));
+
+    let peers = [(4, c.urls[joining].clone()), asker].into();
+    let asker = unregistered(&c.name, 5, &peers, "2.0.0");
+    still_waits_for_the_key(&c.name, &c.client(joining), &asker, "nobody approved").await;
+    asker.running.abort();
+}
+
+/// Before genesis there is no approver to ask, so a founder gives the cluster key to its own
+/// release alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn before_genesis_the_cluster_key_goes_to_the_founders_release_alone() {
+    let name = harness::cluster_name();
+    let peers: BTreeMap<u64, String> = (1..=3)
+        .map(|id| (id, format!("http://127.0.0.1:{}/", free_port())))
+        .collect();
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = node_config(1, &peers, dir.path());
+    config.cluster.clone_from(&name);
+    config.tee_release = Some("1.0.0".into());
+    let founder = run(config).await.unwrap();
+    let client = client_at(&peers[&1]);
+
+    let other = unregistered(&name, 2, &peers, "2.0.0");
+    still_waits_for_the_key(&name, &client, &other, "no genesis yet").await;
+    assert!(founder
+        .node
+        .sys(calimero_node::cluster_key::is_being_founded));
+
+    // The founder's release takes the key; the two are a majority, so genesis follows, and with
+    // no app to approve for the other release is then given it as a registered node.
+    let same = unregistered(&name, 3, &peers, "1.0.0");
+    for starting in [same, other] {
+        let node = tokio::time::timeout(EVENTUALLY_DEADLINE, starting.running)
+            .await
+            .expect("the node gets the key")
+            .unwrap()
+            .unwrap();
+        assert_eq!(node.node.cluster_key(), founder.node.cluster_key());
+    }
+}
+
+/// A founder waiting for the operator's recovery leads a system group that holds nothing: fresh
+/// state with no app in it approves no release.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_founder_waiting_for_its_recovery_gives_the_cluster_key_to_no_other_release() {
+    let name = harness::cluster_name();
+    let peers: BTreeMap<u64, String> = (1..=2)
+        .map(|id| (id, format!("http://127.0.0.1:{}/", free_port())))
+        .collect();
+    let (dir, recovery) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut config = node_config(1, &peers, dir.path());
+    config.cluster.clone_from(&name);
+    config.tee_release = Some("1.0.0".into());
+    config.recover_from = Some(recovery.path().to_owned());
+    let founder = run(config).await.unwrap();
+    harness::poll::settles(EVENTUALLY_DEADLINE, "the founder leads", true, || {
+        founder.node.sys_fresh()
+    })
+    .await;
+
+    let other = unregistered(&name, 2, &peers, "2.0.0");
+    still_waits_for_the_key(&name, &client_at(&peers[&1]), &other, "nothing recovered").await;
+    other.running.abort();
+}
+
+/// A client of the node at `url`, which attests with mock quotes.
+fn client_at(url: &str) -> Client {
+    Client::connect(
+        url,
+        Policy {
+            allow_mock: true,
+            ..Policy::default()
+        },
+    )
+    .unwrap()
+}
+
+/// Node `id` started on `release` with an empty data directory, which nobody registered.
+fn unregistered(name: &str, id: u64, peers: &BTreeMap<u64, String>, release: &str) -> Starting {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = node_config(id, peers, dir.path());
+    config.cluster = name.to_owned();
+    config.bootstrap = false;
+    config.tee_release = Some(release.to_owned());
+    Starting {
+        id,
+        url: peers[&id].clone(),
+        dir,
+        running: tokio::spawn(run(config)),
+    }
+}
+
+/// `starting` holds no cluster key after asking its peers for some rounds (one a second), and
+/// the node behind `asked` refuses it for its release.
+async fn still_waits_for_the_key(cluster: &str, asked: &Client, starting: &Starting, why: &str) {
     tokio::time::sleep(Duration::from_secs(4)).await;
     assert!(
         !starting
@@ -264,12 +375,11 @@ async fn still_waits_for_the_key(c: &Cluster, starting: &Starting, why: &str) {
         .unwrap();
     assert!(health["waiting"].is_string(), "{why}: {health}");
     let request = calimero_node::cluster_key::Request {
-        cluster: c.name.clone(),
+        cluster: cluster.to_owned(),
         node: starting.id,
         token: hex::encode([1_u8; 32]),
     };
-    let e = c
-        .client(0)
+    let e = asked
         .transport()
         .json(
             Request::new(Method::POST, "internal/cluster-key")
@@ -562,8 +672,10 @@ async fn a_release_deadline_stops_new_work_but_not_running_apps() {
 /// installed, never `409 RELEASE_DEADLINE`; Alice's still does.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_install_names_no_stalled_publisher_of_a_package_its_installer_may_not_use() {
+    // The last to start: the nodes before it found the cluster on one release.
     let c = Cluster::start_with(3, |cfg| {
-        cfg.tee_release = Some(if cfg.node_id == 3 { "2.0.0" } else { "1.0.0" }.into());
+        let last = cfg.node_id == cfg.peers.len() as u64;
+        cfg.tee_release = Some(if last { "2.0.0" } else { "1.0.0" }.into());
     })
     .await;
     let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;

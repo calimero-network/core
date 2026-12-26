@@ -1082,6 +1082,13 @@ impl Db {
         self.synced_write(group, &tx)
     }
 
+    /// Remove group metadata `name`, synced; nothing if there is none.
+    pub(crate) fn delete_meta(&self, group: GroupId, name: &str) -> eyre::Result<()> {
+        let mut tx = Transaction::default();
+        self.stage_drop_meta(&mut tx, group, name);
+        self.synced_write(group, &tx)
+    }
+
     pub fn get_meta<T: DeserializeOwned>(
         &self,
         group: GroupId,

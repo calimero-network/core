@@ -12,6 +12,7 @@ disallowed-methods = [
     { path = "calimero_log::Engine::put_segment", reason = "write through node::disk::Disk, off the async workers" },
     { path = "calimero_log::Engine::delete_segment", reason = "write through node::disk::Disk, off the async workers" },
     { path = "calimero_log::Engine::put_node_meta", reason = "write through node::disk::Disk, off the async workers" },
+    { path = "calimero_log::Engine::delete_node_meta", reason = "write through node::disk::Disk, off the async workers" },
     # openraft 0.10 answers a write it appended only on commit or truncation, and a leader that
     # lost its quorum keeps leading, so these wait with no bound. Write through
     # `calimero_log::Group`'s methods, which take a `Deadline`; an allowed call names its bound

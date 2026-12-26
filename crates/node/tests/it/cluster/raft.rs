@@ -291,7 +291,7 @@ async fn a_replica_whose_state_differs_from_its_leaders_is_reported() {
         let dir = c._dirs[follower].path();
         let key = calimero_node::cluster_key::load(dir, &[42; 32])
             .unwrap()
-            .unwrap_or([42; 32]);
+            .unwrap();
         // The stopped node's tasks may hold its store for a moment.
         let mut engine = None;
         for _ in 0..50 {

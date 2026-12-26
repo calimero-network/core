@@ -46,7 +46,7 @@ crates/node/src/node/peers.rs | "could not attest a session issuer" | quote veri
 crates/node/src/node.rs | "{why}" | `why` is one of two literals; the error is attestation/transport to a registered node address
 crates/node/src/node.rs | "a registered node could not join yet" | openraft membership errors: node ids and addresses
 crates/node/src/node.rs | "could not promote learners to system voters yet" | openraft membership errors: node ids
-crates/node/src/node.rs | "the cluster was not founded again from its backups" | the operator's own backup files: paths, formats, io
+crates/node/src/node.rs | "the cluster is not founded yet" | the operator's own flags and backup files: paths, formats, io
 crates/node/src/node.rs | "could not start app group" | RocksDB/openraft errors opening the group; ids and paths
 crates/node/src/node.rs | "could not start a kept app group" | RocksDB/openraft errors opening the group; ids and paths
 crates/node/src/node.rs | "an app group stays: that it was left is not recorded" | RocksDB errors writing the node's own row
