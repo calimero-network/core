@@ -80,14 +80,15 @@ impl RpcRequest {
     }
 
     /// Whether this append carries a membership with one set of voters, as the last entry of a
-    /// voter change does.
+    /// voter change does, that is new to a node whose log ends at `last`.
     #[cfg(feature = "testing")]
     #[must_use]
-    pub fn settles_voters(&self) -> bool {
+    pub fn settles_voters(&self, last: Option<u64>) -> bool {
         let Self::Append(r) = self else {
             return false;
         };
-        r.entries.iter().any(|e| match &e.payload {
+        let mut new = r.entries.iter().filter(|e| Some(e.log_id.index) > last);
+        new.any(|e| match &e.payload {
             openraft::EntryPayload::Membership(m) => m.get_joint_config().len() == 1,
             _ => false,
         })
@@ -984,6 +985,33 @@ mod tests {
         for own in [Vote::new(1, 3), Vote::new(2, 1), Vote::new(2, 2), leads] {
             assert!(append(leads).outdated_append(own).is_none(), "{own}");
         }
+    }
+
+    /// A leader sends an entry again when the answer to it was lost.
+    #[cfg(feature = "testing")]
+    #[test]
+    fn a_membership_the_node_has_settles_no_voters() {
+        let append = |memberships: &[(u64, &[&[NodeId]])]| {
+            let entry = |(index, sets): &(u64, &[&[NodeId]])| {
+                let sets = sets.iter().map(|s| s.iter().copied().collect()).collect();
+                crate::testing::members(1, *index, sets)
+            };
+            RpcRequest::Append(AppendEntriesRequest {
+                vote: Vote::new_committed(1, 1),
+                prev_log_id: None,
+                entries: memberships.iter().map(entry).collect(),
+                leader_commit: None,
+            })
+        };
+        let old: &[&[_]] = &[&[1, 2, 3]];
+        let joint: &[&[_]] = &[&[1, 2, 3], &[1, 3, 4]];
+        let new: &[&[_]] = &[&[1, 3, 4]];
+        let again = append(&[(7, old), (8, joint)]);
+        assert!(!again.settles_voters(Some(7)) && !again.settles_voters(Some(8)));
+        assert!(again.settles_voters(Some(6)) && again.settles_voters(None));
+        let last = append(&[(7, old), (8, joint), (9, new)]);
+        assert!(last.settles_voters(Some(7)) && last.settles_voters(Some(8)));
+        assert!(!last.settles_voters(Some(9)));
     }
 
     struct Nowhere;

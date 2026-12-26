@@ -970,6 +970,8 @@ async fn a_deployments_gate_admits_a_sign_up_before_its_passkey() {
         .await
         .unwrap();
 
+    // The page is served by another node than the one that took the write.
+    assert!(c.nodes[1].as_ref().unwrap().node.sys_fresh().await);
     // No gate yet: a sign-up through the deployment begins at once.
     let keys = HandoffKeys::new();
     let made = request(&c, &keys, &back, "signUp", json!({ "deployment": d }))
@@ -1005,6 +1007,7 @@ async fn a_deployments_gate_admits_a_sign_up_before_its_passkey() {
         .unwrap_err();
     assert!(bad.to_string().starts_with("400"), "{bad}");
 
+    assert!(c.nodes[1].as_ref().unwrap().node.sys_fresh().await);
     let keys = HandoffKeys::new();
     let made = request(&c, &keys, &back, "signUp", json!({ "deployment": d }))
         .await

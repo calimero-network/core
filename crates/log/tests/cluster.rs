@@ -3162,6 +3162,20 @@ mod snapshot_leases {
             self.dirs[&id].path().to_owned()
         }
 
+        /// The leader, which stays: a loaded machine calls no election, whose winner would cut its
+        /// log and send files as a leader of its own.
+        async fn kept_leader(&self) -> NodeId {
+            let leader = self.leader().await;
+            self.let_elect(|id| id == leader);
+            leader
+        }
+
+        fn let_elect(&self, who: impl Fn(NodeId) -> bool) {
+            for (id, g) in &self.groups {
+                g.raft().runtime_config().elect(who(*id));
+            }
+        }
+
         /// Cut every node's log at its last entry, a snapshot kept.
         async fn cut(&self, last: u64) {
             for g in self.groups.values() {
@@ -3220,7 +3234,7 @@ mod snapshot_leases {
             for g in c.groups.values() {
                 assert!(g.wait_applied(last, Duration::from_secs(10)).await);
             }
-            let leader = c.leader().await;
+            let leader = c.kept_leader().await;
             (c, leader, last)
         }
 
@@ -3266,6 +3280,8 @@ mod snapshot_leases {
         let left = files(image.path());
         let nowhere = Arc::new(Wire(Arc::new(Net::default()), 9));
         let engine = Engine::open(9, image.path(), &KEY, nowhere, config()).unwrap();
+        // Before its group starts: a node that does not lead soon lets the file go.
+        let opened = files(image.path());
         let machine = DiskKv {
             state: None,
             applies: Arc::default(),
@@ -3273,7 +3289,6 @@ mod snapshot_leases {
         };
         let group = engine.start_group(1, machine).await.unwrap();
         let held = group.read_local(|m, _| m.get(key));
-        let opened = files(image.path());
         engine.shutdown().await;
         (held, left, opened)
     }
@@ -3328,6 +3343,7 @@ mod snapshot_leases {
         hold_build(&dir, 1, BuildPoint::Record);
         let adding = c.join(old, 4).await;
         wait_for("a seal", || build_waiting(&dir, 1)).await;
+        c.let_elect(|_| true);
         let _cut = c.net.down.lock().unwrap().insert(old);
         let new = || {
             let leads = |id: &NodeId| *id != old && c.groups[id].status().is_leader;
@@ -3374,7 +3390,7 @@ mod snapshot_leases {
             last = c.put(&format!("k{i}"), &format!("{i}{value}")).await;
         }
         c.cut(last).await;
-        let leader = c.leader().await;
+        let leader = c.kept_leader().await;
         let engine = c.engine(leader);
         let _held = c.net.paused.lock().unwrap().insert(4);
         let adding = c.join(leader, 4).await;
@@ -3402,7 +3418,11 @@ mod snapshot_leases {
 
         // A crash here keeps the file the group serves, and not the one that was being sent.
         let (held, left, opened) = after_a_crash(&c.dir(leader), "k0").await;
-        assert_eq!((held.as_deref(), left.len()), (Some("newer"), 2));
+        assert_eq!(held.as_deref(), Some("newer"));
+        // A third may be there, of a build that is thrown away.
+        for id in [&id, &now] {
+            assert!(left.iter().any(|f| f.contains(id.as_str())), "{left:?}");
+        }
         assert_eq!(opened.len(), 1);
         assert!(opened[0].contains(&now), "{opened:?}");
 
@@ -3433,7 +3453,7 @@ mod snapshot_leases {
     async fn a_crash_while_receiving_leaves_no_file_and_the_old_state() {
         let mut c = DiskCluster::new(3).await;
         let first = c.put("k0", "old").await;
-        let leader = c.leader().await;
+        let leader = c.kept_leader().await;
         let lagging = if leader == 3 { 2 } else { 3 };
         let g = &c.groups[&lagging];
         assert!(g.wait_applied(first, Duration::from_secs(10)).await);
@@ -3460,7 +3480,7 @@ mod snapshot_leases {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn only_the_leader_keeps_a_file_at_rest() {
         let mut c = DiskCluster::new(3).await;
-        let old = c.leader().await;
+        let old = c.kept_leader().await;
         let mut last = 0;
         for i in 0..130 {
             last = c.put("n", &format!("{i}")).await;
@@ -3485,6 +3505,7 @@ mod snapshot_leases {
         assert_eq!(kept(&c, others[0]), 0);
         assert!(g.wait_applied(last, Duration::from_secs(10)).await);
 
+        c.let_elect(|_| true);
         let _cut = c.net.down.lock().unwrap().insert(old);
         let leads = |id: &&NodeId| c.groups[*id].status().is_leader;
         wait_for("another leader", || others.iter().any(|id| leads(&id))).await;
@@ -3505,7 +3526,7 @@ mod snapshot_leases {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_new_leader_keeps_the_file_a_follower_waited_for() {
         let mut c = DiskCluster::new(3).await;
-        let old = c.leader().await;
+        let old = c.kept_leader().await;
         let (behind, next) = (old % 3 + 1, (old + 1) % 3 + 1);
         let mut last = c.put("n", "first").await;
         assert!(
@@ -3536,6 +3557,7 @@ mod snapshot_leases {
             files(&c.dir(next)).is_empty()
         })
         .await;
+        c.let_elect(|_| true);
         let _cut = c.net.down.lock().unwrap().insert(old);
         let g = c.start_node(behind, dir).await;
         assert!(g.wait_applied(last, Duration::from_secs(20)).await);
@@ -3552,7 +3574,7 @@ mod snapshot_leases {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_crash_right_after_a_point_and_a_cut_keeps_the_state() {
         let c = DiskCluster::new(3).await;
-        let leader = c.leader().await;
+        let leader = c.kept_leader().await;
         let follower = leader % 3 + 1;
         let g = &c.groups[&follower];
         // The first may still be a file: the replica had not noted who leads.
@@ -3579,7 +3601,7 @@ mod snapshot_leases {
         let c = DiskCluster::new(3).await;
         let first = c.put("k", "old").await;
         c.cut(first).await;
-        let leader = c.leader().await;
+        let leader = c.kept_leader().await;
         let last = c.put("k", "new").await;
         for (id, g) in &c.groups {
             assert!(g.wait_applied(last, Duration::from_secs(10)).await);
@@ -3642,7 +3664,7 @@ mod snapshot_leases {
         for i in 0..12 {
             let _index = c.put(&format!("k{i}"), &format!("{i}{value}")).await;
         }
-        let leader = c.leader().await;
+        let leader = c.kept_leader().await;
         let purged = |c: &DiskCluster| c.groups[&leader].metrics().purged.map_or(0, |l| l.index);
         wait_for("a log cut", || purged(&c) > 0).await;
         let _held = c.net.paused.lock().unwrap().insert(4);
@@ -3707,7 +3729,7 @@ mod snapshot_leases {
         }
 
         async fn follower(&self) -> (NodeId, NodeId) {
-            let leader = self.leader().await;
+            let leader = self.kept_leader().await;
             (leader, leader % 3 + 1)
         }
 
@@ -3756,10 +3778,6 @@ mod snapshot_leases {
         let c = DiskCluster::new(3).await;
         c.put_small(5).await;
         let (leader, down) = c.follower().await;
-        // One leader sends it all: after an election the next one would send a file of its own.
-        for (_, g) in c.groups.iter().filter(|(id, _)| **id != leader) {
-            g.raft().runtime_config().elect(false);
-        }
         let _cut = c.net.down.lock().unwrap().insert(down);
         c.put_small(5).await;
         let _back = c.net.down.lock().unwrap().remove(&down);
@@ -3795,9 +3813,12 @@ mod snapshot_leases {
         }
         let (leader, follower) = c.follower().await;
         let covered = |id: NodeId| c.groups[&id].metrics().snapshot.map_or(0, |l| l.index);
-        while covered(leader) == 0 {
-            let _index = c.put("k0", &value).await;
-        }
+        // One taken while the state was still written would be followed sooner.
+        let last = c.put("k0", &value).await;
+        (c.groups[&leader]
+            .snapshot_through(last, Duration::from_secs(10))
+            .await)
+            .unwrap();
         let (file, record) = (covered(leader), covered(follower));
         let writes = |part: u64| part * STATE / 4 / value.len() as u64;
         for _ in 0..writes(3) {
@@ -3840,7 +3861,7 @@ mod snapshot_leases {
         let (leader, slow) = c.follower().await;
         let log = || c.engine(leader).log_bytes(1).unwrap();
         let purged = || c.groups[&leader].metrics().purged.map_or(0, |l| l.index);
-        let value = "v".repeat(32 * 1024);
+        let value = "v".repeat(256 * 1024);
         let mut last = 0;
         while log().unwrap() < 8 * MIB {
             last = c.put("n", &value).await;
@@ -3852,9 +3873,11 @@ mod snapshot_leases {
         );
         let _count = HeldCount::at(c.dir(leader));
         let _held = c.net.behind.lock().unwrap().insert(slow);
-        while purged() == 0 {
+        // Short of the cap: past it the log is cut whatever the follower needs.
+        while log().unwrap() < 48 * MIB {
             let _index = c.put("n", &value).await;
         }
+        wait_for("the log to be cut", || purged() > 0).await;
         let until = tokio::time::Instant::now() + Duration::from_millis(2500);
         while tokio::time::Instant::now() < until {
             assert!(log().is_some(), "the size was lost");
@@ -3900,7 +3923,7 @@ mod snapshot_leases {
         for i in 0..48 {
             let _index = c.put(&format!("k{i}"), &format!("{i}{value}")).await;
         }
-        let leader = c.leader().await;
+        let leader = c.kept_leader().await;
         let purged = |c: &DiskCluster| c.groups[&leader].metrics().purged.map_or(0, |l| l.index);
         wait_for("a log cut", || purged(&c) > 0).await;
         // The leader may send a file its last check called fresh, whatever was written since.

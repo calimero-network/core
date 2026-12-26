@@ -673,8 +673,10 @@ async fn second_group(f: &Fixture, on: &[usize], other: usize) {
     // A copy it started while the move was under way waits for a leader to add it.
     let alone = [(other as u64 + 1, f.c.urls[other].clone())].into();
     copy().unwrap().initialize(alone).await.unwrap();
+    // It takes a member only once the first entry of its own term is committed.
     f.until("the other node leads a group of its own", || {
-        (f.node(other).hosted(&f.app)).is_some_and(|g| g.status().is_leader)
+        let led = f.node(other).hosted(&f.app).map(|g| g.status());
+        led.is_some_and(|s| s.is_leader && s.applied > 0)
     })
     .await;
     f.until("the nodes the app is on read the record", || {

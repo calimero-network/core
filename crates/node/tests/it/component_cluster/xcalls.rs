@@ -3,6 +3,7 @@
 
 use super::*;
 use calimero_node::component::xcall::DELEGATION_REQUIRED;
+use calimero_node::system::compare_versions;
 
 /// A delivered xcall starts an action of its target, as any logged run may. The action runs
 /// as the sending app, and when it fails the target's `onActionFailed` hears, as that app.
@@ -1155,7 +1156,7 @@ async fn a_release_that_kept_no_methods_is_judged_by_its_manifest_once_the_featu
         || async {
             let logged = node.sys(|s| s.cluster_version.clone());
             match logged.as_deref() {
-                Some(v) if v >= "1.0.2" => Ok(()),
+                Some(v) if compare_versions(v, "1.0.2").is_ge() => Ok(()),
                 _ => Err(logged),
             }
         },
