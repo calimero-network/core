@@ -652,7 +652,7 @@ writes were held (`replica move changed the voters`, `held_ms`).
 The hold has one deadline over all it covers (`HOLD_WRITES_WITHIN`, 10 s): the writes in flight, the last hand-over, the check that the move is still the app's, the voter change and the old leader stepping down.
 A call waits meanwhile, inside its own deadline.
 A node a move brings back waits for the group's leader: before the leader adds a node that is no member, it asks that node to stand for no election of the group until it hears the leader, at most `LEADER_HEARD_WITHIN` (10 s; `Node::ask_to_await_leader`, `internal/await-leader`, `Group::wait_for_leader`).
-The node does so only while the move is under way and names both, never where it leads its copy or is that copy's one voter; it keeps this in memory only, and after the time it may stand again.
+The node does so only while the move is under way and names both, never where it leads its copy, is that copy's one voter or holds the group quiet; it keeps this in memory only, and after the time it may stand again.
 A node on a release without the route joins as before.
 Dropping an app group is `Node::app_groups_left` (the records), then `Node::out_of` (the group's leader, `internal/app-members` over `Group::confirmed_members`: one ask a node for at most `MEMBERS_PER_ASK` groups, again after `ASK_AGAIN`), then `Engine::mark_left` before `Engine::remove_group`.
 `Node::start_stored_groups` starts the copies found on disk whose apps' records name other nodes, and `Node::app_group_leader` finds the leader a move is sent on to (`record_where_it_is` writes the record of one its group made already).

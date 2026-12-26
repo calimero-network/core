@@ -1297,6 +1297,7 @@ async fn internal_await_leader(
     Json(b): Json<AwaitLeaderBody>,
 ) -> ApiResult {
     let caller = peer(&node, &headers, key).await?;
+    caller_may_hold_app(&node, &caller, &b.app).await?;
     let waits = node.await_app_leader(&b.app, b.group, caller.node).await?;
     Ok(Json(json!({ "waits": waits })))
 }

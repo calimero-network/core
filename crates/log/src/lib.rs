@@ -588,7 +588,7 @@ trait RpcTarget: Send + Sync {
     /// Whether this node leads the group now (its metrics; no round).
     fn leads(&self) -> bool;
     /// Turn the group's automatic elections on or off here (off while it is quiet: no
-    /// heartbeat resets its election timer).
+    /// heartbeat resets its election timer). Off ends a [`Group::wait_for_leader`].
     fn set_elect(&self, on: bool);
 }
 
@@ -615,9 +615,27 @@ pub struct Group<M: Machine> {
     /// The snapshot a leader is sending this node, piece by piece ([`network::SnapshotChunk`]).
     receiving: Arc<Mutex<Option<Receiving>>>,
     left: bool, // whether this node left the group before ([`Engine::mark_left`])
-    leader_waits: Arc<AtomicU64>, // how often [`Group::wait_for_leader`] began a wait
+    elections: Arc<std::sync::Mutex<Elections>>,
     /// How far each follower is through the snapshot this node sends it.
     sent: network::SnapshotsSent,
+}
+
+/// Why a group's copy here stands for no election, if it does not. One reason at a time, so what
+/// ends one never ends the other.
+#[derive(Default)]
+struct Elections {
+    off: Option<ElectionsOff>,
+    waits: u64, // how often [`Group::wait_for_leader`] began a wait
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ElectionsOff {
+    Quiet,
+    AwaitsLeader,
+}
+
+fn lock_elections(e: &std::sync::Mutex<Elections>) -> std::sync::MutexGuard<'_, Elections> {
+    e.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// A snapshot file being received: the pieces so far, written to `path`, which goes with this
@@ -2065,9 +2083,10 @@ impl<M: Machine> Group<M> {
             .map_err(|e| WriteError::Unavailable(e.to_string()))
     }
 
-    /// Stand for no election here until a leader is heard that this copy did not know, at most
-    /// `within`; asked again, the newest end holds. `false`, and nothing changes, where this node
-    /// leads or is the one voter, whose copy may be the only one. In memory only.
+    /// Stand for no election here until a leader is heard (a new vote, an entry, or its quiet
+    /// notice), at most `within`; asked again, the newest end holds. `false`, and nothing changes,
+    /// where this node leads or is the one voter, whose copy may be the only one, or where the
+    /// group is quiet. In memory only.
     /// Asked of the Raft core, as [`Self::known_members`].
     pub async fn wait_for_leader(&self, within: Duration) -> Result<bool, WriteError> {
         let raft = self.raft();
@@ -2077,22 +2096,36 @@ impl<M: Machine> Group<M> {
             let one = voters.next() == Some(node) && voters.next().is_none();
             (
                 *st.vote_ref(),
+                st.log_ids.last().map(|l| l.index),
                 one || st.server_state == ServerState::Leader,
             )
         });
-        let (vote, alone) = from_core(&raft, state)
+        let (vote, last, alone) = from_core(&raft, state)
             .await?
             .map_err(|e| WriteError::Unavailable(e.to_string()))?;
         if alone {
             return Ok(false);
         }
-        let waits = Arc::clone(&self.leader_waits);
-        let this = waits.fetch_add(1, Ordering::AcqRel) + 1;
-        raft.runtime_config().elect(false);
+        let elections = Arc::clone(&self.elections);
+        let this = {
+            let mut e = lock_elections(&elections);
+            if e.off == Some(ElectionsOff::Quiet) {
+                return Ok(false);
+            }
+            e.off = Some(ElectionsOff::AwaitsLeader);
+            e.waits += 1;
+            raft.runtime_config().elect(false);
+            e.waits
+        };
         drop(tokio::spawn(async move {
-            let heard = |m: &types::Metrics| m.current_leader.is_some() && m.vote != vote;
-            let _heard = raft.wait(Some(within)).metrics(heard, "a new leader").await;
-            if waits.load(Ordering::Acquire) == this {
+            // The leader this copy voted for before may bring it back: then only its log grows.
+            let heard = |m: &types::Metrics| {
+                m.current_leader.is_some() && (m.vote != vote || m.last_log_index > last)
+            };
+            let _heard = raft.wait(Some(within)).metrics(heard, "the leader").await;
+            let mut e = lock_elections(&elections);
+            if e.off == Some(ElectionsOff::AwaitsLeader) && e.waits == this {
+                e.off = None;
                 raft.runtime_config().elect(true);
             }
         }));
@@ -2360,6 +2393,8 @@ impl<M: Machine> RpcTarget for Group<M> {
     }
 
     fn set_elect(&self, on: bool) {
+        let mut e = lock_elections(&self.elections);
+        e.off = (!on).then_some(ElectionsOff::Quiet);
         self.raft().runtime_config().elect(on);
     }
 
@@ -2985,7 +3020,7 @@ impl Engine {
             receiving: Arc::new(Mutex::new(None)),
             sent,
             left,
-            leader_waits: Arc::default(),
+            elections: Arc::default(),
         });
         // Checked under the lock a removal takes the group out under: a
         // removal that began while this opened the group wins.
