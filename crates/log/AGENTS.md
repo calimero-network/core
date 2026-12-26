@@ -290,7 +290,9 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   snapshot's record, or now if they shrank since (Sizes, below; the file's size for a record an
   earlier release wrote), so a growing state does not put its next snapshot off: a small state keeps the base cadence, a `k`-unit
   state re-seals every `k` intervals (so `k` times less often, capped), at the
-  cost of a longer log between snapshots. `snapshot_due` decides it, on
+  cost of a longer log between snapshots. The log since the last one must also take over
+  two budgets (`cut::is_long_after`), once both sizes are known: small entries reach the
+  cadence with little log written. `snapshot_due` decides the cadence, on
   the leader only (a follower keeps no file; replicas may differ in this setting),
   and openraft serializes builds, so an extra trigger while one runs is a no-op.
   The 16 MiB default keeps a small state at the base cadence and bounds the
@@ -298,6 +300,7 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   [docs/design/core-performance.md](../../docs/design/core-performance.md), item 14).
   Regressions: `snapshot_cadence` (the policy math and the default),
   `the_engine_drives_snapshots_when_the_cadence_is_size_aware`,
+  `a_replica_snapshots_by_its_entries_alone_only_while_a_size_is_counted`,
   `snapshot_amplification` (the re-seal count, fixed vs size-aware).
 - The log is cut by its bytes (`cut.rs`), by each replica for itself, in the same 1 s loop
   (`RpcTarget::cut_log`); openraft's own purge is off (`max_in_snapshot_log_to_keep`). `cut::decide`

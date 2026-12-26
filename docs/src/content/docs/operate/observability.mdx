@@ -450,6 +450,8 @@ App ids and group numbers do appear. Lines worth knowing:
 | warn | `the bytes of an app's files were not backed up` | `--backup-dir` did not take them; the next pass tries again. |
 | warn | `the list of file bytes that wait for a backup does not read` | The `segments/.waiting` of `app` in `--backup-dir` does not read. Backups and copying go on; the node deletes no file bytes until it reads or is moved away, except while its data disk is low. |
 | warn | `the backup directory does not list` | `--backup-dir` does not list: no file bytes are copied or, except while the data disk is low, deleted; each pass tries again. |
+| warn | `the uploader's state counts no file bytes as uploaded` | `kind` says why: `unreadable` (`--backup-upload-state` is not there, too), `noParts`, `nothingYet`, `inTheFuture`, or `tooOld` when the uploader wrote no new time for 7 days. Until one counts the node deletes no file bytes from `--backup-dir`, and for the first three kinds no backup either: it grows ([Back up app state](/operate/runbooks/#back-up-app-state)). |
+| info | `deleted uploaded backups older than the newest complete one` | How many (`backups`) of the group `subject` went from `--backup-dir`. |
 | warn | `apps whose holder set no backup key are not on the recovery disk` | `--recovery-dir` is set, but the operator or some organizations set no backup key; their apps are not covered. |
 | warn | `recovery disk write failed` | A pass of the recovery disk could not be written; see the error. |
 | warn | `blob held by too few nodes`, `blob not stored`, `bundle not stored on peer` | Blob replication fell short of a majority, or a peer refused. |

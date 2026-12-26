@@ -17,7 +17,9 @@
 //! - **replicas agree**: once every replica has applied the same index, their
 //!   state digests (`calimero_log::digest`) are equal;
 //! - **sizes are kept**: each time a node stops, the state and log sizes it kept
-//!   are what a scan of its rows finds.
+//!   are what a scan of its rows finds;
+//! - **every log stays within its limit**: in the seeds that run with the snapshots and cuts a node
+//!   makes by default ([`by_size`]).
 //!
 //! `cargo test -p calimero-log --test sim` runs the seeds in `ci_seeds!`, one test each.
 //! `SIM_SEED=<n>` runs that seed alone (what a failure prints) in
@@ -205,14 +207,26 @@ const SMALL_LOG: LogBudget = LogBudget {
     max: 1 << 20,
 };
 
-fn config() -> Config {
+/// About six: every plan writes more.
+const TINY_LOG: LogBudget = LogBudget {
+    min: 512,
+    max: 1 << 20,
+};
+
+/// Whether `seed` runs with the snapshots and cuts a node makes by default, by size. Every fourth
+/// seed, by a remainder none of the recorded seeds has: they keep the set-up they failed in.
+const fn by_size(seed: u64) -> bool {
+    seed % 4 == 3
+}
+
+fn config(seed: u64) -> Config {
     Config {
         heartbeat_ms: 50,
         election_min_ms: 300,
         election_max_ms: 600,
         snapshot_every: 15,
-        snapshot_scale_bytes: None,
-        log_budget: SMALL_LOG,
+        snapshot_scale_bytes: by_size(seed).then_some(4096),
+        log_budget: if by_size(seed) { TINY_LOG } else { SMALL_LOG },
         memory: Default::default(),
     }
 }
@@ -277,7 +291,7 @@ impl Sim {
             dir.path(),
             &KEY,
             Arc::new(Wire(Arc::clone(&self.net), id)),
-            config(),
+            config(self.seed),
         )
         .unwrap();
         for group in GROUPS {
@@ -643,6 +657,29 @@ impl Sim {
         }
     }
 
+    /// Every replica's log comes back within its limit, without being told to.
+    async fn check_logs(&self) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        for (id, group) in self.groups.keys() {
+            let engine = Arc::clone(&self.net.engines.read().unwrap()[id]);
+            loop {
+                let log = engine.log_bytes(*group).unwrap().unwrap();
+                // A leader's cut waits until the log outgrew the state too.
+                let state = engine.state_bytes(*group).unwrap().unwrap();
+                if log <= TINY_LOG.min.max(state) {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "seed {}: node {id} keeps {log} bytes of log for {state} of group {group}\n{}",
+                    self.seed,
+                    self.trace
+                );
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+    }
+
     async fn stop(mut self) {
         for id in self.running() {
             self.crash(id, false).await;
@@ -683,6 +720,9 @@ async fn run_seed(seed: u64) {
     sim.check();
     for (group, last) in settled {
         sim.check_digests(group, last).await;
+    }
+    if by_size(seed) {
+        sim.check_logs().await;
     }
     if std::env::var_os("SIM_TRACE").is_some() {
         eprintln!("{}", sim.trace);

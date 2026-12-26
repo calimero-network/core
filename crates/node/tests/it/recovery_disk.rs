@@ -155,6 +155,12 @@ async fn a_cluster_comes_back_from_its_recovery_disk_after_every_kms_is_gone() {
     for (k, v) in [("a", "1"), ("b", "2")] {
         put(&alice, &kv, k, v).await;
     }
+    let plain = vec![7; 5_000];
+    let uploaded = alice
+        .call_with_body(&kv, "putBody", &json!({}), None, plain.clone())
+        .await
+        .unwrap();
+    let file_id = uploaded.result.as_str().unwrap().to_owned();
 
     // Without a key nothing is written.
     // A replica that does not lead the app: it keeps no snapshot file.
@@ -230,6 +236,12 @@ async fn a_cluster_comes_back_from_its_recovery_disk_after_every_kms_is_gone() {
     let name = old.name.clone();
     let disk_copy = tempfile::tempdir().unwrap();
     copy_dir(&recovery, disk_copy.path());
+    // The app's files are on another disk: they are copied beside the others before its restore.
+    let other_disk = tempfile::tempdir().unwrap();
+    let disk_at = disk::holder_dir(disk_copy.path(), &BackupHolder::Operator);
+    for prefix in [app.clone(), format!("seg-{kv}.")] {
+        assert!(move_files(&disk_at, other_disk.path(), &prefix) > 0);
+    }
     for i in 0..3 {
         old.stop(i).await;
     }
@@ -263,7 +275,6 @@ async fn a_cluster_comes_back_from_its_recovery_disk_after_every_kms_is_gone() {
     let e = founder.node.backup().await.unwrap_err();
     assert!(e.to_string().contains("waits to found"), "{e:#}");
 
-    let disk_at = disk::holder_dir(disk_copy.path(), &BackupHolder::Operator);
     let system = newest(&disk_at, "system.");
     let code: Vec<Value> = disk::files_of(&disk_at, "code-")
         .unwrap()
@@ -340,6 +351,7 @@ async fn a_cluster_comes_back_from_its_recovery_disk_after_every_kms_is_gone() {
     let e = get(&cl, &kv, "a").await.unwrap_err();
     assert_eq!(e.code(), Some("APP_RESTORING"), "{e}");
 
+    copy_dir(other_disk.path(), &disk_at);
     let restored = op
         .ops()
         .restore(
@@ -360,6 +372,7 @@ async fn a_cluster_comes_back_from_its_recovery_disk_after_every_kms_is_gone() {
         let got = get(&cl, &kv, k).await.unwrap();
         assert_eq!(got, json!(v), "{k}");
     }
+    assert!(cl.export_file(&kv, &file_id).await.unwrap() == plain);
     put(&cl, &kv, "after", "1").await;
 
     founder.stop().await;
@@ -383,6 +396,16 @@ async fn recover_holder(
             signed.then_some(&operator_sign as &calimero_client::OperatorSigner<'_>),
         )
         .await
+}
+
+/// Moves the files of `from` whose name starts `prefix` to `to`; answers how many.
+fn move_files(from: &Path, to: &Path, prefix: &str) -> usize {
+    let entries: Vec<_> = std::fs::read_dir(from).unwrap().flatten().collect();
+    let named = |name: &std::ffi::OsStr| name.to_string_lossy().starts_with(prefix);
+    let moved = entries.iter().filter(|e| named(&e.file_name()));
+    moved
+        .map(|e| std::fs::rename(e.path(), to.join(e.file_name())).unwrap())
+        .count()
 }
 
 fn copy_dir(from: &Path, to: &Path) {

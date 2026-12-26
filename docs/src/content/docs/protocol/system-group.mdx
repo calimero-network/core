@@ -320,7 +320,7 @@ behind it. A follower that receives
 ### Judged before it is proposed
 
 Every refused command that reaches the log costs every node an entry, an
-fsync and, every thousand entries, a snapshot of the whole system state. So
+fsync and, once enough log has been written, a snapshot of the whole system state. So
 before it proposes, `Node::sys_write` judges the command read-only on the
 state it would apply to (`system::prejudge`): its proof (`system::authorize`),
 the new-work refusal, and the authority rules of the commands any signed-in

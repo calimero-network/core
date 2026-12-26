@@ -5,14 +5,15 @@ use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use tracing::warn;
+use tracing::{info, warn};
 
 use super::segments::REPAIR_PER_PASS;
 use super::{off_workers, Node};
+use crate::backup::uploads::Uploads;
 use crate::backup::{self, Checked, CheckedGroup, Found, SegmentHash, Span, Waiting, RELIST_AFTER};
-use crate::types::now_secs;
+use crate::types::{now_secs, AppRecord};
 
 /// How long one backup pass copies the bytes of apps' files into `--backup-dir`.
 pub const SEGMENT_COPY_PER_PASS: Duration = Duration::from_secs(20);
@@ -39,6 +40,10 @@ pub(crate) struct BackupFiles {
     unread: Mutex<BTreeSet<String>>,
     /// Whether the log says that the directory does not list.
     not_listed: AtomicBool,
+    /// [`Uploads::looked_ahead`] as the last pass read it, 0 for `None`.
+    looked_ahead: AtomicU64,
+    /// Whether the log says that no segment counts as uploaded.
+    not_uploaded: AtomicBool,
     /// Held for each change of what waits or of the segments in the directory, never while bytes are
     /// read or fetched: a state backup waits for one segment at most.
     noting: Mutex<()>,
@@ -85,6 +90,21 @@ impl BackupFiles {
             self.held.load(Ordering::Relaxed),
             self.lost.load(Ordering::Relaxed),
         )
+    }
+
+    /// Logs that no segment in the backup directory counts as uploaded, once until one may.
+    fn tell_uploads(&self, uploads: Option<&Uploads>) {
+        let Some(kind) = uploads.and_then(Uploads::no_segment) else {
+            self.not_uploaded.store(false, Ordering::Relaxed);
+            return;
+        };
+        if !self.not_uploaded.swap(true, Ordering::Relaxed) {
+            warn!(
+                kind,
+                "the uploader's state counts no file bytes as uploaded; the node deletes none \
+                 from the backup directory until it does"
+            );
+        }
     }
 
     /// Whether a backup waits to copy `hash`, for less than [`BACKUP_HOLD_SECS`].
@@ -291,8 +311,8 @@ impl Node {
         listed: Vec<SegmentHash>,
         last: Option<&CheckedGroup>,
     ) -> eyre::Result<()> {
-        let known: HashSet<&SegmentHash> = (last.and_then(CheckedGroup::segments))
-            .map_or_else(HashSet::new, |(segments, _)| segments.iter().collect());
+        let known: HashSet<&SegmentHash> = (last.and_then(CheckedGroup::segments_noted))
+            .map_or_else(HashSet::new, |segments| segments.iter().collect());
         let mut new: Vec<&SegmentHash> = listed.iter().filter(|h| !known.contains(h)).collect();
         if new.is_empty() {
             return Ok(());
@@ -383,7 +403,12 @@ impl Node {
                 group.has_an_unread_note();
             }
         }
-        failed.extend(self.drop_orphans(dir, checked));
+        // Read once a pass: its times and what it names may go back.
+        let uploads = (self.config.backup_upload_state.as_deref()).map(Uploads::read);
+        self.backup_files.tell_uploads(uploads.as_ref());
+        let ahead = uploads.as_ref().and_then(Uploads::looked_ahead);
+        (self.backup_files.looked_ahead).store(ahead.unwrap_or(0), Ordering::Relaxed);
+        failed.extend(self.drop_orphans(dir, checked, uploads.as_ref()));
         let mut waiting = self.backup_files.waiting().clone().unwrap_or_default();
         let before: BTreeSet<String> = waiting.keys().cloned().collect();
         // The others are as the last pass left them: nothing to list, on a node of many idle apps.
@@ -415,7 +440,7 @@ impl Node {
         for (app, group) in checked.groups.iter_mut().filter(|(a, g)| to_do(a, g)) {
             group.lacks_files(waiting.get(app).map(|w| &**w));
             let key = backup::file_key(&self.cluster_key, app);
-            if let Err(e) = group.prune_segments(dir, app, &key) {
+            if let Err(e) = group.prune_segments(dir, app, &key, uploads.as_ref()) {
                 failed.push((app.clone(), e));
             }
         }
@@ -635,7 +660,12 @@ impl Node {
         let key = backup::file_key(&self.cluster_key, app);
         let copied = off_workers(|| {
             let _noting = self.backup_files.noting();
-            backup::keep_segment(dir, app, &key, &segment.to_string(), bytes)?;
+            let hash = segment.to_string();
+            // So that it is uploaded only once the uploader looked again, also after a restart.
+            let ahead = self.backup_files.looked_ahead.load(Ordering::Relaxed);
+            let at = (ahead > 0).then(|| Duration::from_secs(ahead));
+            let at = at.and_then(|at| UNIX_EPOCH.checked_add(at));
+            backup::keep_segment(dir, app, &key, &hash, bytes, at)?;
             if let Some(waits) = (self.backup_files.waiting().as_mut()).and_then(|w| w.get_mut(app))
             {
                 let _since = Arc::make_mut(waits).segments.remove(&segment);
@@ -648,30 +678,79 @@ impl Node {
         }
     }
 
-    /// Delete the segments left in `dir` of apps with no backup there, which no pass covers. Looks
-    /// for them once in [`RELIST_AFTER`]. Answers the apps it failed for.
-    fn drop_orphans(&self, dir: &Path, covered: &Checked) -> Vec<(String, eyre::Report)> {
+    /// Begins the clean-up of `dir`, in which nothing is deleted while a note of what waits does not
+    /// read: says so to the groups `covered` ([`CheckedGroup::may_prune`]), and deletes their backups
+    /// that are uploaded and no longer needed ([`Self::drop_uploaded`]) and the segments left of apps
+    /// with no backup there, which no pass covers. Looks for those once in
+    /// [`RELIST_AFTER`]. Answers the apps it failed for.
+    fn drop_orphans(
+        &self,
+        dir: &Path,
+        covered: &mut Checked,
+        uploads: Option<&Uploads>,
+    ) -> Vec<(String, eyre::Report)> {
+        let may_delete = self.knows_all_waiting();
+        for group in covered.groups.values_mut() {
+            group.may_prune = may_delete;
+        }
+        if !may_delete {
+            return Vec::new();
+        }
+        let mut failed = uploads.map_or_else(Vec::new, |u| self.drop_uploaded(dir, covered, u));
         let age = self.orphan_age();
         let mut looked = (self.backup_files.orphans_looked)
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         if looked.is_some_and(|at| at.elapsed() < age.min(RELIST_AFTER)) {
-            return Vec::new();
+            return failed;
         }
         *looked = Some(Instant::now());
-        let mut failed = Vec::new();
         let apps = match backup::app_names(dir) {
             Ok(apps) => apps,
-            Err(e) => return vec![(backup::SEGMENTS.to_owned(), e.into())],
+            Err(e) => {
+                failed.push((backup::SEGMENTS.to_owned(), e.into()));
+                return failed;
+            }
         };
         for app in (apps.into_iter()).filter(|n| !covered.groups.contains_key(n)) {
-            match backup::drop_orphans(dir, &app, age) {
+            match backup::drop_orphans(dir, &app, age, uploads) {
                 Ok(true) => {
                     let _waits =
                         (self.backup_files.waiting().as_mut()).and_then(|w| w.remove(&app));
                 }
                 Ok(false) => {}
                 Err(e) => failed.push((app, e)),
+            }
+        }
+        failed
+    }
+
+    /// Delete the backups in `dir` of the groups `covered` that are uploaded and no longer needed
+    /// ([`CheckedGroup::drop_uploaded`]), but none of an app being restored or moved: its restore
+    /// may read one, also before the app's record names it. Answers the groups it failed for.
+    fn drop_uploaded(
+        &self,
+        dir: &Path,
+        covered: &mut Checked,
+        uploads: &Uploads,
+    ) -> Vec<(String, eyre::Report)> {
+        let mut failed = Vec::new();
+        let me = self.this.lock().ok().and_then(|w| w.upgrade());
+        for (subject, group) in &mut covered.groups {
+            let claim = || {
+                let claim = me.as_ref()?.begin_move(subject)?;
+                let restores = |a: &AppRecord| a.restore.is_some();
+                let restored = self.sys(|s| s.apps.records.get(subject).is_some_and(restores));
+                (!restored).then_some(claim)
+            };
+            match group.drop_uploaded(dir, subject, &self.cluster_key, uploads, claim) {
+                Ok(0) => {}
+                Ok(backups) => info!(
+                    subject = %subject,
+                    backups,
+                    "deleted uploaded backups older than the newest complete one"
+                ),
+                Err(e) => failed.push((subject.clone(), e)),
             }
         }
         failed
@@ -720,6 +799,7 @@ impl Node {
 mod tests {
     use super::*;
     use crate::backup::tests::hash_of;
+    use crate::log_safe::tests::logged;
 
     #[test]
     fn what_waits_is_not_counted_before_the_notes_were_read() {
@@ -727,6 +807,18 @@ mod tests {
         assert_eq!(files.counts(), (None, 0, 0));
         *files.waiting() = Some(BTreeMap::new());
         assert_eq!(files.counts(), (Some(0), 0, 0));
+    }
+
+    #[test]
+    fn that_nothing_counts_as_uploaded_is_logged_once_until_something_does() {
+        let files = BackupFiles::default();
+        let log = |uploads: Option<Uploads>| logged(|| files.tell_uploads(uploads.as_ref())).1;
+        let nothing = || Some(Uploads::of(Err("tooOld")));
+        assert_eq!(log(None), "");
+        assert!(log(nothing()).contains("tooOld"));
+        assert_eq!(log(nothing()), "");
+        assert_eq!(log(Some(Uploads::of(Ok(1)))), "");
+        assert!(log(nothing()).contains("tooOld"));
     }
 
     #[test]

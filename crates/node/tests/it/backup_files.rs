@@ -4,16 +4,19 @@
 
 #![allow(clippy::disallowed_methods, reason = "a test may block its thread")]
 
-use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use calimero_node::node::{Node, SEGMENT_GRACE};
 use calimero_node::testing;
+use calimero_node::types::now_secs;
 use serde_json::{json, Value};
 
-use crate::common::egress::{applied_everywhere, file_bytes, open, s, stream, World, PACKAGE};
+use crate::common::egress::{
+    applied_everywhere, file_bytes, open, open_with, s, stream, World, PACKAGE,
+};
 use crate::common::{ops_signed, sha256_hex, typed, wire};
 use crate::harness::poll::{found, until, EVENTUALLY};
 
@@ -970,4 +973,226 @@ async fn each_app_gets_its_turn_in_a_pass_and_over_the_passes() {
     let apps: Vec<_> = order.iter().map(|(_, p)| p.starts_with(&first)).collect();
     assert_eq!(both(), (3, 3));
     assert!(apps.windows(2).all(|two| two[0] != two[1]), "{apps:?}");
+}
+
+/// [`open`] with an uploader beside each node.
+async fn open_with_uploaders() -> World {
+    open_with(false, |config| {
+        config.backup_upload_state = Some(config.data_dir.join("upload-state.json"));
+    })
+    .await
+}
+
+/// The uploader's word that every segment last written before `kept_before` is uploaded, and the
+/// app's backups as they are now.
+fn uploaded(w: &World, at: usize, kept_before: u64) {
+    let mut done = serde_json::Map::new();
+    for file in std::fs::read_dir(app_dir(w, at)).into_iter().flatten() {
+        let file = file.unwrap();
+        let (name, m) = (
+            file.file_name().into_string().unwrap(),
+            file.metadata().unwrap(),
+        );
+        let mtime_ns = m.mtime() * 1_000_000_000 + m.mtime_nsec();
+        let _none = done.insert(
+            format!("{}/{name}", w.app),
+            json!([m.len(), mtime_ns, now_secs()]),
+        );
+    }
+    let state = json!({
+        "format": 1,
+        "done": done,
+        "parts": { "keptBefore": kept_before, "at": now_secs() },
+    });
+    let path = w.c.configs[at].backup_upload_state.as_ref().unwrap();
+    std::fs::write(path, state.to_string()).unwrap();
+}
+
+/// Removes the backup `name` of the app and its manifest.
+fn remove_backup(w: &World, at: usize, name: &str) {
+    for file in [name.to_owned(), format!("{name}.manifest")] {
+        std::fs::remove_file(app_dir(w, at).join(file)).unwrap();
+    }
+}
+
+/// A pass that lists the app's directory again.
+async fn pass_after_a_change(w: &World, at: usize, node: &Node) -> eyre::Result<()> {
+    let changed = app_dir(w, at).join(".changed");
+    std::fs::write(&changed, b"").unwrap();
+    std::fs::remove_file(&changed).unwrap();
+    node.backup_everything().await.map(drop)
+}
+
+/// The app's directory with a segment that no backup left there lists. Answers how many it holds.
+async fn with_an_unlisted_segment(w: &World, at: usize, node: &Node) -> usize {
+    let _report = node.backup_everything().await.unwrap();
+    for deleted in [true, false] {
+        // Backups are told apart by the second they were written in.
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        if deleted {
+            delete_file(w).await;
+        } else {
+            write(w, "putUnkept", json!({ "len": "8", "seed": "98" })).await;
+        }
+        let _report = node.backup_everything().await.unwrap();
+    }
+    let names = backups(w, at);
+    assert_eq!(names.len(), 3, "{names:?}");
+    names[..2].iter().for_each(|n| remove_backup(w, at, n));
+    copied(w, at)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn with_an_uploader_bytes_no_backup_lists_stay_until_they_are_uploaded() {
+    let w = open_with_uploaders().await;
+    let (at, node) = leader(&w).await;
+    uploaded(&w, at, 0);
+    let held = with_an_unlisted_segment(&w, at, &node).await;
+    pass_after_a_change(&w, at, &node).await.unwrap();
+    assert_eq!(copied(&w, at), held, "nothing is uploaded yet");
+
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    uploaded(&w, at, now_secs());
+    pass_after_a_change(&w, at, &node).await.unwrap();
+    assert_eq!(copied(&w, at), held - 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_backup_directory_loses_nothing_while_what_waits_does_not_read() {
+    let mut w = open_with_uploaders().await;
+    let (at, node) = leader(&w).await;
+    uploaded(&w, at, 0);
+    let _held = with_an_unlisted_segment(&w, at, &node).await;
+    let old = backups(&w, at).pop().unwrap();
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    write(&w, "putUnkept", json!({ "len": "8", "seed": "97" })).await;
+    let _report = node.backup_everything().await.unwrap();
+    let held = copied(&w, at);
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    uploaded(&w, at, now_secs());
+    testing::orphaned_after(&node.config.data_dir, Duration::ZERO);
+    let orphan = backup_dir(&w, at).join("orphan/segments");
+    std::fs::create_dir_all(&orphan).unwrap();
+    let note = backup_dir(&w, at).join("other/segments/.waiting");
+    std::fs::create_dir_all(&note).unwrap();
+    drop(node);
+    w.c.stop(at).await;
+    w.c.restart(at, |_| {}).await;
+    let node = Arc::clone(&w.c.nodes[at].as_ref().unwrap().node);
+    let hosted = || node.hosted(&w.app).is_some();
+    until(EVENTUALLY, "the app is back", hosted).await;
+
+    let _unread = pass_after_a_change(&w, at, &node).await.unwrap_err();
+    assert_eq!((copied(&w, at), orphan.exists()), (held, true));
+    assert!(backups(&w, at).contains(&old));
+    std::fs::remove_dir(&note).unwrap();
+    pass_after_a_change(&w, at, &node).await.unwrap();
+    assert_eq!((copied(&w, at), orphan.exists()), (held - 1, false));
+    assert!(!backups(&w, at).contains(&old));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_last_complete_backup_stays_while_the_newest_waits_for_its_bytes() {
+    let w = open_with_uploaders().await;
+    let (at, node) = leader(&w).await;
+    let _report = node.backup_everything().await.unwrap();
+    // Backups are told apart by the second they were written in.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    testing::low_disk(&backup_dir(&w, at), true);
+    let _new = new_segment(&w, &node, "96").await;
+    let _report = node.backup_everything().await.unwrap();
+    let both = backups(&w, at);
+    assert_eq!((both.len(), copied(&w, at)), (2, 1));
+
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    uploaded(&w, at, now_secs());
+    let _report = node.backup_everything().await.unwrap();
+    assert_eq!(backups(&w, at), both, "the newest lacks bytes");
+    testing::low_disk(&backup_dir(&w, at), false);
+    let _copied = node.backup_everything().await.unwrap();
+    let _report = node.backup_everything().await.unwrap();
+    assert_eq!(backups(&w, at), both[1..]);
+    let _restored = restore(&w, at, &both[1]).await.unwrap();
+}
+
+/// A restore reads its backup before the app's record says that it is being restored.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_backup_stays_while_a_restore_or_move_of_its_app_has_begun() {
+    let w = open_with_uploaders().await;
+    let (at, node) = leader(&w).await;
+    let _report = node.backup_everything().await.unwrap();
+    // Backups are told apart by the second they were written in.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    write(&w, "putUnkept", json!({ "len": "8", "seed": "95" })).await;
+    let _report = node.backup_everything().await.unwrap();
+    let both = backups(&w, at);
+    uploaded(&w, at, 1);
+    let begun = node.begin_move(&w.app).unwrap();
+    pass_after_a_change(&w, at, &node).await.unwrap();
+    assert_eq!(backups(&w, at), both);
+    drop(begun);
+    pass_after_a_change(&w, at, &node).await.unwrap();
+    assert_eq!(backups(&w, at), both[1..]);
+    assert!(node.begin_move(&w.app).is_some(), "it is free again");
+}
+
+/// Bytes copied while the clock is behind do not count as uploaded once it is right again: the
+/// uploader has not looked since.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn bytes_copied_while_the_clock_is_behind_are_as_new_as_the_uploaders_last_look() {
+    let w = open_with_uploaders().await;
+    let (at, node) = leader(&w).await;
+    let look = now_secs() + 3600;
+    let state = w.c.configs[at].backup_upload_state.as_ref().unwrap();
+    let said = json!({ "format": 1, "parts": { "keptBefore": look, "at": look } });
+    std::fs::write(state, said.to_string()).unwrap();
+    let _report = node.backup_everything().await.unwrap();
+    assert_eq!(copied(&w, at), 1);
+    let segments = std::fs::read_dir(app_dir(&w, at).join("segments")).unwrap();
+    let written: Vec<_> = segments
+        .map(Result::unwrap)
+        .filter(|f| !f.file_name().to_string_lossy().starts_with('.'))
+        .map(|f| f.metadata().unwrap().mtime())
+        .collect();
+    assert_eq!(written, [i64::try_from(look).unwrap()]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_backup_stays_while_its_app_is_being_restored() {
+    let w = open_with_uploaders().await;
+    let (at, node) = leader(&w).await;
+    let _report = node.backup_everything().await.unwrap();
+    let old = backups(&w, at).pop().unwrap();
+    // Backups are told apart by the second they were written in.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    write(&w, "forgetFile", json!({ "id": w.file })).await; // it still lists the file's bytes
+    uploaded(&w, at, now_secs());
+    testing::hold_backups(&app_dir(&w, at));
+    let pass = spawn_pass(&node);
+    let held = || testing::backup_held(&app_dir(&w, at));
+    until(EVENTUALLY, "the app's backup is held", held).await;
+    testing::slow_backup_files(&backup_dir(&w, at), Duration::from_secs(60));
+    testing::release_backups(&app_dir(&w, at));
+    let writes = || testing::backup_file_waiting(&backup_dir(&w, at));
+    until(EVENTUALLY, "the app's copy is held", writes).await;
+
+    // The new replicas get nothing, so the restore stays under way.
+    let group = node.hosted(&w.app).unwrap().id() + 1;
+    let hold = |on| {
+        for url in w.c.urls.iter().filter(|u| **u != w.c.urls[at]) {
+            testing::hold_raft(url, group, on);
+        }
+    };
+    hold(true);
+    let ends = async {
+        let restores = || node.sys(|s| s.apps.records[&w.app].restore.is_some());
+        until(EVENTUALLY, "the restore is under way", restores).await;
+        testing::heal_backup_files(&backup_dir(&w, at));
+        pass.await.unwrap().unwrap();
+        let (left, still) = (backups(&w, at), restores());
+        hold(false);
+        assert!(still && left.len() == 2 && left.contains(&old), "{left:?}");
+    };
+    let (restored, ()) = tokio::join!(restore(&w, at, &old), ends);
+    let _restored = restored.unwrap();
 }

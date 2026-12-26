@@ -485,6 +485,11 @@ pub fn mark_started() {
     let _ = *STARTED;
 }
 
+/// When this process started, whole Unix seconds.
+pub(crate) fn started() -> u64 {
+    *STARTED as u64
+}
+
 /// A route template's group: what a dashboard plots side by side.
 #[must_use]
 pub fn group(route: &str) -> &'static str {

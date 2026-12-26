@@ -195,6 +195,7 @@ impl Cluster {
                     metrics_listen: None,
                     replicas: 3,
                     backup_dir: Some(dir.path().join("backups")),
+                    backup_upload_state: None,
                     recovery_dir: Some(dir.path().join("recovery")),
                     recover_from: None,
                     restore_from: None,
