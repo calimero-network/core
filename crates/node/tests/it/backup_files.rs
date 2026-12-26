@@ -823,6 +823,20 @@ async fn copied_bytes_are_looked_at_again_only_once_the_apps_directory_changed()
     assert_eq!(copied(&w, at), 0, "it did not");
 }
 
+/// Nothing is written between the passes, so the state is the one the last backup was of.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_backup_deleted_after_its_pass_is_written_again_with_its_bytes() {
+    let w = open(false).await;
+    let (at, node) = leader(&w).await;
+    let _report = node.backup_everything().await.unwrap();
+    let there = (backups(&w, at), copied(&w, at));
+    assert_eq!((there.0.len(), there.1), (1, 1));
+    std::fs::remove_dir_all(app_dir(&w, at)).unwrap();
+    let _report = node.backup_everything().await.unwrap();
+    assert_eq!((backups(&w, at), copied(&w, at)), there);
+    assert_eq!(status(&w, at).await["good"], true);
+}
+
 /// As the directory comes back from where it is stored: without the node's own notes. What a
 /// backup lacks then shows in its list and the files that are there.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

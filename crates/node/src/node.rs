@@ -8315,7 +8315,7 @@ impl Node {
             let done = match item {
                 Listed::Root => {
                     let done =
-                        (self.back_up_group(&dir, &subject, &self.system, ours, || Ok(()))).await;
+                        (self.back_up_group(&dir, &subject, &self.system, ours, |_| Ok(()))).await;
                     if matches!(done, Ok(Some(_))) {
                         if let Err(e) = off_workers(|| self.keep_code(&dir)) {
                             failed.push(("code".to_owned(), e));
@@ -8330,14 +8330,15 @@ impl Node {
                 // its leader could be backed up by no one). A cluster founded again
                 // folds their sessions into root's state (`Node::refound`).
                 Listed::Session(_, g) | Listed::Tenant(_, g) => {
-                    self.back_up_group(&dir, &subject, g, ours, || Ok(())).await
+                    self.back_up_group(&dir, &subject, g, ours, |_| Ok(()))
+                        .await
                 }
                 Listed::App(_, g) => {
                     let before = last.as_ref().and_then(|l| l.groups.get(&subject));
                     let waited = self.waits_of(&subject);
-                    let hold = || {
+                    let hold = |index| {
                         // The backup there is of this state: what it lists is known already.
-                        if before.is_some_and(|b| b.is_of(g.id(), g.applied())) {
+                        if before.is_some_and(|b| b.is_of(g.id(), index)) {
                             return Ok(());
                         }
                         let segments = g.read_local(|m, _| {
@@ -8657,18 +8658,18 @@ impl Node {
         subject: &str,
         g: &Group<M>,
         ours: impl Fn() -> bool,
-        hold: impl Fn() -> eyre::Result<()>,
+        hold: impl Fn(u64) -> eyre::Result<()>,
     ) -> eyre::Result<Option<GroupBackedUp>> {
         if !ours() {
             return Ok(None);
         }
         let applied = g.applied();
-        hold()?;
+        hold(applied)?;
         #[cfg(feature = "testing")]
         crate::testing::backup_listed(&dir.join(subject)).await;
         let snap = self.fresh_snapshot(g).await?;
-        if g.applied() != applied {
-            hold()?;
+        if let Some((index, ..)) = snap.as_ref().filter(|s| s.0 > applied) {
+            hold(*index)?;
         }
         if !ours() {
             return Ok(None);
