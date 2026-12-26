@@ -321,6 +321,73 @@ async fn a_backup_during_a_transfer_and_the_transfer_both_end_whole() {
     .await;
 }
 
+/// An install that takes longer than the leader waits for one answer, over the nodes' own HTTP,
+/// while more is written than the log's budget: the snapshot is sent once, the entries after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_node_that_installs_slowly_is_sent_one_snapshot() {
+    const KIB: usize = 1024;
+    let mut c = Cluster::start_with(3, |cfg| {
+        cfg.raft.snapshot_every = 1_000_000;
+        cfg.raft.log_budget.min = 4 * KIB as u64;
+    })
+    .await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let kv = alice.packages().bundle_put(kv_wasm()).await.unwrap().hash;
+    let kv = typed(json!({ "name": "kv", "bundle": kv }));
+    let app = alice.apps().create(kv).await.unwrap().app_id;
+    let leader = c.app_leader(&app).unwrap();
+    let slow = (leader + 1) % 3;
+    let _had = c.caught_up_on(slow, &app).await;
+    c.stop(slow).await;
+    let cl = c.client(leader);
+    let _s = cl.sign_in(&mut pk).await.unwrap();
+    let write = async |from: usize, to: usize| {
+        for i in from..to {
+            let row = json!({ "key": format!("k{i}"), "value": "v".repeat(10 * KIB) });
+            let set = cl.apps().call(&app, "set", Some(row), None, None, None);
+            let _index = set.await.unwrap();
+        }
+    };
+    write(0, 40).await;
+    let g = hosted_on(&c, leader, &app).await;
+    cut_log(&g, c.applied_on(leader, &app)).await;
+
+    let engine = &c.nodes[leader].as_ref().unwrap().node.engine;
+    engine.limit_snapshot_answers(Duration::from_secs(1));
+    let dir = c.configs[slow].data_dir.clone();
+    calimero_log::testing::slow_installs(&dir, Duration::from_secs(4));
+    c.restart(slow, |_| {}).await;
+    let group = hosted_on(&c, slow, &app).await;
+    // Each transfer is received into a file of its own, there for as long as it is waited for.
+    let prefix = format!("g{}-recv-", group.id());
+    let receiving = || {
+        let files = std::fs::read_dir(dir.join("snapshots")).unwrap();
+        let names = files.map(|f| f.unwrap().file_name().into_string().unwrap());
+        names.filter(|f| f.starts_with(&prefix)).collect::<Vec<_>>()
+    };
+    let mut received = std::collections::BTreeSet::new();
+    let written = std::cell::Cell::new(false);
+    let more = async {
+        crate::harness::poll::until(Duration::from_secs(20), "a transfer", || {
+            !receiving().is_empty()
+        })
+        .await;
+        write(40, 60).await;
+        written.set(true);
+    };
+    let watch = async {
+        while !written.get() || group.applied() < c.applied_on(leader, &app) {
+            received.extend(receiving());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let both = async { tokio::join!(more, watch) };
+    let _there = tokio::time::timeout(Duration::from_secs(30), both)
+        .await
+        .expect("the node gets there");
+    assert_eq!(received.len(), 1, "{received:?}");
+}
+
 /// Unique ids, timers and the host records through a snapshot install: a follower that was
 /// down while the log moved past what the leader keeps installs the leader's
 /// snapshot, then leads. Its `last_id`, timer slots, `install_ts_ms` and
