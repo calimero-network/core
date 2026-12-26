@@ -3205,6 +3205,13 @@ impl Engine {
             .store(on, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// Wait at most `limit` for the answer to a piece of a snapshot this node sends.
+    #[cfg(feature = "testing")]
+    pub fn limit_snapshot_answers(&self, limit: Duration) {
+        *(self.batcher.answer_limit.lock()).unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some(limit);
+    }
+
     /// The groups quiet here: as their leader, and as a follower.
     #[must_use]
     pub fn quiet_counts(&self) -> (usize, usize) {

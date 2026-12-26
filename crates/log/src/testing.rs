@@ -64,6 +64,15 @@ pub fn slow_close(dir: &Path, delay: std::time::Duration) {
     }
 }
 
+/// Make every install of a snapshot on the node at `dir` take `delay` longer, as a large one on
+/// a slow disk does.
+pub fn slow_installs(dir: &Path, delay: std::time::Duration) {
+    if let Ok(mut d) = crate::store::INSTALL_DELAYS.lock() {
+        d.retain(|(at, _)| at != dir);
+        d.push((dir.to_owned(), delay));
+    }
+}
+
 /// Make every read of `group`'s state rows on the node at `dir` fail, as a
 /// disk answering EIO would, until [`heal_state_reads`].
 pub fn fail_state_reads(dir: &Path, group: GroupId) {

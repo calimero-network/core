@@ -223,7 +223,10 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   `SNAPSHOT_CHUNK_BYTES` pieces (`RpcRequest::Snapshot`, a `SnapshotChunk`), each answered
   before the next, and the receiver writes them in order to `g<group>-recv-*.snap` and
   installs the file whole on the last (`Raft::install_full_snapshot`); a piece out of
-  order is refused and the leader starts again (`a_snapshot_of_several_pieces_reaches_a_new_node_whole`). Every node of a cluster shares K_r, so a follower opens a leader's file.
+  order is refused and the leader starts again (`a_snapshot_of_several_pieces_reaches_a_new_node_whole`).
+  An install may outlast the wait for that last answer: the leader then lets go of the file and
+  asks, with an empty append that follows the snapshot, until the follower has installed it
+  (`Connection::wait_installed`; regressions: `slow_installs` in `tests/cluster.rs`). Every node of a cluster shares K_r, so a follower opens a leader's file.
   Installing writes the next state generation (`group ‖ generation ‖ key`) and
   switches in one batch: a crash mid-install keeps the old state. From the switch until the
   machine has read its state back, seconds for a large one, `Group::installing` is true and
