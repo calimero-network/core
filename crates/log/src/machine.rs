@@ -1303,6 +1303,8 @@ impl<M: Machine> RaftStateMachine<TypeConfig> for StateMachine<M> {
             std::fs::File::open(&snapshot.path)
                 .and_then(|f| f.sync_all())
                 .map_err(io)?;
+            #[cfg(feature = "testing")]
+            sm.db.wait_installing();
             sm.install(&owned, snapshot).map_err(io)
         })
         .await?;

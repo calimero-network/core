@@ -518,6 +518,12 @@ pub(crate) static SYNCED_TO: std::sync::Mutex<Vec<(PathBuf, PathBuf, u64)>> =
 #[cfg(feature = "testing")]
 static NEXT_SLOWED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
+/// How long installing a snapshot takes longer, by the directory the node opened (feature
+/// `testing`; see [`crate::testing::slow_installs`]).
+#[cfg(feature = "testing")]
+pub(crate) static INSTALL_DELAYS: std::sync::Mutex<Vec<(PathBuf, std::time::Duration)>> =
+    std::sync::Mutex::new(Vec::new());
+
 /// How long closing a store waits first, by the directory it was opened in
 /// (feature `testing`; see [`crate::testing::slow_close`]).
 #[cfg(feature = "testing")]
@@ -741,6 +747,17 @@ impl Db {
             self.note_synced(covers);
         }
         synced
+    }
+
+    /// Wait as long as a test has this node's installs take. Blocks the calling thread.
+    #[cfg(feature = "testing")]
+    pub(crate) fn wait_installing(&self) {
+        let delays = INSTALL_DELAYS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let delay = delays.iter().find(|(d, _)| *d == self.dir).map(|(_, t)| *t);
+        drop(delays);
+        std::thread::sleep(delay.unwrap_or_default());
     }
 
     /// Whether a test has this node refuse `group`'s messages.

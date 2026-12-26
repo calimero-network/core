@@ -85,6 +85,10 @@ struct Net {
     paused: Mutex<BTreeSet<NodeId>>,
     /// How long each piece of a snapshot takes, in milliseconds.
     piece_ms: std::sync::atomic::AtomicU64,
+    /// From whom to whom nothing arrives, and nothing says so.
+    silent: Mutex<BTreeSet<(NodeId, NodeId)>>,
+    /// Who sent an empty append that follows an entry, and to whom.
+    named: Mutex<Vec<(NodeId, NodeId)>>,
 }
 
 struct Wire(Arc<Net>, NodeId);
@@ -125,6 +129,13 @@ impl Transport for Wire {
             let down = net.down.lock().unwrap().clone();
             if down.contains(&target) || down.contains(&me) {
                 return Err("down".into());
+            }
+            if matches!(&request, RpcRequest::Append(a) if a.entries.is_empty() && a.prev_log_id.is_some())
+            {
+                net.named.lock().unwrap().push((me, target));
+            }
+            if net.silent.lock().unwrap().contains(&(me, target)) {
+                std::future::pending::<()>().await;
             }
             if matches!(request, RpcRequest::Snapshot(_)) {
                 let late = *net.slow_pieces.lock().unwrap();
@@ -3179,5 +3190,284 @@ mod snapshot_leases {
                 .wait_applied(last, Duration::from_secs(10))
                 .await
         );
+    }
+}
+
+/// A follower whose install of a snapshot takes longer than its leader waits for one answer.
+mod slow_installs {
+    use super::*;
+    use calimero_log::types::{TypeConfig, Vote};
+    use openraft::raft::{AppendEntriesRequest, StreamAppendError};
+
+    const ANSWER: Duration = Duration::from_millis(500);
+    const SOON: Duration = Duration::from_secs(3); // the next question, and time to spare
+    const WHOLE: Duration = Duration::from_secs(10);
+
+    /// Three nodes that wait `ANSWER` for the answer to each piece of a snapshot, and a fourth
+    /// being added, whose installs take `install`.
+    struct Joining {
+        c: DiskCluster,
+        lid: NodeId,
+        /// The log index the fourth must reach.
+        index: u64,
+    }
+
+    impl Joining {
+        async fn new(install: Duration) -> Self {
+            let mut c = DiskCluster::new(3).await;
+            let mut last = 0;
+            for i in 0..5 {
+                last = c.put(&format!("k{i}"), "v").await;
+            }
+            for (id, g) in &c.groups {
+                assert!(g.wait_applied(last, WHOLE).await);
+                g.snapshot_through(last, WHOLE).await.unwrap();
+                g.purge_log_through(last, WHOLE).await.unwrap();
+                c.net.engines.read().unwrap()[id].limit_snapshot_answers(ANSWER);
+            }
+            let dir = tempfile::tempdir().unwrap();
+            calimero_log::testing::slow_installs(dir.path(), install);
+            let _g4 = c.start_node(4, dir).await;
+            let lid = c.leader().await;
+            let index = c.groups[&lid]
+                .add_learner_unwaited(4, "node-4".into(), calimero_log::testing::soon())
+                .await
+                .unwrap();
+            Self { c, lid, index }
+        }
+
+        /// One whose leader has sent the whole snapshot and asks for the install, again and
+        /// again, with nothing it sends node 4 arriving any more.
+        async fn silent(install: Duration) -> Self {
+            let j = Self::new(install).await;
+            wait_for("the leader to ask", || j.asked() > 0).await;
+            let _new = j.c.net.silent.lock().unwrap().insert((j.lid, 4));
+            let heard = j.asked();
+            wait_for("two questions nobody hears", || j.asked() > heard + 1).await;
+            j
+        }
+
+        fn heard_again(&self) {
+            self.c.net.silent.lock().unwrap().clear();
+        }
+
+        fn sent(&self) -> usize {
+            self.c.net.snapshots.lock().unwrap().len()
+        }
+
+        fn asked(&self) -> usize {
+            let named = self.c.net.named.lock().unwrap();
+            named.iter().filter(|n| **n == (self.lid, 4)).count()
+        }
+
+        fn installed(&self) -> bool {
+            self.c.groups[&4].read_local(|m, _| m.get("k0")).is_some()
+        }
+
+        async fn there(&self, within: Duration) -> bool {
+            let by = tokio::time::Instant::now() + within;
+            let leader = &self.c.groups[&self.lid];
+            leader.wait_caught_up(4, Some(self.index), by).await.is_ok()
+        }
+
+        /// The leader asks no more: at most the one sent as the transfer ended.
+        async fn asks_no_more(&self) {
+            tokio::time::sleep(ANSWER).await;
+            let asked = self.asked();
+            tokio::time::sleep(4 * ANSWER).await;
+            assert_eq!(self.asked(), asked, "asked on after the transfer ended");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_snapshot_that_installs_slowly_is_sent_once() {
+        let j = Joining::new(Duration::from_secs(3)).await;
+        assert!(j.there(WHOLE).await);
+        assert_eq!(j.sent(), 1, "sent again while it was installed");
+    }
+
+    /// One transfer is enough, whatever newer snapshots are taken meanwhile.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_node_gets_there_while_newer_snapshots_are_taken() {
+        let j = Joining::new(Duration::from_millis(1_500)).await;
+        let started = std::time::Instant::now();
+        let mut newer = 0;
+        while !j.there(Duration::ZERO).await {
+            assert!(
+                started.elapsed() < WHOLE,
+                "not there after {newer} newer snapshots, {} sent",
+                j.sent()
+            );
+            let last = j.c.put("n", &format!("{newer}")).await;
+            let leader = &j.c.groups[&j.lid];
+            leader.snapshot_through(last, WHOLE).await.unwrap();
+            newer += 1;
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        assert!(
+            newer > 1 && j.sent() == 1,
+            "{newer} newer, {} sent",
+            j.sent()
+        );
+    }
+
+    /// The question confirms no more than the follower has on its disk, and nothing to a leader
+    /// of an earlier term.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_follower_says_it_has_a_snapshot_only_once_it_is_installed() {
+        async fn ask(j: &Joining, vote: Vote, prev: Option<LogId>) -> RpcResponse {
+            let engine = Arc::clone(&j.c.net.engines.read().unwrap()[&4]);
+            let append = RpcRequest::Append(AppendEntriesRequest::<TypeConfig> {
+                vote,
+                prev_log_id: prev,
+                entries: Vec::new(),
+                leader_commit: None,
+            });
+            engine.handle_rpc(1, append).await
+        }
+        let j = Joining::new(Duration::from_secs(2)).await;
+        let m = j.c.groups[&j.lid].metrics();
+        wait_for("the leader to ask", || j.asked() > 0).await;
+        assert!(!j.installed());
+        let answer = ask(&j, m.vote, m.snapshot).await;
+        assert!(j.installed(), "{answer:?} before the install");
+        assert!(
+            matches!(&answer, RpcResponse::Append(Ok(at)) if *at == m.snapshot),
+            "{answer:?}"
+        );
+
+        let _down = j.c.net.down.lock().unwrap().insert(j.lid);
+        wait_for("a new leader to reach node 4", || {
+            j.c.groups[&4].metrics().vote > m.vote
+        })
+        .await;
+        let answer = ask(&j, m.vote, m.snapshot).await;
+        assert!(
+            matches!(&answer, RpcResponse::Append(Err(StreamAppendError::HigherVote(v))) if *v > m.vote),
+            "{answer:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_new_leader_counts_a_snapshot_only_once_it_is_installed() {
+        let j = Joining::new(Duration::from_secs(4)).await;
+        let snapshot = j.c.groups[&j.lid].metrics().snapshot;
+        wait_for("the leader to ask", || j.asked() > 0).await;
+        let _down = j.c.net.down.lock().unwrap().insert(j.lid);
+        let mut led = false;
+        while !j.installed() {
+            for g in j.c.groups.values().filter(|g| g.node_id() != j.lid) {
+                let m = g.metrics();
+                let Some(followers) = m.replication.filter(|_| m.state.is_leader()) else {
+                    continue;
+                };
+                led = true;
+                let at = followers.get(&4).copied().flatten();
+                assert!(at < snapshot || j.installed(), "{at:?} before the install");
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(led, "nobody led before the install ended");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_silent_node_is_there_soon_after_it_is_heard_again() {
+        let j = Joining::silent(Duration::from_secs(2)).await;
+        wait_for("the install", || j.installed()).await;
+        assert!(!j.there(4 * ANSWER).await, "nothing it answers arrives");
+        j.heard_again();
+        assert!(j.there(SOON).await, "installed while it was silent");
+        assert_eq!(j.sent(), 1);
+
+        let j = Joining::silent(Duration::from_secs(4)).await;
+        assert!(!j.installed());
+        j.heard_again();
+        wait_for("the install", || j.installed()).await;
+        assert!(j.there(SOON).await, "still installing when heard again");
+        assert_eq!(j.sent(), 1);
+    }
+
+    /// A leader that waits for an install keeps no file for it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_file_that_was_sent_goes_while_it_is_installed() {
+        let j = Joining::new(Duration::from_secs(4)).await;
+        let engine = Arc::clone(&j.c.net.engines.read().unwrap()[&j.lid]);
+        let file = (engine.snapshot_file(1).unwrap().unwrap().2).to_path_buf();
+        wait_for("the leader to ask", || j.asked() > 0).await;
+        let last = j.c.put("n", "newer").await;
+        let leader = &j.c.groups[&j.lid];
+        leader.snapshot_through(last, WHOLE).await.unwrap();
+        wait_for("the replaced file to go", || !file.exists()).await;
+        assert!(!j.installed(), "it went only with the transfer");
+        assert!(j.there(WHOLE).await);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_node_whose_copy_is_new_gets_the_snapshot_again() {
+        let j = Joining::silent(Duration::from_secs(2)).await;
+        let engine = Arc::clone(&j.c.net.engines.read().unwrap()[&4]);
+        engine.remove_group(1).await.unwrap();
+        let empty = DiskKv {
+            state: None,
+            applies: Arc::default(),
+            skew: false,
+        };
+        let g4 = engine.start_group(1, empty).await.unwrap();
+        assert_eq!(g4.read_local(|m, _| m.get("k0")), None);
+        j.heard_again();
+        assert!(j.there(WHOLE).await);
+        assert_eq!(g4.read_local(|m, _| m.get("k0")), Some("v".into()));
+        assert_eq!(j.sent(), 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_node_whose_install_fails_gets_the_snapshot_again() {
+        let j = Joining::new(Duration::from_secs(1)).await;
+        wait_for("the leader to ask", || j.asked() > 0).await;
+        let mut received = std::fs::read_dir(j.c.dirs[&4].path().join("snapshots")).unwrap();
+        let file = received.next().unwrap().unwrap().path();
+        assert!(!j.installed());
+        std::fs::remove_file(file).unwrap();
+        assert!(j.there(WHOLE).await);
+        assert!(j.installed());
+        assert!(j.c.groups[&4].status().restarts > 0, "the install failed");
+        assert!(j.sent() > 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_node_restarted_while_it_installs_gets_there() {
+        let mut j = Joining::new(Duration::from_secs(1)).await;
+        wait_for("the leader to ask", || j.asked() > 0).await;
+        let _g4 = j.c.restart(4).await;
+        assert!(j.there(WHOLE).await);
+        assert!(j.installed());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_leader_that_steps_down_asks_no_more() {
+        let j = Joining::silent(Duration::from_secs(2)).await;
+        let voters = (1..=3).filter(|id| *id != j.lid);
+        (j.c.net.silent.lock().unwrap()).extend(voters.map(|id| (j.lid, id)));
+        let old = &j.c.groups[&j.lid];
+        wait_for("another leader", || !old.status().is_leader).await;
+        j.asks_no_more().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_node_taken_out_is_asked_no_more() {
+        let j = Joining::silent(Duration::from_secs(2)).await;
+        j.c.groups[&j.lid]
+            .remove_learners(BTreeSet::from([4]), calimero_log::testing::soon())
+            .await
+            .unwrap();
+        j.asks_no_more().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_node_that_stops_asks_no_more() {
+        let j = Joining::silent(Duration::from_secs(2)).await;
+        let engine = Arc::clone(&j.c.net.engines.read().unwrap()[&j.lid]);
+        engine.shutdown().await;
+        j.asks_no_more().await;
     }
 }
