@@ -238,9 +238,7 @@ pub(super) async fn visitor_body_gate(
             .map(|(_, l)| (l.max_body_bytes, l.rate_per_minute))
     });
     let Some((link_max, rate)) = admitted else {
-        return Err(ApiError::unauthenticated(
-            "this public link no longer admits visitors",
-        ));
+        return Err(crate::node::link_no_longer_admits());
     };
     if link_max == 0 {
         return Err(ApiError::forbidden(
@@ -303,9 +301,7 @@ fn admitting_link(node: &Node, link: &str, app: &crate::types::AppRecord) -> Res
             .map(|(a, l)| (a.app_id.clone(), l.rate_per_minute))
     });
     let Some((of, rate)) = admitted else {
-        return Err(ApiError::unauthenticated(
-            "this public link no longer admits visitors",
-        ));
+        return Err(crate::node::link_no_longer_admits());
     };
     if of != app.app_id {
         return Err(ApiError::not_found("no such app"));
