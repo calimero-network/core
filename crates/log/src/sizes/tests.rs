@@ -20,6 +20,8 @@ use crate::types::{Bytes, Entry, LogId};
 use crate::{BoxFuture, Config, Engine, Machine, NodeId, Proposal, RpcRequest, RpcResponse};
 use crate::{LogBudget, StateTx, Transport};
 
+/// Any log is over it.
+const NO_LOG: LogBudget = LogBudget { min: 0, max: 0 };
 const KEY: [u8; 32] = [3; 32];
 const GROUP: GroupId = 7;
 
@@ -1038,11 +1040,11 @@ async fn each_snapshot_being_sent_holds_the_log() {
     engine.shutdown().await;
 }
 
-/// A follower snapshots when its log's size asks for it, and by its entries while that is
-/// being counted: no log grows without a bound.
+/// While a size is being counted, a replica snapshots by its entries: no log grows without a
+/// bound. Then a follower does when its log's size asks for it, and a leader waits for a long log.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_follower_snapshots_by_its_entries_only_while_a_size_is_counted() {
-    for counting in [true, false] {
+async fn a_replica_snapshots_by_its_entries_alone_only_while_a_size_is_counted() {
+    for (counting, follows) in [(true, true), (true, false), (false, true), (false, false)] {
         let dir = tempfile::tempdir().unwrap();
         older_store(dir.path()).await;
         let held = counting.then(|| HeldCount::at(dir.path()));
@@ -1057,13 +1059,18 @@ async fn a_follower_snapshots_by_its_entries_only_while_a_size_is_counted() {
             .state
             .flags
             .led_elsewhere
-            .store(true, Ordering::Release);
-        crate::RpcTarget::snapshot_if_due(&*group, 1, u64::MAX).await;
+            .store(follows, Ordering::Release);
+        let due = |budget| crate::RpcTarget::snapshot_if_due(&*group, 1, u64::MAX, budget);
+        due(LogBudget::default()).await;
         if counting {
             until("the snapshot", || snapshot().is_some()).await;
         } else {
             tokio::time::sleep(Duration::from_millis(500)).await;
             assert_eq!(snapshot(), None);
+        }
+        if !counting && !follows {
+            due(NO_LOG).await;
+            until("the leader's, its log long enough", || snapshot().is_some()).await;
         }
         drop(held);
         engine.shutdown().await;
@@ -1137,11 +1144,11 @@ async fn an_unreadable_snapshot_record_makes_no_snapshot_due() {
     crate::testing::hold_build(dir.path(), GROUP, crate::testing::BuildPoint::Read);
     let building = || crate::testing::build_waiting(dir.path(), GROUP);
     engine.db.put_meta(GROUP, "snapshot", &"none").unwrap();
-    crate::RpcTarget::snapshot_if_due(&*group, 1, 1).await;
+    crate::RpcTarget::snapshot_if_due(&*group, 1, 1, NO_LOG).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     let built = building();
     engine.db.drop_meta(GROUP, "snapshot").unwrap();
-    crate::RpcTarget::snapshot_if_due(&*group, 1, 1).await;
+    crate::RpcTarget::snapshot_if_due(&*group, 1, 1, NO_LOG).await;
     until("a build starts", building).await;
     // Let go before the assert: a held build would keep a failed test from ending.
     crate::testing::release_build(dir.path(), GROUP);
@@ -1180,7 +1187,7 @@ async fn a_seal_for_a_follower_does_not_put_off_the_next_snapshot() {
     let sealed = engine.snapshot_file(GROUP).unwrap().unwrap().0;
     assert_eq!(sealed, group.applied());
 
-    crate::RpcTarget::snapshot_if_due(&*group, 100, u64::MAX).await;
+    crate::RpcTarget::snapshot_if_due(&*group, 100, u64::MAX, NO_LOG).await;
     until("openraft knows a snapshot as new", || {
         let known = group.raft().metrics().borrow_watched().snapshot;
         known.is_some_and(|l| l.index >= sealed)
