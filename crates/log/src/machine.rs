@@ -1037,7 +1037,10 @@ impl<M: Machine> StateMachine<M> {
                         // Only a leader is asked for one: a new one may not have noted yet
                         // that it leads, and would throw the file away.
                         sm.state.flags.led_elsewhere.store(false, Ordering::Release);
-                        sm.build().map(drop)
+                        let index = index_of(&sm.build()?.meta);
+                        // Here, as the transfer that asked may have ended meanwhile.
+                        sm.state.flags.fresh_from.sealed(index);
+                        Ok(())
                     }),
                 })
             }

@@ -228,6 +228,33 @@ async fn followers_are_sent_one_new_file_in_place_of_an_old_one() {
     assert_eq!(files(dir.path()), 1);
 }
 
+/// The transfer that asked for it was given up on: the next one sends the file all the same.
+#[tokio::test(start_paused = true)]
+async fn a_file_whose_transfer_ended_while_it_was_sealed_is_sent_to_the_next() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(dir.path(), &[3; 32]).unwrap();
+    let mut sm = without_file(&db, 1).await;
+    let snapshot = sm.get_current_snapshot().await.unwrap().unwrap();
+    let SnapshotData::Pending(pending) = snapshot.snapshot else {
+        panic!("the file is gone");
+    };
+    hold_build(dir.path(), 1, BuildPoint::Record);
+    let seal = tokio::spawn(pending.seal());
+    while !build_waiting(dir.path(), 1) {
+        // The paused clock stands while a file is written.
+        tokio::task::yield_now().await;
+    }
+    seal.abort();
+    assert!(seal.await.unwrap_err().is_cancelled());
+    // Writes outran the seal.
+    sm.state.flags.fresh_from.set(u64::MAX, Duration::ZERO);
+    release_build(dir.path(), 1);
+    drop(sm.state.flags.sealing.lock().await);
+    assert_eq!(files(dir.path()), 1);
+    let next = sm.get_current_snapshot().await.unwrap().unwrap();
+    assert!(matches!(next.snapshot, SnapshotData::File(_)));
+}
+
 /// A new file takes the disk space the log needs only where there is no old one to send.
 #[tokio::test]
 async fn an_old_file_is_sent_while_a_new_one_leaves_the_log_no_room() {
