@@ -618,16 +618,17 @@ async fn every_wait_that_fails_is_counted() {
     assert!(failures("root") > before, "an index root never reaches");
 
     node.read_org_remotely(&p.org, true);
-    let leader = p.node(p.c.system_leader());
-    // A leader that has not applied what its group committed names no index.
-    let held = Held::new(leader, leader.sys(|s| s.tenant_groups[&p.org]));
+    // Whichever node leads, it has not applied what its group committed, so it names no index.
+    let group = node.sys(|s| s.tenant_groups[&p.org]);
+    let held = [0, 1, 2].map(|i| Held::new(p.node(i), group));
     let (alice, org) = (p.alice_at(p.c.system_leader()).await, p.org.clone());
     let change = tokio::spawn(async move {
         let _late = alice.orgs().metadata(&org, json!({ "after": 1 })).await;
     });
     until(EVENTUALLY, "the group committed the change", || {
-        let s = leader.tenant_status(&p.org).unwrap();
-        s.last_log.unwrap_or(0) > s.applied
+        let dirs = (0..3).map(|i| &p.node(i).config.data_dir);
+        let mut waits = dirs.map(|dir| calimero_log::testing::apply_waiting(dir, group));
+        waits.any(|waits| waits)
     })
     .await;
     let before = failures("tenant");
