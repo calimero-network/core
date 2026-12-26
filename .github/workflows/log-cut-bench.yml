@@ -18,7 +18,7 @@ jobs:
       fail-fast: false
       matrix:
         machine: [1, 2, 3]
-        log: [215, 410, 900]
+        log: [900]
     env:
       LOG_MIB: ${{ matrix.log }}
       CARGO_INCREMENTAL: 0

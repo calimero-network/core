@@ -18,7 +18,7 @@ index 9021bc9c5d..64e03095ce 100644
          let sent = self.reopen.batcher.indexes_sent(self.id, within, answers);
          let sent = sent.into_iter().map(|after| cut::Hold {
 diff --git a/crates/log/tests/cluster.rs b/crates/log/tests/cluster.rs
-index 08dbad838f..d1de680f62 100644
+index 08dbad838f..5e7337c1e2 100644
 --- a/crates/log/tests/cluster.rs
 +++ b/crates/log/tests/cluster.rs
 @@ -98,6 +98,34 @@ struct Net {
@@ -72,7 +72,7 @@ index 08dbad838f..d1de680f62 100644
              if append && net.mute.lock().unwrap().contains(&target) {
                  return Err("no answer to an append".into());
              }
-@@ -3358,6 +3392,92 @@ mod snapshot_leases {
+@@ -3358,6 +3392,93 @@ mod snapshot_leases {
              .store(0, std::sync::atomic::Ordering::Relaxed);
          caught_up(adding).await;
      }
@@ -129,7 +129,8 @@ index 08dbad838f..d1de680f62 100644
 +            }
 +            write_s = from.elapsed().as_secs_f64();
 +        }
-+        let old = covered(&c);
++        let old = c.engine(leader).snapshot_file(1).unwrap().unwrap();
++        let old = old.1.to_path_buf().display().to_string();
 +        for i in 0..log_mib * 4 {
 +            let _index = c.put(&format!("k{}", i % KEYS), &value).await;
 +        }
@@ -158,8 +159,8 @@ index 08dbad838f..d1de680f62 100644
 +        }
 +        let joined_s = from.elapsed().as_secs_f64();
 +        let _added = adding.await;
-+        let sends = c.net.snapshots.lock().unwrap().len();
-+        let new = covered(&c) > old;
++        let sent = c.net.snapshots.lock().unwrap().clone();
++        let (sends, new) = (sent.len(), !old.contains(sent[0].1.as_str()));
 +        println!("RUN {{\"write_s\": {write_s}, \"joined_s\": {joined_s}, \"log_mib\": {}, \"written\": {}, \"leader_log_mib\": {}, \"follower_log_mib\": {}, \"sends\": {sends}, \"new\": {new}}}", log_bytes >> 20, i / 4, longest[0] >> 20, longest[1] >> 20);
 +    }
  }
