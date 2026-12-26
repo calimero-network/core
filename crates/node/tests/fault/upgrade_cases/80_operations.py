@@ -340,6 +340,69 @@ class BackupFiles(BackupStatus):
 
 
 @case
+class UploadedBackups(DeepCase):
+    name = "ops-uploaded-backups"
+    area = "Ops"
+    since = "1.0.0-rc.48"
+    seeds = ("an app backed up twice on every node, then an uploader's state file (`MEROD_BACKUP_UPLOAD_STATE`) that "
+             "names the app's backups written until then as uploaded")
+    verifies = ("a later backup deletes the app's uploaded backups and keeps the newest one, which is good, "
+                "and the app answers as before")
+
+    def _files(self, w, s):
+        """The app's backups and their manifests, in the directory the harness's nodes share."""
+        return list((Path(w.fleet.workdir) / "backups" / s["app"]).glob("[!.]*.snap*"))
+
+    def _backups(self, w, s):
+        return {f.name for f in self._files(w, s) if f.name.endswith(".snap")}
+
+    def _set_and_back_up(self, w, s):
+        """One more backup of the app on every node, told apart from the last by the second it was written in."""
+        s["n"] += 1
+        person(w, "ulf").call(s["app"], "set", {"key": "k", "value": str(s["n"])})
+        time.sleep(1.1)
+        for node in w.members():
+            _backup_answer(w, node, every=True)
+
+    def _clean_up(self, w, s):
+        """Uploads the app's backups as they are now, and waits until they went."""
+        self._set_and_back_up(w, s)
+        old = self._backups(w, s)
+        check(old, "no backup of the app was written")
+        now = int(time.time())
+        done = {f"{s['app']}/{f.name}": [f.stat().st_size, f.stat().st_mtime_ns, now] for f in self._files(w, s)}
+        # No segment counts as uploaded: the other cases' stay.
+        state = {"format": 1, "parts": {"keptBefore": 1, "at": now}, "done": done}
+        path = w.fleet.upload_state
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(state))
+        tmp.rename(path)
+
+        def gone():
+            self._set_and_back_up(w, s)
+            left = self._backups(w, s)
+            check(left and not left & old, f"uploaded backups left: {sorted(left & old)} of {sorted(left)}")
+
+        try:
+            until("the uploaded backups are deleted", gone, 60, 1)
+        finally:
+            path.unlink(missing_ok=True)
+
+    def populate(self, w):
+        s = {"app": person(w, "ulf").deploy(kv_wasm(w, self.since), "uploaded-backups"), "n": 0}
+        self._clean_up(w, s)
+        return s
+
+    def check(self, w, s):
+        eq(person(w, "ulf").result(s["app"], "get", {"key": "k"}), str(s["n"]), "the app's key")
+        check(self._backups(w, s), "a backup of the app is left")
+
+    def exercise(self, w, s):
+        self._clean_up(w, s)
+        self.check(w, s)
+
+
+@case
 class ControlGroups(DeepCase):
     name = "ops-control-groups"
     area = "Ops"

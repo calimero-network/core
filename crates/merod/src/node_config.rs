@@ -264,6 +264,13 @@ pub struct NodeArgs {
     #[arg(long, env = "MEROD_BACKUP_DIR")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub backup_dir: Option<PathBuf>,
+    /// The state file of the program that uploads `--backup-dir`, outside that
+    /// directory. With it the node deletes the bytes of files no backup needs
+    /// only once they are uploaded, and deletes uploaded backups older than the
+    /// newest complete one.
+    #[arg(long, env = "MEROD_BACKUP_UPLOAD_STATE")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backup_upload_state: Option<PathBuf>,
     /// The recovery disk: backups sealed to the public key of whoever
     /// upgrades each app (the operator, or the app's owner), which open with
     /// that key alone, so they outlive every mero-kms. A mounted plain
@@ -420,6 +427,7 @@ impl NodeArgs {
             ("--metrics-listen", self.metrics_listen.is_some()),
             ("--replicas", self.replicas.is_some()),
             ("--backup-dir", self.backup_dir.is_some()),
+            ("--backup-upload-state", self.backup_upload_state.is_some()),
             ("--recovery-dir", self.recovery_dir.is_some()),
             ("--recover-from", self.recover_from.is_some()),
             ("--restore-from", self.restore_from.is_some()),
@@ -524,6 +532,7 @@ impl NodeArgs {
             metrics_listen: self.metrics_listen.or(base.metrics_listen),
             replicas: self.replicas.or(base.replicas),
             backup_dir: self.backup_dir.or(base.backup_dir),
+            backup_upload_state: self.backup_upload_state.or(base.backup_upload_state),
             recovery_dir: self.recovery_dir.or(base.recovery_dir),
             tls_extra_roots: self.tls_extra_roots.or(base.tls_extra_roots),
             recover_from: self.recover_from.or(base.recover_from),
@@ -780,6 +789,17 @@ mod tests {
             of(&given.node.over(file)),
             [Some(7), Some(7), Some(7), Some(9)]
         );
+    }
+
+    #[test]
+    fn the_uploaders_state_file_comes_from_its_variable_and_from_the_file() {
+        let flags = <Flags as clap::CommandFactory>::command();
+        let of = (flags.get_arguments()).find(|a| a.get_id() == "backup_upload_state");
+        let env = of.and_then(clap::Arg::get_env).unwrap();
+        assert_eq!(env, "MEROD_BACKUP_UPLOAD_STATE");
+        let file: NodeArgs = toml::from_str("backup-upload-state = \"/up.json\"").unwrap();
+        let merged = NodeArgs::default().over(file).backup_upload_state;
+        assert_eq!(merged, Some(PathBuf::from("/up.json")));
     }
 
     #[test]

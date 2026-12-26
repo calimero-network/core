@@ -94,6 +94,8 @@ class Fleet(Cluster):
         self.jobs: set[int] = set()
         self.removed: set[int] = set()
         self.identity = ""
+        #: What a case says an uploader has of the backup directory; without it, nothing.
+        self.upload_state = self.workdir / "backup-upload-state.json"
         (self.workdir / "operator.key").write_text(OPERATOR_SEED)
 
     # ---- the node set
@@ -121,6 +123,12 @@ class Fleet(Cluster):
         # passkey ceremony opens a session bound to the package (the deep case `app-channels`).
         return a + ["--operator-key", OPERATOR_PUBLIC, *self.governance,
                     "--tee-release", self.release[i], "--apps-domain", "localhost"]
+
+    def start_node(self, i, wait=True):
+        if i not in self.jobs:
+            # In the environment: an earlier release has no such flag, and passes the variable over.
+            self.node_env.setdefault(i, {})["MEROD_BACKUP_UPLOAD_STATE"] = str(self.upload_state)
+        super().start_node(i, wait)
 
     def running(self):
         return [i for i, p in self.procs.items() if p is not None and p.poll() is None]

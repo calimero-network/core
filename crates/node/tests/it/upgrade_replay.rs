@@ -108,6 +108,7 @@ fn config(dir: &Path, port: u16, release: &str) -> Config {
         metrics_listen: None,
         replicas: 1,
         backup_dir: None,
+        backup_upload_state: None,
         recovery_dir: None,
         recover_from: None,
         restore_from: None,

@@ -63,6 +63,7 @@ mode `0600`.
 | `metrics-listen` | `"ip:port"` | none (off) | [Observability](/operate/observability/#collecting-metrics) |
 | `replicas` | integer | `3` | How many nodes hold each new app. |
 | `backup-dir` | path | none | [Runbooks](/operate/runbooks/#back-up-app-state) |
+| `backup-upload-state` | path | none (no uploader) | [Operator](/protocol/operator/#backups) |
 | `recovery-dir` | path | none | [Deployment](/operate/deployment/#backups-and-the-recovery-disk) |
 | `restore-from` | path | none | With `bootstrap`: [found a cluster again](/operate/runbooks/#found-a-cluster-again-from-its-backups). Leave it out of the file once the cluster runs. |
 | `recover-from` | path | none | With `bootstrap`: [recover from a recovery disk](/operate/runbooks/#recover-after-every-key-service-is-gone). Conflicts with `restore-from`. |
