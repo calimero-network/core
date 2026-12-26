@@ -14,6 +14,8 @@ use calimero_identity::testing::SoftAuthenticator;
 use calimero_node::attest::Mode;
 use calimero_node::{run, run_job, Config, JobConfig, Running, RunningJob};
 
+use crate::harness::poll;
+
 pub mod egress;
 pub mod paging;
 
@@ -142,6 +144,7 @@ impl Cluster {
     }
 
     pub async fn start_with(n: u64, configure: impl Fn(&mut Config)) -> Self {
+        let deadline = tokio::time::Instant::now() + crate::harness::FORMS_WITHIN;
         // `free_port` hands the port back before a node binds it, so another test
         // can take it meanwhile: a cluster that loses that race starts again on
         // other ports, as `tests/harness/cluster.rs` does.
@@ -158,7 +161,7 @@ impl Cluster {
                 .enumerate()
                 .map(|(i, u)| (i as u64 + 1, u.clone()))
                 .collect();
-            let mut nodes = Vec::new();
+            let mut nodes: Vec<Option<Running>> = Vec::new();
             let mut dirs = Vec::new();
             let mut configs = Vec::new();
             // `c` keeps these apart from `harness::cluster_name`'s, whose counter is its own
@@ -235,7 +238,7 @@ impl Cluster {
                 };
                 configure(&mut config);
                 configs.push(config.clone());
-                match run(config).await {
+                match crate::harness::start_by(deadline, config, nodes.iter().flatten()).await {
                     Ok(r) => nodes.push(Some(r)),
                     Err(e) => {
                         failed = Some(e);
@@ -261,14 +264,7 @@ impl Cluster {
             configs,
             _dirs: dirs,
         };
-        // Wait for the system group to elect and every node to know them all.
-        crate::harness::poll::until(Duration::from_secs(30), "the cluster formed", || {
-            c.nodes
-                .iter()
-                .flatten()
-                .all(|r| r.node.sys(|s| s.fleet.nodes.len() == n as usize))
-        })
-        .await;
+        crate::harness::formed(deadline, c.nodes.iter().flatten(), n as usize).await;
         c
     }
 
@@ -385,6 +381,21 @@ impl Cluster {
             .hosted(app)
             .unwrap()
             .applied()
+    }
+
+    /// Waits until node `i` has applied what `app`'s leader has, and answers its index:
+    /// a call is answered once a majority holds it, which may leave node `i` out.
+    pub async fn caught_up_on(&self, i: usize, app: &str) -> u64 {
+        poll::found(
+            poll::EVENTUALLY,
+            &format!("node {i} applied what the leader has"),
+            || {
+                let target = self.applied_on(self.app_leader(app)?, app);
+                let group = self.nodes[i].as_ref()?.node.hosted(app)?;
+                Some(group.applied()).filter(|applied| *applied >= target)
+            },
+        )
+        .await
     }
 }
 

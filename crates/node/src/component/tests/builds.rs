@@ -21,6 +21,7 @@ const OWN: &str = "1.0.0";
 const GROUP: u64 = 5;
 const LAST: u64 = 40;
 const UPLOAD: u64 = 26;
+const LANES: usize = 4; // cases built side by side: each mostly waits for the disk
 
 type Rows = Vec<(Vec<u8>, Vec<u8>)>;
 
@@ -105,21 +106,7 @@ impl Ran {
     /// The copy of `node` at `index`, with a proof of entry `proven_at`. Answers its name.
     fn copy_by(&self, dir: &Path, node: u64, index: u64, proven_at: u64) -> String {
         let rows = &self.rows[usize::try_from(index).unwrap()];
-        let manifest = CopyManifest {
-            format: 2,
-            merod: OWN.into(),
-            release: "test".into(),
-            node,
-            of: history(),
-            last: self.id(index),
-            digest: self.at(index).digest,
-            digest_version: DIGEST_VERSION,
-            state_bytes: 0,
-            state_rows: 0,
-            at: 1,
-            sha256: String::new(),
-            needed_to_read: Vec::new(),
-        };
+        let manifest = self.manifest(node, index, self.at(index).digest);
         let name = copy::write(dir, &KEY, manifest, |out| {
             rows.iter().try_for_each(|(k, v)| out.row(k, v))
         })
@@ -135,22 +122,30 @@ impl Ran {
     }
 
     fn wrong_copy_by(&self, dir: &Path, node: u64, index: u64, rows: &Rows) -> String {
-        let any = self.copy_at(dir, index);
-        let good = Copy::find(dir, &KEY, "app", &any, OWN).unwrap().manifest;
-        for suffix in ["", ".manifest", ".proof"] {
-            std::fs::remove_file(dir.join("app").join(format!("{any}{suffix}"))).unwrap();
-        }
         let of = |d: StateDigest, (k, v): &(Vec<u8>, Vec<u8>)| d.plus(StateDigest::of_row(k, v));
         let digest = rows.iter().fold(StateDigest::default(), of);
-        let its = CopyManifest {
-            node,
-            digest,
-            ..good
-        };
-        copy::write(dir, &KEY, its, |out| {
+        copy::write(dir, &KEY, self.manifest(node, index, digest), |out| {
             rows.iter().try_for_each(|(k, v)| out.row(k, v))
         })
         .unwrap()
+    }
+
+    fn manifest(&self, node: u64, index: u64, digest: StateDigest) -> CopyManifest {
+        CopyManifest {
+            format: 2,
+            merod: OWN.into(),
+            release: "test".into(),
+            node,
+            of: history(),
+            last: self.id(index),
+            digest,
+            digest_version: DIGEST_VERSION,
+            state_bytes: 0,
+            state_rows: 0,
+            at: 1,
+            sha256: String::new(),
+            needed_to_read: Vec::new(),
+        }
     }
 
     /// The pack of `minute`: entries `from` to `to`, or none, of a log committed up to `to`.
@@ -294,6 +289,17 @@ fn files(dir: &Path) -> Vec<String> {
         }
     }
     out
+}
+
+/// A directory with the same files as `dir`.
+fn cloned(dir: &Path) -> tempfile::TempDir {
+    let to = tempfile::tempdir().unwrap();
+    for file in files(dir) {
+        let path = to.path().join(Path::new(&file).strip_prefix(dir).unwrap());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let _bytes = std::fs::copy(&file, path).unwrap();
+    }
+    to
 }
 
 /// The rows of a built backup, read as a restore reads them.
@@ -1546,44 +1552,57 @@ fn a_copy_proven_on_the_way_is_taken_though_its_node_went_wrong_later() {
     assert_eq!(named, ["pieces/1.2.pack"]);
 }
 
+/// Takes row `lost` from node 2's copy, and answers how often the copy was named for it.
+fn lose_a_row(ran: &Ran, lost: usize) -> usize {
+    let mut named = 0;
+    // A copy is flushed to disk as it is written, so these are written once for all cases.
+    let copies = tempfile::tempdir().unwrap();
+    let _proven = ran.copy_at(copies.path(), 4);
+    let mut rows = ran.rows[20].clone();
+    let _lost = rows.remove(lost);
+    let wrong = ran.wrong_copy(copies.path(), 20, &rows);
+    let its = Copy::find(copies.path(), &KEY, "app", &wrong, OWN).unwrap();
+    its.put_proof(&KEY, &ran.proof(32)).unwrap();
+    for ends in [&[24, 40][..], &[40]] {
+        // Whether the replicas agreed where the packs end, too.
+        for agreed_at in [None, Some(4)] {
+            let dir = cloned(copies.path());
+            let mut from = 5;
+            for (minute, end) in (1..).zip(ends) {
+                let says = Says {
+                    proof: agreed_at.map(|at| ran.proof(at)),
+                    ..Says::default()
+                };
+                ran.pack_as(dir.path(), minute, Some(from), *end, &says);
+                from = end + 1;
+            }
+            let to = tempfile::tempdir().unwrap();
+            let built = build_unproven(dir.path(), to.path(), ends.len() as u64);
+            let built = built.unwrap_or_else(|e| panic!("{ends:?} {agreed_at:?} {lost}: {e}"));
+            assert!(rows_of_built(to.path(), &built) == ran.rows[40]);
+            assert_eq!(built.proven, agreed_at.is_none());
+            let files: Vec<_> = built.unread.files.iter().map(|u| u.file.clone()).collect();
+            let copy = format!("app/{wrong}");
+            assert!(files.iter().all(|f| *f == copy), "{files:?}");
+            named += files.len();
+        }
+    }
+    named
+}
+
 /// Node 2's copy at 20 lacks a row, and a majority agreed on the app's true state at 32. Whatever
 /// row it is, and wherever the good packs of node 1 end, they are not to blame.
 #[test]
 fn a_copy_that_does_not_come_to_its_proof_gives_way_to_an_older_one() {
-    let ran = ran();
-    let mut named = 0;
-    for ends in [&[24, 40][..], &[40]] {
-        // Whether the replicas agreed where the packs end, too.
-        for agreed_at in [None, Some(4)] {
-            for lost in 0..ran.rows[20].len() {
-                let dir = tempfile::tempdir().unwrap();
-                let _proven = ran.copy_at(dir.path(), 4);
-                let mut rows = ran.rows[20].clone();
-                let _lost = rows.remove(lost);
-                let wrong = ran.wrong_copy(dir.path(), 20, &rows);
-                let its = Copy::find(dir.path(), &KEY, "app", &wrong, OWN).unwrap();
-                its.put_proof(&KEY, &ran.proof(32)).unwrap();
-                let mut from = 5;
-                for (minute, end) in (1..).zip(ends) {
-                    let says = Says {
-                        proof: agreed_at.map(|at| ran.proof(at)),
-                        ..Says::default()
-                    };
-                    ran.pack_as(dir.path(), minute, Some(from), *end, &says);
-                    from = end + 1;
-                }
-                let to = tempfile::tempdir().unwrap();
-                let built = build_unproven(dir.path(), to.path(), ends.len() as u64);
-                let built = built.unwrap_or_else(|e| panic!("{ends:?} {agreed_at:?} {lost}: {e}"));
-                assert!(rows_of_built(to.path(), &built) == ran.rows[40]);
-                assert_eq!(built.proven, agreed_at.is_none());
-                let files: Vec<_> = built.unread.files.iter().map(|u| u.file.clone()).collect();
-                let copy = format!("app/{wrong}");
-                assert!(files.iter().all(|f| *f == copy), "{files:?}");
-                named += files.len();
-            }
-        }
-    }
+    let ran = &ran();
+    let lane = |first| {
+        let lost = (first..ran.rows[20].len()).step_by(LANES);
+        lost.map(|lost| lose_a_row(ran, lost)).sum::<usize>()
+    };
+    let named: usize = std::thread::scope(|s| {
+        let lanes: Vec<_> = (0..LANES).map(|l| s.spawn(move || lane(l))).collect();
+        lanes.into_iter().map(|l| l.join().unwrap()).sum()
+    });
     assert!(named > 0, "some row was still missing at the proof");
 }
 

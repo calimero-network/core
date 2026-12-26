@@ -6,8 +6,8 @@ import json
 import time
 
 from rv2 import items
-from upgrade_deep import (DeepCase, anyone, check, decisions, eq, fixture, install, kv_wasm, ops, people, person,
-                          refused, same_decisions)
+from upgrade_deep import (DeepCase, anyone, check, decisions, eq, fixture, install, join, kv_wasm, new_org, ops,
+                          people, person, refused, same_decisions, signed_ops)
 from upgrade_deep import not_covered, until
 from upgrade_path import case
 
@@ -367,6 +367,81 @@ class UpgradeKeys(DeepCase):
         eq(uma.result(s["app"], "get", {"key": "k"}), "kept", "data across the key's upgrade")
 
 
+@case
+class JointAccounts(DeepCase):
+    name = "joint-accounts"
+    area = "Accounts"
+    since = "1.0.3"
+    seeds = ("a joint account of three members that acts with two of them (`CreateJointAccount`, accepted by each), "
+             "made while the operator's setting is on; an organization and two apps handed to it; one approval waiting "
+             "on each app (`ApproveJointAction`)")
+    verifies = ("the account's name, members and threshold; each waiting action with who approved it, as every node "
+                "lists them; the apps' owner and data; on the new release a second member's approval carries one "
+                "action out, once")
+
+    def populate(self, w):
+        jill, jack, june = people(w, "jill", "jack", "june")
+        org = new_org(jill, "Joint Org")
+        apps = [jill.deploy(kv_wasm(w, self.since), name, org=org) for name in ("room", "hall")]
+        for app in apps:
+            jill.call(app, "set", {"key": "k", "value": "kept"})
+        # The rolled cluster logs the version that brings `jointAccounts` within seconds.
+        until("the operator allows joint accounts",
+              lambda: signed_ops(w, "POST", "ops/joint-accounts", {"allowed": True}), 60)
+        members = [p.id for p in (jill, jack, june)]
+        joint = until("a joint account is made",
+                      lambda: jill.raw("post", "joint-accounts",
+                                       {"name": "Three", "members": members, "threshold": 2}), 60)["accountId"]
+        for p in (jack, june):
+            p.raw("post", f"joint-accounts/{joint}/accept", {})
+        join(jill, org, jack, june)
+        # Nobody may change alone who reaches the apps, or the handover is refused.
+        for account in (*members, None):
+            jill.raw("post", f"orgs/{org}/capabilities",
+                     {"capabilities": 0, **({"account": account} if account else {})})
+        jill.raw("post", f"orgs/{org}/members", {"account": joint, "role": "owner"})
+        for app in apps:
+            jill.raw("post", f"apps/{app}/transfer", {"to": joint})
+        s = {"joint": joint, "members": members, "apps": apps, "owners": {app: joint for app in apps}, "waiting": {}}
+        for app, first in zip(apps, (jill, jack)):
+            self._half(s, first, app)
+        return s
+
+    def _transfer(self, s, who, app):
+        return who.raw("post", f"apps/{app}/transfer", {"to": s["members"][0], "jointAccount": s["joint"]})
+
+    def _half(self, s, who, app):
+        """The app's transfer to the first member, approved by `who` alone."""
+        refused("JOINT_APPROVALS_NEEDED", lambda: self._transfer(s, who, app), "one of two members acts alone")
+        s["waiting"][app] = [who.id]
+
+    def check(self, w, s):
+        june = person(w, "june")
+        for n in w.members():
+            listed = {a["accountId"]: a for a in june.get("joint-accounts", node=n)["items"]}
+            joint = listed.get(s["joint"]) or {}
+            eq((joint.get("name"), joint.get("threshold")), ("Three", 2), f"the joint account on node {n}")
+            eq({m["accountId"]: m["accepted"] for m in joint["members"]}, {m: True for m in s["members"]},
+               f"its members on node {n}")
+            eq({a["subject"]: a["approvedBy"] for a in joint["actions"]}, s["waiting"],
+               f"the approvals that wait, on node {n}")
+        for app, owner in s["owners"].items():
+            eq(june.get(f"apps/{app}")["owner"], owner, "the app's owner")
+            eq(june.result(app, "get", {"key": "k"}), "kept", "the app's data")
+
+    def exercise(self, w, s):
+        jill, jack, june = people(w, "jill", "jack", "june")
+        room = s["apps"][0]
+        self._transfer(s, june, room)
+        s["owners"][room] = jill.id
+        del s["waiting"][room]
+        # Handed back, the approvals that carried it out count no more.
+        jill.raw("post", f"apps/{room}/transfer", {"to": s["joint"]})
+        s["owners"][room] = s["joint"]
+        self._half(s, jack, room)
+        self.check(w, s)
+
+
 # What no case in this file seeds yet, and why (the matrix lists it as not covered).
 
 not_covered("Keys", "An API key made with follow-ups (`POST /auth/apikeys { then }`): confirm calls approved by the "
@@ -438,9 +513,9 @@ not_covered("Accounts", "The account screens on the node (`GET /account`, `POST 
             "`the_account_screens_change_what_is_the_persons_with_a_passkey` (`consent_page/account_page.rs`) covers it "
             "on one build")
 
-not_covered("Accounts", "Joint accounts (`/joint-accounts`, `jointAccount` on an app's upgrade, transfer and export; "
-            "`Account::joint`, `Accounts::joint`; `/ops/joint-accounts`, `Fleet::joint_accounts_allowed`)",
-            "no release has them to roll from, and `.github/upgrade-from` names a hard cutover, so no case seeded after "
-            "the roll could run yet. `any_two_of_three_members_act_and_an_approval_counts_for_one_action_until_it_expires` "
-            "(`joint_accounts.rs`) and `a_joint_account_exports_once_to_the_member_its_members_name` "
-            "(`component_files/xcall_bytes.rs`) cover them on one build")
+not_covered("Accounts", "An upgrade or an export a joint account's members approve (`jointAccount` on `/upgrade` and "
+            "`/export`, `SpendJointExport`)",
+            "their approvals wait and are used up as the transfer's are, which the `joint-accounts` case seeds. "
+            "`a_waiting_approval_survives_restarts_and_new_leaders` (`joint_accounts.rs`) and "
+            "`a_joint_account_exports_once_to_the_member_its_members_name` (`component_files/xcall_bytes.rs`) cover them "
+            "on one build")

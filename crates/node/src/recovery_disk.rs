@@ -514,17 +514,10 @@ pub fn files_of(dir: &Path, prefix: &str) -> EyreResult<Vec<PathBuf>> {
     Ok(out)
 }
 
-/// Whether `dir` holds a file of the subject `prefix` at `index` of `group`.
-pub fn holds(dir: &Path, prefix: &str, index: u64, group: u64) -> EyreResult<bool> {
-    let at_index = files_of(dir, &format!("{prefix}{index:020}."))?;
-    Ok(at_index
-        .iter()
-        .any(|f| read(f).is_ok_and(|o| o.header.group == group)))
-}
-
 /// Keep the newest [`KEEP`] files of one subject ([`sort_oldest_first`]) and the newest of
-/// `group`, which it is in now; a file that does not read stays. Answers how many went.
-pub fn prune(dir: &Path, prefix: &str, group: u64) -> EyreResult<usize> {
+/// `group`, which it is in now; a file that does not read stays, as does `written`, the file this
+/// pass wrote: a cluster founded again starts its log at a low index. Answers how many went.
+pub fn prune(dir: &Path, prefix: &str, group: u64, written: Option<&Path>) -> EyreResult<usize> {
     let mut files: Vec<Opened> = files_of(dir, prefix)?
         .iter()
         .filter_map(|f| read(f).ok())
@@ -534,7 +527,7 @@ pub fn prune(dir: &Path, prefix: &str, group: u64) -> EyreResult<usize> {
     let excess = files.len().saturating_sub(KEEP);
     let mut gone = 0;
     for (i, old) in files.iter().enumerate().take(excess) {
-        if Some(i) != present {
+        if Some(i) != present && Some(old.path.as_path()) != written {
             std::fs::remove_file(&old.path)?;
             gone += 1;
         }
@@ -706,7 +699,7 @@ mod tests {
             s.index = index;
             let _path = write(dir.path(), s, &public, &signer, |out| out(b"")).unwrap();
         }
-        assert_eq!(prune(dir.path(), "app-app.", 7).unwrap(), 2);
+        assert_eq!(prune(dir.path(), "app-app.", 7, None).unwrap(), 2);
         let left = files_of(dir.path(), "app-app.").unwrap();
         assert_eq!(left.len(), KEEP);
         assert!(left[0].to_string_lossy().contains(&format!("{:020}", 3)));
@@ -729,18 +722,20 @@ mod tests {
         let unread = dir.path().join(format!("app-app.{:020}.0{SUFFIX}", 0));
         std::fs::write(&unread, b"cut").unwrap();
         let then = 1_700_000_000;
-        assert!(!holds(dir.path(), "app-app.", 4, 8).unwrap());
         let _new = file(8, 4, then + 1).unwrap();
-        assert!(holds(dir.path(), "app-app.", 4, 8).unwrap());
-        assert_eq!(prune(dir.path(), "app-app.", 8).unwrap(), 1);
+        assert_eq!(prune(dir.path(), "app-app.", 8, None).unwrap(), 1);
         assert_eq!(kept(), [(7, 4), (8, 4), (7, 5)]);
         // Of the group it is in now one stays, also where this node's clock went back.
         for index in 1..=2 {
             let _new = file(9, index, then - 1).unwrap();
         }
-        assert_eq!(prune(dir.path(), "app-app.", 9).unwrap(), 1);
+        assert_eq!(prune(dir.path(), "app-app.", 9, None).unwrap(), 1);
         assert_eq!(kept(), [(9, 2), (7, 4), (8, 4), (7, 5)]);
         assert!(unread.exists());
+        // The file just written stays also where its log starts again in the same group.
+        let again = file(7, 1, then - 2).unwrap();
+        let _gone = prune(dir.path(), "app-app.", 7, Some(&again)).unwrap();
+        assert!(again.exists());
     }
 
     #[test]

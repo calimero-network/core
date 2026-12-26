@@ -242,6 +242,91 @@ async fn ops_moves_an_app_and_points_followers_at_the_leader() {
         .unwrap();
 }
 
+/// A backup of an app while its leader sends a lagging replica a snapshot, and writes go on: the
+/// backup holds the newest of them, the replica reads the file it was sent to its end, and only
+/// the leader has a snapshot file after.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_backup_during_a_transfer_and_the_transfer_both_end_whole() {
+    use calimero_log::testing::{build_waiting, hold_build, release_build, BuildPoint};
+
+    let mut c = Cluster::start_with(3, |cfg| cfg.raft.snapshot_every = 1_000_000).await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let bundle = alice.packages().bundle_put(kv_wasm()).await.unwrap().hash;
+    let app = alice
+        .apps()
+        .create(typed(json!({ "name": "kv", "bundle": &bundle })))
+        .await
+        .map(|a| a.app_id)
+        .unwrap();
+    let leader = c.app_leader(&app).unwrap();
+    let lagging = (leader + 1) % 3;
+    c.stop(lagging).await;
+    let cl = c.client(leader);
+    let _s = cl.sign_in(&mut pk).await.unwrap();
+    let put = async |key: &str, value: &str| {
+        let args = json!({ "key": key, "value": value });
+        let call = cl.apps().call(&app, "set", Some(args), None, None, None);
+        call.await.unwrap().index
+    };
+    // Several pieces of a snapshot, in values an event can carry.
+    let large = "v".repeat(15 * 1024);
+    let mut last = 0;
+    for i in 0..240 {
+        last = put(&format!("k{i}"), &large).await;
+    }
+    for i in [leader, 3 - leader - lagging] {
+        let g = hosted_on(&c, i, &app).await;
+        assert!(g.wait_applied(last, Duration::from_secs(10)).await);
+        g.snapshot_through(last, Duration::from_secs(30))
+            .await
+            .unwrap();
+        g.purge_log_through(last, Duration::from_secs(30))
+            .await
+            .unwrap();
+    }
+
+    let group = hosted_on(&c, leader, &app).await.id();
+    let to = c.configs[lagging].data_dir.clone();
+    hold_build(&to, group, BuildPoint::Receive);
+    c.restart(lagging, |_| {}).await;
+    crate::harness::poll::until(Duration::from_secs(60), "a transfer", || {
+        build_waiting(&to, group)
+    })
+    .await;
+    last = put("k0", "newest").await;
+    let node = Arc::clone(&c.nodes[leader].as_ref().unwrap().node);
+    let report = node.backup().await.unwrap();
+    assert!(report.backed_up.contains(&app), "{report:?}");
+    let dir = node.config.backup_dir.clone().unwrap();
+    let found =
+        calimero_node::backup::find_newest(&dir, node.cluster_key(), &app, |_, _| true).unwrap();
+    assert!(found.index >= last, "{} is before {last}", found.index);
+    assert!(build_waiting(&to, group), "the transfer still runs");
+    let at_the_sender = node.engine.snapshot_file(group).unwrap().unwrap();
+    assert!(at_the_sender.0 >= last, "the file sent was replaced");
+    drop(at_the_sender);
+    release_build(&to, group);
+
+    let g = hosted_on(&c, lagging, &app).await;
+    assert!(g.wait_applied(last, Duration::from_secs(60)).await);
+    let installed = g.metrics().snapshot.map(|l| l.index);
+    assert!(installed.is_some_and(|at| at < last), "{installed:?}");
+    let files = |i: usize| {
+        let dir = c.configs[i].data_dir.join("snapshots");
+        let of_app = format!("g{group}-");
+        let names = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|f| f.unwrap().file_name());
+        names
+            .filter(|n| n.to_string_lossy().starts_with(&of_app))
+            .count()
+    };
+    crate::harness::poll::until(Duration::from_secs(20), "the leader's file alone", || {
+        (0..3).all(|i| files(i) == usize::from(i == leader))
+    })
+    .await;
+}
+
 /// Unique ids, timers and the host records through a snapshot install: a follower that was
 /// down while the log moved past what the leader keeps installs the leader's
 /// snapshot, then leads. Its `last_id`, timer slots, `install_ts_ms` and
@@ -268,7 +353,7 @@ async fn a_snapshot_install_carries_a_components_host_records() {
     let lagging = (leader + 1) % 3;
     let other = (leader + 2) % 3;
     let mut issued = vec![new_id(&alice, &app).await];
-    let lagging_applied = c.applied_on(lagging, &app);
+    let lagging_applied = c.caught_up_on(lagging, &app).await;
     c.stop(lagging).await;
 
     // While it is down: a tick, and enough entries that the leader's log no
@@ -295,13 +380,7 @@ async fn a_snapshot_install_carries_a_components_host_records() {
     .await;
     let target = c.applied_on(leader, &app);
     let group = hosted_on(&c, lagging, &app).await;
-    let node = &c.nodes[lagging].as_ref().unwrap().node;
-    let snapshot = || {
-        node.engine
-            .snapshot_file(group.id())
-            .unwrap()
-            .map(|(index, _, _)| index)
-    };
+    let snapshot = || group.metrics().snapshot.map(|l| l.index);
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
     while group.applied() < target || snapshot().is_none() {
         assert!(

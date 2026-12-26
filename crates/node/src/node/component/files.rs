@@ -166,6 +166,7 @@ pub(crate) struct Probes {
     pub run_kicks: std::sync::atomic::AtomicU64,
     pub blob_puts_seen: std::sync::atomic::AtomicU64,
     pub conflict_next_call: std::sync::atomic::AtomicBool,
+    pub oversize_next_usage: std::sync::atomic::AtomicBool,
     /// How many times a leader asked an app whether a sweep is due.
     pub sweep_scans: std::sync::atomic::AtomicU64,
     /// How many runs this node made for entries it was to log.
@@ -186,6 +187,8 @@ pub(crate) struct Probes {
     pub attempt_limits: std::sync::Mutex<super::AttemptLimits>,
     /// How many times this node went to delete segments.
     pub segment_deletes: std::sync::atomic::AtomicU64,
+    /// The wall time of each call run this node finished.
+    pub call_runs: std::sync::Mutex<Vec<std::time::Duration>>,
     /// While set, every run final this node logs conflicts.
     pub conflict_finals: std::sync::atomic::AtomicBool,
     pub never_placed: std::sync::atomic::AtomicBool,
@@ -311,6 +314,7 @@ impl Default for Probes {
             run_kicks: std::sync::atomic::AtomicU64::new(0),
             blob_puts_seen: std::sync::atomic::AtomicU64::new(0),
             conflict_next_call: std::sync::atomic::AtomicBool::new(false),
+            oversize_next_usage: std::sync::atomic::AtomicBool::new(false),
             sweep_scans: std::sync::atomic::AtomicU64::new(0),
             logged_runs: std::sync::atomic::AtomicU64::new(0),
             attempts: std::sync::atomic::AtomicU64::new(0),
@@ -321,6 +325,7 @@ impl Default for Probes {
             on_cut: std::sync::Mutex::default(),
             attempt_limits: std::sync::Mutex::default(),
             segment_deletes: std::sync::atomic::AtomicU64::new(0),
+            call_runs: std::sync::Mutex::new(Vec::new()),
             conflict_finals: std::sync::atomic::AtomicBool::new(false),
             never_placed: std::sync::atomic::AtomicBool::new(false),
             forge_next_publish: std::sync::atomic::AtomicBool::new(false),

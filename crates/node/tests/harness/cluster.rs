@@ -11,13 +11,60 @@ use calimero_client::{Client, Policy};
 use calimero_identity::testing::SoftAuthenticator;
 use calimero_node::attest::Mode;
 use calimero_node::{run, Config, Running};
+use tokio::time::Instant;
 
 #[path = "eventually.rs"]
 pub mod poll;
 
 pub const ORIGIN: &str = "http://localhost:3000";
+pub const FORMS_WITHIN: Duration = Duration::from_secs(25); // from the first start; CI stops at 30 s
 pub const PORTS_FROM: u16 = 12_000; // first port `free_port` hands out
 const PORTS_SPAN: u16 = 20_000; // how many ports it chooses among, ending below 32768
+
+/// Starts one of a new cluster's nodes. A node waits here for the cluster key, so this
+/// shares the deadline of [`formed`].
+pub async fn start_by<'a>(
+    deadline: Instant,
+    config: Config,
+    up: impl Iterator<Item = &'a Running>,
+) -> eyre::Result<Running> {
+    let id = config.node_id;
+    tokio::time::timeout_at(deadline, run(config))
+        .await
+        .unwrap_or_else(|_| {
+            let up = seen(up);
+            panic!("cluster did not form within {FORMS_WITHIN:?}: node {id} did not start; started: {up:?}")
+        })
+}
+
+/// Waits for the system group to elect and every node to know all `n`, or panics with what
+/// each one sees.
+pub async fn formed<'a>(
+    deadline: Instant,
+    nodes: impl Iterator<Item = &'a Running> + Clone,
+    n: usize,
+) {
+    while !nodes
+        .clone()
+        .all(|r| r.node.sys(|s| s.fleet.nodes.len() == n))
+    {
+        if Instant::now() >= deadline {
+            let seen = seen(nodes);
+            panic!("cluster did not form within {FORMS_WITHIN:?}: {seen:?}");
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+fn seen<'a>(nodes: impl Iterator<Item = &'a Running>) -> Vec<String> {
+    nodes
+        .map(|r| {
+            let st = r.node.system.status();
+            let nodes = r.node.sys(|s| s.fleet.nodes.len());
+            format!("nodes {nodes}, term {}, leader {:?}", st.term, st.leader)
+        })
+        .collect()
+}
 
 /// The kv fixture (`apps/fixture-kv`: `set`, `get`, `entries`, `remove`, ...) as a
 /// component, built on first use and cached by source hash under
@@ -318,6 +365,7 @@ impl Cluster {
     }
 
     async fn start_on(n: u64, sparse: Option<usize>, configure: impl Fn(&mut Config)) -> Self {
+        let deadline = Instant::now() + FORMS_WITHIN;
         // `free_port` hands the port back before a node binds it, so another
         // test can take it meanwhile: a cluster that loses that race starts
         // again on other ports.
@@ -339,7 +387,7 @@ impl Cluster {
                 let ids: Vec<u64> = (1..=unplaced as u64).collect();
                 calimero_node::testing::never_place(&name, &ids);
             }
-            let mut nodes = Vec::new();
+            let mut nodes: Vec<Option<Running>> = Vec::new();
             let mut dirs = Vec::new();
             let mut failed = None;
             for i in 0..ports.len() {
@@ -347,7 +395,7 @@ impl Cluster {
                 let mut config = node_config(i as u64 + 1, &peers, dir.path());
                 config.cluster.clone_from(&name);
                 configure(&mut config);
-                match run(config).await {
+                match start_by(deadline, config, nodes.iter().flatten()).await {
                     Ok(r) => nodes.push(Some(r)),
                     Err(e) => {
                         failed = Some(e);
@@ -374,25 +422,8 @@ impl Cluster {
             _dirs: dirs,
             sparse,
         };
-        // Wait for the system group to elect and every node to know them all.
-        for _ in 0..300 {
-            let ready = c
-                .nodes
-                .iter()
-                .flatten()
-                .all(|r| r.node.sys(|s| s.fleet.nodes.len() == n as usize));
-            if ready {
-                return c;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        let seen: Vec<String> = c
-            .nodes
-            .iter()
-            .flatten()
-            .map(|r| r.node.sys(|s| format!("nodes {}", s.fleet.nodes.len())))
-            .collect();
-        panic!("cluster did not form: {seen:?}");
+        formed(deadline, c.nodes.iter().flatten(), n as usize).await;
+        c
     }
 
     pub fn client(&self, i: usize) -> Client {

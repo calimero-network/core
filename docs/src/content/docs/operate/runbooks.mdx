@@ -217,8 +217,12 @@ backup --all` backs up every group the node holds, leader or not.
   not good says why in its `backup.reason`, in `ops status` for an app and in `ops
   groups` for the rest: `failed` (the disk is full, say), `stopped` or `behind` ask
   for a look at the node's log (`behind` is also a group whose leader did not answer,
-  as on the survivors of a lost majority), `unreadable` for moving the damaged file away, and
-  `unclear` for moving older backups away. It reads the node's own directory, not
+  as on the survivors of a lost majority), `unreadable` for another look after the
+  next two passes (the node writes its own last backup again; a file that stays
+  damaged is one it does not replace: move it away, unless `ops backup` fails and names
+  the group: then its snapshot does not open either, and it needs a newer one, which the
+  node takes as the group goes on writing), and `unclear` for moving older
+  backups away. The status reads the node's own directory, not
   where you copied it, and does not cover the contents of apps' files (no backup
   holds them) or code damaged in `code/`. It tells of the last pass only: after `ops backup
   --all` on a survivor, read that command's answer, or the status within a minute, before the
