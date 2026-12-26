@@ -27,7 +27,7 @@ ASKED = "requests outside raft: a minute"
 ASKED_EACH = "requests outside raft: for each new state"
 # figure: (limit, whether in percent of the base)
 LIMITS = {
-    "quiet": {NEW: (0, False), DISK: (0.1, False), REST: (5, True), CPU: (0.05, False), ASKED: (5, False)},
+    "quiet": {NEW: (0, False), DISK: (0.1, False), REST: (5, True), CPU: (5, True), ASKED: (5, False)},
     "few-active": {NEW: (5, True), DISK: (10, True), REST: (5, True), ASKED_EACH: (1.2, False)},
 }
 MACHINES = 3  # fewer kept: nothing is passed
