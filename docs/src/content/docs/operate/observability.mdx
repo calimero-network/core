@@ -398,6 +398,9 @@ prints the text, or mdma's `OpsClient` (`mdma_common.cloud_v2`).
 | `calimero_system_family_state_bytes`, `calimero_system_family_groups` | grows with organizations and sessions; on more than three nodes, `voter` and `leader` spread across them | one node far above the others in `voter` or `leader`: its share of the control plane's writes is not spreading (leadership does not move back after a failover) |
 | `rate(calimero_leader_index_unanswered_total)` | near 0 | rising: rounds are failing to reach a group's leader (an election, an unreachable node), and access checks wait to retry |
 | `calimero_removed_node_still_member` | absent | a series that stays for 10 minutes: the removal of `node` waits for something the leader's log names. Keep the node running until it is gone ([Remove a node](/operate/runbooks/#remove-a-node)) |
+| `calimero_backup_segments_waiting` | falls to 0 after new files | not falling over an hour: the backup directory takes no file bytes, less than 15 % of its disk is free, or no replica gives bytes this node lacks; where each shows is in the [runbook](/operate/runbooks/#back-up-app-state) |
+| `calimero_backup_segments_held` | near 0 | rising: bytes of deleted files stay on the data disk, because no backup pass has copied them |
+| `calimero_backup_segments_lost_total` | not rising | any rise: bytes were gone before a backup had them, so the backups that list them do not restore |
 | `calimero_group_diverged` | absent | any series: a replica applied differently from its leader ([runbook](/operate/runbooks/#a-replicas-state-differs)) |
 | `rollbackEpoch` in `/health` | unchanged | a rise: some node was started with `--accept-rollback` ([Rollback](/operate/security/#rollback)) |
 | the `recovery disk` warnings below | absent | apps not covered by a backup key, or a disk that cannot be written |
@@ -442,6 +445,10 @@ App ids and group numbers do appear. Lines worth knowing:
 | warn | `could not start app group` | A replica could not open an app; see the error. |
 | warn | `outbound request refused` | An app's outbound request was refused: `refusal` is `NotApproved`, `AwaitingApproval` or `Invalid`, with its `host`; the app gets the reason. |
 | warn | `backup failed` | A periodic backup could not be written. |
+| warn | `the backup directory's disk is low` | Less than 15 % of the disk of `--backup-dir` is free: the states are backed up, the bytes of apps' files wait. |
+| warn | `the bytes of an app's files were not backed up` | `--backup-dir` did not take them; the next pass tries again. |
+| warn | `the list of file bytes that wait for a backup does not read` | The `segments/.waiting` of `app` in `--backup-dir` does not read. Backups and copying go on; the node deletes no file bytes until it reads or is moved away, except while its data disk is low. |
+| warn | `the backup directory does not list` | `--backup-dir` does not list: no file bytes are copied or, except while the data disk is low, deleted; each pass tries again. |
 | warn | `apps whose holder set no backup key are not on the recovery disk` | `--recovery-dir` is set, but the operator or some organizations set no backup key; their apps are not covered. |
 | warn | `recovery disk write failed` | A pass of the recovery disk could not be written; see the error. |
 | warn | `blob held by too few nodes`, `blob not stored`, `bundle not stored on peer` | Blob replication fell short of a majority, or a peer refused. |

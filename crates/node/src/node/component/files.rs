@@ -195,6 +195,8 @@ pub(crate) struct Probes {
     /// Names a bogus source in the next call's publish marks, as a faulty leader would.
     pub forge_next_publish: std::sync::atomic::AtomicBool,
     pub run_open_cap: std::sync::atomic::AtomicUsize,
+    /// How long a backup pass copies file bytes, in ms.
+    pub segment_copy_ms: std::sync::atomic::AtomicU64,
     /// Fails the next mark commit: 1 before it is proposed, 2 after it applied, 3 after
     /// another upload committed under the same key.
     pub commit_fault: std::sync::atomic::AtomicU8,
@@ -332,6 +334,9 @@ impl Default for Probes {
             never_placed: std::sync::atomic::AtomicBool::new(false),
             forge_next_publish: std::sync::atomic::AtomicBool::new(false),
             run_open_cap: std::sync::atomic::AtomicUsize::new(MAX_RUN_OPEN_BYTES),
+            segment_copy_ms: std::sync::atomic::AtomicU64::new(
+                crate::node::SEGMENT_COPY_PER_PASS.as_millis() as u64,
+            ),
             commit_fault: std::sync::atomic::AtomicU8::new(0),
             limits: std::sync::Mutex::new(crate::node::ComputeLimits::default()),
             replica_behind: std::sync::atomic::AtomicBool::new(false),
@@ -1247,13 +1252,18 @@ impl Node {
     }
 
     /// Deletes this node's copy of each of `hashes` that no file of an app hosted here lists,
-    /// nothing pins and only one write stored. A file is named by its content, so another
-    /// writer's segment may not be listed yet: that one is left to the sweep.
+    /// nothing pins, no backup waits to copy and only one write stored. A file is named by its
+    /// content, so another writer's segment may not be listed yet: that one is left to the sweep.
     pub(crate) fn delete_unheld_segments<'h>(&self, hashes: impl IntoIterator<Item = &'h str>) {
-        let unheld: Vec<&str> = hashes
+        let mut unheld: Vec<&str> = hashes
             .into_iter()
             .filter(|hash| !self.segment_pinned(hash) && !self.holds_segment(hash))
             .collect();
+        // Asked once: while a note does not read, each time reads the backup directory.
+        if unheld.is_empty() || !self.knows_all_waiting() {
+            return;
+        }
+        unheld.retain(|hash| !self.backup_files.waits_for(hash));
         // Every run ends here, most with no file: nothing to leave the async worker for.
         if unheld.is_empty() {
             return;
