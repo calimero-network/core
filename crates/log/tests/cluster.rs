@@ -228,6 +228,18 @@ async fn start_node_with(
     (engine, group)
 }
 
+/// Wait until the store in `dir` can be opened: tasks of a stopped engine may hold it a moment longer.
+async fn store_free(dir: &tempfile::TempDir) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while let Err(e) = Db::open(dir.path(), &KEY) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the store is still held: {e}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 async fn cluster(n: u64) -> Cluster {
     let net = Arc::new(Net::default());
     let mut dirs = Vec::new();
@@ -813,7 +825,7 @@ async fn restarts_from_disk() {
     drop(engine);
     let _ = c.groups.remove(&3);
     let dir = c.dirs.remove(2);
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    store_free(&dir).await;
     let (_e, g) = start_node(&c.net, 3, &dir).await;
     assert!(g.wait_applied(last, Duration::from_secs(10)).await);
     assert_eq!(get(&g, "k29").as_deref(), Some("29"));
@@ -936,6 +948,7 @@ async fn the_one_voter_of_a_group_waits_for_no_leader() {
     let engine = c.net.engines.write().unwrap().remove(&1).unwrap();
     engine.shutdown().await;
     drop(engine);
+    store_free(&c.dirs[0]).await;
     let (_e, g) = start_node(&c.net, 1, &c.dirs[0]).await;
     assert!(!g.wait_for_leader(Duration::from_secs(60)).await.unwrap());
     wait_for("it leads again", || g.status().is_leader).await;
@@ -1219,21 +1232,7 @@ impl DiskCluster {
         drop(engine);
         let _ = self.groups.remove(&id);
         let dir = self.dirs.remove(&id).unwrap();
-        // Tasks of the stopped engine may hold the store a moment longer; the
-        // files are handed back once its RocksDB lock is free, never on a timer.
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        loop {
-            match Db::open(dir.path(), &KEY) {
-                Ok(db) => {
-                    drop(db);
-                    break;
-                }
-                Err(_) if std::time::Instant::now() < deadline => {
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                }
-                Err(e) => panic!("node {id}'s store is still held: {e}"),
-            }
-        }
+        store_free(&dir).await;
         dir
     }
 
@@ -1442,7 +1441,7 @@ async fn an_in_memory_machine_applies_each_entry_once_after_losing_its_commit_in
         engine.shutdown().await;
         drop(engine);
         let _ = groups.remove(&id);
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        store_free(&dirs[&id]).await;
         set_commit_record(&dirs[&id], if round == 0 { older } else { None });
         for _ in 0..10 {
             last = add_one(&groups).await;
@@ -1876,12 +1875,7 @@ async fn replicas_that_applied_the_same_entries_hold_the_same_digest() {
         tx.commit().unwrap();
         engine.shutdown().await;
     }
-    // Its store is free again once RocksDB lets go of the lock.
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while Db::open(dir.path(), &KEY).is_err() {
-        assert!(std::time::Instant::now() < deadline, "the store stays held");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    store_free(&dir).await;
     let g2 = c.start_node(2, dir).await;
     assert!(g2.wait_applied(last, Duration::from_secs(10)).await);
     assert_eq!(g2.digests().unwrap().applied, before);
@@ -2523,7 +2517,7 @@ async fn a_learner_is_waited_for_while_it_gets_further() {
     let mut c = DiskCluster::new(3).await;
     let value = "v".repeat(256 * 1024);
     let mut last = 0;
-    for i in 0..20 {
+    for i in 0..48 {
         last = c.put(&format!("k{i}"), &format!("{i}{value}")).await;
     }
     for g in c.groups.values() {
@@ -2541,7 +2535,8 @@ async fn a_learner_is_waited_for_while_it_gets_further() {
     let gone = c.groups[&lid].wait_following(4, Some(index), brief).await;
     assert!(matches!(gone, Err(WriteError::TimedOut { .. })), "{gone:?}");
 
-    *c.net.slow_pieces.lock().unwrap() = Duration::from_millis(700);
+    // A fifth of the stall each: the rest is for a loaded machine.
+    *c.net.slow_pieces.lock().unwrap() = STALL / 5;
     let started = tokio::time::Instant::now();
     let _g4 = c.start_node(4, tempfile::tempdir().unwrap()).await;
     (c.groups[&lid].wait_following(4, Some(index), STALL).await).unwrap();
@@ -3566,6 +3561,8 @@ mod snapshot_leases {
         let leader = c.kept_leader().await;
         let purged = |c: &DiskCluster| c.groups[&leader].metrics().purged.map_or(0, |l| l.index);
         wait_for("a log cut", || purged(&c) > 0).await;
+        // The held piece is no failed one, however long the writes take.
+        (c.engine(leader)).limit_snapshot_answers(Duration::from_secs(60));
         let _held = c.net.paused.lock().unwrap().insert(4);
         let adding = c.join(leader, 4).await;
         let first_piece = || !c.net.snapshots.lock().unwrap().is_empty();
