@@ -19,6 +19,7 @@ pub mod attest;
 mod files;
 mod generated;
 mod jcs;
+mod joint;
 pub mod pages;
 pub mod receipt;
 pub mod recovery;
@@ -34,8 +35,10 @@ pub use attest::{AttestationDoc, HttpAttestor, Measurements, Policy};
 /// batches and uploads are sized by bytes, not copied from the docs
 /// ([Limits](https://calimero-network.github.io/core/protocol/limits/)).
 pub use calimero_primitives::limits;
+pub use calimero_sealed::file::ExportManifest;
 pub use files::ExportedFile;
 pub use generated::{routes, types};
+pub use joint::{Joint, JointExport};
 pub use route::OperatorSigner;
 pub use transport::{Body, Credential, Request, Transport};
 use types::ReplicaAttestation;

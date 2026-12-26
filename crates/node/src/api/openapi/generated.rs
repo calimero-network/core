@@ -17,7 +17,8 @@ use serde_json::{json, Map, Value};
 use utoipa::OpenApi;
 
 use super::super::public_links::{
-    __path_public_link_create, __path_public_link_list, __path_public_link_revoke,
+    __path_public_link_bodies, __path_public_link_create, __path_public_link_list,
+    __path_public_link_revoke,
 };
 
 /// The browser's assertion as the registry's `#Assertion` names it: `calimero_identity::Assertion`
@@ -33,7 +34,12 @@ pub(in crate::api) struct Assertion {
 }
 
 #[derive(OpenApi)]
-#[openapi(paths(public_link_create, public_link_list, public_link_revoke))]
+#[openapi(paths(
+    public_link_create,
+    public_link_list,
+    public_link_revoke,
+    public_link_bodies
+))]
 struct PublicLinksApi;
 
 /// The operations of the group, as `(path, method)`.
@@ -41,6 +47,7 @@ const OPS: &[(&str, &str)] = &[
     ("/apps/{app}/public-links", "post"),
     ("/apps/{app}/public-links", "get"),
     ("/apps/{app}/public-links/{link}", "delete"),
+    ("/apps/{app}/public-links/{link}", "post"),
 ];
 
 /// The components both documents name, compared on their own.

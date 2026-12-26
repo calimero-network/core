@@ -5,7 +5,7 @@
 //! is one call to a function of its own, in the order of the arms, and each
 //! refusal of this area's own rules is a named [`Rejection`] below.
 //!
-//! This area owns its tables ([`Fleet`]): the nodes, their pools and epochs, the price table, the cluster's and each payer's quotas and the operator's key.
+//! This area owns its tables ([`Fleet`]): the nodes, their pools and epochs, the price table, whether joint accounts are on, the cluster's and each payer's quotas and the operator's key.
 //!
 //! Design: [Areas own their tables](https://github.com/calimero-network/core/blob/master/docs/design/control-plane-code.md#3-areas-own-their-tables)
 
@@ -55,6 +55,9 @@ pub struct Fleet {
     /// The operator's prices; left out until set.
     #[serde(default, skip_serializing_if = "rows::skip::none")]
     pub price_table: Tracked<Option<PriceTable>>,
+    /// Whether accounts may make joint accounts; left out, which is off, until the operator says.
+    #[serde(default, skip_serializing_if = "rows::skip::none")]
+    pub joint_accounts_allowed: Tracked<Option<bool>>,
     #[serde(deserialize_with = "number_keys")]
     pub nodes: Tracked<BTreeMap<u64, NodeRecord>>,
     /// Nodes the operator removed (`RemoveNode`): registered again only by
@@ -128,6 +131,7 @@ impl Fleet {
         self.org_quotas = TrackedMap::load(store, "org_quotas");
         self.pools = Tracked::load(store, "pools");
         self.price_table = Tracked::load(store, "price_table");
+        self.joint_accounts_allowed = Tracked::load(store, "joint_accounts_allowed");
         self.nodes = Tracked::load(store, "nodes");
         self.removed_nodes = Tracked::load(store, "removed_nodes");
         self.draining_nodes = Tracked::load(store, "draining_nodes");
@@ -141,6 +145,8 @@ impl Fleet {
         self.org_quotas.flush("org_quotas", store);
         self.pools.flush("pools", store);
         self.price_table.flush("price_table", store);
+        self.joint_accounts_allowed
+            .flush("joint_accounts_allowed", store);
         self.nodes.flush("nodes", store);
         self.removed_nodes.flush("removed_nodes", store);
         self.draining_nodes.flush("draining_nodes", store);
@@ -154,6 +160,8 @@ impl Fleet {
         self.org_quotas.write_all("org_quotas", out);
         self.pools.write("pools", out);
         self.price_table.write("price_table", out);
+        self.joint_accounts_allowed
+            .write("joint_accounts_allowed", out);
         self.nodes.write("nodes", out);
         self.removed_nodes.write("removed_nodes", out);
         self.draining_nodes.write("draining_nodes", out);
@@ -260,6 +268,11 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
                 *a == json!({ "table": table })
             })
         }
+        SystemCmd::SetJointAccounts { allowed, proof } => {
+            proofs.operator_signed(proof, "__set_joint_accounts", &|a| {
+                *a == json!({ "allowed": allowed })
+            })
+        }
         _ => Ok(None),
     }
 }
@@ -284,6 +297,10 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
     match cmd {
         SystemCmd::RegisterNode { node, .. } => register_node(state, node),
         SystemCmd::SetPriceTable { table, .. } => set_price_table(state, table),
+        SystemCmd::SetJointAccounts { allowed, .. } => {
+            *state.fleet.joint_accounts_allowed = Some(allowed);
+            Ok(Value::Null)
+        }
         SystemCmd::RemoveNode {
             id, fleet_version, ..
         } => remove_node(state, id, fleet_version),

@@ -106,7 +106,7 @@ async fn an_organizations_group_outlives_its_founder() {
 async fn a_session_group_outlives_its_founder() {
     let groups = Node::session_group_ids();
     // Dense, as above.
-    let mut c = Cluster::start_dense_with(3, |cfg| {
+    let mut c = Cluster::start_unled_with(3, |cfg| {
         for group in &groups {
             testing::hold_raft(&cfg.public_url, *group, true);
         }

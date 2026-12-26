@@ -458,6 +458,10 @@ pub fn apply_sync(
                     put(&mut s.orgs.records, id, record.map(|o| *o));
                 }
             }
+            // A joint account's rule is fixed: a copy that says otherwise is not root's.
+            RootRecord::Account { id, record } if hides_joint_rule(s, &id, record.as_deref()) => {
+                tracing::warn!("a root sync changed the rule of a joint account; kept it");
+            }
             RootRecord::Account { id, record } => match record {
                 Some(a) => {
                     let _new = s.accounts.records.insert(id, *a);
@@ -474,6 +478,14 @@ pub fn apply_sync(
     }
     *s.root_through = s.root_through.max(through);
     Ok(())
+}
+
+/// Whether `record` carries another rule than the id `id` commits to, or passes the joint
+/// account held as `id` off as none.
+fn hides_joint_rule(s: &SystemState, id: &str, record: Option<&crate::types::Account>) -> bool {
+    let joint = record.is_some_and(|a| a.joint.is_some());
+    let forged = joint && !record.is_some_and(|a| a.account_id == id && a.rule_fits());
+    forged || (!joint && s.is_joint(id))
 }
 
 /// Why root refuses a `MirrorTenant` for an organization it no longer binds:
@@ -632,7 +644,8 @@ pub fn apply_mirror(
     for record in records {
         match record {
             TenantRecord::Org { record } => {
-                put(&mut s.orgs.records, org.clone(), record.map(|o| *o))
+                put(&mut s.orgs.records, org.clone(), record.map(|o| *o));
+                super::recovery::forget_joint_backup_key(s, org);
             }
             TenantRecord::App {
                 id,

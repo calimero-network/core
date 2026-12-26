@@ -55,7 +55,7 @@ use serde_json::{json, Value};
 use tracing::debug;
 
 use self::files::{blobs_of, stored_of_blobs, Blob, NodeFiles, PendingBytes, Stored};
-use super::{status_of, CallRequest, Node, ViewAnswer, ViewRequest};
+use super::{has_copy, status_of, CallRequest, Node, ViewAnswer, ViewRequest};
 use crate::api::{Reach, FEATURE_NOT_ACTIVE};
 use crate::app::{AppMachine, Status};
 use crate::component::action::{attempt_end, retry_after_ms, ActionRecord, Admit, RunKey};
@@ -163,7 +163,8 @@ impl Default for AttemptLimits {
 pub const USAGE_REFRESH: Duration = Duration::from_secs(5);
 
 /// What each peer's replicas said its apps used on `day` ([`Node::refresh_usage`]).
-/// A peer that does not answer keeps its last figures; a new day starts empty.
+/// A peer that does not answer keeps its last figures, and so does an app its answer leaves out,
+/// as that of a replica that installs a snapshot; a new day starts empty.
 #[derive(Debug, Default)]
 pub struct PeerUsage {
     day: u64,
@@ -918,15 +919,33 @@ impl Node {
             wait;
     }
 
-    /// How long creating an app here waits for its `init` to commit.
-    /// Make a call, an app's upgrade and a replica move here give up after `wait` instead of
-    /// `APP_WRITE_TIMEOUT`. Tests only.
+    /// Makes a call, a view, an app's upgrade and a replica move here give up after `wait` instead
+    /// of `APP_WRITE_TIMEOUT`. Tests only.
     #[cfg(feature = "testing")]
-    pub fn set_app_write_wait(&self, wait: Duration) {
-        *(self.probes.app_write_wait.lock()).unwrap_or_else(std::sync::PoisonError::into_inner) =
+    pub fn set_request_wait(&self, wait: Duration) {
+        *(self.probes.request_wait.lock()).unwrap_or_else(std::sync::PoisonError::into_inner) =
             wait;
     }
 
+    /// Makes this node forget the release of the peer at `addr`, as if it never reached it. Tests
+    /// only.
+    #[cfg(feature = "testing")]
+    pub fn forget_peer_release(&self, addr: &str) {
+        self.peers.forget_release(addr);
+    }
+
+    #[cfg(feature = "testing")]
+    pub(crate) fn request_wait(&self) -> Duration {
+        *(self.probes.request_wait.lock()).unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    #[cfg(not(feature = "testing"))]
+    #[allow(clippy::unused_self)]
+    pub(crate) fn request_wait(&self) -> Duration {
+        crate::node::APP_WRITE_TIMEOUT
+    }
+
+    /// How long creating an app here waits for its `init` to commit.
     /// Make a replica move hold the app's writes for `limit` at most, instead of
     /// `HOLD_WRITES_WITHIN`. Tests only.
     #[cfg(feature = "testing")]
@@ -1002,17 +1021,6 @@ impl Node {
     #[allow(clippy::unused_self, clippy::unused_async)]
     pub(crate) async fn move_step(&self, _step: &'static str) -> Result<(), ApiError> {
         Ok(())
-    }
-
-    #[cfg(feature = "testing")]
-    pub(crate) fn app_write_wait(&self) -> Duration {
-        *(self.probes.app_write_wait.lock()).unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    #[cfg(not(feature = "testing"))]
-    #[allow(clippy::unused_self)]
-    pub(crate) fn app_write_wait(&self) -> Duration {
-        crate::node::APP_WRITE_TIMEOUT
     }
 
     #[cfg(feature = "testing")]
@@ -1515,6 +1523,8 @@ impl Node {
         live.extend(
             groups
                 .iter()
+                // A joining node's copy runs its bundle before it serves.
+                .filter(|g| g.applied() > 0 && !g.installing())
                 .filter_map(|g| g.read_local(|m, _| m.state.bundle.clone())),
         );
         live
@@ -1632,6 +1642,13 @@ impl Node {
             })
             .unwrap_or_default();
         let (kind, method) = (invocation.kind, invocation.method.clone());
+        // Events to visitors, and a visitor emitter on a `caller` event, enter entries only once
+        // every replica decodes them.
+        let visitor_events = self.feature_logged(Feature::VisitorEvents);
+        let visitor = match &invocation.caller {
+            calimero_app_host::Caller::Visitor { key, .. } if visitor_events => Some(key.clone()),
+            _ => None,
+        };
         match HostCore::new(app_id, state, applied, invocation, directory)
             .and_then(|host| host.with_via(via))
             .map(|host| {
@@ -1645,7 +1662,8 @@ impl Node {
                     .with_deadline(deadline)
                     .with_mac_key(crate::backup::app_mac_key(&self.cluster_key, app_id))
                     .with_files(files.clone())
-                    .with_logs(self.config.app_logs);
+                    .with_logs(self.config.app_logs)
+                    .with_visitor_audience(visitor_events);
                 let host = if extras.attempt {
                     host.with_attempt(started + self.attempt_limits().host_calls)
                 } else {
@@ -1685,6 +1703,11 @@ impl Node {
                 files.forget_made(&blobs);
                 let mut outcome = Outcome::from_host(out);
                 outcome.name_app(&owner, &release);
+                for e in (outcome.events.iter_mut())
+                    .filter(|e| e.audience == crate::types::Audience::Caller)
+                {
+                    e.visitor.clone_from(&visitor);
+                }
                 // An outbox row names the person its run served, and carries its chain's
                 // budget.
                 let judged = forward.is_some() && self.feature_logged(Feature::DeclaredXcalls);
@@ -2182,7 +2205,7 @@ impl Node {
             .read()
             .map(|a| {
                 a.iter()
-                    .filter(|(_, g)| g.status().is_leader)
+                    .filter(|(_, g)| g.status().is_leader && !g.installing())
                     .filter(|(_, g)| {
                         g.read_local(|m, _| m.state.executor() == Some(Executor::Component))
                     })
@@ -2563,6 +2586,10 @@ impl Node {
                     self.sys(|s| s.fleet.nodes.get(&id).map(|n| (id, n.addr.clone())))
                 });
                 return Err(LocalError::Write(WriteError::NotLeader { leader }));
+            }
+            if let Caller::Visitor { link, .. } = &req.caller {
+                self.visitor_body_refusal(&prepared, req, link, body)
+                    .map_err(LocalError::Refused)?;
             }
             self.hold_body(app, &req.caller, body)
                 .await
@@ -3240,7 +3267,7 @@ impl Node {
         }
         for (id, answer) in answers {
             if let Some(apps) = answer {
-                let _prev = known.peers.insert(id, apps);
+                known.peers.entry(id).or_default().extend(apps);
             }
         }
     }
@@ -3288,16 +3315,21 @@ impl Node {
     }
 
     /// `developer`'s fuel today as the cap sees it, without asking any peer: the apps
-    /// this node replicates read from the replica, the others from the last
-    /// [`Self::refresh_usage`] (so up to [`USAGE_REFRESH`] old).
+    /// this node replicates read from the replica, the others, and one whose replica installs a
+    /// snapshot, from the last [`Self::refresh_usage`] (so up to [`USAGE_REFRESH`] old).
     fn developer_fuel_cached(&self, developer: &str) -> u64 {
         let today = utc_day(self.clock.now_ms());
         let apps = self.developer_apps(developer);
+        // Read before the lock is taken: a read of a replica may wait for its apply.
+        let here: Vec<Option<u64>> = (apps.iter())
+            .map(|app| self.replica_group(app))
+            .map(|g| Some(g?.read_local(|m, _| m.state.component.head.usage.on(today).fuel)))
+            .collect();
         let known = self.peer_usage.lock().ok();
-        apps.iter()
-            .map(|app| match self.replica_group(app) {
-                Some(g) => g.read_local(|m, _| m.state.component.head.usage.on(today).fuel),
-                None => known.as_ref().map_or(0, |k| k.of(&app.app_id, today).fuel),
+        (apps.iter().zip(here))
+            .map(|(app, here)| {
+                let there = || (known.as_ref()).map_or(0, |k| k.of(&app.app_id, today).fuel);
+                here.unwrap_or_else(there)
             })
             .fold(0, u64::saturating_add)
     }
@@ -3419,6 +3451,7 @@ impl Node {
     #[must_use]
     pub fn running_bundle(&self, app: &AppRecord) -> String {
         self.app_group(app.group)
+            .filter(|g| has_copy(g))
             .and_then(|g| g.read_local(|m, _| m.state.bundle.clone()))
             .unwrap_or_else(|| app.bundle.clone())
     }
@@ -3475,8 +3508,9 @@ impl Node {
         // Every try is bounded, but 30 of them that each wait on a peer that does not answer
         // (a forward's `FORWARD_TIMEOUT`) held the request for minutes: the tries stop at
         // `APP_WRITE_TIMEOUT`.
-        let until = tokio::time::Instant::now() + self.app_write_wait();
+        let until = tokio::time::Instant::now() + self.request_wait();
         let mut last = ApiError::unavailable("the call could not be logged in time; try again");
+        let mut tried = Vec::new();
         for _attempt in 0..30 {
             if tokio::time::Instant::now() >= until {
                 break;
@@ -3509,7 +3543,7 @@ impl Node {
                     }
                 }
             } else {
-                self.other_replica(&app)
+                self.next_replica(&app, &mut tried)
             };
             if let Some(addr) = target {
                 match self.peer_forward(&addr, "internal/call", &body).await {
@@ -3578,6 +3612,33 @@ impl Node {
             .find_map(|b| body_refusal(prepared, &req.method, b))
     }
 
+    /// Why the leader refuses a visitor's body, judged again on its own state: the logged
+    /// cluster version does not bring `visitorBodies` (`409`), the method takes no visitor's body
+    /// in the release it runs (`403`), or the body is larger than the method or the link allows
+    /// (`413`) ([Bodies from visitors](https://calimero-network.github.io/core/protocol/blobs/#bodies-from-visitors)).
+    fn visitor_body_refusal(
+        &self,
+        prepared: &Prepared,
+        req: &CallRequest,
+        link: &str,
+        body: &CallBody,
+    ) -> Result<(), ApiError> {
+        self.require_logged(Feature::VisitorBodies)?;
+        let Some(max) = (prepared.abi.methods.get(&req.method)).and_then(|m| m.visitor_body) else {
+            return Err(ApiError::forbidden(
+                "this method takes no request body from a visitor",
+            ));
+        };
+        let link_max = self.sys(|s| {
+            s.public_link_admits(link, crate::types::now_secs())
+                .map_or(0, |(_, l)| l.max_body_bytes)
+        });
+        if body.mark.size > max.min(link_max) {
+            return Err(crate::node::part_too_large());
+        }
+        Ok(())
+    }
+
     /// The body's segment on this node, fetched from a replica when missing, checked against the
     /// mark and the caller's uploader name: `400 BAD_BODY` on a mismatch, `503` if no replica has it.
     async fn hold_body(
@@ -3595,14 +3656,21 @@ impl Node {
             .segment_from(hash, &self.other_replicas(app))
             .await
             .map_err(|_| bytes_unavailable())?;
-        let uploader = match caller {
-            Caller::Account { account } => Some(account.clone()),
-            Caller::ApiKey { account, .. } => Some(account.clone()),
-            _ => None,
+        // The sender the body names is the call's caller: its account, or the visitor's link
+        // and key.
+        let (uploader, visitor) = match caller {
+            Caller::Account { account } => (Some(account.clone()), None),
+            Caller::ApiKey { account, .. } => (Some(account.clone()), None),
+            Caller::Visitor { link, key } => (
+                Some(crate::component::link_uploader(link)),
+                Some(key.as_str()),
+            ),
+            _ => (None, None),
         };
         let sound = mark.size == bytes.len() as u64
             && hex::encode(&mark.sha256.0) == *hash
-            && uploader.as_deref() == Some(body.uploader.as_str());
+            && uploader.as_deref() == Some(body.uploader.as_str())
+            && body.visitor.as_deref() == visitor;
         sound.then_some(()).ok_or_else(bad)
     }
 
@@ -3619,6 +3687,7 @@ impl Node {
         // The ABI is checked by `call_local_component`, after the replay.
         let g = self
             .app_group(app.group)
+            .filter(|g| has_copy(g))
             .ok_or_else(|| ApiError::unavailable("app not hosted here"))?;
         match self
             .call_local_component(&g, req, &AtomicBool::new(false))
@@ -4180,9 +4249,12 @@ impl Node {
             .usage
             .units(&meter.app, &meter.billed)
             .tapped(spend.tap());
-        // An action runs outside the machine's lock: the instance's own secrets as applied here.
+        #[cfg(feature = "testing")]
+        crate::testing::action_starts(&self.config.public_url).await;
+        // An action runs outside the machine's lock: the instance's own secrets as applied here,
+        // after an install that holds them, since without them the deployment's would be used.
         let own_secrets = self
-            .hosted(app_id)
+            .hosted_even_empty(app_id)
             .map(|g| g.read_local(|m, _| m.instance_secrets()))
             .unwrap_or_default();
         let texts =
@@ -4507,6 +4579,7 @@ impl Node {
             .map(|r| CallBody {
                 mark: r.mark.clone(),
                 uploader: format!("app:{source}"),
+                visitor: None,
                 sources: r.via(source),
                 known: false,
             })
@@ -4742,7 +4815,7 @@ impl Node {
                 };
                 let (entry, _replaced) = entry_bytes(&mut cmd);
                 Proposal::Append(entry)
-            }, tokio::time::Instant::now() + self.app_write_wait())
+            }, tokio::time::Instant::now() + self.request_wait())
             .await?;
         let a: Applied = serde_json::from_slice(&p.output)
             .map_err(|e| WriteError::Unavailable(e.to_string()))?;

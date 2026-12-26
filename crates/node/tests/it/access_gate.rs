@@ -23,6 +23,7 @@ use calimero_client::types::ViewsRequestConsistency;
 use calimero_client::{Client, Policy};
 use calimero_identity::testing::SoftAuthenticator;
 use calimero_node::node::{CallRequest, NOT_REACHED};
+use calimero_node::system::shard::{refresh_shard, session_group};
 use calimero_node::types::Caller;
 use calimero_node::{run, Running};
 use serde_json::json;
@@ -173,6 +174,7 @@ impl ProxiedCluster {
                 .iter()
                 .all(|r| r.node.sys(|s| s.fleet.nodes.len() == 3))
             {
+                harness::session_groups_led(&c.nodes.iter().collect::<Vec<_>>()).await;
                 return c;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -252,6 +254,35 @@ impl ProxiedCluster {
             }
         }
         panic!("every session landed in a group the held node leads");
+    }
+
+    /// A node that leads neither root nor the session group of `refresh`, a refresh token:
+    /// holding it holds back no leader its account's writes read.
+    async fn follower_of_session(&self, refresh: &str) -> usize {
+        let group = session_group(refresh_shard(refresh).expect("a sharded session"));
+        let mut found = None;
+        crate::harness::poll::until(
+            crate::harness::poll::EVENTUALLY,
+            "the session's group has a leader",
+            || {
+                let leads_session = |i: usize| {
+                    self.nodes[i]
+                        .node
+                        .root_and_session_statuses()
+                        .iter()
+                        .any(|s| s.group == group && s.is_leader)
+                };
+                let leads =
+                    |i: usize| self.nodes[i].node.system.status().is_leader || leads_session(i);
+                found = (0..3)
+                    .any(leads_session)
+                    .then(|| (0..3).find(|i| !leads(*i)))
+                    .flatten();
+                found.is_some()
+            },
+        )
+        .await;
+        found.expect("a node that leads neither")
     }
 }
 
@@ -776,7 +807,7 @@ async fn a_former_owner_does_not_manage_the_app_on_a_follower_behind_the_transfe
     c.hold[follower].send_replace(true);
     bob_on_leader
         .apps()
-        .transfer(&app, &alice_id, Some(&mut b))
+        .transfer(&app, &alice_id, None, Some(&mut b))
         .await
         .unwrap();
     assert_eq!(
@@ -855,7 +886,7 @@ async fn a_follower_behind_the_transfer_answers_the_new_owner() {
     let tenant = follower_node.sys(|s| s.tenant_groups[&org]);
     calimero_log::testing::hold_apply(&dir, tenant);
     bob.apps()
-        .transfer(&app, &alice_id, Some(&mut b))
+        .transfer(&app, &alice_id, None, Some(&mut b))
         .await
         .unwrap();
     assert_eq!(
@@ -979,8 +1010,11 @@ async fn attestation_binds_only_a_bundle_the_node_runs() {
 async fn a_deployment_deleted_through_the_leader_is_gone_on_a_follower_behind() {
     let c = ProxiedCluster::start().await;
     let leader = c.system_leader();
-    let follower = (0..3).find(|i| *i != leader).unwrap();
     let (alice, mut alice_pk) = signed_up(&c, leader, "alice").await;
+    // The delete reads alice's session on its group's leader, which must not be held.
+    let follower = c
+        .follower_of_session(&alice.session().await.unwrap().refresh_token)
+        .await;
     let alice_id = alice.auth().me().await.map(wire).unwrap()["accountId"]
         .as_str()
         .unwrap()
@@ -1277,6 +1311,7 @@ fn undo_release(version: &str, wasm: &[u8]) -> Vec<u8> {
         services: None,
         files: None,
         bytes: None,
+        visitors: None,
         recipes: Vec::new(),
         signature: None,
     };
@@ -1765,8 +1800,12 @@ async fn under_a_lease_a_key_made_elsewhere_is_accepted_at_once() {
     })
     .await;
     let leader = c.system_leader();
-    let follower = (0..3).find(|i| *i != leader).unwrap();
     let (alice, mut pk) = signed_up(&c, leader, "alice").await;
+    // Making the key reads alice's session on its group's leader: holding that leader
+    // would cost each try a forward timeout.
+    let follower = c
+        .follower_of_session(&alice.session().await.unwrap().refresh_token)
+        .await;
     let warm = c.client(follower);
     let _s = warm.sign_in(&mut pk).await.unwrap();
 

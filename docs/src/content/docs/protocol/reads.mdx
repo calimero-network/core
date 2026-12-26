@@ -39,8 +39,9 @@ With `minIndex` (the `index` a call answered), a stale view waits up to 2
 seconds for the replica to apply that entry and answers `503 NOT_CAUGHT_UP`
 otherwise: read-your-writes without going through the leader.
 
-A node that holds no replica of the app forwards a view to one that does, with
-the same 5-second bound as calls.
+A node that holds no replica of the app, or whose replica is still getting its
+copy or a newer one, forwards a view to one that has it, with the same bounds as calls
+([Forwards are bounded](/protocol/write-path/#forwards-are-bounded)).
 
 Who may run a view is judged on fresh system state: the node that takes the
 request makes one read-index round on the system group, so a revocation
@@ -322,6 +323,7 @@ frame like any other response.
   | `team(id)` | The members of that team of the app's organization |
   | `org-members(org)` | The members, admins and owner of the app's organization (not its guests) |
   | `org-admins(org)` | The admins and owner of the app's organization |
+  | `visitors([..])` | The listed public link visitors, by key (at most 1000); no account. See [Events addressed to visitors](#events-addressed-to-visitors) |
 
   A call's answer carries the events its caller is in the audience of, under
   the same rule.
@@ -334,6 +336,39 @@ frame like any other response.
   of them the node answers `429 RATE_LIMITED`, the message naming which.
 - Events are not the place for secrets: they are returned in call answers and
   stored in the ring.
+
+### Events addressed to visitors
+
+A visitor of one of the instance's [public links](/protocol/organizations/#public-links)
+holds no account, so no account audience reaches it. An app addresses it by its key
+instead: `env::emit(event, Audience::Visitors(keys))` (WIT `events.emit-to-visitors`,
+`calimero:app` 1.1.1) names up to 1000 visitor keys (64 lowercase hex each), and
+`Audience::Caller` from a run a visitor made means that visitor: the leader records the
+visitor's key on the event (`EventOut::visitor`, kept as `EventRecord::visitor`).
+
+- **Opt-in.** A visitor opens `GET /apps/{app}/events` only where the release the
+  instance runs declares it in its signed manifest
+  (`[package.metadata.calimero.visitors] events = true`, signed as
+  `visitors: { events: true }`); otherwise `403 VISITOR_ONLY`, as on any route but a
+  public method.
+- **What a visitor hears.** Only events addressed to its key and the `caller` events
+  of its own calls. It never hears `all` or any account's audience, and no account
+  hears a `visitors` event. A visitor's call answer carries the same events.
+- **Admission.** The stream is gated as method `*events`: the link must admit visitors
+  to this instance (`401` otherwise), and opening takes one token of the link's rate
+  (`429 TOO_MANY_VISITS`). The link is judged again with every batch of events, so a
+  revoked, expired or switched-off link ends the stream before its next event goes out.
+  With `?watch=true` the stream carries only the visitor's own watches.
+- **Limits.** A visitor's streams count toward the share of callers without an account,
+  and within it at most 256 per link and 4 per visitor on a node (the visitor shares of
+  [presence](/protocol/presence/#visitors)).
+- **Mixed clusters.** A `visitors` audience, and a visitor's key on a `caller` event,
+  are new shapes in an app's entries, which an older node cannot decode or would apply
+  otherwise. So a leader takes them only once the logged cluster version brings
+  `visitorEvents` (`Feature::VisitorEvents`): before, the host answers the app's emit
+  with the soft error `EMIT_VISITORS_NOT_ACTIVE`, records no key, and visitors' event
+  streams are refused `409 FEATURE_NOT_ACTIVE`. Both are fields of existing shapes, so
+  `ENTRY_FORMAT` is unchanged.
 
 ## Inspection
 
@@ -660,3 +695,14 @@ view gives it up (`give_up_read_set`).
 
 A call (`/intents`) of a method the ABI declares `#[app::view]` runs as a strong view: it writes
 nothing.
+
+### Events to visitors
+
+`calimero_app_host::Audience::Visitors` and `HostCore::with_visitor_audience`, which
+`Node::run_component` sets from `Node::feature_logged(Feature::VisitorEvents)`; the same check
+puts the visitor's key on `caller` events (`component::EventOut::visitor`), which apply copies to
+`EventRecord::visitor`. `api::local_events` filters a visitor's stream with
+`SystemState::visitor_hears`; a stream relayed from a replica names the visitor in
+`internal/events?visitor=`. `api::EVENTS_GATE`, `public_links::visitor_events_gate`,
+`consent_page::declared_visitors` (the release's `visitors`), and `calls::stream_slot`
+(`EventStreams::take_visitor`).

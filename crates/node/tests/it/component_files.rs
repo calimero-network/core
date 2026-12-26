@@ -142,7 +142,11 @@ impl Fixture {
     /// Writes a file through node 0; answers its id, the plaintext SHA-256 and the
     /// entry's index.
     async fn put(&self, len: usize, seed: u64) -> (String, String, u64) {
-        let r = self.clients[0]
+        self.put_through(0, len, seed).await
+    }
+
+    async fn put_through(&self, i: usize, len: usize, seed: u64) -> (String, String, u64) {
+        let r = self.clients[i]
             .apps()
             .call(
                 &self.app,
@@ -155,7 +159,11 @@ impl Fixture {
             .await
             .unwrap();
         let id = r.result["id"].as_str().unwrap().to_owned();
-        let _cached = self.segments_of(&id);
+        // A leader that stepped down right after its answer no longer serves its copy.
+        self.until("a node serves the file's record", || {
+            self.find_segments(&id).is_some()
+        })
+        .await;
         (id, r.result["sha256"].as_str().unwrap().to_owned(), r.index)
     }
 
@@ -1300,6 +1308,63 @@ async fn a_move_keeps_the_old_replicas_until_every_file_is_handed_over() {
     assert!(f.holders(&id).contains(&(joins as usize - 1)));
 }
 
+/// A replica set that swaps the app's leader for the node that holds no replica, and that node.
+fn swap_in_the_spare(f: &Fixture) -> (usize, Vec<u64>) {
+    let replicas = f.node(0).sys(|s| s.apps.records[&f.app].replicas.clone());
+    let spare = (1..=4).find(|n| !replicas.contains(n)).unwrap();
+    let leader = f.leader() as u64 + 1;
+    let staying = replicas.into_iter().filter(|r| *r != leader);
+    (spare as usize - 1, staying.chain([spare]).collect())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_replica_move_outlasts_a_joining_node_that_is_busy_at_first() {
+    let f = start_with(Cluster::start_with(4, more_fuel).await).await;
+    let (id, _sha, _index) = f.put(150_000, 30).await;
+    let (spare, target) = swap_in_the_spare(&f);
+    let ops = f.c.client(f.leader());
+    ops.use_api_key("ops-secret").await;
+    let joining = f.node(spare);
+    let puts = joining.blob_puts_seen();
+    joining.set_peer_blobs(PeerBlobs::Refuse);
+    let ops = ops.ops();
+    let (moved, ()) = tokio::join!(
+        ops.set_replicas(&f.app, typed(json!(target)), Some(&common::operator_sign)),
+        async {
+            f.until("the joining node refuses a put", || {
+                joining.blob_puts_seen() > puts
+            })
+            .await;
+            joining.set_peer_blobs(PeerBlobs::Accept);
+        }
+    );
+    let _moved = moved.unwrap();
+    for h in f.segments_of(&id) {
+        assert!(joining.engine.get_segment(&h).unwrap().is_some());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_replica_move_gives_up_on_a_joining_node_that_stays_busy() {
+    let f = start_with(Cluster::start_with(4, more_fuel).await).await;
+    let (spare, target) = swap_in_the_spare(&f);
+    let ops = f.c.client(f.leader());
+    ops.use_api_key("ops-secret").await;
+    let joining = f.node(spare);
+    let puts = joining.blob_puts_seen();
+    joining.set_peer_blobs(PeerBlobs::Refuse);
+    let ops = ops.ops();
+    let moving = ops.set_replicas(&f.app, typed(json!(target)), Some(&common::operator_sign));
+    let e = tokio::time::timeout(Duration::from_secs(25), moving)
+        .await
+        .expect("the move outlasted its hand-over limit")
+        .unwrap_err();
+    assert_eq!(e.code(), Some("UNAVAILABLE"), "{e}");
+    let refused = format!("node {} could not take the app's bytes", spare + 1);
+    assert!(e.to_string().contains(&refused), "{e}");
+    assert!(joining.blob_puts_seen() > puts + 1, "asked only once");
+}
+
 /// A replica move whose voter change answers `503` past its bound, and commits after, is retried:
 /// the retry still hands the app's files to the joining node before the leaving one is dropped
 /// from root's set. Root's set is the union by then, so it no longer tells the joining node apart;
@@ -1329,7 +1394,7 @@ async fn a_replica_move_retried_after_its_voter_change_timed_out_still_hands_the
     let want: std::collections::BTreeSet<u64> = target.iter().copied().collect();
     let ops = f.c.client(leader);
     ops.use_api_key("ops-secret").await;
-    f.node(leader).set_app_write_wait(Duration::ZERO);
+    f.node(leader).set_request_wait(Duration::ZERO);
     let e = ops
         .ops()
         .set_replicas(&f.app, typed(json!(target)), Some(&common::operator_sign))
@@ -1348,7 +1413,7 @@ async fn a_replica_move_retried_after_its_voter_change_timed_out_still_hands_the
     for h in f.segments_of(&id) {
         joined.engine.delete_segment(&h).unwrap();
     }
-    f.node(leader).set_app_write_wait(Duration::from_secs(20));
+    f.node(leader).set_request_wait(Duration::from_secs(20));
     let _moved = ops
         .ops()
         .set_replicas(&f.app, typed(json!(target)), Some(&common::operator_sign))

@@ -217,7 +217,7 @@ async fn a_method_scoped_key_and_a_visitor_are_refused_the_whole_export() {
     let link = w
         .alice
         .apps()
-        .public_link_create(&w.app, None, None, None, Some(&mut w.alice_pk))
+        .public_link_create(&w.app, None, None, None, None, Some(&mut w.alice_pk))
         .await
         .map(wire)
         .unwrap();

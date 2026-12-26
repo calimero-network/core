@@ -19,13 +19,14 @@ use std::time::Duration;
 
 use calimero_client::types::ViewsRequestConsistency;
 use calimero_client::{Client, Passkey, Request};
-use calimero_control_plane::system::shard::TENANT_GROUP_BASE;
+use calimero_control_plane::system::shard::{SYSTEM_GROUP, TENANT_GROUP_BASE};
 use calimero_control_plane::system::SystemCmd;
 use calimero_node::testing;
 use serde_json::{json, Value};
 
 use crate::harness;
 
+use harness::poll::EVENTUALLY;
 use harness::{kv_wasm, signed_up, typed, wire, Cluster};
 use reqwest::Method;
 
@@ -1354,20 +1355,21 @@ async fn a_cluster_founded_again_keeps_invites_and_ends_a_reused_session() {
 
     let new = found_again(&name, store.path()).await;
     // The invite comes back with the tenant group, and is redeemed.
-    let mut redeemed = None;
-    for _ in 0..100 {
-        let bob = new.client(1);
-        let mut bob_pk =
-            calimero_identity::testing::SoftAuthenticator::new("localhost", harness::ORIGIN);
-        match bob.sign_up_invited(&mut bob_pk, "bob", Some(&token)).await {
-            Ok(_) => {
-                redeemed = Some(bob);
-                break;
-            }
-            Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
-        }
-    }
-    let bob = redeemed.expect("bob signs up with the invite made before the backup");
+    let (cluster, token) = (&new, &token);
+    let bob = harness::poll::eventually(
+        harness::poll::EVENTUALLY,
+        "bob signs up with the invite made before the backup",
+        || async move {
+            let bob = cluster.client(1);
+            let mut bob_pk =
+                calimero_identity::testing::SoftAuthenticator::new("localhost", harness::ORIGIN);
+            bob.sign_up_invited(&mut bob_pk, "bob", Some(token))
+                .await
+                .map(|_| bob)
+                .map_err(|e| e.to_string())
+        },
+    )
+    .await;
     assert!(
         bob.sole_org().await.is_ok_and(|o| o == org),
         "bob joined Acme"
@@ -2472,4 +2474,139 @@ async fn a_cluster_founded_again_forms_every_group_on_its_own_nodes() {
         std::future::ready(if left.is_empty() { Ok(()) } else { Err(left) })
     })
     .await;
+}
+
+/// A replica added to an app restored on one node starts from the snapshot its group serves,
+/// also after the app took writes: no other one is built for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_replica_added_after_a_restore_takes_the_served_snapshot() {
+    let c = Cluster::start_with(3, |config| config.replicas = 1).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let kv = deploy(&alice, "kv").await;
+    let _i = set(&alice, &kv, "a", "1").await;
+    let (at, backup) = back_up(&c, &kv).await;
+    let out = restore(&c, at, &kv, json!({ "backup": backup }))
+        .await
+        .unwrap();
+    assert_eq!(out["status"]["voters"], json!([at + 1]), "{out}");
+    let group = out["group"].as_u64().unwrap();
+    let last = set(&alice, &kv, "b", "2").await;
+
+    let served = || {
+        let engine = &c.nodes[at].as_ref().unwrap().node.engine;
+        let file = engine.snapshot_file(group).unwrap();
+        file.map(|(index, id, _)| (index, id))
+    };
+    let before = served();
+    assert!(before.is_some());
+    let _placed = ops_at(&c, at)
+        .await
+        .ops()
+        .set_replicas(&kv, vec![1, 2, 3], Some(&harness::operator_sign))
+        .await
+        .unwrap();
+    assert_eq!(served(), before);
+    let added = (at + 1) % 3;
+    for (key, value) in [("a", "1"), ("b", "2")] {
+        assert_eq!(on_replica(&c, added, &alice, &kv, key, last).await, value);
+    }
+}
+
+/// Holds or releases one step of a group on the node with that data directory.
+type Hold = fn(&std::path::Path, u64);
+
+/// Founds a cluster again, with `hold` on the founder's system group until it holds the state
+/// of the backup and, if `second_start`, the founder started once more: each node holds that
+/// state, with the founder and without it.
+async fn each_node_holds_the_state(hold: Hold, release: Hold, second_start: bool) {
+    let mut old = Cluster::start(3).await;
+    let (alice, _pk) = signed_up(&old, 0, "alice").await;
+    let kv = deploy(&alice, "kv").await;
+    let store = tempfile::tempdir().unwrap();
+    for i in 0..3 {
+        let _n = old.nodes[i].as_ref().unwrap().node.backup().await.unwrap();
+        collect(&backup_dir(&old, i), store.path());
+    }
+    let name = old.name.clone();
+    for i in 0..3 {
+        old.stop(i).await;
+    }
+
+    let peers: std::collections::BTreeMap<u64, String> = (1..=3)
+        .map(|id| (id, format!("http://127.0.0.1:{}/", harness::free_port())))
+        .collect();
+    let dirs: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
+    let config = |id: u64| {
+        let mut c = harness::node_config(id, &peers, dirs[id as usize - 1].path());
+        c.cluster.clone_from(&name);
+        c.restore_from = (id == 1).then(|| store.path().to_owned());
+        c
+    };
+    let holds_the_state = |r: &calimero_node::Running| {
+        r.node.sys(|s| {
+            s.fleet.nodes.len() == 3
+                && s.accounts.records.values().any(|a| a.name == "alice")
+                && s.apps.records.contains_key(&kv)
+        })
+    };
+
+    let at = dirs[0].path();
+    hold(at, SYSTEM_GROUP);
+    let mut founder = calimero_node::run(config(1)).await.unwrap();
+    let seeded = "the founder holds the state of the backup";
+    harness::poll::until(EVENTUALLY, seeded, || holds_the_state(&founder)).await;
+    if second_start {
+        // A held step keeps the store open, so it is released while the node stops.
+        let let_go = async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            release(at, SYSTEM_GROUP);
+        };
+        let ((), ()) = tokio::join!(founder.stop(), let_go);
+        let mut again = config(1);
+        again.restore_from = None;
+        founder = calimero_node::run(again).await.unwrap();
+    } else {
+        release(at, SYSTEM_GROUP);
+    }
+
+    let mut others = Vec::new();
+    for id in [2, 3] {
+        others.push(calimero_node::run(config(id)).await.unwrap());
+    }
+    let all = "each other node holds the state of the backup";
+    harness::poll::until(EVENTUALLY, all, || others.iter().all(holds_the_state)).await;
+    // `status().voters` lists all three from the change's first step on.
+    let changed = |r: &calimero_node::Running| {
+        let members = r.node.system.metrics().membership_config;
+        let voters = members.membership().get_joint_config();
+        voters.len() == 1 && voters[0].len() == 3
+    };
+    let vote = "the change to three voters has ended";
+    harness::poll::until(EVENTUALLY, vote, || others.iter().all(changed)).await;
+
+    founder.stop().await;
+    let led = "another node leads with that state";
+    harness::poll::until(EVENTUALLY, led, || {
+        let leads = |r: &&calimero_node::Running| r.node.system.status().is_leader;
+        others.iter().find(leads).is_some_and(holds_the_state)
+    })
+    .await;
+    for r in others {
+        r.stop().await;
+    }
+}
+
+/// A node that joins a cluster founded again gets the founder's state by snapshot.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn each_node_of_a_cluster_founded_again_holds_the_founders_state() {
+    use calimero_log::testing::{hold_apply, release_apply};
+    each_node_holds_the_state(hold_apply, release_apply, false).await;
+}
+
+/// The same on the founder's second start, which has no `--restore-from`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn each_node_of_a_cluster_founded_again_holds_the_state_of_a_founders_second_start() {
+    use calimero_log::testing::{hold_build, release_build, BuildPoint};
+    let hold = |dir: &std::path::Path, group| hold_build(dir, group, BuildPoint::Read);
+    each_node_holds_the_state(hold, release_build, true).await;
 }

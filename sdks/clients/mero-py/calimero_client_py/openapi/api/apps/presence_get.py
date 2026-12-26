@@ -44,10 +44,25 @@ def _parse_response(
 
         return response_401
 
+    if response.status_code == 403:
+        response_403 = Error.from_dict(response.json())
+
+        return response_403
+
+    if response.status_code == 409:
+        response_409 = Error.from_dict(response.json())
+
+        return response_409
+
     if response.status_code == 421:
         response_421 = Error.from_dict(response.json())
 
         return response_421
+
+    if response.status_code == 429:
+        response_429 = Error.from_dict(response.json())
+
+        return response_429
 
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
@@ -74,7 +89,10 @@ def sync_detailed(
     """Who is present
 
      One entry per present device (a session's passkey, or an API key): its account, device and state
-    (hex).
+    (hex). A visitor through one of the instance's public links, where its release declares
+    `visitors.presence`, sees only the members' entries addressed to it (`403 VISITOR_ONLY` where the
+    release does not, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings `visitorPresence`);
+    each request takes one of the link's `ratePerMinute` (`429 TOO_MANY_VISITS`).
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -108,7 +126,10 @@ def sync(
     """Who is present
 
      One entry per present device (a session's passkey, or an API key): its account, device and state
-    (hex).
+    (hex). A visitor through one of the instance's public links, where its release declares
+    `visitors.presence`, sees only the members' entries addressed to it (`403 VISITOR_ONLY` where the
+    release does not, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings `visitorPresence`);
+    each request takes one of the link's `ratePerMinute` (`429 TOO_MANY_VISITS`).
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -137,7 +158,10 @@ async def asyncio_detailed(
     """Who is present
 
      One entry per present device (a session's passkey, or an API key): its account, device and state
-    (hex).
+    (hex). A visitor through one of the instance's public links, where its release declares
+    `visitors.presence`, sees only the members' entries addressed to it (`403 VISITOR_ONLY` where the
+    release does not, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings `visitorPresence`);
+    each request takes one of the link's `ratePerMinute` (`429 TOO_MANY_VISITS`).
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -169,7 +193,10 @@ async def asyncio(
     """Who is present
 
      One entry per present device (a session's passkey, or an API key): its account, device and state
-    (hex).
+    (hex). A visitor through one of the instance's public links, where its release declares
+    `visitors.presence`, sees only the members' entries addressed to it (`403 VISITOR_ONLY` where the
+    release does not, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings `visitorPresence`);
+    each request takes one of the link's `ratePerMinute` (`429 TOO_MANY_VISITS`).
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 

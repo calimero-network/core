@@ -7,7 +7,7 @@
 //! | Column | Key | Holds |
 //! | --- | --- | --- |
 //! | `log` | `group ‖ index` | Raft entries |
-//! | `meta` | `group ‖ name` | vote, committed, purged, applied, generation, snapshot, sizes |
+//! | `meta` | `group ‖ name` | vote, committed, purged, applied, generation, snapshot, sizes, replaced |
 //! | `state` | `group ‖ generation ‖ machine key` | the state machines |
 //! | `blobs` | `name` | content kept outside every log |
 //!
@@ -1540,6 +1540,8 @@ pub(crate) struct GroupFlags {
     pub(crate) removed: AtomicBool,
     /// Asks the group's supervisor to count a size that is not known ([`crate::sizes`]).
     pub(crate) recount: tokio::sync::Notify,
+    /// Set while memory does not hold the disk's state: [`GroupState::begin_install`].
+    pub(crate) installing: AtomicBool,
 }
 
 /// Rows written ahead of the log, by key: `None` deletes. A persistent map, so a copy that
@@ -1558,6 +1560,16 @@ impl GroupState {
             flags: Arc::default(),
             overlay: None,
         }
+    }
+
+    /// Says that the applied state is being read from the disk ([`crate::Group::installing`]),
+    /// until [`Self::end_install`]: never called after a read that failed half way.
+    pub(crate) fn begin_install(&self) {
+        self.flags.installing.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn end_install(&self) {
+        self.flags.installing.store(false, Ordering::Release);
     }
 
     /// This state with `overlay`'s rows over it: what a speculative copy of the machine reads.

@@ -61,6 +61,11 @@ def _parse_response(
 
         return response_404
 
+    if response.status_code == 409:
+        response_409 = Error.from_dict(response.json())
+
+        return response_409
+
     if response.status_code == 412:
         response_412 = Error.from_dict(response.json())
 
@@ -108,7 +113,9 @@ def sync_detailed(
 
      The owner (for an organization's app, while a member and in the app's team), or an organization
     admin; only to a member of the app's organization (`400 REJECTED` before the passkey is asked for).
-    Answers `null`.
+    With `jointAccount`, a member acts for that joint account: the step-up is the member's approval of
+    this exact request, and it goes through once enough members made it (`409 JOINT_APPROVALS_NEEDED`
+    until then). A joint account takes an app only in an organization it owns. Answers `null`.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -148,7 +155,9 @@ def sync(
 
      The owner (for an organization's app, while a member and in the app's team), or an organization
     admin; only to a member of the app's organization (`400 REJECTED` before the passkey is asked for).
-    Answers `null`.
+    With `jointAccount`, a member acts for that joint account: the step-up is the member's approval of
+    this exact request, and it goes through once enough members made it (`409 JOINT_APPROVALS_NEEDED`
+    until then). A joint account takes an app only in an organization it owns. Answers `null`.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -183,7 +192,9 @@ async def asyncio_detailed(
 
      The owner (for an organization's app, while a member and in the app's team), or an organization
     admin; only to a member of the app's organization (`400 REJECTED` before the passkey is asked for).
-    Answers `null`.
+    With `jointAccount`, a member acts for that joint account: the step-up is the member's approval of
+    this exact request, and it goes through once enough members made it (`409 JOINT_APPROVALS_NEEDED`
+    until then). A joint account takes an app only in an organization it owns. Answers `null`.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -221,7 +232,9 @@ async def asyncio(
 
      The owner (for an organization's app, while a member and in the app's team), or an organization
     admin; only to a member of the app's organization (`400 REJECTED` before the passkey is asked for).
-    Answers `null`.
+    With `jointAccount`, a member acts for that joint account: the step-up is the member's approval of
+    this exact request, and it goes through once enough members made it (`409 JOINT_APPROVALS_NEEDED`
+    until then). A joint account takes an app only in an organization it owns. Answers `null`.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over

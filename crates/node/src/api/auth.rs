@@ -497,6 +497,7 @@ async fn finish_registration(
         passkey_sites,
         // In the account the new passkey signs: no node names another.
         deployment: body.deployment,
+        joint: None,
     };
     // A registration carries no signature by the new key (attestation
     // `none`): the new passkey signs the account it creates, and the session
@@ -3007,6 +3008,7 @@ mod tests {
             compute_result: false,
             subscribable: false,
             accepts_body: false,
+            visitor_body: None,
             job_delivery: false,
             public_view: false,
             watch_interval: None,

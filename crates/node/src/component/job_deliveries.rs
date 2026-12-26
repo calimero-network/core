@@ -110,6 +110,7 @@ impl AppMachine {
         let copy = CallBody {
             mark: kept.mark(&id)?,
             uploader: format!("job:{}", from.job),
+            visitor: None,
             sources: kept.file.sources.clone(),
             known: c.blobs.records.contains_key(&id),
         };

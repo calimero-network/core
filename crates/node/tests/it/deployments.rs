@@ -73,6 +73,7 @@ pub(crate) fn mpk_using(
         guests: None,
         files: None,
         bytes: None,
+        visitors: None,
         lineage: None,
         outbound: Vec::new(),
         secrets: None,

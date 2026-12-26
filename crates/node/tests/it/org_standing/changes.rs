@@ -145,7 +145,7 @@ async fn a_run_leaves_an_app_given_away_before_its_turn() {
         .app_move(given_away, &elsewhere, Some(false), Some(&mut p.a))
         .await
         .unwrap();
-    at.transfer(given_away, &carol_id, Some(&mut p.a))
+    at.transfer(given_away, &carol_id, None, Some(&mut p.a))
         .await
         .unwrap();
     drop(held);

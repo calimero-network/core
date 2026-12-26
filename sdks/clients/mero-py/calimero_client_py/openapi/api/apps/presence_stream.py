@@ -71,7 +71,11 @@ def sync_detailed(
 ) -> Response[Union[Error, str]]:
     """Presence as server-sent events
 
-     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
+     A `snapshot`, then a `presence` diff per change, as `GET /apps/{app}/presence` shows them: a visitor
+    sees only the entries addressed to it, and an author leave (`state: null`) once it no longer is. A
+    visitor holds at most 4 such streams on a node and a link's visitors 256 (`429 RATE_LIMITED`).
+
+    **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
     Args:
         app (str):
@@ -102,7 +106,11 @@ def sync(
 ) -> Optional[Union[Error, str]]:
     """Presence as server-sent events
 
-     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
+     A `snapshot`, then a `presence` diff per change, as `GET /apps/{app}/presence` shows them: a visitor
+    sees only the entries addressed to it, and an author leave (`state: null`) once it no longer is. A
+    visitor holds at most 4 such streams on a node and a link's visitors 256 (`429 RATE_LIMITED`).
+
+    **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
     Args:
         app (str):
@@ -128,7 +136,11 @@ async def asyncio_detailed(
 ) -> Response[Union[Error, str]]:
     """Presence as server-sent events
 
-     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
+     A `snapshot`, then a `presence` diff per change, as `GET /apps/{app}/presence` shows them: a visitor
+    sees only the entries addressed to it, and an author leave (`state: null`) once it no longer is. A
+    visitor holds at most 4 such streams on a node and a link's visitors 256 (`429 RATE_LIMITED`).
+
+    **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
     Args:
         app (str):
@@ -157,7 +169,11 @@ async def asyncio(
 ) -> Optional[Union[Error, str]]:
     """Presence as server-sent events
 
-     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
+     A `snapshot`, then a `presence` diff per change, as `GET /apps/{app}/presence` shows them: a visitor
+    sees only the entries addressed to it, and an author leave (`state: null`) once it no longer is. A
+    visitor holds at most 4 such streams on a node and a link's visitors 256 (`429 RATE_LIMITED`).
+
+    **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
     Args:
         app (str):

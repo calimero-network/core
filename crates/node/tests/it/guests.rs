@@ -71,6 +71,7 @@ fn release(package: &str, guests: Option<calimero_bundle::GuestPolicy>) -> Vec<u
         services: None,
         files: None,
         bytes: None,
+        visitors: None,
         recipes: Vec::new(),
         signature: None,
     };
@@ -246,7 +247,7 @@ async fn a_guest_reaches_one_instance_only_while_both_switches_allow() {
     );
     let e = carol
         .apps()
-        .transfer(&open, &carol_id, None)
+        .transfer(&open, &carol_id, None, None)
         .await
         .unwrap_err();
     assert!(e.to_string().starts_with("403"), "{e}");

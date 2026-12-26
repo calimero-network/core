@@ -103,6 +103,8 @@ pub struct HostCore {
     release: String,
     /// Whether `log` keeps lines at all (`with_logs`); off unless the embedder asks.
     keep_logs: bool,
+    /// Whether `emit` takes a `visitors` audience (`with_visitor_audience`).
+    pub(crate) visitor_audience: bool,
 
     // --- what the run wrote -------------------------------------------------------
     overlay: Overlay,
@@ -205,6 +207,7 @@ impl HostCore {
             compute_component: true,
             release: String::new(),
             keep_logs: false,
+            visitor_audience: false,
             overlay: Overlay::default(),
             writes: 0,
             run_bytes: 0,
@@ -321,6 +324,16 @@ impl HostCore {
     #[must_use]
     pub fn with_logs(mut self, keep: bool) -> Self {
         self.keep_logs = keep;
+        self
+    }
+
+    /// Let `emit` take a `visitors` audience. Off by default: a node turns it on only once the
+    /// logged cluster version brings `visitorEvents`, so no entry an older node cannot decode is
+    /// ever written; off, such an event is the soft `EMIT_VISITORS_NOT_ACTIVE`
+    /// ([Events addressed to visitors](https://calimero-network.github.io/core/protocol/reads/#events-addressed-to-visitors)).
+    #[must_use]
+    pub fn with_visitor_audience(mut self, on: bool) -> Self {
+        self.visitor_audience = on;
         self
     }
 

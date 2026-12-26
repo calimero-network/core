@@ -5,7 +5,7 @@
 //! ([`crate::consent_page::page_principal`]).
 //!
 //! `POST /account/manage/{step}`: `begin`/`finish` sign in; with `{ key, .. }`, `model`, `passkey/*`,
-//! `recovery`, `export` and `signout`.
+//! `recovery`, `joint/accept`, `joint/approve`, `export` and `signout`.
 //!
 //! Spec: [The account screens](https://calimero-network.github.io/core/protocol/consent-page/#the-account-screens)
 
@@ -191,13 +191,26 @@ async fn keyed(node: &Arc<Node>, step: &str, body: &[u8]) -> Response {
         async {
             let account = p.account()?;
             match step {
-                "model" => Ok(model(node, &account, expires_at)),
+                "model" => {
+                    let mut model = model(node, &account, expires_at);
+                    model["joint"] = joint(node, &account)?;
+                    Ok(model)
+                }
                 "passkey/begin" => change(node, &p, Change::PasskeyBegin, rest).await,
                 "passkey/finish" => change(node, &p, Change::PasskeyFinish, rest).await,
                 "recovery" => change(node, &p, Change::Recovery, rest).await,
                 "passkey/remove" => {
                     let cred = text(&rest, "credentialId")?.to_owned();
                     crate::api::remove_passkey(node, &p, cred, confirm_of(&rest)?).await
+                }
+                "joint/accept" => {
+                    let id = text(&rest, "account")?.to_owned();
+                    crate::api::accept_joint_as(node, &p, id, confirm_of(&rest)?).await
+                }
+                "joint/approve" => {
+                    let which = (text(&rest, "account")?, text(&rest, "action")?);
+                    let confirm = confirm_of(&rest)?;
+                    crate::api::approve_joint_as(node, p.clone(), which, confirm).await
                 }
                 "signout" => {
                     node.account_grants.end(&key);
@@ -234,6 +247,31 @@ fn signed_in(
 
 fn signed_out() -> ApiError {
     ApiError::unauthenticated("signed out of the account screens; sign in again")
+}
+
+/// The person's joint accounts as the API lists them, each action with its app's name and, where
+/// it hands something to an account, that account's: people choose names, so the page shows the
+/// ids beside them.
+fn joint(node: &Node, account: &str) -> Result<Value, ApiError> {
+    let mut listed = crate::api::joint_accounts_of(node, account)?;
+    let actions = listed
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item["actions"].as_array_mut())
+        .flatten();
+    node.sys(|s| {
+        for action in actions {
+            let named = |id: &Value| id.as_str().map(str::to_owned);
+            let app = named(&action["subject"]);
+            let app = app.and_then(|id| s.apps.records.get(&id).map(|a| a.name.clone()));
+            let to = named(&action["args"]["to"]);
+            let to = to.and_then(|id| s.accounts.records.get(&id).map(|a| a.name));
+            action["appName"] = json!(app);
+            action["toName"] = json!(to);
+        }
+    });
+    Ok(listed)
 }
 
 /// What the screens show: the account, its passkeys, whether a recovery code is set, its

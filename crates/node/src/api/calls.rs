@@ -13,6 +13,7 @@ use crate::event_streams::Full;
 use crate::event_streams::StreamSlot;
 use crate::idempotency::{FOLLOW_UP_KEY_PREFIX, PAGE_KEY_PREFIX};
 use crate::system::cluster_version::Feature;
+use crate::system::SystemState;
 use axum::extract::FromRequest;
 
 /// A page session's key as the leader keeps it: with the page prefix once the cluster version
@@ -138,10 +139,25 @@ pub(super) fn component_answer(
         return e.into_response();
     }
     let account = p.caller.account();
+    let visitor = match &p.caller {
+        Caller::Visitor { key, .. } => Some(key.as_str()),
+        _ => None,
+    };
     let org = node
         .sys(|s| s.apps.records.get(app_id).map(|a| a.org.clone()))
         .and_then(|o| node.org_of(&o));
     let events: Vec<AppEvent> = node.sys(|s| {
+        // A visitor's answer carries what its stream would: the events addressed to it and
+        // its own run's `caller` events.
+        if let Some(key) = visitor {
+            return (a.events.iter())
+                .filter(|e| SystemState::visitor_hears(&e.audience, e.visitor.as_deref(), key))
+                .map(|e| AppEvent {
+                    kind: e.kind.clone(),
+                    data: e.data.clone(),
+                })
+                .collect();
+        }
         let Some(app) = s
             .apps
             .records
@@ -245,7 +261,8 @@ async fn component_intents(
             {
                 return Ok(done);
             }
-            let (call_body, hold) = store_body(node, app, &p, bytes, body.body_type.take()).await?;
+            let (call_body, hold) =
+                store_body(node, app, &p, method.as_ref(), bytes, body.body_type.take()).await?;
             (Some(call_body), Some(hold))
         }
         None => (None, None),
@@ -426,17 +443,38 @@ pub(super) struct EventsQuery {
 }
 
 /// A slot for one event or presence stream of `p` on `app_id`, released when the stream
-/// drops. A caller without an account counts toward the app's and the node's shares only.
+/// drops. A caller without an account counts toward the app's and the node's shares only; a
+/// visitor also within its own and its link's shares
+/// ([`EventStreams::take_visitor`](crate::event_streams::EventStreams::take_visitor)).
 pub(super) fn stream_slot(
     node: &Node,
     p: &Principal,
     app_id: &str,
 ) -> Result<StreamSlot, ApiError> {
+    if let Caller::Visitor { link, key } = &p.caller {
+        return node
+            .event_streams
+            .take_visitor(link, key, app_id)
+            .map_err(|full| {
+                let why = match full {
+                    Full::Visitor => {
+                        "this visitor, or its link, holds as many streams on this node as it may; close one or try later"
+                    }
+                    Full::App => {
+                        "this app has reached the per-app limit of event streams on this node; try another node or later"
+                    }
+                    Full::Account | Full::Node => {
+                        "this node serves as many streams to callers without an account as it can; try another node or later"
+                    }
+                };
+                ApiError::at_cap("RATE_LIMITED", why)
+            });
+    }
     node.event_streams
         .take(p.caller.account(), app_id)
         .map_err(|full| {
             let why = match full {
-                Full::Account => {
+                Full::Account | Full::Visitor => {
                     "this account has reached the per-account limit of event streams on this node; close one or try another node"
                 }
                 Full::App => {
@@ -446,7 +484,7 @@ pub(super) fn stream_slot(
                     "this node serves as many event streams as it can; try another node or later"
                 }
             };
-            ApiError::new(429, "RATE_LIMITED", why)
+            ApiError::at_cap("RATE_LIMITED", why)
         })
 }
 
@@ -458,8 +496,12 @@ async fn events(
 ) -> Result<Response, ApiError> {
     let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
-    let p = gate(&node, &headers, &app, "*", false).await?;
+    let p = gate(&node, &headers, &app, super::EVENTS_GATE, false).await?;
     let subscriber = p.caller.account().map(str::to_owned);
+    let visitor = match &p.caller {
+        Caller::Visitor { key, .. } => Some(key.clone()),
+        _ => None,
+    };
     let slot = stream_slot(&node, &p, &app_id)?;
     if q.watch {
         let last = q
@@ -473,6 +515,7 @@ async fn events(
         &app_id,
         q.from,
         subscriber.clone(),
+        visitor.clone(),
         Some(p.clone()),
         false,
     )
@@ -493,18 +536,18 @@ async fn events(
                 .find_map(|r| s.fleet.nodes.get(r).map(|n| n.addr.clone()))
         })
         .ok_or_else(|| ApiError::unavailable("no replica known"))?;
-    let resp = node
-        .peer_stream(
-            &addr,
-            &format!(
-                "internal/events?app={app_id}&from={}&subscriber={}&reached={}",
-                q.from,
-                subscriber.unwrap_or_default(),
-                p.site().is_some()
-            ),
-        )
-        .await
-        .map_err(|e| ApiError::unavailable(&e.to_string()))?;
+    let resp = relayed_events(
+        &node,
+        &addr,
+        &format!(
+            "internal/events?app={app_id}&from={}&subscriber={}&reached={}&visitor={}",
+            q.from,
+            subscriber.unwrap_or_default(),
+            p.site().is_some() || visitor.is_some(),
+            visitor.unwrap_or_default()
+        ),
+    )
+    .await?;
     // The replica judges each event for the subscriber's account; this node judges the
     // credential that opened the stream before passing on what it sends.
     let judged = resp
@@ -529,17 +572,98 @@ async fn events(
         .into_response())
 }
 
+/// The event stream `path` of the replica at `addr`; its refusal as this node's.
+pub(super) async fn relayed_events(
+    node: &Node,
+    addr: &str,
+    path: &str,
+) -> Result<reqwest::Response, ApiError> {
+    let resp = (node.peer_stream(addr, path).await)
+        .map_err(|e| ApiError::unavailable_now(&e.to_string()))?;
+    match resp.status().as_u16() {
+        200 => Ok(resp),
+        429 => Err(ApiError::at_cap(
+            "RATE_LIMITED",
+            "the app's node holds as many streams for this caller, or in all, as it can",
+        )),
+        status => Err(ApiError::unavailable_now(&format!(
+            "the app's node answered {status}; retry shortly"
+        ))),
+    }
+}
+
 #[derive(Deserialize)]
 pub(super) struct PresenceBody {
     seq: u64,
     /// Hex; `null` retracts.
     #[serde(default)]
     state: Option<String>,
+    /// The visitors (their keys) a member addresses the entry to, at most
+    /// [`crate::presence::MAX_ADDRESSED`].
+    #[serde(default)]
+    to: Vec<String>,
+}
+
+/// The author of a presence update by `p`: its account and device, or a visitor's
+/// `(visitor:<key>, link:<link>)`, and whether it is a visitor.
+fn presence_author(p: &Principal) -> Result<(String, String, bool), ApiError> {
+    if let Caller::Visitor { link, key } = &p.caller {
+        return Ok((format!("visitor:{key}"), format!("link:{link}"), true));
+    }
+    let device = match (&p.session, &p.api_key) {
+        (Some(s), _) => s.passkey.clone().unwrap_or_else(|| s.session.clone()),
+        (None, Some(k)) => format!("key:{}", k.key_id),
+        (None, None) => String::new(),
+    };
+    Ok((p.account()?, device, false))
+}
+
+/// The visitor keys an update from `visitor` (or a member) addresses, checked: none from a
+/// visitor, at most [`crate::presence::MAX_ADDRESSED`] distinct visitor keys, and only once the
+/// logged cluster version brings `visitorPresence`.
+fn addressed(node: &Node, visitor: bool, mut to: Vec<String>) -> Result<Vec<String>, ApiError> {
+    if to.is_empty() {
+        return Ok(to);
+    }
+    if visitor {
+        return Err(ApiError::bad_request(
+            "BAD_REQUEST",
+            "a visitor's presence is addressed to no one: members see it",
+        ));
+    }
+    to.sort_unstable();
+    to.dedup();
+    if to.len() > crate::presence::MAX_ADDRESSED
+        || !to.iter().all(|k| {
+            k.len() == 64
+                && k.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+    {
+        return Err(ApiError::bad_request(
+            "BAD_REQUEST",
+            &format!(
+                "to is at most {} visitor keys, each 64 lowercase hex",
+                crate::presence::MAX_ADDRESSED
+            ),
+        ));
+    }
+    node.require_logged(Feature::VisitorPresence)?;
+    Ok(to)
+}
+
+/// Who `p` reads presence as: a visitor by its key, anyone else as a member.
+fn presence_viewer(p: &Principal) -> crate::presence::Viewer<'_> {
+    match &p.caller {
+        Caller::Visitor { key, .. } => crate::presence::Viewer::Visitor(key),
+        _ => crate::presence::Viewer::Member,
+    }
 }
 
 /// Publish the caller's presence in an app (`presence-intents`): anyone
 /// who reaches the app, one entry per device (the session's passkey, or the
-/// API key). Re-send the same `seq` and state as a heartbeat.
+/// API key), and a visitor of one of its public links where its release allows it. Re-send
+/// the same `seq`, state and `to` as a heartbeat.
 async fn presence_publish(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -548,8 +672,8 @@ async fn presence_publish(
 ) -> ApiResult {
     let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
-    let p = gate(&node, &headers, &app, "*", false).await?;
-    let account = p.account()?;
+    let p = presence_gate(&node, &headers, &app).await?;
+    let (account, device, visitor) = presence_author(&p)?;
     if let Some(s) = &body.state {
         if hex::decode(s).is_err() || s.len() > 2 * crate::presence::MAX_STATE_BYTES {
             return Err(ApiError::bad_request(
@@ -558,22 +682,21 @@ async fn presence_publish(
             ));
         }
     }
-    let device = match (&p.session, &p.api_key) {
-        (Some(s), _) => s.passkey.clone().unwrap_or_else(|| s.session.clone()),
-        (None, Some(k)) => format!("key:{}", k.key_id),
-        (None, None) => String::new(),
-    };
+    let to = addressed(&node, visitor, body.to)?;
     node.publish_presence(crate::presence::Update {
         app: app_id,
         account,
         device,
         seq: body.seq,
         state: body.state,
+        to,
+        visitor,
     });
     Ok(Json(json!({})))
 }
 
-/// Who is present in an app now.
+/// Who is present in an app now: everyone to a member, to a visitor only the entries addressed
+/// to it.
 async fn presence_get(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -581,16 +704,29 @@ async fn presence_get(
 ) -> ApiResult<Json<PresenceList>> {
     let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
-    let _p = gate(&node, &headers, &app, "*", false).await?;
+    let p = presence_gate(&node, &headers, &app).await?;
     Ok(Json(PresenceList {
-        present: node.presence.snapshot(&app_id),
+        present: node.presence.snapshot(&app_id, presence_viewer(&p)),
     }))
 }
 
+/// Whether `p` may still read `app_id`'s presence: [`still_admitted`], or for a visitor
+/// [`public_links::visitor_still_present`].
+async fn still_present(node: &Node, p: &Principal, app_id: &str) -> bool {
+    match &p.caller {
+        Caller::Visitor { link, .. } => {
+            public_links::visitor_still_present(node, link, app_id).await
+        }
+        _ => still_admitted(node, p, app_id).await,
+    }
+}
+
 /// Presence as a stream: a `snapshot` event, then a `presence` event per change
-/// (`state: null` when someone left). Each batch of changes that arrived together (at most
-/// [`MAX_EVENT_BATCH`]) is judged again on fresh state ([`still_admitted`]): a member
-/// removed, or a key revoked, since the stream opened ends it.
+/// (`state: null` when someone left), each as the caller may see it ([`presence_viewer`]: a
+/// visitor sees only what is addressed to it, and an author leave once it no longer is). Each
+/// batch of changes that arrived together (at most [`MAX_EVENT_BATCH`]) is judged again on
+/// fresh state ([`still_present`]): a member removed, a key revoked, or a visitor's link
+/// revoked, since the stream opened ends it.
 async fn presence_stream(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -598,9 +734,9 @@ async fn presence_stream(
 ) -> Result<Response, ApiError> {
     let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
-    let p = gate(&node, &headers, &app, "*", false).await?;
+    let p = presence_gate(&node, &headers, &app).await?;
     let slot = stream_slot(&node, &p, &app_id)?;
-    let (now, rx) = node.presence.subscribe(&app_id);
+    let (now, rx) = node.presence.subscribe(&app_id, presence_viewer(&p));
     let first = futures_util::stream::once(async move {
         Ok::<_, Infallible>(
             Event::default()
@@ -608,12 +744,16 @@ async fn presence_stream(
                 .data(serde_json::to_string(&now).unwrap_or_default()),
         )
     });
+    let viewer = p.clone();
     let live = tokio_stream::wrappers::BroadcastStream::new(rx)
-        .filter_map(|r| async move { r.ok() })
+        .filter_map(move |r| {
+            let seen = r.ok().and_then(|c| c.seen_by(presence_viewer(&viewer)));
+            async move { seen }
+        })
         .ready_chunks(MAX_EVENT_BATCH as usize)
         .then(move |batch| {
             let (node, p, app_id) = (Arc::clone(&node), p.clone(), app_id.clone());
-            async move { still_admitted(&node, &p, &app_id).await.then_some(batch) }
+            async move { still_present(&node, &p, &app_id).await.then_some(batch) }
         })
         .take_while(|batch| std::future::ready(batch.is_some()))
         .flat_map(|batch| futures_util::stream::iter(batch.unwrap_or_default()))

@@ -714,15 +714,9 @@ async fn create_instance(
                         from_frontend: body.from_frontend,
                     }
                     .body(&name, package, version, None);
-                    let made = Box::pin(create_instance(
-                        node,
-                        p,
-                        owner.clone(),
-                        member,
-                        depth + 1,
-                        None,
-                    ))
-                    .await?;
+                    let made =
+                        boxed(|| create_instance(node, p, owner.clone(), member, depth + 1, None))
+                            .await?;
                     let id = made["appId"].as_str().unwrap_or_default().to_owned();
                     let _prev = links.insert(name, id);
                 }
@@ -1127,15 +1121,8 @@ pub(crate) async fn add_unit_members(
             name: name.clone(),
         };
         let body = member.body(name, package.clone(), version.clone(), Some(join));
-        let _made = Box::pin(create_instance(
-            node,
-            p,
-            instance.owner.clone(),
-            body,
-            depth,
-            None,
-        ))
-        .await?;
+        let _made =
+            boxed(|| create_instance(node, p, instance.owner.clone(), body, depth, None)).await?;
     }
     Ok(())
 }
@@ -1310,11 +1297,7 @@ pub async fn app_ready(node: &Node, app_id: &str) -> Option<Result<(), Value>> {
         return g.read_local(|m, _| init_state(&m.state));
     }
     let app = node.app(app_id).await.ok()?;
-    let addr = node.sys(|s| {
-        app.replicas
-            .iter()
-            .find_map(|r| s.fleet.nodes.get(r).map(|n| n.addr.clone()))
-    })?;
+    let addr = node.other_replica(&app)?;
     let v = node
         .peer_forward(&addr, "internal/app-ready", &json!({ "appId": app_id }))
         .await
@@ -1826,8 +1809,12 @@ pub(crate) fn hidden_from(
 /// Delete an organization, its teams, invites and apps: the owner's, with a
 /// passkey assertion over this exact deletion (a 412 asks for it).
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct TransferBody {
     to: String,
+    /// Transfer as this joint account, of which the caller is a member.
+    #[serde(default)]
+    joint_account: Option<String>,
     #[serde(default)]
     confirm: Option<ConfirmBody>,
 }
@@ -1844,6 +1831,7 @@ async fn app_transfer(
 ) -> ApiResult {
     let app_id = node.canonical_app_id(&app_id);
     let p = holder(&node, &headers).await?;
+    let p = joint::as_joint(&node, p, body.joint_account.as_deref())?;
     let actor = p.account()?;
     // As of a round of its organization's tenant group, the record read after it.
     let app = node.app_caught_up(&app_id, p.sys_index).await?;

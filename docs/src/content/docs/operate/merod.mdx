@@ -190,6 +190,7 @@ A boolean flag takes an optional value: `--dev` is `--dev true`, and
 merod local [--nodes N] [--bind ADDR] [--base-port P] [--dir DIR] [--fresh]
             [--ops-token TOKEN] [--registry-url URL] [--origins URL,...]
             [--rp-id ID] [--apps-domain DOMAIN] [--snapshot-every N] [--snapshot-scale-bytes BYTES]
+            [--job-nodes N]
 ```
 
 A development cluster in this process: `N` nodes on
@@ -214,6 +215,7 @@ prints the node URLs, the state directory, the ops token and the two
 | `--origins URL,...` | | `http://localhost:3000,http://localhost:5173` | Origins allowed to run passkey ceremonies and to call the API from a browser (CORS). |
 | `--rp-id ID` | | `localhost` | The WebAuthn relying-party id passkeys are bound to; each `--origins` host and `--apps-domain` must equal it or be a subdomain of it, or `merod local` refuses to start, naming the host. |
 | `--apps-domain DOMAIN` | | `localhost` | The domain app frontends are served under, at `{label}.{domain}`. |
+| `--job-nodes N` | | `0` | Job nodes to start in the process (at most 8), on the ports after the nodes', so compute runs end. A new cluster is then founded with an operator key, its seed kept owner-only in `{dir}/operator.key` (the file `meroctl --operator-key-file` reads), and each job node is registered with it and has slots before the ops token is printed. The key is fixed at genesis: a cluster kept without one is refused (`--fresh` starts over), and a kept one keeps its key. |
 | `--snapshot-every N` | `MEROD_SNAPSHOT_EVERY` | `1000` | Every node's snapshot cadence, as the [node flag](#node-flags). |
 | `--snapshot-scale-bytes BYTES` | `MEROD_SNAPSHOT_SCALE_BYTES` | `16777216` (16 MiB) | Every node's size-aware snapshot scale, as the [node flag](#node-flags); `0` for the fixed cadence. |
 

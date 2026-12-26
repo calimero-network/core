@@ -634,7 +634,7 @@ async fn a_new_owner_or_admin_is_honoured_within_the_lease() {
     let held = Held::new(p.node(p.entry), SYSTEM_GROUP);
     p.alice
         .apps()
-        .transfer(&app, &p.bob_id, Some(&mut p.a))
+        .transfer(&app, &p.bob_id, None, Some(&mut p.a))
         .await
         .unwrap();
     let release = held.release_soon();
@@ -791,11 +791,11 @@ async fn the_nodes_own_work_waits_out_a_long_lag() {
         assert!(out.error.is_null(), "{:?}", out.error);
     }
     let told = |view: &'static str| p.strong(&p.alice, &p.app, view, json!({}));
-    leader.set_app_write_wait(BRIEF_WAIT);
+    leader.set_request_wait(BRIEF_WAIT);
     let ask = p.as_app("roleOf", json!({ "account": p.bob_id }));
     let e = leader.call_component(&ask).await.unwrap_err();
     assert!(e.message.contains("caught up"), "the cause: {}", e.message);
-    leader.set_app_write_wait(calimero_node::node::APP_WRITE_TIMEOUT);
+    leader.set_request_wait(calimero_node::node::APP_WRITE_TIMEOUT);
     // Each round one more attempt is due, and finds the node behind for a whole read wait.
     for _ in 0..5 {
         leader.advance_clock(PAST_A_PAUSE_MS);
@@ -1153,7 +1153,7 @@ async fn an_upgrade_that_could_not_be_served_is_no_failure_of_the_release() {
     let group = root.sys(|s| s.apps.records[&app].group);
     let held: Vec<Held> = (0..3).map(|i| Held::new(p.node(i), group)).collect();
     for i in 0..3 {
-        p.node(i).set_app_write_wait(BRIEF_WAIT);
+        p.node(i).set_request_wait(BRIEF_WAIT);
     }
     let req = Request::new(Method::POST, format!("apps/{app}/upgrade"))
         .json(json!({ "version": "0.2.0" }));
