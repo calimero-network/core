@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use calimero_client::types::ViewsRequestConsistency;
+use calimero_client::visitor::Visitor;
 use calimero_client::{Client, Error, Request};
 use calimero_identity::testing::SoftAuthenticator;
 use calimero_node::node::{CallRequest, OrgIndex, SYSTEM_GROUP};
@@ -1181,23 +1182,43 @@ async fn a_call_waits_for_the_next_leader() {
     assert!(called.is_ok(), "{called:?}");
 }
 
-/// A gate whose rounds no leader answers says so within one wait, however many it takes.
+/// A gate whose rounds no leader answers says so within one wait, however many it takes: to a call,
+/// and to a member's and a visitor's presence request.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_gate_answers_within_one_wait() {
     let mut p = Placed::start(0, "fixture-kv", Reach::Org, "member").await;
     let at = p.c.client(p.behind);
     let _s = at.sign_in(&mut p.b).await.unwrap();
+    let link = (p.alice.apps())
+        .public_link_create(&p.app, None, None, None, None, Some(&mut p.a))
+        .await
+        .map(wire)
+        .unwrap();
+    let visitor = p.c.client(p.behind);
+    let token = id_of(&link, "token");
+    visitor.use_visitor(Visitor::new(&token, [3; 32])).await;
     let node = Arc::clone(p.node(p.behind));
+    assert!(node.sys_fresh().await, "it holds the link");
     node.hold_leader_indexes(true);
     let began = Instant::now();
-    let set = json!({ "key": "k", "value": "v" });
     // The rest is what the request costs beside its gate.
     let limit = node.config.gate_wait() + Duration::from_millis(700);
-    let e = tokio::time::timeout(limit * 2, call_once(&at, &p.app, "set", set)).await;
+    let set = json!({ "key": "k", "value": "v" });
+    let present = Request::new(Method::GET, format!("apps/{}/presence", p.app));
+    let asked = async {
+        tokio::join!(
+            call_once(&at, &p.app, "set", set),
+            at.transport().json(present.clone()),
+            visitor.transport().json(present.clone()),
+        )
+    };
+    let answered = tokio::time::timeout(limit * 2, asked).await;
     let took = began.elapsed();
     node.hold_leader_indexes(false);
-    let e = e.expect("answered").unwrap_err();
-    assert_eq!(e.code(), Some("UNAVAILABLE"), "{e}");
+    let (called, member, visited) = answered.expect("answered");
+    for e in [called, member, visited].map(Result::unwrap_err) {
+        assert_eq!(e.code(), Some("UNAVAILABLE"), "{e}");
+    }
     assert!(took < limit, "took {took:?}");
 }
 
@@ -1345,6 +1366,15 @@ async fn routes_judging_the_organization_answer_503_on_a_node_behind() {
         get(format!("apps/{app}/public-links")),
         post(format!("apps/{app}/public-links"), json!({})),
         delete(format!("apps/{app}/public-links/none")),
+        post(
+            format!("apps/{app}/public-links/none"),
+            json!({ "maxBodyBytes": 0 }),
+        ),
+        get(format!("apps/{app}/presence")),
+        post(
+            format!("apps/{app}/presence"),
+            json!({ "seq": 1, "state": "00" }),
+        ),
         get(format!("apps/{app}/invites")),
         get(format!("apps/{app}/secrets")),
         post(format!("apps/{app}/jobs/none/cancel"), json!({})),

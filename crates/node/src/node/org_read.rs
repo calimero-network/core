@@ -33,7 +33,7 @@ pub const MAX_ORG_READ_ACCOUNTS: usize = 16;
 /// group's three voters and one leader a voter named.
 pub const MAX_ORG_READ_TRIES: usize = 5;
 
-/// Between two passes over an organization's voters while its group has no leader yet, doubling
+/// Between two passes over an organization's voters while none answers as its leader, doubling
 /// from the first to the last.
 const LEADER_PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
 const MAX_LEADER_PAUSE: std::time::Duration = std::time::Duration::from_millis(400);
@@ -343,6 +343,31 @@ impl Node {
                 .is_some_and(|g| g.status().voters.contains(&me))
     }
 
+    /// Hold the next request here once it confirmed an organization, until `on` is `false`.
+    /// Tests only.
+    #[cfg(feature = "testing")]
+    pub fn hold_confirmed(&self, on: bool) {
+        self.probes
+            .confirmed_held
+            .store(u8::from(on), Ordering::SeqCst);
+    }
+
+    /// Whether [`Node::hold_confirmed`] holds a request now. Tests only.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn holds_confirmed(&self) -> bool {
+        self.probes.confirmed_held.load(Ordering::SeqCst) == 2
+    }
+
+    #[cfg(feature = "testing")]
+    pub(super) async fn confirmed_held(&self) {
+        let held = &self.probes.confirmed_held;
+        while held.load(Ordering::SeqCst) != 0 {
+            held.store(2, Ordering::SeqCst);
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
     /// The organizations whose tenant groups this node is meant to hold, of those root names
     /// ([`Node::meant_to_hold`]), read in one pass: each with its group and whether it is meant
     /// here.
@@ -487,33 +512,33 @@ impl Node {
     }
 
     /// `body` asked of its organization's tenant group's leader ([`Self::ask_org_holders`]), and
-    /// asked again for up to `Config::read_wait` while the group has no leader yet, if the caller
-    /// `waits`.
+    /// asked again for up to `Config::read_wait` while no node answers as that leader, if the
+    /// caller `waits`.
     async fn ask_org_leader_for(&self, body: OrgReadRequest, waits: bool) -> Option<OrgReadAnswer> {
         let deadline = tokio::time::Instant::now() + self.config.read_wait;
         let mut pause = LEADER_PAUSE;
-        let mut pass = self.ask_org_holders(&body).await;
-        while waits && matches!(pass, Err(true)) && tokio::time::Instant::now() < deadline {
-            tokio::time::sleep_until(deadline.min(tokio::time::Instant::now() + pause)).await;
+        loop {
+            let group = self.sys(|s| s.tenant_groups.get(&body.org).copied())?;
+            let ask = self.ask_org_holders(group, &body);
+            // The first pass has each node's own time limit.
+            let answer = if pause == LEADER_PAUSE {
+                ask.await
+            } else {
+                tokio::time::timeout_at(deadline, ask).await.ok().flatten()
+            };
+            let now = tokio::time::Instant::now();
+            if answer.is_some() || !waits || now >= deadline {
+                return answer;
+            }
+            tokio::time::sleep_until(deadline.min(now + pause)).await;
             pause = MAX_LEADER_PAUSE.min(pause * 2);
-            let again = tokio::time::timeout_at(deadline, self.ask_org_holders(&body));
-            pass = again.await.unwrap_or(Err(false));
         }
-        pass.ok()
     }
 
-    /// One pass over the nodes that may lead `body`'s organization's tenant group: the leader that
-    /// last answered, then the group's voters, following a `421` to the leader a voter names.
-    /// With no answer, whether the group may have no leader yet: a node asked knows none, or root
-    /// names no voters.
-    async fn ask_org_holders(&self, body: &OrgReadRequest) -> Result<OrgReadAnswer, bool> {
-        let org = body.org.as_str();
-        let named = self.sys(|s| {
-            let g = *s.tenant_groups.get(org)?;
-            Some((g, voters_of(s, g).unwrap_or_default()))
-        });
-        let (group, voters) = named.ok_or(false)?;
-        let mut leaderless = voters.is_empty();
+    /// One pass over the nodes that may lead tenant group `group`: the leader that last answered,
+    /// then the group's voters, following a `421` to the leader a voter names.
+    async fn ask_org_holders(&self, group: u64, body: &OrgReadRequest) -> Option<OrgReadAnswer> {
+        let voters = self.sys(|s| voters_of(s, group)).unwrap_or_default();
         let mut order = ask_order(self.org_leaders.get(group), &voters, self.config.node_id);
         let mut asked: Vec<u64> = Vec::new();
         let mut next = 0;
@@ -537,14 +562,13 @@ impl Node {
                     if let Ok(a) = serde_json::from_value::<OrgReadAnswer>(v) {
                         self.org_leaders.set(group, id);
                         let _prev = self.org_leaders.answered.fetch_add(1, Ordering::Relaxed);
-                        return Ok(a);
+                        return Some(a);
                     }
                     self.org_leaders.forget(group, id);
                 }
                 Ok(Ok((status, v))) if status.as_u16() == 421 => {
                     self.org_leaders.forget(group, id);
                     let named = v["details"]["leader"].as_u64();
-                    leaderless |= named.is_none();
                     if let Some(leader) = named.filter(|l| *l != self.config.node_id) {
                         order.insert(next, leader);
                     }
@@ -552,7 +576,7 @@ impl Node {
                 _ => self.org_leaders.forget(group, id),
             }
         }
-        Err(leaderless)
+        None
     }
 
     /// What `internal/org-read` answers a peer: the organization as the accounts asked see it, once

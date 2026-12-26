@@ -5621,16 +5621,19 @@ impl SystemState {
     /// group at propose) when it is this organization's, else this state's own
     /// copy, when no standing is carried. A standing of another
     /// organization is never used, nor any standing on the organization's own tenant
-    /// group, whose record is newer than one read at propose.
+    /// group, whose record is newer than one read at propose, nor, once the cluster version
+    /// brings `CarriedStandings`, one of an organization a joint account owns here.
     /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>)
     #[must_use]
     pub fn org_judged<'a>(&'a self, org: &str, standing: Option<&'a Org>) -> Option<&'a Org> {
-        if self.own_org.as_deref() == Some(org) {
-            return self.orgs.records.get(org);
+        let own = self.orgs.records.get(org);
+        if self.own_org.as_deref() == Some(org)
+            || (self.cluster_brings(cluster_version::Feature::CarriedStandings)
+                && self.joint_owns(own))
+        {
+            return own;
         }
-        standing
-            .filter(|o| o.org_id == org)
-            .or_else(|| self.orgs.records.get(org))
+        standing.filter(|o| o.org_id == org).or(own)
     }
 
     /// Whether `standing` is of an organization deleted since it was read. Apart from

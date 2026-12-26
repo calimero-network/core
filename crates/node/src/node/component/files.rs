@@ -201,6 +201,8 @@ pub(crate) struct Probes {
     pub replica_behind: std::sync::atomic::AtomicBool,
     /// While set, this node does not send the hand-over command after an app transfer.
     pub hand_over_lost: std::sync::atomic::AtomicBool,
+    /// `Node::hold_confirmed`: 0 off, 1 asked for, 2 while a request waits.
+    pub confirmed_held: std::sync::atomic::AtomicU8,
     /// The next read of an organization's standing answers `503`.
     pub standings_lag: std::sync::atomic::AtomicBool,
     /// While set, the upgrade runs this node drives begin no further pass (`Node::hold_runs`).
@@ -327,6 +329,7 @@ impl Default for Probes {
             limits: std::sync::Mutex::new(crate::node::ComputeLimits::default()),
             replica_behind: std::sync::atomic::AtomicBool::new(false),
             hand_over_lost: std::sync::atomic::AtomicBool::new(false),
+            confirmed_held: std::sync::atomic::AtomicU8::new(0),
             standings_lag: std::sync::atomic::AtomicBool::new(false),
             runs_held: std::sync::atomic::AtomicBool::new(false),
             run_passes: std::sync::atomic::AtomicU64::new(0),

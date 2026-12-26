@@ -2074,7 +2074,8 @@ impl Node {
         accounts: &[&str],
     ) -> Result<Option<Box<crate::types::Org>>, ApiError> {
         let cut = |o: &crate::types::Org| o.standing_of(accounts.iter().copied());
-        self.org_as_of_now(org, accounts, true, cut).await
+        let (standing, _) = self.org_as_of_now(org, accounts, true, cut).await?;
+        Ok(standing)
     }
 
     /// What `cut` keeps of organization `org`, which may hold only `accounts` of its rosters
@@ -2085,7 +2086,7 @@ impl Node {
         accounts: &[&str],
         waits: bool,
         cut: impl Fn(&crate::types::Org) -> crate::types::Org,
-    ) -> Result<Option<Box<crate::types::Org>>, ApiError> {
+    ) -> Result<(Option<Box<crate::types::Org>>, bool), ApiError> {
         #[cfg(feature = "testing")]
         if self
             .probes
@@ -2102,12 +2103,15 @@ impl Node {
             let wait = CatchUp::on(self.tenant_group_of(org));
             let answered = self.org_from_leader(org, accounts, waits).await;
             require_caught_up(wait.ended(answered.is_some()))?;
-            return Ok(answered.flatten().map(|o| Box::new(cut(&o))));
+            #[cfg(feature = "testing")]
+            self.confirmed_held().await;
+            return Ok((answered.flatten().map(|o| Box::new(cut(&o))), true));
         }
         // As of a round of the organization's tenant group: a demotion committed there
         // before the request is in the standing the command carries.
         require_caught_up(self.org_fresh(org).await)?;
-        Ok(self.sys_org(org, |s| s.orgs.records.get(org).map(|o| Box::new(cut(o)))))
+        let standing = self.sys_org(org, |s| s.orgs.records.get(org).map(|o| Box::new(cut(o))));
+        Ok((standing, false))
     }
 
     /// [`Node::standing`] of `account`, and on `teams`, for a command that carries one only once
@@ -2122,7 +2126,7 @@ impl Node {
         if self.feature_logged(Feature::CarriedStandings) {
             let cut =
                 |o: &crate::types::Org| o.standing_on(account, teams.iter().map(|t| t.as_str()));
-            let standing = self.org_as_of_now(org, &[account], true, cut).await?;
+            let (standing, _) = self.org_as_of_now(org, &[account], true, cut).await?;
             let gone = || ApiError::not_found("no such organization");
             standing.map(Some).ok_or_else(gone)
         } else {
@@ -2312,8 +2316,8 @@ impl Node {
         loop {
             *asked = Some(org.clone());
             let seen = |o: &crate::types::Org| o.as_seen_by(accounts.iter().copied());
-            let judged = self.org_as_of_now(&org, accounts, waits, seen).await?;
-            let (app, upgraded) = if self.reads_org_remotely(&org) {
+            let (judged, remotely) = self.org_as_of_now(&org, accounts, waits, seen).await?;
+            let (app, upgraded) = if remotely {
                 let answer = self.app_from_leader(&org, app_id, run).await;
                 let (answer, upgraded) = answer.ok_or_else(behind)?;
                 *asked = None;

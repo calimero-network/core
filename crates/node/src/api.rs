@@ -2206,7 +2206,7 @@ async fn presence_gate(
     headers: &HeaderMap,
     app: &crate::types::AppRecord,
 ) -> Result<Principal, ApiError> {
-    node.leased(|| gate_once(node, headers, app, "*", false, true))
+    node.gated(|| gate_once(node, headers, app, "*", false, true))
         .await
 }
 

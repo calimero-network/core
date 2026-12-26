@@ -966,7 +966,8 @@ async fn an_app_leader_without_the_organization_does_not_judge_the_switch() {
     let got = get(&w, leader, "publicEcho", &echo).await;
     hold_mirrors(&w.c, false);
     calimero_node::testing::keep_app_groups(&at.config.data_dir, false);
-    not_judged(&got);
+    // It is no replica any more: a switch nobody confirmed to it is off.
+    assert_eq!(got.status, 404);
     guarded(&got, "no-store");
 }
 

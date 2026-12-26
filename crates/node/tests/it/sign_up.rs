@@ -274,6 +274,43 @@ async fn an_org_invite_is_taken_on_a_node_whose_tenant_is_behind() {
         .expect("the invite, once the tenant replica applied it");
 }
 
+/// A node that cannot catch up on root, or on the organization's group, says `503` of an invite it
+/// does not find, never that there is none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_org_invite_a_node_cannot_look_up_is_not_refused() {
+    let c = Cluster::start_dense_with(3, |cfg| cfg.governance.sign_up = SignUp::Invite).await;
+    let ops = ops(&c).await;
+    let _i = operator_invite(&ops, "sup_alice_000000000", 1).await;
+    let alice = sign_up(&c, 0, "alice", Some("sup_alice_000000000")).await;
+    let (alice, mut a) = alice.unwrap();
+    let (org, _first) = org_invite(&alice, &mut a).await;
+    let node = &c.nodes[2].as_ref().unwrap().node;
+    harness::poll::until(
+        harness::poll::EVENTUALLY,
+        "it holds the organization",
+        || {
+            node.tenant_status(&org).is_some_and(|s| s.leader.is_some())
+                && node.org_of(&org).is_some()
+        },
+    )
+    .await;
+    let dir = &node.config.data_dir;
+    let root = calimero_node::system::shard::SYSTEM_GROUP;
+    for behind in [node.sys(|s| s.tenant_groups[&org]), root] {
+        calimero_log::testing::hold_apply(dir, behind);
+        let role = typed(json!({ "role": "member" }));
+        let made = alice.orgs().invite_create(&org, role, Some(&mut a)).await;
+        let token = made.map(wire).unwrap()["token"].clone();
+        let token = token.as_str().unwrap();
+        let unknown = sign_up(&c, 2, "bob", Some(token)).await.err().unwrap();
+        calimero_log::testing::release_apply(dir, behind);
+        let calimero_client::Error::Api { status, .. } = *unknown else {
+            panic!("{unknown}");
+        };
+        assert_eq!(status, 503, "{unknown}");
+    }
+}
+
 /// Closed: only someone the operator pre-authorized gets in; an
 /// organization invite does not open the door.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
