@@ -228,9 +228,9 @@ async fn a_founder_mero_kms_has_seen_founds_on_an_empty_directory() {
         assert!(e.contains(part), "{part}: {e}");
     }
 
-    std::fs::remove_dir_all(dir.path()).unwrap();
-    std::fs::create_dir(dir.path()).unwrap();
-    cfg.accept_rollback = true;
+    // Another directory: the refused start may still be closing its store in that one.
+    let empty = tempfile::tempdir().unwrap();
+    (cfg.data_dir, cfg.accept_rollback) = (empty.path().to_owned(), true);
     run_a_while(cfg).await;
 }
 
