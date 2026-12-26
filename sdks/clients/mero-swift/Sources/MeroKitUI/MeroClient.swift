@@ -375,6 +375,9 @@ public final class MeroClient: ObservableObject {
         case is PasskeyCancelled, is ConfirmCancelled: return "The passkey prompt was cancelled."
         case is WrongNode: return "This node may not serve your account. Try another node of the cluster."
         case is LoginRequired: return "Your session ended. Sign in again."
+        // The node's own sentence says what to do; other codes are only retried.
+        case let error as UnavailableError where error.code == "NOT_CAUGHT_UP" && !error.message.isEmpty:
+            return error.message
         case let error as UnavailableError: return "The cluster is unavailable (\(error.reason)). Try again shortly."
         case let error as AppError: return error.appCode.isEmpty ? error.message : error.appCode
         case let error as CalimeroError: return error.message.isEmpty ? error.code : error.message

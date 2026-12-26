@@ -251,7 +251,7 @@ alike: their state is rows too ([The system group's tables](/protocol/storage/#t
 | --- | --- |
 | Heartbeat | 200 ms |
 | Election timeout | 1.2–2.4 s |
-| Snapshot after | 1000 applied entries, more for a state over 16 MiB (on the leader) |
+| Regular snapshot | on the leader, after 1000 applied entries, more for a state over 16 MiB, and once the log since the last takes over twice its budget (`cut::is_long_after`) |
 | Log kept (its budget) | a fifth of the state, from 4 to 256 MiB (`cut::STATE_PER_LOG`, `LOG_BUDGET_MIN`, `LOG_BUDGET_MAX`); on the leader up to the state's size while no newer snapshot is due |
 | Log kept for a follower that needs it | at most twice the budget, so 8 to 512 MiB (`cut::HELD_BUDGETS`) |
 | Snapshot chunk on the wire | 1 MiB (`SNAPSHOT_CHUNK_BYTES`) |
@@ -331,6 +331,7 @@ A replica that learns another node leads drops the file it kept, an earlier rele
 A new leader writes a file at its next regular snapshot, or earlier when a follower, a backup or the recovery disk needs one.
 The leader's file stays until a newer one replaces it or another node leads; no timer deletes it.
 A backup, an export, a restore point or the recovery disk gets a file of everything the node has applied, on any replica: the one there is, or one sealed for it, never an older one.
+A whole-app export first waits until the node has applied all the group had confirmed ([Exports](/protocol/blobs/#exports)).
 On a replica that does not lead, that file goes with its last reader.
 A file sealed for one of them also serves as the group's next snapshot: openraft takes it without a second file being written, and may cut the log up to it.
 Whoever reads the file (a transfer to a follower, a backup, an export, a restore point, the recovery disk) holds a **lease** on it: a newer snapshot replaces it in the group's record at once, and the file is deleted when its last reader is done.
