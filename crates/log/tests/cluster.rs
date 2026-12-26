@@ -3567,6 +3567,8 @@ mod snapshot_leases {
         let leader = c.kept_leader().await;
         let purged = |c: &DiskCluster| c.groups[&leader].metrics().purged.map_or(0, |l| l.index);
         wait_for("a log cut", || purged(&c) > 0).await;
+        // The held piece is no failed one, however long the writes take.
+        (c.engine(leader)).limit_snapshot_answers(Duration::from_secs(60));
         let _held = c.net.paused.lock().unwrap().insert(4);
         let adding = c.join(leader, 4).await;
         let first_piece = || !c.net.snapshots.lock().unwrap().is_empty();
