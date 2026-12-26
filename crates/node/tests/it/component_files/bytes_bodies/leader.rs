@@ -530,10 +530,15 @@ async fn an_upload_the_leader_does_not_hold_for_the_caller_is_unknown() {
     assert_eq!(ended, never);
 }
 
-/// The app's leadership moved from `old` to `new`.
+/// The app's leadership moved from `old` to `new`, and `old` knows it.
 async fn lead_on(f: &Fixture, old: usize, new: usize) {
     let raft = f.node(old).hosted(&f.app).unwrap().raft();
     let trigger = raft.trigger();
     trigger.transfer_leader(new as u64 + 1).await.unwrap();
     assert_eq!(f.until_leader_is_not(old).await, new);
+    let g = f.node(old).hosted(&f.app).unwrap();
+    f.until("the old leader follows the new one", || {
+        g.status().leader == Some(new as u64 + 1)
+    })
+    .await;
 }

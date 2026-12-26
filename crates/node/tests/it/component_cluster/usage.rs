@@ -231,8 +231,13 @@ async fn book_units(c: &Cluster, pk: &mut SoftAuthenticator, app: &str) -> (u64,
         answers.iter().all(|a| *a == answers[0]),
         "replicas differ: {answers:#?}"
     );
-    let days = answers[0]["days"].as_array().unwrap().iter();
-    days.chain([&answers[0]["today"]])
+    runs_and_units(&answers[0])
+}
+
+/// The runs and call units of one node's usage answer.
+fn runs_and_units(answer: &Value) -> (u64, u64) {
+    let days = answer["days"].as_array().unwrap().iter();
+    days.chain([&answer["today"]])
         .fold((0, 0), |(runs, units), d| {
             (
                 runs + figure(&d["runs"]),
@@ -321,8 +326,9 @@ async fn call_units_are_in_the_book_and_the_counters_once_every_node_counts_them
     assert_eq!((runs, units), (6, 7 + timed_out));
     assert_eq!(metered_units(&c, app, "mutation").await, units);
 
-    leader.oversize_next_usage();
+    leader.oversize_usage(true);
     let e = call_once(&alice, app, "spin", "spin-2").await.unwrap_err();
+    leader.oversize_usage(false);
     assert_eq!(e.code(), Some("TIMEOUT"), "{e}");
     let unlogged = book_units(&c, &mut pk, app).await;
     assert_eq!(unlogged, (runs, units), "its entry was not appended");
@@ -421,16 +427,17 @@ async fn a_ticks_call_units_are_followups_and_so_are_a_timed_out_ones() {
 
 /// A call that times out on a state an entry committed past while it ran is built again on
 /// the newer state, and runs, and times out, again: both runs burned fuel, so both are in the
-/// usage book (`componentUnloggedRun` each). An earlier build kept only the last run's usage.
+/// usage book (`componentUnloggedRun` each), with the call units of each.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_timed_out_call_built_again_is_metered_for_every_run() {
     let c = Cluster::start_with(3, |cfg| {
         cfg.budget = Some(calimero_app_host::Budget {
-            fuel: u64::MAX,
+            fuel: SPIN_FUEL,
             ..calimero_app_host::Budget::call()
         });
     })
     .await;
+    common::egress::activate(&c).await;
     let (alice, mut pk) = signed_up(&c, 0, "alice").await;
     let bundle = alice
         .packages()
@@ -458,8 +465,7 @@ async fn a_timed_out_call_built_again_is_metered_for_every_run() {
         .unwrap();
     let leader = c.app_leader(&app).unwrap();
     let g = hosted_on(&c, leader, &app).await;
-    let (runs0, _) =
-        usage_totals(&usage_on_every_node(&c, &mut pk, &app, c.applied_on(leader, &app)).await[0]);
+    let (runs0, units0) = book_units(&c, &mut pk, &app).await;
     let before = g.applied();
     // While `spin` runs to its wall clock (`CALL_WALL_CLOCK`), an entry from outside the
     // proposal lock commits: the timed-out reply was built below the read index, so the
@@ -486,10 +492,9 @@ async fn a_timed_out_call_built_again_is_metered_for_every_run() {
         answers.iter().all(|a| *a == answers[0]),
         "replicas differ: {answers:#?}"
     );
-    let (runs1, _) = usage_totals(&answers[0]);
     assert_eq!(
-        runs1,
-        runs0 + 2,
+        runs_and_units(&answers[0]),
+        (runs0 + 2, units0 + 2 * (SPIN_FUEL / 10_000_000)),
         "both timed-out runs are in the book, the first one's too"
     );
     assert_eq!(

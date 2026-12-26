@@ -166,7 +166,7 @@ pub(crate) struct Probes {
     pub run_kicks: std::sync::atomic::AtomicU64,
     pub blob_puts_seen: std::sync::atomic::AtomicU64,
     pub conflict_next_call: std::sync::atomic::AtomicBool,
-    pub oversize_next_usage: std::sync::atomic::AtomicBool,
+    pub oversize_usage: std::sync::atomic::AtomicBool,
     /// How many times a leader asked an app whether a sweep is due.
     pub sweep_scans: std::sync::atomic::AtomicU64,
     /// How many runs this node made for entries it was to log.
@@ -298,7 +298,7 @@ impl Default for Probes {
             run_kicks: std::sync::atomic::AtomicU64::new(0),
             blob_puts_seen: std::sync::atomic::AtomicU64::new(0),
             conflict_next_call: std::sync::atomic::AtomicBool::new(false),
-            oversize_next_usage: std::sync::atomic::AtomicBool::new(false),
+            oversize_usage: std::sync::atomic::AtomicBool::new(false),
             sweep_scans: std::sync::atomic::AtomicU64::new(0),
             logged_runs: std::sync::atomic::AtomicU64::new(0),
             attempts: std::sync::atomic::AtomicU64::new(0),

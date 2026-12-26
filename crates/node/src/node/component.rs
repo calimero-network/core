@@ -1195,12 +1195,10 @@ impl Node {
             .clone()
     }
 
-    /// Makes the entries that log what the next timed-out call used too large to append. Tests only.
+    /// Makes the entries that log what timed-out calls used too large to append while `on`. Tests only.
     #[cfg(feature = "testing")]
-    pub fn oversize_next_usage(&self) {
-        self.probes
-            .oversize_next_usage
-            .store(true, Ordering::Relaxed);
+    pub fn oversize_usage(&self, on: bool) {
+        self.probes.oversize_usage.store(on, Ordering::Relaxed);
     }
 
     /// Makes the next call or run final this node logs conflict with the state it was built on. Tests only.
@@ -4987,11 +4985,7 @@ impl Node {
     #[cfg_attr(not(feature = "testing"), allow(clippy::unused_self))]
     fn unlogged_runs(&self, ts_ms: u64, runs: &[RunUsage]) -> Vec<Vec<u8>> {
         #[cfg(feature = "testing")]
-        if self
-            .probes
-            .oversize_next_usage
-            .swap(false, Ordering::Relaxed)
-        {
+        if self.probes.oversize_usage.load(Ordering::Relaxed) {
             return vec![vec![0; calimero_log::MAX_ENTRY_BYTES + 1]; runs.len()];
         }
         (runs.iter())
