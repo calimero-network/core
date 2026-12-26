@@ -945,7 +945,11 @@ async fn an_app_leader_without_the_organization_does_not_judge_the_switch() {
         statement,
         signature,
     };
-    for (step, replicas) in [(MoveStep::Begin, vec![1, 2, 3]), (MoveStep::Finish, others)] {
+    let begins = at.sys(|s| MoveStep::Begin {
+        org: w.org.clone(),
+        epoch: s.apps.records[&w.app].replicas_epoch,
+    });
+    for (step, replicas) in [(begins, vec![1, 2, 3]), (MoveStep::Finish, others)] {
         let leaves = SystemCmd::SetReplicas {
             app_id: w.app.clone(),
             replicas,

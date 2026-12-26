@@ -402,6 +402,7 @@ fn undo_one(
     at: u64,
 ) -> Result<Option<u64>, Rejection> {
     let group = state.apps.next_group.max(1) + 1;
+    let counts = state.cluster_brings(super::cluster_version::Feature::ReplicaMoveSteps);
     let app = state.apps.records.get_mut(app_id).ok_or(NO_SUCH_APP)?;
     let Some(mut point) = app.restore_point.take() else {
         return Err(NO_RESTORE_POINT);
@@ -432,6 +433,7 @@ fn undo_one(
     };
     app.group = group;
     app.replicas = replicas;
+    app.replicas_epoch += u64::from(counts);
     app.moving = None;
     app.restore = Some(crate::types::PendingRestore {
         seed: Some(file.node),

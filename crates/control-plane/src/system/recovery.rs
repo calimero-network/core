@@ -1029,6 +1029,7 @@ fn import_holder(
         record.group = group;
         record.replicas = app.replicas;
         record.moving = None;
+        record.replicas_epoch = 0;
         record.restore = Some(crate::types::PendingRestore {
             seed: Some(seed),
             source: Some(app.source),

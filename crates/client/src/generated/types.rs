@@ -6423,6 +6423,9 @@ pub struct App {
     pub lineage: Option<AppLineage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moving: Option<String>,
+    #[serde(rename = "replicasEpoch")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replicas_epoch: Option<u64>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,

@@ -18,12 +18,13 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use calimero_client::types::ViewsRequestConsistency;
-use calimero_client::{Client, Policy};
+use calimero_client::{Client, Policy, Request};
 use calimero_control_plane::system::shard::SYSTEM_GROUP;
 use calimero_log::testing::{build_waiting, hold_build, release_build, BuildPoint};
 use calimero_node::recovery_disk::{self as disk, Kind};
 use calimero_node::system::{Authority, BackupHolder, SystemState};
 use futures_util::StreamExt;
+use reqwest::Method;
 use serde_json::{json, Value};
 
 use crate::common::egress::{self, join, post};
@@ -489,6 +490,13 @@ async fn an_accounts_apps_come_back_with_its_own_key_on_a_new_cluster() {
     // The cluster has not admitted it yet.
     let e = recover_holder(&device, &body, false).await.unwrap_err();
     assert_eq!(e.code(), Some("OPERATOR_SIGNATURE_REQUIRED"), "{e}");
+    // An app another import holds is left to it, before anything is logged.
+    let first = &new.nodes[0].as_ref().unwrap().node;
+    let claimed = first.begin_move(&kv).unwrap();
+    let e = recover_holder(&device, &body, true).await.unwrap_err();
+    assert!(e.is_unavailable(), "{e}");
+    assert!(first.sys(|s| !s.apps.records.contains_key(&kv)));
+    drop(claimed);
     let out = recover_holder(&device, &body, true)
         .await
         .map(wire)
@@ -528,6 +536,155 @@ async fn an_accounts_apps_come_back_with_its_own_key_on_a_new_cluster() {
     // The organization's files keep going to the key they were sealed to.
     let key = cl.orgs().backup_key(&mine).await.map(wire).unwrap();
     assert_eq!(key["key"]["publicKey"], hex::encode(public));
+}
+
+/// An import brings back every app it can: one whose bytes the other nodes refuse is answered as
+/// the import's failure, after the others are restored; and a caller that disconnects once the
+/// import is logged leaves it to run to its end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_import_goes_on_past_an_app_that_fails_and_a_caller_that_left() {
+    use calimero_node::node::PeerBlobs;
+    use harness::poll::{until, EVENTUALLY};
+    let mut old = Cluster::start(3).await;
+    let (alice, mut pk) = signed_up(&old, 0, "alice").await;
+    let (filed, plain) = (deploy(&alice).await, deploy(&alice).await);
+    put(&alice, &plain, "a", "1").await;
+    let _file = alice
+        .call_with_body(&filed, "putBody", &json!({}), None, vec![7; 5_000])
+        .await
+        .unwrap();
+    let mine = home_org(&alice).await;
+    let (secret, public) = disk::new_keypair();
+    let _set = alice
+        .orgs()
+        .set_backup_key(&mine, &hex::encode(public), Some(&mut pk))
+        .await
+        .unwrap();
+    let survivor = old.nodes[2].as_ref().unwrap().node.clone();
+    let mut written = 0;
+    for _ in 0..100 {
+        written += survivor.write_recovery().await.unwrap().written;
+        if written >= 5 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(
+        written >= 5,
+        "the slice, two apps, code, a segment: {written}"
+    );
+    let disk_copy = tempfile::tempdir().unwrap();
+    let recovery_dir = survivor.config.recovery_dir.clone().unwrap();
+    copy_dir(&recovery_dir, disk_copy.path());
+    // An older file of the app stays beside the one the import names.
+    put(&alice, &filed, "later", "1").await;
+    until(EVENTUALLY, "the survivor applied the write", || {
+        let applied = |i: usize| {
+            let node = &old.nodes[i].as_ref().unwrap().node;
+            node.hosted(&filed).unwrap().status().applied
+        };
+        applied(2) >= applied(0).max(applied(1))
+    })
+    .await;
+    assert!(survivor.write_recovery().await.unwrap().written >= 1);
+    copy_dir(&recovery_dir, disk_copy.path());
+    for i in 0..3 {
+        old.stop(i).await;
+    }
+    let holder = BackupHolder::Org(mine);
+    let at = disk::holder_dir(disk_copy.path(), &holder);
+    let file = |name: &str| opened(&at, name, &secret);
+    let code: Vec<Value> = disk::files_of(&at, "code-")
+        .unwrap()
+        .iter()
+        .map(|p| file(&p.file_name().unwrap().to_string_lossy()))
+        .collect();
+    let app = |id: &str| file(&newest(&at, &format!("app-{id}.")));
+    let body = json!({
+        "holder": holder.key(),
+        "slice": file(&newest(&at, "holder.")),
+        "apps": [app(&filed), app(&plain)],
+        "code": code,
+    });
+    let fresh = |peers: PeerBlobs| {
+        let copy = disk_copy.path().to_owned();
+        async move {
+            let new = Cluster::start_with(3, move |c| {
+                // Only the import itself seeds what it brings back.
+                calimero_node::testing::restore_resume_after(
+                    &c.data_dir,
+                    Duration::from_secs(3600),
+                );
+                if c.node_id == 1 {
+                    c.recovery_dir = Some(copy.clone());
+                }
+            })
+            .await;
+            for i in 1..3 {
+                new.nodes[i].as_ref().unwrap().node.set_peer_blobs(peers);
+            }
+            new
+        }
+    };
+    let ended = |c: &Cluster, app: &str| {
+        let node = &c.nodes[0].as_ref().unwrap().node;
+        node.sys(|s| (s.apps.records.get(app)).is_some_and(|a| a.restore.is_none()))
+            && (node.hosted(app)).is_some_and(|g| g.status().voters.len() == 3)
+    };
+
+    let new = fresh(PeerBlobs::RefuseSegments).await;
+    let e = recover_holder(&new.client(0), &body, true)
+        .await
+        .unwrap_err();
+    assert!(e.is_unavailable(), "{e}");
+    assert!(e.to_string().contains(&filed), "{e}");
+    assert!(!ended(&new, &filed));
+    assert!(ended(&new, &plain));
+    // The one that did not come back does from the file the import named, one that did does not.
+    for i in 1..3 {
+        let node = &new.nodes[i].as_ref().unwrap().node;
+        node.set_peer_blobs(PeerBlobs::Accept);
+    }
+    let again = |id: String, recovery: Value| {
+        let url = new.urls[0].clone();
+        async move {
+            let restore = Request::new(Method::POST, format!("ops/apps/{id}/restore"));
+            let restore = restore.json(json!({ "recovery": recovery }));
+            let ops = ops(&url).await;
+            let transport = ops.transport();
+            transport
+                .approved(restore, None, Some(&operator_sign))
+                .await
+        }
+    };
+    let files = disk::files_of(&at, &format!("app-{filed}.")).unwrap();
+    let older = files[0].file_name().unwrap().to_string_lossy().into_owned();
+    assert_ne!(older, newest(&at, &format!("app-{filed}.")));
+    for (id, other) in [(&plain, app(&plain)), (&filed, file(&older))] {
+        let e = again(id.clone(), other).await.unwrap_err();
+        assert_eq!(e.code(), Some("BAD_RECOVERY_FILE"), "{e}");
+        assert!(e.to_string().contains("was written for"), "{e}");
+    }
+    let _restored = again(filed.clone(), app(&filed)).await.unwrap();
+    until(EVENTUALLY, "the app came back from its file", || {
+        ended(&new, &filed)
+    })
+    .await;
+    drop(new);
+
+    let new = fresh(PeerBlobs::Delay(1_000)).await;
+    let device = new.client(0);
+    let import = tokio::spawn(async move { recover_holder(&device, &body, true).await });
+    let first = &new.nodes[0].as_ref().unwrap().node;
+    until(EVENTUALLY, "the import is logged", || {
+        first.sys(|s| s.apps.records.contains_key(&filed))
+    })
+    .await;
+    import.abort();
+    until(EVENTUALLY, "both apps came back", || {
+        ended(&new, &filed) && ended(&new, &plain)
+    })
+    .await;
 }
 
 /// An import waits until every node runs this release, before any file is looked at: a file of a

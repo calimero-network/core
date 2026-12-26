@@ -217,7 +217,7 @@ impl Fixture {
     /// The app's blob record of file `id` on node `i`.
     fn mark(&self, i: usize, id: &str) -> Option<BlobRecord> {
         let raw = <[u8; 32]>::try_from(hex::decode(id).unwrap()).unwrap();
-        let g = self.node(i).hosted(&self.app)?;
+        let g = self.node(i).hosted_even_empty(&self.app)?;
         g.read_local(|m, _| m.state.component.blobs.records.get(&raw).cloned())
     }
 

@@ -502,17 +502,63 @@ pub fn parked_call_answers(data_dir: &std::path::Path) -> u32 {
 }
 
 pub(crate) async fn park_call_answer(data_dir: &std::path::Path) {
-    if CALL_ANSWERS.update(data_dir, |(hold, n)| {
+    park(&CALL_ANSWERS, data_dir).await;
+}
+
+/// Per node: whether moves to another organization wait before their first write, the app's record
+/// read, and how many wait.
+static ORG_MOVES: PerNode<(bool, u32)> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` hold every move of an app to another
+/// organization, the app's record read and nothing written, until `hold` is `false`.
+pub fn hold_org_moves(data_dir: &std::path::Path, hold: bool) {
+    ORG_MOVES.set(data_dir, (hold, 0));
+}
+
+/// How many moves of the node wait under [`hold_org_moves`].
+pub fn parked_org_moves(data_dir: &std::path::Path) -> u32 {
+    ORG_MOVES.get(data_dir).map_or(0, |(_, n)| n)
+}
+
+pub(crate) async fn park_org_move(data_dir: &std::path::Path) {
+    park(&ORG_MOVES, data_dir).await;
+}
+
+async fn park(held: &PerNode<(bool, u32)>, data_dir: &std::path::Path) {
+    if held.update(data_dir, |(hold, n)| {
         *n += u32::from(*hold);
         *hold
     }) != Some(true)
     {
         return;
     }
-    while CALL_ANSWERS.get(data_dir).is_some_and(|(hold, _)| hold) {
+    while held.get(data_dir).is_some_and(|(hold, _)| hold) {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    let _left = CALL_ANSWERS.update(data_dir, |(_, n)| *n = n.saturating_sub(1));
+    let _left = held.update(data_dir, |(_, n)| *n = n.saturating_sub(1));
+}
+
+/// Per node: whether it refuses to name the members of the app groups it leads, and how often it
+/// was asked.
+static MEMBER_ASKS: PerNode<(bool, u32)> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` refuse `internal/app-members`, as one of a
+/// release without it does, until `refuse` is `false`.
+pub fn refuse_member_asks(data_dir: &std::path::Path, refuse: bool) {
+    MEMBER_ASKS.set(data_dir, (refuse, 0));
+}
+
+/// How often the node was asked since [`refuse_member_asks`].
+pub fn member_asks(data_dir: &std::path::Path) -> u32 {
+    MEMBER_ASKS.get(data_dir).map_or(0, |(_, n)| n)
+}
+
+pub(crate) fn member_ask_refused(data_dir: &std::path::Path) -> bool {
+    let asked = MEMBER_ASKS.update(data_dir, |(refuse, n)| {
+        *n += 1;
+        *refuse
+    });
+    asked.unwrap_or(false)
 }
 
 /// Nodes whose `GET /internal/segment/{hash}` answers late, by public URL.
@@ -644,6 +690,19 @@ pub fn keep_app_groups(data_dir: &std::path::Path, on: bool) {
 
 pub(crate) fn app_groups_kept(data_dir: &std::path::Path) -> bool {
     is_on(&KEPT_APP_GROUPS, data_dir)
+}
+
+/// Data directories whose node confirms to nobody that it leads an app group.
+static UNCONFIRMED: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
+
+/// Make the node whose data directory is `data_dir` answer nothing about the app groups it
+/// leads, itself neither, as one whose majority confirms it too late.
+pub fn confirm_no_group(data_dir: &std::path::Path, on: bool) {
+    toggle(&UNCONFIRMED, data_dir, on);
+}
+
+pub(crate) fn unconfirmed(data_dir: &std::path::Path) -> bool {
+    is_on(&UNCONFIRMED, data_dir)
 }
 
 /// Make the node whose data directory is `data_dir` leave queued xcalls undelivered.

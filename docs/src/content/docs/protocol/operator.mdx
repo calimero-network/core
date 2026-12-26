@@ -201,7 +201,8 @@ After creation only the operator moves an app, with `POST
 anything is written:
 
 - a node named twice (`DUPLICATE_REPLICA`), fewer than 3 nodes, or than
-  the cluster's replica nodes where it has fewer (`TOO_FEW`), an unregistered node (`UNKNOWN_NODE`) or a job
+  the cluster's replica nodes where it has fewer (`TOO_FEW`; taken where a majority of the app's
+  group confirms that exactly those nodes vote in it now, and the app is not being restored), an unregistered node (`UNKNOWN_NODE`) or a job
   node (`JOB_NODE`);
 - a node whose attested release is not approved for the app (`403`): a move
   is how data would reach a new image, so it obeys the same approvals as a

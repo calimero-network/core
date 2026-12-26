@@ -204,6 +204,11 @@ async fn a_node_on_an_unapproved_release_reaches_no_app_through_internal_routes(
         ),
         ("internal/app-ready".into(), false, json!({ "appId": app })),
         (
+            "internal/await-leader".into(),
+            false,
+            json!({ "app": app, "group": group }),
+        ),
+        (
             "internal/blob/get".into(),
             false,
             json!({ "hash": hex::encode([7; 32]) }),

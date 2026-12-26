@@ -1,10 +1,9 @@
 //! The system group's membership: which learners the system leader makes
-//! voters ([`crate::node::Node`]'s `promote_learners`, from `reconcile`), and which app
-//! groups a node keeps whatever their record says.
+//! voters ([`crate::node::Node`]'s `promote_learners`, from `reconcile`).
 
 use std::collections::BTreeSet;
 
-use calimero_log::{NodeId, Status};
+use calimero_log::NodeId;
 
 /// The system group's voters the leader grows to on its own, from learners.
 /// 3 tolerate one failure; 5 (two) would be an operator's choice, not automatic.
@@ -26,13 +25,6 @@ pub const PROMOTE_MAX_LAG: u64 = 16;
 #[must_use]
 pub fn caught_up(matched: Option<u64>, members: Option<u64>, last: u64) -> bool {
     matched.is_some_and(|m| Some(m) >= members && last.saturating_sub(m) <= PROMOTE_MAX_LAG)
-}
-
-/// Whether node `me` may hold the only copy of an app group: it leads it as a voter, or is its
-/// one voter, which holds before it leads again after a restart.
-#[must_use]
-pub fn may_be_the_only_copy(group: &Status, me: NodeId) -> bool {
-    group.voters.contains(&me) && (group.is_leader || group.voters.len() == 1)
 }
 
 /// The voter set to grow `voters` to from caught-up `candidates` (id, zone):
@@ -106,29 +98,6 @@ mod tests {
 
     fn c(list: &[(NodeId, &str)]) -> Vec<(NodeId, String)> {
         list.iter().map(|(i, z)| (*i, (*z).to_owned())).collect()
-    }
-
-    #[test]
-    fn a_groups_only_voter_and_its_leader_may_hold_the_only_copy() {
-        let group = |voters: &[NodeId], is_leader| Status {
-            group: 9,
-            leader: None,
-            is_leader,
-            term: 1,
-            last_log: None,
-            applied: 0,
-            voters: voters.to_vec(),
-            learners: Vec::new(),
-            stopped: None,
-            restarts: 0,
-            holds_broken: 0,
-        };
-        assert!(may_be_the_only_copy(&group(&[1], false), 1));
-        assert!(may_be_the_only_copy(&group(&[1, 2], true), 1));
-        assert!(!may_be_the_only_copy(&group(&[1, 2], false), 1));
-        // A leader voted out leads on for a moment.
-        assert!(!may_be_the_only_copy(&group(&[2], true), 1));
-        assert!(!may_be_the_only_copy(&group(&[2], false), 1));
     }
 
     #[test]

@@ -698,7 +698,9 @@ async fn a_node_whose_removal_is_taken_back_takes_writes_again() {
         testing::silence_raft(&n.config.public_url, SYSTEM_GROUP, false);
     }
     // Asked for at once: the old leader still sends its heartbeats.
-    let next = rest.iter().find(|n| n.config.node_id != 4).unwrap();
+    // A voter the hold kept the removal's first entry from gets no vote.
+    let voters = rest.iter().filter(|n| n.config.node_id != 4);
+    let next = voters.max_by_key(|n| n.system.status().last_log).unwrap();
     next.system.raft().trigger().elect(false).await.unwrap();
     harness::poll::until(harness::poll::EVENTUALLY, "another node leads", || {
         rest.iter().any(|n| n.system.status().is_leader)

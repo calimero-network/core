@@ -697,7 +697,10 @@ async fn internal_segment_put(
     #[cfg(feature = "testing")]
     let mode = node.peer_blobs_mode();
     #[cfg(feature = "testing")]
-    if mode == crate::node::PeerBlobs::Refuse {
+    if matches!(
+        mode,
+        crate::node::PeerBlobs::Refuse | crate::node::PeerBlobs::RefuseSegments
+    ) {
         return Err(ApiError::unavailable("blob puts are refused"));
     }
     #[cfg(feature = "testing")]
@@ -1255,6 +1258,55 @@ async fn internal_clock(
     Ok(Json(json!({ "node": id, "tsc": tsc })))
 }
 
+/// The voters and learners of each app group asked about that this node leads, for a peer that
+/// may drop its copy (`Node::out_of`): node ids only, so any node of the cluster may ask.
+async fn internal_app_members(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    key: Option<Extension<calimero_sealed::PeerKey>>,
+    Json(ask): Json<AppMembersBody>,
+) -> ApiResult {
+    let _caller = peer(&node, &headers, key).await?;
+    if ask.groups.len() > crate::node::MEMBERS_PER_ASK {
+        return Err(ApiError::bad_request(
+            "BAD_REQUEST",
+            "too many groups in one ask",
+        ));
+    }
+    #[cfg(feature = "testing")]
+    if crate::testing::member_ask_refused(&node.config.data_dir) {
+        return Err(ApiError::unavailable("the answer is refused by a test"));
+    }
+    Ok(Json(json!(node.members_led_here(&ask.groups).await)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AppMembersBody {
+    groups: std::collections::BTreeSet<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AwaitLeaderBody {
+    app: String,
+    group: u64,
+}
+
+/// The leader of an app's group is about to add this node, which a move under way names
+/// (`Node::await_app_leader`). `waits` is `false` where this node's own copy may be the only one.
+async fn internal_await_leader(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    key: Option<Extension<calimero_sealed::PeerKey>>,
+    Json(b): Json<AwaitLeaderBody>,
+) -> ApiResult {
+    let caller = peer(&node, &headers, key).await?;
+    caller_may_hold_app(&node, &caller, &b.app).await?;
+    let waits = node.await_app_leader(&b.app, b.group, caller.node).await?;
+    Ok(Json(json!({ "waits": waits })))
+}
+
 /// This node's state digests of the app groups a peer leads
 /// (`Node::compare_digests`): only of a group the caller is a member of, at most
 /// [`crate::node::digests::DIGEST_GROUPS_PER_ASK`] groups an ask.
@@ -1424,6 +1476,8 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route("/internal/org-read", post(internal_org_read))
         .route("/internal/app/index", post(internal_app_index))
         .route("/internal/clock", post(internal_clock))
+        .route("/internal/app-members", post(internal_app_members))
+        .route("/internal/await-leader", post(internal_await_leader))
         .route("/internal/runtime", post(internal_runtime))
         .route("/internal/digests", post(internal_digests))
         .route("/internal/call", post(internal_call))

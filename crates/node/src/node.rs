@@ -701,7 +701,7 @@ pub struct ViewAnswer {
     pub opened: Vec<(String, u64)>,
 }
 
-/// A replica move of one app in progress on this node ([`Node::begin_move`]).
+/// A replica move or a restore of one app in progress on this node ([`Node::begin_move`]).
 pub struct MoveGuard {
     node: Arc<Node>,
     app: String,
@@ -955,7 +955,12 @@ pub struct Node {
     /// Root's leader's driver of the sign-up flow (`Node::settle_sign_ups`): each recorded
     /// invite (`Orgs::unbinding`) with when this node may try it next.
     sign_ups_settling: Mutex<HashMap<String, tokio::time::Instant>>,
-    /// Apps whose replicas this node is moving now ([`Node::begin_move`]).
+    /// The app groups kept here though the app's record names other nodes, each with when this
+    /// node may ask its leader again ([`Node::out_of`]).
+    copies_kept: Mutex<HashMap<GroupId, tokio::time::Instant>>,
+    /// The groups found on disk at the start and not running yet ([`Node::start_stored_groups`]).
+    stored_groups: Mutex<BTreeSet<GroupId>>,
+    /// Apps whose replicas this node is moving or restoring now ([`Node::begin_move`]).
     moving: Mutex<HashSet<String>>,
     /// The restores under way here, so one that stopped is taken up again
     /// ([`Node::resume_restore`]).
@@ -1266,6 +1271,8 @@ pub enum PeerBlobs {
     Accept,
     /// Answers `503` without storing.
     Refuse,
+    /// Answers `503` to a segment, and stores any other blob.
+    RefuseSegments,
     /// Stores, then answers `503`: a peer that holds the bytes but is not counted.
     StoreThenFail,
     /// Waits this many milliseconds before it stores a segment: a slow replica.
@@ -1343,6 +1350,37 @@ fn seal_wait(state_bytes: Option<u64>) -> Duration {
 /// before it drops its copy: long enough that a move of the group's voters, or of an app's
 /// replicas, settles in between, so a copy is not dropped and caught up again in a turn.
 pub const TENANT_DROP_GRACE: Duration = Duration::from_secs(10);
+
+/// How many app groups a node asks another one about at a time, how long it waits for the answer,
+/// and how long it keeps a copy before it asks again ([`Node::out_of`]).
+pub(crate) const MEMBERS_PER_ASK: usize = 256;
+const MEMBERS_WAIT: Duration = Duration::from_secs(1);
+const ASK_AGAIN: Duration = Duration::from_secs(5);
+
+/// How long a node a move brings back waits for the group's leader before it may stand again.
+const LEADER_HEARD_WITHIN: Duration = Duration::from_secs(10);
+
+/// How often a node says that it leads an app's group whose record names other nodes.
+const WARN_UNNAMED_EVERY: Duration = Duration::from_secs(60);
+
+/// How long one pass goes on deleting copies, each asked about once more; the next goes on.
+const REMOVE_COPIES_FOR: Duration = Duration::from_secs(10);
+
+/// An app group's voters and learners, with whether each votes (`Group::confirmed_members`).
+pub(crate) type Members = BTreeMap<NodeId, bool>;
+
+/// Whether leaders' answers about a group say that `me` is out of it: at least one, all the same,
+/// and with a node this copy `knows` as a member, or another group of the same id answered. `None`
+/// is a copy without a log.
+fn says_out<'a>(
+    me: NodeId,
+    knows: Option<&BTreeSet<NodeId>>,
+    said: impl Iterator<Item = &'a Members>,
+) -> bool {
+    let said: BTreeSet<_> = said.collect();
+    let of_it = |m: &Members| knows.is_none_or(|knows| m.keys().any(|id| knows.contains(id)));
+    said.len() == 1 && (said.iter()).all(|m| !m.contains_key(&me) && of_it(m))
+}
 
 /// How long a new organization's tenant group's picked founder has to record its voters
 /// (`FoundGroup`) before another of them does.
@@ -1913,6 +1951,8 @@ impl Node {
             account_grants: crate::account_page::ManageGrants::default(),
             joining: Mutex::default(),
             sign_ups_settling: Mutex::default(),
+            copies_kept: Mutex::default(),
+            stored_groups: Mutex::new(engine.stored_groups()?),
             moving: Mutex::default(),
             seeding: restore::Seeding::default(),
             api_key_turns: Mutex::default(),
@@ -4761,6 +4801,29 @@ impl Node {
         }
     }
 
+    /// Start the copies this node kept over a restart that their apps' records do not name it
+    /// for: their groups may need its vote, and say whether it is out ([`Self::out_of`]).
+    async fn start_stored_groups(&self) {
+        let stored = (self.stored_groups.lock())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        for group in stored {
+            let app = self.sys_machine(|m| m.app_of_group(group).cloned());
+            let Some(app) = app.filter(|a| !a.restore.as_ref().is_some_and(|r| r.awaits_backup()))
+            else {
+                continue;
+            };
+            match self.ensure_app_group(&app).await {
+                Ok(_) => {
+                    let _started = (self.stored_groups.lock())
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .remove(&group);
+                }
+                Err(e) => warn!(app = %app.app_id, error = %e, "could not start a kept app group"),
+            }
+        }
+    }
+
     async fn ensure_app_group(&self, app: &AppRecord) -> eyre::Result<Arc<Group<AppMachine>>> {
         if let Some(g) = self.app_group(app.group) {
             return Ok(g);
@@ -4905,8 +4968,8 @@ impl Node {
     }
 
     /// The app groups hosted here whose app's record, as applied here, names other nodes only,
-    /// with its organization, or is gone. One this node must not lose is left out
-    /// ([`crate::membership::may_be_the_only_copy`]), whatever the record says.
+    /// with its organization, or is gone. One its group just kept here ([`Self::out_of`]) is left
+    /// out for a while, or until the record names this node again.
     fn app_groups_not_here(
         &self,
         only: Option<GroupId>,
@@ -4917,6 +4980,9 @@ impl Node {
             .read()
             .map(|a| a.values().cloned().collect())
             .unwrap_or_default();
+        let now = tokio::time::Instant::now();
+        let mut kept = (self.copies_kept.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        kept.retain(|_, until| *until > now);
         (hosted.into_iter())
             .filter(|g| only.is_none_or(|id| g.id() == id))
             .filter_map(|g| {
@@ -4930,15 +4996,207 @@ impl Node {
                             .is_some_and(|a| a.replicas.contains(&me))
                     })
                 });
-                let here = own
-                    || root.replicas.contains(&me)
-                    || crate::membership::may_be_the_only_copy(&g.status(), me);
-                (!here).then_some((g.id(), Some(root.org)))
+                if own || root.replicas.contains(&me) {
+                    let _back = kept.remove(&g.id());
+                    return None;
+                }
+                (!kept.contains_key(&g.id())).then_some((g.id(), Some(root.org)))
             })
             .collect()
     }
 
-    /// Claim `app` for a replica move: `None` while another move of it runs
+    /// Of `groups`, whose apps' records name other nodes, those this node is out of: their leader
+    /// says so, or no app uses the group any more. Without an answer, or with two that differ,
+    /// this node keeps its copy, as a voter that lost its log could cost writes the group
+    /// acknowledged. It asks itself too: a leader its majority confirms is not out.
+    async fn out_of(&self, groups: Vec<GroupId>) -> Vec<GroupId> {
+        let me = self.config.node_id;
+        let (mut out, mut copies, mut asked) = (Vec::new(), Vec::new(), Vec::new());
+        let mut asks: BTreeMap<NodeId, BTreeSet<GroupId>> = BTreeMap::new();
+        for group in groups.into_iter().take(MEMBERS_PER_ASK) {
+            let Some(app) = self.sys_machine(|m| m.app_of_group(group).cloned()) else {
+                out.push(group);
+                continue;
+            };
+            if let Some(g) = self.app_group(group) {
+                copies.push((group, app.replicas, g));
+            }
+        }
+        let known = copies.into_iter().map(|(group, named, g)| async move {
+            let knows = tokio::time::timeout(MEMBERS_WAIT, g.known_members()).await;
+            (group, named, knows)
+        });
+        let kept_for = |group, wait| {
+            if let Ok(mut kept) = self.copies_kept.lock() {
+                let _before = kept.insert(group, tokio::time::Instant::now() + wait);
+            }
+        };
+        for (group, named, knows) in futures_util::future::join_all(known).await {
+            let Ok(Ok(knows)) = knows else {
+                kept_for(group, ASK_AGAIN);
+                continue;
+            };
+            for id in (knows.iter().flatten().copied()).chain(named) {
+                if id != me {
+                    let _new = asks.entry(id).or_default().insert(group);
+                }
+            }
+            asked.push((group, knows));
+        }
+        let led = asked.iter().map(|(group, _)| *group).collect();
+        let (answers, led) = tokio::join!(self.ask_members(asks), self.members_led_here(&led));
+        for (group, knows) in asked {
+            let mut again = ASK_AGAIN;
+            if led
+                .get(&group)
+                .is_some_and(|members| members.contains_key(&me))
+            {
+                warn!(group, "this node leads an app's group whose record names other nodes: send the app's move again");
+                again = WARN_UNNAMED_EVERY;
+            }
+            let said = || (answers.values().chain([&led])).filter_map(|a| a.get(&group));
+            if says_out(me, knows.as_ref(), said()) {
+                out.push(group);
+                continue;
+            }
+            if says_out(me, None, said()) {
+                let members: Vec<_> = said().flat_map(|m| m.keys()).collect();
+                warn!(group, ?members, knows = ?knows.iter().flatten().collect::<Vec<_>>(), "a copy of an app's group stays: the group's leader names no node this copy knows");
+                again = WARN_UNNAMED_EVERY;
+            }
+            kept_for(group, again);
+        }
+        out
+    }
+
+    /// What each node answers about the groups `asks` names for it ([`Self::members_led_here`]).
+    async fn ask_members(
+        &self,
+        asks: BTreeMap<NodeId, BTreeSet<GroupId>>,
+    ) -> BTreeMap<NodeId, BTreeMap<GroupId, Members>> {
+        let asked = asks.into_iter().map(|(id, groups)| async move {
+            let addr = self.sys(|s| s.fleet.nodes.get(&id).map(|n| n.addr.clone()))?;
+            let ask = json!({ "groups": groups });
+            let said = self.peer_post(&addr, "internal/app-members", &ask);
+            let said = tokio::time::timeout(MEMBERS_WAIT, said).await.ok()?.ok()?;
+            Some((id, serde_json::from_value(said).ok()?))
+        });
+        let said = futures_util::future::join_all(asked).await;
+        said.into_iter().flatten().collect()
+    }
+
+    /// The node that leads app group `group`, as its majority confirms, and the group's members,
+    /// wherever the app's record says it is. Refused where leaders still name different members
+    /// after an election: two groups run under one id, and a move could end the one with the data.
+    pub(crate) async fn app_group_leader(
+        &self,
+        group: GroupId,
+    ) -> Result<Option<(NodeId, Members)>, ApiError> {
+        let me = self.config.node_id;
+        let one = BTreeSet::from([group]);
+        let mut pause = Some(Duration::from_millis(self.config.raft.election_max_ms));
+        loop {
+            let others: Vec<NodeId> = self.sys(|s| s.fleet.nodes.keys().copied().collect());
+            let asks = (others.into_iter().filter(|id| *id != me))
+                .map(|id| (id, one.clone()))
+                .collect();
+            let (mut said, here) =
+                tokio::join!(self.ask_members(asks), self.members_led_here(&one));
+            let _none = said.insert(me, here);
+            let led: BTreeMap<NodeId, Members> = (said.into_iter())
+                .filter_map(|(id, mut groups)| Some((id, groups.remove(&group)?)))
+                .collect();
+            if led.values().collect::<BTreeSet<_>>().len() <= 1 {
+                return Ok(led.into_iter().next());
+            }
+            let Some(pause) = pause.take() else {
+                let led: Vec<_> = (led.iter())
+                    .map(|(id, members)| format!("node {id} leads nodes {:?}", members.keys()))
+                    .collect();
+                let said = format!(
+                    "two groups hold this app: {}; move nothing and keep every copy",
+                    led.join(", ")
+                );
+                return Err(ApiError::new(409, "APP_GROUP_SPLIT", &said));
+            };
+            tokio::time::sleep(pause).await;
+        }
+    }
+
+    /// Ask each of `joining`, which a move of `app` adds to `g`, to wait for the group's leader
+    /// ([`Self::await_app_leader`]). Only a leader its majority confirms asks, and only nodes that
+    /// are no members; one that does not take it (an earlier release) joins as it is.
+    pub(crate) async fn ask_to_await_leader(
+        &self,
+        app: &str,
+        g: &Group<AppMachine>,
+        joining: &[(NodeId, String)],
+    ) -> Result<(), calimero_log::WriteError> {
+        let members = g.confirmed_members().await?;
+        let body = json!({ "app": app, "group": g.id() });
+        let asks = (joining.iter().filter(|(id, _)| !members.contains_key(id))).map(|(id, addr)| {
+            let asked = self.peer_post(addr, "internal/await-leader", &body);
+            async move {
+                match tokio::time::timeout(MEMBERS_WAIT, asked).await {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(e)) => debug!(app, node = id, error = %e, "a joining node does not wait for the leader"),
+                    Err(_) => debug!(app, node = id, "a joining node did not answer in time"),
+                }
+            }
+        });
+        let _asked = futures_util::future::join_all(asks).await;
+        Ok(())
+    }
+
+    /// Wait for the leader `from` of `group`, which a move of app `app_id` under way brings to
+    /// this node: a copy left here stands for no election meanwhile, so the leader keeps its lead.
+    pub(crate) async fn await_app_leader(
+        &self,
+        app_id: &str,
+        group: GroupId,
+        from: NodeId,
+    ) -> Result<bool, ApiError> {
+        // A node a move brings the app to may hold no copy of its organization, and reads root's mirror.
+        self.require_fresh(None).await?;
+        let org = self.app(app_id).await?.org;
+        require_caught_up(!self.meant_to_hold(&org) || self.org_fresh(&org).await)?;
+        let app = self.app(app_id).await?;
+        let named = [self.config.node_id, from]
+            .iter()
+            .all(|id| app.replicas.contains(id));
+        if app.group != group || app.moving.is_none() || !named {
+            return Err(ApiError::conflict(
+                "no move under way brings the app to this node",
+            ));
+        }
+        let g = (self.ensure_app_group(&app).await)
+            .map_err(|e| ApiError::unavailable(&format!("the app's group did not start: {e}")))?;
+        (g.wait_for_leader(LEADER_HEARD_WITHIN).await)
+            .map_err(|e| ApiError::unavailable(&format!("the app's group did not answer: {e}")))
+    }
+
+    /// The members of each of `groups` that this node leads, confirmed by a majority of it
+    /// ([`Group::confirmed_members`]).
+    pub(crate) async fn members_led_here(
+        &self,
+        groups: &BTreeSet<GroupId>,
+    ) -> BTreeMap<GroupId, Members> {
+        #[cfg(feature = "testing")]
+        if crate::testing::unconfirmed(&self.config.data_dir) {
+            return BTreeMap::new();
+        }
+        let led = (groups.iter())
+            .filter_map(|id| self.app_group(*id))
+            .filter(|g| g.status().is_leader);
+        let said = led.map(|g| async move {
+            let members = tokio::time::timeout(MEMBERS_WAIT / 2, g.confirmed_members()).await;
+            Some((g.id(), members.ok()?.ok()?))
+        });
+        let said = futures_util::future::join_all(said).await;
+        said.into_iter().flatten().collect()
+    }
+
+    /// Claim `app` for a replica move or a restore: `None` while another one of it runs
     /// here. The claim ends when the guard drops.
     #[must_use]
     pub fn begin_move(self: &Arc<Self>, app: &str) -> Option<MoveGuard> {
@@ -5914,12 +6172,28 @@ impl Node {
                 }
             }
         }
+        self.start_stored_groups().await;
         // Stop groups this node no longer replicates.
-        for group in self.app_groups_left(None).await {
-            // Asked again for each: the app may have come back while the ones before it went.
+        let left = self.app_groups_left(None).await;
+        let until = tokio::time::Instant::now() + REMOVE_COPIES_FOR;
+        for group in self.out_of(left).await {
+            if tokio::time::Instant::now() >= until {
+                break;
+            }
+            // Read again for each: the app may have come back while the ones before it went.
             if self.app_groups_left(Some(group)).await.is_empty() {
                 // It came back, or the records cannot be read now: the next pass judges the rest.
                 break;
+            }
+            // Asked again for each too: it may have become a member since.
+            if self.out_of(vec![group]).await.is_empty() {
+                continue;
+            }
+            if self.sys_machine(|m| m.app_of_group(group).is_some()) {
+                if let Err(e) = self.engine.mark_left(group).await {
+                    warn!(group, error = %e, "an app group stays: that it was left is not recorded");
+                    continue;
+                }
             }
             let stopped = self.apps.write().ok().and_then(|mut a| a.remove(&group));
             // A deleted app's files go with it; an app restored into a new
@@ -9758,6 +10032,28 @@ mod removal_passes_tests {
         let _was = passes.warned.insert(None, long_ago);
         assert!(passes.warns(None));
         assert!(!passes.warns(None) && !passes.warns(Some(3)));
+    }
+}
+
+#[cfg(test)]
+mod says_out_tests {
+    use std::collections::BTreeSet;
+
+    use super::{says_out, Members};
+
+    #[test]
+    fn a_node_is_out_only_where_every_answer_names_the_same_others() {
+        let of = |ids: &[u64]| ids.iter().map(|id| (*id, true)).collect::<Members>();
+        let (others, with_me, unknown) = (of(&[2, 3]), of(&[1, 2]), of(&[4]));
+        let out = |said: &[&Members]| says_out(1, Some(&[1, 2].into()), said.iter().copied());
+        assert!(out(&[&others, &others]));
+        assert!(!out(&[]));
+        assert!(!out(&[&others, &with_me]));
+        assert!(!out(&[&others, &unknown]));
+        assert!(!out(&[&unknown]), "another group of the id");
+        assert!(says_out(1, None, [&unknown].into_iter()), "no log");
+        let nobody = says_out(1, Some(&BTreeSet::new()), [&unknown].into_iter());
+        assert!(!nobody, "a log that names no member");
     }
 }
 

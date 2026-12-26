@@ -703,7 +703,7 @@ trait RpcTarget: Send + Sync {
     /// Whether this node leads the group now (its metrics; no round).
     fn leads(&self) -> bool;
     /// Turn the group's automatic elections on or off here (off while it is quiet: no
-    /// heartbeat resets its election timer).
+    /// heartbeat resets its election timer). Off ends a [`Group::wait_for_leader`].
     fn set_elect(&self, on: bool);
 }
 
@@ -729,8 +729,28 @@ pub struct Group<M: Machine> {
     caught_up: std::sync::atomic::AtomicU64,
     /// The snapshot a leader is sending this node, piece by piece ([`network::SnapshotChunk`]).
     receiving: Arc<Mutex<Option<Receiving>>>,
+    left: bool, // whether this node left the group before ([`Engine::mark_left`])
+    elections: Arc<std::sync::Mutex<Elections>>,
     /// How far each follower is through the snapshot this node sends it.
     sent: network::SnapshotsSent,
+}
+
+/// Why a group's copy here stands for no election, if it does not. One reason at a time, so what
+/// ends one never ends the other.
+#[derive(Default)]
+struct Elections {
+    off: Option<ElectionsOff>,
+    waits: u64, // how often [`Group::wait_for_leader`] began a wait
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ElectionsOff {
+    Quiet,
+    AwaitsLeader,
+}
+
+fn lock_elections(e: &std::sync::Mutex<Elections>) -> std::sync::MutexGuard<'_, Elections> {
+    e.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// A snapshot file being received: the pieces so far, written to `path`, which goes with this
@@ -748,6 +768,23 @@ fn electing(node: NodeId, m: &types::Metrics) -> bool {
     let membership = m.membership_config.membership();
     let voter = |id: NodeId| membership.voter_ids().any(|v| v == id);
     voter(node) && !m.current_leader.is_some_and(voter)
+}
+
+/// The members of `committed` and of `newest`, which may commit yet, each with whether it votes in
+/// both, and in no change of voters under way.
+fn members_of(
+    committed: &types::StoredMembership,
+    newest: &types::StoredMembership,
+) -> BTreeMap<NodeId, bool> {
+    let settled = newest.membership().get_joint_config().len() == 1;
+    let votes = |m: &types::StoredMembership, id| m.voter_ids().any(|v| v == id);
+    (committed.nodes().chain(newest.nodes()))
+        .map(|(id, _)| (*id, settled && votes(committed, *id) && votes(newest, *id)))
+        .collect()
+}
+
+fn has_no_log<M: Machine>(raft: &Raft<M>) -> bool {
+    raft.metrics().borrow_watched().last_log_index.is_none()
 }
 
 fn forward<E>(leader_id: Option<NodeId>, leader_node: Option<BasicNode>) -> Result<E, WriteError> {
@@ -948,8 +985,12 @@ impl<M: Machine> Group<M> {
         &self.state
     }
 
-    /// Form the group with these voters. Harmless if it was already formed.
+    /// Form the group with these voters. Harmless if it was already formed, also where this
+    /// node left it ([`Engine::mark_left`]).
     pub async fn initialize(&self, voters: BTreeMap<NodeId, String>) -> eyre::Result<()> {
+        if self.left {
+            return Ok(());
+        }
         let members: BTreeMap<NodeId, BasicNode> = voters
             .into_iter()
             .map(|(id, addr)| (id, BasicNode { addr }))
@@ -2324,6 +2365,91 @@ impl<M: Machine> Group<M> {
         }
     }
 
+    /// Every voter and learner of the group, as the leader holds it once a majority confirmed that
+    /// it leads: of its last committed membership and of one it wrote since, each with whether it
+    /// votes for good (`members_of`).
+    /// Reads none of the applied state, which an install may hold.
+    pub async fn confirmed_members(&self) -> Result<BTreeMap<NodeId, bool>, WriteError> {
+        if self.leased_read_index().await.is_none() {
+            let _index = self.confirm_leader().await?;
+        }
+        let raft = self.raft();
+        let state = raft.with_raft_state(|st| {
+            let members = &st.membership_state;
+            members_of(members.committed(), members.effective())
+        });
+        from_core(&raft, state)
+            .await?
+            .map_err(|e| WriteError::Unavailable(e.to_string()))
+    }
+
+    /// Stand for no election here until a leader is heard (a new vote, an entry, or its quiet
+    /// notice), at most `within`; asked again, the newest end holds. `false`, and nothing changes,
+    /// where this node leads or is the one voter, whose copy may be the only one, or where the
+    /// group is quiet. In memory only.
+    /// Asked of the Raft core, as [`Self::known_members`].
+    pub async fn wait_for_leader(&self, within: Duration) -> Result<bool, WriteError> {
+        let raft = self.raft();
+        let node = self.node;
+        let state = raft.with_raft_state(move |st| {
+            let mut voters = st.membership_state.effective().membership().voter_ids();
+            let one = voters.next() == Some(node) && voters.next().is_none();
+            (
+                *st.vote_ref(),
+                st.log_ids.last().map(|l| l.index),
+                one || st.server_state == ServerState::Leader,
+            )
+        });
+        let (vote, last, alone) = from_core(&raft, state)
+            .await?
+            .map_err(|e| WriteError::Unavailable(e.to_string()))?;
+        if alone {
+            return Ok(false);
+        }
+        let elections = Arc::clone(&self.elections);
+        let this = {
+            let mut e = lock_elections(&elections);
+            if e.off == Some(ElectionsOff::Quiet) {
+                return Ok(false);
+            }
+            e.off = Some(ElectionsOff::AwaitsLeader);
+            e.waits += 1;
+            raft.runtime_config().elect(false);
+            e.waits
+        };
+        drop(tokio::spawn(async move {
+            // The leader this copy voted for before may bring it back: then only its log grows.
+            let heard = |m: &types::Metrics| {
+                m.current_leader.is_some() && (m.vote != vote || m.last_log_index > last)
+            };
+            let _heard = raft.wait(Some(within)).metrics(heard, "the leader").await;
+            let mut e = lock_elections(&elections);
+            if e.off == Some(ElectionsOff::AwaitsLeader) && e.waits == this {
+                e.off = None;
+                raft.runtime_config().elect(true);
+            }
+        }));
+        Ok(true)
+    }
+
+    /// The members this copy's log names, `None` without a log. Asked of the Raft core, which
+    /// answers only once it has started: the metrics name nobody until then. Of a core that ended,
+    /// the last it said.
+    pub async fn known_members(&self) -> Result<Option<BTreeSet<NodeId>>, WriteError> {
+        let raft = self.raft();
+        let state = raft.with_raft_state(|st| {
+            let members = st.membership_state.effective().nodes();
+            (st.log_ids.last()).map(|_| members.map(|(id, _)| *id).collect())
+        });
+        let known = (from_core(&raft, state).await)
+            .and_then(|known| known.map_err(|e| WriteError::Unavailable(e.to_string())));
+        known.or_else(|e| {
+            let m = raft.metrics().borrow_watched().clone();
+            let last: BTreeSet<_> = m.membership_config.nodes().map(|(id, _)| *id).collect();
+            (!last.is_empty()).then_some(Some(last)).ok_or(e)
+        })
+    }
+
     /// Hand leadership to `target` if it is a caught-up voter.
     pub async fn transfer_leader(&self, target: NodeId) -> Result<(), WriteError> {
         let status = self.status();
@@ -2454,6 +2580,14 @@ impl<M: Machine> Group<M> {
         }
     }
 
+    /// The index this node's log is purged through; `None` while it holds its first entry.
+    #[must_use]
+    pub fn purged(&self) -> Option<u64> {
+        let metrics = self.raft().metrics();
+        let purged = metrics.borrow_watched().purged;
+        purged.map(|l| l.index)
+    }
+
     /// Make the snapshot this group serves the start of every node that joins after a replace
     /// ([`Self::replace_state`]): one of the replaced state, the log purged through it. Adding
     /// a learner does this first; nothing to do in a group whose state was not replaced.
@@ -2489,13 +2623,7 @@ impl<M: Machine> Group<M> {
     pub async fn purge_log_through(&self, index: u64, timeout: Duration) -> eyre::Result<()> {
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
-            let purged = self
-                .raft()
-                .metrics()
-                .borrow_watched()
-                .purged
-                .map_or(0, |l| l.index);
-            if purged >= index {
+            if self.purged().unwrap_or(0) >= index {
                 return Ok(());
             }
             if tokio::time::Instant::now() >= deadline {
@@ -2519,8 +2647,13 @@ impl<M: Machine> RpcTarget for Group<M> {
         let raft = self.raft();
         let (db, group) = (Arc::clone(&self.reopen.db), self.id);
         let receiving = Arc::clone(&self.receiving);
+        let left = self.left;
         Box::pin(async move {
             match request {
+                // Its vote would count for a log it once held and no longer has.
+                RpcRequest::Vote(_) if left && has_no_log(&raft) => {
+                    RpcResponse::Error("this node left the group and holds no log of it".to_owned())
+                }
                 RpcRequest::Append(r) => match from_core(&raft, raft.append_entries(r)).await {
                     Ok(Ok(r)) => RpcResponse::Append(r.map_err(Into::into)),
                     Ok(Err(e)) => RpcResponse::Error(e.to_string()),
@@ -2597,6 +2730,8 @@ impl<M: Machine> RpcTarget for Group<M> {
     }
 
     fn set_elect(&self, on: bool) {
+        let mut e = lock_elections(&self.elections);
+        e.off = (!on).then_some(ElectionsOff::Quiet);
         self.raft().runtime_config().elect(on);
     }
 
@@ -3229,6 +3364,7 @@ impl Engine {
         };
         let shared = sm.shared();
         let state = sm.state();
+        let left = self.db.has_left(id)?;
         let sent = network::SnapshotsSent::default();
         let network = network::Network {
             node: self.node,
@@ -3285,6 +3421,8 @@ impl Engine {
             caught_up: std::sync::atomic::AtomicU64::new(0),
             receiving: Arc::new(Mutex::new(None)),
             sent,
+            left,
+            elections: Arc::default(),
         });
         // Checked under the lock a removal takes the group out under: a
         // removal that began while this opened the group wins.
@@ -3314,6 +3452,18 @@ impl Engine {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .contains_key(&id)
+    }
+
+    /// The groups this node holds rows of, running or not.
+    pub fn stored_groups(&self) -> eyre::Result<BTreeSet<GroupId>> {
+        self.db.groups()
+    }
+
+    /// Record durably that this node leaves group `id`, before [`Self::remove_group`]: started
+    /// here again it may join the group, and neither forms it nor votes until it holds its log.
+    pub async fn mark_left(&self, id: GroupId) -> eyre::Result<()> {
+        let db = Arc::clone(&self.db);
+        tokio::task::spawn_blocking(move || db.mark_left(id)).await?
     }
 
     /// Stop a group and delete its data from this node. Idempotent: a group
@@ -3675,6 +3825,30 @@ async fn snapshot_supervisor(
             t.cut_log(budget).await;
         };
         checks.for_each_concurrent(CHECKS_AT_ONCE, check).await;
+    }
+}
+
+#[cfg(test)]
+mod members {
+    use super::*;
+
+    #[test]
+    fn a_node_is_a_member_until_the_membership_without_it_commits() {
+        let of = |voters: &[NodeId], learners: &[NodeId]| {
+            let nodes: BTreeMap<_, _> = (voters.iter().chain(learners))
+                .map(|id| (*id, BasicNode::default()))
+                .collect();
+            let voters = vec![voters.iter().copied().collect::<BTreeSet<_>>()];
+            let members = openraft::Membership::new(voters, nodes).unwrap();
+            types::StoredMembership::new(None, members)
+        };
+        let (old, new) = (of(&[1, 2], &[3]), of(&[2], &[4]));
+        let between = [(1, false), (2, true), (3, false), (4, false)];
+        assert_eq!(members_of(&old, &new), BTreeMap::from(between));
+        assert_eq!(
+            members_of(&new, &new),
+            BTreeMap::from([(2, true), (4, false)])
+        );
     }
 }
 

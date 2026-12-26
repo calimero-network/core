@@ -860,6 +860,136 @@ async fn an_empty_replica_exports_nothing() {
     m.still_empty();
 }
 
+/// The kv module under another custom section, uploaded: a bundle to upgrade to.
+async fn next_bundle(alice: &Client) -> String {
+    let mut next = kv_wasm();
+    next.extend_from_slice(&[0, 4, 3, b'v', b'1', b'1']);
+    alice.packages().bundle_put(next).await.unwrap().hash
+}
+
+/// A cluster of `n` with an app upgraded and written to after it, and the node its restore point is
+/// on, which leads the app only where no other holds it.
+async fn upgraded(n: u64) -> (Cluster, Vec<Client>, SoftAuthenticator, String, usize) {
+    let (c, clients, mut pk) = signed_in(n).await;
+    let app = create(&clients[0], json!({})).await;
+    set(&clients[0], &app, "before").await.unwrap();
+    let next = next_bundle(&clients[0]).await;
+    let leader = c.app_leader(&app).unwrap();
+    let mut others = (0..clients.len()).filter(|i| *i != leader);
+    let through = others.find(|i| node(&c, *i).hosted(&app).is_some());
+    let through = through.unwrap_or(leader);
+    let to = typed(json!({ "bundle": next }));
+    let _up = (clients[through]
+        .apps()
+        .upgrade(&app, to, Some(&mut pk))
+        .await)
+        .unwrap();
+    let point = node(&c, through).app(&app).await.unwrap().restore_point;
+    assert_eq!(point.unwrap().file.unwrap().node, through as u64 + 1);
+    set(&clients[0], &app, "after").await.unwrap();
+    (c, clients, pk, app, through)
+}
+
+/// An undo that waited while another try filled the app's new group and ended leaves what the app
+/// wrote since, though the end is not in root's records yet. On one node, the group's one voter.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_undo_that_waited_leaves_the_writes_since_another_try_ended() {
+    let (c, clients, mut pk, app, seed) = upgraded(1).await;
+    let on = shared_node(&c, seed);
+    let old = on.hosted(&app).unwrap().id();
+    let held = on.begin_move(&app).unwrap();
+    let undo = async { clients[0].apps().undo(&app, Some(&mut pk)).await };
+    let meanwhile = async {
+        poll::until(EVENTUALLY, "the undo's group is formed", || {
+            (on.hosted_even_empty(&app)).is_some_and(|g| g.id() != old && g.status().is_leader)
+        })
+        .await;
+        egress::hold_mirrors(&c, true);
+        drop(held);
+        on.resume_restore_now(&app).await.unwrap();
+        let held = on.begin_move(&app).unwrap();
+        poll::eventually(EVENTUALLY, "the app takes a write", || async {
+            set(&clients[0], &app, "kept")
+                .await
+                .map_err(|e| e.to_string())
+        })
+        .await;
+        assert!(on.sys(|s| s.apps.records[&app].restore.is_some()));
+        drop(held);
+        // The undo that waited goes on by now.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        egress::hold_mirrors(&c, false);
+    };
+    let (undone, ()) = tokio::join!(undo, meanwhile);
+    assert_eq!(wire(undone.unwrap())["restored"], true);
+    let read = get(&clients[0], &app, ViewsRequestConsistency::Strong, None).await;
+    assert_eq!(read.unwrap(), json!("kept"));
+}
+
+/// A move about to change the voters as another node's undo puts the app into a new group is
+/// refused, and leaves that group as the undo made it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_undo_on_another_node_than_a_moves_is_not_changed_by_it() {
+    let (c, clients, mut pk, app, _seed) = upgraded(4).await;
+    let before = node(&c, 0).sys(|s| s.apps.records[&app].clone());
+    let leader = c.app_leader(&app).unwrap();
+    let target = one_exchanged(&before.replicas, leader as u64 + 1);
+    let moves = shared_node(&c, leader);
+    let keep_old_group = |on: bool| {
+        for config in &c.configs {
+            calimero_node::testing::keep_app_groups(&config.data_dir, on);
+        }
+    };
+    keep_old_group(true);
+    moves.set_move_hold_limit(Duration::from_secs(60));
+    moves.stop_move_at(Some("voting"), false);
+    let ops = c.client(leader);
+    ops.use_api_key("ops-secret").await;
+    let sign = Some(&common::operator_sign as &calimero_client::OperatorSigner<'_>);
+    let api = ops.ops();
+    let moving = api.set_replicas(&app, typed(json!(target)), sign);
+    let undo = async {
+        poll::until(EVENTUALLY, "the move is held", || {
+            moves.move_held_at() == Some("voting")
+        })
+        .await;
+        let undone = clients[0].apps().undo(&app, Some(&mut pk)).await;
+        assert_eq!(wire(undone.unwrap())["restored"], true);
+        assert_eq!(moves.move_held_at(), Some("voting"));
+        let placed = node(&c, 0).sys(|s| s.apps.records[&app].clone());
+        moves.stop_move_at(None, false);
+        placed
+    };
+    let (moved, placed) = tokio::join!(moving, undo);
+    assert_eq!(moved.unwrap_err().code(), Some("REJECTED"));
+    assert!(moves.engine.hosts(before.group));
+    assert_ne!(placed.group, before.group);
+    keep_old_group(false);
+    undone_to_before(&c, &clients, &app, before.group).await;
+    let now = node(&c, 0).sys(|s| s.apps.records[&app].clone());
+    assert_eq!((now.group, now.replicas), (placed.group, placed.replicas));
+}
+
+/// The app is out of `old` everywhere, on exactly the voters its record names, with the state it
+/// had before its upgrade.
+async fn undone_to_before(c: &Cluster, clients: &[Client], app: &str, old: u64) {
+    poll::until(EVENTUALLY, "the old group is gone", || {
+        (0..4).all(|i| !node(c, i).engine.hosts(old))
+    })
+    .await;
+    let record = node(c, 0).sys(|s| s.apps.records[app].clone());
+    assert_ne!(record.group, old);
+    assert!(record.restore.is_none());
+    let leader = c.app_leader(app).unwrap();
+    let mut group = node(c, leader).hosted(app).unwrap().status();
+    let mut replicas = record.replicas;
+    group.voters.sort_unstable();
+    replicas.sort_unstable();
+    assert_eq!((group.voters, group.learners), (replicas, vec![]));
+    let read = get(&clients[0], app, ViewsRequestConsistency::Strong, None).await;
+    assert_eq!(read.unwrap(), json!("before"));
+}
+
 /// An upgrade through a replica with an empty copy leaves a restore point of a replica that has
 /// one, and its undo gives the app's state back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -867,10 +997,7 @@ async fn an_upgrade_through_an_empty_replica_is_undone_to_the_apps_state() {
     let (c, clients, mut pk) = signed_in(4).await;
     let app = create(&clients[0], json!({})).await;
     set(&clients[0], &app, "before").await.unwrap();
-    // The same module under another custom section.
-    let mut next = kv_wasm();
-    next.extend_from_slice(&[0, 4, 3, b'v', b'1', b'1']);
-    let next = (clients[0].packages().bundle_put(next).await).unwrap().hash;
+    let next = next_bundle(&clients[0]).await;
     let m = Moving::of(c, clients, app, Held::Messages, one_exchanged).await;
     let through = &m.clients[m.new[0]];
     let to = typed(json!({ "bundle": next }));
@@ -886,6 +1013,9 @@ async fn an_upgrade_through_an_empty_replica_is_undone_to_the_apps_state() {
     assert_eq!(wire(undone.unwrap())["restored"], true);
     let read = get(&m.clients[0], &m.app, ViewsRequestConsistency::Strong, None).await;
     assert_eq!(read.unwrap(), json!("before"));
+
+    undone_to_before(&m.c, &m.clients, &m.app, m.group).await;
+    poll::until(EVENTUALLY, "the move ended", || m.moving.is_finished()).await;
 }
 
 /// What a node does for all its apps in the background goes on while one of them is installed.

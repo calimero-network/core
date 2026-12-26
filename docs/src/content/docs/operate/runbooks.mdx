@@ -162,7 +162,13 @@ and grow:
    While it shows `moving: true`, send the same move again: `409
    MOVE_IN_PROGRESS` means it still runs; otherwise it was cut short, and this
    finishes it. An unfinished move does not go on by itself.
-   A `503` means the same: send it again.
+   After any `503` or lost answer send it again too, also when `moving` is absent.
+   Then compare the app's `replicas` in `ops placement` with the nodes you named: while they differ, the move is not recorded.
+   They can differ after the app went to another organization during the move, and the app can be unreachable until the move is sent again; any node takes it.
+   Name the nodes the app went to: a move onto others is refused `409 APP_ELSEWHERE` with the ids of the nodes the app is on. Waiting does not change that answer.
+   Where it answers `503` again, send it to a voter of the organization's group: `GET /ops/groups` on any node that holds the group lists its voters.
+   While the app is being restored the move is left to the group's leader; where that one cannot take it, send the restore again, naming the same backup (`--backup <name>`).
+   If it is refused as used already (the app came back to an organization it had left), sign it anew.
 
 5. If it runs for hours, a new node takes entries more slowly than the app writes
    them. Stop `merod` on that node: the move ends `503` after 120 s, with the
@@ -170,12 +176,60 @@ and grow:
 
 </Steps>
 
-Refusals: `TOO_FEW` (fewer than `min(3, nodes in the cluster)` replicas),
+Refusals: `TOO_FEW` (fewer than `min(3, nodes in the cluster)` replicas, unless a majority of the app's group confirms that exactly those nodes vote in it now and the app is not being restored),
 `DUPLICATE_REPLICA`, `UNKNOWN_NODE` (an id not registered), `403` naming a node
 whose release the app's owner has not approved, `NOT_HOSTED` when the node
 asked does not hold the app, or `409 MOVE_IN_PROGRESS` while another move of
-the app runs (retry once it answers). Repeating a move is safe: a move to the
+the app runs (retry once it answers). `409 APP_ELSEWHERE` and `409
+APP_GROUP_SPLIT` say where the app is, and sending the same move again answers
+the same. Repeating a move is safe: a move to the
 set the app already has answers `unchanged: true`.
+
+### `409 APP_GROUP_SPLIT`
+
+Two groups run under the app's id, each led by its own majority; the answer names each leader and the nodes in its group.
+Move nothing, restore nothing and keep every node's data directory: one of the groups holds the app's data, and a move sent to the other could end it.
+The nodes keep their copies by themselves.
+Collect `meroctl ops status` from each leader the answer names and the newest backup of the app, and report it: which group holds the data is decided by hand.
+
+### Remove a copy left behind
+
+A node that was away while an app moved to nodes it never knew keeps its old copy.
+It warns once a minute: `a copy of an app's group stays`, with the group, its present members and the nodes the copy knows.
+
+<Steps>
+
+1. Send the app's last move again, onto the nodes the app is on.
+   Go on only if it answers `unchanged: true`: the group's leader was confirmed then.
+   On `409 APP_GROUP_SPLIT` stop here.
+   If the app is on fewer than three nodes, stop and report it.
+
+2. Compare the nodes the copy knows with those the app was on before.
+   If the app was never on them, the copy is of another group: handle it as `409 APP_GROUP_SPLIT`.
+
+3. Make sure that the copy is not the app's data: a group that lost its leader leaves the same warning and the same answers so far.
+   Run `meroctl ops status` against the node with the copy, and find the app's entry under `items`: `status.group` is the group, `status.voters` the voters the copy knows.
+   Learners do not count, as they never held a vote. If the entry shows no voters, stop.
+   Then run it against each of the other voters, twice, at least five minutes apart: a node that has just started may not list a copy it holds yet.
+   Such a node passes only if it ran the whole time and both answers no longer list the group, or list it with its present members.
+   One that lists it with other members, or with none, still holds an old copy.
+   One that cannot be asked, logs `could not start a kept app group`, or got an empty data directory since, does not pass either.
+   Go on only if those that pass are a majority of all the voters the copy knows, the node with the copy counted among the voters but never as one that passes.
+   Of three voters both others must pass; of two or fewer no majority is possible.
+   Without that majority stop, and handle it as `409 APP_GROUP_SPLIT`.
+
+4. Run `meroctl ops backup` on the app's leader, or confirm that the app has a recent backup, and keep the older ones.
+
+5. Move the app so that the node is among its replicas, in the place of one of them, and wait until the move ended.
+   The app may elect a new leader once meanwhile; send a move that ends with an error again.
+
+6. Move it back. The node now knows the group's members, and deletes its copy.
+
+</Steps>
+
+Do this for one node at a time, with every step again for each.
+
+Never delete the node's data directory for this: it holds the node's copies of other apps too.
 
 ## Back up app state
 
@@ -351,10 +405,15 @@ that had stopped did not end`).
 Sending the restore again also starts it over, in a newer group.
 Name the same backup again (`--backup <name>`): without a name the node takes the newest
 backup of the group backed up last, which may be another one.
+One move or restore of an app runs at a time (`409 MOVE_IN_PROGRESS`).
 If the restore waits for a node that does not come back,
 [move the app](#move-an-apps-replicas) onto running nodes, the seed among them:
 the restore then ends there.
-One move or restore of an app runs at a time (`409 MOVE_IN_PROGRESS`).
+The move is accepted between two tries, once the seed holds the backup.
+Send one that is refused `409 MOVE_IN_PROGRESS` again until it is accepted: one try can take
+minutes, as it waits for each replica to catch up.
+A move cut short there (`moving` in `GET /ops/placement`) can hold the restore back until the
+move is sent again; sending the restore again ends that wait too, and the move with it.
 
 **Versions.** A backup restores on the release that wrote it or any later
 one: a later release reads every earlier backup format and state, and
@@ -443,7 +502,8 @@ cluster (the cluster identity and every app's keys derive from K_c).
    founder logs the `index` and `written_at` of every backup it used: check them.
    The fleet becomes `--peers`; replica nodes of the old fleet
    that are not in it are removed, job nodes stay. Start the other `--peers`
-   as in [Add a node](#add-a-node), without `--bootstrap`: they get K_c from
+   as in [Add a node](#add-a-node), without `--bootstrap`, each on an empty data
+   directory too, as group ids start again: they get K_c from
    the founder and join as learners, and the first two become voters.
    Do not stop the founder before `system.voters` in `meroctl ops status` shows
    `[1, 2, 3]` on every node and `GET /ops/groups` on the founder lists three
@@ -587,7 +647,7 @@ are kept.
    key with the backup key, and sends only those (`POST /ops/recover`).
    People, organizations and packages are back; every app waits for its own
    file (`409 APP_RESTORING`). Start the other `--peers` without
-   `--bootstrap`; they join as on any founding.
+   `--bootstrap`, each on an empty data directory too; they join as on any founding.
    Do not stop the founder before `system.voters` in `meroctl ops status` shows
    `[1, 2, 3]` on every node and `GET /ops/groups` on the founder lists three
    `voters` for every organization and session group, which get theirs later.
@@ -629,6 +689,15 @@ the passkeys they had. It is refused when the cluster holds any of them
 already. There is no meroctl command for this side: `calimero_client::recovery`
 has the checks (`verify_header`, `verify_attestation`, `open_key`) and the
 route is the generated client's.
+
+Once the import is logged it runs to its end, whether or not the device stays
+connected, unless the node stops, and it tries every app. If one fails, the
+answer is the first failure and names its app, and the apps that did come back
+are in use already. An app that did not come back answers `409 APP_RESTORING`.
+One whose seed holds the backup already is taken up again by itself. Any other is
+restored from its recovery file (`ops restore <app> --recovery-key-file`): the
+file the import named, on a cluster of any name. Another file of a cluster with
+another name is refused `400 BAD_RECOVERY_FILE`.
 
 Sealed files (uploads) come back with their apps: their segments are on the
 disk beside the app's files, as stored, and a restore refuses (`409

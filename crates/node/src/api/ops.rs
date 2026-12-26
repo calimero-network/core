@@ -7,7 +7,7 @@
 use super::*;
 use crate::node::HAND_OVER_AGAIN_WITHIN;
 
-/// How long a replica move retries its last hand-over of files, and how long it pauses.
+/// How long a replica move retries its last hand-over of files or its last read of the record, and how long it pauses.
 const LAST_HAND_OVER_WITHIN: Duration = Duration::from_secs(5);
 
 const LAST_HAND_OVER_PAUSE: Duration = Duration::from_millis(500);
@@ -675,6 +675,40 @@ fn membership_err(e: &calimero_log::WriteError) -> ApiError {
     }
 }
 
+/// Whether `target` is fewer nodes than an app is kept on.
+fn too_few(node: &Node, target: &std::collections::BTreeSet<u64>) -> bool {
+    target.len() < 3.min(node.sys(|s| s.replica_nodes().count()))
+}
+
+fn too_few_err() -> ApiError {
+    ApiError::bad_request(
+        "TOO_FEW",
+        "an app keeps at least 3 replicas: fewer are taken only where a majority of its group confirms that exactly those nodes vote now",
+    )
+}
+
+/// Whether an app may stay on `target`, fewer nodes than an app is kept on: exactly those vote
+/// already. Not while it is `restoring`, as a restore's seed votes alone only at first.
+fn few_may_stay(
+    voters: Option<&std::collections::BTreeSet<u64>>,
+    target: &std::collections::BTreeSet<u64>,
+    restoring: bool,
+) -> bool {
+    !restoring && voters == Some(target)
+}
+
+/// [`few_may_stay`] by the voters a majority of the app's group confirms.
+async fn votes_there(
+    node: &Node,
+    app_id: &str,
+    target: &std::collections::BTreeSet<u64>,
+) -> Result<bool, ApiError> {
+    let app = node.app(app_id).await?;
+    let led = node.app_group_leader(app.group).await?;
+    let voters = led.and_then(|(_, members)| settled_voters(&members));
+    Ok(few_may_stay(voters.as_ref(), target, app.restore.is_some()))
+}
+
 /// Move an app to a new replica set: add learners, wait, then switch voters.
 /// Runs on the app group's leader; any other replica answers `421 NOT_LEADER`.
 /// Safe for a rebalancer to repeat or race: a move to the set the app already
@@ -695,11 +729,8 @@ async fn ops_set_replicas(
             "a node is named twice",
         ));
     }
-    if target.len() < 3.min(node.sys(|s| s.replica_nodes().count())) {
-        return Err(ApiError::bad_request(
-            "TOO_FEW",
-            "an app keeps at least 3 replicas",
-        ));
+    if too_few(&node, &target) && !votes_there(&node, &app_id, &target).await? {
+        return Err(too_few_err());
     }
     if let Some(id) = node.sys(|s| {
         target
@@ -761,19 +792,27 @@ async fn ops_set_replicas(
     )
     .await?;
     // Only the leader changes membership; others redirect before writing
-    // anything. A node holding no replica names a current replica, which
-    // redirects again if it does not lead.
-    let to = match node.hosted_even_empty(&app_id).map(|g| g.status()) {
-        Some(st) if st.is_leader => None,
-        Some(st) => Some(st.leader),
-        None => Some(app.replicas.first().copied()),
-    };
-    if let Some(id) = to {
+    // anything. The nodes are asked who leads, also by one that leads: the record may name none
+    // that holds the group, and two may lead one of their own. Without an answer another one
+    // names the leader it knows, else a replica.
+    let leader = (node.app_group_leader(app.group).await?).map(|(id, _)| id);
+    let hosted = node.hosted_even_empty(&app_id).map(|g| g.status());
+    if !hosted.as_ref().is_some_and(|st| st.is_leader) {
+        let known = hosted.map_or(app.replicas.first().copied(), |st| st.leader);
+        if leader.is_some_and(|id| !app.replicas.contains(&id)) {
+            record_where_it_is(&node, &app_id, &target, &proof).await?;
+        }
+        let id = leader.or(known).filter(|id| *id != node.config.node_id);
         let addr =
             id.and_then(|id| node.sys(|s| s.fleet.nodes.get(&id).map(|n| (id, n.addr.clone()))));
         return Err(membership_err(&calimero_log::WriteError::NotLeader {
             leader: addr,
         }));
+    }
+    if leader != Some(node.config.node_id) {
+        return Err(ApiError::unavailable(
+            "no majority confirmed in time that this node leads the app: send the move again",
+        ));
     }
     // One move per app at a time: two would each record their own union and
     // final set, and the directory could end naming neither group's voters.
@@ -781,7 +820,7 @@ async fn ops_set_replicas(
         return Err(ApiError::new(
             409,
             "MOVE_IN_PROGRESS",
-            "this app's replicas are being moved; retry once that move answers",
+            "this app's replicas are being moved or restored; retry once that answers",
         ));
     };
     // The move runs to the end in a task of its own, which holds the guard:
@@ -796,9 +835,11 @@ async fn ops_set_replicas(
 /// is down does not take; without it that node looks caught up on an idle app.
 async fn all_follow(
     node: &Node,
+    app: &str,
     g: &calimero_log::Group<crate::app::AppMachine>,
     nodes: &[(u64, String)],
 ) -> Result<(), ApiError> {
+    (node.ask_to_await_leader(app, g, nodes).await).map_err(|e| membership_err(&e))?;
     let mut added = Vec::new();
     for (id, addr) in nodes.iter().filter(|(id, _)| *id != node.config.node_id) {
         let index = g
@@ -826,6 +867,83 @@ async fn while_held<T>(
             "the app's writes were held as long as they may be and its voters are unchanged; try again",
         ))
     })
+}
+
+/// Whether `now` is `before`, an app's record as a replica move read it first, in another
+/// organization: the app went there with that record while the move ran, which records itself again.
+fn carried_away(now: &crate::types::AppRecord, before: &crate::types::AppRecord) -> bool {
+    now.org != before.org
+        && now.group == before.group
+        && now.replicas == before.replicas
+        && now.moving == before.moving
+        && now.replicas_epoch <= before.replicas_epoch + 1
+}
+
+/// Whether `app`'s record says that a move onto `target` ended.
+fn recorded(app: &crate::types::AppRecord, target: &std::collections::BTreeSet<u64>) -> bool {
+    let named: std::collections::BTreeSet<u64> = app.replicas.iter().copied().collect();
+    app.moving.is_none() && named == *target
+}
+
+/// The two writes of a move of `app`, as read, onto `target`.
+///
+/// `replicas[0]` forms the group when it is created (`Node::ensure_app_group` initializes it
+/// there): every set a move records keeps the current replicas first, in their order, so it is
+/// never a node that has not joined the group yet. The system group compares these sets as sets.
+fn move_writes(
+    app: &crate::types::AppRecord,
+    target: &std::collections::BTreeSet<u64>,
+    steps: bool,
+    proof: &Value,
+) -> [SystemCmd; 2] {
+    let joining = (target.iter().copied()).filter(|id| !app.replicas.contains(id));
+    let union: Vec<u64> = app.replicas.iter().copied().chain(joining).collect();
+    let last = (union.iter().copied())
+        .filter(|id| target.contains(id))
+        .collect();
+    let begins = crate::system::MoveStep::Begin {
+        org: app.org.clone(),
+        epoch: app.replicas_epoch,
+    };
+    [(union, begins), (last, crate::system::MoveStep::Finish)].map(|(replicas, step)| {
+        SystemCmd::SetReplicas {
+            app_id: app.app_id.clone(),
+            replicas,
+            step: steps.then_some(step),
+            proof: proof.clone(),
+        }
+    })
+}
+
+/// Record a move of `app`, as read, whose target votes already, which needs no leadership of the
+/// app's group. Done too where another node recorded the same meanwhile.
+async fn record_moved(
+    node: &Node,
+    app: &crate::types::AppRecord,
+    target: &std::collections::BTreeSet<u64>,
+    proof: &Value,
+) -> Result<(), ApiError> {
+    let steps = node
+        .require_features(&[crate::system::cluster_version::Feature::ReplicaMoveSteps])
+        .await
+        .is_ok();
+    let [begin, finish] = move_writes(app, target, steps, proof);
+    let written = async {
+        if steps {
+            let _began = node.sys_write(&begin).await?;
+        }
+        node.sys_write(&finish).await
+    };
+    let Err(e) = written.await else {
+        return Ok(());
+    };
+    // Read until the other node's second write is in.
+    crate::node::retry_within(LAST_HAND_OVER_WITHIN, LAST_HAND_OVER_PAUSE, || async {
+        let now = node.app_caught_up(&app.app_id, None).await?;
+        let done = now.group == app.group && recorded(&now, target);
+        done.then_some(()).ok_or_else(|| e.clone())
+    })
+    .await
 }
 
 /// Hands `to` the files of `app` they lack (`handed` are there) and holds back the writes of `g`,
@@ -863,13 +981,51 @@ pub(crate) async fn hold_with_files_on(
     .await
 }
 
-/// The body of [`ops_set_replicas`], on the app group's leader, under `_moving`.
+/// The voters among `members`; `None` while they change, when nobody votes for good.
+fn settled_voters(members: &crate::node::Members) -> Option<std::collections::BTreeSet<u64>> {
+    let voters = (members.iter()).filter_map(|(id, votes)| votes.then_some(*id));
+    Some(voters.collect()).filter(|v: &std::collections::BTreeSet<u64>| !v.is_empty())
+}
+
+/// Record that app `app_id` is on `target`, where only its record is wrong: a node it does not
+/// name leads the group, and may hold no copy of the organization to judge the move by. Refused
+/// where other nodes vote; left to the leader while a move or a restore is under way, which chose
+/// the voters it ends with from the record as it was.
+async fn record_where_it_is(
+    node: &Node,
+    app_id: &str,
+    target: &std::collections::BTreeSet<u64>,
+    proof: &Value,
+) -> Result<(), ApiError> {
+    // The record before the members: a move that begins in between refuses the first write.
+    let app = node.app_caught_up(app_id, None).await?;
+    let Some((leader, members)) = node.app_group_leader(app.group).await? else {
+        return Ok(());
+    };
+    let under_way = app.moving.is_some() || app.restore.is_some();
+    if under_way || app.replicas.contains(&leader) {
+        return Ok(());
+    }
+    let Some(voters) = settled_voters(&members) else {
+        return Ok(());
+    };
+    if voters != *target {
+        return Err(ApiError::new(
+            409,
+            "APP_ELSEWHERE",
+            &format!("the app is on nodes {voters:?}, which its record does not name: send a move onto them first"),
+        ));
+    }
+    record_moved(node, &app, target, proof).await
+}
+
+/// The body of [`ops_set_replicas`], on the app group's leader, under `moving`.
 async fn move_replicas(
     node: Arc<Node>,
     app_id: String,
     target: std::collections::BTreeSet<u64>,
     proof: Value,
-    _moving: crate::node::MoveGuard,
+    moving: crate::node::MoveGuard,
 ) -> ApiResult {
     // The replica set as of now, not as of before the guard.
     crate::node::require_caught_up(node.sys_fresh().await)?;
@@ -882,44 +1038,56 @@ async fn move_replicas(
     let g = node
         .hosted_even_empty(&app_id)
         .ok_or_else(|| ApiError::bad_request("NOT_HOSTED", "send this to a current replica"))?;
+    // Until a restore's seed purged its log, a node that joins would copy a log without the
+    // backup's rows, and the seed could no longer load them.
+    if app.restore.is_some() && g.purged().is_none() {
+        return Err(ApiError::new(
+            409,
+            "MOVE_IN_PROGRESS",
+            "this app is being restored; retry once its seed holds the backup",
+        ));
+    }
+    let answer = |unchanged| {
+        Ok(Json(json!(ReplicasSet {
+            status: g.status(),
+            unchanged,
+        })))
+    };
     let current: std::collections::BTreeSet<u64> = app.replicas.iter().copied().collect();
     let st = g.status();
     let voters: std::collections::BTreeSet<u64> = st.voters.iter().copied().collect();
-    if current == target && voters == target && app.moving.is_none() {
-        return Ok(Json(json!(ReplicasSet {
-            status: st,
-            unchanged: true,
-        })));
+    // The voters may have changed since the request was let in.
+    if too_few(&node, &target) && !few_may_stay(Some(&voters), &target, app.restore.is_some()) {
+        return Err(too_few_err());
     }
-    // `replicas[0]` forms the group when it is created (`Node::ensure_app_group`
-    // initializes it there): every set this move records keeps the current
-    // replicas first, in their order, so it is never a node that has not
-    // joined the group yet: a sorted union would put a newcomer with a lower id
-    // first, and it would form an empty group of its own with the others as
-    // voters. The system group compares these sets as sets, so the order is the
-    // writer's to choose.
-    let kept = |set: &std::collections::BTreeSet<u64>| -> Vec<u64> {
-        app.replicas
-            .iter()
-            .copied()
-            .filter(|id| set.contains(id))
-            .chain(set.iter().copied().filter(|id| !current.contains(id)))
-            .collect()
-    };
-    let union: Vec<u64> = kept(&current.union(&target).copied().collect());
+    let on_target = voters == target && st.learners.iter().all(|id| target.contains(id));
+    if on_target && recorded(&app, &target) {
+        return answer(true);
+    }
     // Already the target (the move only adds nodes): without steps this write spends the
     // signature, and the final one is not needed.
-    let grows = union.len() == target.len();
+    let grows = target.is_superset(&current);
     // Every node of the union starts the group before membership changes.
-    let began = node
-        .sys_write(&SystemCmd::SetReplicas {
-            app_id: app_id.clone(),
-            replicas: union,
-            step: steps.then_some(crate::system::MoveStep::Begin),
-            proof: proof.clone(),
-        })
-        .await?;
+    let [begin, finish] = move_writes(&app, &target, steps, &proof);
+    let began = match node.sys_write(&begin).await {
+        Ok(began) => began,
+        // Another node may have recorded where the app is meanwhile.
+        Err(e) => {
+            let now = node.app_caught_up(&app_id, None).await?;
+            if on_target && now.group == app.group && recorded(&now, &target) {
+                return answer(true);
+            }
+            return Err(e);
+        }
+    };
     tokio::time::sleep(Duration::from_millis(500)).await;
+    // Learners a move cut short left: a member of the group keeps its copy for good.
+    let left = (g.status().learners.into_iter())
+        .filter(|id| !target.contains(id))
+        .collect();
+    (g.remove_learners(left, crate::node::app_write_deadline())
+        .await)
+        .map_err(|e| membership_err(&e))?;
     let addrs: Vec<(u64, String)> = node.sys(|s| {
         target
             .iter()
@@ -951,11 +1119,22 @@ async fn move_replicas(
         )
         .await?;
     node.move_step("joining").await?;
-    all_follow(&node, &g, &addrs).await?;
+    all_follow(&node, &app_id, &g, &addrs).await?;
     let (held, since, until) = hold_with_files_on(&node, &app, &g, &joining, &handed).await?;
     node.move_step("voting").await?;
     let now = while_held(until, node.app_caught_up(&app_id, None)).await?;
-    if steps && now.moving.as_deref() != began["move"].as_str() {
+    if now.group != app.group || steps && now.moving.as_deref() != began["move"].as_str() {
+        drop(held);
+        if carried_away(&now, &app) {
+            return Box::pin(move_replicas(node, app_id, target, proof, moving)).await;
+        }
+        if now.group == app.group {
+            let added = (g.status().learners.into_iter()).collect();
+            let by = crate::node::app_write_deadline();
+            if let Err(e) = g.remove_learners(added, by).await {
+                warn!(app = %app_id, error = %e, "a replaced move's new nodes stay learners");
+            }
+        }
         return Err(crate::node::rejected(crate::system::MOVE_REPLACED));
     }
     let change_by = until.min(tokio::time::Instant::now() + node.request_wait());
@@ -969,41 +1148,41 @@ async fn move_replicas(
     let held = held.filter(|_| leads_on);
     info!(app = %app_id, held_ms = since.elapsed().as_millis() as u64, "replica move changed the voters");
     node.move_step("voted").await?;
-    if steps || !grows {
-        let end = SystemCmd::SetReplicas {
-            app_id: app_id.clone(),
-            replicas: kept(&target),
-            step: steps.then_some(crate::system::MoveStep::Finish),
-            proof,
+    // Without steps, a move that only adds nodes has no last write.
+    let end = async {
+        match steps || !grows {
+            true => node.sys_write(&finish).await.map(|_| true),
+            false => Ok(false),
+        }
+    };
+    // Beside the write, which has a longer limit of its own than what is left of the hold.
+    let let_go = async {
+        if leads_on {
+            let _led = g.wait_stepped_down(until).await;
+        }
+        drop(held);
+    };
+    let (ended, ()) = tokio::join!(end, let_go);
+    if !matches!(ended, Ok(true)) {
+        // Tried again: this node may still be joining the group of the app's new organization.
+        let now = crate::node::retry_within(LAST_HAND_OVER_WITHIN, LAST_HAND_OVER_PAUSE, || {
+            node.app_caught_up(&app_id, None)
+        });
+        let now = match (now.await, &ended) {
+            (Err(_), Err(e)) => return Err(e.clone()),
+            (now, _) => now?,
         };
-        // Beside the write, which has a longer limit of its own than what is left of the hold.
-        let let_go = async {
-            if leads_on {
-                let _led = g.wait_stepped_down(until).await;
-            }
-            drop(held);
-        };
-        let (ended, ()) = tokio::join!(node.sys_write(&end), let_go);
-        if let Err(e) = ended {
-            // Refused the second time where the first one's answer was lost: the record tells.
-            let done = node.app_caught_up(&app_id, None).await.is_ok_and(|a| {
-                a.moving.is_none()
-                    && a.group == app.group
-                    && a.replicas
-                        .iter()
-                        .copied()
-                        .collect::<std::collections::BTreeSet<_>>()
-                        == target
-            });
-            if !done {
-                return Err(e);
-            }
+        // The voters are the target already, whoever leads them now: only the record is written.
+        if carried_away(&now, &app) {
+            record_moved(&node, &now, &target, &proof).await?;
+        // Refused the second time where the first one's answer was lost: the record tells.
+        } else if now.group != app.group || !recorded(&now, &target) {
+            return Err(ended
+                .err()
+                .unwrap_or_else(|| crate::node::rejected(crate::system::MOVE_REPLACED)));
         }
     }
-    Ok(Json(json!(ReplicasSet {
-        status: g.status(),
-        unchanged: false,
-    })))
+    answer(false)
 }
 
 #[derive(Deserialize)]
@@ -2050,4 +2229,30 @@ pub(super) struct BackupWritten {
     /// copies them. Left out while that is not known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     files_waiting: Option<u64>,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::{few_may_stay, settled_voters};
+
+    #[test]
+    fn an_app_stays_on_few_nodes_only_where_exactly_those_vote_and_no_restore_runs() {
+        let (one, two) = (BTreeSet::from([1]), BTreeSet::from([1, 2]));
+        assert!(few_may_stay(Some(&one), &one, false));
+        assert!(!few_may_stay(Some(&one), &one, true), "a restore's seed");
+        assert!(!few_may_stay(Some(&two), &one, false), "another votes");
+        assert!(!few_may_stay(Some(&one), &two, false), "one does not vote");
+        assert!(!few_may_stay(None, &one, false), "nobody confirmed");
+    }
+
+    #[test]
+    fn a_groups_voters_are_settled_with_a_learner_but_not_while_they_change() {
+        let of = |members: &[(u64, bool)]| settled_voters(&members.iter().copied().collect());
+        let both = Some(BTreeSet::from([2, 3]));
+        assert_eq!(of(&[(2, true), (3, true)]), both);
+        assert_eq!(of(&[(2, true), (3, true), (4, false)]), both);
+        assert_eq!(of(&[(1, false), (2, false), (3, false)]), None);
+    }
 }

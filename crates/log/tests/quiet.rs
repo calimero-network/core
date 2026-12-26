@@ -564,3 +564,99 @@ async fn a_quiet_groups_first_read_and_write_wait_for_no_batch() {
     }
     c.shutdown().await;
 }
+
+/// Take `out` off group `g`'s voters and bring them back as `leader` does in a move, each asked
+/// to wait for the leader before.
+async fn off_and_back(c: &Cluster, g: GroupId, leader: NodeId, out: &[NodeId], within: Duration) {
+    let by = calimero_log::testing::soon;
+    let lead = &c.replicas[&(leader, g)];
+    let all: BTreeSet<NodeId> = (1..=3).collect();
+    let rest = all.iter().copied().filter(|id| !out.contains(id)).collect();
+    lead.change_voters(rest, by()).await.unwrap();
+    // Long enough that they hold the leader's vote, not that they stand.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    for id in out {
+        let copy = &c.replicas[&(*id, g)];
+        assert_eq!(copy.status().term, lead.status().term);
+        assert!(copy.wait_for_leader(within).await.unwrap());
+        let addr = format!("node-{id}");
+        lead.add_learner(*id, addr, by()).await.unwrap();
+    }
+    lead.change_voters(all, by()).await.unwrap();
+}
+
+/// How long after `leader` is cut off another node leads group `g`.
+async fn led_again_after(c: &Cluster, g: GroupId, leader: NodeId) -> Duration {
+    let _new = c.net.down.lock().unwrap().insert(leader);
+    let cut = std::time::Instant::now();
+    let led = |id: &NodeId| *id != leader && c.replicas[&(*id, g)].status().is_leader;
+    while !(1..=3).any(|id| led(&id)) {
+        assert!(cut.elapsed() < Duration::from_secs(20), "nobody leads");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    cut.elapsed()
+}
+
+/// A copy the leader it knew brings back keeps that leader, also when the time it was to wait is
+/// over and the group is quiet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_copy_back_under_the_leader_it_knew_keeps_it_in_a_quiet_group() {
+    let c = cluster().await;
+    let (lid, term) = c.leaders(&[1, 2, 3])[&1];
+    let id = (1..=3).find(|id| *id != lid).unwrap();
+    let within = Duration::from_secs(4);
+    let began = std::time::Instant::now();
+    off_and_back(&c, 1, lid, &[id], within).await;
+    while began.elapsed() < within + Duration::from_millis(5 * ELECTION_MAX_MS) {
+        let s = c.replicas[&(id, 1)].status();
+        assert!(s.term == term && s.leader.is_none_or(|l| l == lid), "{s:?}");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(c.engines.values().all(|e| e.is_quiet(1)));
+    c.shutdown().await;
+}
+
+/// Copies the leader they knew brings back stand as soon as they heard it: they elect another
+/// when it goes silent, long before the time they were to wait is over.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn copies_back_under_the_leader_they_knew_elect_another_when_it_goes_silent() {
+    let c = cluster().await;
+    let (lid, _) = c.leaders(&[1, 2, 3])[&1];
+    let out: Vec<NodeId> = (1..=3).filter(|id| *id != lid).collect();
+    off_and_back(&c, 1, lid, &out, Duration::from_secs(15)).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let after = led_again_after(&c, 1, lid).await;
+    assert!(after < Duration::from_secs(8), "{after:?}");
+    c.shutdown().await;
+}
+
+/// A wait that begins after the leader was heard ends when its group goes quiet, and none begins
+/// in a quiet group: its followers elect another leader when theirs goes silent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wait_ends_when_the_group_goes_quiet_and_none_begins_in_a_quiet_group() {
+    let c = cluster().await;
+    let (lid, _) = c.leaders(&[1, 2, 3])[&1];
+    let followers = (1..=3).filter(|id| *id != lid);
+    let copies: Vec<_> = followers
+        .map(|id| Arc::clone(&c.replicas[&(id, 1)]))
+        .collect();
+    let by = calimero_log::testing::soon();
+    let (index, _) = c.replicas[&(lid, 1)]
+        .write(b"x".to_vec(), by)
+        .await
+        .unwrap();
+    for copy in &copies {
+        assert!(copy.wait_applied(index, Duration::from_secs(5)).await);
+        assert!(copy.wait_for_leader(Duration::from_secs(15)).await.unwrap());
+    }
+    c.until("the group goes quiet", |c| {
+        c.engines.values().all(|e| e.is_quiet(1))
+    })
+    .await;
+    for copy in &copies {
+        assert!(!copy.wait_for_leader(Duration::from_secs(15)).await.unwrap());
+    }
+    let after = led_again_after(&c, 1, lid).await;
+    assert!(after < Duration::from_secs(8), "{after:?}");
+    c.shutdown().await;
+}

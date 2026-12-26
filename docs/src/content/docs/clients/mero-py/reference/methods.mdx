@@ -229,7 +229,7 @@ Generated from core's `docs/public/openapi.json`.
 | `secrets(cursor=…, limit=…)` | `GET /ops/secrets` | The operator's secrets. *Refusals:* `400 BAD_CURSOR` |
 | `served(cursor=…, limit=…)` | `GET /ops/served-origins` | Custom domains to serve. *Refusals:* `400 BAD_CURSOR` |
 | `set_backup_key(public_key, operator_proof=None)` | `POST /ops/backup-key` | Set the operator's backup key. **operator**. *Refusals:* `400 BAD_BACKUP_KEY`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
-| `set_replicas(app, replicas, operator_proof=None)` | `POST /ops/apps/{app}/replicas` | Move an app's replicas. **operator**. *Refusals:* `400 DUPLICATE_REPLICA`, `400 JOB_NODE`, `400 TOO_FEW`, `400 UNKNOWN_NODE`, `409 MOVE_IN_PROGRESS`, `409 RUNTIME_TOO_OLD`, `415 UNSUPPORTED_MEDIA_TYPE` |
+| `set_replicas(app, replicas, operator_proof=None)` | `POST /ops/apps/{app}/replicas` | Move an app's replicas. **operator**. *Refusals:* `400 DUPLICATE_REPLICA`, `400 JOB_NODE`, `400 TOO_FEW`, `400 UNKNOWN_NODE`, `409 APP_ELSEWHERE`, `409 APP_GROUP_SPLIT`, `409 MOVE_IN_PROGRESS`, `409 RUNTIME_TOO_OLD`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `sign_up_invite_create(token, uses=…, expires_at, operator_proof=None)` | `POST /ops/sign-up/invites` | Issue a cluster sign-up invite. **operator**. *Refusals:* `415 UNSUPPORTED_MEDIA_TYPE` |
 | `sign_up_invite_list(cursor=…, limit=…)` | `GET /ops/sign-up/invites` | Cluster sign-up invites. *Refusals:* `400 BAD_CURSOR` |
 | `sign_up_invite_revoke_delete(key, operator_proof=None)` | `DELETE /ops/sign-up/invites/{key}` | Withdraw a cluster sign-up invite. **operator** |

@@ -216,54 +216,79 @@ pub(super) async fn recover_holder(
         &import_holder_args(&holder, &slice_sha256, &imported),
         b.operator_proof,
     )?;
-    for (hash, bytes) in &code {
-        node.put_code(hash, bytes)?;
-    }
-    let out = node
-        .sys_write(&SystemCmd::ImportHolder {
-            holder,
-            slice: Box::new(slice),
-            slice_sha256,
-            public_key,
-            seed: me,
-            apps: imported,
-            at: super::command_time(&node),
-            proof,
-        })
-        .await?;
-    for locked in out["lockedPasskeys"].as_array().into_iter().flatten() {
-        tracing::warn!(
-            account = %locked["account"].as_str().unwrap_or_default(),
-            passkeys = locked["locked"].as_u64().unwrap_or_default(),
-            "restored passkeys whose sites this cluster does not hold sign in nowhere here"
-        );
-    }
-    let mut restored = Vec::new();
-    for (app_id, opened, key) in files {
-        let group = out["apps"]
-            .as_array()
-            .and_then(|a| a.iter().find(|x| x["app"] == app_id.as_str()))
-            .and_then(|x| x["group"].as_u64())
-            .ok_or_else(|| ApiError::internal("the import recorded no group"))?;
-        let backup = crate::node::restore::RestoredFrom {
-            name: opened
-                .path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned()),
-            index: opened.header.index,
-            format: opened.header.format,
-            merod: Some(opened.header.merod.clone()),
-            release: Some(opened.header.release.clone()),
-        };
-        let index = opened.header.index;
-        let done = node
-            .seed_with(&app_id, group, index, backup, |g| {
-                crate::node::restore::fill_from_file(g, &opened, &key, node.seeded_event_budget())
+    let claimed = files
+        .iter()
+        .map(|(app_id, ..)| node.begin_move(app_id))
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| {
+            ApiError::unavailable("these apps are being imported already; retry once that answers")
+        })?;
+    // In a task of its own, which holds the claims: a caller that disconnects does not leave
+    // apps recorded and empty.
+    tokio::spawn(async move {
+        for (hash, bytes) in &code {
+            node.put_code(hash, bytes)?;
+        }
+        let out = node
+            .sys_write(&SystemCmd::ImportHolder {
+                holder,
+                slice: Box::new(slice),
+                slice_sha256,
+                public_key,
+                seed: me,
+                apps: imported,
+                at: super::command_time(&node),
+                proof,
             })
             .await?;
-        restored.push(done);
-    }
-    Ok(Json(json!(HolderRecovered { apps: restored })))
+        for locked in out["lockedPasskeys"].as_array().into_iter().flatten() {
+            tracing::warn!(
+                account = %locked["account"].as_str().unwrap_or_default(),
+                passkeys = locked["locked"].as_u64().unwrap_or_default(),
+                "restored passkeys whose sites this cluster does not hold sign in nowhere here"
+            );
+        }
+        let mut restored = Vec::new();
+        let mut failed = None;
+        for ((app_id, opened, key), moving) in files.into_iter().zip(claimed) {
+            let group = out["apps"]
+                .as_array()
+                .and_then(|a| a.iter().find(|x| x["app"] == app_id.as_str()))
+                .and_then(|x| x["group"].as_u64())
+                .ok_or_else(|| ApiError::internal("the import recorded no group"))?;
+            let backup = crate::node::restore::RestoredFrom {
+                name: opened
+                    .path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned()),
+                index: opened.header.index,
+                format: opened.header.format,
+                merod: Some(opened.header.merod.clone()),
+                release: Some(opened.header.release.clone()),
+            };
+            let index = opened.header.index;
+            let done = node
+                .seed_with(&app_id, group, index, backup, &moving, |g| {
+                    crate::node::restore::fill_from_file(g, &opened, &key, node.seeded_event_budget())
+                })
+                .await;
+            match done {
+                Ok(done) => restored.push(done),
+                // The import is logged and cannot be sent again: the other apps still come back.
+                Err(mut e) => {
+                    e.message = format!("app {app_id}: {}", e.message);
+                    tracing::warn!(app = %app_id, status = e.status, code = %e.code, "an imported app was not restored");
+                    let _first = failed.get_or_insert(e);
+                }
+            }
+        }
+        match failed {
+            Some(e) => Err(e),
+            None => Ok(Json(json!(HolderRecovered { apps: restored }))),
+        }
+    })
+    .await
+    .map_err(|e| ApiError::internal(&e.to_string()))?
 }
 
 /// The most recovery files one listing answers.
@@ -401,7 +426,11 @@ async fn ops_restore_recovery(
             r.file
         )));
     }
-    if h.cluster != node.config.cluster || h.holder != holder {
+    // One an import of another cluster's app named already is restored again from it.
+    let imported = (app.restore.as_ref())
+        .and_then(|r| r.source.as_ref())
+        .is_some_and(|source| source.sha256 == h.body_sha256);
+    if (h.cluster != node.config.cluster && !imported) || h.holder != holder {
         return Err(bad(eyre::eyre!(
             "{} was written for {} of cluster {}, not this app's holder here",
             r.file,
@@ -456,13 +485,7 @@ async fn ops_restore_recovery(
         &node.sys(|s| s.restore_args(&app_id, &source, &bundle, compute_bundle.as_deref())),
         signed,
     )?;
-    let Some(guard) = node.begin_move(&app_id) else {
-        return Err(ApiError::new(
-            409,
-            "MOVE_IN_PROGRESS",
-            "this app's replicas are being moved or restored; retry once that answers",
-        ));
-    };
+    let moving = claim(&node, &app_id)?;
     node.load_recovery_segments(&at, &app_id, &opened, &key)?;
     let index = h.index;
     let backup = crate::node::restore::RestoredFrom {
@@ -473,7 +496,6 @@ async fn ops_restore_recovery(
         release: Some(h.release.clone()),
     };
     tokio::spawn(async move {
-        let _moving = guard;
         let out = node
             .sys_write(&SystemCmd::RestoreApp {
                 app_id: app_id.clone(),
@@ -487,7 +509,7 @@ async fn ops_restore_recovery(
         let group = out["group"]
             .as_u64()
             .ok_or_else(|| ApiError::internal("the restore recorded no group"))?;
-        node.seed_with(&app_id, group, index, backup, |g| {
+        node.seed_with(&app_id, group, index, backup, &moving, |g| {
             crate::node::restore::fill_from_file(g, &opened, &key, node.seeded_event_budget())
         })
         .await
@@ -495,6 +517,17 @@ async fn ops_restore_recovery(
     })
     .await
     .map_err(|e| ApiError::internal(&e.to_string()))?
+}
+
+/// Claim `app` for a restore, before it is logged and until its first try ends.
+fn claim(node: &Arc<Node>, app: &str) -> Result<crate::node::MoveGuard, ApiError> {
+    node.begin_move(app).ok_or_else(|| {
+        ApiError::new(
+            409,
+            "MOVE_IN_PROGRESS",
+            "this app's replicas are being moved or restored; retry once that answers",
+        )
+    })
 }
 
 fn refused(e: &BackupError) -> ApiError {
@@ -644,17 +677,10 @@ pub(super) async fn ops_restore(
         &node.sys(|s| s.restore_args(&app_id, &source, &bundle, compute_bundle.as_deref())),
         b.operator_proof,
     )?;
-    let Some(guard) = node.begin_move(&app_id) else {
-        return Err(ApiError::new(
-            409,
-            "MOVE_IN_PROGRESS",
-            "this app's replicas are being moved or restored; retry once that answers",
-        ));
-    };
+    let moving = claim(&node, &app_id)?;
     // The restore runs to the end in a task of its own, which holds the
     // guard: a caller that disconnects does not leave it half done.
     tokio::spawn(async move {
-        let _moving = guard;
         // What the seed hands over must be here before the restore is logged: after,
         // no node but the seed hosts a group that lists it.
         node.fetch_backup_segments(&app_id, &found).await?;
@@ -671,7 +697,7 @@ pub(super) async fn ops_restore(
         let group = out["group"]
             .as_u64()
             .ok_or_else(|| ApiError::internal("the restore recorded no group"))?;
-        node.seed_restore(&app_id, group, &found)
+        node.seed_restore(&app_id, group, &found, &moving)
             .await
             .map(|r| Json(json!(r)))
     })

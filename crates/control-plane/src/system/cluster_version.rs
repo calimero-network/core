@@ -246,10 +246,10 @@ impl Feature {
             Self::RepeatedRemovals => "1.0.5",
             // Above 1.0.5, which builds without `TenantLeaderBackups` advertise.
             Self::TenantLeaderBackups => "1.0.6",
-            // Above 1.0.6, which builds without `ReplicaMoveSteps` advertise.
-            Self::ReplicaMoveSteps => "1.0.7",
             // Above 1.0.7, which builds without `CarriedStandings` advertise.
             Self::CarriedStandings => "1.0.8",
+            // Above 1.0.8, which builds whose first step names no record advertise.
+            Self::ReplicaMoveSteps => "1.0.9",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
@@ -889,7 +889,10 @@ mod tests {
             proof: Value::Null,
         };
         for step in [
-            crate::system::MoveStep::Begin,
+            crate::system::MoveStep::Begin {
+                org: "o".into(),
+                epoch: 0,
+            },
             crate::system::MoveStep::Finish,
         ] {
             assert_gated(&moved(Some(step)), Feature::ReplicaMoveSteps);

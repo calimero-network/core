@@ -593,6 +593,11 @@ pub struct AppRecord {
     /// over it. Only that move may end; left out when none is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moving: Option<String>,
+    /// Counts the accepted writes of replica moves, the restores and the moves to another
+    /// organization, once the cluster has [`crate::system::MoveStep`]: a move begins only on the
+    /// record its writer read. Left out at zero.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub replicas_epoch: u64,
 }
 
 /// What a pinned instance stays on ([`AppRecord::lineage`]).

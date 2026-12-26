@@ -315,7 +315,10 @@ async fn read(c: &calimero_client::Client, app: &str, key: &str) -> Value {
 /// week an undo is refused.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_green_update_applies_after_its_hold_and_is_undone_within_a_week() {
-    let c = Cluster::start(3).await;
+    let c = Cluster::start_with(3, |cfg| {
+        calimero_node::testing::restore_resume_after(&cfg.data_dir, Duration::from_secs(1));
+    })
+    .await;
     let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
     let _org = alice.orgs().create("alice org", None, None).await.unwrap();
     let publisher = ed25519_dalek::SigningKey::from_bytes(&[41; 32]);
@@ -429,14 +432,27 @@ async fn a_green_update_applies_after_its_hold_and_is_undone_within_a_week() {
     );
 
     // Undone with the owner's passkey: the release and the state from before.
-    let undone = alice
-        .transport()
-        .confirmed(
-            Request::new(Method::POST, format!("apps/{app}/undo").as_str()).json(json!({})),
-            &mut alice_pk,
-        )
-        .await
-        .unwrap();
+    // Its seed waits while a move holds the app there, and restores it after.
+    let holder = moved["restorePoint"]["file"]["node"].as_u64().unwrap();
+    let seed = &c.nodes[usize::try_from(holder).unwrap() - 1]
+        .as_ref()
+        .unwrap()
+        .node;
+    let moving = seed.begin_move(&app).unwrap();
+    let request = Request::new(Method::POST, format!("apps/{app}/undo").as_str()).json(json!({}));
+    let (undone, ()) = tokio::join!(alice.transport().confirmed(request, &mut alice_pk), async {
+        while seed.sys(|s| s.apps.records[&app].restore.is_none()) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let group = seed.sys(|s| s.apps.records[&app].group);
+        let seeded = seed
+            .hosted(&app)
+            .is_some_and(|g| g.id() == group && g.read_local(|m, _| m.state.bundle.is_some()));
+        assert!(!seeded, "the undo was seeded while a move held the app");
+        drop(moving);
+    });
+    let undone = undone.unwrap();
     assert_eq!(undone["restored"], true, "{undone}");
     let back = get_until(&alice, &format!("apps/{app}"), 15, |a| {
         a["release"]["version"] == "1.0.0" && a["restore"].is_null()

@@ -33,7 +33,7 @@
     reason = "openraft's trait signatures fix these error types"
 )]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 use std::ops::{Bound, RangeBounds};
 use std::path::{Path, PathBuf};
@@ -294,6 +294,11 @@ fn segment_index_key(hash: &str) -> Vec<u8> {
     [SEGMENT_INDEX, hash.as_bytes()].concat()
 }
 
+/// The node row that says this node left `group`.
+fn left_row(group: GroupId) -> String {
+    format!("left/{group}")
+}
+
 pub(crate) fn meta_key(group: GroupId, name: &str) -> Vec<u8> {
     let mut k = group_prefix(group).to_vec();
     k.extend_from_slice(name.as_bytes());
@@ -445,6 +450,12 @@ impl Drop for Closed {
 /// (feature `testing`; see [`crate::testing::hold_apply`]).
 #[cfg(feature = "testing")]
 pub(crate) static HELD: std::sync::Mutex<Vec<(PathBuf, GroupId)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Groups whose votes are held back, by the directory their node opened
+/// (feature `testing`; see [`crate::testing::hold_votes`]).
+#[cfg(feature = "testing")]
+pub(crate) static HELD_VOTES: std::sync::Mutex<Vec<(PathBuf, GroupId)>> =
     std::sync::Mutex::new(Vec::new());
 
 /// Groups whose apply is waiting at a hold now, by the directory their node opened
@@ -625,6 +636,17 @@ impl Db {
         HELD.lock()
             .map(|h| h.iter().any(|(d, g)| *g == group && *d == self.dir))
             .unwrap_or(false)
+    }
+
+    /// Wait while `group`'s votes are held back on this node, or until it stops.
+    #[cfg(feature = "testing")]
+    async fn wait_while_votes_held(&self, group: GroupId) {
+        let held = || {
+            (HELD_VOTES.lock()).is_ok_and(|h| h.iter().any(|(d, g)| *g == group && *d == self.dir))
+        };
+        while held() && !self.stopping.load(std::sync::atomic::Ordering::Acquire) {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
     }
 
     /// Wait while `group`'s applies are held back on this node (feature `testing`),
@@ -1490,6 +1512,31 @@ impl Db {
             return Ok(());
         }
         self.write(tx, synced)
+    }
+
+    /// Remember, synced and past [`Self::drop_group`], that this node left `group`.
+    pub(crate) fn mark_left(&self, group: GroupId) -> eyre::Result<()> {
+        self.put_sealed_meta(&left_row(group), &true)
+    }
+
+    pub(crate) fn has_left(&self, group: GroupId) -> eyre::Result<bool> {
+        self.has_sealed_meta(&left_row(group))
+    }
+
+    /// The groups with rows on this disk, one seek each.
+    pub(crate) fn groups(&self) -> eyre::Result<BTreeSet<GroupId>> {
+        let mut found = BTreeSet::new();
+        let mut it = self.db.raw_iterator_cf(&self.cf(Column::Meta)?);
+        it.seek_to_first();
+        while let Some(prefix) = it.key().and_then(|k| k.first_chunk::<8>()) {
+            let group = GroupId::from_be_bytes(*prefix);
+            if group != NODE_ROWS && !prefix.starts_with(SEGMENT_INDEX) {
+                let _new = found.insert(group);
+            }
+            it.seek(group_end(group));
+        }
+        it.status()?;
+        Ok(found)
     }
 
     /// Delete everything of a group (used when a group is removed from this node).
@@ -2385,6 +2432,8 @@ impl RaftLogStorage<TypeConfig> for LogStore {
     }
 
     async fn save_vote(&mut self, vote: &Vote) -> Result<(), StorageError> {
+        #[cfg(feature = "testing")]
+        self.db.wait_while_votes_held(self.group).await;
         let (db, group, vote) = (Arc::clone(&self.db), self.group, *vote);
         off_workers(move || db.put_meta(group, "vote", &vote).map_err(io)).await
     }

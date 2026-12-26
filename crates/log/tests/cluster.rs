@@ -882,6 +882,65 @@ async fn a_voter_change_under_way_names_the_old_and_the_new_voters() {
     assert_eq!(c.groups[&lid].voter_sets(), [old, new]);
 }
 
+/// A copy asked to wait for a leader stands for no election until the newest wait is over, or it
+/// heard one; then it stands as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_copy_that_waits_for_a_leader_stands_again_once_it_heard_one_or_the_time_is_over() {
+    let c = cluster(3).await;
+    let _index = put(&c, "a", "1").await;
+    let lid = leader(&c).await;
+    let id = (1..=3).find(|id| *id != lid).unwrap();
+    let g = Arc::clone(&c.groups[&id]);
+    let cut = |on: bool| {
+        let mut down = c.net.down.lock().unwrap();
+        let _changed = if on {
+            down.insert(id)
+        } else {
+            down.remove(&id)
+        };
+    };
+    let stands = async || {
+        let term = g.status().term;
+        wait_for("it stands for election", || g.status().term > term).await;
+    };
+    cut(true);
+    stands().await;
+    assert!(g.wait_for_leader(Duration::from_millis(300)).await.unwrap());
+    assert!(g.wait_for_leader(Duration::from_secs(4)).await.unwrap());
+    let asked = tokio::time::Instant::now();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let term = g.status().term;
+    while asked.elapsed() < Duration::from_millis(config().election_max_ms * 3) {
+        let now = g.status().term;
+        assert!(now == term || asked.elapsed() > Duration::from_secs(4));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    stands().await;
+
+    assert!(g.wait_for_leader(Duration::from_secs(60)).await.unwrap());
+    cut(false);
+    wait_for("it hears the leader", || g.status().leader.is_some()).await;
+    cut(true);
+    stands().await;
+}
+
+/// A group's one voter never waits for a leader: it holds the only copy, also before it leads
+/// again after a restart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_one_voter_of_a_group_waits_for_no_leader() {
+    let mut c = cluster(1).await;
+    let _index = put(&c, "a", "1").await;
+    let g = c.groups.remove(&1).unwrap();
+    assert!(!g.wait_for_leader(Duration::from_secs(60)).await.unwrap());
+    drop(g);
+    let engine = c.net.engines.write().unwrap().remove(&1).unwrap();
+    engine.shutdown().await;
+    drop(engine);
+    let (_e, g) = start_node(&c.net, 1, &c.dirs[0]).await;
+    assert!(!g.wait_for_leader(Duration::from_secs(60)).await.unwrap());
+    wait_for("it leads again", || g.status().is_leader).await;
+}
+
 /// A learner removed from a group is sent no more entries, and a voter cannot be removed as one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_removed_learner_gets_no_more_entries() {
@@ -2643,6 +2702,70 @@ async fn a_dropped_voter_change_still_leaves_a_uniform_membership() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     panic!("the group's membership stayed joint");
+}
+
+/// A leader names its group's members, a learner among them, only once a majority confirmed that it
+/// leads; a follower names none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn only_a_confirmed_leader_names_the_groups_members() {
+    let c = cluster(3).await;
+    let _first = put(&c, "a", "1").await;
+    let lid = leader(&c).await;
+    let g = Arc::clone(&c.groups[&lid]);
+    let _index = g
+        .add_learner_unwaited(4, "node-4".into(), calimero_log::testing::soon())
+        .await
+        .unwrap();
+    let all: BTreeMap<NodeId, bool> = (1..=4).map(|id| (id, id != 4)).collect();
+    assert_eq!(g.confirmed_members().await.unwrap(), all);
+    let others: Vec<NodeId> = c.groups.keys().copied().filter(|id| *id != lid).collect();
+    assert!(c.groups[&others[0]].confirmed_members().await.is_err());
+    c.net.down.lock().unwrap().extend(others);
+    let cut = tokio::time::timeout(Duration::from_secs(10), g.confirmed_members()).await;
+    assert!(!matches!(cut, Ok(Ok(_))), "a leader that was cut off");
+}
+
+/// A node that left a group and starts it again neither forms it nor votes until the group gave it
+/// the log; then it votes as any other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_that_left_a_group_joins_it_again_only_through_the_group() {
+    let mut c = cluster(3).await;
+    let first = put(&c, "a", "1").await;
+    let lid = leader(&c).await;
+    let others: Vec<NodeId> = c.groups.keys().copied().filter(|id| *id != lid).collect();
+    let (left, stays) = (others[0], others[1]);
+    assert!(
+        c.groups[&stays]
+            .wait_applied(first, Duration::from_secs(5))
+            .await
+    );
+    let engine = c.net.engines.read().unwrap()[&left].clone();
+    engine.put_segment("00", b"bytes").unwrap();
+    assert_eq!(engine.stored_groups().unwrap(), BTreeSet::from([1]));
+    let _kept = c.net.down.lock().unwrap().insert(lid);
+    let _old = c.groups.remove(&left);
+    engine.mark_left(1).await.unwrap();
+    engine.remove_group(1).await.unwrap();
+    assert!(engine.stored_groups().unwrap().is_empty());
+
+    let again = engine.start_group(1, Kv::default()).await.unwrap();
+    let alone = BTreeMap::from([(left, format!("node-{left}"))]);
+    again.initialize(alone).await.unwrap();
+    // Several elections of the one voter left, which this node's vote would let win.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(
+        !c.groups[&stays].status().is_leader,
+        "led by an empty node's vote"
+    );
+    assert!(again.status().voters.is_empty(), "it formed the group");
+
+    let _back = c.net.down.lock().unwrap().remove(&lid);
+    let _old = c.groups.insert(left, Arc::clone(&again));
+    let second = put(&c, "b", "2").await;
+    assert!(again.wait_applied(second, Duration::from_secs(5)).await);
+    assert_eq!(get(&again, "a"), Some("1".into()));
+    let _cut = c.net.down.lock().unwrap().insert(lid);
+    let _third = put(&c, "c", "3").await;
 }
 
 /// A write a leader appended just before it lost its quorum never commits while the quorum is
