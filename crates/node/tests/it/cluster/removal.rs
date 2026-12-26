@@ -1452,9 +1452,19 @@ async fn a_struck_node_stays_until_a_groups_voter_change_is_committed() {
         proof: signed,
     };
     let _ = lead.sys_write(&drained).await.unwrap();
-    let copy = lead.session_replica(shard).unwrap();
-    let written = || copy.status().is_leader && !copy.status().voters.contains(&gone);
-    harness::poll::until(harness::poll::EVENTUALLY, "the change is written", written).await;
+    // The change is written by whichever node leads the group now.
+    let writer = || {
+        let copy = |n: &Arc<Node>| (n.config.node_id, n.session_replica(shard).unwrap().status());
+        let copies = Vec::from_iter(others(&c, 0).iter().map(copy));
+        let wrote =
+            |(_, st): &&(u64, calimero_log::Status)| st.is_leader && !st.voters.contains(&gone);
+        let id = copies.iter().find(wrote).map(|(id, _)| *id);
+        id.ok_or(copies)
+    };
+    harness::poll::eventually(harness::poll::EVENTUALLY, "the change is written", || {
+        std::future::ready(writer())
+    })
+    .await;
     let _ = strike(&c, leader, gone).await;
     // Several passes, and the 10 s after which a pass goes on without the change.
     for _ in 0..120 {
@@ -1467,9 +1477,9 @@ async fn a_struck_node_stays_until_a_groups_voter_change_is_committed() {
         assert!(is_member(&lead, gone));
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert!(written(), "the change is still not committed");
-    drop((lead, copy));
-    c.stop(leader as usize - 1).await;
+    let writer = writer().expect("the change is still not committed");
+    drop(lead);
+    c.stop(writer as usize - 1).await;
     for url in &c.urls {
         testing::hold_settling(url, group, false);
     }
