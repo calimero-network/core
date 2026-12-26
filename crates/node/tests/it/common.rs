@@ -142,6 +142,7 @@ impl Cluster {
     }
 
     pub async fn start_with(n: u64, configure: impl Fn(&mut Config)) -> Self {
+        let deadline = tokio::time::Instant::now() + crate::harness::FORMS_WITHIN;
         // `free_port` hands the port back before a node binds it, so another test
         // can take it meanwhile: a cluster that loses that race starts again on
         // other ports, as `tests/harness/cluster.rs` does.
@@ -158,7 +159,7 @@ impl Cluster {
                 .enumerate()
                 .map(|(i, u)| (i as u64 + 1, u.clone()))
                 .collect();
-            let mut nodes = Vec::new();
+            let mut nodes: Vec<Option<Running>> = Vec::new();
             let mut dirs = Vec::new();
             let mut configs = Vec::new();
             // `c` keeps these apart from `harness::cluster_name`'s, whose counter is its own
@@ -235,7 +236,7 @@ impl Cluster {
                 };
                 configure(&mut config);
                 configs.push(config.clone());
-                match run(config).await {
+                match crate::harness::start_by(deadline, config, nodes.iter().flatten()).await {
                     Ok(r) => nodes.push(Some(r)),
                     Err(e) => {
                         failed = Some(e);
@@ -261,14 +262,7 @@ impl Cluster {
             configs,
             _dirs: dirs,
         };
-        // Wait for the system group to elect and every node to know them all.
-        crate::harness::poll::until(Duration::from_secs(30), "the cluster formed", || {
-            c.nodes
-                .iter()
-                .flatten()
-                .all(|r| r.node.sys(|s| s.fleet.nodes.len() == n as usize))
-        })
-        .await;
+        crate::harness::formed(deadline, c.nodes.iter().flatten(), n as usize).await;
         c
     }
 
