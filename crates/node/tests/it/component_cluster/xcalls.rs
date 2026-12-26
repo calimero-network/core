@@ -8,6 +8,7 @@ use calimero_node::component::xcall::DELEGATION_REQUIRED;
 /// as the sending app, and when it fails the target's `onActionFailed` hears, as that app.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_delivered_xcall_starts_an_action_whose_failure_its_target_hears() {
+    crate::common::node_log::capture();
     let c = Cluster::start(3).await;
     let (alice, _a) = signed_up(&c, 0, "alice").await;
     let bundle = alice
@@ -47,6 +48,128 @@ async fn a_delivered_xcall_starts_an_action_whose_failure_its_target_hears() {
     assert!(failure.starts_with("a."), "{failure}");
     assert!(failure.contains("BeatFailed"), "the action ran: {failure}");
     assert!(failure.ends_with(&format!("|app:{source}")), "{failure}");
+    let target_app = format!("app={target}");
+    let failed =
+        crate::common::node_log::lines_with(&[&target_app, "method=\"explode\"", "action failed"]);
+    assert_eq!(
+        failed.len(),
+        1,
+        "the operator's log names the failed action: {failed:?}"
+    );
+
+    // A delivered message the target answers with an error is its final answer, and logged.
+    let _r = alice
+        .apps()
+        .call(
+            source,
+            "relayStart",
+            Some(json!({ "app": target, "method": "" })),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let src = format!("app={source}");
+    let to = format!("target_app=\"{target}\"");
+    let answered = crate::harness::poll::eventually(
+        crate::harness::poll::EVENTUALLY,
+        "the error answer is logged",
+        || async {
+            let lines = crate::common::node_log::lines_with(&[
+                &src,
+                &to,
+                "method=\"startFromApp\"",
+                "outcome=\"answered_error\"",
+            ]);
+            if lines.is_empty() {
+                Err(lines)
+            } else {
+                Ok(lines)
+            }
+        },
+    )
+    .await;
+    assert_eq!(answered.len(), 1, "{answered:?}");
+}
+
+/// A message its target cannot take yet is retried, and holds back the ones after it: the
+/// operator's log says so once, by code, and the message is delivered once the target can.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_delivery_that_must_wait_is_logged_once() {
+    crate::common::node_log::capture();
+    let c = Cluster::start(3).await;
+    let (alice, _a) = signed_up(&c, 0, "alice").await;
+    let bundle = alice
+        .packages()
+        .bundle_put(kv_wasm())
+        .await
+        .map(|b| b.hash)
+        .unwrap();
+    let source = alice
+        .apps()
+        .create(typed(json!({ "name": "source", "bundle": &bundle })))
+        .await
+        .map(|a| a.app_id)
+        .unwrap();
+    let target = alice
+        .apps()
+        .create(typed(json!({ "name": "target", "bundle": &bundle })))
+        .await
+        .unwrap();
+    // No replica of the target takes a Raft message: its leader commits nothing.
+    for url in &c.urls {
+        calimero_node::testing::hold_raft(url, target.group, true);
+    }
+    let _r = alice
+        .apps()
+        .call(
+            &source,
+            "relay",
+            Some(json!({ "app": target.app_id, "key": "k", "value": "1" })),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let (src, to) = (
+        format!("app={source}"),
+        format!("target_app=\"{}\"", target.app_id),
+    );
+    let waiting = [&*src, &*to, "method=\"setFromApp\"", "outcome=\"retrying\""];
+    // A write the target cannot commit fails after `APP_WRITE_TIMEOUT` (20 s).
+    crate::harness::poll::eventually(
+        Duration::from_secs(45),
+        "the waiting delivery is logged",
+        || async {
+            let lines = crate::common::node_log::lines_with(&waiting);
+            if lines.is_empty() {
+                Err(lines)
+            } else {
+                Ok(())
+            }
+        },
+    )
+    .await;
+    for url in &c.urls {
+        calimero_node::testing::hold_raft(url, target.group, false);
+    }
+    crate::harness::poll::eventually(
+        crate::harness::poll::EVENTUALLY,
+        "the message is delivered once the target commits again",
+        || async {
+            let got = strong_view(&alice, &target.app_id, "get", json!({ "key": "k" })).await;
+            if got == json!("1") {
+                Ok(())
+            } else {
+                Err(got)
+            }
+        },
+    )
+    .await;
+    let lines = crate::common::node_log::lines_with(&waiting);
+    assert_eq!(lines.len(), 1, "said once, however many retries: {lines:?}");
 }
 
 /// A component's xcalls wait in its outbox and are delivered after the entry
@@ -55,6 +178,7 @@ async fn a_delivered_xcall_starts_an_action_whose_failure_its_target_hears() {
 /// the source's `onXcallFailed` is told; a target's refusal is its final answer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn component_xcalls_are_delivered_in_order_or_dead_lettered() {
+    crate::common::node_log::capture();
     let c = Cluster::start(3).await;
     let (alice, _a) = signed_up(&c, 0, "alice").await;
     let (bob, _b) = signed_up(&c, 1, "bob").await;
@@ -236,6 +360,49 @@ async fn component_xcalls_are_delivered_in_order_or_dead_lettered() {
     // Only the owner reads them.
     let e = bob.apps().xcalls(&source, None, None).await.unwrap_err();
     assert_eq!(e.code(), Some("NOT_FOUND"), "{e}");
+
+    // The operator's log names each message not delivered as sent, by code, never its arguments.
+    let src = format!("app={source}");
+    let refused = format!("target_app=\"{target}\"");
+    let other_org = format!("target_app=\"{bobs}\"");
+    for (needles, what) in [
+        (
+            vec![
+                &*src,
+                &*refused,
+                "method=\"set\"",
+                "outcome=\"refused\"",
+                "code=\"Forbidden\"",
+            ],
+            "the refusal",
+        ),
+        (
+            vec![
+                &*src,
+                "target_app=\"no-such-app\"",
+                "outcome=\"dead_letter\"",
+                "code=\"NO_TARGET\"",
+            ],
+            "the missing target",
+        ),
+        (
+            vec![
+                &*src,
+                &*other_org,
+                "outcome=\"dead_letter\"",
+                "code=\"OTHER_ORG\"",
+            ],
+            "another organization's app",
+        ),
+    ] {
+        let lines = crate::common::node_log::lines_with(&needles);
+        assert_eq!(lines.len(), 1, "{what}: {lines:?}");
+        assert!(
+            !lines[0].contains("\"value\""),
+            "no arguments: {}",
+            lines[0]
+        );
+    }
 }
 
 /// Each xcall a client's call sends starts a chain that ends once it has taken
